@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { appendFile, readdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "bun:test";
 import { NodeTransport, resolveTarget } from "../../../libs/sdk/src/node";
@@ -16,6 +16,8 @@ for (const runtime of ["typescript", "python"] as const) {
 		const daemon = await OrgDaemon.create();
 		let bytes = 0,
 			loseAck = false;
+		let pressure: "none" | "full" | "recover" = "none";
+		const pressureAttempts: number[] = [];
 		const declarations: { baseOffset: number; totalBytes: number }[] = [];
 		const proxy = Bun.serve({
 			hostname: "127.0.0.1",
@@ -31,6 +33,14 @@ for (const runtime of ["typescript", "python"] as const) {
 				}
 				if (incoming.method === "PATCH" && url.pathname.startsWith("/api/hooks/session-end/uploads/"))
 					bytes += body?.length ?? 0;
+				if (pressure !== "none" && incoming.method === "POST" && url.pathname === "/api/hooks/session-end") {
+					pressureAttempts.push(performance.now());
+					if (pressure === "full" || pressureAttempts.length <= 2)
+						return Response.json(
+							{ error: "Capture queue full", reason: "transcript_capture_queue_full", retryable: true },
+							{ status: 503, headers: { "Retry-After": "1" } },
+						);
+				}
 				const headers = new Headers(incoming.headers);
 				headers.delete("host");
 				const response = await fetch(`${daemon.origin}${url.pathname}${url.search}`, {
@@ -57,24 +67,24 @@ for (const runtime of ["typescript", "python"] as const) {
 				harness: "codex",
 				env,
 			});
-			const client = () => new NodeTransport(target, { env, retries: 0, timeoutMs: 60_000 });
+			const client = (retries = 0) => new NodeTransport(target, { env, retries, retryDelayMs: 0, timeoutMs: 60_000 });
 			const file = join(daemon.root, "incremental-client.txt"),
 				session = "ts-snapshot-client";
 			const first = "User: violet telescope first.\nAssistant: noted.";
 			const delta = "\nUser: amber constellation follows.\nAssistant: retained.";
 			await writeFile(file, first);
-			const capture = async (
-				transport: NodeTransport,
-				boundary: "turn" | "final" = "turn",
+			const pythonCall = async (
+				body: object,
+				action: "capture" | "flush",
+				retries: number,
 			): Promise<Record<string, unknown>> => {
-				const body = { agentId: user.agentId, harness: "codex", sessionKey: session, boundary, transcriptPath: file };
-				if (runtime === "typescript")
-					return transport.request<Record<string, unknown>>("POST", "/api/hooks/session-end", { body });
 				const child = Bun.spawn(
 					[
 						"python",
 						"-c",
-						"import json,sys;from signet_transport import NodeTransport,resolve_target;c=NodeTransport(resolve_target(harness='codex'),retries=0,timeout=60);print(json.dumps(c.request('POST','/api/hooks/session-end',json.load(sys.stdin),timeout=60)))",
+						"import json,sys;from signet_transport import NodeTransport,resolve_target;c=NodeTransport(resolve_target(harness='codex'),retries=int(sys.argv[1]),retry_delay=0,timeout=60);print(json.dumps(c.flush(force=True) if sys.argv[2]=='flush' else c.request('POST','/api/hooks/session-end',json.load(sys.stdin),timeout=60)))",
+						String(retries),
+						action,
 					],
 					{
 						cwd: repo,
@@ -97,6 +107,18 @@ for (const runtime of ["typescript", "python"] as const) {
 				]);
 				assert.equal(code, 0, stderr);
 				return record(JSON.parse(stdout));
+			};
+			const capture = async (
+				transport: NodeTransport,
+				boundary: "turn" | "final" = "turn",
+				retries = 0,
+				sessionKey = session,
+				transcriptPath = file,
+			): Promise<Record<string, unknown>> => {
+				const body = { agentId: user.agentId, harness: "codex", sessionKey, boundary, transcriptPath };
+				if (runtime === "typescript")
+					return transport.request<Record<string, unknown>>("POST", "/api/hooks/session-end", { body });
+				return pythonCall(body, "capture", retries);
 			};
 			const initial = await capture(client());
 			assert.equal(initial.queued, true);
@@ -191,6 +213,45 @@ for (const runtime of ["typescript", "python"] as const) {
 				},
 			});
 			assert(typeof recall.dynamicContext === "string" && recall.dynamicContext.includes("ruby comet"));
+			const acknowledgedDirectory = join(client().outbox.directory, ".transcript-snapshots");
+			const pressureSession = "pressure-snapshot-client";
+			const pressureFile = join(daemon.root, "pressure-client.txt");
+			const pressureSeed = "User: pressure seed.\nAssistant: ready.";
+			const priorStates = await readdir(acknowledgedDirectory);
+			await writeFile(pressureFile, pressureSeed);
+			await capture(client(), "turn", 0, pressureSession, pressureFile);
+			const acknowledgedName = (await readdir(acknowledgedDirectory)).find((name) => !priorStates.includes(name));
+			assert(acknowledgedName);
+			const acknowledgedPath = join(acknowledgedDirectory, acknowledgedName);
+			const acknowledgedBeforePressure = await readFile(acknowledgedPath, "utf8");
+			const pressureTail = "\nUser: preserve unacknowledged pressure evidence.\nAssistant: waiting.";
+			await appendFile(pressureFile, pressureTail);
+			pressure = "full";
+			const pressured = client(2);
+			await assert.rejects(capture(pressured, "turn", 2, pressureSession, pressureFile));
+			assert.equal(pressureAttempts.length, 3, "Pressure retries must be bounded to two retries");
+			assert.equal(
+				await readFile(acknowledgedPath, "utf8"),
+				acknowledgedBeforePressure,
+				"A retryable failure must leave the acknowledged prefix unchanged",
+			);
+			assert.equal((await pressured.outbox.status()).pending, 1);
+			for (let index = 1; index < pressureAttempts.length; index++)
+				assert(
+					(pressureAttempts[index] ?? 0) - (pressureAttempts[index - 1] ?? 0) >= 990,
+					"The shared transport must honor Retry-After instead of immediately filling the owner queue again",
+				);
+			pressure = "recover";
+			pressureAttempts.length = 0;
+			const recoveredPressure =
+				runtime === "typescript" ? await client(2).flush({ force: true }) : await pythonCall({}, "flush", 2);
+			assert.equal(recoveredPressure.state, "complete");
+			assert.equal(pressureAttempts.length, 3);
+			const acknowledgedAfterPressure = record(JSON.parse(await readFile(acknowledgedPath, "utf8")));
+			assert.equal(acknowledgedAfterPressure.offset, Buffer.byteLength(pressureSeed + pressureTail));
+			assert.equal(acknowledgedAfterPressure.sha256, sha(pressureSeed + pressureTail));
+			assert.equal((await client().outbox.status()).pending, 0);
+			pressure = "none";
 		} finally {
 			proxy.stop(true);
 			await daemon.dispose();

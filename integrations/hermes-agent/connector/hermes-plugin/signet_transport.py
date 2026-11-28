@@ -1,5 +1,6 @@
 import contextlib
 import errno
+import email.utils
 from collections.abc import Callable
 from typing import Literal, TypedDict
 import dataclasses
@@ -214,6 +215,7 @@ class SignetUploadChecksumError(ValueError):
 
 
 class SignetApiError(Exception):
+    retry_after: float = 0.0
     def __init__(self, status, body):
         self.status = status
         self.body = body
@@ -1133,6 +1135,23 @@ def _bounded(call, end, cancel, on_cancel=None, workers=_HTTP_WORKERS):
         raise value
 
 
+def _retry_after(value):
+    if not isinstance(value, str) or len(value) > 128:
+        return 0.0
+    value = value.strip()
+    if re.fullmatch(r"[0-9]+", value):
+        delay = float(value)
+    else:
+        try:
+            instant = email.utils.parsedate_to_datetime(value)
+            if instant.tzinfo is None:
+                return 0.0
+            delay = instant.timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+    return min(2_147_483.647, max(0.0, delay)) if math.isfinite(delay) else 0.0
+
+
 class SignetTransport:
     def __init__(self, base_url, *, credential_provider=None, timeout=10, retries=2, retry_delay=0.5, headers=None):
         self.base_url = _url(base_url)
@@ -1187,7 +1206,10 @@ class SignetTransport:
                     except ValueError:
                         value = text
                     if not 200 <= response.status < 300:
-                        raise _api_error(response.status, value)
+                        error = _api_error(response.status, value)
+                        if response.status in (429, 503):
+                            error.retry_after = _retry_after(response.headers.get("retry-after"))
+                        raise error
                     return value
             finally:
                 connection.close()
@@ -1208,10 +1230,11 @@ class SignetTransport:
         data = raw_body if raw_body is not None else _json_dump(body, ensure_ascii=False).encode() if body is not None else None
         if data is not None:
             headers["content-type"] = "application/octet-stream" if raw_body is not None else "application/json"
+        retry_after = 0.0
         for attempt in range(self.retries + 1 if retryable else 1):
             _check_control(end, cancel)
             if attempt:
-                delay = self.retry_delay * 2 ** (attempt - 1) * (0.5 + random.random())
+                delay = max(retry_after, self.retry_delay * 2 ** (attempt - 1) * (0.5 + random.random()))
                 wait = min(delay, max(0, end - time.time()))
                 if cancel:
                     cancel.wait(wait)
@@ -1239,6 +1262,7 @@ class SignetTransport:
             except (socket.timeout, TimeoutError) as error:
                 raise SignetTimeoutError("Request deadline exceeded") from error
             except (OSError, http.client.HTTPException, SignetApiError, SignetNetworkError) as error:
+                retry_after = getattr(error, "retry_after", 0.0)
                 if not fetching:
                     raise
                 if isinstance(error, SignetApiError) and error.status not in (408, 429, 500, 502, 503, 504):
