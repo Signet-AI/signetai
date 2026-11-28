@@ -335,6 +335,16 @@ async function executeInlineOwnerRequest(
 		});
 	if (request.kind === "agent_remove")
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => removeAgentInTx(db as never, request.input));
+	if (request.kind === "content_read") {
+		const { executeContentRead } = await import("./content-read-owner");
+		if ("scope" in request.request) requireReadScope(request.request.scope);
+		return invokeAccessorAsync(accessor, "withReadDbAsync", (db) => {
+			if (!("exec" in db)) throw new Error("Content reads require an owner connection");
+			return executeContentRead(db, request.request, () => {
+				if (Date.now() >= deadlineAt) throw new Error("Content read deadline exceeded");
+			});
+		});
+	}
 	if (request.kind === "vector_search") {
 		return invokeAccessor(accessor, "withReadDb", (db) =>
 			vectorSearchWithMetadata(
@@ -350,7 +360,6 @@ async function executeInlineOwnerRequest(
 	}
 	switch (request.kind) {
 		case "session_start_candidates":
-		case "content_read":
 		case "transcript_capture_transition":
 		case "transcript_capture_enqueue":
 		case "fts_partition":

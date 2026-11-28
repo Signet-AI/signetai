@@ -6,11 +6,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, initDbAccessor } from "./db-accessor";
 import { ensureEmbeddingIndexState } from "./embedding-index-state";
-import { loadMemoryConfig } from "./memory-config";
+import { loadMemoryConfig, type ResolvedMemoryConfig } from "./memory-config";
+import { getDbOwner } from "./db-owner-runtime";
+import { hybridRecallThroughDbOwner } from "./db-owner-recall";
 import { buildSourceChunkVectorHits } from "./memory-search";
-import { resolveReadScope } from "./read-scope";
+import { resolveReadScope, type ReadScope } from "./read-scope";
 
-async function observe(hidden: number, classified = false) {
+async function withSourceFixture<Result>(
+	hidden: number,
+	classified: boolean,
+	read: (query: Float32Array, config: ResolvedMemoryConfig, scope: ReadScope) => Promise<Result>,
+) {
 	const dir = mkdtempSync(join(tmpdir(), "source-noninterference-"));
 	const previous = process.env.SIGNET_PATH;
 	process.env.SIGNET_PATH = dir;
@@ -57,16 +63,7 @@ async function observe(hidden: number, classified = false) {
 			{ reach: { kind: "own", agentId: "alice-agent" }, projects: null },
 			{ local: false, userId: "alice", groupIds: [] },
 		);
-		return await buildSourceChunkVectorHits(
-			query,
-			new Set(),
-			10,
-			"alice-agent",
-			config.embedding,
-			undefined,
-			undefined,
-			scope,
-		);
+		return await read(query, config, scope);
 	} finally {
 		await closeDbAccessor();
 		if (previous === undefined) delete process.env.SIGNET_PATH;
@@ -74,6 +71,24 @@ async function observe(hidden: number, classified = false) {
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
+
+function observe(hidden: number, classified = false) {
+	return withSourceFixture(hidden, classified, (query, config, scope) =>
+		buildSourceChunkVectorHits(query, new Set(), 10, "alice-agent", config.embedding, undefined, undefined, scope),
+	);
+}
+
+test("source vector recall works through the recall worker's inline owner", async () => {
+	const response = await withSourceFixture(100, false, async (query, config, scope) =>
+		hybridRecallThroughDbOwner(
+			await getDbOwner(),
+			{ query: "source body", agentId: "alice-agent", readScope: scope, trackRecallAccess: false, limit: 10 },
+			config,
+			{ queryEmbedding: [...query] },
+		),
+	);
+	expect(response.results.map((row) => row.source_id).sort()).toEqual(["src-vis0", "src-vis1", "src-vis2"]);
+});
 
 test("hidden source vectors cannot change hits, completeness, or admitted work", async () => {
 	const baseline = await observe(0);
