@@ -5,7 +5,7 @@ import { test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { OrgDaemon, repo } from "./daemon";
 import { Fixture, connector } from "./fixture";
-import { dreamOperation } from "./graph";
+import { deriveClaim } from "./graph";
 import { record, request, text, until } from "./http";
 
 for (const harness of ["claude-code", "codex", "kimi", "muse-code"]) {
@@ -18,7 +18,8 @@ for (const harness of ["claude-code", "codex", "kimi", "muse-code"]) {
 			const sessionKey = `caller-capture-${harness}`;
 			const marker = `ceruleanotter ${harness} preserves the amber telescope protocol`;
 			const transcriptPath = join(daemon.root, `${harness}.txt`);
-			const transcript = `User: ${marker}.\nAssistant: The amber telescope protocol is confirmed.\n`;
+			let transcript = "";
+			let lastAssistantMessage = "";
 			await writeFile(transcriptPath, transcript);
 			const env: NodeJS.ProcessEnv = { ...daemon.env, SIGNET_API_KEY: issued.credential.bearer };
 			delete env.SIGNET_DAEMON_ENTRYPOINT;
@@ -41,11 +42,13 @@ for (const harness of ["claude-code", "codex", "kimi", "muse-code"]) {
 										? ["codex", "muse-code"].includes(harness)
 											? "Stop"
 											: "SessionEnd"
-										: name === "user-prompt-submit"
-											? "UserPromptSubmit"
-											: name === "pre-compaction"
-												? "PreCompact"
-												: "SessionStart",
+										: name === "stop"
+											? "Stop"
+											: name === "user-prompt-submit"
+												? "UserPromptSubmit"
+												: name === "pre-compaction"
+													? "PreCompact"
+													: "SessionStart",
 								...(finalize
 									? { reason: "session_shutdown" }
 									: harness === "claude-code" && name === "session-end"
@@ -56,7 +59,7 @@ for (const harness of ["claude-code", "codex", "kimi", "muse-code"]) {
 								cwd: daemon.root,
 								prompt,
 								user_message: prompt,
-								...(key === sessionKey ? { last_assistant_message: "The amber telescope protocol is confirmed." } : {}),
+								...(key === sessionKey ? { last_assistant_message: lastAssistantMessage } : {}),
 							}),
 						]),
 						stdout: "pipe",
@@ -73,21 +76,38 @@ for (const harness of ["claude-code", "codex", "kimi", "muse-code"]) {
 				return stdout;
 			};
 			await hook("session-start");
-			await hook("user-prompt-submit");
-			if (harness === "claude-code") await hook("pre-compaction");
-			await hook("session-end");
-			await until(
-				async () => {
-					const response = await request(
-						daemon.origin,
-						`/api/sessions/${sessionKey}/transcript?agent_id=${encodeURIComponent(user.agentId)}`,
-						user.session,
+			for (let turn = 1; turn <= 3; turn++) {
+				const prompt = turn === 1 ? `${marker}.` : `Continue ceruleanotter telescope stage ${turn}.`;
+				transcript += `User: ${prompt}\n`;
+				await writeFile(transcriptPath, transcript);
+				await hook("user-prompt-submit", prompt);
+				const intermediate = `Source-only amber telescope stage ${turn} is complete.`;
+				lastAssistantMessage = `The amber telescope protocol stage ${turn} is confirmed.`;
+				transcript += `Assistant: ${intermediate}\nAssistant: ${lastAssistantMessage}\n`;
+				await writeFile(transcriptPath, transcript);
+				if (harness !== "kimi") {
+					await hook(harness === "claude-code" ? "stop" : "session-end");
+					await until(
+						async () => {
+							const response = await request(
+								daemon.origin,
+								`/api/sessions/${sessionKey}/transcript?agent_id=${user.agentId}`,
+								user.session,
+							);
+							if (response.status !== 200 || text(record(response.body).content) !== transcript.trim()) return false;
+							assert.equal(record(response.body).completedAt, null, "A native stop must keep the session open");
+							return true;
+						},
+						`${harness} complete ordered turn ${turn}`,
+						60_000,
 					);
-					return response.status === 200 && text(record(response.body).content).includes(marker);
-				},
-				`${harness} captured evidence in its exact agent/session`,
-				60_000,
-			);
+				}
+			}
+			transcript += "Assistant: Final source-only telescope seal.\n";
+			lastAssistantMessage = "Final source-only telescope seal.";
+			await writeFile(transcriptPath, transcript);
+			if (harness === "claude-code") await hook("pre-compaction");
+			if (!["codex", "muse-code"].includes(harness)) await hook("session-end");
 			if (["codex", "muse-code"].includes(harness)) {
 				await hook("session-end", "", sessionKey, true);
 				const diagnostic = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
@@ -112,29 +132,23 @@ for (const harness of ["claude-code", "codex", "kimi", "muse-code"]) {
 					60_000,
 				);
 			}
-			const evidence = [{ source_ref: `transcript:${sessionKey}`, quote: marker }];
-			const entity = await dreamOperation(
-				fixture,
-				user.agentId,
-				"create_entity",
-				{ name: "ceruleanotter", type: "project" },
-				evidence,
+			await until(
+				async () => {
+					const response = await request(
+						daemon.origin,
+						`/api/sessions/${sessionKey}/transcript?agent_id=${user.agentId}`,
+						user.session,
+					);
+					if (response.status !== 200 || text(record(response.body).content) !== transcript.trim()) return false;
+					assert.equal(record(response.body).agentId, user.agentId);
+					assert.equal(record(response.body).sessionKey, sessionKey);
+					assert.equal(record(response.body).speakerUserId, user.id);
+					return typeof record(response.body).completedAt === "string";
+				},
+				`${harness} complete final evidence with exact scope and speaker`,
+				60_000,
 			);
-			const entityId = text(entity.entityId);
-			const aspect = await dreamOperation(
-				fixture,
-				user.agentId,
-				"create_aspect",
-				{ entityId, name: "protocol" },
-				evidence,
-			);
-			await dreamOperation(
-				fixture,
-				user.agentId,
-				"add_claim_value",
-				{ entityId, aspectId: text(aspect.aspectId), claimKey: "protocol", value: marker },
-				evidence,
-			);
+			await deriveClaim(fixture, user.agentId, sessionKey, marker, "ceruleanotter", marker, "transcript");
 			const other = await request(
 				daemon.origin,
 				`/api/sessions/${sessionKey}/transcript?agent_id=${encodeURIComponent(fixture.user("bob").agentId)}`,

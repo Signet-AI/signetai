@@ -6,6 +6,7 @@ import { test } from "bun:test";
 import { NodeTransport, resolveTarget } from "../../../libs/sdk/src/node";
 import { OrgDaemon, repo } from "./daemon";
 import { Fixture } from "./fixture";
+import { deriveClaim } from "./graph";
 import { record, request, until } from "./http";
 
 const sha = (value: string): string => createHash("sha256").update(value).digest("hex");
@@ -172,6 +173,15 @@ for (const runtime of ["typescript", "python"] as const) {
 				"Complete compacted evidence in its exact agent/session",
 				60_000,
 			);
+			await deriveClaim(
+				fixture,
+				user.agentId,
+				session,
+				"violet telescope now preserves a compacted ruby comet.",
+				"violet telescope",
+				"violet telescope now preserves a compacted ruby comet.",
+				"transcript",
+			);
 			const recall = await client().request<Record<string, unknown>>("POST", "/api/hooks/user-prompt-submit", {
 				body: {
 					agentId: user.agentId,
@@ -180,7 +190,7 @@ for (const runtime of ["typescript", "python"] as const) {
 					userMessage: "What does the violet telescope preserve about the ruby comet?",
 				},
 			});
-			assert(JSON.stringify(recall).includes("ruby comet"));
+			assert(typeof recall.dynamicContext === "string" && recall.dynamicContext.includes("ruby comet"));
 		} finally {
 			proxy.stop(true);
 			await daemon.dispose();

@@ -42,8 +42,9 @@ export async function deriveClaim(
 	quote: string,
 	name: string,
 	value = quote,
+	sourceKind: "memory" | "transcript" = "memory",
 ) {
-	const evidence = [{ source_ref: `memory:${memoryId}`, quote }];
+	const evidence = [{ source_ref: `${sourceKind}:${memoryId}`, quote }];
 	const entity = await dreamOperation(fixture, agentId, "create_entity", { name, type: "project" }, evidence);
 	const entityId = text(entity.entityId);
 	const aspect = await dreamOperation(fixture, agentId, "create_aspect", { entityId, name: "HR" }, evidence);
