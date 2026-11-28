@@ -80,7 +80,13 @@ describe("hybridRecall read scope", () => {
 
 	async function knownProfile(): Promise<void> {
 		const embedding = loadMemoryConfig(dir).embedding;
-		await getDbAccessor().withWriteTxAsync((db) => ensureEmbeddingIndexState(db, embedding));
+		await getDbAccessor().withWriteTxAsync((db) => {
+			ensureEmbeddingIndexState(db, embedding);
+			for (let step = 0; step < 100; step++) {
+				if (repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase === "ready") return;
+			}
+			throw new Error("scope fixture admission repair did not finish");
+		});
 	}
 
 	function memory(

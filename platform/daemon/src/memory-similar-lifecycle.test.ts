@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { repairVectorAdmissionStepInTx } from "@signet/core";
 import { Hono } from "hono";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
 import { syncVecInsert, vectorToBlob } from "./db-helpers";
@@ -72,6 +73,10 @@ function seedMemory(opts: SeedOpts): void {
 			now,
 		);
 		syncVecInsert(db, opts.embeddingId, opts.signal);
+		for (let step = 0; step < 100; step++) {
+			if (repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase === "ready") return;
+		}
+		throw new Error("similarity fixture admission repair did not finish");
 	});
 }
 

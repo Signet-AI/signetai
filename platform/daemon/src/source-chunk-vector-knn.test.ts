@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ReadScope } from "@signet/core";
+import {
+	deleteCompartmentVectors,
+	repairVectorAdmissionStepInTx,
+	resetVectorAdmissionProjection,
+	type ReadScope,
+} from "@signet/core";
 import { type WriteDb, closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
 import { ensureEmbeddingIndexState } from "./embedding-index-state";
 import { loadMemoryConfig } from "./memory-config";
@@ -45,6 +50,11 @@ function seed(db: WriteDb, rows: readonly SeedRow[]): void {
 		);
 		projection.run(row.id, vector);
 	}
+	resetVectorAdmissionProjection(db, "vec_embeddings");
+	for (let step = 0; step < 100; step++) {
+		if (repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase === "ready") return;
+	}
+	throw new Error("source fixture admission repair did not finish");
 }
 
 function chunk(id: string): string {
@@ -57,17 +67,17 @@ function denseFixture(): SeedRow[] {
 		rows.push({
 			id: `memory-${index}`,
 			degrees: 1 + index,
-			sourceType: "memory",
+			sourceType: "source_chunk",
 			agentId: "default",
-			chunkText: "memory",
+			chunkText: "x".repeat(70 * 1024),
 		});
 	for (let index = 0; index < 6; index++)
 		rows.push({
-			id: `intruder-${index}`,
+			id: `ineligible-${index}`,
 			degrees: 9 + index,
 			sourceType: "source_chunk",
-			agentId: "intruder",
-			chunkText: chunk(`intruder-${index}`),
+			agentId: "default",
+			chunkText: "x".repeat(70 * 1024),
 		});
 	for (let index = 0; index < 6; index++)
 		rows.push({
@@ -198,7 +208,7 @@ describe("source chunk exact KNN oversampling", () => {
 				{ id: "absent-first", degrees: 0, sourceType: "source_chunk", agentId: "default", chunkText: chunk("absent") },
 				...denseFixture(),
 			]);
-			db.prepare("DELETE FROM vec_embeddings WHERE id='absent-first'").run();
+			deleteCompartmentVectors(db, ["absent-first"]);
 		});
 		const outcome = await search(2);
 		expect(outcome.hits.map((hit) => hit.embeddingId)).toEqual(["eligible-00", "eligible-01"]);
@@ -210,11 +220,11 @@ describe("source chunk exact KNN oversampling", () => {
 			seed(
 				db,
 				Array.from({ length: 48 }, (_, index) => ({
-					id: `near-memory-${index}`,
+					id: `near-ineligible-${index}`,
 					degrees: index * 0.5,
-					sourceType: "memory",
+					sourceType: "source_chunk",
 					agentId: "default",
-					chunkText: "memory",
+					chunkText: "x".repeat(70 * 1024),
 				})).concat([
 					{ id: "sparse-a", degrees: 60, sourceType: "source_chunk", agentId: "default", chunkText: chunk("a") },
 					{ id: "sparse-b", degrees: 70, sourceType: "source_chunk", agentId: "default", chunkText: chunk("b") },

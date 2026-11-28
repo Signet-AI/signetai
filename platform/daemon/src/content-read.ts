@@ -15,6 +15,11 @@ export interface DreamPassReview {
 }
 export type ContentReadRequest =
 	| {
+			readonly op: "vector_partitions";
+			readonly scope: ReadScope;
+			readonly projection: "vec_embeddings" | "vec_embeddings_staging";
+	  }
+	| {
 			readonly op: "result_attribution";
 			readonly scope: ReadScope;
 			readonly subject: import("./read-scope").AudienceSubject;

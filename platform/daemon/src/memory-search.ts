@@ -1274,6 +1274,18 @@ export async function buildSourceChunkVectorHits(
 	);
 	if (scopedChunks?.present !== 1) return outcome("complete", 0);
 
+	const admission = await owner.submit<
+		| { readonly table: string; readonly partitions: readonly { readonly id: number; readonly size: number }[] }
+		| { readonly unavailable: true }
+		| null
+	>(
+		{ kind: "content_read", request: { op: "vector_partitions", scope, projection: vecTable } },
+		{ operation: "memory-search.source-admission", lane: "read", estimatedWorkUnits: 4096, deadlineMs: 5000 },
+	).result;
+	if (admission && "unavailable" in admission) return outcome("unavailable");
+	const partitions = admission && "partitions" in admission ? admission : undefined;
+	if (!partitions && scope.organizationMode) return outcome("unavailable");
+
 	const excludedSourceIds = [...existingSourceIds];
 	const excludedPlaceholders = excludedSourceIds.map(() => "?").join(", ");
 	const eligibleSql = (alias: string, clause: ScopeClause): ScopeClause => {
@@ -1313,27 +1325,39 @@ export async function buildSourceChunkVectorHits(
 		workUsed += requested;
 		return true;
 	};
-	const oversampledShardRows = async (shard: string, size: number): Promise<ReadonlyArray<KnnRow>> => {
+	const oversampledShardRows = async (
+		shard: string,
+		size: number,
+		partition?: number,
+	): Promise<ReadonlyArray<KnnRow>> => {
 		let requested = Math.min(size, limit * 4, SOURCE_CHUNK_KNN_MAX_K);
 		let prefiltered = false;
 		for (;;) {
 			if (!spend(requested)) return [];
+			const nativeId = (alias: string) =>
+				partition === undefined ? `${alias}.id` : `json_extract(${alias}.id,'$[0]')`;
+			const partitionSql = partition === undefined ? "" : " AND admission=?";
+			const partitionArgs = partition === undefined ? [] : [partition];
+			const eligibleRows =
+				partition === undefined
+					? `SELECT se.id FROM embeddings se CROSS JOIN ${shard}_rowids projected ON projected.id=se.id WHERE ${prefilterPredicate.sql}`
+					: `SELECT json_array(member.embedding_id,member.generation) FROM vector_shard_members member CROSS JOIN embeddings se ON se.id=member.embedding_id WHERE member.partition_id=? AND member.projection=? AND ${prefilterPredicate.sql}`;
+			const eligibleArgs =
+				partition === undefined ? prefilterPredicate.args : [partition, vecTable, ...prefilterPredicate.args];
 			const sql = prefiltered
 				? `SELECT e.id, e.source_id, e.source_type, e.created_at, v.distance
-				 FROM ${shard} v CROSS JOIN embeddings e ON e.id = v.id
-				 WHERE v.embedding MATCH ? AND k = ?
-				 AND v.id IN (SELECT se.id FROM embeddings se
-				 CROSS JOIN ${shard}_rowids projected ON projected.id = se.id
-				 WHERE ${prefilterPredicate.sql})
+				 FROM ${shard} v CROSS JOIN embeddings e ON e.id = ${nativeId("v")}
+				 WHERE v.embedding MATCH ? AND k = ?${partitionSql}
+				 AND v.id IN (${eligibleRows})
 				 ORDER BY v.distance, e.id`
 				: `WITH hits AS MATERIALIZED (
-				 SELECT id, distance FROM ${shard} WHERE embedding MATCH ? AND k = ?
+				 SELECT id, distance FROM ${shard} WHERE embedding MATCH ? AND k = ?${partitionSql}
 				 ) SELECT e.id, e.source_id, e.source_type, e.created_at, hits.distance
-				 FROM hits CROSS JOIN embeddings e ON e.id = hits.id
+				 FROM hits CROSS JOIN embeddings e ON e.id = ${nativeId("hits")}
 				 WHERE ${hitPredicate.sql} ORDER BY hits.distance, e.id LIMIT ?`;
 			const args = prefiltered
-				? [queryBlob, requested, ...prefilterPredicate.args]
-				: [queryBlob, requested, ...hitPredicate.args, limit];
+				? [queryBlob, requested, ...partitionArgs, ...eligibleArgs]
+				: [queryBlob, requested, ...partitionArgs, ...hitPredicate.args, limit];
 			const rows = await ownerReadAll<KnnRow>(owner, sql, args, knnOptions(requested));
 			if (prefiltered || rows.length >= limit || requested >= size) return rows;
 			if (rows.length * 2 < limit || requested >= SOURCE_CHUNK_KNN_MAX_K) {
@@ -1343,10 +1367,19 @@ export async function buildSourceChunkVectorHits(
 		}
 	};
 
-	const vecTables = await ownerVecShardTables(owner, scope.compartments, vecTable);
-	let indexedSearchAvailable = vecTables.length > 0;
+	const vecTables = partitions ? [] : await ownerVecShardTables(owner, scope.compartments, vecTable);
+	let indexedSearchAvailable = partitions !== undefined || vecTables.length > 0;
 	const ranked: KnnRow[] = [];
 	try {
+		if (partitions) {
+			for (const partition of partitions.partitions) {
+				if (partition.size === 0) continue;
+				const rows = await oversampledShardRows(partitions.table, partition.size, partition.id);
+				stats.candidateRows += rows.length;
+				ranked.push(...rows);
+				if (budgetLimited) break;
+			}
+		}
 		for (const shard of vecTables) {
 			checkRecallCancellation(execution);
 			const shardSize = await ownerReadOne<{ readonly count: number }>(
@@ -1368,6 +1401,8 @@ export async function buildSourceChunkVectorHits(
 			if (budgetLimited) break;
 		}
 	} catch (error) {
+		checkRecallCancellation(execution);
+		if (partitions) return outcome("unavailable");
 		if (stats.indexedQueries > 1 || !isVectorIndexUnavailable(error)) throw error;
 		indexedSearchAvailable = false;
 	}

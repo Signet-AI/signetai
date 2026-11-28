@@ -7,7 +7,13 @@ import { buildMemoryTimeline } from "./memory-timeline";
 import { buildForgetCandidatesWhere } from "./memory-forget-read";
 import { classificationsForWrite } from "@signet/core";
 import { createHash } from "node:crypto";
-import { ftsShardTables, vecShardTables, activeVectorProjectionTable } from "@signet/core";
+import {
+	ftsShardTables,
+	vecShardTables,
+	activeVectorProjectionTable,
+	admittedVectorPartitions,
+	VectorAdmissionLimitError,
+} from "@signet/core";
 import type { MigrationDb } from "@signet/core";
 import type { ReadDb } from "./db-accessor";
 import { gatherProjectionRows } from "./umap-projection";
@@ -650,6 +656,17 @@ export function executeContentRead(
 		const parameters = request.op === "sources.import.export" ? [...request.parameters, offset] : request.parameters;
 		return definition.result === "all" ? statement.all(...parameters) : statement.get(...parameters);
 	}
+	if (request.op === "vector_partitions") {
+		try {
+			const admitted = admittedVectorPartitions(db, request.projection, request.scope, "embeddings");
+			return admitted === undefined
+				? null
+				: { table: admitted.table, partitions: admitted.ids.map((id) => ({ id, size: admitted.sizes.get(id) ?? 0 })) };
+		} catch (error) {
+			if (error instanceof VectorAdmissionLimitError) return { unavailable: true };
+			throw error;
+		}
+	}
 	if (request.op === "source_eligibility") {
 		const scoped = scopedContentDb(db, request.scope, ["memory_artifacts", "session_transcripts"]);
 		const agents = scoped
@@ -698,8 +715,41 @@ export function executeContentRead(
 		const limit = Math.max(1, Math.min(request.limit, 1000));
 		const extra = ` AND m.id!=? AND COALESCE(m.source_type,'')!='aggregate-recall'${request.type ? " AND m.type=?" : ""}`;
 		const extraArgs = [request.excludeId, ...(request.type ? [request.type] : [])];
+		let partitionedSearch = false;
 		try {
 			const projection = activeVectorProjectionTable(db);
+			const admitted = admittedVectorPartitions(db, projection, request.scope, "embeddings");
+			partitionedSearch = admitted !== undefined;
+			if (admitted) {
+				if (
+					[...admitted.sizes.values()].reduce((total, size) => total + size, 0) > 1048576 ||
+					admitted.groups.some(
+						(ids) => ids.reduce((total, id) => total + Math.min(admitted.sizes.get(id) ?? 0, limit), 0) > 4096,
+					)
+				)
+					throw new VectorAdmissionLimitError("vector_shard_scan_limit");
+				const candidates = admitted.ids.flatMap((partition) =>
+					db
+						.prepare(
+							`WITH eligible AS MATERIALIZED(SELECT json_array(s.embedding_id,s.generation) native_id FROM vector_shard_members s CROSS JOIN embeddings e ON e.id=s.embedding_id CROSS JOIN memories m ON m.id=e.source_id AND m.agent_id=e.agent_id WHERE s.partition_id=? AND s.projection=? AND ${live}${extra}),hits AS MATERIALIZED(SELECT id,distance FROM ${admitted.table} WHERE embedding MATCH ? AND k=? AND admission=? AND id IN(SELECT native_id FROM eligible)) SELECT e.source_id id,h.distance FROM hits h CROSS JOIN embeddings e ON e.id=json_extract(h.id,'$[0]') ORDER BY h.distance,e.source_id`,
+						)
+						.all(partition, projection, ...args, ...extraArgs, new Float32Array(request.vector), limit, partition),
+				);
+				const scores = new Map<string, number>();
+				for (const row of candidates) {
+					if (typeof row.id !== "string" || typeof row.distance !== "number")
+						throw new Error("invalid_vector_candidate");
+					scores.set(row.id, Math.max(scores.get(row.id) ?? 0, Math.max(0, 1 - row.distance)));
+				}
+				return {
+					results: [...scores]
+						.map(([id, score]) => ({ id, score }))
+						.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+						.slice(0, limit),
+					completeness: "complete",
+				};
+			}
+			if (request.scope.organizationMode) throw new VectorAdmissionLimitError("vector_shard_repair_pending");
 			const tables = vecShardTables(request.scope.compartments, db, projection);
 			if (!tables.length) throw new Error("Vector index unavailable");
 			const candidates = tables.flatMap((table) =>
@@ -719,6 +769,8 @@ export function executeContentRead(
 				completeness: "complete",
 			};
 		} catch (error) {
+			if (error instanceof VectorAdmissionLimitError || partitionedSearch || request.scope.organizationMode)
+				return { results: [], completeness: "unavailable" };
 			const maxScan = Math.max(1, Math.min(10000, Math.floor((4 * 1024 * 1024) / (request.vector.length * 4))));
 			const rows = db
 				.prepare(

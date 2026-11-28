@@ -764,6 +764,8 @@ export {
 	publishVectorAdmissionRepairInTx,
 	cancelVectorAdmissionRepairInTx,
 	repairVectorAdmissionStepInTx,
+	admittedVectorPartitions,
+	VectorAdmissionLimitError,
 } from "./compartment-shards";
 export {
 	ClassifiedDestinationError,
