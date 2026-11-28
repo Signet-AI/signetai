@@ -5,7 +5,7 @@ import type { DaemonFetchResult } from "./daemon.js";
 
 export type HookFetch = (<T>(
 	path: string,
-	options?: RequestInit & { timeout?: number },
+	options?: RequestInit & { timeout?: number; nativeHookEvent?: string },
 ) => Promise<DaemonFetchResult<T>>) & { readonly remote: boolean };
 export async function createHookFetch(harness: string): Promise<HookFetch> {
 	const registryKey = connectorRegistryKey(harness);
@@ -17,7 +17,7 @@ export async function createHookFetch(harness: string): Promise<HookFetch> {
 	});
 	const fetch = async <T>(
 		path: string,
-		options?: RequestInit & { timeout?: number },
+		options?: RequestInit & { timeout?: number; nativeHookEvent?: string },
 	): Promise<DaemonFetchResult<T>> => {
 		try {
 			let body: unknown = typeof options?.body === "string" ? JSON.parse(options.body) : undefined;
@@ -29,6 +29,7 @@ export async function createHookFetch(harness: string): Promise<HookFetch> {
 				body,
 				headers: Object.fromEntries(headers),
 				timeoutMs: options?.timeout,
+				nativeHookEvent: options?.nativeHookEvent,
 				signal: options?.signal ?? undefined,
 			});
 			return { ok: true, data };

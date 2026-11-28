@@ -1042,12 +1042,14 @@ function registerSessionEnd(app: Hono): void {
 			const upload = resolvedUpload?.kind === "upload" ? resolvedUpload : undefined;
 			const cachedUploadResult = resolvedUpload ? hookUploadResult(resolvedUpload) : null;
 			if (cachedUploadResult) return c.json(cachedUploadResult);
-			const conflict = skipConflictingSessionEnd(sessionKey, runtimePath, agentId);
+			const conflict = upload ? null : skipConflictingSessionEnd(sessionKey, runtimePath, agentId);
 			if (conflict) return c.json(conflict);
 			const transcriptPath = parseOptionalString(body.transcriptPath);
-			const duplicate = claimAutomaticSessionOrSkip(sessionKey, runtimePath, agentId, body.harness, "session-end", {
-				memoriesSaved: 0,
-			});
+			const duplicate = upload
+				? null
+				: claimAutomaticSessionOrSkip(sessionKey, runtimePath, agentId, body.harness, "session-end", {
+						memoriesSaved: 0,
+					});
 			if (duplicate && !upload) return c.json(duplicate);
 
 			if (sessionKey)
@@ -1061,6 +1063,7 @@ function registerSessionEnd(app: Hono): void {
 
 			try {
 				const result = await handleSessionEnd({ ...body, author: c.get("author") }, upload);
+				if (upload?.boundary === "turn") return c.json(result);
 				const wakeSince = requestStartedAt - SESSION_END_WAKE_GRACE_MS;
 				const woken = (): boolean =>
 					sessionKey !== undefined &&
@@ -1087,7 +1090,7 @@ function registerSessionEnd(app: Hono): void {
 				}
 				return c.json(result);
 			} catch (e) {
-				if (sessionKey) {
+				if (sessionKey && upload?.boundary !== "turn") {
 					releaseSession(sessionKey, agentId);
 					removeAgentPresence(sessionKey);
 				}

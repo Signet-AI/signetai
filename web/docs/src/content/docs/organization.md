@@ -240,6 +240,23 @@ The host-operation inventory is:
 
 The separately supervised `POST /api/org/operator/restart` remains remote-capable only after the restart owner verifies its own systemd or launchd supervisor. It never falls back to an unsupervised host command. Scoped operator repairs, embedding backfills, evidence uploads, and organization settings remain daemon-owned record operations, not a way to execute a host command.
 
+## Harness transcript capture
+
+Organization connectors read transcript files on the caller and send bytes, never host paths. Turn snapshots keep a session open; final snapshots close it. Acknowledged offsets and hashes are stored atomically per target, agent, and session. Later turns upload only new bytes. A changed base gets one full-snapshot retry; missing or corrupt caller state also sends a full snapshot. Lost acknowledgments resume the existing upload instead of duplicating evidence. Personal/local path payloads are unchanged.
+
+| Connector | Turn boundary | Final boundary |
+| --- | --- | --- |
+| Claude Code | `Stop` | `SessionEnd`, including `prompt_input_exit`, `clear`, `resume`, `logout`, `other`, and `bypass_permissions_disabled` |
+| Codex and Muse Code | `Stop` | Explicit Signet session shutdown; no verified native final callback |
+| Kimi | No separate supported stop hook | `SessionEnd` |
+| Hermes Agent | Existing live-turn recording | Real `on_session_end` callback, even without a textual reason |
+| OpenCode | `session.idle` | `session.deleted` |
+| OpenClaw | `agent_end` | Explicit Signet session shutdown; no verified native final callback |
+| Pi and Oh My Pi | Existing live prompt recording | Shutdown, switch, fork, or branch boundaries |
+| Forge, Gemini, Unreal | No lifecycle hook emitter | MCP-only integration; no invented lifecycle event |
+
+Snapshots are evidence, not automatic semantic claims. Prompt injection remains entity-based: Dreaming must derive supported claims before they appear as semantic context. Explicit recall can retrieve readable transcript evidence directly.
+
 ## Operator log feeds
 
 `signet logs` (also `signet daemon logs`) reads a bounded snapshot from the selected organization. Use `--follow` to stream new events; Ctrl-C cancels the request, releases the server subscription, and exits cleanly. `--lines` accepts 1–500 events (default 50); `--level` and `--category` filter the feed. `--json` returns one JSON snapshot, or newline-delimited JSON when following, starting with a `connected` record. A stream ends after at most 60 seconds; it does not reconnect automatically. Authentication and permission failures are returned without reading local log files or starting a daemon. JSON log output is organization-only; existing local text logging behavior is unchanged.

@@ -26,6 +26,20 @@ import unicodedata
 import uuid
 
 
+def native_hook_boundary(harness, event):
+    asset = Path(__file__).with_name("hook-lifecycle.json")
+    if not asset.is_file():
+        asset = Path(__file__).resolve().parents[4] / "libs/sdk/src/hook-lifecycle.json"
+    table = json.loads(asset.read_text(encoding="utf8"))
+    entry = table.get("connectors", {}).get(harness)
+    if not isinstance(entry, dict) or not entry.get("events"):
+        return None
+    boundary = entry["events"].get(event)
+    if boundary in ("turn", "final"):
+        return boundary
+    return "final" if event in table.get("canonicalFinalReasons", []) else None
+
+
 def _upload_state(value):
     if not isinstance(value,dict) or value.get("uploadId") is not None and (not isinstance(value.get("uploadId"),str) or not re.fullmatch(r"[a-f0-9-]{36}",value["uploadId"])) or any(type(value.get(k)) is not int for k in ("receivedBytes","totalBytes")) or not 0 <= value["receivedBytes"] <= value["totalBytes"] <= 64*1024**3 or value["totalBytes"] < 0 or not isinstance(value.get("sha256"),str) or not re.fullmatch(r"[a-f0-9]{64}",value["sha256"]) or not isinstance(value.get("fingerprint"),str) or len(value["fingerprint"]) > 200:
         raise ValueError("Invalid upload checkpoint")
@@ -1836,6 +1850,27 @@ class NodeTransport(SignetTransport):
         delivery = method.upper() == "POST" and path in self.delivery_paths
         if method.upper() == "POST" and path.split("?", 1)[0] in self.delivery_paths and not delivery:
             raise ValueError("Durable delivery scope must be in the JSON body")
+        native_event = options.pop("native_hook_event", None)
+        if self.target.remote and method.upper() == "POST" and path.startswith("/api/hooks/") and not path.startswith("/api/hooks/session-end/uploads") and isinstance(body, dict) and isinstance(body.get("harness"), str):
+            body = dict(body)
+            if body.get("agentId") in (None, ""):
+                agent = headers.get("x-signet-agent-id") or self.headers.get("x-signet-agent-id")
+                if not agent:
+                    identity = self._send("GET", "/api/auth/whoami", headers=headers, **options)
+                    credential = identity.get("credential") if isinstance(identity, dict) else None
+                    agents = identity.get("agents") if isinstance(identity, dict) else None
+                    agent = credential.get("agentId") if isinstance(credential, dict) else None
+                    if agent is None:
+                        agent = agents.get("defaultWrite") if isinstance(agents, dict) else None
+                if not isinstance(agent, str) or not agent:
+                    raise ValueError("Hook capture requires a resolved agent identity")
+                body["agentId"] = agent
+            if path == "/api/hooks/session-end":
+                boundary = native_hook_boundary(body.get("harness"), native_event or body.get("reason", ""))
+                if boundary:
+                    if body.get("boundary", boundary) != boundary:
+                        raise ValueError("Native hook boundary conflicts with the capture declaration")
+                    body["boundary"] = boundary
         if delivery:
             if set(headers) - {"idempotency-key"} - _DELIVERY_SCOPE_HEADERS:
                 raise ValueError("Durable delivery scope and provenance must be in the JSON body or fixed transport headers")

@@ -23,6 +23,16 @@ import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 const transpiler = new Bun.Transpiler({ target: "node", loader: "ts" });
+const lifecycle = await Bun.build({
+	entrypoints: [resolve(import.meta.dir, "src/hook-lifecycle.ts")],
+	outdir: output,
+	target: "node",
+});
+if (!lifecycle.success) throw new AggregateError(lifecycle.logs, "SDK hook lifecycle build failed");
+await writeFile(
+	join(output, "hook-lifecycle.json"),
+	await readFile(resolve(import.meta.dir, "src/hook-lifecycle.json")),
+);
 await mkdir(join(output, "node"), { recursive: true });
 await writeFile(
 	join(output, "node.js"),

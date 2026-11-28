@@ -58,7 +58,7 @@ export interface OutboxRequest {
 	readonly idempotencyKey?: string;
 	readonly headers?: Readonly<Record<string, string>>;
 }
-function snapshotRequest(request: OutboxRequest): OutboxRequest {
+export function snapshotRequest(request: OutboxRequest): OutboxRequest {
 	const encoded = JSON.stringify(request.body);
 	if (encoded === undefined) throw new TypeError("Outbox body must be JSON data");
 	if (Buffer.byteLength(encoded) > MAX_BYTES) throw new RangeError("Outbox entry exceeds 64 MiB");

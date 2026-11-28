@@ -18,6 +18,7 @@ export interface RequestControl {
 	readonly headers?: Readonly<Record<string, string>>;
 }
 export interface RequestOptions extends RequestControl {
+	readonly nativeHookEvent?: string;
 	readonly body?: unknown;
 	readonly rawBody?: Uint8Array;
 	readonly query?: Query;
