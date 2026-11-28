@@ -23,7 +23,13 @@ interface BlockedCapture {
 	readonly release: () => Promise<void>;
 }
 
-async function withBlockedCapture(harness: string, verify: (capture: BlockedCapture) => Promise<void>) {
+async function withBlockedCapture(
+	harness: string,
+	verify: (capture: BlockedCapture) => Promise<void>,
+	verifyTimeoutMs = 95_000,
+) {
+	const started = performance.now();
+	let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 	const daemon = await OrgDaemon.create();
 	let writer: FileHandle | undefined;
 	let release = async (): Promise<void> => undefined;
@@ -58,10 +64,14 @@ async function withBlockedCapture(harness: string, verify: (capture: BlockedCapt
 		assert.equal(await fifo.exited, 0, await new Response(fifo.stderr).text());
 		release = async () => {
 			if (!writer) return;
-			await rm(path);
-			await writeFile(path, prefix);
-			await writer.close();
+			const file = writer;
 			writer = undefined;
+			try {
+				await rm(path);
+				await writeFile(path, prefix);
+			} finally {
+				await file.close();
+			}
 		};
 		writer = await open(path, constants.O_RDWR | constants.O_NONBLOCK);
 		await writer.write(prefix);
@@ -76,6 +86,7 @@ async function withBlockedCapture(harness: string, verify: (capture: BlockedCapt
 			return reply;
 		});
 		requests.push(stopped);
+		void Promise.allSettled([stopped]);
 		await until(
 			async () => {
 				if (stoppedResult) throw new Error(`Stop settled before FIFO: ${JSON.stringify(stoppedResult.body)}`);
@@ -90,18 +101,26 @@ async function withBlockedCapture(harness: string, verify: (capture: BlockedCapt
 			"Stop capture holds the owned transcript lock",
 			5_000,
 		);
-		await verify({
-			daemon,
-			agentId: user.agentId,
-			sessionKey,
-			harness,
-			credential: issued.credential,
-			viewer: user.session,
-			path,
-			stopped,
-			requests,
-			release,
-		});
+		await Promise.race([
+			verify({
+				daemon,
+				agentId: user.agentId,
+				sessionKey,
+				harness,
+				credential: issued.credential,
+				viewer: user.session,
+				path,
+				stopped,
+				requests,
+				release,
+			}),
+			new Promise<never>((_resolve, reject) => {
+				deadlineTimer = setTimeout(
+					() => reject(new Error("Blocked capture fixture deadline exceeded")),
+					Math.min(verifyTimeoutMs, Math.max(0, 95_000 - (performance.now() - started))),
+				);
+			}),
+		]);
 	} catch (error) {
 		const diagnostic = `${daemon.stdout}\n${daemon.stderr}`
 			.split("\n")
@@ -110,10 +129,43 @@ async function withBlockedCapture(harness: string, verify: (capture: BlockedCapt
 			.replace(/[A-Za-z0-9_-]{24,}/g, "[REDACTED]");
 		throw new Error(`${error instanceof Error ? error.message : String(error)}\n${diagnostic}`, { cause: error });
 	} finally {
-		await release();
-		await Promise.allSettled(requests);
-		await daemon.dispose();
+		clearTimeout(deadlineTimer);
+		try {
+			await release();
+		} finally {
+			try {
+				await daemon.dispose();
+			} finally {
+				await Promise.allSettled(requests);
+			}
+		}
 	}
+}
+
+for (const mode of ["cleanup failure", "deadline"] as const) {
+	test(`blocked capture reaps its process group on ${mode}`, async () => {
+		let owned: OrgDaemon | undefined;
+		let pid: number | undefined;
+		try {
+			await assert.rejects(
+				withBlockedCapture(
+					"codex",
+					async (capture) => {
+						owned = capture.daemon;
+						pid = capture.daemon.child?.pid;
+						if (mode === "cleanup failure") await rm(capture.path);
+						else await Bun.sleep(100);
+					},
+					mode === "deadline" ? 25 : 95_000,
+				),
+			);
+			assert(owned && pid);
+			assert.equal(owned.child, undefined, "A cleanup failure must not skip process-group disposal");
+			assert(owned.lastStoppedPids.includes(pid));
+		} finally {
+			await owned?.dispose();
+		}
+	}, 120_000);
 }
 
 function stop(capture: BlockedCapture, message: string): Promise<Reply> {
@@ -124,6 +176,7 @@ function stop(capture: BlockedCapture, message: string): Promise<Reply> {
 		lastAssistantMessage: message,
 	});
 	capture.requests.push(reply);
+	void Promise.allSettled([reply]);
 	return reply;
 }
 

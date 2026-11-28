@@ -19,45 +19,47 @@ for (const runtime of ["typescript", "python"] as const) {
 		let pressure: "none" | "full" | "recover" = "none";
 		const pressureAttempts: number[] = [];
 		const declarations: { baseOffset: number; totalBytes: number }[] = [];
-		const proxy = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			async fetch(incoming) {
-				const url = new URL(incoming.url),
-					body = ["GET", "HEAD"].includes(incoming.method) ? undefined : new Uint8Array(await incoming.arrayBuffer());
-				if (url.pathname === "/api/hooks/session-end/uploads" && incoming.method === "POST" && body) {
-					const value = record(JSON.parse(new TextDecoder().decode(body)));
-					if (typeof value.baseOffset !== "number" || typeof value.totalBytes !== "number")
-						throw new Error("Missing snapshot declaration bounds");
-					declarations.push({ baseOffset: value.baseOffset, totalBytes: value.totalBytes });
-				}
-				if (incoming.method === "PATCH" && url.pathname.startsWith("/api/hooks/session-end/uploads/"))
-					bytes += body?.length ?? 0;
-				if (pressure !== "none" && incoming.method === "POST" && url.pathname === "/api/hooks/session-end") {
-					pressureAttempts.push(performance.now());
-					if (pressure === "full" || pressureAttempts.length <= 2)
-						return Response.json(
-							{ error: "Capture queue full", reason: "transcript_capture_queue_full", retryable: true },
-							{ status: 503, headers: { "Retry-After": "1" } },
-						);
-				}
-				const headers = new Headers(incoming.headers);
-				headers.delete("host");
-				const response = await fetch(`${daemon.origin}${url.pathname}${url.search}`, {
-					method: incoming.method,
-					headers,
-					body,
-					redirect: "manual",
-				});
-				if (loseAck && incoming.method === "POST" && url.pathname === "/api/hooks/session-end" && response.ok) {
-					loseAck = false;
-					await response.arrayBuffer();
-					return Response.json({ error: "Fixture dropped a committed acknowledgment" }, { status: 503 });
-				}
-				return response;
-			},
-		});
+		let stopProxy: (() => void) | undefined;
 		try {
+			const proxy = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				async fetch(incoming) {
+					const url = new URL(incoming.url),
+						body = ["GET", "HEAD"].includes(incoming.method) ? undefined : new Uint8Array(await incoming.arrayBuffer());
+					if (url.pathname === "/api/hooks/session-end/uploads" && incoming.method === "POST" && body) {
+						const value = record(JSON.parse(new TextDecoder().decode(body)));
+						if (typeof value.baseOffset !== "number" || typeof value.totalBytes !== "number")
+							throw new Error("Missing snapshot declaration bounds");
+						declarations.push({ baseOffset: value.baseOffset, totalBytes: value.totalBytes });
+					}
+					if (incoming.method === "PATCH" && url.pathname.startsWith("/api/hooks/session-end/uploads/"))
+						bytes += body?.length ?? 0;
+					if (pressure !== "none" && incoming.method === "POST" && url.pathname === "/api/hooks/session-end") {
+						pressureAttempts.push(performance.now());
+						if (pressure === "full" || pressureAttempts.length <= 2)
+							return Response.json(
+								{ error: "Capture queue full", reason: "transcript_capture_queue_full", retryable: true },
+								{ status: 503, headers: { "Retry-After": "1" } },
+							);
+					}
+					const headers = new Headers(incoming.headers);
+					headers.delete("host");
+					const response = await fetch(`${daemon.origin}${url.pathname}${url.search}`, {
+						method: incoming.method,
+						headers,
+						body,
+						redirect: "manual",
+					});
+					if (loseAck && incoming.method === "POST" && url.pathname === "/api/hooks/session-end" && response.ok) {
+						loseAck = false;
+						await response.arrayBuffer();
+						return Response.json({ error: "Fixture dropped a committed acknowledgment" }, { status: 503 });
+					}
+					return response;
+				},
+			});
+			stopProxy = () => proxy.stop(true);
 			const fixture = await Fixture.createIdentity(daemon),
 				user = fixture.user("alice");
 			const env = { HOME: join(daemon.root, "caller") };
@@ -253,8 +255,11 @@ for (const runtime of ["typescript", "python"] as const) {
 			assert.equal((await client().outbox.status()).pending, 0);
 			pressure = "none";
 		} finally {
-			proxy.stop(true);
-			await daemon.dispose();
+			try {
+				stopProxy?.();
+			} finally {
+				await daemon.dispose();
+			}
 		}
 	}, 180_000);
 }
