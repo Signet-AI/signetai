@@ -93,6 +93,8 @@ signet migrate-vectors --remove-zvec
 
 Run migrations against a backup and make sure the intended daemon/workspace is selected. `migrate-schema` is designed to be idempotent for supported legacy schemas. `migrate-vectors --dry-run` previews a vector migration before it changes data.
 
+`migrate-vectors` is offline maintenance: stop the workspace's daemon first. It holds the same workspace lock as the daemon and resumes bounded admission-partition repair from its saved checkpoint. An empty legacy vector table does not mean an organization workspace is unmigrated. Agent IDs, compartment IDs, and BLOB payloads are preserved; `--keep-blobs` remains accepted for compatibility. `--yes` confirms the repair without a prompt. `--remove-zvec` deletes the old file only after repair has been verified.
+
 ## Audit embedding coverage
 
 ```bash

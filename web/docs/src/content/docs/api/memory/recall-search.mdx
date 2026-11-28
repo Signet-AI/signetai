@@ -61,6 +61,10 @@ The daemon validates the request, then hands the search to the recall owner, a s
 
 The request process never opens the database. If the recall owner is unavailable or misses its deadline, the request fails; nothing runs the search elsewhere.
 
+In organization mode, keyword indexes are partitioned by agent, visibility, project, and effective classifications, just like vector admission. Unreadable memories, hints, transcripts, artifacts, and entities do not contribute to a caller's BM25 scores. Classification changes publish keyword and vector membership together. Local-mode keyword ranking is unchanged.
+
+The first organization-mode upgrade builds and verifies these derived indexes in resumable owner batches. Until verification finishes, recall can report `partial: true` with `degradation: "fts_incomplete"` and use bounded lexical fallback; it never searches a shared legacy keyword index for an organization caller.
+
 ## POST /api/memory/recall
 
 Runs hybrid recall for one query and returns ranked memories.
@@ -332,7 +336,7 @@ Each result has:
 
 - `vectorCompleteness`
 
-  `complete`, `recent-window`, or `unavailable`.
+  `complete`, `recent-window`, or `unavailable`. Source-chunk vectors use the same read-admitted partitions as memory vectors. Internal source-vector query and work counters are not included in public recall responses.
 
 - `partial`, `degradation`
 

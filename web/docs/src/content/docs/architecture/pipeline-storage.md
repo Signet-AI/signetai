@@ -266,8 +266,9 @@ implementation.
 Signet uses SQLite in WAL mode. Migrations are numbered sequentially under
 `platform/core/src/migrations/`, run in order, and recorded in
 `schema_migrations` with checksum and timing data in
-`schema_migrations_audit`. The latest migration is `187-write-provenance.ts`.
-It backfills cold-memory ownership and classification provenance and partitions transcript import identity by compartment.
+`schema_migrations_audit`. The latest migration is `188-fts-admission-shards.ts`.
+It adds keyword shard metadata and resumable repair markers without rebuilding keyword indexes during the schema upgrade.
+Migration 187 backfills cold-memory ownership and classification provenance and partitions transcript import identity by compartment.
 
 New evidence inherits its agent, session, and source classifications before
 indexing. A principal must be able to read the destination compartment to write

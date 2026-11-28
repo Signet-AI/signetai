@@ -1,7 +1,12 @@
 import { createRequire } from "node:module";
 import { DEFAULT_HYBRID_ALPHA } from "./constants";
-import { selectShardTables, admittedVectorPartitions, VectorAdmissionLimitError } from "./compartment-shards";
-import { readScopeSql, type ReadScope } from "./read-scope";
+import {
+	selectShardTables,
+	admittedVectorPartitions,
+	VectorAdmissionLimitError,
+	ftsShardTables,
+} from "./compartment-shards";
+import { readScopeSql, usesAdmissionShards, type ReadScope } from "./read-scope";
 import { redactCredentials } from "./credential-detection";
 import type { Memory } from "./types";
 let native: typeof import("@signet/native") | null = null;
@@ -642,9 +647,11 @@ export function keywordSearch(
 	if (match === null) return [];
 	if (!readScope) throw new Error("readScope is required for keyword search");
 	const scope = readScopeSql("m", readScope);
-	const names = shardNames ?? searchShardNames(db, readScope);
+	const tables = usesAdmissionShards(readScope)
+		? ftsShardTables("memories_fts", readScope, db)
+		: selectedSearchTables("memories_fts", readScope, shardNames ?? searchShardNames(db, readScope));
 	const candidates: Array<{ id: string; raw: number }> = [];
-	for (const table of selectedSearchTables("memories_fts", readScope, names)) {
+	for (const table of tables) {
 		const rows = db
 			.prepare(`SELECT m.id,bm25(${table}) AS raw_score FROM ${table}
 			JOIN memories m ON ${table}.rowid=m.rowid WHERE ${table} MATCH ?${scope.sql}
@@ -666,7 +673,7 @@ export function hybridSearch(
 	options: HybridSearchOptions,
 ): SearchResult[] {
 	if (!options?.readScope) throw new Error("readScope is required for hybrid search");
-	const shardNames = searchShardNames(db, options.readScope);
+	const shardNames = usesAdmissionShards(options.readScope) ? [] : searchShardNames(db, options.readScope);
 	const alpha = options.alpha ?? DEFAULT_HYBRID_ALPHA;
 	const limit = options?.limit ?? 10;
 	const topK = options?.topK ?? 50;

@@ -40,6 +40,31 @@ test("legacy admission metadata schedules bounded recall-flag repair", () => {
 	}
 });
 
+test("partial legacy stores keep their payload and repair progress", () => {
+	const db = new Database(":memory:");
+	try {
+		db.exec(
+			"CREATE TABLE embeddings_staging(id TEXT PRIMARY KEY,vector BLOB);INSERT INTO embeddings_staging VALUES('partial',X'01020304')",
+		);
+		up(db);
+		db.exec(
+			"UPDATE vector_shard_repairs SET cursor='saved-page' WHERE projection='vec_embeddings_staging';ALTER TABLE vector_shard_keys DROP COLUMN recall_kind;ALTER TABLE vector_shard_repairs DROP COLUMN last_generation",
+		);
+		up(db);
+		const schema = db.query("SELECT name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();
+		up(db);
+		expect(db.query("SELECT name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()).toEqual(
+			schema,
+		);
+		expect(
+			db.query("SELECT phase,cursor FROM vector_shard_repairs WHERE projection='vec_embeddings_staging'").get(),
+		).toEqual({ phase: "pending", cursor: "saved-page" });
+		expect(db.query("SELECT hex(vector) payload FROM embeddings_staging").get()).toEqual({ payload: "01020304" });
+	} finally {
+		db.close();
+	}
+});
+
 test("legacy vector payloads remain untouched with a resumable repair marker", () => {
 	const db = new Database(":memory:");
 	try {

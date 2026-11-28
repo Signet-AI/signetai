@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { type ReadScope, readScopeSql, redactCredentials } from "@signet/core";
+import { type ReadScope, readScopeSql, redactCredentials, usesAdmissionShards } from "@signet/core";
 import { yieldEvery } from "./async-yield";
 import type { DbOwnerClient } from "./db-owner-client";
 import { getDbOwner } from "./db-owner-runtime";
@@ -234,6 +234,11 @@ async function readableMemoryFtsTables(
 	scope: ReadScope,
 	options: { readonly operation: string; readonly lane: "read"; readonly deadlineMs: number },
 ): Promise<string[]> {
+	if (usesAdmissionShards(scope))
+		return await owner.submit<string[]>(
+			{ kind: "content_read", request: { op: "shards", base: "memories_fts", scope } },
+			{ ...options, estimatedWorkUnits: 1 },
+		).result;
 	const base = "memories_fts";
 	const readable = scope.compartments === "all" ? null : new Set(scope.compartments);
 	const rows = await ownerReadAll(

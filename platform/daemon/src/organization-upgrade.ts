@@ -1,3 +1,6 @@
+import { repairFtsAdmissionThroughOwner } from "./embedding-projection";
+import { getDbAccessor } from "./db-accessor";
+import { getDbOwnerForAccessor } from "./db-owner-runtime";
 import { setTimeout as wait } from "node:timers/promises";
 import { logger } from "./logger";
 import type { Principal } from "./auth/principal";
@@ -65,6 +68,7 @@ function dispatchUpgrade(): void {
 		});
 }
 async function runUpgrades(signal: AbortSignal): Promise<void> {
+	await repairFtsAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()), signal);
 	while (!signal.aborted) {
 		requested = false;
 		const pending = await operatorRequest<readonly { id: string }[]>({

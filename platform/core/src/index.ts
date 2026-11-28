@@ -372,6 +372,7 @@ export {
 	isReadScope,
 	localAllReadScope,
 	requireReadScope,
+	usesAdmissionShards,
 } from "./read-scope";
 export type { ReadScope, AgentReach } from "./read-scope";
 export {
@@ -747,6 +748,14 @@ export {
 	type CompartmentWriteScope,
 	ensureCompartmentShards,
 	ftsShardTables,
+	FTS_BASES,
+	type FtsBase,
+	withFtsAdmissionWrites,
+	prepareFtsAdmissionWriter,
+	repairFtsAdmissionStepInTx,
+	prepareFtsAdmissionFenceInTx,
+	publishFtsAdmissionFenceInTx,
+	cancelFtsAdmissionFenceInTx,
 	selectShardTables,
 	vecShardTables,
 	vectorShardSwapStatements,
@@ -764,6 +773,8 @@ export {
 	publishVectorAdmissionRepairInTx,
 	cancelVectorAdmissionRepairInTx,
 	repairVectorAdmissionStepInTx,
+	admittedVectorPartitions,
+	VectorAdmissionLimitError,
 } from "./compartment-shards";
 export {
 	ClassifiedDestinationError,

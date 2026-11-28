@@ -47,6 +47,9 @@ export function requireReadScope<T>(value: T): T & ReadScope {
 	if (!isReadScope(value)) throw new Error("read scope required");
 	return value;
 }
+export function usesAdmissionShards(scope: ReadScope): boolean {
+	return scope.organizationMode === true || scope.inFlightUserId !== undefined;
+}
 export function localAllReadScope(reach: AgentReach): ReadScope {
 	if (!validReach(reach)) throw new Error("read scope required");
 	return { reach, compartments: "all", projects: null };
@@ -123,6 +126,10 @@ export function classificationLabelsForJobsSql(alias: string, field: string): st
 	const jobs = `${identifier(alias)}.${identifier(field)}`;
 	const j = "_vector_classification_job";
 	return `(CASE WHEN ${jobs}='[]' THEN '[]' ELSE (SELECT json_group_array(classification_id) FROM (SELECT DISTINCT ${jobValue(j, "id")} classification_id FROM org_jobs ${j} WHERE ${activeClassificationSql(j)} AND ${j}.id IN (SELECT value FROM json_each(${jobs})) ORDER BY classification_id)) END)`;
+}
+export function readAdmissionKeySql(alias: string): string {
+	const row = identifier(alias);
+	return `json_array(${row}.agent_id,${row}.visibility,${row}.project,${row}.compartment_id,${row}.embedding_compartment_id,json(${classificationLabelsForJobsSql(row, "in_flight_jobs")}))`;
 }
 export function readScopeSql(
 	alias: string,

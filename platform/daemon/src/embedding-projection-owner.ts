@@ -3,6 +3,7 @@ import {
 	syncEmbeddingCompartment,
 	resetCompartmentVectorShards,
 	repairVectorAdmissionStepInTx,
+	repairFtsAdmissionStepInTx,
 	activeVectorSearchTables,
 	type MigrationDb,
 } from "@signet/core";
@@ -32,6 +33,7 @@ export function executeEmbeddingProjectionInTx(
 ): EmbeddingProjectionResult {
 	if (request.repair) {
 		if (request.ids.length !== 0 || request.resetDimensions !== undefined) throw new Error("invalid_repair_request");
+		if (request.ftsBase !== undefined) return repairFtsAdmissionStepInTx(db, request.ftsBase);
 		const active = activeVectorSearchTables(db);
 		const store =
 			request.projection === active.projection

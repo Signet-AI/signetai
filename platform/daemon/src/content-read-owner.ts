@@ -7,11 +7,19 @@ import { buildMemoryTimeline } from "./memory-timeline";
 import { buildForgetCandidatesWhere } from "./memory-forget-read";
 import { classificationsForWrite } from "@signet/core";
 import { createHash } from "node:crypto";
-import { ftsShardTables, vecShardTables, activeVectorProjectionTable } from "@signet/core";
+import {
+	ftsShardTables,
+	vecShardTables,
+	activeVectorProjectionTable,
+	admittedVectorPartitions,
+	VectorAdmissionLimitError,
+} from "@signet/core";
 import type { MigrationDb } from "@signet/core";
 import type { ReadDb } from "./db-accessor";
 import { gatherProjectionRows } from "./umap-projection";
-import type { ContentReadRequest } from "./content-read";
+import type { ContentReadRequest, SourceVectorCandidateOutcome, SourceVectorCandidateRow } from "./content-read";
+import { attempt } from "@signet/core";
+import { buildMemorySearchFilterClause, currentMemorySql } from "./memory-search-filters";
 import { DB_OWNER_MAX_RESULT_BYTES } from "./db-owner-protocol";
 import { inFlightClassificationSql, readScopeSql, type ReadScope } from "./read-scope";
 import { exportSourceSnapshotInDb } from "./source-snapshots";
@@ -504,7 +512,7 @@ export function executeContentRead(
 		}
 		if (req.query.trim()) {
 			try {
-				const tables = ftsShardTables("memories_fts", request.scope.compartments, db);
+				const tables = ftsShardTables("memories_fts", request.scope, db);
 				const args: unknown[] = [];
 				const branches = tables.map((table) => {
 					args.push(req.query, ...filter.args, ...scopeArgs);
@@ -650,6 +658,111 @@ export function executeContentRead(
 		const parameters = request.op === "sources.import.export" ? [...request.parameters, offset] : request.parameters;
 		return definition.result === "all" ? statement.all(...parameters) : statement.get(...parameters);
 	}
+	if (request.op === "source_vector_candidates") {
+		if (
+			!Number.isSafeInteger(request.limit) ||
+			request.limit < 1 ||
+			request.limit > 4096 ||
+			!Number.isSafeInteger(request.bodyByteLimit) ||
+			request.bodyByteLimit < 1 ||
+			request.bodyByteLimit > 65536 ||
+			!Number.isSafeInteger(request.workUnitLimit) ||
+			request.workUnitLimit < 1 ||
+			request.workUnitLimit > 10000 ||
+			request.vector.length < 1 ||
+			request.vector.length > 65536 ||
+			request.vector.some((value) => !Number.isFinite(value)) ||
+			request.excludedSourceIds.length > 4096 ||
+			request.excludedSourceIds.some((id) => id.length > 4096)
+		)
+			throw new Error("source_vector_admission_limit");
+		db.exec("SAVEPOINT source_vector_candidates");
+		try {
+			const admitted = admittedVectorPartitions(db, request.projection, request.scope, "embeddings");
+			if (!admitted) return null;
+			if (
+				[...admitted.sizes.values()].reduce((total, size) => total + size, 0) > 1048576 ||
+				admitted.groups.some(
+					(ids) => ids.reduce((total, id) => total + Math.min(admitted.sizes.get(id) ?? 0, request.limit), 0) > 4096,
+				)
+			)
+				throw new VectorAdmissionLimitError("vector_shard_scan_limit");
+			const rows: SourceVectorCandidateRow[] = [];
+			const result = { rows, indexedQueries: 0, workUnits: 0, budgetLimited: false };
+			if (request.scope.projects !== null) return result;
+			const predicate = readScopeSql("e", request.scope, {
+				visibility: null,
+				memory: "source_id",
+				session: null,
+				source: "source_id",
+			});
+			const eligible = `e.source_type IN ('source_chunk','source_obsidian_chunk')${predicate.sql} AND length(CAST(e.chunk_text AS BLOB))<=? AND e.source_id NOT IN(SELECT value FROM json_each(?))`;
+			const eligibleArgs = [...predicate.args, request.bodyByteLimit, JSON.stringify(request.excludedSourceIds)];
+			for (const partition of admitted.ids) {
+				const size = admitted.sizes.get(partition);
+				if (size === undefined) throw new VectorAdmissionLimitError("vector_shard_invalid_metadata");
+				let requested = Math.min(size, request.limit * 4, 4096);
+				let prefiltered = false;
+				for (;;) {
+					check();
+					if (result.workUnits + requested > request.workUnitLimit) {
+						result.budgetLimited = true;
+						return result satisfies SourceVectorCandidateOutcome;
+					}
+					result.indexedQueries++;
+					result.workUnits += requested;
+					const candidates = prefiltered
+						? db
+								.prepare(
+									`WITH eligible AS MATERIALIZED(SELECT json_array(s.embedding_id,s.generation) native_id FROM vector_shard_members s CROSS JOIN embeddings e ON e.id=s.embedding_id WHERE s.partition_id=? AND s.projection=? AND ${eligible}),hits AS MATERIALIZED(SELECT id,distance FROM ${admitted.table} WHERE embedding MATCH ? AND k=? AND admission=? AND id IN(SELECT native_id FROM eligible)) SELECT e.id,e.source_id,e.source_type,e.created_at,h.distance FROM hits h CROSS JOIN embeddings e ON e.id=json_extract(h.id,'$[0]') ORDER BY h.distance,e.id`,
+								)
+								.all(
+									partition,
+									request.projection,
+									...eligibleArgs,
+									new Float32Array(request.vector),
+									requested,
+									partition,
+								)
+						: db
+								.prepare(
+									`WITH hits AS MATERIALIZED(SELECT id,distance FROM ${admitted.table} WHERE embedding MATCH ? AND k=? AND admission=?) SELECT e.id,e.source_id,e.source_type,e.created_at,h.distance FROM hits h CROSS JOIN embeddings e ON e.id=json_extract(h.id,'$[0]') WHERE ${eligible} ORDER BY h.distance,e.id LIMIT ?`,
+								)
+								.all(new Float32Array(request.vector), requested, partition, ...eligibleArgs, request.limit);
+					if (prefiltered || candidates.length >= request.limit || requested >= size) {
+						for (const candidate of candidates) {
+							if (
+								typeof candidate.id !== "string" ||
+								typeof candidate.source_id !== "string" ||
+								typeof candidate.source_type !== "string" ||
+								typeof candidate.created_at !== "string" ||
+								typeof candidate.distance !== "number"
+							)
+								throw new Error("invalid_source_vector_candidate");
+							rows.push({
+								id: candidate.id,
+								source_id: candidate.source_id,
+								source_type: candidate.source_type,
+								created_at: candidate.created_at,
+								distance: candidate.distance,
+							});
+						}
+						break;
+					}
+					if (candidates.length * 2 < request.limit || requested >= 4096) {
+						prefiltered = true;
+						requested = Math.min(request.limit, 4096);
+					} else requested = Math.min(size, requested * 2, 4096);
+				}
+			}
+			return result satisfies SourceVectorCandidateOutcome;
+		} catch (error) {
+			if (error instanceof VectorAdmissionLimitError) return { unavailable: true };
+			throw error;
+		} finally {
+			db.exec("RELEASE source_vector_candidates");
+		}
+	}
 	if (request.op === "source_eligibility") {
 		const scoped = scopedContentDb(db, request.scope, ["memory_artifacts", "session_transcripts"]);
 		const agents = scoped
@@ -698,8 +811,42 @@ export function executeContentRead(
 		const limit = Math.max(1, Math.min(request.limit, 1000));
 		const extra = ` AND m.id!=? AND COALESCE(m.source_type,'')!='aggregate-recall'${request.type ? " AND m.type=?" : ""}`;
 		const extraArgs = [request.excludeId, ...(request.type ? [request.type] : [])];
+		let partitionedSearch = false;
+		db.exec("SAVEPOINT similar_vector_read");
 		try {
 			const projection = activeVectorProjectionTable(db);
+			const admitted = admittedVectorPartitions(db, projection, request.scope, "embeddings");
+			partitionedSearch = admitted !== undefined;
+			if (admitted) {
+				if (
+					[...admitted.sizes.values()].reduce((total, size) => total + size, 0) > 1048576 ||
+					admitted.groups.some(
+						(ids) => ids.reduce((total, id) => total + Math.min(admitted.sizes.get(id) ?? 0, limit), 0) > 4096,
+					)
+				)
+					throw new VectorAdmissionLimitError("vector_shard_scan_limit");
+				const candidates = admitted.ids.flatMap((partition) =>
+					db
+						.prepare(
+							`WITH eligible AS MATERIALIZED(SELECT json_array(s.embedding_id,s.generation) native_id FROM vector_shard_members s CROSS JOIN embeddings e ON e.id=s.embedding_id CROSS JOIN memories m ON m.id=e.source_id AND m.agent_id=e.agent_id WHERE s.partition_id=? AND s.projection=? AND ${live}${extra}),hits AS MATERIALIZED(SELECT id,distance FROM ${admitted.table} WHERE embedding MATCH ? AND k=? AND admission=? AND id IN(SELECT native_id FROM eligible)) SELECT e.source_id id,h.distance FROM hits h CROSS JOIN embeddings e ON e.id=json_extract(h.id,'$[0]') ORDER BY h.distance,e.source_id`,
+						)
+						.all(partition, projection, ...args, ...extraArgs, new Float32Array(request.vector), limit, partition),
+				);
+				const scores = new Map<string, number>();
+				for (const row of candidates) {
+					if (typeof row.id !== "string" || typeof row.distance !== "number")
+						throw new Error("invalid_vector_candidate");
+					scores.set(row.id, Math.max(scores.get(row.id) ?? 0, Math.max(0, 1 - row.distance)));
+				}
+				return {
+					results: [...scores]
+						.map(([id, score]) => ({ id, score }))
+						.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+						.slice(0, limit),
+					completeness: "complete",
+				};
+			}
+			if (request.scope.organizationMode) throw new VectorAdmissionLimitError("vector_shard_repair_pending");
 			const tables = vecShardTables(request.scope.compartments, db, projection);
 			if (!tables.length) throw new Error("Vector index unavailable");
 			const candidates = tables.flatMap((table) =>
@@ -719,6 +866,8 @@ export function executeContentRead(
 				completeness: "complete",
 			};
 		} catch (error) {
+			if (error instanceof VectorAdmissionLimitError || partitionedSearch || request.scope.organizationMode)
+				return { results: [], completeness: "unavailable" };
 			const maxScan = Math.max(1, Math.min(10000, Math.floor((4 * 1024 * 1024) / (request.vector.length * 4))));
 			const rows = db
 				.prepare(
@@ -753,6 +902,8 @@ export function executeContentRead(
 				method: "scoped-cosine",
 				indexUnavailable: error instanceof Error,
 			};
+		} finally {
+			db.exec("RELEASE similar_vector_read");
 		}
 	}
 	if (request.op === "summary_expand")
@@ -761,7 +912,70 @@ export function executeContentRead(
 			includeTranscript: request.includeTranscript,
 			transcriptCharLimit: request.transcriptCharLimit,
 		});
-	if (request.op === "shards") return ftsShardTables(request.base, request.scope.compartments, db);
+	if (request.op === "fts_candidates") {
+		if (
+			(request.family !== "memory" && request.family !== "hint" && request.family !== "combined") ||
+			typeof request.match !== "string" ||
+			!Number.isSafeInteger(request.limit) ||
+			request.limit < 1 ||
+			request.limit > 4096
+		)
+			throw new Error("keyword_admission_limit");
+		db.exec("SAVEPOINT keyword_candidates");
+		try {
+			if (request.family === "combined") {
+				const memories = executeContentRead(db, { ...request, family: "memory" }, check);
+				const hints =
+					request.includeHints === true
+						? attempt(() => executeContentRead(db, { ...request, family: "hint" }, check))
+						: [];
+				check();
+				return { memories, hints: hints ?? [], hintsUnavailable: hints === undefined };
+			}
+			const base = request.family === "memory" ? "memories_fts" : "memory_hints_fts";
+			const tables = ftsShardTables(base, request.scope, db);
+			const filter = buildMemorySearchFilterClause({ ...request.filters, readScope: request.scope });
+			const child = readScopeSql(
+				"h",
+				{ ...request.scope, projects: null, reach: { kind: "all" } },
+				{ visibility: null, memory: "memory_id", source: null, session: null },
+			);
+			const statement = (table: string) =>
+				request.family === "memory"
+					? `SELECT m.id, bm25(${table}) AS raw_score FROM ${table} CROSS JOIN memories m ON ${table}.rowid=m.rowid WHERE ${table} MATCH ? ${currentMemorySql("m")} ${filter.sql} ORDER BY raw_score LIMIT ?`
+					: `SELECT h.memory_id AS id,h.hint AS hint,bm25(${table}) AS raw_score FROM ${table} CROSS JOIN memory_hints h ON ${table}.rowid=h.rowid CROSS JOIN memories m ON m.id=h.memory_id WHERE ${table} MATCH ? AND h.agent_id=m.agent_id ${child.sql} ${currentMemorySql("m")} ${filter.sql} ORDER BY raw_score LIMIT ?`;
+			const parameters = [
+				request.match,
+				...(request.family === "hint" ? child.args : []),
+				...filter.args,
+				request.limit,
+			];
+			const single = tables[0];
+			if (tables.length === 1 && single !== undefined) {
+				check();
+				return db.prepare(statement(single)).all(...parameters);
+			}
+			const result: Record<string, unknown>[] = [];
+			for (let offset = 0; offset < tables.length; offset += 256) {
+				check();
+				const batch = tables.slice(offset, offset + 256);
+				const sql =
+					batch
+						.map((table, index) => `SELECT shard.*,${index} AS _fts_ordinal FROM (${statement(table)}) shard`)
+						.join(" UNION ALL ") + " ORDER BY raw_score,_fts_ordinal LIMIT ?";
+				const rows = db.prepare(sql).all(...batch.flatMap(() => parameters), request.limit);
+				for (const { _fts_ordinal, ...row } of rows) result.push(row);
+			}
+			const score = (row: Record<string, unknown>) => {
+				if (typeof row.raw_score !== "number") throw new Error("invalid_keyword_score");
+				return row.raw_score;
+			};
+			return result.sort((a, b) => score(a) - score(b)).slice(0, request.limit);
+		} finally {
+			db.exec("RELEASE keyword_candidates");
+		}
+	}
+	if (request.op === "shards") return ftsShardTables(request.base, request.scope, db);
 	if (request.op === "documents") {
 		const documentTable = request.localGlobal
 			? "(SELECT raw.*, 'global' AS read_visibility FROM documents raw)"
@@ -839,7 +1053,7 @@ export function executeContentRead(
 				.map((word) => `"${word.replaceAll('"', '""')}"`)
 				.join(" OR ");
 			if (!query) return [];
-			const tables = ftsShardTables("session_transcripts_fts", request.scope.compartments, db);
+			const tables = ftsShardTables("session_transcripts_fts", request.scope, db);
 			const args: unknown[] = [];
 			const branches = tables.map((table) => {
 				args.push(query, ...predicate.args, ...keys, ...excludes);

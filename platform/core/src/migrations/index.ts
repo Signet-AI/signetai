@@ -182,7 +182,6 @@ import { up as dreamingEvidenceLeases } from "./179-dreaming-evidence-leases";
 import { up as keySessionBinding, artifacts as keySessionBindingArtifacts } from "./181-key-session-binding";
 import { up as hookTranscriptUploads, artifacts as hookTranscriptUploadArtifacts } from "./180-hook-transcript-uploads";
 import { up as importClassification, artifacts as importClassificationArtifacts } from "./182-import-classification";
-import { up as writeProvenance, artifacts as writeProvenanceArtifacts } from "./187-write-provenance";
 import { up as legacyChildScope, artifacts as legacyChildScopeArtifacts } from "./183-legacy-child-scope";
 import { up as credentialAuthority, artifacts as credentialAuthorityArtifacts } from "./184-credential-authority";
 import {
@@ -193,6 +192,8 @@ import {
 	up as vectorAdmissionShards,
 	artifacts as vectorAdmissionShardsArtifacts,
 } from "./186-vector-admission-shards";
+import { up as writeProvenance, artifacts as writeProvenanceArtifacts } from "./187-write-provenance";
+import { up as ftsAdmissionShards, artifacts as ftsAdmissionShardsArtifacts } from "./188-fts-admission-shards";
 import type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
 
 export type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
@@ -1773,6 +1774,7 @@ export const MIGRATIONS: readonly Migration[] = [
 		artifacts: vectorAdmissionShardsArtifacts,
 	},
 	{ version: 187, name: "write-provenance", up: writeProvenance, artifacts: writeProvenanceArtifacts },
+	{ version: 188, name: "fts-admission-shards", up: ftsAdmissionShards, artifacts: ftsAdmissionShardsArtifacts },
 ];
 function checksum(m: Migration): string {
 	let h = 0;

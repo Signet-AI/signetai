@@ -17,6 +17,31 @@ function fixture() {
 	return db;
 }
 
+test("organization diagnostics cannot distinguish hidden admission shards from absent shards", async () => {
+	const db = fixture();
+	const remote: ReadScope = { ...scope, organizationMode: true };
+	try {
+		const snapshot = async () => {
+			const { generatedAt: _generatedAt, ...value } = await readDatabaseSchemaAsync(db, remote);
+			return value;
+		};
+		const before = await snapshot();
+		db.exec(
+			"CREATE VIRTUAL TABLE memories_fts__admission_999 USING fts5(content);INSERT INTO memories_fts__admission_999 VALUES('private index body')",
+		);
+		expect(await snapshot()).toEqual(before);
+		expect(await readTableSampleAsync(db, "memories_fts__admission_999", 10, 0, remote)).toEqual({
+			error: "unknown table",
+			status: 404,
+		});
+		expect(
+			(await readDatabaseSchemaAsync(db)).tables.some((table) => table.name === "memories_fts__admission_999"),
+		).toBe(true);
+	} finally {
+		db.close();
+	}
+});
+
 test("queue diagnostics scope counts and oldest ids before limits without shared cache", async () => {
 	const db = fixture();
 	try {
