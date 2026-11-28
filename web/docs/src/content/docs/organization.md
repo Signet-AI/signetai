@@ -244,16 +244,24 @@ The separately supervised `POST /api/org/operator/restart` remains remote-capabl
 
 Organization connectors read transcript files on the caller and send bytes, never host paths. Turn snapshots keep a session open; final snapshots close it. Acknowledged offsets and hashes are stored atomically per target, agent, and session. Later turns upload only new bytes. A changed base gets one full-snapshot retry; missing or corrupt caller state also sends a full snapshot. Lost acknowledgments resume the existing upload instead of duplicating evidence. Personal/local path payloads are unchanged.
 
-| Connector | Turn boundary | Final boundary |
-| --- | --- | --- |
-| Claude Code | `Stop` | `SessionEnd`, including `prompt_input_exit`, `clear`, `resume`, `logout`, `other`, and `bypass_permissions_disabled` |
-| Codex and Muse Code | `Stop` | Explicit Signet session shutdown; no verified native final callback |
-| Kimi | No separate supported stop hook | `SessionEnd` |
-| Hermes Agent | Existing live-turn recording | Real `on_session_end` callback, even without a textual reason |
-| OpenCode | `session.idle` | `session.deleted` |
-| OpenClaw | `agent_end` | Explicit Signet session shutdown; no verified native final callback |
-| Pi and Oh My Pi | Existing live prompt recording | Shutdown, switch, fork, or branch boundaries |
-| Forge, Gemini, Unreal | No lifecycle hook emitter | MCP-only integration; no invented lifecycle event |
+Each integration owns its event mapping. Shared capture code applies the supplied mapping without importing another harness's lifecycle data. Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-session-sweep` for lifecycle-capable connectors; these are not claims of native callbacks.
+
+| Connector | CLI session-end event | Turn boundary | Final boundary |
+| --- | --- | --- | --- |
+| Claude Code (`claude-code`) | `SessionEnd` | `Stop` | `SessionEnd`, `prompt_input_exit`, `clear`, `resume`, `logout`, `other`, `bypass_permissions_disabled` |
+| Codex (`codex`) | `Stop` | `Stop` | Explicit Signet final reasons only |
+| Muse Code (`muse-code`) | `Stop` | `Stop` | Explicit Signet final reasons only |
+| Kimi (`kimi`) | `SessionEnd` | None | `SessionEnd` |
+| Hermes Agent (`hermes-agent`) | `on_session_end` | Existing live-turn recording | `on_session_end`, even without a textual reason |
+| OpenCode (`opencode`) | None | `session.idle` | `session.deleted` |
+| OpenClaw (`openclaw`) | None | `agent_end` | Explicit Signet final reasons only |
+| Pi (`pi`) | None | Existing live prompt recording | `session_shutdown`, `session_switch`, `session_fork` |
+| Oh My Pi (`oh-my-pi`) | None | Existing live prompt recording | `session_shutdown`, `session_switch`, `session_fork`, `session_branch` |
+| Forge (`forge`) | None | No lifecycle hook emitter | None |
+| Gemini (`gemini`) | None | No lifecycle hook emitter | None |
+| Unreal (`unreal`) | None | No lifecycle hook emitter | None |
+
+Pi's switch/fork handling captures the old session as final before refreshing the destination session. Those event names remain compatibility inputs for older Pi releases; current upstream emits `session_shutdown` before replacing the session runtime. Oh My Pi's switch/branch callbacks capture the previous session file after replacement; `session_branch` is not a Pi event. Its `session_fork` mapping remains a compatibility input. Codex, Muse Code, and OpenClaw have no verified native final callback; explicit Signet finalization remains available.
 
 Snapshots are evidence, not automatic semantic claims. Prompt injection remains entity-based: Dreaming must derive supported claims before they appear as semantic context. Explicit recall can retrieve readable transcript evidence directly.
 

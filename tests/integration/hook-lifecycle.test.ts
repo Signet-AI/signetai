@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import type { HookLifecycleMapping } from "../../libs/sdk/src/hook-lifecycle.js";
 import { nativeHookBoundary as applyBoundary } from "../../libs/sdk/src/hook-lifecycle.js";
 import { hookLifecycleMappings, nativeSessionEndEvent } from "../../surfaces/cli/src/lib/hook-lifecycle.js";
 
@@ -10,6 +13,48 @@ function nativeHookBoundary(harness: string, event: string) {
 }
 
 describe("native hook lifecycle contracts", () => {
+	test("every integration mapping matches the published boundary table", async () => {
+		const root = resolve(import.meta.dir, "../..");
+		const docs = await readFile(resolve(root, "web/docs/src/content/docs/organization.md"), "utf8");
+		const codes = (text: string) => Array.from(text.matchAll(/`([^`]+)`/g), (match) => match[1] ?? "");
+		const reasons = docs.match(/Explicit Signet final reasons are (.+?) for lifecycle-capable connectors/);
+		expect(reasons).not.toBeNull();
+		const finalReasons = codes(reasons?.[1] ?? "");
+		expect(finalReasons.length).toBeGreaterThan(0);
+		const documented: Record<string, HookLifecycleMapping> = {};
+		const table = docs
+			.split("| Connector | CLI session-end event | Turn boundary | Final boundary |")[1]
+			?.split("\n\n")[0];
+		expect(table).toBeDefined();
+		for (const line of (table ?? "").split("\n")) {
+			if (!line.startsWith("| ")) continue;
+			const [name = "", cli = "", turns = "", finals = ""] = line
+				.split("|")
+				.slice(1)
+				.map((cell) => cell.trim());
+			const harness = codes(name)[0];
+			if (!harness) continue;
+			const events: Record<string, string> = {};
+			for (const event of codes(turns)) events[event] = "turn";
+			for (const event of codes(finals)) events[event] = "final";
+			if (Object.keys(events).length > 0) {
+				for (const event of finalReasons) events[event] = "final";
+			}
+			expect(Object.hasOwn(documented, harness)).toBe(false);
+			documented[harness] = { sessionEndEvent: codes(cli)[0] ?? null, events };
+		}
+		const discovered: Record<string, HookLifecycleMapping> = {};
+		for await (const file of new Bun.Glob("integrations/**/hook-lifecycle.ts").scan({ cwd: root })) {
+			const harness = file.split("/")[1];
+			if (!harness) throw new Error(`Missing integration owner: ${file}`);
+			expect(Object.hasOwn(discovered, harness)).toBe(false);
+			const module = await import(resolve(root, file));
+			discovered[harness] = module.hookLifecycle;
+		}
+		expect(Object.keys(discovered).length).toBeGreaterThan(0);
+		expect(discovered).toEqual(documented);
+		expect(hookLifecycleMappings).toEqual(discovered);
+	});
 	test("turn stops never finalize sessions", () => {
 		for (const harness of ["claude-code", "codex", "muse-code"]) {
 			expect(nativeHookBoundary(harness, "Stop")).toBe("turn");
