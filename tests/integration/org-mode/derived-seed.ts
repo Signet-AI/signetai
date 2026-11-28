@@ -8,6 +8,7 @@ import {
 	loadSourcesConfig,
 	saveSourcesConfig,
 	findSqliteVecExtension,
+	syncEmbeddingCompartment,
 } from "../../../platform/core/dist/index";
 import { record, text } from "./http";
 
@@ -178,6 +179,7 @@ export function seedDerived(input: DerivedSeed) {
 			...input.publicMemoryIds.map((memoryId, index) => ({ memoryId, index, label: null })),
 			...input.hiddenMemoryIds.map((memoryId, index) => ({ memoryId, index, label: compartment })),
 		];
+		const embeddingIds: string[] = [];
 		for (const { index, memoryId, label } of rows) {
 			if (label === null && input.generation > 0) continue;
 			const embeddingId = `org-read-vector-${label === null ? "public" : "hidden"}-${index}`;
@@ -185,8 +187,9 @@ export function seedDerived(input: DerivedSeed) {
 			vector[0] = label === null && index > 0 ? 0.9 + index / 100 : 1;
 			vector[1] = label === null && index > 0 ? 0.45 - index / 100 : (input.generation + 1) / 1000;
 			const bytes = Buffer.from(vector.buffer);
+
 			db.query(
-				"INSERT OR REPLACE INTO embeddings (id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id) VALUES (?,?,?,?,'memory',?,?,?,?,?)",
+				"INSERT INTO embeddings (id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id) VALUES (?,?,?,?,'memory',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET content_hash=excluded.content_hash,vector=excluded.vector,dimensions=excluded.dimensions,source_type=excluded.source_type,source_id=excluded.source_id,chunk_text=excluded.chunk_text,created_at=excluded.created_at,agent_id=excluded.agent_id,compartment_id=excluded.compartment_id",
 			).run(
 				embeddingId,
 				createHash("sha256").update(`${embeddingId}-${input.generation}`).digest("hex"),
@@ -200,9 +203,16 @@ export function seedDerived(input: DerivedSeed) {
 					: input.agentId,
 				label,
 			);
-			const table = label === null ? "vec_embeddings" : `vec_embeddings__c${label}`;
-			db.query(`DELETE FROM ${table} WHERE id=?`).run(embeddingId);
-			db.query(`INSERT INTO ${table} (id,embedding) VALUES (?,?)`).run(embeddingId, bytes);
+			embeddingIds.push(embeddingId);
+		}
+		for (const embeddingId of embeddingIds) {
+			syncEmbeddingCompartment(db, "embeddings", embeddingId, "vec_embeddings");
+			assert(
+				db
+					.query("SELECT 1 FROM vector_shard_members WHERE projection='vec_embeddings' AND embedding_id=?")
+					.get(embeddingId),
+				"Offline vector seed must publish canonical admission membership",
+			);
 		}
 	})();
 	db.close();
