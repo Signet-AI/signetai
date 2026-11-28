@@ -136,6 +136,20 @@ test("A21 replaces a rewritten transcript after a base mismatch", async () => {
 			await snapshot(daemon, user.connector, user.agentId, session, "turn", "", original),
 			"initial snapshot",
 		);
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				if (response.status !== 200 || record(response.body).content !== original) return false;
+				assert.equal(record(response.body).completedAt, null, "A completed turn capture must not finalize the session");
+				return true;
+			},
+			"original open snapshot is durably indexed before rewriting",
+			60_000,
+		);
 		const rejected = await snapshot(daemon, user.connector, user.agentId, session, "turn", rewritten, "");
 		assert.equal(rejected.status, 409);
 		assert.equal(record(rejected.body).reason, "transcript_base_mismatch");

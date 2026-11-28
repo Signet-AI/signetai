@@ -48,9 +48,10 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 		source_size_bytes: number | null;
 		source_mtime_ms: number | null;
 		completed_at: string | null;
+		ended_at: string | null;
 	}>(
 		db,
-		`SELECT id, status, source_sha256, source_size_bytes, source_mtime_ms, completed_at FROM transcript_capture_jobs WHERE agent_id = ? AND source_identity = ? ORDER BY created_at ASC LIMIT 1`,
+		`SELECT id, status, source_sha256, source_size_bytes, source_mtime_ms, completed_at, ended_at FROM transcript_capture_jobs WHERE agent_id = ? AND source_identity = ? ORDER BY created_at ASC LIMIT 1`,
 	).get(input.agentId, sourceIdentity);
 	resolvedId = scalarString(existing?.id) ?? id;
 	const sameGeneration =
@@ -77,7 +78,8 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 	) {
 		throw new TranscriptCaptureBacklogFullError(MAX_INLINE_CAPTURE_TOTAL_BYTES);
 	}
-	const preservedCompletedAt = source ? scalarString(existing?.completed_at) : null;
+	const preservedCompletedAt =
+		source && (!input.upload || existing?.ended_at !== null) ? scalarString(existing?.completed_at) : null;
 
 	if (existing?.id) {
 		db.prepare(

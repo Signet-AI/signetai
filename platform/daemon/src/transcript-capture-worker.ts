@@ -431,6 +431,7 @@ async function processTranscriptCaptureJob(
 		return captureResult(await writeCaptureAudit(basePath, job, resolved), resolved);
 	}
 	const sourceBacked = Boolean(job.transcriptPath);
+	const uploadedSnapshot = job.transcriptPath?.startsWith("signet-upload:") ?? false;
 	const indexedTranscript = await writeCanonicalTranscriptFromSnapshot({
 		basePath,
 		agentId: job.agentId,
@@ -443,6 +444,7 @@ async function processTranscriptCaptureJob(
 		capturedAt: job.capturedAt,
 		transcriptPath: job.transcriptPath ?? undefined,
 		preserveExistingSession: resolved.sessionCompleted || job.previouslyCompleted,
+		replaceSourceSnapshot: uploadedSnapshot,
 	});
 	if (indexedTranscript === null) {
 		throw new CanonicalTranscriptMismatchError(
@@ -468,7 +470,10 @@ async function processTranscriptCaptureJob(
 			job.agentId,
 			job.endedAt ?? job.capturedAt,
 			dbAccessor,
-			{ completedAt: job.endedAt ?? job.capturedAt, preserveExistingContent: true },
+			{
+				completedAt: job.endedAt ?? (uploadedSnapshot ? undefined : job.capturedAt),
+				preserveExistingContent: !uploadedSnapshot,
+			},
 		);
 	}
 	if (sourceBacked && job.sessionKey && (!resolved.sessionCompleted || job.previouslyCompleted)) {
@@ -480,7 +485,10 @@ async function processTranscriptCaptureJob(
 			job.agentId,
 			job.endedAt ?? job.capturedAt,
 			dbAccessor,
-			{ completedAt: job.endedAt ?? job.capturedAt, preserveExistingContent: true },
+			{
+				completedAt: job.endedAt ?? (uploadedSnapshot ? undefined : job.capturedAt),
+				preserveExistingContent: !uploadedSnapshot,
+			},
 		);
 	}
 	await indexCanonicalTranscriptJsonl({

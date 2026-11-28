@@ -15,6 +15,7 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 	readonly capturedAt?: string;
 	readonly transcriptPath?: string;
 	readonly preserveExistingSession?: boolean;
+	readonly replaceSourceSnapshot?: boolean;
 }): Promise<string | null> {
 	const capturedAt = params.capturedAt;
 	if (!params.transcriptPath) await ensureCanonicalTranscriptHistory(params.basePath, params.agentId);
@@ -31,6 +32,7 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 			sourceFormat: params.rawTranscript ? inferTranscriptSourceFormat(params.rawTranscript) : "normalized",
 			sourcePath: params.transcriptPath,
 			preserveExistingSession: params.preserveExistingSession,
+			replaceSourceSnapshot: params.replaceSourceSnapshot,
 			transcript: stripInternalMemoryContext(params.transcript),
 			rawTranscript: params.rawTranscript,
 		},
