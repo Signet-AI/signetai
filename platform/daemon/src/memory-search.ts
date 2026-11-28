@@ -1,3 +1,4 @@
+import { usesAdmissionShards } from "@signet/core";
 import { createHash } from "node:crypto";
 import { recallAgentId } from "./memory-search-filters";
 import { cachedRecallShardNames, withRecallShardCatalogue } from "./recall-shard-catalogue";
@@ -183,11 +184,22 @@ async function readShardCatalogue(
 export async function ownerFtsShardTables(
 	owner: DbOwnerClient,
 	base: RecallFtsBase,
-	compartments: ReadScope["compartments"],
+	scope: ReadScope,
 	workloadClass: "foreground" | "maintenance" = "foreground",
 ): Promise<string[]> {
-	if (compartments !== "all" && compartments.length === 0) return [base];
-	return selectShardTables(await readShardCatalogue(owner, workloadClass), compartments).filter(
+	if (usesAdmissionShards(scope))
+		return await owner.submit<string[]>(
+			{ kind: "content_read", request: { op: "shards", base, scope } },
+			{
+				operation: "memory-search.fts-admission",
+				lane: "read",
+				workloadClass,
+				deadlineMs: 5000,
+				estimatedWorkUnits: 1,
+			},
+		).result;
+	if (scope.compartments !== "all" && scope.compartments.length === 0) return [base];
+	return selectShardTables(await readShardCatalogue(owner, workloadClass), scope.compartments).filter(
 		(name) => name === base || name.startsWith(`${base}__c`),
 	);
 }
@@ -622,12 +634,12 @@ async function mergeShardRows<Row>(
 async function readShardedFts<Row extends { readonly raw_score: number }>(
 	owner: DbOwnerClient,
 	base: RecallFtsBase,
-	compartments: ReadScope["compartments"],
+	scope: ReadScope,
 	limit: number,
 	read: (table: string) => Promise<ReadonlyArray<Row>>,
 ): Promise<Row[]> {
-	const tables = await ownerFtsShardTables(owner, base, compartments);
-	if (tables.length === 0) throw new Error(`no such table: ${base}`);
+	const tables = await ownerFtsShardTables(owner, base, scope);
+	if (tables.length === 0) return [];
 	return await mergeShardRows(tables, limit, read, (left, right) => left.raw_score - right.raw_score);
 }
 
@@ -1765,8 +1777,8 @@ async function readTranscriptEvidenceRows(
 	if (remainingMs <= 0) throw new Error("Transcript evidence read exceeded its deadline");
 	const dates = dateBoundsSql("COALESCE(ma.started_at, ma.captured_at)", dateBounds);
 	const artifact = scopedRowSql("ma", scope, ARTIFACT_COLUMNS);
-	const tables = await ownerFtsShardTables(owner, "memory_artifacts_fts", scope.compartments, workloadClass);
-	if (tables.length === 0) throw new Error("no such table: memory_artifacts_fts");
+	const tables = await ownerFtsShardTables(owner, "memory_artifacts_fts", scope, workloadClass);
+	if (tables.length === 0) return [];
 	return await mergeShardRows(
 		tables,
 		fetchLimit,
@@ -1992,7 +2004,7 @@ async function buildNativeArtifactRecallHits(
 
 	try {
 		const owner = await recallOwner(execution);
-		const tables = await ownerFtsShardTables(owner, "memory_artifacts_fts", scopes.owned.compartments);
+		const tables = await ownerFtsShardTables(owner, "memory_artifacts_fts", scopes.owned);
 		if (tables.length === 0) return [];
 		const artifact = scopedRowSql("ma", scopes.owned, ARTIFACT_COLUMNS);
 		const artifactLimit = Math.max(2, Math.min(50, params.limit ?? 10) + existingSourceIds.size);
@@ -2220,7 +2232,7 @@ async function scopedHybridRecall(
 	const minScore = cfg.search.min_score;
 	const filter = buildFilterClause(params);
 	const scopes = recallScopes(params);
-	const shardCompartments = scopes.memory.compartments;
+	const keywordReadScope = scopes.memory;
 	const needsPostFilter = params.scope !== undefined || !!params.project || !!params.agentId || !!params.readScope;
 	const timings = createRecallTimingCollector();
 	let lexicalSearchPartial = false;
@@ -2621,7 +2633,7 @@ async function scopedHybridRecall(
 				ftsRows = await readShardedFts(
 					owner,
 					"memories_fts",
-					shardCompartments,
+					keywordReadScope,
 					cfg.search.top_k,
 					async (table) =>
 						await ownerReadAll<{ id: string; raw_score: number }>(
@@ -2699,7 +2711,7 @@ async function scopedHybridRecall(
 				const rows = await readShardedFts(
 					owner,
 					"memory_hints_fts",
-					shardCompartments,
+					keywordReadScope,
 					cfg.search.top_k,
 					async (table) =>
 						await ownerReadAll<{ id: string; hint: string; raw_score: number }>(

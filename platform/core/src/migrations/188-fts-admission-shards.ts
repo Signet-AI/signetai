@@ -13,7 +13,14 @@ const tables = {
 };
 export const artifacts: MigrationArtifacts = {
 	tables: Object.keys(tables),
-	indexes: ["idx_fts_shard_keys_admission", "idx_fts_shard_members_partition", "idx_fts_shard_members_row"],
+	indexes: [
+		"idx_fts_shard_keys_admission",
+		"idx_fts_shard_keys_agent",
+		"idx_fts_shard_keys_fingerprint",
+		"idx_fts_shard_keys_retired",
+		"idx_fts_shard_members_partition",
+		"idx_fts_shard_members_row",
+	],
 };
 export function up(db: MigrationDb): void {
 	for (const [name, definition] of Object.entries(tables)) db.exec(`CREATE TABLE IF NOT EXISTS ${name}(${definition})`);
@@ -22,6 +29,9 @@ export function up(db: MigrationDb): void {
 	);
 	db.exec("CREATE INDEX IF NOT EXISTS idx_fts_shard_members_partition ON fts_shard_members(partition_id,rowid)");
 	db.exec("CREATE INDEX IF NOT EXISTS idx_fts_shard_members_row ON fts_shard_members(base,rowid,generation)");
+	db.exec("CREATE INDEX IF NOT EXISTS idx_fts_shard_keys_agent ON fts_shard_keys(base,agent_id,id)");
+	db.exec("CREATE INDEX IF NOT EXISTS idx_fts_shard_keys_fingerprint ON fts_shard_keys(base,fingerprint,generation)");
+	db.exec("CREATE INDEX IF NOT EXISTS idx_fts_shard_keys_retired ON fts_shard_keys(base,retired_generation,id)");
 	for (const base of [
 		"memories_fts",
 		"memory_hints_fts",

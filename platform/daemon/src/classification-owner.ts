@@ -4,6 +4,9 @@ import {
 	attempt,
 	syncEmbeddingCompartment,
 	beginVectorAdmissionRepairInTx,
+	prepareFtsAdmissionFenceInTx,
+	publishFtsAdmissionFenceInTx,
+	cancelFtsAdmissionFenceInTx,
 	stepVectorAdmissionRepairInTx,
 	publishVectorAdmissionRepairInTx,
 	cancelVectorAdmissionRepairInTx,
@@ -1044,12 +1047,16 @@ function prepareClassificationFenceInTx(db: MigrationDb, jobId: string, deadline
 				if (result.phase !== "prepared") prepared = false;
 			}
 		}
+		const fts = prepareFtsAdmissionFenceInTx(db, jobId, remaining, deadline);
+		remaining -= fts.updated;
+		prepared = prepared && fts.prepared;
 		if (prepared) {
 			for (const root of roots) {
 				if (root.projection !== "vec_embeddings" && root.projection !== "vec_embeddings_staging")
 					throw new Error("vector_projection_binding_invalid");
 				publishVectorAdmissionRepairInTx(db, root.projection, jobId);
 			}
+			publishFtsAdmissionFenceInTx(db, jobId);
 			if (roots.length === 0)
 				db.prepare("UPDATE org_jobs SET kind='classify' WHERE id=? AND kind='classify-preparing'").run(jobId);
 			return true;
@@ -1068,7 +1075,7 @@ function executeCancellation(db: MigrationDb, jobId: string): unknown {
 		if (job.status === "cancelled") return { done: true, reversal: null };
 		const progress = z.object({ reversal: z.string().nullable() }).parse(JSON.parse(String(job.progress_json)));
 		const roots = db.prepare("SELECT projection FROM vector_shard_repairs WHERE job_id=? LIMIT 3").all(jobId);
-		let done = true;
+		let done = cancelFtsAdmissionFenceInTx(db, jobId);
 		for (const root of roots) {
 			if (root.projection !== "vec_embeddings" && root.projection !== "vec_embeddings_staging")
 				throw Error("vector_projection_binding_invalid");

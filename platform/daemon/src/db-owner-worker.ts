@@ -25,6 +25,7 @@ import {
 	resolveWorkspaceLayout,
 	vectorSearchWithMetadata,
 	bindVectorAdmissionWriters,
+	withFtsAdmissionWrites,
 } from "@signet/core";
 import { removeAgentInTx } from "./agent-removal";
 import type { ReadDb, WriteDb } from "./db-accessor";
@@ -239,6 +240,7 @@ export function runDbOwnerWorker(): void {
 		const vecExtension = findSqliteVecExtension();
 		if (vecExtension !== null && loadSqliteVecIfAvailable(db, vecExtension))
 			bindVectorAdmissionWriters(db, activeVectorSearchTables(db), false);
+		db = withFtsAdmissionWrites(db);
 		installAuthorityEpoch();
 		installHeadInvalidation();
 	} catch (error) {
@@ -1413,6 +1415,7 @@ export function runDbOwnerWorker(): void {
 		}
 		if (job.request.kind === "initialize") {
 			const value = await executeInitialization(job.request.agentsDir, context);
+			db = withFtsAdmissionWrites(db);
 			installAuthorityEpoch();
 			installHeadInvalidation();
 			return value;

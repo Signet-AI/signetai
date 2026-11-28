@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { arch, platform } from "node:process";
 import { fileURLToPath } from "node:url";
 import { execFileSyncHidden } from "./child-process";
-import { compartmentForWrite } from "./compartment-shards";
+import { compartmentForWrite, withFtsAdmissionWrites } from "./compartment-shards";
 import { isDaemonDerivedMemorySourceType } from "./memory-provenance";
 import { runMigrations } from "./migrations/index";
 import { configureEvidencePurgeConnection } from "./migrations/177-classifications";
@@ -224,6 +224,7 @@ export class Database {
 		}
 		configureEvidencePurgeConnection(this.getDb());
 		runMigrations(this.getDb());
+		if (!this.options?.readonly) this.db = withFtsAdmissionWrites(this.getDb());
 	}
 	private getDb(): SQLiteDatabase {
 		if (this.db === null) {

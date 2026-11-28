@@ -23,6 +23,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
 	activeVectorProjectionTable,
+	withFtsAdmissionWrites,
 	configureEvidencePurgeConnection,
 	createMemoriesFts,
 	findSqliteVecExtension,
@@ -2088,7 +2089,11 @@ function yieldToEventLoop(): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function createAccessor(writeConn: SqliteDatabase): RuntimeDbAccessor {
+function createAccessor(rawWriteConn: SqliteDatabase): RuntimeDbAccessor {
+	const writeConn = withFtsAdmissionWrites(rawWriteConn);
+	const release = connectionStatementOwners.get(rawWriteConn);
+	if (!release) throw new Error("SQLite statement owner is missing");
+	connectionStatementOwners.set(writeConn, release);
 	let closed = false;
 	let writeDraining = false;
 	let writeActive = false;

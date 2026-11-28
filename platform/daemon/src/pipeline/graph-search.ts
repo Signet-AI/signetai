@@ -1,3 +1,4 @@
+import { usesAdmissionShards } from "@signet/core";
 import { cachedRecallShardNames } from "../recall-shard-catalogue";
 import type { DbOwnerClient } from "../db-owner-client";
 import { ownerReadAll } from "../db-owner-sql";
@@ -155,8 +156,9 @@ export async function getGraphBoostIdsViaOwner(
 
 		let entityIds: string[] = [];
 		try {
-			const shards =
-				scope.compartments !== "all" && scope.compartments.length === 0
+			const shards = usesAdmissionShards(scope)
+				? []
+				: scope.compartments !== "all" && scope.compartments.length === 0
 					? ["entities_fts"]
 					: await cachedRecallShardNames(async () =>
 							(
@@ -170,7 +172,12 @@ export async function getGraphBoostIdsViaOwner(
 						);
 			const fts = tokens.join(" OR ");
 			const rows: object[] = [];
-			const tables = entityFtsTablesFromNames(shards, scope);
+			const tables = usesAdmissionShards(scope)
+				? await owner.submit<string[]>(
+						{ kind: "content_read", request: { op: "shards", base: "entities_fts", scope } },
+						options("memory-search.graph-boost.fts-admission"),
+					).result
+				: entityFtsTablesFromNames(shards, scope);
 			if (tables.length === 0) throw new Error("Entity FTS unavailable");
 			for (const table of tables) {
 				rows.push(

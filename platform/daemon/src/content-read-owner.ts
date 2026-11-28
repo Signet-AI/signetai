@@ -510,7 +510,7 @@ export function executeContentRead(
 		}
 		if (req.query.trim()) {
 			try {
-				const tables = ftsShardTables("memories_fts", request.scope.compartments, db);
+				const tables = ftsShardTables("memories_fts", request.scope, db);
 				const args: unknown[] = [];
 				const branches = tables.map((table) => {
 					args.push(req.query, ...filter.args, ...scopeArgs);
@@ -910,7 +910,7 @@ export function executeContentRead(
 			includeTranscript: request.includeTranscript,
 			transcriptCharLimit: request.transcriptCharLimit,
 		});
-	if (request.op === "shards") return ftsShardTables(request.base, request.scope.compartments, db);
+	if (request.op === "shards") return ftsShardTables(request.base, request.scope, db);
 	if (request.op === "documents") {
 		const documentTable = request.localGlobal
 			? "(SELECT raw.*, 'global' AS read_visibility FROM documents raw)"
@@ -988,7 +988,7 @@ export function executeContentRead(
 				.map((word) => `"${word.replaceAll('"', '""')}"`)
 				.join(" OR ");
 			if (!query) return [];
-			const tables = ftsShardTables("session_transcripts_fts", request.scope.compartments, db);
+			const tables = ftsShardTables("session_transcripts_fts", request.scope, db);
 			const args: unknown[] = [];
 			const branches = tables.map((table) => {
 				args.push(query, ...predicate.args, ...keys, ...excludes);

@@ -1,4 +1,4 @@
-import { selectShardTables } from "@signet/core";
+import { selectShardTables, ftsShardTables, usesAdmissionShards } from "@signet/core";
 import { yieldEvery } from "../async-yield";
 import type { DbOwnerClient } from "../db-owner-client";
 import { ownerReadAll } from "../db-owner-sql";
@@ -119,6 +119,7 @@ export function memoryReadScopeSql(alias: string, scope: ReadScope): ScopeSql {
 }
 
 export function entityFtsTablesFromNames(names: readonly string[], scope: ReadScope): string[] {
+	if (usesAdmissionShards(scope)) throw new Error("FTS admission requires the shard owner");
 	return selectShardTables(
 		names.filter((name) => name === "entities_fts" || name.startsWith("entities_fts__c")),
 		scope.compartments,
@@ -126,6 +127,21 @@ export function entityFtsTablesFromNames(names: readonly string[], scope: ReadSc
 }
 
 export function entityFtsTablesFromDb(db: TraversalReadDb, scope: ReadScope): string[] {
+	if (usesAdmissionShards(scope))
+		return ftsShardTables("entities_fts", scope, {
+			prepare(sql) {
+				return {
+					all(...args: unknown[]) {
+						return db
+							.prepare(sql)
+							.all(...args)
+							.flatMap((row) =>
+								typeof row === "object" && row !== null ? [Object.fromEntries(Object.entries(row))] : [],
+							);
+					},
+				};
+			},
+		});
 	if (scope.compartments !== "all" && scope.compartments.length === 0) return ["entities_fts"];
 	const rows = db
 		.prepare(
@@ -551,7 +567,7 @@ export async function resolveFocalEntitiesViaOwner(
 		const scope = requireReadScope(signals.readScope);
 		const entity = entityReadScope(scope);
 		const names =
-			scope.compartments !== "all" && scope.compartments.length === 0
+			usesAdmissionShards(scope) || (scope.compartments !== "all" && scope.compartments.length === 0)
 				? (
 						await readAll<{ readonly name: string }>(
 							"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('entities','entity_aspects','entity_attributes','entity_dependencies','entities_fts')",
@@ -624,7 +640,18 @@ export async function resolveFocalEntitiesViaOwner(
 				try {
 					const fts = tokens.join(" OR ");
 					const queryRows: unknown[] = [];
-					for (const table of entityFtsTablesFromNames([...tableNames], scope)) {
+					const tables = usesAdmissionShards(scope)
+						? await owner.submit<string[]>(
+								{ kind: "content_read", request: { op: "shards", base: "entities_fts", scope } },
+								{
+									operation: "session-start.graph-focal.fts-admission",
+									lane: "read",
+									deadlineMs: Math.max(1, (signals.deadlineAt ?? Date.now() + 5000) - Date.now()),
+									estimatedWorkUnits: 1,
+								},
+							).result
+						: entityFtsTablesFromNames([...tableNames], scope);
+					for (const table of tables) {
 						queryRows.push(
 							...(await readAll<object>(
 								entityFtsStatement(table, entity),

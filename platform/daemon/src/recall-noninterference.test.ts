@@ -1,11 +1,12 @@
 import { getSyncDbAccessor } from "../legacy-sync/db-accessor-sync";
-import { expect, test } from "bun:test";
+import { expect, test, beforeAll, afterAll } from "bun:test";
 import { compartmentFor, ensureCompartmentShards } from "@signet/core";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classify } from "./classifications";
 import { closeDbAccessor, initDbAccessor } from "./db-accessor";
+import { repairFtsAdmissionThroughOwner } from "./embedding-projection";
 import { ensureEmbeddingIndexState } from "./embedding-index-state";
 import { getDbOwner } from "./db-owner-runtime";
 import { constructContextBlocksViaOwner } from "./pipeline/context-construction";
@@ -17,6 +18,21 @@ import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "./native-memory-constants";
 import { resolveReadScope, type ReadScope } from "./read-scope";
 
 const timestamp = "2026-11-25T12:00:00.000Z";
+const keywordTemplate = mkdtempSync(join(tmpdir(), "keyword-schema-"));
+beforeAll(async () => {
+	const previous = process.env.SIGNET_PATH;
+	process.env.SIGNET_PATH = keywordTemplate;
+	try {
+		mkdirSync(join(keywordTemplate, "memory"));
+		writeFileSync(join(keywordTemplate, "agent.yaml"), "name: Golden\nembedding:\n  provider: none\n");
+		initDbAccessor(join(keywordTemplate, "memory", "memories.db"));
+	} finally {
+		await closeDbAccessor();
+		if (previous === undefined) delete process.env.SIGNET_PATH;
+		else process.env.SIGNET_PATH = previous;
+	}
+});
+afterAll(() => rmSync(keywordTemplate, { recursive: true, force: true }));
 
 async function keywordObservation(hidden = 0, organizationMode = false) {
 	const agentId = organizationMode ? "alice-agent" : "default";
@@ -26,6 +42,7 @@ async function keywordObservation(hidden = 0, organizationMode = false) {
 	try {
 		mkdirSync(join(dir, "memory"));
 		writeFileSync(join(dir, "agent.yaml"), "name: Golden\nembedding:\n  provider: none\n");
+		copyFileSync(join(keywordTemplate, "memory", "memories.db"), join(dir, "memory", "memories.db"));
 		initDbAccessor(join(dir, "memory", "memories.db"));
 		const raw = loadMemoryConfig(dir);
 		const config = {
@@ -58,6 +75,7 @@ async function keywordObservation(hidden = 0, organizationMode = false) {
 			for (let index = 0; index < hidden; index++)
 				insert.run(`H${index}`, `alpha private ${index}`, "bob-agent", timestamp, timestamp);
 		});
+		if (organizationMode) await repairFtsAdmissionThroughOwner(await getDbOwner());
 		setFtsIndexIncomplete(false);
 		const response = await hybridRecall(
 			{
@@ -70,6 +88,8 @@ async function keywordObservation(hidden = 0, organizationMode = false) {
 			config,
 			async () => null,
 		);
+		expect(response.meta.partial).not.toBe(true);
+		expect(response.meta.degradation).not.toBe("fts_incomplete");
 		return {
 			method: response.method,
 			results: response.results.map(({ id, score, source }) => ({ id, score, source })),
@@ -215,16 +235,27 @@ test("hybrid recall and prompt injection cannot observe hidden corpus mutations"
 			ensureEmbeddingIndexState(db, config.embedding);
 		});
 		seed("visible", null);
+		await repairFtsAdmissionThroughOwner(await getDbOwner());
+		setFtsIndexIncomplete(false);
 		const outsider = await resolveReadScope(
 			{ reach: { kind: "own", agentId: "default" }, projects: null },
 			{ local: false, userId: "alice", groupIds: [] },
 		);
-		const recall = async (readScope: ReadScope) => {
+		const keywordConfig = {
+			...config,
+			pipelineV2: { ...config.pipelineV2, graph: { ...config.pipelineV2.graph, enabled: false } },
+			search: { ...config.search, temporal_prior_enabled: false },
+		};
+		const recall = async (readScope: ReadScope, keywordOnly = false) => {
 			const response = await hybridRecall(
 				{ query: "Atlas deployment pipeline", limit: 10, agentId: "default", readScope, trackRecallAccess: false },
-				config,
-				async () => Array.from(vector),
+				keywordOnly ? keywordConfig : config,
+				async () => (keywordOnly ? null : Array.from(vector)),
 			);
+			if (keywordOnly) {
+				expect(response.method).toBe("keyword");
+				expect(response.meta.partial).not.toBe(true);
+			}
 			return {
 				...response,
 				results: response.results.map((row) =>
@@ -265,7 +296,12 @@ test("hybrid recall and prompt injection cannot observe hidden corpus mutations"
 				true,
 				outsider,
 			);
-		const before = { recall: await recall(outsider), prompt: await prompt(outsider), constructed: await constructed() };
+		const before = {
+			recall: await recall(outsider),
+			keyword: await recall(outsider, true),
+			prompt: await prompt(outsider),
+			constructed: await constructed(),
+		};
 		expect(before.recall.results.map((r) => r.id)).toContain("visible-memory");
 		expect(before.prompt.inject).toContain("visible");
 		const compartment = getSyncDbAccessor().withWriteTx((db) => {
@@ -277,6 +313,7 @@ test("hybrid recall and prompt injection cannot observe hidden corpus mutations"
 		seed("hidden", compartment);
 		const snapshot = async () => ({
 			recall: await recall(outsider),
+			keyword: await recall(outsider, true),
 			prompt: await prompt(outsider),
 			constructed: await constructed(),
 		});

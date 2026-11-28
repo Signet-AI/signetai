@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { ftsShardTables, readScopeSql, requireReadScope, type ReadScope } from "@signet/core";
+import { ftsShardTables, readScopeSql, requireReadScope, usesAdmissionShards, type ReadScope } from "@signet/core";
 
 const TYPE_HINTS: ReadonlyArray<readonly [string, string]> = [
 	["prefer", "preference"],
@@ -47,9 +47,9 @@ export function isDuplicate(db: Database, content: string, _agentId: string, rea
 			throw new Error("Invalid duplicate search scope");
 		});
 		const tables =
-			scope.compartments !== "all" && scope.compartments.length === 0
+			!usesAdmissionShards(scope) && scope.compartments !== "all" && scope.compartments.length === 0
 				? ["memories_fts"]
-				: ftsShardTables("memories_fts", scope.compartments, db);
+				: ftsShardTables("memories_fts", scope, db);
 		const rows = tables
 			.flatMap((table) =>
 				db

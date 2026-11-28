@@ -1,4 +1,4 @@
-import { COMPARTMENT_TABLES } from "@signet/core";
+import { COMPARTMENT_TABLES, usesAdmissionShards } from "@signet/core";
 import { citedEvidenceReadScopeSql, telemetryLabelReadScopeSql, telemetrySnapshotReadScopeSql } from "./diagnostics";
 import { z } from "zod";
 import { dbOwnerQuery, DB_OWNER_READ_DEADLINE_MS } from "./db-owner-runtime";
@@ -1462,10 +1462,10 @@ function scopedSqlInput(
 			index += 2;
 		}
 		if (shadowedKnowledgeTables.has(table)) tables.add(table);
-		else if (/^entities_fts(?:__c[0-9]+)?$/.test(table)) {
+		else if (/^entities_fts(?:__c[0-9]+|__admission_[1-9][0-9]*)?$/.test(table)) {
 			const shape = sql.trim().replace(/\s+/g, " ");
 			if (
-				!/^SELECT e\.id(?:, (?:length\(e\.name\)|rank) AS knowledge_rank)? FROM (entities_fts(?:__c[0-9]+)?) (?:CROSS )?JOIN entities e ON e\.rowid\s*=\s*\1\.rowid WHERE \1 MATCH \? AND e\.agent_id\s*=\s*\? ORDER BY (?:rank|length\(e\.name\), e\.id) LIMIT 20$/i.test(
+				!/^SELECT e\.id(?:, (?:length\(e\.name\)|rank) AS knowledge_rank)? FROM (entities_fts(?:__c[0-9]+|__admission_[1-9][0-9]*)?) (?:CROSS )?JOIN entities e ON e\.rowid\s*=\s*\1\.rowid WHERE \1 MATCH \? AND e\.agent_id\s*=\s*\? ORDER BY (?:rank|length\(e\.name\), e\.id) LIMIT 20$/i.test(
 					shape,
 				)
 			)
@@ -1763,26 +1763,38 @@ export async function knowledgeReadOwner(
 	owner: import("./db-owner-client").DbOwnerClient,
 	readScope: ReadScope,
 ): Promise<import("./db-owner-client").DbOwnerClient> {
-	const shards = await import("./db-owner-sql").then(({ ownerReadAll }) =>
-		ownerReadAll(
-			owner,
-			"SELECT name FROM sqlite_master WHERE type='table' AND (name='entities_fts' OR name GLOB 'entities_fts__c[0-9]*') ORDER BY name",
-			[],
-			{ operation: "knowledge.fts-shards", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
-		),
-	);
-	const readableShards = z
-		.array(z.object({ name: z.string() }))
-		.parse(shards)
-		.flatMap(({ name }) => {
-			if (name === "entities_fts") return [name];
-			if (!/^entities_fts__c[1-9][0-9]*$/.test(name)) return [];
-			const compartment = Number(name.slice("entities_fts__c".length));
-			return Number.isSafeInteger(compartment) &&
-				(readScope.compartments === "all" || readScope.compartments.includes(compartment))
-				? [name]
-				: [];
-		});
+	const shards = usesAdmissionShards(readScope)
+		? []
+		: await import("./db-owner-sql").then(({ ownerReadAll }) =>
+				ownerReadAll(
+					owner,
+					"SELECT name FROM sqlite_master WHERE type='table' AND (name='entities_fts' OR name GLOB 'entities_fts__c[0-9]*') ORDER BY name",
+					[],
+					{ operation: "knowledge.fts-shards", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
+				),
+			);
+	const readableShards = usesAdmissionShards(readScope)
+		? await owner.submit<string[]>(
+				{ kind: "content_read", request: { op: "shards", base: "entities_fts", scope: readScope } },
+				{
+					operation: "knowledge.fts-admission",
+					lane: "read",
+					deadlineMs: DB_OWNER_READ_DEADLINE_MS,
+					estimatedWorkUnits: 1,
+				},
+			).result
+		: z
+				.array(z.object({ name: z.string() }))
+				.parse(shards)
+				.flatMap(({ name }) => {
+					if (name === "entities_fts") return [name];
+					if (!/^entities_fts__c[1-9][0-9]*$/.test(name)) return [];
+					const compartment = Number(name.slice("entities_fts__c".length));
+					return Number.isSafeInteger(compartment) &&
+						(readScope.compartments === "all" || readScope.compartments.includes(compartment))
+						? [name]
+						: [];
+				});
 	const restrictedRanking =
 		readScope.reach.kind !== "all" || readScope.compartments !== "all" || readScope.projects !== null;
 	const submit = <Result>(

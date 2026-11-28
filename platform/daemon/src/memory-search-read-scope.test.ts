@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { compartmentFor, ensureCompartmentShards, repairVectorAdmissionStepInTx, type ReadScope } from "@signet/core";
 import { normalizeAndHashContent } from "./content-normalization";
 import { closeDbAccessor, getDbAccessor, initDbAccessor, type WriteDb } from "./db-accessor";
+import { repairFtsAdmissionThroughOwner } from "./embedding-projection";
+import { getDbOwner } from "./db-owner-runtime";
 import { ensureEmbeddingIndexState } from "./embedding-index-state";
 import { setFtsIndexIncomplete } from "./fts-index-state";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "./memory-config";
@@ -575,6 +577,7 @@ describe("hybridRecall read scope", () => {
 				NOW,
 			);
 		});
+		await repairFtsAdmissionThroughOwner(await getDbOwner());
 		const scope: ReadScope = { ...outsider(), inFlightUserId: "bob" };
 		const response = await recall(scope, false, {
 			query: "inflight secret sealed",

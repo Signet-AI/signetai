@@ -192,6 +192,8 @@ import {
 	up as vectorAdmissionShards,
 	artifacts as vectorAdmissionShardsArtifacts,
 } from "./186-vector-admission-shards";
+import { up as writeProvenance, artifacts as writeProvenanceArtifacts } from "./187-write-provenance";
+import { up as ftsAdmissionShards, artifacts as ftsAdmissionShardsArtifacts } from "./188-fts-admission-shards";
 import type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
 
 export type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
@@ -1771,6 +1773,8 @@ export const MIGRATIONS: readonly Migration[] = [
 		up: vectorAdmissionShards,
 		artifacts: vectorAdmissionShardsArtifacts,
 	},
+	{ version: 187, name: "write-provenance", up: writeProvenance, artifacts: writeProvenanceArtifacts },
+	{ version: 188, name: "fts-admission-shards", up: ftsAdmissionShards, artifacts: ftsAdmissionShardsArtifacts },
 ];
 function checksum(m: Migration): string {
 	let h = 0;
