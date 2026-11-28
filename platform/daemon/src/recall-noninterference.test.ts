@@ -18,7 +18,8 @@ import { resolveReadScope, type ReadScope } from "./read-scope";
 
 const timestamp = "2026-11-25T12:00:00.000Z";
 
-test("local keyword recall matches the main ad5a3839e golden", async () => {
+async function keywordObservation(hidden = 0, organizationMode = false) {
+	const agentId = organizationMode ? "alice-agent" : "default";
 	const dir = mkdtempSync(join(tmpdir(), "keyword-golden-"));
 	const previous = process.env.SIGNET_PATH;
 	process.env.SIGNET_PATH = dir;
@@ -39,42 +40,62 @@ test("local keyword recall matches the main ad5a3839e golden", async () => {
 			},
 		};
 		getSyncDbAccessor().withWriteTx((db) => {
+			for (const agent of [agentId, "bob-agent"])
+				db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT DO NOTHING").run(
+					agent,
+					agent,
+					timestamp,
+					timestamp,
+				);
+			const insert = db.prepare(
+				"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by,importance) VALUES (?,?,'fact',?,?,?,'t',0.5)",
+			);
 			for (const [id, content] of [
 				["V1", "alpha alpha status report"],
 				["V2", "beta status report notes"],
 			])
-				db.prepare(
-					"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by,importance) VALUES (?,?,'fact','default',?,?,'t',0.5)",
-				).run(id, content, timestamp, timestamp);
+				insert.run(id, content, agentId, timestamp, timestamp);
+			for (let index = 0; index < hidden; index++)
+				insert.run(`H${index}`, `alpha private ${index}`, "bob-agent", timestamp, timestamp);
 		});
 		setFtsIndexIncomplete(false);
 		const response = await hybridRecall(
 			{
 				query: "alpha beta gamma delta",
 				limit: 10,
-				agentId: "default",
+				agentId,
 				trackRecallAccess: false,
-				readScope: { reach: { kind: "own", agentId: "default" }, compartments: [], projects: null },
+				readScope: { organizationMode, reach: { kind: "own", agentId }, compartments: [], projects: null },
 			},
 			config,
 			async () => null,
 		);
-		expect({
+		return {
 			method: response.method,
 			results: response.results.map(({ id, score, source }) => ({ id, score, source })),
-		}).toEqual({
-			method: "keyword",
-			results: [
-				{ id: "V1", score: 1, source: "keyword" },
-				{ id: "V2", score: 0.73, source: "keyword" },
-			],
-		});
+		};
 	} finally {
 		await closeDbAccessor();
 		if (previous === undefined) delete process.env.SIGNET_PATH;
 		else process.env.SIGNET_PATH = previous;
 		rmSync(dir, { recursive: true, force: true });
 	}
+}
+
+test("local keyword recall matches the main ad5a3839e golden", async () => {
+	expect(await keywordObservation()).toEqual({
+		method: "keyword",
+		results: [
+			{ id: "V1", score: 1, source: "keyword" },
+			{ id: "V2", score: 0.73, source: "keyword" },
+		],
+	});
+});
+
+test("keyword scores and ordering cannot observe another agent's corpus", async () => {
+	const baseline = await keywordObservation(0, true);
+	expect(baseline.results.map((row) => row.id)).toEqual(["V1", "V2"]);
+	for (const hidden of [3, 300]) expect(await keywordObservation(hidden, true)).toEqual(baseline);
 });
 
 test("hybrid recall and prompt injection cannot observe hidden corpus mutations", async () => {
