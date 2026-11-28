@@ -1,8 +1,8 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { expect, test, spyOn } from "bun:test";
+import { expect, test, spyOn, beforeAll } from "bun:test";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,15 +14,36 @@ import {
 	stepVectorAdmissionRepairInTx,
 	publishVectorAdmissionRepairInTx,
 	repairVectorAdmissionStepInTx,
+	repairFtsAdmissionStepInTx,
+	withFtsAdmissionWrites,
 } from "./compartment-shards";
 import { findSqliteVecExtension } from "./database";
 import { runMigrations } from "./migrations";
 import { readScopeSql, type ReadScope } from "./read-scope";
-import { vectorSearchWithMetadata } from "./search";
+import { vectorSearchWithMetadata, keywordSearch } from "./search";
 
+let fixtureImage: Uint8Array | undefined;
+beforeAll(() => {
+	const db = migratedFixture();
+	try {
+		fixtureImage = db.serialize();
+	} finally {
+		db.close();
+	}
+});
 function fixture(path = ":memory:"): Database {
-	const db = new Database(path);
+	if (!fixtureImage) throw new Error("fixture schema was not initialized");
+	if (path !== ":memory:") writeFileSync(path, fixtureImage);
+	const db = path === ":memory:" ? Database.deserialize(fixtureImage) : new Database(path);
+	const extension = findSqliteVecExtension();
+	if (!extension) throw new Error("sqlite-vec required");
+	db.loadExtension(extension);
 	if (path !== ":memory:") db.exec("PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL");
+	repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
+	return db;
+}
+function migratedFixture(): Database {
+	const db = new Database(":memory:");
 	const extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
 	db.loadExtension(extension);
@@ -32,8 +53,15 @@ function fixture(path = ":memory:"): Database {
 		CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);
 		INSERT INTO agents(id,name,kind,created_at,updated_at) VALUES('other','Other','legacy','2020','2020'),('third','Third','legacy','2020','2020');
 		INSERT INTO classifications(id,name) VALUES('cls_hidden_a','Hidden A'),('cls_hidden_b','Hidden B')`);
-	repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
 	return db;
+}
+function keywordFixture(db: Database): Database {
+	const synchronized = withFtsAdmissionWrites(db);
+	let ready = false;
+	for (let turn = 0; turn < 100 && !ready; turn++)
+		ready = repairFtsAdmissionStepInTx(db, "memories_fts").phase === "ready";
+	if (!ready) throw new Error("keyword fixture repair did not finish");
+	return synchronized;
 }
 function add(db: Database, id: string, agent: string, offset: number, kind = "memory"): void {
 	if (kind === "memory")
@@ -502,7 +530,7 @@ test.each(
 )(
 	"seeded hidden insertions deletions and reclassifications preserve ids order and windows: %j",
 	({ initialSeed, padding }) => {
-		const db = fixture();
+		let db = fixture();
 		try {
 			add(db, "visible-a", "default", 0.2);
 			add(db, "visible-b", "default", 0.3);
@@ -513,6 +541,12 @@ test.each(
 			}
 			db.exec("COMMIT");
 			const compartments = [compartmentFor(db, ["cls_hidden_a"]), compartmentFor(db, ["cls_hidden_b"])];
+			db.prepare(
+				"UPDATE memories SET content=CASE id WHEN 'visible-a' THEN 'alpha alpha status report' ELSE 'alpha beta status report notes' END WHERE id IN ('visible-a','visible-b')",
+			).run();
+			db = keywordFixture(db);
+			const keywordBefore = keywordSearch(db, "alpha", 20, own);
+			expect(keywordBefore.map((row) => row.id).sort()).toEqual(["visible-a", "visible-b"]);
 			const before = recall(db);
 			const states: ReturnType<typeof recall>[] = [];
 			const hidden: string[] = [];
@@ -530,6 +564,7 @@ test.each(
 					const id = `hidden-${step}`;
 					hidden.push(id);
 					add(db, id, "other", (random() % 100) / 10000);
+					db.prepare("UPDATE memories SET content='alpha private' WHERE id=?").run(id);
 				} else {
 					const index = random() % hidden.length;
 					const id = hidden[index];
@@ -550,6 +585,7 @@ test.each(
 						syncEmbeddingCompartment(db, "embeddings", id);
 					}
 				}
+				expect(keywordSearch(db, "alpha", 20, own)).toEqual(keywordBefore);
 				const state = recall(db);
 				states.push(state);
 				expect(state).toEqual(uncachedRecall(db));
@@ -583,47 +619,50 @@ test("project and pending-target restrictions distinguish otherwise identical ad
 	}
 });
 
-test("randomized row predicates and physical shard admission agree for every reader", () => {
-	const db = fixture();
-	try {
-		db.exec(
-			"UPDATE agents SET policy_group='team' WHERE id='other';INSERT INTO classification_audience VALUES('cls_hidden_a','user','reader-a'),('cls_hidden_b','user','reader-b')",
-		);
-		const jobs = [
-			{ id: "cls_hidden_a", target: { kind: "agent", id: "third", agentId: "third" } },
-			{ id: "cls_hidden_b", target: { kind: "session", id: "run-1", agentId: "other" } },
-			{ id: "cls_hidden_a", target: { kind: "source", id: "vault", agentId: "default" } },
-			{ id: "cls_hidden_b", target: { kind: "memory", id: "row-0", agentId: "default" } },
-		];
-		for (const [i, job] of jobs.entries())
-			db.prepare(
-				"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES(?,'classify','pending',?,'2020')",
-			).run(`job-${i}`, JSON.stringify(job));
-		const compartments = [
-			null,
-			compartmentFor(db, ["cls_hidden_a"]),
-			compartmentFor(db, ["cls_hidden_b"]),
-			compartmentFor(db, ["cls_hidden_a", "cls_hidden_b"]),
-		];
-		let seed = 271828;
-		const random = () => {
-			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-			return seed >>> 8;
-		};
-		for (let i = 0; i < 72; i++) {
-			const agent = i === 0 ? "default" : (["default", "other", "third"][random() % 3] ?? "default");
-			add(db, `row-${i}`, agent, (i + 1) / 100);
-			db.prepare("UPDATE memories SET project=?,visibility=?,compartment_id=?,source_id=? WHERE id=?").run(
-				[null, "alpha", "beta"][random() % 3] ?? null,
-				[null, "private", "global", "archived"][random() % 4] ?? null,
-				compartments[random() % 4] ?? null,
-				i % 2 ? `session:run-${i % 3}` : `vault:doc-${i}`,
-				`row-${i}`,
+test.each(["reader-a", "reader-b", "reader-none"])(
+	"randomized row predicates and physical shard admission agree for %s",
+	(user) => {
+		let db = fixture();
+		try {
+			db.exec(
+				"UPDATE agents SET policy_group='team' WHERE id='other';INSERT INTO classification_audience VALUES('cls_hidden_a','user','reader-a'),('cls_hidden_b','user','reader-b')",
 			);
-			syncEmbeddingCompartment(db, "embeddings", `row-${i}`);
-		}
-		const scopes: ReadScope[] = [];
-		for (const user of ["reader-a", "reader-b", "reader-none"])
+			const jobs = [
+				{ id: "cls_hidden_a", target: { kind: "agent", id: "third", agentId: "third" } },
+				{ id: "cls_hidden_b", target: { kind: "session", id: "run-1", agentId: "other" } },
+				{ id: "cls_hidden_a", target: { kind: "source", id: "vault", agentId: "default" } },
+				{ id: "cls_hidden_b", target: { kind: "memory", id: "row-0", agentId: "default" } },
+			];
+			for (const [i, job] of jobs.entries())
+				db.prepare(
+					"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES(?,'classify','pending',?,'2020')",
+				).run(`job-${i}`, JSON.stringify(job));
+			const compartments = [
+				null,
+				compartmentFor(db, ["cls_hidden_a"]),
+				compartmentFor(db, ["cls_hidden_b"]),
+				compartmentFor(db, ["cls_hidden_a", "cls_hidden_b"]),
+			];
+			let seed = 271828;
+			const random = () => {
+				seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+				return seed >>> 8;
+			};
+			for (let i = 0; i < 72; i++) {
+				const agent = i === 0 ? "default" : (["default", "other", "third"][random() % 3] ?? "default");
+				add(db, `row-${i}`, agent, (i + 1) / 100);
+				db.prepare("UPDATE memories SET project=?,visibility=?,compartment_id=?,source_id=? WHERE id=?").run(
+					[null, "alpha", "beta"][random() % 3] ?? null,
+					[null, "private", "global", "archived"][random() % 4] ?? null,
+					compartments[random() % 4] ?? null,
+					i % 2 ? `session:run-${i % 3}` : `vault:doc-${i}`,
+					`row-${i}`,
+				);
+				syncEmbeddingCompartment(db, "embeddings", `row-${i}`);
+			}
+			db.prepare("UPDATE memories SET content='alpha status'").run();
+			db = keywordFixture(db);
+			const scopes: ReadScope[] = [];
 			for (const reach of [
 				{ kind: "own", agentId: "default" },
 				{ kind: "own", agentId: "other" },
@@ -633,54 +672,67 @@ test("randomized row predicates and physical shard admission agree for every rea
 			] as const)
 				for (const projects of [null, ["alpha"], ["beta"]])
 					for (const allowed of ["all", [], compartments.flatMap((c) => (c === null ? [] : [c]))] as const)
-						scopes.push({ reach, projects, compartments: allowed, inFlightUserId: user });
-		let members = db
-			.query<{ embedding_id: string; partition_id: number }, []>(
-				"SELECT embedding_id,partition_id FROM vector_shard_members WHERE projection='vec_embeddings'",
-			)
-			.all();
-		expect(members.length).toBe(72);
-		const check = () => {
-			for (const scope of scopes) {
-				const parent = readScopeSql("m", scope);
-				const child = readScopeSql(
-					"e",
-					{ ...scope, projects: null, reach: scope.reach.kind === "own" ? scope.reach : { kind: "all" } },
-					{ visibility: null, memory: "source_id", source: "source_id", session: null },
-				);
-				const predicate = new Set(
-					db
+						scopes.push({ organizationMode: true, reach, projects, compartments: allowed, inFlightUserId: user });
+			let members = db
+				.query<{ embedding_id: string; partition_id: number }, []>(
+					"SELECT embedding_id,partition_id FROM vector_shard_members WHERE projection='vec_embeddings'",
+				)
+				.all();
+			expect(members.length).toBe(72);
+			const check = () => {
+				for (const scope of scopes) {
+					const parent = readScopeSql("m", scope);
+					const child = readScopeSql(
+						"e",
+						{ ...scope, projects: null, reach: scope.reach.kind === "own" ? scope.reach : { kind: "all" } },
+						{ visibility: null, memory: "source_id", source: "source_id", session: null },
+					);
+					const predicate = new Set(
+						db
+							.prepare<{ id: string }, SQLQueryBindings[]>(
+								`SELECT e.id FROM embeddings e JOIN memories m ON m.id=e.source_id WHERE 1=1${parent.sql}${child.sql}`,
+							)
+							.all(...bindings([...parent.args, ...child.args]))
+							.map((r) => r.id),
+					);
+					const keywordPredicate = db
 						.prepare<{ id: string }, SQLQueryBindings[]>(
-							`SELECT e.id FROM embeddings e JOIN memories m ON m.id=e.source_id WHERE 1=1${parent.sql}${child.sql}`,
+							`SELECT m.id FROM memories m WHERE 1=1${parent.sql} ORDER BY m.id`,
 						)
-						.all(...bindings([...parent.args, ...child.args]))
-						.map((r) => r.id),
-				);
-				const admitted = admittedVectorPartitions(db, "vec_embeddings", scope);
-				if (!admitted) throw new Error("physical projection missing");
-				const ids = new Set(admitted.ids);
-				for (const row of members) expect(ids.has(row.partition_id)).toBe(predicate.has(row.embedding_id));
-			}
-		};
-		check();
-		for (const status of ["running", "complete", "failed"]) {
-			db.prepare("UPDATE org_jobs SET status=? WHERE ?!='running' OR id='job-0'").run(status, status);
+						.all(...bindings(parent.args))
+						.map((row) => row.id);
+					expect(
+						keywordSearch(db, "alpha", 100, scope)
+							.map((row) => row.id)
+							.sort(),
+					).toEqual(keywordPredicate);
+					const admitted = admittedVectorPartitions(db, "vec_embeddings", scope);
+					if (!admitted) throw new Error("physical projection missing");
+					const ids = new Set(admitted.ids);
+					for (const row of members) expect(ids.has(row.partition_id)).toBe(predicate.has(row.embedding_id));
+				}
+			};
 			check();
+			for (const status of ["running", "complete", "failed"]) {
+				db.prepare("UPDATE org_jobs SET status=? WHERE ?!='running' OR id='job-0'").run(status, status);
+				check();
+			}
+			add(db, "late-failed-row", "third", 0.9);
+			db.prepare("UPDATE memories SET content='alpha status' WHERE id='late-failed-row'").run();
+			members = db
+				.query<{ embedding_id: string; partition_id: number }, []>(
+					"SELECT embedding_id,partition_id FROM vector_shard_members WHERE projection='vec_embeddings'",
+				)
+				.all();
+			expect(members.length).toBe(73);
+			check();
+			db.exec("INSERT INTO classification_assignments VALUES('agent','third','third','cls_hidden_a',NULL,'2020')");
+			check();
+		} finally {
+			db.close();
 		}
-		add(db, "late-failed-row", "third", 0.9);
-		members = db
-			.query<{ embedding_id: string; partition_id: number }, []>(
-				"SELECT embedding_id,partition_id FROM vector_shard_members WHERE projection='vec_embeddings'",
-			)
-			.all();
-		expect(members.length).toBe(73);
-		check();
-		db.exec("INSERT INTO classification_assignments VALUES('agent','third','third','cls_hidden_a',NULL,'2020')");
-		check();
-	} finally {
-		db.close();
-	}
-});
+	},
+);
 
 test.each(["copying", "verify", "dirty"] as const)(
 	"vector preparation bounds an expensive %s row and preserves old admission",
