@@ -3,17 +3,84 @@ import { createHash } from "node:crypto";
 import type { RequestOptions } from "../transport.js";
 import { open, type FileHandle } from "node:fs/promises";
 import { SignetError } from "../errors.js";
+import { snapshotState } from "./snapshot-state.js";
 
 async function fileFingerprint(handle: FileHandle): Promise<string> {
 	const info = await handle.stat({ bigint: true });
 	return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
 }
+interface CaptureSource {
+	readonly size: number;
+	fingerprint(): Promise<string>;
+	read(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }>;
+	close(): Promise<void>;
+}
+async function captureSource(path: string | undefined, transcript: string): Promise<CaptureSource> {
+	if (!path) {
+		const bytes = Buffer.from(transcript, "utf8");
+		const identity = `inline:${createHash("sha256").update(bytes).digest("hex")}`;
+		return {
+			size: bytes.length,
+			fingerprint: async () => identity,
+			read: async (buffer, offset, length, position) => ({
+				bytesRead: bytes.copy(buffer, offset, position, position + length),
+			}),
+			close: async () => {},
+		};
+	}
+	const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	try {
+		const info = await handle.stat();
+		if (!info.isFile())
+			throw new Error("Transcript capture requires a regular file; file reference retained in outbox");
+		return {
+			size: info.size,
+			fingerprint: () => fileFingerprint(handle),
+			read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),
+			close: () => handle.close(),
+		};
+	} catch (error) {
+		await handle.close();
+		throw error;
+	}
+}
+
 export interface UploadState {
 	readonly uploadId: string | null;
 	readonly receivedBytes: number;
 	readonly totalBytes: number;
 	readonly sha256: string;
 	readonly fingerprint: string;
+	readonly baseOffset?: number;
+	readonly baseSha256?: string;
+	readonly sourceSha256?: string;
+	readonly boundary?: "turn" | "final";
+}
+function snapshotCheckpoint(
+	value: object,
+): Pick<UploadState, "baseOffset" | "baseSha256" | "sourceSha256" | "boundary"> {
+	if (!("baseOffset" in value)) return {};
+	if (
+		typeof value.baseOffset !== "number" ||
+		!Number.isSafeInteger(value.baseOffset) ||
+		value.baseOffset < 0 ||
+		value.baseOffset > 256 * 1024 * 1024 ||
+		!("baseSha256" in value) ||
+		typeof value.baseSha256 !== "string" ||
+		!/^[a-f0-9]{64}$/.test(value.baseSha256) ||
+		!("sourceSha256" in value) ||
+		typeof value.sourceSha256 !== "string" ||
+		!/^[a-f0-9]{64}$/.test(value.sourceSha256) ||
+		!("boundary" in value) ||
+		(value.boundary !== "turn" && value.boundary !== "final")
+	)
+		throw new Error("Invalid snapshot checkpoint");
+	return {
+		baseOffset: value.baseOffset,
+		baseSha256: value.baseSha256,
+		sourceSha256: value.sourceSha256,
+		boundary: value.boundary,
+	};
 }
 export function parseUploadState(value: unknown): UploadState {
 	if (
@@ -28,7 +95,7 @@ export function parseUploadState(value: unknown): UploadState {
 		!("totalBytes" in value) ||
 		typeof value.totalBytes !== "number" ||
 		!Number.isSafeInteger(value.totalBytes) ||
-		value.totalBytes < 1 ||
+		value.totalBytes < 0 ||
 		value.totalBytes > 64 * 1024 ** 3 ||
 		value.receivedBytes > value.totalBytes ||
 		!("sha256" in value) ||
@@ -45,10 +112,14 @@ export function parseUploadState(value: unknown): UploadState {
 		totalBytes: value.totalBytes,
 		sha256: value.sha256,
 		fingerprint: value.fingerprint,
+		...snapshotCheckpoint(value),
 	};
 }
 interface RemoteCapture {
 	readonly state?: UploadState;
+	readonly origin?: string;
+	readonly snapshotDirectory?: string;
+	readonly onPrepared?: (accept: (value: unknown) => Promise<void>) => void;
 	readonly checkpoint: (state: UploadState) => Promise<void>;
 	readonly request: (method: string, path: string, options: RequestOptions) => Promise<unknown>;
 }
@@ -79,55 +150,85 @@ export async function captureRemoteSessionEnd(
 	signal?: AbortSignal,
 	remote?: RemoteCapture,
 ): Promise<unknown> {
-	if (
-		typeof body !== "object" ||
-		body === null ||
-		Array.isArray(body) ||
-		!("transcriptPath" in body) ||
-		typeof body.transcriptPath !== "string" ||
-		!body.transcriptPath
-	)
-		return body;
+	if (typeof body !== "object" || body === null || Array.isArray(body)) return body;
+	const session = "sessionKey" in body ? body.sessionKey : "sessionId" in body ? body.sessionId : undefined;
+	if (remote && (typeof session !== "string" || !("harness" in body) || typeof body.harness !== "string")) {
+		if ("boundary" in body) throw new TypeError("Snapshot capture requires harness and session identity");
+		remote = undefined;
+	}
+	const path =
+		"transcriptPath" in body && typeof body.transcriptPath === "string" && body.transcriptPath
+			? body.transcriptPath
+			: undefined;
+	const inline = "transcript" in body && typeof body.transcript === "string" ? body.transcript : "";
+	if (!path && (!remote || inline.length === 0)) return body;
 	signal?.throwIfAborted();
-	const handle = await open(body.transcriptPath, constants.O_RDONLY | constants.O_NONBLOCK);
+	const source = await captureSource(path, inline);
 	try {
-		const before = await handle.stat();
-		if (!before.isFile())
-			throw new Error("Transcript capture requires a regular file; file reference retained in outbox");
+		const beforeFingerprint = await source.fingerprint();
 		if (
 			remote?.state &&
-			(remote.state.totalBytes !== before.size || remote.state.fingerprint !== (await fileFingerprint(handle)))
+			(remote.state.totalBytes + (remote.state.baseOffset ?? 0) !== source.size ||
+				remote.state.fingerprint !== (await source.fingerprint()))
 		)
 			throw new SignetError("Transcript changed since upload admission", "transcript_source_changed");
-		if (before.size > 4 * 1024 * 1024 && !remote)
+		if (source.size > 4 * 1024 * 1024 && !remote)
 			throw new SignetError(
 				"Transcript exceeds 4 MiB inline capture limit; file reference retained in outbox for chunked-upload retry",
 				"transcript_capture_deferred",
 			);
-		if (before.size > 4 * 1024 * 1024 && remote) {
-			if (before.size > 64 * 1024 ** 3) throw new RangeError("Transcript exceeds upload byte limit");
-			const fingerprint = await fileFingerprint(handle);
-			if (fingerprint.split(":")[2] !== String(before.size))
+		if (remote) {
+			if (source.size > 256 * 1024 ** 2) throw new RangeError("Transcript exceeds upload byte limit");
+			const fingerprint = await source.fingerprint();
+			if (fingerprint !== beforeFingerprint)
 				throw new SignetError("Transcript changed before hashing", "transcript_source_changed");
 			let state = remote.state;
-			if (state && (state.fingerprint !== fingerprint || state.totalBytes !== before.size))
+			if (state && (state.fingerprint !== fingerprint || state.totalBytes + (state.baseOffset ?? 0) !== source.size))
 				throw new SignetError("Transcript changed since upload admission", "transcript_source_changed");
+			const snapshot = await snapshotState(remote.snapshotDirectory, remote.origin, body);
+			const boundary =
+				"boundary" in body ? body.boundary : "reason" in body && body.reason === "turn_snapshot" ? "turn" : "final";
+			if (boundary !== "turn" && boundary !== "final") throw new TypeError("Invalid transcript boundary");
 			const rehash = async (previous?: UploadState): Promise<UploadState> => {
-				const hash = createHash("sha256"),
+				const baseOffset = previous
+					? (previous.baseOffset ?? 0)
+					: Math.min(snapshot?.acknowledged?.offset ?? 0, source.size);
+				const prefix = createHash("sha256"),
+					delta = createHash("sha256"),
+					full = createHash("sha256"),
 					block = Buffer.alloc(256 * 1024);
-				for (let offset = 0; offset < before.size; ) {
+				for (let offset = 0; offset < source.size; ) {
 					signal?.throwIfAborted();
-					const { bytesRead } = await handle.read(block, 0, Math.min(block.length, before.size - offset), offset);
+					const { bytesRead } = await source.read(block, 0, Math.min(block.length, source.size - offset), offset);
 					if (!bytesRead) throw new SignetError("Transcript changed during hashing", "transcript_source_changed");
-					hash.update(block.subarray(0, bytesRead));
+					const bytes = block.subarray(0, bytesRead),
+						split = Math.max(0, Math.min(bytesRead, baseOffset - offset));
+					full.update(bytes);
+					prefix.update(bytes.subarray(0, split));
+					delta.update(bytes.subarray(split));
 					offset += bytesRead;
 				}
-				if ((await fileFingerprint(handle)) !== fingerprint)
+				if ((await source.fingerprint()) !== fingerprint)
 					throw new SignetError("Transcript changed during hashing", "transcript_source_changed");
-				const sha256 = hash.digest("hex");
-				if (previous && previous.sha256 !== sha256)
+				const sha256 = delta.digest("hex"),
+					baseSha256 = prefix.digest("hex"),
+					sourceSha256 = full.digest("hex");
+				if (
+					previous &&
+					(previous.sha256 !== sha256 || (previous.baseSha256 !== undefined && previous.baseSha256 !== baseSha256))
+				)
 					throw new SignetError("Transcript changed since upload admission", "transcript_source_changed");
-				const next = { uploadId: null, receivedBytes: 0, totalBytes: before.size, sha256, fingerprint };
+				const next: UploadState = {
+					uploadId: null,
+					receivedBytes: 0,
+					totalBytes: source.size - baseOffset,
+					sha256,
+					fingerprint,
+					baseOffset,
+					baseSha256,
+					sourceSha256,
+					boundary,
+				};
 				await remote.checkpoint(next);
 				return next;
 			};
@@ -144,6 +245,9 @@ export async function captureRemoteSessionEnd(
 						harness: body.harness,
 						totalBytes: saved.totalBytes,
 						sha256: saved.sha256,
+						boundary: saved.boundary ?? "final",
+						baseOffset: saved.baseOffset ?? 0,
+						baseSha256: saved.baseSha256 ?? createHash("sha256").digest("hex"),
 					},
 					signal,
 				});
@@ -175,11 +279,16 @@ export async function captureRemoteSessionEnd(
 				const block = Buffer.alloc(Math.min(current.chunkBytes, state.totalBytes - state.receivedBytes));
 				let filled = 0;
 				while (filled < block.length) {
-					const { bytesRead } = await handle.read(block, filled, block.length - filled, state.receivedBytes + filled);
+					const { bytesRead } = await source.read(
+						block,
+						filled,
+						block.length - filled,
+						(state.baseOffset ?? 0) + state.receivedBytes + filled,
+					);
 					if (!bytesRead) throw new Error("Transcript changed during upload");
 					filled += bytesRead;
 				}
-				if ((await fileFingerprint(handle)) !== fingerprint)
+				if ((await source.fingerprint()) !== fingerprint)
 					throw new SignetError("Transcript changed during upload", "transcript_source_changed");
 				const reply = await remote.request("PATCH", `${base}/${state.uploadId}`, {
 					rawBody: block,
@@ -202,25 +311,28 @@ export async function captureRemoteSessionEnd(
 				state = { ...state, receivedBytes: reply.receivedBytes };
 				await remote.checkpoint(state);
 			}
+			if (snapshot) {
+				const expected = { offset: source.size, sha256: state.sourceSha256 ?? state.sha256 };
+				remote.onPrepared?.((value) => snapshot.accept(value, expected));
+			}
 			const payload = Object.fromEntries(
 				Object.entries(body).filter(([key]) => key !== "transcriptPath" && key !== "transcript"),
 			);
 			return { ...payload, transcriptUpload: { uploadId: state.uploadId } };
 		}
-		const buffer = Buffer.alloc(before.size);
+		const buffer = Buffer.alloc(source.size);
 		let offset = 0;
 		while (offset < buffer.length) {
 			signal?.throwIfAborted();
-			const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+			const { bytesRead } = await source.read(buffer, offset, buffer.length - offset, offset);
 			if (bytesRead === 0) throw new Error("Transcript changed during capture; retry session-end");
 			offset += bytesRead;
 		}
-		const after = await handle.stat();
-		if (after.size !== before.size || after.mtimeMs !== before.mtimeMs)
+		if ((await source.fingerprint()) !== beforeFingerprint)
 			throw new Error("Transcript changed during capture; retry session-end");
-		const { transcriptPath: _path, ...payload } = body;
+		const payload = Object.fromEntries(Object.entries(body).filter(([key]) => key !== "transcriptPath"));
 		return { ...payload, transcript: buffer.toString("utf8") };
 	} finally {
-		await handle.close();
+		await source.close();
 	}
 }

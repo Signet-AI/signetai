@@ -202,10 +202,47 @@ test("explicit replay failure is a typed persisted result", async () => {
 test("durable replay restores captured scope instead of current fixed headers", async () => {
 	let authorized = false;
 	const seen: { headers: Record<string, string>; body: unknown }[] = [];
+	const staged = new Map<string, { headers: Record<string, string>; sessionKey: string; content: string }>();
 	const origin = daemon(async (req) => {
+		const path = new URL(req.url).pathname;
+		if (req.method === "POST" && path === "/api/hooks/session-end/uploads") {
+			const body: unknown = await req.json(),
+				headers = Object.fromEntries(req.headers);
+			seen.push({ headers, body });
+			if (!authorized) return Response.json({ ok: false }, { status: 401 });
+			if (typeof body !== "object" || body === null || !("sessionKey" in body) || typeof body.sessionKey !== "string")
+				throw new Error("Missing declaration session");
+			const uploadId = crypto.randomUUID();
+			staged.set(uploadId, { headers, sessionKey: body.sessionKey, content: "" });
+			return Response.json({ uploadId, receivedBytes: 0, chunkBytes: 65536 });
+		}
+		const id = path.split("/").at(-1),
+			upload = id ? staged.get(id) : undefined;
+		if (req.method === "PATCH" && upload) {
+			for (const key of ["x-signet-agent-id", "x-signet-session-key", "x-signet-runtime-path", "x-signet-harness"])
+				expect(req.headers.get(key)).toBe(upload.headers[key] ?? null);
+			upload.content += await req.text();
+			return Response.json({ receivedBytes: Buffer.byteLength(upload.content) });
+		}
 		if (req.method !== "POST") return Response.json({ ok: true });
-		seen.push({ headers: Object.fromEntries(req.headers), body: await req.json() });
-		return Response.json({ ok: true }, { status: authorized ? 200 : 401 });
+		const body: unknown = await req.json();
+		if (
+			typeof body !== "object" ||
+			body === null ||
+			!("transcriptUpload" in body) ||
+			typeof body.transcriptUpload !== "object" ||
+			body.transcriptUpload === null ||
+			!("uploadId" in body.transcriptUpload) ||
+			typeof body.transcriptUpload.uploadId !== "string"
+		)
+			throw new Error("Missing staged capture");
+		const finalized = staged.get(body.transcriptUpload.uploadId);
+		if (!finalized) throw new Error("Unknown staged capture");
+		for (const key of ["x-signet-agent-id", "x-signet-session-key", "x-signet-runtime-path", "x-signet-harness"])
+			expect(req.headers.get(key)).toBe(finalized.headers[key] ?? null);
+		expect(body).toMatchObject({ agentId: "alpha", harness: "hermes", sessionKey: finalized.sessionKey });
+		expect(finalized.content).toBe("evidence");
+		return Response.json({ ok: true });
 	});
 	const target = await resolveTarget({ flagUrl: origin, flagKey: "fixture", env });
 	const original = new NodeTransport(target, {

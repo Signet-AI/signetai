@@ -1,5 +1,6 @@
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
+import { join } from "node:path";
 import {
 	SignetError,
 	SignetApiError,
@@ -66,21 +67,41 @@ export class NodeTransport extends SignetTransport {
 			try {
 				return await this.sendAttempt<T>(method, path, opts, capturedHeaders, current, save);
 			} catch (error) {
+				const baseMismatch =
+					error instanceof SignetApiError &&
+					error.status === 409 &&
+					typeof error.body === "object" &&
+					error.body !== null &&
+					"reason" in error.body &&
+					error.body.reason === "transcript_base_mismatch";
 				if (
 					!(error instanceof SignetApiError) ||
-					error.status !== 422 ||
+					(error.status !== 422 && !baseMismatch) ||
 					!this.target.remote ||
 					path !== "/api/hooks/session-end" ||
 					!current ||
 					!save
 				)
 					throw error;
+				if (recovering && baseMismatch) throw error;
 				if (recovering)
 					throw new SignetError(
 						"Upload checksum failed after recovery; original transcript retained",
 						"transcript_upload_checksum_failed",
 					);
-				await save({ ...current, uploadId: null, receivedBytes: 0 });
+				await save({
+					...current,
+					uploadId: null,
+					receivedBytes: 0,
+					...(baseMismatch
+						? {
+								baseOffset: 0,
+								baseSha256: createHash("sha256").digest("hex"),
+								totalBytes: current.totalBytes + (current.baseOffset ?? 0),
+								sha256: current.sourceSha256 ?? current.sha256,
+							}
+						: {}),
+				});
 			}
 		}
 		throw new SignetError("Upload recovery exhausted", "transcript_upload_checksum_failed");
@@ -93,6 +114,7 @@ export class NodeTransport extends SignetTransport {
 		upload?: OutboxEntry["upload"],
 		checkpoint?: UploadCheckpoint,
 	): Promise<T> {
+		let acceptSnapshot: ((value: unknown) => Promise<void>) | undefined;
 		let remote = this.target.remote;
 		const hook =
 			method.toUpperCase() === "POST" &&
@@ -117,6 +139,11 @@ export class NodeTransport extends SignetTransport {
 						checkpoint
 							? {
 									state: upload,
+									origin: this.target.origin,
+									snapshotDirectory: join(this.outbox.directory, ".transcript-snapshots"),
+									onPrepared: (accept) => {
+										acceptSnapshot = accept;
+									},
 									checkpoint,
 									request: (method, path, step) =>
 										this.send(
@@ -166,6 +193,7 @@ export class NodeTransport extends SignetTransport {
 		});
 		try {
 			const value = await transport.request<T>(method, path, { ...opts, headers: Object.fromEntries(callHeaders) });
+			await acceptSnapshot?.(value);
 			return value;
 		} catch (error) {
 			if (
@@ -190,6 +218,7 @@ export class NodeTransport extends SignetTransport {
 				throw new SignetCredentialError(failure);
 			}
 			const value = await transport.request<T>(method, path, { ...opts, headers: Object.fromEntries(callHeaders) });
+			await acceptSnapshot?.(value);
 			return value;
 		}
 	}

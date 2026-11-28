@@ -142,6 +142,8 @@ A connector must read its transcript on the caller; an organization daemon canno
 
 A turn snapshot durably captures the uploaded prefix without ending the session. A final snapshot captures the last prefix and ends the session. Acknowledgments include `transcriptOffset` and `transcriptSha256` for the complete captured bytes. Identical retries return the same durable receipt.
 
+The TS and Python transports save the acknowledged offset and hash atomically in the connector's private state directory, separately for each target origin, agent, and session. Later snapshots send only new bytes. Missing or corrupt acknowledgment state starts with a full snapshot. If delivery stops after upload but before acknowledgment, the durable outbox resumes the same upload and receipt instead of retransmitting accepted bytes. Local-mode hook path payloads are unchanged.
+
 The daemon checks the base and commits the combined snapshot, capture job, and receipt in one transaction. A changed base returns HTTP 409 with `reason: "transcript_base_mismatch"`. Retry once with `baseOffset: 0`, the empty-byte SHA-256, and the complete current transcript. This replaces the session's transcript rather than appending incompatible history. Uploads remain bound to the original principal, credential, agent, harness, and session.
 
 ## SSO

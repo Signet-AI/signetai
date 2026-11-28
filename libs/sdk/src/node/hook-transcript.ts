@@ -1,5 +1,4 @@
-import { captureRemoteSessionEnd, type UploadState } from "./capture.js";
-import type { RequestOptions } from "../transport.js";
+import { captureRemoteSessionEnd } from "./capture.js";
 
 export function hasTranscriptPath(body: unknown): boolean {
 	return (
@@ -15,11 +14,7 @@ export async function captureHookTranscript(
 	path: string,
 	body: unknown,
 	signal?: AbortSignal,
-	remote?: {
-		readonly state?: UploadState;
-		readonly checkpoint: (state: UploadState) => Promise<void>;
-		readonly request: (method: string, path: string, options: RequestOptions) => Promise<unknown>;
-	},
+	remote?: Parameters<typeof captureRemoteSessionEnd>[2],
 ): Promise<unknown> {
 	if (typeof body !== "object" || body === null || Array.isArray(body)) return body;
 	const paths = [Reflect.get(body, "transcriptPath"), Reflect.get(body, "transcript_path")].filter(
