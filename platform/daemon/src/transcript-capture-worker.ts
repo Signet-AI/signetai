@@ -632,6 +632,7 @@ export async function waitForPendingPromptCaptures(
 	accessor: DbAccessor,
 	agentId: string,
 	sessionKey: string,
+	clear?: { readonly harness: string; readonly project?: string },
 ): Promise<void> {
 	const deadline = Date.now() + 2_000;
 	const owner = await getDbOwnerForAccessor(accessor);
@@ -640,7 +641,7 @@ export async function waitForPendingPromptCaptures(
 		if (remaining <= 0) throw new TranscriptCapturePressureError("transcript_capture_queue_deadline");
 		const pending = await dbOwnerCaptureTransition(
 			owner,
-			{ action: "session-pending", agentId, sessionKey },
+			{ action: "session-pending", agentId, sessionKey, clear },
 			{ operation: "transcript-capture.session-barrier", deadlineMs: remaining },
 		);
 		if (!pending) return;
@@ -698,12 +699,7 @@ export async function startTranscriptCaptureWorker(
 			let processedThisTick = 0;
 			do {
 				if (isSystemPressureHigh()) await awaitPressureClear();
-				processed = await runTranscriptCaptureOnce(dbAccessor, basePath).catch((error) => {
-					logger.warn("transcripts", "Transcript capture job failed", {
-						error: error instanceof Error ? error.message : String(error),
-					});
-					return false;
-				});
+				processed = await runTranscriptCaptureOnce(dbAccessor, basePath);
 				if (processed && !stopped) {
 					processedThisTick++;
 					await yieldToEventLoop();

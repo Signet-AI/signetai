@@ -81,7 +81,6 @@ function makeDeps(overrides: Partial<PromptDeps> = {}): PromptDeps {
 		getAgentScope: () => ({ readPolicy: "isolated" as const, policyGroup: null }),
 		hybridRecall: hybridRecallMock,
 		fetchEmbedding: fetchEmbeddingMock,
-		async appendSessionTranscriptAsync() {},
 		getExpiryWarning: () => null,
 		recordPrompt() {},
 		shouldCheckpoint() {
@@ -287,15 +286,6 @@ describe("handleUserPromptSubmit entity-gated recall", () => {
 	it("keeps prompt bookkeeping ahead of the low-signal gate", async () => {
 		seedEntityContext();
 		const recordPrompt = mock((_sessionKey: string | undefined, _queryTerms?: string, _snippet?: string) => {});
-		const appendSessionTranscriptAsync = mock(
-			async (_input: {
-				readonly sessionKey: string;
-				readonly agentId: string;
-				readonly harness: string;
-				readonly project: string | null;
-				readonly transcript: string;
-			}) => {},
-		);
 
 		const result = await handleUserPromptSubmit(
 			{
@@ -306,20 +296,27 @@ describe("handleUserPromptSubmit entity-gated recall", () => {
 				project: "/repo",
 				transcript: "User: hi",
 			},
-			makeDeps({ recordPrompt, appendSessionTranscriptAsync }),
+			makeDeps({ recordPrompt }),
 			{ readScope: localTestReadScope("default") },
 		);
 
 		expect(recordPrompt).toHaveBeenCalledWith("session-bookkeeping", undefined, "hi");
-		expect(appendSessionTranscriptAsync).toHaveBeenCalledTimes(1);
-		const appended = appendSessionTranscriptAsync.mock.calls[0]?.[0];
-		expect(appended).toMatchObject({
-			sessionKey: "session-bookkeeping",
-			agentId: "default",
-			harness: "codex",
-			project: "/repo",
-		});
-		expect(appended?.transcript).toBe("User: hi");
+		const admitted = await getDbAccessor().withReadDbAsync((db) =>
+			db
+				.prepare(
+					"SELECT agent_id, session_key, harness, project, transcript FROM transcript_capture_jobs WHERE session_key = ?",
+				)
+				.all("session-bookkeeping"),
+		);
+		expect(admitted).toEqual([
+			{
+				agent_id: "default",
+				session_key: "session-bookkeeping",
+				harness: "codex",
+				project: "/repo",
+				transcript: "User: hi",
+			},
+		]);
 		expect(result.inject).toBe("");
 	});
 

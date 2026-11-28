@@ -26,6 +26,7 @@ import { resetSessionEndTelemetry } from "./session-end-state";
 import { createTelemetryCollector, setActiveTelemetry } from "./telemetry";
 
 let app: Hono;
+let captureWorker: import("./transcript-capture-worker").TranscriptCaptureWorkerHandle | undefined;
 let dir = "";
 let prev: string | undefined;
 let closeDbAccessor: (() => Promise<void>) | undefined;
@@ -88,6 +89,10 @@ memory:
 		dbAccessor.initDbAccessor(join(dir, "memory", "memories.db"));
 		closeDbAccessor = dbAccessor.closeDbAccessor;
 		getDbAccessor = () => dbAccessor.getDbAccessor();
+		captureWorker = await (await import("./transcript-capture-worker")).startTranscriptCaptureWorker(
+			dbAccessor.getDbAccessor(),
+			dir,
+		);
 		const tracker = await import("./session-tracker");
 		bypassSession = tracker.bypassSession;
 		releaseSession = tracker.releaseSession;
@@ -105,6 +110,7 @@ memory:
 		} else {
 			process.env.SIGNET_PATH = prev;
 		}
+		await captureWorker?.stop();
 		await closeDbAccessor?.();
 		await (await import("./native-embedding")).shutdownNativeProvider();
 		await (await import("./native-rerank")).shutdownNativeReranker();
@@ -1100,14 +1106,13 @@ memory:
 		const response = await postStop(body);
 		expect(response.status).toBe(200);
 		expect(stopRecords(sessionKey)).toHaveLength(1);
-		expect(storedTranscript(sessionKey)).toBeNull();
+		expect(storedTranscript(sessionKey)).toEqual({ content: "Assistant: durable reply" });
 	});
 
-	it("warns and preserves the projection gap when a retry finds evidence committed before write pressure", async () => {
+	it("repairs the projection when a retry finds evidence committed before write pressure", async () => {
 		const { DbOwnerAdmissionError } = await import("./db-owner-client");
 		const sessionKey = `claude-stop-pressure-${crypto.randomUUID()}`;
 		const body = { harness: "claude-code", sessionKey, lastAssistantMessage: "pressured reply" };
-
 		const blocked = await withFailingTranscriptWrites(
 			new DbOwnerAdmissionError("DB_OWNER_QUEUE_FULL", "owner queue is full"),
 			() => postStop(body),
@@ -1116,23 +1121,11 @@ memory:
 		expect(blocked.headers.get("Retry-After")).toBe("1");
 		expect(await blocked.json()).toMatchObject({ retryable: true });
 		expect(storedTranscript(sessionKey)).toBeNull();
-
 		const evidence = stopRecords(sessionKey);
-		const { logger } = await import("./logger");
-		const warning = spyOn(logger, "warn");
-		try {
-			const retried = await postStop(body);
-			expect(retried.status).toBe(200);
-			expect(await retried.json()).toEqual({ recorded: true });
-			expect(warning).toHaveBeenCalledWith(
-				"hooks",
-				"Duplicate transcript evidence; projection append skipped and any prior gap remains",
-				{ sessionKey },
-			);
-		} finally {
-			warning.mockRestore();
-		}
-		expect(storedTranscript(sessionKey)).toBeNull();
+		const retried = await postStop(body);
+		expect(retried.status).toBe(200);
+		expect(await retried.json()).toEqual({ recorded: true });
+		expect(storedTranscript(sessionKey)).toEqual({ content: "Assistant: pressured reply" });
 		expect(stopRecords(sessionKey)).toEqual(evidence);
 		expect(evidence).toMatchObject([{ role: "assistant", content: "pressured reply" }]);
 	});

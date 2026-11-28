@@ -63,29 +63,31 @@ async function withBlockedCapture(harness: string, verify: (capture: BlockedCapt
 			await writer.close();
 			writer = undefined;
 		};
+		writer = await open(path, constants.O_RDWR | constants.O_NONBLOCK);
+		await writer.write(prefix);
+		let stoppedResult: Reply | undefined;
 		const stopped = request(daemon.origin, "/api/hooks/stop", issued.credential, "POST", {
 			agentId: user.agentId,
 			sessionKey,
 			harness,
 			lastAssistantMessage: "Cerulean previous answer.",
+		}).then((reply) => {
+			stoppedResult = reply;
+			return reply;
 		});
 		requests.push(stopped);
 		await until(
 			async () => {
+				if (stoppedResult) throw new Error(`Stop settled before FIFO: ${JSON.stringify(stoppedResult.body)}`);
 				try {
-					writer = await open(path, constants.O_WRONLY | constants.O_NONBLOCK);
-					await writer.write(prefix);
-					return true;
+					const owner = record(JSON.parse(await readFile(join(`${path}.lock`, "owner.json"), "utf8")));
+					return owner.pid === daemon.child?.pid;
 				} catch (error) {
-					if (error instanceof Error && "code" in error && (error.code === "ENXIO" || error.code === "EPIPE")) {
-						await writer?.close();
-						writer = undefined;
-						return false;
-					}
+					if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
 					throw error;
 				}
 			},
-			"Stop capture opens the owned transcript FIFO",
+			"Stop capture holds the owned transcript lock",
 			5_000,
 		);
 		await verify({
@@ -103,7 +105,7 @@ async function withBlockedCapture(harness: string, verify: (capture: BlockedCapt
 	} catch (error) {
 		const diagnostic = `${daemon.stdout}\n${daemon.stderr}`
 			.split("\n")
-			.filter((line) => /Prompt transcript admission|Transcript capture job|transcript upsert/.test(line))
+			.filter((line) => /Prompt transcript admission|Transcript capture job|transcript upsert|Stop hook/.test(line))
 			.join("\n")
 			.replace(/[A-Za-z0-9_-]{24,}/g, "[REDACTED]");
 		throw new Error(`${error instanceof Error ? error.message : String(error)}\n${diagnostic}`, { cause: error });
@@ -259,6 +261,47 @@ test("a deadline firing while queued returns retryable 503 without a late captur
 		assert.deepEqual(
 			(await records(capture)).map((line) => line.content),
 			["Cerulean previous answer.", "Deadline retry answer."],
+		);
+	});
+}, 120_000);
+test("clear waits for an admitted prompt from the preceding session", async () => {
+	await withBlockedCapture("codex", async (capture) => {
+		success(
+			await request(capture.daemon.origin, "/api/hooks/user-prompt-submit", capture.credential, "POST", {
+				agentId: capture.agentId,
+				sessionKey: capture.sessionKey,
+				harness: capture.harness,
+				userPrompt: "Amber telescope next question?",
+			}),
+			"admitted preceding prompt",
+		);
+		const body = {
+			agentId: capture.agentId,
+			sessionKey: `${capture.sessionKey}-clear`,
+			harness: capture.harness,
+			source: "clear",
+		};
+		const early = await request(capture.daemon.origin, "/api/hooks/session-start", capture.credential, "POST", body);
+		assert.equal(early.status, 503, "Clear must not report completion ahead of preceding admitted evidence");
+		assert.equal(record(early.body).reason, "transcript_capture_queue_deadline");
+		assert.equal(early.headers.get("retry-after"), "1");
+		await capture.release();
+		success(await capture.stopped, "preceding Stop");
+		success(
+			await request(capture.daemon.origin, "/api/hooks/session-start", capture.credential, "POST", body),
+			"retried clear",
+		);
+		const sessions = success(
+			await request(capture.daemon.origin, `/api/sessions?agent_id=${capture.agentId}`, capture.viewer),
+			"completed sessions",
+		);
+		assert(Array.isArray(sessions.sessions));
+		const previous = sessions.sessions.map(record).find((session) => session.key === capture.sessionKey);
+		assert(previous);
+		assert.equal(previous.status, "stored");
+		assert.deepEqual(
+			(await records(capture)).map((line) => line.content),
+			["Cerulean previous answer.", "Amber telescope next question?"],
 		);
 	});
 }, 120_000);

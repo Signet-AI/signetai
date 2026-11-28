@@ -353,7 +353,12 @@ export interface CaptureGeneration {
 export type CaptureTransitionInput =
 	| { readonly action: "recover"; readonly at: string }
 	| { readonly action: "settle" }
-	| { readonly action: "session-pending"; readonly agentId: string; readonly sessionKey: string }
+	| {
+			readonly action: "session-pending";
+			readonly agentId: string;
+			readonly sessionKey: string;
+			readonly clear?: { readonly harness: string; readonly project?: string };
+	  }
 	| {
 			readonly action: "complete";
 			readonly job: CaptureGeneration;
@@ -411,8 +416,16 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 	if (input.action === "session-pending") {
 		return prepareTypedStatement<{ id: string }>(
 			db,
-			"SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND session_key = ? AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;' AND status <> 'completed' LIMIT 1",
-		).get(input.agentId, input.sessionKey)
+			"SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND (session_key = ? OR (? = 1 AND (? = '' OR harness = ?) AND (? = '' OR project = ?))) AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;' AND status <> 'completed' LIMIT 1",
+		).get(
+			input.agentId,
+			input.sessionKey,
+			input.clear ? 1 : 0,
+			input.clear?.harness ?? "",
+			input.clear?.harness ?? "",
+			input.clear?.project ?? "",
+			input.clear?.project ?? "",
+		)
 			? 1
 			: 0;
 	}

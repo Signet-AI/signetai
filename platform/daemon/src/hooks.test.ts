@@ -830,6 +830,7 @@ describe("handleSessionStart", () => {
 	});
 
 	test.serial("tells tool-equipped harnesses about agent messaging and the board without peers present", async () => {
+		createMemoryDb([]);
 		const claude = await handleSessionStart({
 			author: { userId: null, credential: "local" },
 			harness: "claude-code",
@@ -2511,6 +2512,7 @@ describe("handleUserPromptSubmit", () => {
 		});
 
 		expect(result.inject).toBe("");
+		await waitForPendingPromptCaptures(getDbAccessor(), "default", "sess-prompt");
 		const db = openTestDb();
 		const row = db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get("sess-prompt") as
 			| { content: string }
@@ -2923,6 +2925,7 @@ memory:
 			lastAssistantMessage: "the previous answer is already part of the live transcript",
 		});
 
+		await waitForPendingPromptCaptures(getDbAccessor(), "default", "sess-live-jsonl");
 		const transcript = readFileSync(
 			join(TEST_DIR, "memory", "hermes-agent", "transcripts", "transcript.jsonl"),
 			"utf-8",
@@ -2965,6 +2968,7 @@ memory:
 			lastAssistantMessage: "latest short answer",
 		});
 
+		await waitForPendingPromptCaptures(getDbAccessor(), "default", sessionKey);
 		const db = openTestDb();
 		const row = db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get(sessionKey) as
 			| { content: string }
