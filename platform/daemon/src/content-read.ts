@@ -32,7 +32,8 @@ export type SourceVectorCandidateOutcome =
 export type ContentReadRequest =
 	| {
 			readonly op: "fts_candidates";
-			readonly family: "memory" | "hint";
+			readonly family: "memory" | "hint" | "combined";
+			readonly includeHints?: boolean;
 			readonly scope: ReadScope;
 			readonly match: string;
 			readonly limit: number;

@@ -18,6 +18,7 @@ import type { MigrationDb } from "@signet/core";
 import type { ReadDb } from "./db-accessor";
 import { gatherProjectionRows } from "./umap-projection";
 import type { ContentReadRequest, SourceVectorCandidateOutcome, SourceVectorCandidateRow } from "./content-read";
+import { attempt } from "@signet/core";
 import { buildMemorySearchFilterClause, currentMemorySql } from "./memory-search-filters";
 import { DB_OWNER_MAX_RESULT_BYTES } from "./db-owner-protocol";
 import { inFlightClassificationSql, readScopeSql, type ReadScope } from "./read-scope";
@@ -913,7 +914,7 @@ export function executeContentRead(
 		});
 	if (request.op === "fts_candidates") {
 		if (
-			(request.family !== "memory" && request.family !== "hint") ||
+			(request.family !== "memory" && request.family !== "hint" && request.family !== "combined") ||
 			typeof request.match !== "string" ||
 			!Number.isSafeInteger(request.limit) ||
 			request.limit < 1 ||
@@ -922,6 +923,15 @@ export function executeContentRead(
 			throw new Error("keyword_admission_limit");
 		db.exec("SAVEPOINT keyword_candidates");
 		try {
+			if (request.family === "combined") {
+				const memories = executeContentRead(db, { ...request, family: "memory" }, check);
+				const hints =
+					request.includeHints === true
+						? attempt(() => executeContentRead(db, { ...request, family: "hint" }, check))
+						: [];
+				check();
+				return { memories, hints: hints ?? [], hintsUnavailable: hints === undefined };
+			}
 			const base = request.family === "memory" ? "memories_fts" : "memory_hints_fts";
 			const tables = ftsShardTables(base, request.scope, db);
 			const filter = buildMemorySearchFilterClause({ ...request.filters, readScope: request.scope });
@@ -940,6 +950,11 @@ export function executeContentRead(
 				...filter.args,
 				request.limit,
 			];
+			const single = tables[0];
+			if (tables.length === 1 && single !== undefined) {
+				check();
+				return db.prepare(statement(single)).all(...parameters);
+			}
 			const result: Record<string, unknown>[] = [];
 			for (let offset = 0; offset < tables.length; offset += 256) {
 				check();

@@ -631,43 +631,61 @@ async function mergeShardRows<Row>(
 	return rows.sort(compare).slice(0, limit);
 }
 
-async function readKeywordCandidates<Row extends { readonly raw_score: number }>(
-	owner: DbOwnerClient,
-	family: "memory" | "hint",
+interface KeywordHintRow {
+	readonly id: string;
+	readonly hint: string;
+	readonly raw_score: number;
+}
+interface KeywordStageRows {
+	readonly memories: Array<{ id: string; raw_score: number }>;
+	readonly hints: KeywordHintRow[];
+	readonly hintsUnavailable: boolean;
+}
+function keywordRequest(
+	family: "memory" | "hint" | "combined",
 	scope: ReadScope,
 	match: string,
 	limit: number,
 	params: import("./memory-search-filters").MemorySearchFilterFields,
-): Promise<Row[]> {
-	return owner.submit<Row[]>(
-		{
-			kind: "content_read",
-			request: {
-				op: "fts_candidates",
-				family,
-				scope,
-				match,
-				limit,
-				filters: {
-					scope: params.scope,
-					type: params.type,
-					tags: params.tags,
-					who: params.who,
-					pinned: params.pinned,
-					importance_min: params.importance_min,
-					since: params.since,
-					until: params.until,
-					project: params.project,
-					agentId: params.agentId,
-					readPolicy: params.readPolicy,
-					policyGroup: params.policyGroup,
-					aggregate: params.aggregate,
-					excludeAggregateRecallMemories: params.excludeAggregateRecallMemories,
-				},
-			},
+	includeHints = false,
+): Extract<import("./content-read").ContentReadRequest, { op: "fts_candidates" }> {
+	return {
+		op: "fts_candidates",
+		family,
+		scope,
+		match,
+		limit,
+		includeHints,
+		filters: {
+			scope: params.scope,
+			type: params.type,
+			tags: params.tags,
+			who: params.who,
+			pinned: params.pinned,
+			importance_min: params.importance_min,
+			since: params.since,
+			until: params.until,
+			project: params.project,
+			agentId: params.agentId,
+			readPolicy: params.readPolicy,
+			policyGroup: params.policyGroup,
+			aggregate: params.aggregate,
+			excludeAggregateRecallMemories: params.excludeAggregateRecallMemories,
 		},
+	};
+}
+async function readKeywordCandidates(
+	owner: DbOwnerClient,
+	scope: ReadScope,
+	match: string,
+	limit: number,
+	params: import("./memory-search-filters").MemorySearchFilterFields,
+	includeHints: boolean,
+): Promise<KeywordStageRows> {
+	return owner.submit<KeywordStageRows>(
+		{ kind: "content_read", request: keywordRequest("combined", scope, match, limit, params, includeHints) },
 		{
-			operation: family === "memory" ? "memory-search.memory-fts" : "memory-search.hints-fts",
+			operation: "memory-search.keyword-stage",
 			lane: "read",
 			workloadClass: "foreground",
 			estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, limit),
@@ -2652,6 +2670,8 @@ async function scopedHybridRecall(
 		focalCache = { agentId, value };
 		return value;
 	};
+	let keywordHints: KeywordHintRow[] | null = null;
+	let keywordHintsUnavailable = false;
 	const bm25Map = new Map<string, number>();
 	const hintMap = new Map<string, number>();
 	const traversalEvidenceMap = new Map<string, number>();
@@ -2663,14 +2683,17 @@ async function scopedHybridRecall(
 			let ftsFailed = false;
 			try {
 				const owner = await recallOwner(execution);
-				ftsRows = await readKeywordCandidates(
+				const stage = await readKeywordCandidates(
 					owner,
-					"memory",
 					keywordReadScope,
 					keywordQuery,
 					cfg.search.top_k,
 					params,
+					cfg.pipelineV2.hints?.enabled === true,
 				);
+				ftsRows = stage.memories;
+				keywordHints = stage.hints;
+				keywordHintsUnavailable = stage.hintsUnavailable;
 			} catch (error) {
 				ftsFailed = true;
 				logger.warn("memory", "FTS search failed; attempting lexical fallback", {
@@ -2722,15 +2745,24 @@ async function scopedHybridRecall(
 		try {
 			await timings.timeAsync("hints_fts", async () => {
 				if (keywordQuery.length === 0) return;
-				const owner = await recallOwner(execution);
-				const rows = await readKeywordCandidates<{ id: string; hint: string; raw_score: number }>(
-					owner,
-					"hint",
-					keywordReadScope,
-					keywordQuery,
-					cfg.search.top_k,
-					params,
-				);
+				if (keywordHintsUnavailable) throw new Error("Hint FTS search unavailable");
+				const rows =
+					keywordHints ??
+					(await (
+						await recallOwner(execution)
+					).submit<KeywordHintRow[]>(
+						{
+							kind: "content_read",
+							request: keywordRequest("hint", keywordReadScope, keywordQuery, cfg.search.top_k, params),
+						},
+						{
+							operation: "memory-search.hints-fts",
+							lane: "read",
+							workloadClass: "foreground",
+							estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, cfg.search.top_k),
+							deadlineMs: 30000,
+						},
+					).result);
 
 				const rawScores = rows.map((r) => Math.abs(r.raw_score));
 				const maxRaw = rawScores.length > 0 ? Math.max(...rawScores) : 1;

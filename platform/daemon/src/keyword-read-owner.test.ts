@@ -22,6 +22,13 @@ test("one bounded owner request merges admitted keyword shards without hidden BM
 				"INSERT INTO memories(id,content,type,agent_id,project,created_at,updated_at,updated_by) VALUES('V1','alpha alpha status report','fact','default','one','2020','2020','test'),('V2','beta status report notes','fact','default','two','2020','2020','test')",
 			).run();
 		});
+		getSyncDbAccessor().withWriteTx((db) =>
+			db
+				.prepare(
+					"INSERT INTO memory_hints(id,memory_id,agent_id,hint,created_at) VALUES('hint','V1','default','alpha deployment hint','2020')",
+				)
+				.run(),
+		);
 		const owner = await getDbOwner();
 		await repairFtsAdmissionThroughOwner(owner);
 		const scope: ReadScope = {
@@ -55,6 +62,26 @@ test("one bounded owner request merges admitted keyword shards without hidden BM
 			for (let i = 0; i < 3; i++) insert.run(`H${i}`, `alpha private ${i}`);
 		});
 		expect(await read(20)).toEqual(before);
+		const combined = await owner.submit<{
+			memories: readonly { id: string; raw_score: number }[];
+			hints: readonly { id: string; hint: string; raw_score: number }[];
+		}>(
+			{
+				kind: "content_read",
+				request: {
+					op: "fts_candidates",
+					family: "combined",
+					includeHints: true,
+					scope,
+					match: "alpha OR beta",
+					limit: 20,
+					filters: { agentId: "default" },
+				},
+			},
+			{ operation: "test.keyword-stage", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 20 },
+		).result;
+		expect(combined.memories).toEqual(before);
+		expect(combined.hints.map((row) => row.id)).toEqual(["V1"]);
 	} finally {
 		await closeDbAccessor();
 		if (previous === undefined) delete process.env.SIGNET_PATH;
