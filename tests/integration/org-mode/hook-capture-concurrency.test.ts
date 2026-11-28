@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { mkdir, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { test } from "bun:test";
 import { NodeTransport, resolveTarget } from "../../../libs/sdk/src/node";
+import { hookLifecycle as codexHookLifecycle } from "../../../integrations/codex/connector/src/hook-lifecycle";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 const TRANSCRIPT_CAPTURE_SESSION_LIMIT = 4;
 import { OrgDaemon } from "./daemon";
@@ -268,7 +269,7 @@ test("A21 does not coalesce different queued snapshots merely because their byte
 				flagKey: capture.credential.bearer,
 				env: capture.daemon.env,
 			}),
-			{ env: capture.daemon.env, retries: 0 },
+			{ env: capture.daemon.env, retries: 0, hookLifecycle: codexHookLifecycle },
 		);
 		const first = "Assistant: Cerulean previous answer.\nUser: snapshot alpha.";
 		const second = "Assistant: Cerulean previous answer.\nUser: snapshot bravo.";
