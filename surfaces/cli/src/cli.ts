@@ -1225,6 +1225,7 @@ registerGitCommands(program, {
 registerVectorCommands(program, {
 	AGENTS_DIR,
 	signetLogo,
+	daemonOwnsWorkspace: async (agentsDir) => (await isDaemonRunning()) || (await hasDaemonProcess(agentsDir)),
 });
 
 registerAccelerateCommands(program, {
