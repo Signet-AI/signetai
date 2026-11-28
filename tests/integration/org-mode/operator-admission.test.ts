@@ -5,7 +5,7 @@ import { Database } from "bun:sqlite";
 import { test } from "bun:test";
 import { Hono } from "hono";
 import { OrgDaemon } from "./daemon";
-import { Fixture } from "./fixture";
+import { Fixture, captureThread, connector, device } from "./fixture";
 import { record, request, success, text } from "./http";
 import { loadRouteInventory, routeProbePaths } from "./route-inventory";
 
@@ -65,23 +65,36 @@ test("every registered evidence mutation admits its classified destination befor
 			"unclassified destination positive control",
 		);
 		assert(text(visible.id));
-		await fixture.classify("agent", writer.agentId, writer.agentId);
+		const sessionKey = "a16-mechanical-sweep";
+		const dev = await device(daemon, writer.session, "admission-sweep");
+		const key = await connector(daemon, dev.credential, dev.deviceId, writer.agentId);
+		await captureThread(daemon, { ...writer, connector: key.credential }, sessionKey, "A16 owned session destination");
+		await fixture.classify("session", sessionKey, writer.agentId);
+		const readableAgent = await request(daemon.origin, `/api/agents/${writer.agentId}`, writer.session);
+		assert.equal(readableAgent.status, 200, "The write agent must remain readable before classified-session admission");
 		const before = evidenceSnapshot(daemon.workspace);
 		const failures: string[] = [];
 		let probes = 0;
 		for (const route of evidence) {
 			for (const path of routeProbePaths(route)) {
 				const query = new URLSearchParams({ agentId: writer.agentId });
-				const reply = await request(daemon.origin, `${path}?${query}`, writer.session, route.method, {
-					agentId: writer.agentId,
-					fromAgentId: writer.agentId,
-					sessionKey: "a16-mechanical-sweep",
-					harness: "codex",
-					content: "This classified evidence must never be admitted.",
-					userMessage: "This classified prompt must never be admitted.",
-					lastAssistantMessage: "This classified assistant evidence must never be admitted.",
-					summary: "This classified summary must never be admitted.",
-				});
+				const reply = await request(
+					daemon.origin,
+					`${path}?${query}`,
+					writer.session,
+					route.method,
+					{
+						agentId: writer.agentId,
+						fromAgentId: writer.agentId,
+						sessionKey: "a16-mechanical-sweep",
+						harness: "codex",
+						content: "This classified evidence must never be admitted.",
+						userMessage: "This classified prompt must never be admitted.",
+						lastAssistantMessage: "This classified assistant evidence must never be admitted.",
+						summary: "This classified summary must never be admitted.",
+					},
+					{ "x-signet-session-key": sessionKey },
+				);
 				probes += 1;
 				if (reply.status !== 403 || record(reply.body).reason !== "classified_destination")
 					failures.push(`${route.file}: ${route.method} ${path}: HTTP ${reply.status} ${JSON.stringify(reply.body)}`);
