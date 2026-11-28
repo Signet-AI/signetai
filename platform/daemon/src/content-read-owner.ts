@@ -17,7 +17,7 @@ import {
 import type { MigrationDb } from "@signet/core";
 import type { ReadDb } from "./db-accessor";
 import { gatherProjectionRows } from "./umap-projection";
-import type { ContentReadRequest } from "./content-read";
+import type { ContentReadRequest, SourceVectorCandidateOutcome, SourceVectorCandidateRow } from "./content-read";
 import { DB_OWNER_MAX_RESULT_BYTES } from "./db-owner-protocol";
 import { inFlightClassificationSql, readScopeSql, type ReadScope } from "./read-scope";
 import { exportSourceSnapshotInDb } from "./source-snapshots";
@@ -656,15 +656,109 @@ export function executeContentRead(
 		const parameters = request.op === "sources.import.export" ? [...request.parameters, offset] : request.parameters;
 		return definition.result === "all" ? statement.all(...parameters) : statement.get(...parameters);
 	}
-	if (request.op === "vector_partitions") {
+	if (request.op === "source_vector_candidates") {
+		if (
+			!Number.isSafeInteger(request.limit) ||
+			request.limit < 1 ||
+			request.limit > 4096 ||
+			!Number.isSafeInteger(request.bodyByteLimit) ||
+			request.bodyByteLimit < 1 ||
+			request.bodyByteLimit > 65536 ||
+			!Number.isSafeInteger(request.workUnitLimit) ||
+			request.workUnitLimit < 1 ||
+			request.workUnitLimit > 10000 ||
+			request.vector.length < 1 ||
+			request.vector.length > 65536 ||
+			request.vector.some((value) => !Number.isFinite(value)) ||
+			request.excludedSourceIds.length > 4096 ||
+			request.excludedSourceIds.some((id) => id.length > 4096)
+		)
+			throw new Error("source_vector_admission_limit");
+		db.exec("SAVEPOINT source_vector_candidates");
 		try {
 			const admitted = admittedVectorPartitions(db, request.projection, request.scope, "embeddings");
-			return admitted === undefined
-				? null
-				: { table: admitted.table, partitions: admitted.ids.map((id) => ({ id, size: admitted.sizes.get(id) ?? 0 })) };
+			if (!admitted) return null;
+			if (
+				[...admitted.sizes.values()].reduce((total, size) => total + size, 0) > 1048576 ||
+				admitted.groups.some(
+					(ids) => ids.reduce((total, id) => total + Math.min(admitted.sizes.get(id) ?? 0, request.limit), 0) > 4096,
+				)
+			)
+				throw new VectorAdmissionLimitError("vector_shard_scan_limit");
+			const rows: SourceVectorCandidateRow[] = [];
+			const result = { rows, indexedQueries: 0, workUnits: 0, budgetLimited: false };
+			if (request.scope.projects !== null) return result;
+			const predicate = readScopeSql("e", request.scope, {
+				visibility: null,
+				memory: "source_id",
+				session: null,
+				source: "source_id",
+			});
+			const eligible = `e.source_type IN ('source_chunk','source_obsidian_chunk')${predicate.sql} AND length(CAST(e.chunk_text AS BLOB))<=? AND e.source_id NOT IN(SELECT value FROM json_each(?))`;
+			const eligibleArgs = [...predicate.args, request.bodyByteLimit, JSON.stringify(request.excludedSourceIds)];
+			for (const partition of admitted.ids) {
+				const size = admitted.sizes.get(partition);
+				if (size === undefined) throw new VectorAdmissionLimitError("vector_shard_invalid_metadata");
+				let requested = Math.min(size, request.limit * 4, 4096);
+				let prefiltered = false;
+				for (;;) {
+					check();
+					if (result.workUnits + requested > request.workUnitLimit) {
+						result.budgetLimited = true;
+						return result satisfies SourceVectorCandidateOutcome;
+					}
+					result.indexedQueries++;
+					result.workUnits += requested;
+					const candidates = prefiltered
+						? db
+								.prepare(
+									`WITH eligible AS MATERIALIZED(SELECT json_array(s.embedding_id,s.generation) native_id FROM vector_shard_members s CROSS JOIN embeddings e ON e.id=s.embedding_id WHERE s.partition_id=? AND s.projection=? AND ${eligible}),hits AS MATERIALIZED(SELECT id,distance FROM ${admitted.table} WHERE embedding MATCH ? AND k=? AND admission=? AND id IN(SELECT native_id FROM eligible)) SELECT e.id,e.source_id,e.source_type,e.created_at,h.distance FROM hits h CROSS JOIN embeddings e ON e.id=json_extract(h.id,'$[0]') ORDER BY h.distance,e.id`,
+								)
+								.all(
+									partition,
+									request.projection,
+									...eligibleArgs,
+									new Float32Array(request.vector),
+									requested,
+									partition,
+								)
+						: db
+								.prepare(
+									`WITH hits AS MATERIALIZED(SELECT id,distance FROM ${admitted.table} WHERE embedding MATCH ? AND k=? AND admission=?) SELECT e.id,e.source_id,e.source_type,e.created_at,h.distance FROM hits h CROSS JOIN embeddings e ON e.id=json_extract(h.id,'$[0]') WHERE ${eligible} ORDER BY h.distance,e.id LIMIT ?`,
+								)
+								.all(new Float32Array(request.vector), requested, partition, ...eligibleArgs, request.limit);
+					if (prefiltered || candidates.length >= request.limit || requested >= size) {
+						for (const candidate of candidates) {
+							if (
+								typeof candidate.id !== "string" ||
+								typeof candidate.source_id !== "string" ||
+								typeof candidate.source_type !== "string" ||
+								typeof candidate.created_at !== "string" ||
+								typeof candidate.distance !== "number"
+							)
+								throw new Error("invalid_source_vector_candidate");
+							rows.push({
+								id: candidate.id,
+								source_id: candidate.source_id,
+								source_type: candidate.source_type,
+								created_at: candidate.created_at,
+								distance: candidate.distance,
+							});
+						}
+						break;
+					}
+					if (candidates.length * 2 < request.limit || requested >= 4096) {
+						prefiltered = true;
+						requested = Math.min(request.limit, 4096);
+					} else requested = Math.min(size, requested * 2, 4096);
+				}
+			}
+			return result satisfies SourceVectorCandidateOutcome;
 		} catch (error) {
 			if (error instanceof VectorAdmissionLimitError) return { unavailable: true };
 			throw error;
+		} finally {
+			db.exec("RELEASE source_vector_candidates");
 		}
 	}
 	if (request.op === "source_eligibility") {
@@ -716,6 +810,7 @@ export function executeContentRead(
 		const extra = ` AND m.id!=? AND COALESCE(m.source_type,'')!='aggregate-recall'${request.type ? " AND m.type=?" : ""}`;
 		const extraArgs = [request.excludeId, ...(request.type ? [request.type] : [])];
 		let partitionedSearch = false;
+		db.exec("SAVEPOINT similar_vector_read");
 		try {
 			const projection = activeVectorProjectionTable(db);
 			const admitted = admittedVectorPartitions(db, projection, request.scope, "embeddings");
@@ -805,6 +900,8 @@ export function executeContentRead(
 				method: "scoped-cosine",
 				indexUnavailable: error instanceof Error,
 			};
+		} finally {
+			db.exec("RELEASE similar_vector_read");
 		}
 	}
 	if (request.op === "summary_expand")

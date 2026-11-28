@@ -13,11 +13,32 @@ export interface DreamPassReview {
 	readonly team: { readonly id: string; readonly name: string } | null;
 	readonly classifications?: readonly { readonly id: string; readonly name: string }[];
 }
+export interface SourceVectorCandidateRow {
+	readonly id: string;
+	readonly source_id: string;
+	readonly source_type: string;
+	readonly created_at: string;
+	readonly distance: number;
+}
+export type SourceVectorCandidateOutcome =
+	| {
+			readonly rows: readonly SourceVectorCandidateRow[];
+			readonly indexedQueries: number;
+			readonly workUnits: number;
+			readonly budgetLimited: boolean;
+	  }
+	| { readonly unavailable: true };
+
 export type ContentReadRequest =
 	| {
-			readonly op: "vector_partitions";
+			readonly op: "source_vector_candidates";
 			readonly scope: ReadScope;
 			readonly projection: "vec_embeddings" | "vec_embeddings_staging";
+			readonly vector: readonly number[];
+			readonly excludedSourceIds: readonly string[];
+			readonly limit: number;
+			readonly bodyByteLimit: number;
+			readonly workUnitLimit: number;
 	  }
 	| {
 			readonly op: "result_attribution";
