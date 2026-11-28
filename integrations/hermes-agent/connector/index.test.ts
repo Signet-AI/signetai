@@ -395,6 +395,12 @@ describe("HermesAgentConnector.install()", () => {
 		expect(existsSync(join(userPluginDir, "client.py"))).toBe(true);
 		expect(existsSync(join(userPluginDir, "plugin.yaml"))).toBe(true);
 		expect(existsSync(join(userPluginDir, "signet.install.json"))).toBe(true);
+		const lifecycle = readFileSync(join(import.meta.dir, "hermes-plugin", "hook-lifecycle.json"), "utf8");
+		for (const directory of [userPluginDir, repoPluginDir]) {
+			const asset = join(directory, "hook-lifecycle.json");
+			expect(result.filesWritten).toContain(asset);
+			expect(readFileSync(asset, "utf8")).toBe(lifecycle);
+		}
 		expect(connector.isInstalled()).toBe(true);
 	});
 

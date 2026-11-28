@@ -23,8 +23,6 @@ import { expandHome, resolveHermesHomePath, resolveHermesRepoPath } from "@signe
 import { NodeTransport, resolveTarget } from "@signet/sdk/node";
 import { SignetApiError } from "@signet/sdk";
 
-import { hookLifecycle } from "./hook-lifecycle.js";
-
 const __dirname = dirname(fileURLToPath(import.meta.url));
 function getPluginSourceDir(): string {
 	const fromDist = join(__dirname, "..", "hermes-plugin");
@@ -44,7 +42,14 @@ function getPluginSourceDir(): string {
 	throw new Error("Cannot find hermes-plugin directory in connector package");
 }
 
-const PLUGIN_FILES = ["__init__.py", "client.py", "signet_transport.py", "plugin.yaml", "README.md"] as const;
+const PLUGIN_FILES = [
+	"__init__.py",
+	"client.py",
+	"signet_transport.py",
+	"hook-lifecycle.json",
+	"plugin.yaml",
+	"README.md",
+] as const;
 const INSTALL_MARKER_FILE = "signet.install.json";
 const PROVIDER_BACKUP_FILE = "signet.provider.backup.json";
 const REQUIRED_TOOL_NAMES = [
@@ -905,9 +910,6 @@ function installPlugin(targetDir: string, targetKind: InstallMarker["targetKind"
 			written.push(dst);
 		}
 	}
-	const lifecyclePath = resolveContainedWritePath(join(writeDir, "hook-lifecycle.json"), targetRoot);
-	writeTargetFile(lifecyclePath, `${JSON.stringify(hookLifecycle)}\n`, targetRoot);
-	written.push(lifecyclePath);
 	written.push(writeInstallMarker(writeDir, targetKind, targetRoot));
 
 	return written;

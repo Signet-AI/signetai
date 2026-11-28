@@ -28,10 +28,7 @@ else:
     from signet_transport import ConnectorRegistry, NodeTransport, resolve_target, SignetApiError, SignetUnauthorizedError, SignetNetworkError
 
 def _hook_lifecycle():
-    asset = Path(__file__).with_name("hook-lifecycle.json")
-    if not asset.is_file():
-        asset = Path(__file__).resolve().parents[1] / "src/hook-lifecycle.json"
-    return json.loads(asset.read_text(encoding="utf8"))
+    return json.loads(Path(__file__).with_name("hook-lifecycle.json").read_text(encoding="utf8"))
 
 
 logger = logging.getLogger(__name__)
