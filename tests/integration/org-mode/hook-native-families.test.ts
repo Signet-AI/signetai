@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "bun:test";
+import { ConnectorRegistry } from "../../../libs/sdk/src/node";
 import { OrgDaemon, repo } from "./daemon";
 import { Fixture, connector } from "./fixture";
 import { deriveClaim } from "./graph";
@@ -34,6 +35,7 @@ for (const harness of ["opencode", "openclaw", "pi", "oh-my-pi", "hermes-agent"]
 				PYTHONPATH: join(repo, "integrations/hermes-agent/connector/hermes-plugin"),
 			};
 			delete env.SIGNET_DAEMON_ENTRYPOINT;
+			await new ConnectorRegistry({ env }).set(harness, { url: daemon.origin, agentId: user.agentId });
 			const sessionKey = `native-${harness}`;
 			const file = join(daemon.root, "native-transcript.txt");
 			const base = { harness, agentId: user.agentId, sessionKey, runtimePath: "plugin" };

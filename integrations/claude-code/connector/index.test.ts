@@ -1,4 +1,6 @@
 import "../../../tests/support/connector-safety.js";
+import { HookUploadFixture } from "../../../tests/support/hook-upload-fixture.js";
+import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as realOs from "node:os";
@@ -56,7 +58,7 @@ describe("ClaudeCodeConnector.install — legacy SIGNET block migration", () => 
 		const previousLauncher = process.env.SIGNET_HOOK_COMMAND;
 		process.env.SIGNET_HOOK_COMMAND = JSON.stringify([
 			process.execPath,
-			new URL("../../../surfaces/cli/dist/cli.js", import.meta.url).pathname,
+			new URL("../../../surfaces/cli/src/cli.ts", import.meta.url).pathname,
 		]);
 		const script = `import { ClaudeCodeConnector } from ${JSON.stringify(new URL("./src/index.ts", import.meta.url).pathname)}; await new ClaudeCodeConnector({ daemonUrl: ${JSON.stringify(server.url.origin)} }).onSessionEnd({ sessionId: "nonblocking-exit" });`;
 		const child = Bun.spawn([process.execPath, "-e", script], {
@@ -87,13 +89,16 @@ describe("ClaudeCodeConnector.install — legacy SIGNET block migration", () => 
 		const previousLauncher = process.env.SIGNET_HOOK_COMMAND;
 		process.env.SIGNET_HOOK_COMMAND = JSON.stringify([
 			process.execPath,
-			new URL("../../../surfaces/cli/dist/cli.js", import.meta.url).pathname,
+			new URL("../../../surfaces/cli/src/cli.ts", import.meta.url).pathname,
 		]);
 		const requests: unknown[] = [];
+		const uploads = new HookUploadFixture(remote ? "team" : "local");
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
 			port: 0,
 			async fetch(req) {
+				const staged = await uploads.handle(req);
+				if (staged) return staged;
 				if (req.method !== "POST") return new Response(null, { status: 405 });
 				requests.push({
 					path: new URL(req.url).pathname,
@@ -122,11 +127,29 @@ describe("ClaudeCodeConnector.install — legacy SIGNET block migration", () => 
 					contentType: "application/json",
 					body: expect.objectContaining(
 						remote
-							? { harness: "claude-code", sessionId: "session-real-transport", transcript: "session evidence" }
+							? {
+									harness: "claude-code",
+									sessionId: "session-real-transport",
+									transcriptUpload: { uploadId: uploads.uploadId },
+								}
 							: payload,
 					),
 				},
 			]);
+			expect(uploads.transcript).toBe(remote ? "session evidence" : "");
+			expect(uploads.declarations).toEqual(
+				remote
+					? [
+							expect.objectContaining({
+								sessionKey: "session-real-transport",
+								boundary: "final",
+								baseOffset: 0,
+								totalBytes: 16,
+								sha256: createHash("sha256").update("session evidence").digest("hex"),
+							}),
+						]
+					: [],
+			);
 		} finally {
 			server.stop(true);
 			if (previousLauncher === undefined) delete process.env.SIGNET_HOOK_COMMAND;

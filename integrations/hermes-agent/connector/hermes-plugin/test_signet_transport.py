@@ -305,9 +305,10 @@ sys.exit(78)
         path=Path(self.home)/"snapshot.txt"
         path.write_text(text,encoding="utf8")
         client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)
+        harness = "hermes-agent"
         for source in ("path","inline"):
             with self.subTest(source=source):
-                client.request("POST","/api/hooks/session-end",{"harness":"hermes-agent","agentId":"agent-a","sessionKey":source,"boundary":"final",**({"transcriptPath":str(path)} if source=="path" else {"transcript":text})})
+                client.request("POST","/api/hooks/session-end",{"harness":harness,"agentId":"agent-a","sessionKey":source,"boundary":"final",**({"transcriptPath":str(path)} if source=="path" else {"transcript":text})})
                 body=self.received[-1][2]
                 self.assertNotIn("transcriptPath",body)
                 self.assertNotIn("transcript",body)

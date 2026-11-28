@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { OrgDaemon } from "./daemon";
 import { Fixture, device } from "./fixture";
-import { record, request, success, text } from "./http";
+import { record, request, success, text, until } from "./http";
 import effects from "../../../platform/daemon/src/route-effects.json";
 
 test("real HTTP and MCP hide another admin's job and HR write log metadata", async () => {
@@ -53,6 +53,24 @@ test("real HTTP and MCP hide another admin's job and HR write log metadata", asy
 		expect(await mcp(id)).toEqual(await mcp("job_missing"));
 		const carol = fixture.user("carol");
 		await fixture.classify("agent", carol.agentId, carol.agentId);
+		await until(
+			async () => {
+				const snapshot = success(
+					await request(daemon.origin, "/api/logs?limit=500", admin.credential),
+					"startup sampling",
+				);
+				return (
+					Array.isArray(snapshot.logs) &&
+					snapshot.logs.some(
+						(entry: unknown) => record(entry).category === "system-pressure" && record(entry).level === "info",
+					) &&
+					snapshot.logs.some((entry: unknown) => record(entry).category === "system" && record(entry).level === "info")
+				);
+			},
+			"owned daemon startup completion",
+			35_000,
+		);
+
 		const before = await request(daemon.origin, "/api/logs?limit=500", admin.credential);
 		const abort = new AbortController();
 		const stream = await fetch(`${daemon.origin}/api/logs/stream?limit=500`, {
@@ -83,6 +101,7 @@ test("real HTTP and MCP hide another admin's job and HR write log metadata", asy
 			expect((await request(daemon.origin, `/api/memory/${memoryId}`, admin.credential)).status).toBe(404);
 			const after = await request(daemon.origin, "/api/logs?limit=500", admin.credential);
 			expect(after.body).toEqual(before.body);
+			const probes: { route: string; method: string; pattern: string }[] = [];
 			for (const routes of Object.values(effects)) {
 				for (const [route, effect] of Object.entries(routes)) {
 					const [method, pattern] = route.split(" ");
@@ -93,29 +112,39 @@ test("real HTTP and MCP hide another admin's job and HR write log metadata", asy
 						effect === "supervised"
 					)
 						continue;
-					const path = pattern
-						.replace(/\$\{[^}]+\}/g, "probe")
-						.replace(/:[^/{}]+\{[^}]+\}/g, "missing")
-						.replace(/:[^/]+/g, "missing");
-					const credential = /^\/api\/(auth|org)\//.test(pattern) ? carol.connector : carol.session;
-					await request(
-						daemon.origin,
-						path,
-						credential,
-						method,
-						method === "GET"
-							? undefined
-							: {
-									agentId: carol.agentId,
-									harness: "codex",
-									sessionKey: "classified-log-proof",
-									content: "classified write sweep",
-									userMessage: "hidden prompt",
-									summary: "hidden summary",
-									reason: "session_shutdown",
-									transcript: "User: hidden\nAssistant: recorded",
-								},
-					);
+					probes.push({ route, method, pattern });
+				}
+			}
+			for (let offset = 0; offset < probes.length; offset += 8) {
+				await Promise.all(
+					probes.slice(offset, offset + 8).map(async ({ method, pattern }) => {
+						const path = pattern
+							.replace(/\$\{[^}]+\}/g, "probe")
+							.replace(/:[^/{}]+\{[^}]+\}/g, "missing")
+							.replace(/:[^/]+/g, "missing");
+						const credential = /^\/api\/(auth|org)\//.test(pattern) ? carol.connector : carol.session;
+						await request(
+							daemon.origin,
+							path,
+							credential,
+							method,
+							method === "GET"
+								? undefined
+								: {
+										agentId: carol.agentId,
+										harness: "codex",
+										sessionKey: "classified-log-proof",
+										waitMs: 0,
+										content: "classified write sweep",
+										userMessage: "hidden prompt",
+										summary: "hidden summary",
+										reason: "session_shutdown",
+										transcript: "User: hidden\nAssistant: recorded",
+									},
+						);
+					}),
+				);
+				for (const { route } of probes.slice(offset, offset + 8)) {
 					const snapshot = await request(daemon.origin, "/api/logs?limit=500", admin.credential);
 					expect({ route, body: snapshot.body }).toEqual({ route, body: before.body });
 				}

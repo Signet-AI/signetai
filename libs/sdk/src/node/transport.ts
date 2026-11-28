@@ -15,7 +15,6 @@ import {
 	DurableOutbox,
 	deliveryPath,
 	captureDeliveryHeaders,
-	snapshotRequest,
 	DELIVERY_SCOPE_HEADERS,
 	type FlushOptions,
 	type UploadCheckpoint,
@@ -224,53 +223,27 @@ export class NodeTransport extends SignetTransport {
 			return value;
 		}
 	}
-	private async hookBody(method: string, path: string, opts: RequestOptions): Promise<unknown> {
+	private hookBody(method: string, path: string, opts: RequestOptions): unknown {
 		if (
 			!this.target.remote ||
 			method.toUpperCase() !== "POST" ||
-			!path.startsWith("/api/hooks/") ||
-			path.startsWith("/api/hooks/session-end/uploads") ||
+			path !== "/api/hooks/session-end" ||
 			typeof opts.body !== "object" ||
 			opts.body === null ||
-			Array.isArray(opts.body) ||
-			typeof Reflect.get(opts.body, "harness") !== "string"
+			Array.isArray(opts.body)
 		)
 			return opts.body;
 		const body: Record<string, unknown> = { ...opts.body };
-		if (body.agentId === undefined || body.agentId === null || body.agentId === "") {
-			const headers = new Headers(this.options.headers);
-			for (const [key, value] of Object.entries(opts.headers ?? {})) headers.set(key, value);
-			let agent: unknown = headers.get("x-signet-agent-id");
-			if (!agent) {
-				const identity = await this.send<unknown>("GET", "/api/auth/whoami", {
-					...opts,
-					body: undefined,
-					rawBody: undefined,
-					query: undefined,
-				});
-				const credential: unknown =
-					typeof identity === "object" && identity !== null ? Reflect.get(identity, "credential") : undefined;
-				const agents: unknown =
-					typeof identity === "object" && identity !== null ? Reflect.get(identity, "agents") : undefined;
-				agent = typeof credential === "object" && credential !== null ? Reflect.get(credential, "agentId") : undefined;
-				if (agent === null || agent === undefined)
-					agent = typeof agents === "object" && agents !== null ? Reflect.get(agents, "defaultWrite") : undefined;
-			}
-			if (typeof agent !== "string" || agent.length === 0)
-				throw new SignetError("Hook capture requires a resolved agent identity", "agent_scope_required");
-			body.agentId = agent;
-		}
-		if (path === "/api/hooks/session-end" && typeof body.harness === "string") {
-			const event = opts.nativeHookEvent ?? (typeof body.reason === "string" ? body.reason : "");
-			const boundary = nativeHookBoundary(body.harness, event);
-			if (boundary) {
-				if (body.boundary !== undefined && body.boundary !== boundary)
-					throw new SignetError(
-						"Native hook boundary conflicts with the capture declaration",
-						"native_hook_boundary_mismatch",
-					);
-				body.boundary = boundary;
-			}
+		if (typeof body.harness !== "string") return body;
+		const event = opts.nativeHookEvent ?? (typeof body.reason === "string" ? body.reason : "");
+		const boundary = nativeHookBoundary(body.harness, event);
+		if (boundary) {
+			if (body.boundary !== undefined && body.boundary !== boundary)
+				throw new SignetError(
+					"Native hook boundary conflicts with the capture declaration",
+					"native_hook_boundary_mismatch",
+				);
+			body.boundary = boundary;
 		}
 		return body;
 	}
@@ -288,8 +261,7 @@ export class NodeTransport extends SignetTransport {
 			deadline: Date.now() + scope.timeoutMs,
 		};
 		try {
-			const snapshot = delivery ? snapshotRequest({ method, path, body: opts.body ?? null }).body : opts.body;
-			const body = await this.hookBody(method, path, { ...request, body: snapshot });
+			const body = this.hookBody(method, path, request);
 			const scopedRequest = { ...request, body };
 			let result: T;
 			if (delivery) {

@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { ConnectorRegistry } from "../../../libs/sdk/src/node";
 import { OrgDaemon, repo } from "./daemon";
 import { Fixture, connector } from "./fixture";
 import { deriveClaim } from "./graph";
@@ -23,6 +24,7 @@ for (const harness of ["claude-code", "codex", "kimi", "muse-code"]) {
 			await writeFile(transcriptPath, transcript);
 			const env: NodeJS.ProcessEnv = { ...daemon.env, SIGNET_API_KEY: issued.credential.bearer };
 			delete env.SIGNET_DAEMON_ENTRYPOINT;
+			await new ConnectorRegistry({ env }).set(harness, { url: daemon.origin, agentId: user.agentId });
 			const hook = async (
 				name: string,
 				prompt = "Start the caller capture proof",

@@ -1,4 +1,5 @@
 import "../../../../tests/support/connector-safety.js";
+import { HookUploadFixture } from "../../../../tests/support/hook-upload-fixture.js";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -89,11 +90,19 @@ test("session-end 401 retains evidence in the harness outbox", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "transcript-capture-"));
 	const transcriptPath = join(directory, "transcript.jsonl");
 	await writeFile(transcriptPath, "durable evidence");
+	const uploads = new HookUploadFixture();
 	const server = Bun.serve({
 		port: 0,
 		async fetch(request) {
+			if (request.method === "HEAD" && new URL(request.url).pathname === "/") return new Response(null);
+			expect(request.headers.get("authorization")).toBe("Bearer scoped-credential");
+			const staged = await uploads.handle(request);
+			if (staged) return staged;
+			expect(new URL(request.url).pathname).toBe("/api/hooks/session-end");
 			const payload = await request.json();
-			expect(payload.transcript).toBe("durable evidence");
+			expect(payload.transcriptUpload).toEqual({ uploadId: uploads.uploadId });
+			expect(uploads.transcript).toBe("durable evidence");
+			expect(payload.transcript).toBeUndefined();
 			expect(payload.transcriptPath).toBeUndefined();
 			expect(request.headers.get("authorization")).toBe("Bearer scoped-credential");
 			expect(request.headers.has("x-signet-actor")).toBe(false);

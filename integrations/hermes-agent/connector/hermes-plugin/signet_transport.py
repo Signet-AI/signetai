@@ -1851,26 +1851,12 @@ class NodeTransport(SignetTransport):
         if method.upper() == "POST" and path.split("?", 1)[0] in self.delivery_paths and not delivery:
             raise ValueError("Durable delivery scope must be in the JSON body")
         native_event = options.pop("native_hook_event", None)
-        if self.target.remote and method.upper() == "POST" and path.startswith("/api/hooks/") and not path.startswith("/api/hooks/session-end/uploads") and isinstance(body, dict) and isinstance(body.get("harness"), str):
-            body = dict(body)
-            if body.get("agentId") in (None, ""):
-                agent = headers.get("x-signet-agent-id") or self.headers.get("x-signet-agent-id")
-                if not agent:
-                    identity = self._send("GET", "/api/auth/whoami", headers=headers, **options)
-                    credential = identity.get("credential") if isinstance(identity, dict) else None
-                    agents = identity.get("agents") if isinstance(identity, dict) else None
-                    agent = credential.get("agentId") if isinstance(credential, dict) else None
-                    if agent is None:
-                        agent = agents.get("defaultWrite") if isinstance(agents, dict) else None
-                if not isinstance(agent, str) or not agent:
-                    raise ValueError("Hook capture requires a resolved agent identity")
-                body["agentId"] = agent
-            if path == "/api/hooks/session-end":
-                boundary = native_hook_boundary(body.get("harness"), native_event or body.get("reason", ""))
-                if boundary:
-                    if body.get("boundary", boundary) != boundary:
-                        raise ValueError("Native hook boundary conflicts with the capture declaration")
-                    body["boundary"] = boundary
+        if self.target.remote and method.upper() == "POST" and path == "/api/hooks/session-end" and isinstance(body, dict):
+            boundary = native_hook_boundary(body.get("harness"), native_event or body.get("reason", ""))
+            if boundary:
+                if body.get("boundary", boundary) != boundary:
+                    raise ValueError("Native hook boundary conflicts with the capture declaration")
+                body = {**body, "boundary": boundary}
         if delivery:
             if set(headers) - {"idempotency-key"} - _DELIVERY_SCOPE_HEADERS:
                 raise ValueError("Durable delivery scope and provenance must be in the JSON body or fixed transport headers")
