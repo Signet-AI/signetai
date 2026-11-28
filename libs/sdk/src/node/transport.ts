@@ -21,7 +21,7 @@ import {
 	type OutboxFlushResult,
 } from "./outbox.js";
 import type { ResolvedTarget } from "./target.js";
-import { captureRemoteSessionEnd } from "./capture.js";
+import { captureHookTranscript, hasTranscriptPath } from "./hook-transcript.js";
 import type { StorageOptions } from "./storage.js";
 
 export interface NodeTransportOptions
@@ -93,11 +93,25 @@ export class NodeTransport extends SignetTransport {
 		upload?: OutboxEntry["upload"],
 		checkpoint?: UploadCheckpoint,
 	): Promise<T> {
-		if (this.target.remote && path === "/api/hooks/session-end") {
+		let remote = this.target.remote;
+		const hook =
+			method.toUpperCase() === "POST" &&
+			path.startsWith("/api/hooks/") &&
+			!path.startsWith("/api/hooks/session-end/uploads");
+		if (hook && !remote && hasTranscriptPath(opts.body)) {
+			const methods = await this.send<unknown>("GET", "/api/auth/methods", {
+				signal: opts.signal,
+				deadline: opts.deadline,
+				timeoutMs: opts.timeoutMs,
+			});
+			remote = typeof methods !== "object" || methods === null || !("mode" in methods) || methods.mode !== "local";
+		}
+		if (hook && remote) {
 			try {
 				opts = {
 					...opts,
-					body: await captureRemoteSessionEnd(
+					body: await captureHookTranscript(
+						path,
 						opts.body,
 						opts.signal,
 						checkpoint

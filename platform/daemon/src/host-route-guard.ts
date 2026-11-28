@@ -26,12 +26,11 @@ const declarations = Object.values(routeEffects).flatMap((routes) =>
 	}),
 );
 
-export function requireLocalHost(c: Context): Response | undefined {
-	if (c.get("organization"))
-		return c.json(
-			{ error: "Run this operation with the CLI on the instance host", reason: "host_operation_local_only" },
-			403,
-		);
+export function requireLocalHost(
+	c: Context,
+	error = "Run this operation with the CLI on the instance host",
+): Response | undefined {
+	if (c.get("organization")) return c.json({ error, reason: "host_operation_local_only" }, 403);
 	return undefined;
 }
 
@@ -61,7 +60,12 @@ export const hostRouteGuard: MiddlewareHandler = async (c, next) => {
 				(key) => typeof Reflect.get(body, key) === "string" && Reflect.get(body, key).length > 0,
 			);
 		if (route.effect === "host" || hostInput) {
-			const denied = requireLocalHost(c);
+			const denied = requireLocalHost(
+				c,
+				route.effect === "host"
+					? undefined
+					: "Send transcript bytes inline; for session-end, use the A21 transcriptUpload flow",
+			);
 			if (denied) return denied;
 		}
 	}

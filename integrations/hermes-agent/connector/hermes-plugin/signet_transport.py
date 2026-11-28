@@ -33,54 +33,65 @@ def _upload_state(value):
 
 
 def _capture_remote_session_end(body,state,checkpoint,request,end,cancel):
-    if not isinstance(body,dict) or not isinstance(body.get("transcriptPath"),str) or not body["transcriptPath"]:
-        return body
+    if not isinstance(body,dict): return body
+    paths=[body[k] for k in ("transcriptPath","transcript_path") if isinstance(body.get(k),str) and body[k]]
+    if len(set(paths)) > 1: raise ValueError("Conflicting transcript paths")
+    inline=body.get("transcript")
+    if not paths and (request is None or not isinstance(inline,str) or not inline): return body
+    body={k:v for k,v in body.items() if k != "transcript_path"}
+    if paths: body={**body,"transcriptPath":paths[0]}
+    data=inline.encode("utf-8") if isinstance(inline,str) and not paths else b""
     _check_control(end,cancel)
-    fd=os.open(body["transcriptPath"],os.O_RDONLY|getattr(os,"O_NONBLOCK",0))
+    fd=os.open(paths[0],os.O_RDONLY|getattr(os,"O_NONBLOCK",0)) if paths else None
     try:
-        before=os.fstat(fd)
-        if not stat.S_ISREG(before.st_mode):
+        before=os.fstat(fd) if fd is not None else None
+        size=before.st_size if before is not None else len(data)
+        if before is not None and not stat.S_ISREG(before.st_mode):
             raise ValueError("Transcript capture requires a regular file")
         def fingerprint(info):
             return ":".join(str(v) for v in (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns))
+        identity=fingerprint(before) if before is not None else "inline:"+hashlib.sha256(data).hexdigest()
+        def current_fingerprint():
+            return fingerprint(os.fstat(fd)) if fd is not None else identity
         def read_at(length,offset):
             _check_control(end,cancel)
+            if fd is None: return data[offset:offset+length]
             if hasattr(os,"pread"):
                 return os.pread(fd,length,offset)
             os.lseek(fd,offset,os.SEEK_SET)
             return os.read(fd,length)
-        if state is not None and (_upload_state(state)["totalBytes"] != before.st_size or state["fingerprint"] != fingerprint(before)):
+        if state is not None and (_upload_state(state)["totalBytes"] != size or state["fingerprint"] != identity):
             raise ValueError("Transcript changed since upload admission")
-        if before.st_size <= 4*1024*1024:
-            data=bytearray()
-            while len(data)<before.st_size:
-                block=read_at(before.st_size-len(data),len(data))
+        if request is None or size <= 4*1024*1024:
+            if size > 4*1024*1024: raise ValueError("Transcript exceeds 4 MiB inline capture limit")
+            captured=bytearray()
+            while len(captured)<size:
+                block=read_at(size-len(captured),len(captured))
                 if not block: raise ValueError("Transcript changed during capture")
-                data.extend(block)
-            if fingerprint(os.fstat(fd)) != fingerprint(before):
+                captured.extend(block)
+            if current_fingerprint() != identity:
                 raise ValueError("Transcript changed during capture")
-            return {**{k:v for k,v in body.items() if k != "transcriptPath"},"transcript":data.decode("utf-8",errors="replace")}
-        if before.st_size>64*1024**3:
+            return {**{k:v for k,v in body.items() if k != "transcriptPath"},"transcript":captured.decode("utf-8",errors="replace")}
+        if size>64*1024**3:
             raise ValueError("Transcript exceeds upload byte limit")
-        identity=fingerprint(before)
         if state is not None:
             state=_upload_state(state)
-            if state["fingerprint"] != identity or state["totalBytes"] != before.st_size:
+            if state["fingerprint"] != identity or state["totalBytes"] != size:
                 raise ValueError("Transcript changed since upload admission")
         def hash_state(previous=None):
             digest=hashlib.sha256()
             offset=0
-            while offset<before.st_size:
-                block=read_at(min(256*1024,before.st_size-offset),offset)
+            while offset<size:
+                block=read_at(min(256*1024,size-offset),offset)
                 if not block: raise ValueError("Transcript changed during hashing")
                 digest.update(block)
                 offset+=len(block)
-            if fingerprint(os.fstat(fd)) != identity:
+            if current_fingerprint() != identity:
                 raise ValueError("Transcript changed during hashing")
             sha256=digest.hexdigest()
             if previous is not None and previous["sha256"] != sha256:
                 raise ValueError("Transcript changed since upload admission")
-            current={"uploadId":None,"receivedBytes":0,"totalBytes":before.st_size,"sha256":sha256,"fingerprint":identity}
+            current={"uploadId":None,"receivedBytes":0,"totalBytes":size,"sha256":sha256,"fingerprint":identity}
             checkpoint(current)
             return current
         if state is None or state["uploadId"] is None:
@@ -112,7 +123,7 @@ def _capture_remote_session_end(body,state,checkpoint,request,end,cancel):
                 part=read_at(length-len(block),state["receivedBytes"]+len(block))
                 if not part: raise ValueError("Transcript changed during upload")
                 block.extend(part)
-            if fingerprint(os.fstat(fd)) != identity:
+            if current_fingerprint() != identity:
                 raise ValueError("Transcript changed during upload")
             reply=request("PATCH",base+"/"+state["uploadId"],raw_body=bytes(block),headers={"upload-offset":str(state["receivedBytes"]),"upload-checksum":hashlib.sha256(block).hexdigest()})
             if not isinstance(reply,dict) or type(reply.get("receivedBytes")) is not int or not state["receivedBytes"]+len(block)<=reply["receivedBytes"]<=state["totalBytes"]:
@@ -121,7 +132,7 @@ def _capture_remote_session_end(body,state,checkpoint,request,end,cancel):
             checkpoint(state)
         return {**{k:v for k,v in body.items() if k not in ("transcriptPath","transcript")},"transcriptUpload":{"uploadId":state["uploadId"]}}
     finally:
-        os.close(fd)
+        if fd is not None: os.close(fd)
 
 
 def _json_dump(value, *, ensure_ascii=True):
@@ -1703,7 +1714,7 @@ class NodeTransport(SignetTransport):
             _delivery_path(path)
 
     def _send_entry(self, entry, deadline, **options):
-        if not self.target.remote or entry["path"] != "/api/hooks/session-end":
+        if entry["path"] != "/api/hooks/session-end" or not self._remote_hook(entry["path"],entry["body"],deadline=deadline,**options):
             return self._send(entry["method"],entry["path"],entry["body"],captured_headers=entry["headers"],deadline=deadline,**options)
         upload=entry.get("upload")
         end=deadline/1000
@@ -1722,7 +1733,20 @@ class NodeTransport(SignetTransport):
                     raise SignetUploadChecksumError("Upload checksum failed after recovery; original transcript retained") from error
                 checkpoint({**upload,"uploadId":None,"receivedBytes":0})
 
+    def _remote_hook(self, path, body, **options):
+        if not path.startswith("/api/hooks/") or path.startswith("/api/hooks/session-end/uploads"): return False
+        if self.target.remote: return True
+        if not isinstance(body,dict) or not any(isinstance(body.get(k),str) and body[k] for k in ("transcriptPath","transcript_path")): return False
+        methods=self._send("GET","/api/auth/methods",**options)
+        return not isinstance(methods,dict) or methods.get("mode") != "local"
+
     def _send(self, method, path, body=None, *, captured_headers=None, **options):
+        if method.upper() == "POST" and path != "/api/hooks/session-end" and self._remote_hook(path,body,**options):
+            end=options.get("deadline",time.time()*1000+self.timeout*1000)/1000
+            body=_capture_remote_session_end(body,None,None,None,end,options.get("cancel"))
+            if path == "/api/hooks/pre-compaction" and isinstance(body,dict) and isinstance(body.get("transcript"),str):
+                context=body.get("sessionContext")
+                body={**body,"sessionContext":context+"\n\n"+body["transcript"] if isinstance(context,str) and context else body["transcript"]}
         used = [None]
         acquired = [False]
         deadline = options.get("deadline")

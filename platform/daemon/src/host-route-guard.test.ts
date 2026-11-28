@@ -53,7 +53,10 @@ test("host group guard preserves local mode and refuses every organization princ
 					});
 					if (organization)
 						expect(await response.json()).toEqual({
-							error: "Run this operation with the CLI on the instance host",
+							error:
+								effect === "host"
+									? "Run this operation with the CLI on the instance host"
+									: "Send transcript bytes inline; for session-end, use the A21 transcriptUpload flow",
 							reason: "host_operation_local_only",
 						});
 				}

@@ -282,6 +282,22 @@ sys.exit(78)
         self.addCleanup(self.thread.join)
         self.addCleanup(self.server.shutdown)
 
+    def test_remote_hook_paths_are_captured_on_the_caller(self):
+        self.authorized = True
+        path = Path(self.home) / "transcript.txt"
+        transcript = "User: cerulean otters preserve café evidence.\nAssistant: agreed.\n"
+        path.write_text(transcript, encoding="utf-8")
+        client = transport.NodeTransport(transport.resolve_target(flag_url=self.url, flag_key="fixture", env=self.env), env=self.env)
+        for hook in ("user-prompt-submit", "pre-compaction", "session-checkpoint-extract"):
+            for spelling in ("transcriptPath", "transcript_path"):
+                with self.subTest(hook=hook, spelling=spelling):
+                    client.request("POST", "/api/hooks/" + hook, {"harness":"hermes", "agentId":"agent-a", "sessionKey":"session-a", spelling:str(path)})
+                    body = self.received[-1][2]
+                    self.assertNotIn("transcriptPath", body)
+                    self.assertNotIn("transcript_path", body)
+                    self.assertEqual(body["transcript"], transcript)
+                    if hook == "pre-compaction": self.assertIn(transcript, body["sessionContext"])
+
     @unittest.skipUnless(sys.platform.startswith("linux"),"Linux ownership race")
     def test_stale_lock_cleanup_preserves_replacement_generation(self):
         path=Path(self.home)/"mutex"
