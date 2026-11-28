@@ -619,11 +619,18 @@ test("project and pending-target restrictions distinguish otherwise identical ad
 	}
 });
 
+const predicateReaches = [
+	{ kind: "own", agentId: "default" },
+	{ kind: "own", agentId: "other" },
+	{ kind: "all" },
+	{ kind: "shared", agentId: "default" },
+	{ kind: "group", agentId: "default", group: "team" },
+] as const;
 test.each(
 	["reader-a", "reader-b", "reader-none"].flatMap((user) =>
-		[null, ["alpha"], ["beta"]].map((projects) => ({ user, projects })),
+		[null, ["alpha"], ["beta"]].flatMap((projects) => predicateReaches.map((reach) => ({ user, projects, reach }))),
 	),
-)("randomized row predicates and physical shard admission agree for %j", ({ user, projects }) => {
+)("randomized row predicates and physical shard admission agree for %j", ({ user, projects, reach }) => {
 	let db = fixture();
 	try {
 		db.exec(
@@ -665,15 +672,8 @@ test.each(
 		db.prepare("UPDATE memories SET content='alpha status'").run();
 		db = keywordFixture(db);
 		const scopes: ReadScope[] = [];
-		for (const reach of [
-			{ kind: "own", agentId: "default" },
-			{ kind: "own", agentId: "other" },
-			{ kind: "all" },
-			{ kind: "shared", agentId: "default" },
-			{ kind: "group", agentId: "default", group: "team" },
-		] as const)
-			for (const allowed of ["all", [], compartments.flatMap((c) => (c === null ? [] : [c]))] as const)
-				scopes.push({ organizationMode: true, reach, projects, compartments: allowed, inFlightUserId: user });
+		for (const allowed of ["all", [], compartments.flatMap((c) => (c === null ? [] : [c]))] as const)
+			scopes.push({ organizationMode: true, reach, projects, compartments: allowed, inFlightUserId: user });
 		let members = db
 			.query<{ embedding_id: string; partition_id: number }, []>(
 				"SELECT embedding_id,partition_id FROM vector_shard_members WHERE projection='vec_embeddings'",
