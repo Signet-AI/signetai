@@ -29,10 +29,7 @@ const lifecycle = await Bun.build({
 	target: "node",
 });
 if (!lifecycle.success) throw new AggregateError(lifecycle.logs, "SDK hook lifecycle build failed");
-await writeFile(
-	join(output, "hook-lifecycle.json"),
-	await readFile(resolve(import.meta.dir, "src/hook-lifecycle.json")),
-);
+
 await mkdir(join(output, "node"), { recursive: true });
 await writeFile(
 	join(output, "node.js"),

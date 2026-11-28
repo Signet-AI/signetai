@@ -1,5 +1,10 @@
 [
 	{
+		"path": "libs/sdk/src/hook-lifecycle.json",
+		"reason": "Each integration owns its lifecycle mapping; shared capture helpers accept a supplied mapping.",
+		"retiredIn": "2026-11-28"
+	},
+	{
 		"path": "integrations/openclaw/memory-adapter/src/signet-sdk.d.ts",
 		"reason": "Use the SDK's own declarations instead of masking its exports with an obsolete ambient module.",
 		"retiredIn": "2026-11-26"

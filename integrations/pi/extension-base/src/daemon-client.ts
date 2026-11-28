@@ -1,5 +1,5 @@
 import { SignetApiError, SignetUnauthorizedError, SignetTimeoutError, SignetResponseError } from "@signet/sdk";
-import { resolveTarget, NodeTransport } from "@signet/sdk/node";
+import { resolveTarget, NodeTransport, type HookLifecycleMapping } from "@signet/sdk/node";
 
 export type DaemonFetchFailure = "offline" | "timeout" | "http" | "invalid-json" | "body-read";
 
@@ -14,6 +14,7 @@ export type DaemonFetchResult<T> =
 
 export interface DaemonClientConfig {
 	readonly logPrefix: string;
+	readonly hookLifecycle?: HookLifecycleMapping;
 	readonly actorName: string;
 	readonly runtimePath: string;
 	readonly defaultTimeout: number;
@@ -106,6 +107,7 @@ export function createDaemonClient(
 					env,
 					headers: { "x-signet-runtime-path": config.runtimePath },
 					deliveryPaths: ["/api/hooks/stop"],
+					hookLifecycle: config.hookLifecycle,
 				}),
 		);
 		return pending;

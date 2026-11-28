@@ -1,3 +1,4 @@
+import { hookLifecycleMappings } from "./hook-lifecycle.js";
 import { connectorRegistryKey } from "./connector-registry.js";
 import { SignetApiError, SignetError, SignetTimeoutError } from "../../../../libs/sdk/src/index.js";
 import { ConnectorRegistry, NodeTransport, resolveTarget } from "../../../../libs/sdk/src/node.js";
@@ -14,6 +15,7 @@ export async function createHookFetch(harness: string): Promise<HookFetch> {
 	const transport = new NodeTransport(target, {
 		headers: { "x-signet-runtime-path": "legacy" },
 		deliveryPaths: ["/api/hooks/stop"],
+		hookLifecycle: Object.hasOwn(hookLifecycleMappings, harness) ? hookLifecycleMappings[harness] : undefined,
 	});
 	const fetch = async <T>(
 		path: string,

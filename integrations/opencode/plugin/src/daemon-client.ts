@@ -1,3 +1,4 @@
+import { hookLifecycle } from "./hook-lifecycle.js";
 import { READ_TIMEOUT, RUNTIME_PATH, WRITE_TIMEOUT } from "./types.js";
 import { SignetApiError, SignetUnauthorizedError, SignetTimeoutError, SignetResponseError } from "@signet/sdk";
 import { resolveTarget, NodeTransport } from "@signet/sdk/node";
@@ -19,6 +20,7 @@ async function daemonFetchResult<T>(
 ): Promise<DaemonFetchResult<T>> {
 	try {
 		const transport = new NodeTransport(await resolveTarget({ harness: "opencode", configUrl: daemonUrl }), {
+			hookLifecycle,
 			headers: { "x-signet-runtime-path": RUNTIME_PATH },
 			deliveryPaths: ["/api/hooks/stop"],
 		});

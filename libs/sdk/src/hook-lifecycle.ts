@@ -1,24 +1,11 @@
-import lifecycle from "./hook-lifecycle.json" with { type: "json" };
+export type HookBoundary = "turn" | "final";
 
-export const hookLifecycleTable = lifecycle;
-
-function connector(harness: string): unknown {
-	return Object.hasOwn(lifecycle.connectors, harness) ? Reflect.get(lifecycle.connectors, harness) : undefined;
+export interface HookLifecycleMapping {
+	readonly sessionEndEvent: string | null;
+	readonly events: Readonly<Record<string, string>>;
 }
 
-export function nativeSessionEndEvent(harness: string): string | undefined {
-	const value = connector(harness);
-	if (typeof value !== "object" || value === null) return undefined;
-	const event = Reflect.get(value, "sessionEndEvent");
-	return typeof event === "string" ? event : undefined;
-}
-
-export function nativeHookBoundary(harness: string, event: string): "turn" | "final" | undefined {
-	const value = connector(harness);
-	if (typeof value !== "object" || value === null) return undefined;
-	const events: unknown = Reflect.get(value, "events");
-	if (typeof events !== "object" || events === null || Object.keys(events).length === 0) return undefined;
-	const boundary: unknown = Object.hasOwn(events, event) ? Reflect.get(events, event) : undefined;
-	if (boundary === "turn" || boundary === "final") return boundary;
-	return lifecycle.canonicalFinalReasons.some((reason) => reason === event) ? "final" : undefined;
+export function nativeHookBoundary(mapping: HookLifecycleMapping | undefined, event: string): HookBoundary | undefined {
+	const boundary = mapping && Object.hasOwn(mapping.events, event) ? mapping.events[event] : undefined;
+	return boundary === "turn" || boundary === "final" ? boundary : undefined;
 }
