@@ -1,5 +1,9 @@
 import { stripInternalMemoryContext } from "@signet/core";
-import { captureTranscriptOwned } from "./session-transcript-lifecycle";
+import { randomUUID } from "node:crypto";
+import { getDbAccessor } from "./db-accessor";
+import { enqueueTranscriptCaptureJob } from "./transcript-capture-worker";
+import { captureTranscriptOwned, type TranscriptCaptureInput } from "./session-transcript-lifecycle";
+import type { WriteAuthor } from "./auth/audit-owner";
 import { ensureCanonicalTranscriptHistory } from "./session-transcripts";
 import { canonicalSessionText, inferTranscriptSourceFormat } from "./transcript-jsonl";
 
@@ -16,6 +20,7 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 	readonly transcriptPath?: string;
 	readonly preserveExistingSession?: boolean;
 	readonly replaceSourceSnapshot?: boolean;
+	readonly projection?: Extract<TranscriptCaptureInput, { kind: "snapshot" }>["input"]["projection"];
 }): Promise<string | null> {
 	const capturedAt = params.capturedAt;
 	if (!params.transcriptPath) await ensureCanonicalTranscriptHistory(params.basePath, params.agentId);
@@ -33,12 +38,44 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 			sourcePath: params.transcriptPath,
 			preserveExistingSession: params.preserveExistingSession,
 			replaceSourceSnapshot: params.replaceSourceSnapshot,
+			projection: params.projection,
 			transcript: stripInternalMemoryContext(params.transcript),
 			rawTranscript: params.rawTranscript,
 		},
 	});
 	if (!records) return null;
 	return canonicalSessionText(records);
+}
+
+export async function enqueueLivePromptCapture(params: {
+	readonly author: WriteAuthor;
+	readonly basePath: string;
+	readonly agentId: string;
+	readonly harness: string;
+	readonly sessionKey: string;
+	readonly project: string | null;
+	readonly userMessage: string;
+	readonly lastAssistantMessage?: string;
+}): Promise<string | null> {
+	const turns = [
+		...(params.lastAssistantMessage
+			? [{ role: "assistant" as const, content: stripInternalMemoryContext(params.lastAssistantMessage) }]
+			: []),
+		{ role: "user" as const, content: stripInternalMemoryContext(params.userMessage) },
+	];
+	return enqueueTranscriptCaptureJob(getDbAccessor(), {
+		agentId: params.agentId,
+		harness: params.harness,
+		sessionKey: params.sessionKey,
+		sessionId: params.sessionKey,
+		project: params.project,
+		basePath: params.basePath,
+		transcript: formatLivePromptTranscript(params.userMessage, params.lastAssistantMessage),
+		rawTranscript: JSON.stringify({ schema: "signet.live-turns.v1", author: params.author, turns }),
+		capturedAt: new Date().toISOString(),
+		endedAt: null,
+		liveCaptureId: randomUUID(),
+	});
 }
 
 export async function appendCanonicalLiveTranscriptTurns(params: {
@@ -79,6 +116,7 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 	readonly sessionKey: string;
 	readonly project?: string | null;
 	readonly message: string;
+	readonly author?: WriteAuthor;
 }): Promise<boolean> {
 	const capturedAt = new Date().toISOString();
 	await ensureCanonicalTranscriptHistory(params.basePath, params.agentId);
@@ -92,6 +130,9 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 			project: params.project ?? null,
 			capturedAt,
 			sourceFormat: "live",
+			projection: params.author
+				? { author: params.author, transcript: formatLiveAssistantTranscript(params.message), index: false }
+				: undefined,
 			turns: [{ role: "assistant", content: stripInternalMemoryContext(params.message) }],
 		},
 	});

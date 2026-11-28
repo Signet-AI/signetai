@@ -1733,13 +1733,6 @@ async function stopPipelineRuntime(): Promise<void> {
 		reflectionWorkerHandle = null;
 	}
 
-	if (transcriptCaptureWorkerHandle) {
-		try {
-			transcriptCaptureWorkerHandle.stop();
-		} catch {}
-		transcriptCaptureWorkerHandle = null;
-	}
-
 	try {
 		await stopPipeline();
 	} catch {}
@@ -1982,10 +1975,6 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 		dimensions: memoryCfg.embedding.dimensions,
 	});
 
-	if (!transcriptCaptureWorkerHandle) {
-		transcriptCaptureWorkerHandle = await startTranscriptCaptureWorker(getDbAccessor(), AGENTS_DIR);
-	}
-
 	const routerStatus = await router.status(false);
 	const statusValue = routerStatus.ok ? routerStatus.value : null;
 	const extractionWorkloadConfigured = await router.hasWorkload("memory_extraction");
@@ -2215,6 +2204,10 @@ async function cleanup() {
 			await transcriptRecoveryWorkerHandle.stop();
 		} catch {}
 		transcriptRecoveryWorkerHandle = null;
+	}
+	if (transcriptCaptureWorkerHandle) {
+		await transcriptCaptureWorkerHandle.stop();
+		transcriptCaptureWorkerHandle = null;
 	}
 	await stopPipelineRuntime();
 
@@ -2740,6 +2733,11 @@ async function main() {
 		}
 	}
 
+	if (!migrationIntegrityWritesBlocked && !shuttingDown) {
+		const captureWorker = await startTranscriptCaptureWorker(getDbAccessor(), AGENTS_DIR);
+		if (shuttingDown) await captureWorker.stop();
+		else transcriptCaptureWorkerHandle = captureWorker;
+	}
 	const deferredRuntimeGate = createDeferredRuntimeGate();
 	const deferredRuntimeScheduler = createDeferredRuntimeScheduler({
 		gate: deferredRuntimeGate,
@@ -2881,9 +2879,6 @@ async function main() {
 
 		initCheckpointFlush(getDbAccessor());
 
-		if (!transcriptCaptureWorkerHandle) {
-			transcriptCaptureWorkerHandle = await startTranscriptCaptureWorker(getDbAccessor(), AGENTS_DIR);
-		}
 		if (!transcriptRecoveryWorkerHandle) {
 			transcriptRecoveryWorkerHandle = startTranscriptRecoveryWorker(
 				getDbAccessor(),

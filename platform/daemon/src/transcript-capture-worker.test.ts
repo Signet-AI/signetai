@@ -14,7 +14,11 @@ import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "./memory-lineage";
 import { upsertSessionTranscriptAsync } from "./session-transcripts";
-import { appendCanonicalLiveTranscriptTurns, writeCanonicalTranscriptFromSnapshot } from "./transcript-capture";
+import {
+	appendCanonicalLiveTranscriptTurns,
+	enqueueLivePromptCapture,
+	writeCanonicalTranscriptFromSnapshot,
+} from "./transcript-capture";
 import {
 	enqueueTranscriptCaptureJob,
 	getTranscriptCaptureJobStatus,
@@ -47,6 +51,52 @@ describe("transcript capture worker", () => {
 		if (prevSignetPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 		else process.env.SIGNET_PATH = prevSignetPath;
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("recovers admitted prompt evidence after restart and consumes its intent only after commit", async () => {
+		const id = await enqueueLivePromptCapture({
+			author: { userId: null, credential: "local" },
+			basePath: dir,
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: "durable-prompt",
+			project: "/repo",
+			userMessage: "The amber telescope survives a restart.",
+		});
+		if (!id) throw new Error("Prompt evidence was not admitted");
+		expect((await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id))?.status).toBe("pending");
+		expect(existsSync(join(dir, "memory/codex/transcripts/transcript.jsonl"))).toBe(false);
+		await closeDbAccessor();
+		initDbAccessor(join(dir, "memory/memories.db"));
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(readFileSync(join(dir, "memory/codex/transcripts/transcript.jsonl"), "utf8")).toContain(
+			"The amber telescope survives a restart.",
+		);
+		const stored = await getDbAccessor().withReadDbAsync((db) =>
+			db
+				.prepare("SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+				.get("agent-a", "durable-prompt"),
+		);
+		expect(stored).toEqual({ content: "User: The amber telescope survives a restart." });
+		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toBeNull();
+	});
+
+	it("bounds durable prompt intents for a session without discarding admitted evidence", async () => {
+		const input = {
+			author: { userId: null, credential: "local" },
+			basePath: dir,
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: "bounded-prompts",
+			project: "/repo",
+		};
+		for (let index = 0; index < 32; index++) {
+			expect(await enqueueLivePromptCapture({ ...input, userMessage: `Prompt ${index}.` })).toBeString();
+		}
+		await expect(
+			enqueueLivePromptCapture({ ...input, userMessage: "Overflow must remain unacknowledged." }),
+		).rejects.toMatchObject({ code: "transcript_capture_queue_full" });
+		expect((await getTranscriptCaptureStatus(getDbAccessor(), "agent-a")).pending).toBe(32);
 	});
 
 	it("coalesces source generations without storing transcript payloads", async () => {
@@ -611,7 +661,7 @@ describe("transcript capture worker", () => {
 				await new Promise((resolve) => setTimeout(resolve, 10));
 			}
 		} finally {
-			worker.stop();
+			await worker.stop();
 		}
 
 		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toEqual({

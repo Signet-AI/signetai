@@ -138,7 +138,6 @@ import {
 } from "./session-start-state";
 import { getExpiryWarning } from "./session-tracker";
 import {
-	appendSessionTranscriptAsync,
 	findStaleLiveSessions,
 	getStoredSessionTranscriptInfoAsync,
 	upsertSessionTranscriptAsync,
@@ -152,6 +151,7 @@ import {
 	enqueueTranscriptCaptureJob,
 	getTranscriptCaptureStatus,
 	runTranscriptCaptureOnce,
+	waitForPendingPromptCaptures,
 } from "./transcript-capture-worker";
 import {
 	normalizeCodexTranscript,
@@ -666,6 +666,7 @@ export async function handleSessionStart(
 
 	if (isClearSessionStart(req)) {
 		const sessionKey = req.sessionKey?.trim();
+		if (sessionKey) await waitForPendingPromptCaptures(getDbAccessor(), agentId, sessionKey);
 		const recoveredSessionEnd = await recoverMissingSessionEndOnClearStart(req, agentId, new Date().toISOString());
 		clearSessionStartDedupe(req);
 		clearSessionEndTelemetry({
@@ -1510,7 +1511,6 @@ type UserPromptSubmitDeps = {
 	readonly consumeState: typeof consumeState;
 	readonly queueCheckpointWrite: typeof queueCheckpointWrite;
 	readonly formatPeriodicDigest: typeof formatPeriodicDigest;
-	readonly appendSessionTranscriptAsync: typeof appendSessionTranscriptAsync;
 	readonly getExpiryWarning: typeof getExpiryWarning;
 	readonly hybridRecall: typeof hybridRecall;
 	readonly fetchEmbedding: typeof fetchEmbedding;
@@ -1531,7 +1531,6 @@ const DEFAULT_USER_PROMPT_SUBMIT_DEPS: UserPromptSubmitDeps = {
 	consumeState,
 	queueCheckpointWrite,
 	formatPeriodicDigest,
-	appendSessionTranscriptAsync,
 	getExpiryWarning,
 	hybridRecall,
 	fetchEmbedding,
@@ -1607,9 +1606,11 @@ export async function handleUserPromptSubmit(
 		}
 	}
 
+	let captureWarning: string | undefined;
 	if (req.sessionKey && userMessage.trim().length > 0) {
 		try {
-			const appended = await transcriptCapture.appendCanonicalLiveTranscriptTurns({
+			await transcriptCapture.enqueueLivePromptCapture({
+				author: req.author,
 				basePath: getAgentsDir(),
 				agentId,
 				harness: req.harness,
@@ -1618,22 +1619,9 @@ export async function handleUserPromptSubmit(
 				userMessage,
 				lastAssistantMessage: req.lastAssistantMessage,
 			});
-			if (appended) {
-				await deps.appendSessionTranscriptAsync({
-					author: req.author,
-					sessionKey: req.sessionKey,
-					agentId,
-					harness: req.harness,
-					project: req.project ?? null,
-					transcript: transcriptCapture.formatLivePromptTranscript(userMessage, req.lastAssistantMessage),
-				});
-			} else {
-				logger.warn("hooks", "Duplicate transcript evidence; projection append skipped and any prior gap remains", {
-					sessionKey: req.sessionKey,
-				});
-			}
 		} catch (error) {
-			logger.warn("hooks", "Prompt transcript append failed", {
+			captureWarning = "Prompt evidence admission failed; transcript capture must be retried from the source.";
+			logger.warn("hooks", "Prompt transcript admission failed", {
 				error: error instanceof Error ? error.message : String(error),
 				sessionKey: req.sessionKey,
 			});
@@ -1641,7 +1629,8 @@ export async function handleUserPromptSubmit(
 	}
 	const metadataHeader = "";
 	const expiryWarning = req.sessionKey ? deps.getExpiryWarning(req.sessionKey, agentId) : null;
-	const warnings = expiryWarning ? [expiryWarning] : undefined;
+	const warningItems = [expiryWarning, captureWarning].filter((warning): warning is string => Boolean(warning));
+	const warnings = warningItems.length > 0 ? warningItems : undefined;
 
 	if (submitCfg.enabled === false) {
 		return finalizeUserPromptSubmitSuccess(
@@ -2002,21 +1991,8 @@ async function appendLiveAssistantTurn(params: {
 }): Promise<boolean> {
 	const assistantLine = transcriptCapture.formatLiveAssistantTranscript(params.message);
 	if (!assistantLine) return false;
-	const appended = await transcriptCapture.appendCanonicalLiveAssistantTurn({ basePath: getAgentsDir(), ...params });
-	if (!appended) {
-		logger.warn("hooks", "Duplicate transcript evidence; projection append skipped and any prior gap remains", {
-			sessionKey: params.sessionKey,
-		});
-		return true;
-	}
-	await appendSessionTranscriptAsync({
-		author: params.author,
-		sessionKey: params.sessionKey,
-		agentId: params.agentId,
-		harness: params.harness,
-		project: params.project,
-		transcript: assistantLine,
-	});
+	await waitForPendingPromptCaptures(getDbAccessor(), params.agentId, params.sessionKey);
+	await transcriptCapture.appendCanonicalLiveAssistantTurn({ basePath: getAgentsDir(), ...params });
 	return true;
 }
 

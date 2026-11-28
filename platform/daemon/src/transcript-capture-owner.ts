@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import type { WriteDb } from "./db-accessor";
 import { prepareTypedStatement } from "./db-accessor";
 import { admitSessionTranscriptInDb } from "./session-transcripts";
@@ -40,6 +41,14 @@ export class TranscriptCaptureBacklogFullError extends Error {
 function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 	const { input, source, stored, sourceIdentity, sourceSha256, id, createdAt, maxAttempts } = prepared;
 	const rawTranscript = input.rawTranscript ?? null;
+	if (input.liveCaptureId) {
+		const pending = prepareTypedStatement<{ session_key: string }>(
+			db,
+			"SELECT session_key FROM transcript_capture_jobs WHERE agent_id = ? AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;' LIMIT 129",
+		).all(input.agentId);
+		if (pending.length >= 128 || pending.filter((row) => row.session_key === input.sessionKey).length >= 32)
+			throw new TranscriptCapturePressureError("transcript_capture_queue_full");
+	}
 	let resolvedId: string | null = id;
 	const existing = prepareTypedStatement<{
 		id: string;
@@ -297,7 +306,7 @@ export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnque
 		if (row.sha256 !== prepared.sourceSha256 || row.upload_size !== prepared.source?.sizeBytes)
 			throw new Error("Transcript upload metadata mismatch");
 	}
-	if (!admitSessionTranscriptInDb(db, prepared.input)) return null;
+	if (!admitSessionTranscriptInDb(db, { ...prepared.input, live: Boolean(prepared.input.liveCaptureId) })) return null;
 	prepared = composeHookSnapshot(db, prepared);
 	const id = enqueue(db, prepared);
 	if (filter) {
@@ -344,6 +353,7 @@ export interface CaptureGeneration {
 export type CaptureTransitionInput =
 	| { readonly action: "recover"; readonly at: string }
 	| { readonly action: "settle" }
+	| { readonly action: "session-pending"; readonly agentId: string; readonly sessionKey: string }
 	| {
 			readonly action: "complete";
 			readonly job: CaptureGeneration;
@@ -398,6 +408,14 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 		return settleCompletedUploads(db);
 	}
 	if (input.action === "settle") return settleCompletedUploads(db);
+	if (input.action === "session-pending") {
+		return prepareTypedStatement<{ id: string }>(
+			db,
+			"SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND session_key = ? AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;' AND status <> 'completed' LIMIT 1",
+		).get(input.agentId, input.sessionKey)
+			? 1
+			: 0;
+	}
 	const job = input.job;
 	const params = [job.id, job.agentId, job.sourceSha256, job.sourceSizeBytes, job.sourceMtimeMs];
 	const match =
@@ -416,6 +434,9 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 			result.sourceMtimeMs,
 			...params,
 		);
+		db.prepare(
+			"DELETE FROM transcript_capture_jobs WHERE id = ? AND agent_id = ? AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;' AND status = 'completed'",
+		).run(job.id, job.agentId);
 	} else {
 		db.prepare(`UPDATE transcript_capture_jobs SET status = ?, error = ?, updated_at = ? ${match}`).run(
 			input.terminal ? "dead" : "failed",

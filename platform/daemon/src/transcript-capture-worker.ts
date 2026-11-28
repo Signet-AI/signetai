@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { z } from "zod";
 import { existsSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -9,10 +11,10 @@ import { dbOwnerEnqueueTranscriptCapture, dbOwnerCaptureTransition, getDbOwnerFo
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-transcript-uploads";
 export { TranscriptCaptureBacklogFullError } from "./transcript-capture-owner";
 import { logger } from "./logger";
-import { indexCanonicalTranscriptJsonl } from "./memory-lineage";
+import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import { isNoiseSession } from "./session-noise";
 import { awaitPressureClear, isSystemPressureHigh } from "./system-pressure";
-import { getStoredSessionTranscriptInfoAsync, upsertSessionTranscriptAsync } from "./session-transcripts";
+import { getStoredSessionTranscriptInfoAsync } from "./session-transcripts";
 import { normalizeSessionTranscript } from "./transcript-normalization";
 import { pruneTranscriptAudit } from "./transcript-audit";
 import { captureTranscriptOwned } from "./session-transcript-lifecycle";
@@ -41,6 +43,7 @@ export interface TranscriptCaptureJobInput {
 	readonly upload?: HookUploadScope;
 	readonly expectedSourceSha256?: string;
 	readonly uploadBytes?: number;
+	readonly liveCaptureId?: string;
 }
 
 interface TranscriptCaptureJobRow {
@@ -87,10 +90,20 @@ class CanonicalTranscriptMismatchError extends Error {
 }
 
 export interface TranscriptCaptureWorkerHandle {
-	stop(): void;
+	stop(): Promise<void>;
 	nudge(): void;
 	readonly running: boolean;
 }
+
+const activeCaptureWorkers = new WeakMap<DbAccessor, TranscriptCaptureWorkerHandle>();
+const liveCapture = z.object({
+	schema: z.literal("signet.live-turns.v1"),
+	author: z.object({ userId: z.string().nullable(), credential: z.string().min(1) }),
+	turns: z
+		.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string() }))
+		.min(1)
+		.max(2),
+});
 
 export interface TranscriptCaptureStatusSummary {
 	readonly pending: number;
@@ -163,6 +176,7 @@ function sourceLockPath(basePath: string, agentId: string, sourceIdentity: strin
 }
 
 function sourceIdentityFor(input: TranscriptCaptureJobInput, sourcePath: string | null): string {
+	if (input.liveCaptureId) return `live-turns:${input.liveCaptureId}`;
 	if (sourcePath) return `file:${input.harness.trim().toLowerCase()}:${sourcePath}`;
 	if (input.sessionKey?.trim()) return `session:${input.sessionKey.trim()}`;
 	return `inline:${input.sessionId.trim()}`;
@@ -225,7 +239,7 @@ export async function enqueueTranscriptCaptureJob(
 		}
 	}
 	const stored =
-		!source && input.sessionKey?.trim()
+		!source && !input.liveCaptureId && input.sessionKey?.trim()
 			? await getStoredSessionTranscriptInfoAsync(input.sessionKey.trim(), input.agentId, dbAccessor, signal)
 			: undefined;
 	const inlineTranscript =
@@ -256,10 +270,12 @@ export async function enqueueTranscriptCaptureJob(
 				createdAt,
 				maxAttempts,
 			},
-			{ operation: "transcript-capture.enqueue", signal },
+			{ operation: "transcript-capture.enqueue", signal, deadlineMs: input.liveCaptureId ? 2_000 : undefined },
 		);
 	};
-	return input.upload ? submit() : withTranscriptFileLock(lockPath, submit);
+	const result = await (input.upload || input.liveCaptureId ? submit() : withTranscriptFileLock(lockPath, submit));
+	activeCaptureWorkers.get(dbAccessor)?.nudge();
+	return result;
 }
 
 async function leaseJob(dbAccessor: DbAccessor): Promise<TranscriptCaptureJobRow | null> {
@@ -421,6 +437,31 @@ async function processTranscriptCaptureJob(
 	basePath: string,
 	job: TranscriptCaptureJobRow,
 ): Promise<TranscriptCaptureResult> {
+	if (job.sourceIdentity?.startsWith("live-turns:")) {
+		const capture = liveCapture.parse(JSON.parse(job.rawTranscript));
+		await captureTranscriptOwned({
+			kind: "turns",
+			input: {
+				basePath,
+				agentId: job.agentId,
+				harness: job.harness,
+				sessionKey: job.sessionKey,
+				sessionId: job.sessionId,
+				project: job.project,
+				capturedAt: job.capturedAt,
+				sourceFormat: "live",
+				turns: capture.turns,
+				projection: { author: capture.author, transcript: job.transcript, index: true },
+			},
+		});
+		return {
+			auditPath: null,
+			sourceFormat: "live",
+			sourceSha256: sha256(job.transcript),
+			sourceSizeBytes: null,
+			sourceMtimeMs: null,
+		};
+	}
 	const resolved = await resolveJobTranscript(dbAccessor, job);
 	if (resolved.transcript.trim().length === 0) {
 		logger.debug("transcripts", "Transcript capture job completed without canonical turns", {
@@ -445,6 +486,21 @@ async function processTranscriptCaptureJob(
 		transcriptPath: job.transcriptPath ?? undefined,
 		preserveExistingSession: resolved.sessionCompleted || job.previouslyCompleted,
 		replaceSourceSnapshot: uploadedSnapshot,
+		projection: isNoiseSession({
+			project: job.project,
+			sessionKey: job.sessionKey,
+			sessionId: job.sessionId,
+			harness: job.harness,
+		})
+			? undefined
+			: {
+					writeSession: !sourceBacked || !resolved.sessionCompleted || job.previouslyCompleted,
+					completedAt: job.endedAt ?? (uploadedSnapshot ? undefined : job.capturedAt),
+					endedAt: job.endedAt,
+					capturedAt: job.endedAt ?? job.capturedAt,
+					preserveExistingContent: !uploadedSnapshot,
+					index: true,
+				},
 	});
 	if (indexedTranscript === null) {
 		throw new CanonicalTranscriptMismatchError(
@@ -461,47 +517,6 @@ async function processTranscriptCaptureJob(
 	) {
 		return captureResult(await writeCaptureAudit(basePath, job, resolved), resolved);
 	}
-	if (!sourceBacked && job.sessionKey) {
-		await upsertSessionTranscriptAsync(
-			job.sessionKey,
-			indexedTranscript,
-			job.harness,
-			job.project,
-			job.agentId,
-			job.endedAt ?? job.capturedAt,
-			dbAccessor,
-			{
-				completedAt: job.endedAt ?? (uploadedSnapshot ? undefined : job.capturedAt),
-				preserveExistingContent: !uploadedSnapshot,
-			},
-		);
-	}
-	if (sourceBacked && job.sessionKey && (!resolved.sessionCompleted || job.previouslyCompleted)) {
-		await upsertSessionTranscriptAsync(
-			job.sessionKey,
-			indexedTranscript,
-			job.harness,
-			job.project,
-			job.agentId,
-			job.endedAt ?? job.capturedAt,
-			dbAccessor,
-			{
-				completedAt: job.endedAt ?? (uploadedSnapshot ? undefined : job.capturedAt),
-				preserveExistingContent: !uploadedSnapshot,
-			},
-		);
-	}
-	await indexCanonicalTranscriptJsonl({
-		agentId: job.agentId,
-		sessionId: job.sessionId,
-		sessionKey: job.sessionKey,
-		project: job.project,
-		harness: job.harness,
-		capturedAt: job.capturedAt,
-		startedAt: null,
-		endedAt: job.endedAt,
-		transcript: indexedTranscript,
-	});
 	const auditPath = await writeCaptureAudit(basePath, job, resolved);
 	logger.debug("transcripts", "Transcript capture job completed", {
 		jobId: job.id,
@@ -613,6 +628,29 @@ async function runTranscriptCaptureOnceInternal(dbAccessor: DbAccessor, basePath
 	});
 }
 
+export async function waitForPendingPromptCaptures(
+	accessor: DbAccessor,
+	agentId: string,
+	sessionKey: string,
+): Promise<void> {
+	const deadline = Date.now() + 2_000;
+	const owner = await getDbOwnerForAccessor(accessor);
+	for (;;) {
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) throw new TranscriptCapturePressureError("transcript_capture_queue_deadline");
+		const pending = await dbOwnerCaptureTransition(
+			owner,
+			{ action: "session-pending", agentId, sessionKey },
+			{ operation: "transcript-capture.session-barrier", deadlineMs: remaining },
+		);
+		if (!pending) return;
+		const worker = activeCaptureWorkers.get(accessor);
+		if (!worker) throw new TranscriptCapturePressureError("transcript_capture_queue_full");
+		worker.nudge();
+		await new Promise<void>((resolve) => setTimeout(resolve, 10));
+	}
+}
+
 export function runTranscriptCaptureOnce(dbAccessor: DbAccessor, basePath: string): Promise<boolean> {
 	return runTranscriptCaptureOnceInternal(dbAccessor, basePath);
 }
@@ -623,6 +661,8 @@ export async function startTranscriptCaptureWorker(
 ): Promise<TranscriptCaptureWorkerHandle> {
 	let stopped = false;
 	let running = false;
+	let drainFinished = Promise.resolve();
+	const runInOwner = AsyncLocalStorage.snapshot();
 	let timer: ReturnType<typeof setTimeout> | null = null;
 
 	await dbOwnerCaptureTransition(
@@ -645,7 +685,7 @@ export async function startTranscriptCaptureWorker(
 		if (stopped || timer) return;
 		timer = setTimeout(() => {
 			timer = null;
-			void drain();
+			launch();
 		}, delayMs);
 	};
 
@@ -676,24 +716,36 @@ export async function startTranscriptCaptureWorker(
 		}
 	};
 
-	void drain();
-	return {
-		stop(): void {
+	const launch = (): void => {
+		if (stopped || running) return;
+		drainFinished = drain().catch((error) => {
+			logger.error("transcripts", "Transcript capture worker drain failed", undefined, {
+				error: error instanceof Error ? error.message : String(error),
+			});
+		});
+	};
+	const handle: TranscriptCaptureWorkerHandle = {
+		async stop(): Promise<void> {
+			if (activeCaptureWorkers.get(dbAccessor) === handle) activeCaptureWorkers.delete(dbAccessor);
 			stopped = true;
 			if (timer) clearTimeout(timer);
 			timer = null;
+			await drainFinished;
 		},
 		nudge(): void {
 			if (timer) {
 				clearTimeout(timer);
 				timer = null;
 			}
-			void drain();
+			runInOwner(launch);
 		},
 		get running(): boolean {
 			return running;
 		},
 	};
+	activeCaptureWorkers.set(dbAccessor, handle);
+	launch();
+	return handle;
 }
 
 interface TranscriptStatusProjectionRow {

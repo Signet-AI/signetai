@@ -144,6 +144,10 @@ A turn snapshot durably captures the uploaded prefix without ending the session.
 
 The TS and Python transports save the acknowledged offset and hash atomically in the connector's private state directory, separately for each target origin, agent, and session. Later snapshots send only new bytes. Missing or corrupt acknowledgment state starts with a full snapshot. If delivery stops after upload but before acknowledgment, the durable outbox resumes the same upload and receipt instead of retransmitting accepted bytes. Local-mode hook path payloads are unchanged.
 
+Prompt recall waits only for durable evidence admission, never for transcript materialization. Materialization continues through the daemon's capture owner even when the semantic pipeline is disabled. A failed admission is reported in the prompt response's warnings; recall remains available.
+
+Canonical captures run single-flight for each agent and session, including the transcript projection and evidence index. The owner admits at most four concurrent callers per session and 128 overall. An already covered snapshot shares its committed result. A queued capture has two seconds to start; expiration removes it without a late write. Saturation returns HTTP 503 with `reason: "transcript_capture_queue_full"`; a queued deadline returns `reason: "transcript_capture_queue_deadline"`. Both include `retryable: true` and `Retry-After: 1`. Assistant captures and clear boundaries wait for already-admitted prompt evidence before proceeding. Prompt materialization intents are bounded to 32 per session and 128 per agent, and are consumed only after canonical evidence and its projection commit.
+
 The daemon checks the base and commits the combined snapshot, capture job, and receipt in one transaction. A changed base returns HTTP 409 with `reason: "transcript_base_mismatch"`. Retry once with `baseOffset: 0`, the empty-byte SHA-256, and the complete current transcript. This replaces the session's transcript rather than appending incompatible history. Uploads remain bound to the original principal, credential, agent, harness, and session.
 
 ## SSO

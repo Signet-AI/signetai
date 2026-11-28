@@ -128,7 +128,11 @@ import { recordSkillsFromTranscript } from "../skill-transcript-scan";
 import { openBoundedSse } from "../sse-stream.js";
 import { validateTemporalTimeOptions } from "../temporal-recall";
 import { getTranscriptCaptureJobStatus } from "../transcript-capture-worker";
-import { isRetryableWritePressure, WRITE_PRESSURE_RETRY_AFTER_SECONDS } from "../write-pressure";
+import {
+	isRetryableWritePressure,
+	transcriptCapturePressureReason,
+	WRITE_PRESSURE_RETRY_AFTER_SECONDS,
+} from "../write-pressure";
 import { autoConnectGraphiq } from "./graphiq-routes.js";
 import {
 	AGENTS_DIR,
@@ -579,6 +583,17 @@ function registerSessionStart(app: Hono): void {
 			if (recallAttempted && !recallOutcomeRecorded) {
 				recordRecallOutcome({ surface: "prompt_injection", error: true, delivery: "not_delivered" });
 			}
+			if (isRetryableWritePressure(e)) {
+				c.header("Retry-After", String(WRITE_PRESSURE_RETRY_AFTER_SECONDS));
+				return c.json(
+					{
+						error: "Write pressure; retry the session start",
+						reason: transcriptCapturePressureReason(e),
+						retryable: true,
+					},
+					503,
+				);
+			}
 			logger.error("hooks", "Session start hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -974,7 +989,14 @@ function registerStop(app: Hono): void {
 						error: e instanceof Error ? e.message : String(e),
 					});
 					c.header("Retry-After", String(WRITE_PRESSURE_RETRY_AFTER_SECONDS));
-					return c.json({ error: "Write pressure; retry the stop hook", retryable: true }, 503);
+					return c.json(
+						{
+							error: "Write pressure; retry the stop hook",
+							reason: transcriptCapturePressureReason(e),
+							retryable: true,
+						},
+						503,
+					);
 				}
 				logger.error("hooks", "Stop hook failed", e as Error);
 				return c.json({ error: "Hook execution failed" }, 500);
@@ -1102,7 +1124,14 @@ function registerSessionEnd(app: Hono): void {
 					error: e instanceof Error ? e.message : String(e),
 				});
 				c.header("Retry-After", String(WRITE_PRESSURE_RETRY_AFTER_SECONDS));
-				return c.json({ error: "Write pressure; retry the session end", retryable: true }, 503);
+				return c.json(
+					{
+						error: "Write pressure; retry the session end",
+						reason: transcriptCapturePressureReason(e),
+						retryable: true,
+					},
+					503,
+				);
 			}
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
 			if (e instanceof RangeError) return c.json({ error: e.message }, 400);

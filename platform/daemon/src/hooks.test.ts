@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPromptContext } from "@signet/core";
+import { attempt, createPromptContext } from "@signet/core";
 
 const TEST_DIR = join(tmpdir(), `signet-hooks-test-${Date.now()}`);
 const PREV_SIGNET_AGENT_ID_FOR_HOOKS = process.env.SIGNET_AGENT_ID;
@@ -26,6 +26,11 @@ process.env.SIGNET_PATH = TEST_DIR;
 const { initDbAccessor, closeDbAccessor, getDbAccessor } = await import("./db-accessor");
 const { loadMemoryConfig } = await import("./memory-config");
 const hooks = await import("./hooks");
+const { startTranscriptCaptureWorker, waitForPendingPromptCaptures } = await import("./transcript-capture-worker");
+const captureWorkers = new Map<
+	ReturnType<typeof getDbAccessor>,
+	Awaited<ReturnType<typeof startTranscriptCaptureWorker>>
+>();
 const { setLifecycleObservers, assertSlowProviderInvariant } = await import("@signet/lifecycle-proof");
 const lineage = await import("./memory-lineage");
 const transcriptAudit = await import("./transcript-audit");
@@ -72,6 +77,10 @@ async function handleUserPromptSubmit(
 	overrides?: PromptSubmitArgs[1],
 	scope: { readonly project?: string } = {},
 ) {
+	const accessor = attempt(getDbAccessor);
+	if (req.author && accessor && !captureWorkers.has(accessor)) {
+		captureWorkers.set(accessor, await startTranscriptCaptureWorker(accessor, process.env.SIGNET_PATH ?? TEST_DIR));
+	}
 	const agentId = (overrides?.resolveAgentId ?? resolveAgentId)(req);
 	const policy = await (overrides?.getAgentScope ?? getAgentScope)(agentId);
 	return await scopedHandleUserPromptSubmit(req, overrides, {
@@ -617,6 +626,8 @@ beforeEach(() => {
 
 afterEach(async () => {
 	await flushSessionEndDeferredWork();
+	for (const worker of captureWorkers.values()) await worker.stop();
+	captureWorkers.clear();
 	setLifecycleObservers(undefined);
 	resetProjectionPurgeState();
 	await closeDbAccessor();
@@ -2155,6 +2166,7 @@ describe("direct transcript regressions", () => {
 				userPrompt: "overlapping prompt",
 			}),
 		]);
+		await waitForPendingPromptCaptures(getDbAccessor(), "default", sessionKey);
 
 		const db = openTestDb();
 		try {
