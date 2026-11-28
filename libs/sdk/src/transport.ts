@@ -18,6 +18,7 @@ export interface RequestControl {
 	readonly headers?: Readonly<Record<string, string>>;
 }
 export interface RequestOptions extends RequestControl {
+	readonly nativeHookEvent?: string;
 	readonly body?: unknown;
 	readonly rawBody?: Uint8Array;
 	readonly query?: Query;
@@ -99,6 +100,13 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
 	});
 }
 
+function retryAfterDelay(value: string | null): number {
+	if (value === null || value.length > 128) return 0;
+	const header = value.trim();
+	const delay = /^[0-9]+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+	return Number.isFinite(delay) ? Math.max(0, Math.min(2_147_483_647, delay)) : 0;
+}
+
 export class SignetTransport {
 	private readonly baseUrl: string;
 	private readonly retries: number;
@@ -156,11 +164,17 @@ export class SignetTransport {
 			["GET", "HEAD", "OPTIONS", "PUT", "DELETE"].includes(method) ||
 			(method === "POST" && Boolean(headers.get("idempotency-key")));
 		const scope = requestSignal(opts, this.config.timeoutMs);
+		let retryAfterMs = 0;
 		try {
 			for (let attempt = 0; ; attempt++) {
 				let fetching = false;
 				try {
-					if (attempt > 0) await sleep(this.retryDelayMs * 2 ** (attempt - 1) * (0.5 + Math.random()), scope.signal);
+					if (attempt > 0)
+						await sleep(
+							Math.max(retryAfterMs, this.retryDelayMs * 2 ** (attempt - 1) * (0.5 + Math.random())),
+							scope.signal,
+						);
+					retryAfterMs = 0;
 					scope.signal.throwIfAborted();
 					if (this.config.credentialProvider) {
 						const token = await this.credential(scope.signal);
@@ -191,6 +205,10 @@ export class SignetTransport {
 						}),
 						scope.signal,
 					);
+					retryAfterMs =
+						response.status === 429 || response.status === 503
+							? retryAfterDelay(response.headers.get("retry-after"))
+							: 0;
 					const parsed = await abortable(parseResponseBody(response), scope.signal);
 					if (!response.ok) throw apiError(response.status, parsed);
 					return parsed;

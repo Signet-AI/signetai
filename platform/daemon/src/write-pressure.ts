@@ -1,7 +1,18 @@
+import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import { DbWriteQueueFullError } from "./db-accessor";
 import { DbOwnerError } from "./db-owner-client";
 import { WorkspaceMigrationRetryableError } from "./workspace-writer-barrier";
+export function transcriptCapturePressureReason(error: unknown): string | undefined {
+	if (error instanceof TranscriptCapturePressureError) return error.code;
+	if (
+		error instanceof DbOwnerError &&
+		(error.code === "transcript_capture_queue_full" || error.code === "transcript_capture_queue_deadline")
+	)
+		return error.code;
+	return undefined;
+}
 export function isRetryableWritePressure(error: unknown): boolean {
+	if (transcriptCapturePressureReason(error) !== undefined) return true;
 	if (error instanceof DbWriteQueueFullError || error instanceof WorkspaceMigrationRetryableError) return true;
 	if (error instanceof DbOwnerError && error.code === "TRANSCRIPT_CAPTURE_BACKLOG_FULL") return true;
 	return (

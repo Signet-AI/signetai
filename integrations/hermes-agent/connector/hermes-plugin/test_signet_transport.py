@@ -229,6 +229,7 @@ sys.exit(78)
         self.env = {"HOME": self.home, "APPDATA": str(Path(self.home) / "AppData" / "Roaming")}
         self.enterContext(patch.dict(os.environ, self.env))
         self.received = []
+        self.staged = {}
         self.authorized = False
         self.refresh_response = None
         self.refresh_status = 200
@@ -259,6 +260,10 @@ sys.exit(78)
                     status, value = 403, {"error": "denied", "reason": "permission", "required": "audit"}
                 elif not owner.authorized:
                     status, value = 401, {"error": "expired", "reason": "expired"}
+                elif self.path == "/api/hooks/session-end/uploads":
+                    upload_id=str(uuid.uuid4())
+                    owner.staged[upload_id]={"content":b"","headers":{k.lower():v for k,v in self.headers.items()},"declaration":json.loads(body)}
+                    status,value=201,{"uploadId":upload_id,"receivedBytes":0,"chunkBytes":65536}
                 else:
                     status, value = 200, {"ok": True}
                 encoded = json.dumps(value).encode()
@@ -271,6 +276,18 @@ sys.exit(78)
                 except BrokenPipeError:
                     pass
 
+            def do_PATCH(self):
+                body=self.rfile.read(int(self.headers.get("Content-Length",0)))
+                upload=owner.staged[self.path.rsplit("/",1)[-1]]
+                owner.received.append((self.path,dict(self.headers),body))
+                upload["content"]+=body
+                encoded=json.dumps({"receivedBytes":len(upload["content"])}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
             def log_message(self, format, *args):
                 pass
 
@@ -281,6 +298,40 @@ sys.exit(78)
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.thread.join)
         self.addCleanup(self.server.shutdown)
+
+    def test_small_session_end_sources_use_the_existing_a21_upload(self):
+        self.authorized=True
+        text="User: caller snapshot preserves café evidence.\nAssistant: agreed."
+        path=Path(self.home)/"snapshot.txt"
+        path.write_text(text,encoding="utf8")
+        client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)
+        harness = "hermes-agent"
+        for source in ("path","inline"):
+            with self.subTest(source=source):
+                client.request("POST","/api/hooks/session-end",{"harness":harness,"agentId":"agent-a","sessionKey":source,"boundary":"final",**({"transcriptPath":str(path)} if source=="path" else {"transcript":text})})
+                body=self.received[-1][2]
+                self.assertNotIn("transcriptPath",body)
+                self.assertNotIn("transcript",body)
+                upload=self.staged[body["transcriptUpload"]["uploadId"]]
+                self.assertEqual(upload["content"],text.encode("utf8"))
+                self.assertEqual(upload["declaration"]["baseOffset"],0)
+                self.assertEqual(upload["declaration"]["boundary"],"final")
+
+    def test_remote_hook_paths_are_captured_on_the_caller(self):
+        self.authorized = True
+        path = Path(self.home) / "transcript.txt"
+        transcript = "User: cerulean otters preserve café evidence.\nAssistant: agreed.\n"
+        path.write_text(transcript, encoding="utf-8")
+        client = transport.NodeTransport(transport.resolve_target(flag_url=self.url, flag_key="fixture", env=self.env), env=self.env)
+        for hook in ("user-prompt-submit", "pre-compaction", "session-checkpoint-extract"):
+            for spelling in ("transcriptPath", "transcript_path"):
+                with self.subTest(hook=hook, spelling=spelling):
+                    client.request("POST", "/api/hooks/" + hook, {"harness":"hermes", "agentId":"agent-a", "sessionKey":"session-a", spelling:str(path)})
+                    body = self.received[-1][2]
+                    self.assertNotIn("transcriptPath", body)
+                    self.assertNotIn("transcript_path", body)
+                    self.assertEqual(body["transcript"], transcript)
+                    if hook == "pre-compaction": self.assertIn(transcript, body["sessionContext"])
 
     @unittest.skipUnless(sys.platform.startswith("linux"),"Linux ownership race")
     def test_stale_lock_cleanup_preserves_replacement_generation(self):
@@ -1272,6 +1323,13 @@ sys.exit(78)
         replay = transport.NodeTransport(target, env=self.env, headers={"x-signet-agent-id": "beta", "x-signet-session-key": "wrong", "x-signet-runtime-path": "/other", "x-signet-harness": "codex"})
         self.assertEqual(replay.flush(force=True)["pending"],0)
         self.assertEqual(self.received[0], self.received[1])
+        self.assertEqual(len(self.staged),1)
+        upload=next(iter(self.staged.values()))
+        self.assertEqual(upload["content"],b"evidence")
+        for _,headers,_ in self.received:
+            observed={k.lower():v for k,v in headers.items()}
+            for key in ("x-signet-agent-id","x-signet-session-key","x-signet-runtime-path","x-signet-harness"):
+                self.assertEqual(observed.get(key),upload["headers"].get(key))
 
     def test_foreign_origin_entries_are_never_replayed(self):
         first = transport.DurableOutbox("https://first.example", env=self.env)

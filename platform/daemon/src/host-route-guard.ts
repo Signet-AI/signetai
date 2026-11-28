@@ -36,7 +36,11 @@ export function globalHostOperation(method: string, path: string): boolean {
 	);
 }
 
-export function requireLocalHost(c: Context, feature?: HostFeature | "never-remote"): Response | undefined {
+export function requireLocalHost(
+	c: Context,
+	feature?: HostFeature | "never-remote",
+	error = "Run this operation with the CLI on the instance host",
+): Response | undefined {
 	const principal = c.get("principal");
 	const remote =
 		feature &&
@@ -46,10 +50,8 @@ export function requireLocalHost(c: Context, feature?: HostFeature | "never-remo
 		principal.role === "admin" &&
 		principal.permissions.has("admin");
 	if (c.get("organization") && !localTransportIdentity() && !remote)
-		return c.json(
-			{ error: "Run this operation with the CLI on the instance host", reason: "host_operation_local_only" },
-			403,
-		);
+		return c.json({ error, reason: "host_operation_local_only" }, 403);
+
 	return undefined;
 }
 
@@ -80,7 +82,14 @@ export const hostRouteGuard: MiddlewareHandler = async (c, next) => {
 			);
 		if (route.effect === "host" || hostInput) {
 			const feature = hostFeatureAssignment(c.req.method === "HEAD" ? "GET" : c.req.method, c.req.path);
-			const denied = requireLocalHost(c, feature);
+			const denied = requireLocalHost(
+				c,
+				feature,
+				route.effect === "host"
+					? undefined
+					: "Send transcript bytes inline; for session-end, use the A21 transcriptUpload flow",
+			);
+
 			if (denied) return denied;
 			if (c.get("organization") && !localTransportIdentity()) {
 				await organizationWrite([

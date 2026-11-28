@@ -266,6 +266,7 @@ async function daemonFetch<T>(
 		method?: string;
 		body?: unknown;
 		timeout?: number;
+		nativeHookEvent?: string;
 	} = {},
 ): Promise<T | null> {
 	const res = await daemonFetchResult<T>(daemonUrl, path, options);
@@ -276,7 +277,7 @@ async function daemonFetch<T>(
 async function daemonFetchResult<T>(
 	daemonUrl: string,
 	path: string,
-	options: { method?: string; body?: unknown; timeout?: number; signal?: AbortSignal } = {},
+	options: { method?: string; body?: unknown; timeout?: number; signal?: AbortSignal; nativeHookEvent?: string } = {},
 ): Promise<DaemonFetchResult<T>> {
 	try {
 		const target = await resolveTarget({ harness: "openclaw", configUrl: daemonUrl });
@@ -286,6 +287,7 @@ async function daemonFetchResult<T>(
 		});
 		const data = await transport.request<T>(options.method ?? "GET", path, {
 			body: options.body,
+			nativeHookEvent: options.nativeHookEvent,
 			timeoutMs: options.timeout ?? READ_TIMEOUT,
 			signal: options.signal,
 		});
@@ -471,12 +473,15 @@ export async function onSessionEnd(
 		sessionId?: string;
 		cwd?: string;
 		reason?: string;
+		nativeHookEvent?: string;
 	} = {},
 ): Promise<SessionEndResult | null> {
+	const { nativeHookEvent, ...payload } = options;
 	return daemonFetch<SessionEndResult>(options.daemonUrl || DEFAULT_DAEMON_URL, "/api/hooks/session-end", {
 		method: "POST",
 		timeout: WRITE_TIMEOUT,
-		body: { harness, ...options, runtimePath: RUNTIME_PATH },
+		body: { harness, ...payload, runtimePath: RUNTIME_PATH },
+		nativeHookEvent,
 	});
 }
 
@@ -2035,6 +2040,7 @@ const signetPlugin = {
 						: undefined;
 				await onSessionEnd("openclaw", {
 					...opts,
+					nativeHookEvent: "agent_end",
 					agentId: resolved.agentId,
 					cwd: resolved.project,
 					sessionId: resolved.sessionId,

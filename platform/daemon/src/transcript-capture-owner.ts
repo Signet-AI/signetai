@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import type { WriteDb } from "./db-accessor";
 import { prepareTypedStatement } from "./db-accessor";
 import { admitSessionTranscriptInDb } from "./session-transcripts";
@@ -39,11 +41,15 @@ export class TranscriptCaptureBacklogFullError extends Error {
 function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 	const { input, source, stored, sourceIdentity, sourceSha256, id, createdAt, maxAttempts } = prepared;
 	const rawTranscript = input.rawTranscript ?? null;
-	let resolvedId: string | null = id;
-	if (!admitSessionTranscriptInDb(db, input)) {
-		resolvedId = null;
-		return resolvedId;
+	if (input.liveCaptureId) {
+		const pending = prepareTypedStatement<{ session_key: string }>(
+			db,
+			"SELECT session_key FROM transcript_capture_jobs WHERE agent_id = ? AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;' LIMIT 129",
+		).all(input.agentId);
+		if (pending.length >= 128 || pending.filter((row) => row.session_key === input.sessionKey).length >= 32)
+			throw new TranscriptCapturePressureError("transcript_capture_queue_full");
 	}
+	let resolvedId: string | null = id;
 	const existing = prepareTypedStatement<{
 		id: string;
 		status: string;
@@ -51,9 +57,10 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 		source_size_bytes: number | null;
 		source_mtime_ms: number | null;
 		completed_at: string | null;
+		ended_at: string | null;
 	}>(
 		db,
-		`SELECT id, status, source_sha256, source_size_bytes, source_mtime_ms, completed_at FROM transcript_capture_jobs WHERE agent_id = ? AND source_identity = ? ORDER BY created_at ASC LIMIT 1`,
+		`SELECT id, status, source_sha256, source_size_bytes, source_mtime_ms, completed_at, ended_at FROM transcript_capture_jobs WHERE agent_id = ? AND source_identity = ? ORDER BY created_at ASC LIMIT 1`,
 	).get(input.agentId, sourceIdentity);
 	resolvedId = scalarString(existing?.id) ?? id;
 	const sameGeneration =
@@ -80,7 +87,8 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 	) {
 		throw new TranscriptCaptureBacklogFullError(MAX_INLINE_CAPTURE_TOTAL_BYTES);
 	}
-	const preservedCompletedAt = source ? scalarString(existing?.completed_at) : null;
+	const preservedCompletedAt =
+		source && (!input.upload || existing?.ended_at !== null) ? scalarString(existing?.completed_at) : null;
 
 	if (existing?.id) {
 		db.prepare(
@@ -141,6 +149,128 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 	);
 	return resolvedId;
 }
+export class TranscriptBaseMismatchError extends Error {
+	readonly code = "transcript_base_mismatch";
+	constructor() {
+		super("Transcript base mismatch");
+	}
+}
+function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): CaptureEnqueueInput {
+	const scope = prepared.input.upload;
+	if (!scope || !prepared.source) return prepared;
+	const filter = stagedScopeFilter(scope, "");
+	const row = prepareTypedStatement<{
+		base_offset: number;
+		base_sha256: string;
+		boundary: "turn" | "final";
+		upload_generation: number;
+		upload_size: number;
+		principal_id: string;
+	}>(
+		db,
+		`SELECT base_offset,base_sha256,boundary,upload_generation,upload_size,principal_id FROM hook_transcript_uploads WHERE ${filter.sql}`,
+	).get(...filter.params);
+	if (!row) throw new Error("Transcript upload not found");
+	const head = prepareTypedStatement<{
+		upload_id: string;
+		size_bytes: number;
+		sha256: string;
+		principal_id: string;
+		harness: string;
+		generation: number;
+		upload_generation: number;
+	}>(
+		db,
+		`SELECT h.*,COALESCE(u.snapshot_generation,u.upload_generation) AS upload_generation FROM hook_transcript_heads h JOIN hook_transcript_uploads u ON u.id = h.upload_id AND u.agent_id = h.agent_id WHERE h.agent_id = ? AND h.session_key = ?`,
+	).get(scope.agentId, scope.sessionKey);
+	if (
+		(head && (head.principal_id !== scope.principalId || head.harness !== scope.harness)) ||
+		(row.base_offset > 0 && (!head || head.size_bytes !== row.base_offset || head.sha256 !== row.base_sha256))
+	)
+		throw new TranscriptBaseMismatchError();
+	const fullSize = row.base_offset + row.upload_size;
+	if (!Number.isSafeInteger(fullSize) || fullSize > 256 * 1024 * 1024)
+		throw new Error("Transcript snapshot exceeds byte limit");
+	const generation = row.upload_generation + (row.base_offset > 0 ? 1 : 0),
+		version = (head?.generation ?? 0) + 1;
+	const hash = createHash("sha256"),
+		block = Buffer.alloc(65536);
+	let filled = 0,
+		written = 0;
+	const deadline = Date.now() + 5000;
+	const read = prepareTypedStatement<{ content: string; checksum: string }>(
+		db,
+		`SELECT hex(content) AS content,checksum FROM hook_transcript_chunks WHERE agent_id = ? AND file_id = ? AND generation = ? AND byte_offset = ?`,
+	);
+	const insert = db.prepare(
+		`INSERT INTO hook_transcript_chunks(agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,?,?,?,?)`,
+	);
+	const flush = () => {
+		const bytes = block.subarray(0, filled);
+		insert.run(
+			scope.agentId,
+			scope.fileId,
+			generation,
+			written,
+			createHash("sha256").update(bytes).digest("hex"),
+			bytes,
+		);
+		written += filled;
+		filled = 0;
+	};
+	const copy = (id: string, sourceGeneration: number, size: number) => {
+		for (let offset = 0; offset < size; ) {
+			if (Date.now() > deadline) throw new Error("Transcript snapshot composition deadline exceeded");
+			const chunk = read.get(scope.agentId, id, sourceGeneration, offset);
+			if (!chunk) throw new Error("Transcript snapshot source truncated");
+			const bytes = Buffer.from(chunk.content, "hex");
+			if (
+				!bytes.length ||
+				bytes.length > size - offset ||
+				createHash("sha256").update(bytes).digest("hex") !== chunk.checksum
+			)
+				throw new Error("Transcript snapshot source checksum mismatch");
+			hash.update(bytes);
+			for (let at = 0; at < bytes.length; ) {
+				const count = Math.min(bytes.length - at, block.length - filled);
+				bytes.copy(block, filled, at, at + count);
+				filled += count;
+				at += count;
+				if (filled === block.length) flush();
+			}
+			offset += bytes.length;
+		}
+	};
+	if (row.base_offset && head) copy(head.upload_id, head.upload_generation, row.base_offset);
+	if (hash.copy().digest("hex") !== row.base_sha256) throw new TranscriptBaseMismatchError();
+	if (row.base_offset > 0) copy(scope.fileId, row.upload_generation, row.upload_size);
+	if (filled) flush();
+	const sha256 = row.base_offset > 0 ? hash.digest("hex") : prepared.sourceSha256;
+	if (!sha256) throw new Error("Missing snapshot checksum");
+	db.prepare(
+		`UPDATE hook_transcript_uploads SET snapshot_generation = ?,snapshot_size = ?,snapshot_sha256 = ?,content_hash = ?,size_bytes = ? WHERE ${filter.sql}`,
+	).run(generation, fullSize, sha256, sha256, fullSize, ...filter.params);
+	db.prepare(
+		`INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(agent_id,session_key) DO UPDATE SET upload_id = excluded.upload_id,size_bytes = excluded.size_bytes,sha256 = excluded.sha256,generation = excluded.generation,closed = excluded.closed`,
+	).run(
+		scope.agentId,
+		scope.sessionKey,
+		scope.principalId,
+		scope.harness,
+		scope.fileId,
+		fullSize,
+		sha256,
+		version,
+		row.boundary === "final" ? 1 : 0,
+	);
+	return {
+		...prepared,
+		source: { ...prepared.source, sizeBytes: fullSize, mtimeMs: version },
+		sourceSha256: sha256,
+		input: { ...prepared.input, endedAt: row.boundary === "turn" ? null : prepared.input.endedAt },
+	};
+}
+
 export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 	const scope = prepared.input.upload;
 	const filter = scope ? stagedScopeFilter(scope, "") : null;
@@ -176,11 +306,15 @@ export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnque
 		if (row.sha256 !== prepared.sourceSha256 || row.upload_size !== prepared.source?.sizeBytes)
 			throw new Error("Transcript upload metadata mismatch");
 	}
+	if (!admitSessionTranscriptInDb(db, { ...prepared.input, live: Boolean(prepared.input.liveCaptureId) })) return null;
+	prepared = composeHookSnapshot(db, prepared);
 	const id = enqueue(db, prepared);
 	if (filter) {
 		const receipt = JSON.stringify({
 			memoriesSaved: 0,
 			queued: Boolean(id),
+			transcriptOffset: prepared.source?.sizeBytes,
+			transcriptSha256: prepared.sourceSha256,
 			...(id ? { transcriptCaptureJobId: id } : {}),
 		});
 		const published = prepareTypedStatement<{ id: string }>(
@@ -220,6 +354,12 @@ export type CaptureTransitionInput =
 	| { readonly action: "recover"; readonly at: string }
 	| { readonly action: "settle" }
 	| {
+			readonly action: "session-pending";
+			readonly agentId: string;
+			readonly sessionKey: string;
+			readonly clear?: { readonly harness: string; readonly project?: string };
+	  }
+	| {
 			readonly action: "complete";
 			readonly job: CaptureGeneration;
 			readonly at: string;
@@ -241,7 +381,7 @@ export type CaptureTransitionInput =
 function settleCaptureUpload(db: WriteDb, agentId: string, jobId: string): number {
 	const rows = prepareTypedStatement<{ id: string }>(
 		db,
-		`SELECT id FROM hook_transcript_uploads WHERE agent_id = ? AND json_extract(result_json,'$.transcriptCaptureJobId') = ? AND storage_state = 'consumed' LIMIT 16`,
+		`SELECT id FROM hook_transcript_uploads WHERE agent_id = ? AND json_extract(result_json,'$.transcriptCaptureJobId') = ? AND storage_state = 'consumed' AND NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id AND h.closed = 0) LIMIT 16`,
 	).all(agentId, jobId);
 	const job = prepareTypedStatement<{ status: string }>(
 		db,
@@ -261,7 +401,7 @@ function settleCaptureUpload(db: WriteDb, agentId: string, jobId: string): numbe
 function settleCompletedUploads(db: WriteDb): number {
 	const jobs = prepareTypedStatement<{ agent_id: string; id: string }>(
 		db,
-		`SELECT u.agent_id,json_extract(u.result_json,'$.transcriptCaptureJobId') AS id FROM hook_transcript_uploads u WHERE u.storage_state = 'consumed' AND EXISTS (SELECT 1 FROM transcript_capture_jobs j WHERE j.agent_id = u.agent_id AND j.id = json_extract(u.result_json,'$.transcriptCaptureJobId') AND j.status IN ('completed','dead')) LIMIT 16`,
+		`SELECT u.agent_id,json_extract(u.result_json,'$.transcriptCaptureJobId') AS id FROM hook_transcript_uploads u WHERE u.storage_state = 'consumed' AND NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = u.agent_id AND h.upload_id = u.id AND h.closed = 0) AND EXISTS (SELECT 1 FROM transcript_capture_jobs j WHERE j.agent_id = u.agent_id AND j.id = json_extract(u.result_json,'$.transcriptCaptureJobId') AND j.status IN ('completed','dead')) LIMIT 16`,
 	).all();
 	return jobs.reduce((count, job) => count + settleCaptureUpload(db, job.agent_id, job.id), 0);
 }
@@ -273,6 +413,22 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 		return settleCompletedUploads(db);
 	}
 	if (input.action === "settle") return settleCompletedUploads(db);
+	if (input.action === "session-pending") {
+		return prepareTypedStatement<{ id: string }>(
+			db,
+			"SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND (session_key = ? OR (? = 1 AND (? = '' OR harness = ?) AND (? = '' OR project = ?))) AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;' AND status <> 'completed' LIMIT 1",
+		).get(
+			input.agentId,
+			input.sessionKey,
+			input.clear ? 1 : 0,
+			input.clear?.harness ?? "",
+			input.clear?.harness ?? "",
+			input.clear?.project ?? "",
+			input.clear?.project ?? "",
+		)
+			? 1
+			: 0;
+	}
 	const job = input.job;
 	const params = [job.id, job.agentId, job.sourceSha256, job.sourceSizeBytes, job.sourceMtimeMs];
 	const match =
@@ -291,6 +447,9 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 			result.sourceMtimeMs,
 			...params,
 		);
+		db.prepare(
+			"DELETE FROM transcript_capture_jobs WHERE id = ? AND agent_id = ? AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;' AND status = 'completed'",
+		).run(job.id, job.agentId);
 	} else {
 		db.prepare(`UPDATE transcript_capture_jobs SET status = ?, error = ?, updated_at = ? ${match}`).run(
 			input.terminal ? "dead" : "failed",

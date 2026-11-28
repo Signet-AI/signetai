@@ -98,6 +98,7 @@ export interface TranscriptIdentity {
 	readonly sourceFormat: TranscriptSourceFormat;
 	readonly sourcePath?: string;
 	readonly preserveExistingSession?: boolean;
+	readonly replaceSourceSnapshot?: boolean;
 }
 
 const LOCK_DEAD_OWNER_STALE_MS = 30_000;
@@ -878,11 +879,13 @@ export function writeCanonicalTranscriptSnapshot(
 				appendOnly &&
 				!incomingExtendsExisting &&
 				legacySessionPrefixesTranscript(existingSessionTurns, input.transcript);
+			const replaceSource = input.replaceSourceSnapshot === true && !input.preserveExistingSession;
 			const merged =
-				unchangedSession || incomingExtendsExisting || incomingReplacesLegacy || !input.sourcePath
+				unchangedSession || incomingExtendsExisting || incomingReplacesLegacy || !input.sourcePath || replaceSource
 					? null
 					: await mergeSourceWithLiveTurns(existingSessionTurns, next);
 			const refused =
+				!replaceSource &&
 				!incomingExtendsExisting &&
 				!incomingReplacesLegacy &&
 				(input.sourcePath ? merged === null : input.preserveExistingSession);

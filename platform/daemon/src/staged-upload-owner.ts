@@ -198,6 +198,7 @@ export function createStagingOwner<
 	}
 	async function seal(scope: Write, active: () => boolean = () => true): Promise<StagedSealResult<Upload>> {
 		const file = await store.get(scope);
+		if (file.storage_state === "consumed") return sealedResult(file);
 		if (file.upload_generation !== scope.generation) throw new Error("stale upload generation");
 		if (file.storage_state === "sealed" || file.storage_state === "consumed") return sealedResult(file);
 		if (
@@ -323,7 +324,7 @@ export async function readStagedChunks(
 		filter = stagedScopeFilter(scope, "f.");
 	return dbOwnerQuery<StoredStagedChunk[]>(
 		{
-			sql: `SELECT c.byte_offset,hex(c.content) AS content,c.checksum FROM ${tables.chunks} c JOIN ${tables.files} f ON f.id = c.file_id AND f.agent_id = c.agent_id WHERE c.generation = ? AND c.byte_offset >= ? AND c.byte_offset < ? AND ${filter.sql} AND f.upload_generation = c.generation AND f.storage_state IN ('uploading','sealed','legacy','consumed') ORDER BY c.byte_offset LIMIT 7`,
+			sql: `SELECT c.byte_offset,hex(c.content) AS content,c.checksum FROM ${tables.chunks} c JOIN ${tables.files} f ON f.id = c.file_id AND f.agent_id = c.agent_id WHERE c.generation = ? AND c.byte_offset >= ? AND c.byte_offset < ? AND ${filter.sql} AND ${scope.kind === "hook" ? "(f.upload_generation = c.generation OR f.snapshot_generation = c.generation)" : "f.upload_generation = c.generation"} AND f.storage_state IN ('uploading','sealed','legacy','consumed') ORDER BY c.byte_offset LIMIT 7`,
 			params: [generation, start, end, ...filter.params],
 			result: "all",
 			readonly: true,

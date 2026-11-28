@@ -46,8 +46,9 @@ export async function deriveClaim(
 	quote: string,
 	name: string,
 	value = quote,
+	sourceKind: "memory" | "transcript" = "memory",
 ) {
-	const evidence = [{ source_ref: `memory:${memoryId}`, quote }];
+	const evidence = [{ source_ref: `${sourceKind}:${memoryId}`, quote }];
 	const entity = await graphOperation(fixture, agentId, "create_entity", { name, entity_type: "project" }, evidence);
 	const entityId = text(entity.entityId);
 	const aspect = await graphOperation(fixture, agentId, "create_aspect", { entity_id: entityId, name: "HR" }, evidence);

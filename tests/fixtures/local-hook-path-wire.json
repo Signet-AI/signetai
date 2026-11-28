@@ -1,0 +1,9 @@
+{
+  "revision": "4d68db36a234beddd289f1de4677ad821aeb0285",
+  "requests": {
+    "/api/hooks/user-prompt-submit": "{\"harness\":\"claude-code\",\"sessionKey\":\"golden-session\",\"agentId\":\"golden-agent\",\"transcriptPath\":\"/host/session.jsonl\",\"userMessage\":\"golden café prompt\",\"sessionContext\":\"existing context\"}",
+    "/api/hooks/session-end": "{\"harness\":\"claude-code\",\"sessionKey\":\"golden-session\",\"agentId\":\"golden-agent\",\"transcriptPath\":\"/host/session.jsonl\",\"userMessage\":\"golden café prompt\",\"sessionContext\":\"existing context\"}",
+    "/api/hooks/pre-compaction": "{\"harness\":\"claude-code\",\"sessionKey\":\"golden-session\",\"agentId\":\"golden-agent\",\"transcriptPath\":\"/host/session.jsonl\",\"userMessage\":\"golden café prompt\",\"sessionContext\":\"existing context\"}",
+    "/api/hooks/session-checkpoint-extract": "{\"harness\":\"claude-code\",\"sessionKey\":\"golden-session\",\"agentId\":\"golden-agent\",\"transcriptPath\":\"/host/session.jsonl\",\"userMessage\":\"golden café prompt\",\"sessionContext\":\"existing context\"}"
+  }
+}

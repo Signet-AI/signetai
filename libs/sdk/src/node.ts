@@ -19,4 +19,5 @@ export {
 export { NodeTransport, createNodeClient, type NodeTransportOptions } from "./node/transport.js";
 export { SignetOutboxAdmissionError } from "./errors.js";
 export { captureRemoteSessionEnd } from "./node/capture.js";
+export { hookLifecycleTable, nativeHookBoundary, nativeSessionEndEvent } from "./hook-lifecycle.js";
 export { atomicPrivateWrite, withFileLock, configDirectory, originHash, type StorageOptions } from "./node/storage.js";

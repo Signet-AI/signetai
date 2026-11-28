@@ -138,7 +138,6 @@ import {
 } from "./session-start-state";
 import { getExpiryWarning } from "./session-tracker";
 import {
-	appendSessionTranscriptAsync,
 	findStaleLiveSessions,
 	getStoredSessionTranscriptInfoAsync,
 	upsertSessionTranscriptAsync,
@@ -152,6 +151,7 @@ import {
 	enqueueTranscriptCaptureJob,
 	getTranscriptCaptureStatus,
 	runTranscriptCaptureOnce,
+	waitForPendingPromptCaptures,
 } from "./transcript-capture-worker";
 import {
 	normalizeCodexTranscript,
@@ -393,6 +393,8 @@ export interface SessionEndResponse {
 	queued?: boolean;
 	jobId?: string;
 	transcriptCaptureJobId?: string;
+	transcriptOffset?: number;
+	transcriptSha256?: string;
 }
 
 export interface StopRequest {
@@ -664,6 +666,11 @@ export async function handleSessionStart(
 
 	if (isClearSessionStart(req)) {
 		const sessionKey = req.sessionKey?.trim();
+		if (sessionKey)
+			await waitForPendingPromptCaptures(getDbAccessor(), agentId, sessionKey, {
+				harness: req.harness,
+				project: req.project,
+			});
 		const recoveredSessionEnd = await recoverMissingSessionEndOnClearStart(req, agentId, new Date().toISOString());
 		clearSessionStartDedupe(req);
 		clearSessionEndTelemetry({
@@ -1508,7 +1515,6 @@ type UserPromptSubmitDeps = {
 	readonly consumeState: typeof consumeState;
 	readonly queueCheckpointWrite: typeof queueCheckpointWrite;
 	readonly formatPeriodicDigest: typeof formatPeriodicDigest;
-	readonly appendSessionTranscriptAsync: typeof appendSessionTranscriptAsync;
 	readonly getExpiryWarning: typeof getExpiryWarning;
 	readonly hybridRecall: typeof hybridRecall;
 	readonly fetchEmbedding: typeof fetchEmbedding;
@@ -1529,7 +1535,6 @@ const DEFAULT_USER_PROMPT_SUBMIT_DEPS: UserPromptSubmitDeps = {
 	consumeState,
 	queueCheckpointWrite,
 	formatPeriodicDigest,
-	appendSessionTranscriptAsync,
 	getExpiryWarning,
 	hybridRecall,
 	fetchEmbedding,
@@ -1605,9 +1610,11 @@ export async function handleUserPromptSubmit(
 		}
 	}
 
+	let captureWarning: string | undefined;
 	if (req.sessionKey && userMessage.trim().length > 0) {
 		try {
-			const appended = await transcriptCapture.appendCanonicalLiveTranscriptTurns({
+			await transcriptCapture.enqueueLivePromptCapture({
+				author: req.author,
 				basePath: getAgentsDir(),
 				agentId,
 				harness: req.harness,
@@ -1616,22 +1623,9 @@ export async function handleUserPromptSubmit(
 				userMessage,
 				lastAssistantMessage: req.lastAssistantMessage,
 			});
-			if (appended) {
-				await deps.appendSessionTranscriptAsync({
-					author: req.author,
-					sessionKey: req.sessionKey,
-					agentId,
-					harness: req.harness,
-					project: req.project ?? null,
-					transcript: transcriptCapture.formatLivePromptTranscript(userMessage, req.lastAssistantMessage),
-				});
-			} else {
-				logger.warn("hooks", "Duplicate transcript evidence; projection append skipped and any prior gap remains", {
-					sessionKey: req.sessionKey,
-				});
-			}
 		} catch (error) {
-			logger.warn("hooks", "Prompt transcript append failed", {
+			captureWarning = "Prompt evidence admission failed; transcript capture must be retried from the source.";
+			logger.warn("hooks", "Prompt transcript admission failed", {
 				error: error instanceof Error ? error.message : String(error),
 				sessionKey: req.sessionKey,
 			});
@@ -1639,7 +1633,8 @@ export async function handleUserPromptSubmit(
 	}
 	const metadataHeader = "";
 	const expiryWarning = req.sessionKey ? deps.getExpiryWarning(req.sessionKey, agentId) : null;
-	const warnings = expiryWarning ? [expiryWarning] : undefined;
+	const warningItems = [expiryWarning, captureWarning].filter((warning): warning is string => Boolean(warning));
+	const warnings = warningItems.length > 0 ? warningItems : undefined;
 
 	if (submitCfg.enabled === false) {
 		return finalizeUserPromptSubmitSuccess(
@@ -2000,21 +1995,8 @@ async function appendLiveAssistantTurn(params: {
 }): Promise<boolean> {
 	const assistantLine = transcriptCapture.formatLiveAssistantTranscript(params.message);
 	if (!assistantLine) return false;
-	const appended = await transcriptCapture.appendCanonicalLiveAssistantTurn({ basePath: getAgentsDir(), ...params });
-	if (!appended) {
-		logger.warn("hooks", "Duplicate transcript evidence; projection append skipped and any prior gap remains", {
-			sessionKey: params.sessionKey,
-		});
-		return true;
-	}
-	await appendSessionTranscriptAsync({
-		author: params.author,
-		sessionKey: params.sessionKey,
-		agentId: params.agentId,
-		harness: params.harness,
-		project: params.project,
-		transcript: assistantLine,
-	});
+	await waitForPendingPromptCaptures(getDbAccessor(), params.agentId, params.sessionKey);
+	await transcriptCapture.appendCanonicalLiveAssistantTurn({ basePath: getAgentsDir(), ...params });
 	return true;
 }
 
@@ -2055,14 +2037,62 @@ async function appendSessionEndAssistantTurn(
 	}
 }
 
+async function captureSessionEndEvidence(
+	req: SessionEndRequest,
+	upload: HookUploadRow | undefined,
+	endedAt: string | null,
+): Promise<SessionEndResponse> {
+	const sessionKey = req.sessionKey || req.sessionId;
+	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey });
+	const capturedAt = req.capturedAt ?? new Date().toISOString();
+	await ensureAgentRegistered(agentId);
+	const rawTranscript = req.transcriptPath ? "" : (req.transcript ?? "");
+	const transcript = rawTranscript ? normalizeSessionTranscript(req.harness, rawTranscript) : "";
+	const sessionId = deriveSessionEndFallbackId(req.sessionId?.trim() || sessionKey, req.transcriptPath, transcript);
+
+	let transcriptCaptureJobId: string | null = null;
+	if (upload || req.transcriptPath || transcript.trim().length > 0 || sessionKey !== null) {
+		try {
+			transcriptCaptureJobId = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				agentId,
+				upload: upload ? hookUploadScope(upload) : undefined,
+				expectedSourceSha256: upload?.sha256,
+				uploadBytes: upload?.upload_size ?? undefined,
+				harness: req.harness,
+				sessionKey: sessionKey ?? null,
+				sessionId,
+				project: req.cwd ?? null,
+				transcript: req.transcriptPath ? "" : transcript,
+				transcriptPath: req.transcriptPath ?? null,
+				basePath: getAgentsDir(),
+				capturedAt,
+				endedAt,
+			});
+		} catch (error) {
+			if (upload || isRetryableWritePressure(error)) throw error;
+			logger.warn("hooks", "Transcript capture enqueue failed", {
+				error: error instanceof Error ? error.message : String(error),
+				sessionKey,
+			});
+		}
+	}
+
+	if (upload) {
+		const receipt = hookUploadResult(await hookUploadStaging.get(hookUploadScope(upload)));
+		if (receipt) return receipt;
+	}
+	return {
+		memoriesSaved: 0,
+		queued: Boolean(transcriptCaptureJobId),
+		...(transcriptCaptureJobId ? { transcriptCaptureJobId } : {}),
+	};
+}
+
 export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUploadRow): Promise<SessionEndResponse> {
 	requireWriteAuthor(req.author);
 	if (upload) {
 		const cached = hookUploadResult(upload);
 		if (cached) return cached;
-		const boundary = normalizeSessionBoundaryReason(req.reason);
-		if (boundary === null || boundary === "clear")
-			throw new RangeError("transcriptUpload requires a session capture boundary");
 		const sealed = await hookUploadStaging.seal({
 			...hookUploadScope(upload),
 			generation: upload.upload_generation,
@@ -2073,12 +2103,15 @@ export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUplo
 			if (replay) return replay;
 		}
 	}
+	if (upload?.boundary === "turn") return captureSessionEndEvidence(req, upload, null);
 	const sessionKey = req.sessionKey || req.sessionId;
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey: req.sessionKey || req.sessionId });
 	await ensureAgentRegistered(agentId);
 	await appendSessionEndAssistantTurn(req, sessionKey, agentId);
 	const endedAt = req.capturedAt ?? new Date().toISOString();
-	const boundaryReason = normalizeSessionBoundaryReason(req.reason);
+	const boundaryReason = upload
+		? normalizeSessionBoundaryReason("session_shutdown")
+		: normalizeSessionBoundaryReason(req.reason);
 	try {
 		await flushPendingCheckpoints();
 	} catch (err) {
@@ -2166,36 +2199,7 @@ export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUplo
 		});
 		return { memoriesSaved: 0, queued: false };
 	}
-	const rawTranscript = req.transcriptPath ? "" : (req.transcript ?? "");
-	const transcript = rawTranscript ? normalizeSessionTranscript(req.harness, rawTranscript) : "";
-	const sessionId = deriveSessionEndFallbackId(req.sessionId?.trim() || sessionKey, req.transcriptPath, transcript);
-
-	let transcriptCaptureJobId: string | null = null;
-	if (upload || req.transcriptPath || transcript.trim().length > 0 || sessionKey !== null) {
-		try {
-			transcriptCaptureJobId = await enqueueTranscriptCaptureJob(getDbAccessor(), {
-				agentId,
-				upload: upload ? hookUploadScope(upload) : undefined,
-				expectedSourceSha256: upload?.sha256,
-				uploadBytes: upload?.upload_size ?? undefined,
-				harness: req.harness,
-				sessionKey: sessionKey ?? null,
-				sessionId,
-				project: req.cwd ?? null,
-				transcript: req.transcriptPath ? "" : transcript,
-				transcriptPath: req.transcriptPath ?? null,
-				basePath: getAgentsDir(),
-				capturedAt: endedAt,
-				endedAt,
-			});
-		} catch (error) {
-			if (upload || isRetryableWritePressure(error)) throw error;
-			logger.warn("hooks", "Transcript capture enqueue failed", {
-				error: error instanceof Error ? error.message : String(error),
-				sessionKey,
-			});
-		}
-	}
+	const captured = await captureSessionEndEvidence(req, upload, endedAt);
 
 	scheduleDeferredSessionEndWork({
 		sessionKey,
@@ -2203,11 +2207,7 @@ export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUplo
 		memoryCfg,
 	});
 
-	return {
-		memoriesSaved: 0,
-		queued: Boolean(transcriptCaptureJobId),
-		...(transcriptCaptureJobId ? { transcriptCaptureJobId } : {}),
-	};
+	return captured;
 }
 type StaleSessionSweepResult = { closed: number; skipped: number; totalMatching: number };
 

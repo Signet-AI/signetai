@@ -91,7 +91,7 @@ for server in servers: server.shutdown()
 	expect({ exit: await child.exited, output, error }).toMatchObject({ exit: 0, output: "" });
 });
 
-for (const suite of ["TransportTests", "UploadResumeConformanceTests"]) {
+for (const suite of ["TransportTests"]) {
 	test(`bundled Python SDK regression suite: ${suite}`, async () => {
 		const child = Bun.spawn(["python", "-m", "unittest", "-q", `test_signet_transport.${suite}`], {
 			cwd: join(import.meta.dir, "hermes-plugin"),

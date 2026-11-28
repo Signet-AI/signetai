@@ -82,6 +82,7 @@ export class OrgDaemon {
 	stderr = "";
 	child: ChildProcess | undefined;
 	preload: string | undefined;
+	private exitCleanup: (() => void) | undefined;
 	lastStoppedPids: number[] = [];
 	private constructor(
 		readonly root: string,
@@ -159,6 +160,18 @@ export class OrgDaemon {
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		this.child = child;
+		const pid = child.pid;
+		if (pid !== undefined) {
+			this.exitCleanup = () => {
+				if (child.exitCode !== null || child.signalCode !== null) return;
+				try {
+					process.kill(-pid, "SIGKILL");
+				} catch (error) {
+					if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+				}
+			};
+			process.once("exit", this.exitCleanup);
+		}
 		child.stdout?.on("data", (chunk: Buffer) => {
 			this.stdout = (this.stdout + chunk.toString()).slice(-256_000);
 		});
@@ -222,7 +235,11 @@ export class OrgDaemon {
 		try {
 			this.lastStoppedPids = await terminateOwnedGroup(pid);
 		} finally {
-			if (!(await processes()).some((entry) => entry.pid === pid || entry.pgid === pid)) this.child = undefined;
+			if (!(await processes()).some((entry) => entry.pid === pid || entry.pgid === pid)) {
+				this.child = undefined;
+				if (this.exitCleanup) process.removeListener("exit", this.exitCleanup);
+				this.exitCleanup = undefined;
+			}
 		}
 	}
 	async restart(): Promise<void> {

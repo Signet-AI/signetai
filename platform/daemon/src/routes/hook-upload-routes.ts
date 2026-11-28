@@ -23,6 +23,7 @@ import { UploadOffsetConflict, UploadIncomplete, TRANSCRIPT_UPLOAD_BYTES } from 
 
 export function isHookUploadCallerError(error: unknown): boolean {
 	return (
+		(error instanceof DbOwnerError && error.code === "transcript_base_mismatch") ||
 		error instanceof HookUploadMissing ||
 		error instanceof HookUploadBusy ||
 		error instanceof HookUploadChecksumMismatch ||
@@ -31,6 +32,8 @@ export function isHookUploadCallerError(error: unknown): boolean {
 	);
 }
 export function hookUploadErrorResponse(c: Context, error: unknown): Response {
+	if (error instanceof DbOwnerError && error.code === "transcript_base_mismatch")
+		return c.json({ error: "Transcript base mismatch", reason: "transcript_base_mismatch" }, 409);
 	if (error instanceof DbOwnerError && error.code === "classified_destination")
 		return c.json({ error: "classified destination", reason: "classified_destination" }, 403);
 	if (error instanceof UploadOffsetConflict)
@@ -110,6 +113,16 @@ export function registerHookUploadRoutes(app: Hono): void {
 			return c.json({ error: "Harness binding conflict", reason: "harness_binding_conflict" }, 403);
 		if (raw.totalBytes > HOOK_TRANSCRIPT_BYTES)
 			return c.json({ error: "Transcript exceeds upload byte limit", reason: "upload_too_large" }, 413);
+		const boundary = "boundary" in raw ? raw.boundary : "final",
+			baseOffset = "baseOffset" in raw ? raw.baseOffset : 0,
+			baseSha256 =
+				"baseSha256" in raw ? raw.baseSha256 : "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+		if (
+			(boundary !== "turn" && boundary !== "final") ||
+			typeof baseOffset !== "number" ||
+			typeof baseSha256 !== "string"
+		)
+			return c.json({ error: "Invalid snapshot declaration" }, 400);
 		const agent = resolveScopedAgentId(c, c.get("requestedOrganizationAgent"), resolveDaemonAgentId());
 		if (agent.error) return c.json({ error: agent.error }, 403);
 		const uploadAdmissionError = await validateSessionControl(c, raw.sessionKey, agent.agentId, {
@@ -122,6 +135,9 @@ export function registerHookUploadRoutes(app: Hono): void {
 				harness: raw.harness,
 				totalBytes: raw.totalBytes,
 				sha256: raw.sha256,
+				boundary,
+				baseOffset,
+				baseSha256,
 			});
 			return c.json({ uploadId: row.id, chunkBytes: TRANSCRIPT_UPLOAD_BYTES, receivedBytes: row.upload_offset }, 201);
 		} catch (error) {

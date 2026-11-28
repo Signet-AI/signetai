@@ -136,6 +136,20 @@ Connector keys grant `recall`, `remember`, `documents`, and `modify`, limited by
 
 Personal API keys choose a subset of their user’s permissions and an explicit expiry no more than 365 days after issuance. Existing keys are not shortened. Shared-agent keys require the credential’s `admin` permission or a signed-in owning-team owner with `modify`. Shared keys must identify their agent. Effective-access inspection requires `audit` as well as the administrator role or compliance authority. Session, device, and key management requires an interactive session or the credential’s `admin` permission.
 
+### Transcript snapshot uploads
+
+A connector must read its transcript on the caller; an organization daemon cannot open a caller's file path. The existing session-end upload flow also accepts turn snapshots. Its declaration includes `boundary: "turn" | "final"`, `baseOffset`, and `baseSha256`, alongside the size and SHA-256 of the uploaded delta. The 256 MiB limit applies to the resulting complete snapshot, not just the delta.
+
+A turn snapshot durably captures the uploaded prefix without ending the session. A final snapshot captures the last prefix and ends the session. Acknowledgments include `transcriptOffset` and `transcriptSha256` for the complete captured bytes. Identical retries return the same durable receipt.
+
+The TS and Python transports save the acknowledged offset and hash atomically in the connector's private state directory, separately for each target origin, agent, and session. Later snapshots send only new bytes. Missing or corrupt acknowledgment state starts with a full snapshot. If delivery stops after upload but before acknowledgment, the durable outbox resumes the same upload and receipt instead of retransmitting accepted bytes. Local-mode hook path payloads are unchanged.
+
+Prompt recall waits only for durable evidence admission, never for transcript materialization. Materialization continues through the daemon's capture owner even when the semantic pipeline is disabled. A failed admission is reported in the prompt response's warnings; recall remains available. Clear/reset waits for admitted prompts in the preceding matching harness/project session before reporting completion, even when the new session has a different key.
+
+Canonical captures run single-flight for each agent and session, including the transcript projection and evidence index. The owner admits at most four concurrent callers per session and 128 overall. An already covered snapshot shares its committed result. A queued capture has two seconds to start; expiration removes it without a late write. Saturation returns HTTP 503 with `reason: "transcript_capture_queue_full"`; a queued deadline returns `reason: "transcript_capture_queue_deadline"`. Both include `retryable: true` and `Retry-After: 1`. Assistant captures and clear boundaries wait for already-admitted prompt evidence before proceeding. Prompt materialization intents are bounded to 32 per session and 128 per agent, and are consumed only after canonical evidence and its projection commit.
+
+The daemon checks the base and commits the combined snapshot, capture job, and receipt in one transaction. A changed base returns HTTP 409 with `reason: "transcript_base_mismatch"`. Retry once with `baseOffset: 0`, the empty-byte SHA-256, and the complete current transcript. This replaces the session's transcript rather than appending incompatible history. Uploads remain bound to the original principal, credential, agent, harness, and session.
+
 ## SSO
 
 Configure OIDC through organization settings with `issuer`, `clientId`, `allowedDomains`, and optional `scopes`, `groupClaim`, and `groupMap`. Store the client secret in Signet Secrets first, then set `clientSecretRef` to that secret's name. Never put a client secret value in settings.
@@ -249,6 +263,23 @@ No feature can enable these over the network:
 - Arbitrary project-path indexing through `POST /api/graphiq/index`, direct GraphIQ MCP code tools and their aliases, and native directory/file pickers.
 
 The separately supervised `POST /api/org/operator/restart` retains its existing supervisor verification. It never falls back to an unsupervised host command. Scoped repairs, embedding backfills, evidence uploads, and organization settings continue to use their existing daemon owners. Personal/local mode retains its existing authorization behavior.
+
+## Harness transcript capture
+
+Organization connectors read transcript files on the caller and send bytes, never host paths. Turn snapshots keep a session open; final snapshots close it. Acknowledged offsets and hashes are stored atomically per target, agent, and session. Later turns upload only new bytes. A changed base gets one full-snapshot retry; missing or corrupt caller state also sends a full snapshot. Lost acknowledgments resume the existing upload instead of duplicating evidence. Personal/local path payloads are unchanged.
+
+| Connector | Turn boundary | Final boundary |
+| --- | --- | --- |
+| Claude Code | `Stop` | `SessionEnd`, including `prompt_input_exit`, `clear`, `resume`, `logout`, `other`, and `bypass_permissions_disabled` |
+| Codex and Muse Code | `Stop` | Explicit Signet session shutdown; no verified native final callback |
+| Kimi | No separate supported stop hook | `SessionEnd` |
+| Hermes Agent | Existing live-turn recording | Real `on_session_end` callback, even without a textual reason |
+| OpenCode | `session.idle` | `session.deleted` |
+| OpenClaw | `agent_end` | Explicit Signet session shutdown; no verified native final callback |
+| Pi and Oh My Pi | Existing live prompt recording | Shutdown, switch, fork, or branch boundaries |
+| Forge, Gemini, Unreal | No lifecycle hook emitter | MCP-only integration; no invented lifecycle event |
+
+Snapshots are evidence, not automatic semantic claims. Prompt injection remains entity-based: Dreaming must derive supported claims before they appear as semantic context. Explicit recall can retrieve readable transcript evidence directly.
 
 ## Operator log feeds
 

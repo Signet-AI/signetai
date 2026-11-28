@@ -1,4 +1,6 @@
 import "../../../../tests/support/connector-safety.js";
+import { HookUploadFixture } from "../../../../tests/support/hook-upload-fixture";
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +23,8 @@ const originalSetInterval = globalThis.setInterval;
 const originalClearInterval = globalThis.clearInterval;
 const originalSignetPath = process.env.SIGNET_PATH;
 const originalApiKey = process.env.SIGNET_API_KEY;
+const originalHome = process.env.HOME;
+let uploads: HookUploadFixture;
 
 let intervalCallbacks: Array<() => void | Promise<void>> = [];
 let nextIntervalId = 1;
@@ -146,6 +150,7 @@ beforeEach(() => {
 	lastPreCompactionBody = null;
 	lastCompactionBody = null;
 	lastSessionEndBody = null;
+	uploads = new HookUploadFixture();
 	lastPromptSubmitBody = null;
 	lastMemoryRecallBody = null;
 	lastSessionSearchBody = null;
@@ -156,6 +161,7 @@ beforeEach(() => {
 	warnMessages = [];
 	testDir = mkdtempSync(join(tmpdir(), "signet-openclaw-test-"));
 	process.env.SIGNET_PATH = testDir;
+	process.env.HOME = testDir;
 	process.env.SIGNET_API_KEY = "openclaw-test-credential";
 	writeFileSync(join(testDir, "typed-session.jsonl"), "session evidence");
 	writeFileSync(join(testDir, "legacy-session.jsonl"), "session evidence");
@@ -167,6 +173,11 @@ beforeEach(() => {
 			const path = new URL(url).pathname;
 			hit(path);
 			requestedUrls.push(url);
+			if (path.startsWith("/api/hooks/session-end/uploads")) {
+				const staged = await uploads.handle(new Request(url, init));
+				if (!staged) throw new Error("Unexpected staged upload request");
+				return staged;
+			}
 
 			switch (path) {
 				case "/health":
@@ -212,6 +223,18 @@ beforeEach(() => {
 					return jsonResponse(notificationInject ? { inject: notificationInject } : {});
 				case "/api/hooks/session-end":
 					lastSessionEndBody = init?.body ? JSON.parse(String(init.body)) : null;
+					if (isRecord(lastSessionEndBody) && lastSessionEndBody.transcriptUpload) {
+						expect(lastSessionEndBody.transcriptUpload).toEqual({ uploadId: uploads.uploadId });
+						expect(lastSessionEndBody.transcriptPath).toBeUndefined();
+						expect(lastSessionEndBody.transcript).toBeUndefined();
+						return jsonResponse({
+							memoriesSaved: 0,
+							queued: true,
+							transcriptCaptureJobId: uploads.uploadId,
+							transcriptOffset: Buffer.byteLength(uploads.transcript),
+							transcriptSha256: createHash("sha256").update(uploads.transcript).digest("hex"),
+						});
+					}
 					return jsonResponse({ memoriesSaved: 0 });
 				case "/api/hooks/pre-compaction":
 					lastPreCompactionBody = init?.body ? JSON.parse(String(init.body)) : null;
@@ -308,6 +331,8 @@ afterEach(async () => {
 	}
 	rmSync(testDir, { recursive: true, force: true });
 	_resetRegistration();
+	if (originalHome === undefined) Reflect.deleteProperty(process.env, "HOME");
+	else process.env.HOME = originalHome;
 });
 
 describe("signet-memory-openclaw lifecycle hooks", () => {
@@ -1065,8 +1090,44 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			runtimePath: "plugin",
 			sessionId: "session-end-id",
 			sessionKey: "session-end-key",
-			transcript: "session evidence",
+			transcriptUpload: { uploadId: uploads.uploadId },
+			boundary: "turn",
 		});
+		expect(uploads.transcript).toBe("session evidence");
+	});
+
+	it("captures the native agent_end message envelope without legacy session-file fields", async () => {
+		const { api, hooks } = createMockApi();
+		signetPlugin.register(api);
+		await hooks.get("agent_end")?.(
+			{
+				success: true,
+				messages: [
+					{ role: "user", content: "Native prompt" },
+					{ role: "assistant", content: "Native reply" },
+				],
+			},
+			{ agentId: "agent-1", sessionKey: "native-turn", sessionId: "native-session" },
+		);
+		expect(getHits("/api/hooks/session-end")).toBe(1);
+		expect(lastSessionEndBody).toMatchObject({
+			agentId: "agent-1",
+			sessionKey: "native-turn",
+			boundary: "turn",
+			transcriptUpload: { uploadId: uploads.uploadId },
+		});
+		expect(uploads.transcript).toBe(
+			'{"role":"user","content":"Native prompt"}\n{"role":"assistant","content":"Native reply"}',
+		);
+		expect(uploads.declarations).toEqual([
+			expect.objectContaining({
+				harness: "openclaw",
+				agentId: "agent-1",
+				sessionKey: "native-turn",
+				boundary: "turn",
+				baseOffset: 0,
+			}),
+		]);
 	});
 
 	it("extracts clean user message from event.messages instead of metadata-wrapped prompt", async () => {
@@ -1444,8 +1505,10 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			sessionKey: "typed-ctx-key",
 			sessionId: "typed-ctx-id",
 			cwd: "/tmp/typed-project",
-			transcript: "session evidence",
+			transcriptUpload: { uploadId: uploads.uploadId },
+			boundary: "turn",
 		});
+		expect(uploads.transcript).toBe("session evidence");
 	});
 
 	it("works with extra event fields and no ctx fields (legacy OpenClaw)", async () => {
@@ -1472,8 +1535,10 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			sessionKey: "legacy-key",
 			sessionId: "legacy-id",
 			cwd: "/tmp/legacy-project",
-			transcript: "session evidence",
+			transcriptUpload: { uploadId: uploads.uploadId },
+			boundary: "turn",
 		});
+		expect(uploads.transcript).toBe("session evidence");
 	});
 
 	it("before_compaction resolves session identity from ctx when event lacks it", async () => {

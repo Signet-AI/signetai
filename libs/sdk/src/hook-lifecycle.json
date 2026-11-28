@@ -1,0 +1,115 @@
+{
+	"canonicalFinalReasons": [
+		"clear",
+		"session_shutdown",
+		"session_switch",
+		"session_fork",
+		"session_branch",
+		"stale-session-sweep"
+	],
+	"connectors": {
+		"claude-code": {
+			"sessionEndEvent": "SessionEnd",
+			"events": {
+				"Stop": "turn",
+				"SessionEnd": "final",
+				"clear": "final",
+				"resume": "final",
+				"logout": "final",
+				"prompt_input_exit": "final",
+				"other": "final",
+				"bypass_permissions_disabled": "final"
+			},
+			"references": [
+				"references/claude-code/src/utils/hooks.ts",
+				"references/claude-code/src/entrypoints/sdk/coreSchemas.ts"
+			]
+		},
+		"codex": {
+			"sessionEndEvent": "Stop",
+			"events": {
+				"Stop": "turn"
+			},
+			"references": ["references/codex/codex-rs/hooks/src/schema.rs"]
+		},
+		"muse-code": {
+			"sessionEndEvent": "Stop",
+			"events": {
+				"Stop": "turn"
+			},
+			"references": ["integrations/muse-code/connector/src/index.ts (upstream checkout unavailable)"]
+		},
+		"kimi": {
+			"sessionEndEvent": "SessionEnd",
+			"events": {
+				"SessionEnd": "final"
+			},
+			"references": ["integrations/kimi/connector/src/index.ts (upstream checkout unavailable)"]
+		},
+		"hermes-agent": {
+			"sessionEndEvent": "on_session_end",
+			"events": {
+				"on_session_end": "final"
+			},
+			"references": ["references/hermes-agent/hermes_cli/plugins.py"]
+		},
+		"opencode": {
+			"sessionEndEvent": null,
+			"events": {
+				"session.idle": "turn",
+				"session.deleted": "final"
+			},
+			"references": ["references/opencode/packages/sdk/js/src/gen/types.gen.ts"]
+		},
+		"openclaw": {
+			"sessionEndEvent": null,
+			"events": {
+				"agent_end": "turn"
+			},
+			"references": [
+				"integrations/openclaw/memory-adapter/src/index.ts (upstream checkout unavailable; no native final callback)"
+			]
+		},
+		"pi": {
+			"sessionEndEvent": null,
+			"events": {
+				"session_shutdown": "final",
+				"session_switch": "final",
+				"session_fork": "final",
+				"session_branch": "final"
+			},
+			"references": [
+				"references/pi-mono/packages/coding-agent/src/core/extensions/types.ts",
+				"integrations/pi/extension/src/index.ts"
+			]
+		},
+		"oh-my-pi": {
+			"sessionEndEvent": null,
+			"events": {
+				"session_shutdown": "final",
+				"session_switch": "final",
+				"session_fork": "final",
+				"session_branch": "final"
+			},
+			"references": [
+				"references/pi-mono/packages/coding-agent/src/core/extensions/types.ts",
+				"integrations/oh-my-pi/extension/src/index.ts (separate upstream checkout unavailable)"
+			]
+		},
+		"forge": {
+			"sessionEndEvent": null,
+			"events": {},
+			"references": ["integrations/forge/connector/src/index.ts (MCP only)"]
+		},
+		"gemini": {
+			"sessionEndEvent": null,
+			"events": {},
+			"references": ["integrations/gemini/connector/src/index.ts (MCP only)"]
+		},
+		"unreal": {
+			"sessionEndEvent": null,
+			"events": {},
+			"references": ["integrations/unreal (MCP only)"]
+		}
+	}
+}

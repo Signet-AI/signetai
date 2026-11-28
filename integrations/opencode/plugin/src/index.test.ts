@@ -508,6 +508,7 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 				agentId: "named-agent",
 				runtimePath: "plugin",
 				reason: "session.idle",
+				boundary: "turn",
 				sessionKey: "finished-session",
 			},
 		});

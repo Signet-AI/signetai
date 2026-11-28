@@ -12,15 +12,17 @@ import type { Command } from "commander";
 import type { DaemonFetchResult } from "../lib/daemon.js";
 import { reportAuthError } from "./auth.js";
 import { apiError, SignetError } from "../../../../libs/sdk/src/errors.js";
+import { nativeSessionEndEvent } from "../../../../libs/sdk/src/hook-lifecycle.js";
 
 interface HookDeps {
+	readonly remote?: boolean;
 	readonly createHookFetch?: (
 		harness: string,
 	) => Promise<HookDeps["fetchDaemonResult"] & { readonly remote?: boolean }>;
 	readonly AGENTS_DIR: string;
 	readonly fetchDaemonResult: <T>(
 		path: string,
-		opts?: RequestInit & { timeout?: number },
+		opts?: RequestInit & { timeout?: number; nativeHookEvent?: string },
 	) => Promise<DaemonFetchResult<T>>;
 	readonly readStaticIdentity: (basePath: string, status?: string) => string | null;
 	readonly sleep?: (ms: number) => Promise<void>;
@@ -377,7 +379,7 @@ async function fetchHookData<T>(
 	deps: HookDeps,
 	name: string,
 	path: string,
-	opts?: RequestInit & { timeout?: number },
+	opts?: RequestInit & { timeout?: number; nativeHookEvent?: string },
 ): Promise<T | null> {
 	const res = await deps.fetchDaemonResult<T>(path, {
 		...opts,
@@ -407,7 +409,10 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 			});
 			deps = {
 				...deps,
-				fetchDaemonResult: async <T>(path: string, request?: RequestInit & { timeout?: number }) => {
+				fetchDaemonResult: async <T>(
+					path: string,
+					request?: RequestInit & { timeout?: number; nativeHookEvent?: string },
+				) => {
 					const result = await fetch<T>(path, request);
 					if (!result.ok && (result.status === 401 || result.status === 403 || fetch.remote)) {
 						const body = result.body;
@@ -424,6 +429,7 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 					return result;
 				},
 				readStaticIdentity: fetch.remote ? () => null : deps.readStaticIdentity,
+				remote: fetch.remote,
 			};
 		}
 	});
@@ -681,6 +687,8 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify(buildSessionEndBody(body, options.harness)),
+				nativeHookEvent:
+					pickString(body.hook_event_name, body.hookEventName, body.reason) || nativeSessionEndEvent(options.harness),
 				timeout: 60_000,
 			});
 			if (!data) {
@@ -696,7 +704,17 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 		.description("Record the assistant reply that ends a turn")
 		.requiredOption("-H, --harness <harness>", "Harness name")
 		.action(async (options) => {
-			const body = buildStopBody(await readJson(deps.stdin), options.harness);
+			const input = (await readJson(deps.stdin)) ?? {};
+			if (deps.remote && pickString(input.transcript_path, input.transcriptPath, input.transcript)) {
+				await fetchHookData(deps, "stop", "/api/hooks/session-end", {
+					method: "POST",
+					body: JSON.stringify(buildSessionEndBody(input, options.harness)),
+					nativeHookEvent: pickString(input.hook_event_name, input.hookEventName) || "Stop",
+					timeout: 60_000,
+				});
+				return;
+			}
+			const body = buildStopBody(input, options.harness);
 			if (!body) return;
 			const now = deps.now ?? Date.now;
 			const sleep = deps.sleep ?? defaultSleep;

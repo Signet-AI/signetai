@@ -149,9 +149,9 @@ class SignetClient:
             headers["x-signet-request-id"] = clean_request_id
         return headers or None
 
-    def _call(self, method, path, body=None, *, timeout=_TIMEOUT_SECS, extra_headers=None):
+    def _call(self, method, path, body=None, *, timeout=_TIMEOUT_SECS, extra_headers=None, native_hook_event=None):
         try:
-            return self._transport.request(method, path, body, timeout=timeout, headers=extra_headers or {})
+            return self._transport.request(method, path, body, timeout=timeout, headers=extra_headers or {}, **({"native_hook_event": native_hook_event} if native_hook_event else {}))
         except SignetUnauthorizedError:
             logger.warning("Signet session expired, run `signet login`")
             return None
@@ -159,8 +159,8 @@ class SignetClient:
             logger.warning("Signet %s %s failed: %s", method, path, type(error).__name__)
             return None
 
-    def _post(self, path, body, *, timeout=_TIMEOUT_SECS, extra_headers=None):
-        return self._call("POST", path, body, timeout=timeout, extra_headers=extra_headers)
+    def _post(self, path, body, *, timeout=_TIMEOUT_SECS, extra_headers=None, native_hook_event=None):
+        return self._call("POST", path, body, timeout=timeout, extra_headers=extra_headers, **({"native_hook_event": native_hook_event} if native_hook_event else {}))
 
     def _get(self, path, *, timeout=_TIMEOUT_SECS):
         return self._call("GET", path, timeout=timeout)
@@ -336,6 +336,7 @@ class SignetClient:
             "/api/hooks/session-end",
             body,
             timeout=_LONG_TIMEOUT_SECS,
+            native_hook_event="on_session_end",
         )
 
     def pre_compaction(
