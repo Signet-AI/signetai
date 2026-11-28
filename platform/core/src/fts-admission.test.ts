@@ -49,44 +49,31 @@ for (const base of FTS_BASES)
 		try {
 			const insert = (id: string, body: string, agent: string) => {
 				if (base === "memories_fts")
-					db.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,?,?,'global')").run(
-						id,
-						body,
-						agent,
-					);
+					db.prepare(
+						"INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,?,?,'global') ON CONFLICT(id) DO UPDATE SET content=excluded.content",
+					).run(id, body, agent);
 				if (base === "memory_hints_fts") {
-					db.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,'anchor',?,'global')").run(
-						`parent-${id}`,
-						agent,
-					);
-					db.prepare("INSERT INTO memory_hints(id,memory_id,agent_id,hint) VALUES(?,?,?,?)").run(
-						id,
-						`parent-${id}`,
-						agent,
-						body,
-					);
+					db.prepare(
+						"INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,'anchor',?,'global') ON CONFLICT(id) DO NOTHING",
+					).run(`parent-${id}`, agent);
+					db.prepare(
+						"INSERT INTO memory_hints(id,memory_id,agent_id,hint) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET hint=excluded.hint",
+					).run(id, `parent-${id}`, agent, body);
 				}
 				if (base === "session_transcripts_fts")
-					db.prepare("INSERT INTO session_transcripts(session_key,agent_id,content) VALUES(?,?,?)").run(
-						id,
-						agent,
-						body,
-					);
+					db.prepare(
+						"INSERT INTO session_transcripts(session_key,agent_id,content) VALUES(?,?,?) ON CONFLICT(session_key) DO UPDATE SET content=excluded.content",
+					).run(id, agent, body);
 				if (base === "memory_artifacts_fts")
-					db.prepare("INSERT INTO memory_artifacts(source_id,source_path,agent_id,content) VALUES(?,?,?,?)").run(
-						id,
-						id,
-						agent,
-						body,
-					);
+					db.prepare(
+						"INSERT INTO memory_artifacts(source_id,source_path,agent_id,content) VALUES(?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET content=excluded.content",
+					).run(id, id, agent, body);
 				if (base === "entities_fts")
-					db.prepare("INSERT INTO entities(id,agent_id,name,canonical_name) VALUES(?,?,?,?)").run(
-						id,
-						agent,
-						body,
-						body,
-					);
+					db.prepare(
+						"INSERT INTO entities(id,agent_id,name,canonical_name) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,canonical_name=excluded.canonical_name",
+					).run(id, agent, body, body);
 			};
+			insert("V1", "temporary draft", "alice");
 			insert("V1", "alpha alpha status report", "alice");
 			insert("V2", "beta status report notes", "alice");
 			const read = () =>

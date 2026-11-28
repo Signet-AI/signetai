@@ -1421,12 +1421,12 @@ export function prepareFtsAdmissionWriter(db: MigrationDb): void {
 			["DELETE", "ad", "old"],
 		] as const)
 			db.exec(
-				`CREATE TEMP TRIGGER IF NOT EXISTS ${base}_admission_dirty_${suffix} AFTER ${event} ON main.${table} BEGIN ${suffix === "au" ? `INSERT OR IGNORE INTO fts_shard_dirty(base,rowid) VALUES('${base}',old.rowid);` : ""} INSERT OR IGNORE INTO fts_shard_dirty(base,rowid) VALUES('${base}',${row}.rowid); END`,
+				`CREATE TEMP TRIGGER IF NOT EXISTS ${base}_admission_dirty_${suffix} AFTER ${event} ON main.${table} BEGIN ${suffix === "au" ? `INSERT INTO fts_shard_dirty(base,rowid) VALUES('${base}',old.rowid) ON CONFLICT(base,rowid) DO NOTHING;` : ""} INSERT INTO fts_shard_dirty(base,rowid) VALUES('${base}',${row}.rowid) ON CONFLICT(base,rowid) DO NOTHING; END`,
 			);
 	}
 	if (ftsColumns(db, "memory_hints").has("memory_id"))
 		db.exec(
-			"CREATE TEMP TRIGGER IF NOT EXISTS memory_hints_admission_parent_au AFTER UPDATE OF id,agent_id,visibility,project,compartment_id,source_id ON main.memories BEGIN INSERT OR IGNORE INTO fts_shard_dirty(base,rowid) SELECT 'memory_hints_fts',rowid FROM memory_hints WHERE (memory_id=new.id AND agent_id=new.agent_id) OR (memory_id=old.id AND agent_id=old.agent_id); END;CREATE TEMP TRIGGER IF NOT EXISTS memory_hints_admission_parent_ad AFTER DELETE ON main.memories BEGIN INSERT OR IGNORE INTO fts_shard_dirty(base,rowid) SELECT 'memory_hints_fts',rowid FROM memory_hints WHERE memory_id=old.id AND agent_id=old.agent_id; END",
+			"CREATE TEMP TRIGGER IF NOT EXISTS memory_hints_admission_parent_au AFTER UPDATE OF id,agent_id,visibility,project,compartment_id,source_id ON main.memories BEGIN INSERT INTO fts_shard_dirty(base,rowid) SELECT 'memory_hints_fts',rowid FROM memory_hints WHERE (memory_id=new.id AND agent_id=new.agent_id) OR (memory_id=old.id AND agent_id=old.agent_id) ON CONFLICT(base,rowid) DO NOTHING; END;CREATE TEMP TRIGGER IF NOT EXISTS memory_hints_admission_parent_ad AFTER DELETE ON main.memories BEGIN INSERT INTO fts_shard_dirty(base,rowid) SELECT 'memory_hints_fts',rowid FROM memory_hints WHERE memory_id=old.id AND agent_id=old.agent_id ON CONFLICT(base,rowid) DO NOTHING; END",
 		);
 }
 export function synchronizeFtsAdmissionWritesInTx(db: MigrationDb): void {
