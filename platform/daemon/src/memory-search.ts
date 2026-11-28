@@ -631,16 +631,49 @@ async function mergeShardRows<Row>(
 	return rows.sort(compare).slice(0, limit);
 }
 
-async function readShardedFts<Row extends { readonly raw_score: number }>(
+async function readKeywordCandidates<Row extends { readonly raw_score: number }>(
 	owner: DbOwnerClient,
-	base: RecallFtsBase,
+	family: "memory" | "hint",
 	scope: ReadScope,
+	match: string,
 	limit: number,
-	read: (table: string) => Promise<ReadonlyArray<Row>>,
+	params: import("./memory-search-filters").MemorySearchFilterFields,
 ): Promise<Row[]> {
-	const tables = await ownerFtsShardTables(owner, base, scope);
-	if (tables.length === 0) return [];
-	return await mergeShardRows(tables, limit, read, (left, right) => left.raw_score - right.raw_score);
+	return owner.submit<Row[]>(
+		{
+			kind: "content_read",
+			request: {
+				op: "fts_candidates",
+				family,
+				scope,
+				match,
+				limit,
+				filters: {
+					scope: params.scope,
+					type: params.type,
+					tags: params.tags,
+					who: params.who,
+					pinned: params.pinned,
+					importance_min: params.importance_min,
+					since: params.since,
+					until: params.until,
+					project: params.project,
+					agentId: params.agentId,
+					readPolicy: params.readPolicy,
+					policyGroup: params.policyGroup,
+					aggregate: params.aggregate,
+					excludeAggregateRecallMemories: params.excludeAggregateRecallMemories,
+				},
+			},
+		},
+		{
+			operation: family === "memory" ? "memory-search.memory-fts" : "memory-search.hints-fts",
+			lane: "read",
+			workloadClass: "foreground",
+			estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, limit),
+			deadlineMs: 30000,
+		},
+	).result;
 }
 
 async function readLexicalFallbackThroughOwner(
@@ -2630,30 +2663,13 @@ async function scopedHybridRecall(
 			let ftsFailed = false;
 			try {
 				const owner = await recallOwner(execution);
-				ftsRows = await readShardedFts(
+				ftsRows = await readKeywordCandidates(
 					owner,
-					"memories_fts",
+					"memory",
 					keywordReadScope,
+					keywordQuery,
 					cfg.search.top_k,
-					async (table) =>
-						await ownerReadAll<{ id: string; raw_score: number }>(
-							owner,
-							`SELECT m.id, bm25(${table}) AS raw_score
-						 FROM ${table}
-						 CROSS JOIN memories m ON ${table}.rowid = m.rowid
-						 WHERE ${table} MATCH ?
-						   ${currentMemorySql("m")}
-						   ${filter.sql}
-						 ORDER BY raw_score
-						 LIMIT ?`,
-							[keywordQuery, ...filter.args, cfg.search.top_k],
-							{
-								operation: "memory-search.memory-fts",
-								workloadClass: "foreground",
-								estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, cfg.search.top_k),
-								deadlineMs: 30_000,
-							},
-						),
+					params,
 				);
 			} catch (error) {
 				ftsFailed = true;
@@ -2707,33 +2723,13 @@ async function scopedHybridRecall(
 			await timings.timeAsync("hints_fts", async () => {
 				if (keywordQuery.length === 0) return;
 				const owner = await recallOwner(execution);
-				const hintScope = childRowSql("h", scopes.child, HINT_COLUMNS);
-				const rows = await readShardedFts(
+				const rows = await readKeywordCandidates<{ id: string; hint: string; raw_score: number }>(
 					owner,
-					"memory_hints_fts",
+					"hint",
 					keywordReadScope,
+					keywordQuery,
 					cfg.search.top_k,
-					async (table) =>
-						await ownerReadAll<{ id: string; hint: string; raw_score: number }>(
-							owner,
-							`SELECT h.memory_id AS id, h.hint AS hint, bm25(${table}) AS raw_score
-						   FROM ${table}
-						   CROSS JOIN memory_hints h ON ${table}.rowid = h.rowid
-						   CROSS JOIN memories m ON m.id = h.memory_id
-						   WHERE ${table} MATCH ?
-						     AND h.agent_id = m.agent_id
-						     ${hintScope.sql}
-						     ${currentMemorySql("m")}
-						     ${filter.sql}
-						   ORDER BY raw_score LIMIT ?`,
-							[keywordQuery, ...hintScope.args, ...filter.args, cfg.search.top_k],
-							{
-								operation: "memory-search.hints-fts",
-								workloadClass: "foreground",
-								estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, cfg.search.top_k),
-								deadlineMs: 30_000,
-							},
-						),
+					params,
 				);
 
 				const rawScores = rows.map((r) => Math.abs(r.raw_score));

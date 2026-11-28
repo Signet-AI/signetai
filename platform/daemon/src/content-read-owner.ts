@@ -18,6 +18,7 @@ import type { MigrationDb } from "@signet/core";
 import type { ReadDb } from "./db-accessor";
 import { gatherProjectionRows } from "./umap-projection";
 import type { ContentReadRequest, SourceVectorCandidateOutcome, SourceVectorCandidateRow } from "./content-read";
+import { buildMemorySearchFilterClause, currentMemorySql } from "./memory-search-filters";
 import { DB_OWNER_MAX_RESULT_BYTES } from "./db-owner-protocol";
 import { inFlightClassificationSql, readScopeSql, type ReadScope } from "./read-scope";
 import { exportSourceSnapshotInDb } from "./source-snapshots";
@@ -910,6 +911,55 @@ export function executeContentRead(
 			includeTranscript: request.includeTranscript,
 			transcriptCharLimit: request.transcriptCharLimit,
 		});
+	if (request.op === "fts_candidates") {
+		if (
+			(request.family !== "memory" && request.family !== "hint") ||
+			typeof request.match !== "string" ||
+			!Number.isSafeInteger(request.limit) ||
+			request.limit < 1 ||
+			request.limit > 4096
+		)
+			throw new Error("keyword_admission_limit");
+		db.exec("SAVEPOINT keyword_candidates");
+		try {
+			const base = request.family === "memory" ? "memories_fts" : "memory_hints_fts";
+			const tables = ftsShardTables(base, request.scope, db);
+			const filter = buildMemorySearchFilterClause({ ...request.filters, readScope: request.scope });
+			const child = readScopeSql(
+				"h",
+				{ ...request.scope, projects: null, reach: { kind: "all" } },
+				{ visibility: null, memory: "memory_id", source: null, session: null },
+			);
+			const statement = (table: string) =>
+				request.family === "memory"
+					? `SELECT m.id, bm25(${table}) AS raw_score FROM ${table} CROSS JOIN memories m ON ${table}.rowid=m.rowid WHERE ${table} MATCH ? ${currentMemorySql("m")} ${filter.sql} ORDER BY raw_score LIMIT ?`
+					: `SELECT h.memory_id AS id,h.hint AS hint,bm25(${table}) AS raw_score FROM ${table} CROSS JOIN memory_hints h ON ${table}.rowid=h.rowid CROSS JOIN memories m ON m.id=h.memory_id WHERE ${table} MATCH ? AND h.agent_id=m.agent_id ${child.sql} ${currentMemorySql("m")} ${filter.sql} ORDER BY raw_score LIMIT ?`;
+			const parameters = [
+				request.match,
+				...(request.family === "hint" ? child.args : []),
+				...filter.args,
+				request.limit,
+			];
+			const result: Record<string, unknown>[] = [];
+			for (let offset = 0; offset < tables.length; offset += 256) {
+				check();
+				const batch = tables.slice(offset, offset + 256);
+				const sql =
+					batch
+						.map((table, index) => `SELECT shard.*,${index} AS _fts_ordinal FROM (${statement(table)}) shard`)
+						.join(" UNION ALL ") + " ORDER BY raw_score,_fts_ordinal LIMIT ?";
+				const rows = db.prepare(sql).all(...batch.flatMap(() => parameters), request.limit);
+				for (const { _fts_ordinal, ...row } of rows) result.push(row);
+			}
+			const score = (row: Record<string, unknown>) => {
+				if (typeof row.raw_score !== "number") throw new Error("invalid_keyword_score");
+				return row.raw_score;
+			};
+			return result.sort((a, b) => score(a) - score(b)).slice(0, request.limit);
+		} finally {
+			db.exec("RELEASE keyword_candidates");
+		}
+	}
 	if (request.op === "shards") return ftsShardTables(request.base, request.scope, db);
 	if (request.op === "documents") {
 		const documentTable = request.localGlobal

@@ -31,6 +31,14 @@ export type SourceVectorCandidateOutcome =
 
 export type ContentReadRequest =
 	| {
+			readonly op: "fts_candidates";
+			readonly family: "memory" | "hint";
+			readonly scope: ReadScope;
+			readonly match: string;
+			readonly limit: number;
+			readonly filters: import("./memory-search-filters").MemorySearchFilterFields;
+	  }
+	| {
 			readonly op: "source_vector_candidates";
 			readonly scope: ReadScope;
 			readonly projection: "vec_embeddings" | "vec_embeddings_staging";
