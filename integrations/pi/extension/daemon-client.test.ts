@@ -1,13 +1,41 @@
 import "../../../tests/support/connector-safety.js";
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LoginStore } from "@signet/sdk/node";
 import { createDaemonClient } from "./src/daemon-client.js";
 import { PI_LIFECYCLE_CONFIG } from "./src/lifecycle.js";
 
 const servers: Array<{ stop: () => void }> = [];
 const originalFetch = globalThis.fetch;
 const originalWarn = console.warn;
+const targetEnvironment = [
+	"HOME",
+	"SIGNET_API_KEY",
+	"SIGNET_API_KEY_FILE",
+	"SIGNET_DAEMON_URL",
+	"SIGNET_HOST",
+	"SIGNET_PORT",
+] as const;
+const inheritedEnvironment = new Map(targetEnvironment.map((key) => [key, process.env[key]]));
+let testHome: string | undefined;
+
+beforeEach(() => {
+	testHome = mkdtempSync(join(tmpdir(), "signet-pi-http-"));
+	for (const key of targetEnvironment) delete process.env[key];
+	process.env.HOME = testHome;
+	process.env.SIGNET_API_KEY = "pi-http-fixture-key";
+});
 
 afterEach(() => {
+	for (const key of targetEnvironment) {
+		const value = inheritedEnvironment.get(key);
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	if (testHome !== undefined) rmSync(testHome, { recursive: true, force: true });
+	testHome = undefined;
 	globalThis.fetch = originalFetch;
 	console.warn = originalWarn;
 	for (const server of servers.splice(0)) {
@@ -135,10 +163,15 @@ describe("createDaemonClient", () => {
 			{ preconnect: originalFetch.preconnect },
 		);
 
-		const client = createDaemonClient("http://daemon.test");
-		const result = await client.postResult("/api/hooks/notifications", { harness: "pi" }, 100);
+		const login = spyOn(LoginStore.prototype, "accessToken").mockImplementation(() => new Promise(() => undefined));
+		try {
+			const client = createDaemonClient("http://daemon.test");
+			const result = await client.postResult("/api/hooks/notifications", { harness: "pi" }, 100);
 
-		expect(result).toEqual({ ok: false, reason: "body-read" });
-		expect(warnings).toEqual([]);
+			expect(result).toEqual({ ok: false, reason: "body-read" });
+			expect(warnings).toEqual([]);
+		} finally {
+			login.mockRestore();
+		}
 	});
 });
