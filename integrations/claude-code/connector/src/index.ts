@@ -1,3 +1,4 @@
+import { hookLifecycle } from "./hook-lifecycle.js";
 import { NodeTransport, resolveTarget } from "@signet/sdk/node";
 import { spawnHidden } from "@signet/core";
 import { SignetUnauthorizedError } from "@signet/sdk";
@@ -299,6 +300,7 @@ export class ClaudeCodeConnector extends BaseConnector {
 	async onSessionStart(ctx: SessionContext): Promise<SessionStartResult | null> {
 		try {
 			const transport = new NodeTransport(await resolveTarget({ harness: "claude-code", configUrl: this.daemonUrl }), {
+				hookLifecycle,
 				headers: { "x-signet-runtime-path": "legacy" },
 			});
 			return await transport.post<SessionStartResult>(

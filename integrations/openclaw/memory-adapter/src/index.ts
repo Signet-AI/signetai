@@ -18,6 +18,7 @@ import {
 } from "@signet/core";
 import type { RecallPayload, RecallRow } from "@signet/core";
 import { SignetApiError, SignetUnauthorizedError, SignetTimeoutError, SignetResponseError } from "@signet/sdk";
+import { hookLifecycle } from "./hook-lifecycle.js";
 import { resolveTarget, NodeTransport } from "@signet/sdk/node";
 
 import { Type } from "@sinclair/typebox";
@@ -282,6 +283,7 @@ async function daemonFetchResult<T>(
 	try {
 		const target = await resolveTarget({ harness: "openclaw", configUrl: daemonUrl });
 		const transport = new NodeTransport(target, {
+			hookLifecycle,
 			headers: { "x-signet-runtime-path": RUNTIME_PATH },
 			deliveryPaths: ["/api/hooks/stop"],
 		});

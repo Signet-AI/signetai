@@ -23,13 +23,14 @@ import {
 } from "./outbox.js";
 import type { ResolvedTarget } from "./target.js";
 import { captureHookTranscript, hasTranscriptPath } from "./hook-transcript.js";
-import { nativeHookBoundary } from "../hook-lifecycle.js";
+import { nativeHookBoundary, type HookLifecycleMapping } from "../hook-lifecycle.js";
 import type { StorageOptions } from "./storage.js";
 
 export interface NodeTransportOptions
 	extends StorageOptions,
 		Omit<TransportConfig, "baseUrl" | "credentialProvider" | "cookieAuth"> {
 	readonly deliveryPaths?: readonly string[];
+	readonly hookLifecycle?: HookLifecycleMapping;
 }
 export class NodeTransport extends SignetTransport {
 	readonly outbox: DurableOutbox;
@@ -236,7 +237,7 @@ export class NodeTransport extends SignetTransport {
 		const body: Record<string, unknown> = { ...opts.body };
 		if (typeof body.harness !== "string") return body;
 		const event = opts.nativeHookEvent ?? (typeof body.reason === "string" ? body.reason : "");
-		const boundary = nativeHookBoundary(body.harness, event);
+		const boundary = nativeHookBoundary(this.options.hookLifecycle, event);
 		if (boundary) {
 			if (body.boundary !== undefined && body.boundary !== boundary)
 				throw new SignetError(

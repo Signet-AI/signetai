@@ -26,18 +26,9 @@ import unicodedata
 import uuid
 
 
-def native_hook_boundary(harness, event):
-    asset = Path(__file__).with_name("hook-lifecycle.json")
-    if not asset.is_file():
-        asset = Path(__file__).resolve().parents[4] / "libs/sdk/src/hook-lifecycle.json"
-    table = json.loads(asset.read_text(encoding="utf8"))
-    entry = table.get("connectors", {}).get(harness)
-    if not isinstance(entry, dict) or not entry.get("events"):
-        return None
-    boundary = entry["events"].get(event)
-    if boundary in ("turn", "final"):
-        return boundary
-    return "final" if event in table.get("canonicalFinalReasons", []) else None
+def native_hook_boundary(mapping, event):
+    boundary = mapping.get("events", {}).get(event) if isinstance(mapping, dict) else None
+    return boundary if boundary in ("turn", "final") else None
 
 
 def _upload_state(value):
@@ -1765,7 +1756,8 @@ def _iso(timestamp):
 
 
 class NodeTransport(SignetTransport):
-    def __init__(self, target, *, env=None, delivery_paths=(), **options):
+    def __init__(self, target, *, env=None, delivery_paths=(), hook_lifecycle=None, **options):
+        self.hook_lifecycle = hook_lifecycle
         super().__init__(target.url, **options)
         if _url(target.url) != _url(target.origin):
             raise ValueError("Target origin does not match URL")
@@ -1852,7 +1844,7 @@ class NodeTransport(SignetTransport):
             raise ValueError("Durable delivery scope must be in the JSON body")
         native_event = options.pop("native_hook_event", None)
         if self.target.remote and method.upper() == "POST" and path == "/api/hooks/session-end" and isinstance(body, dict):
-            boundary = native_hook_boundary(body.get("harness"), native_event or body.get("reason", ""))
+            boundary = native_hook_boundary(self.hook_lifecycle, native_event or body.get("reason", ""))
             if boundary:
                 if body.get("boundary", boundary) != boundary:
                     raise ValueError("Native hook boundary conflicts with the capture declaration")

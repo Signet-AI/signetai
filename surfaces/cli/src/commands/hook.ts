@@ -12,7 +12,7 @@ import type { Command } from "commander";
 import type { DaemonFetchResult } from "../lib/daemon.js";
 import { reportAuthError } from "./auth.js";
 import { apiError, SignetError } from "../../../../libs/sdk/src/errors.js";
-import { nativeSessionEndEvent } from "../../../../libs/sdk/src/hook-lifecycle.js";
+import { nativeSessionEndEvent } from "../lib/hook-lifecycle.js";
 
 interface HookDeps {
 	readonly remote?: boolean;

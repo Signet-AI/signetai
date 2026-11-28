@@ -18,6 +18,7 @@ import math
 import os
 import threading
 import urllib.parse
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
@@ -25,6 +26,13 @@ if __package__:
     from .signet_transport import ConnectorRegistry, NodeTransport, resolve_target, SignetApiError, SignetUnauthorizedError, SignetNetworkError
 else:
     from signet_transport import ConnectorRegistry, NodeTransport, resolve_target, SignetApiError, SignetUnauthorizedError, SignetNetworkError
+
+def _hook_lifecycle():
+    asset = Path(__file__).with_name("hook-lifecycle.json")
+    if not asset.is_file():
+        asset = Path(__file__).resolve().parents[1] / "src/hook-lifecycle.json"
+    return json.loads(asset.read_text(encoding="utf8"))
+
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +131,7 @@ class SignetClient:
         self._base_url = target.url
         self._agent_id = entry.get("agentId") or agent_id
         self._harness = harness
-        self._transport = NodeTransport(target, env=self._env, headers={"x-signet-runtime-path": "plugin"}, delivery_paths=("/api/hooks/stop",))
+        self._transport = NodeTransport(target, env=self._env, headers={"x-signet-runtime-path": "plugin"}, delivery_paths=("/api/hooks/stop",), hook_lifecycle=_hook_lifecycle())
 
     @property
     def agent_id(self) -> str:

@@ -20,8 +20,10 @@ import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from
 import { fileURLToPath } from "node:url";
 import { BaseConnector, type InstallResult, type UninstallResult, resolveInstallApiKey } from "@signet/connector-base";
 import { expandHome, resolveHermesHomePath, resolveHermesRepoPath } from "@signet/core";
-import { NodeTransport, resolveTarget, hookLifecycleTable } from "@signet/sdk/node";
+import { NodeTransport, resolveTarget } from "@signet/sdk/node";
 import { SignetApiError } from "@signet/sdk";
+
+import { hookLifecycle } from "./hook-lifecycle.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 function getPluginSourceDir(): string {
@@ -904,7 +906,7 @@ function installPlugin(targetDir: string, targetKind: InstallMarker["targetKind"
 		}
 	}
 	const lifecyclePath = resolveContainedWritePath(join(writeDir, "hook-lifecycle.json"), targetRoot);
-	writeTargetFile(lifecyclePath, `${JSON.stringify(hookLifecycleTable)}\n`, targetRoot);
+	writeTargetFile(lifecyclePath, `${JSON.stringify(hookLifecycle)}\n`, targetRoot);
 	written.push(lifecyclePath);
 	written.push(writeInstallMarker(writeDir, targetKind, targetRoot));
 
