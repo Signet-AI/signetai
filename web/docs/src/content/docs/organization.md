@@ -136,6 +136,14 @@ Connector keys grant `recall`, `remember`, `documents`, and `modify`, limited by
 
 Personal API keys can choose a smaller permission set. Shared-agent keys require an administrator or the owning team's owner. Shared keys must identify their agent.
 
+### Transcript snapshot uploads
+
+A connector must read its transcript on the caller; an organization daemon cannot open a caller's file path. The existing session-end upload flow also accepts turn snapshots. Its declaration includes `boundary: "turn" | "final"`, `baseOffset`, and `baseSha256`, alongside the size and SHA-256 of the uploaded delta. The 256 MiB limit applies to the resulting complete snapshot, not just the delta.
+
+A turn snapshot durably captures the uploaded prefix without ending the session. A final snapshot captures the last prefix and ends the session. Acknowledgments include `transcriptOffset` and `transcriptSha256` for the complete captured bytes. Identical retries return the same durable receipt.
+
+The daemon checks the base and commits the combined snapshot, capture job, and receipt in one transaction. A changed base returns HTTP 409 with `reason: "transcript_base_mismatch"`. Retry once with `baseOffset: 0`, the empty-byte SHA-256, and the complete current transcript. This replaces the session's transcript rather than appending incompatible history. Uploads remain bound to the original principal, credential, agent, harness, and session.
+
 ## SSO
 
 Configure OIDC through organization settings with `issuer`, `clientId`, `allowedDomains`, and optional `scopes`, `groupClaim`, and `groupMap`. Store the client secret in Signet Secrets first, then set `clientSecretRef` to that secret's name. Never put a client secret value in settings.

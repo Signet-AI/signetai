@@ -234,15 +234,15 @@ export async function enqueueTranscriptCaptureJob(
 			: rawTranscript?.trim()
 				? rawTranscript
 				: (stored?.content ?? "");
-	const sourceIdentity = sourceIdentityFor(input, source?.path ?? null);
+	const sourceIdentity = sourceIdentityFor(input, input.upload ? null : (source?.path ?? null));
 	const sourceSha256 = source ? (input.expectedSourceSha256 ?? null) : sha256(inlineTranscript);
 	if (!source && inlineTranscript.trim().length === 0) return null;
-	const id = transcriptCaptureJobId({ ...input, transcriptPath: source?.path ?? null });
+	const id = transcriptCaptureJobId({ ...input, transcriptPath: input.upload ? null : (source?.path ?? null) });
 	const createdAt = nowIso();
 	const maxAttempts = normalizeMaxAttempts(input.maxAttempts);
 	const basePath = basePathFor(input.basePath);
 	const lockPath = sourceLockPath(basePath, input.agentId, sourceIdentity);
-	return await withTranscriptFileLock(lockPath, async () => {
+	const submit = async () => {
 		const owner = await getDbOwnerForAccessor(dbAccessor);
 		return dbOwnerEnqueueTranscriptCapture(
 			owner,
@@ -258,7 +258,8 @@ export async function enqueueTranscriptCaptureJob(
 			},
 			{ operation: "transcript-capture.enqueue", signal },
 		);
-	});
+	};
+	return input.upload ? submit() : withTranscriptFileLock(lockPath, submit);
 }
 
 async function leaseJob(dbAccessor: DbAccessor): Promise<TranscriptCaptureJobRow | null> {
@@ -343,7 +344,12 @@ async function resolveJobTranscript(dbAccessor: DbAccessor, job: TranscriptCaptu
 		const source = upload
 			? {
 					raw: upload.raw,
-					fingerprint: { path: job.transcriptPath, sizeBytes: upload.sizeBytes, mtimeMs: 0, sha256: upload.sha256 },
+					fingerprint: {
+						path: job.transcriptPath,
+						sizeBytes: upload.sizeBytes,
+						mtimeMs: job.sourceMtimeMs ?? 0,
+						sha256: upload.sha256,
+					},
 				}
 			: await readSource(job.transcriptPath);
 		if (

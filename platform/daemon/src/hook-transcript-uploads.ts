@@ -33,6 +33,12 @@ export interface HookUploadRow extends TranscriptUpload {
 	readonly harness: string;
 	readonly session_key: string;
 	readonly sha256: string;
+	readonly boundary: "turn" | "final";
+	readonly base_offset: number;
+	readonly base_sha256: string;
+	readonly snapshot_generation: number | null;
+	readonly snapshot_size: number | null;
+	readonly snapshot_sha256: string | null;
 	readonly updated_at: string;
 	readonly result_json: string | null;
 	readonly expired: number;
@@ -101,8 +107,18 @@ async function metadata(scope: HookUploadScope): Promise<HookUploadRow> {
 		},
 		read,
 	);
-	if (!row) throw new HookUploadMissing();
-	return row;
+	if (row) return row;
+	const receipt = await dbOwnerQuery<HookUploadRow>(
+		{
+			sql: `SELECT *,0 AS upload_generation,size_bytes AS upload_offset,size_bytes AS upload_size,'' AS upload_digest,'consumed' AS storage_state,sha256 AS content_hash,consumed_at AS updated_at,NULL AS snapshot_generation,json_extract(result_json,'$.transcriptOffset') AS snapshot_size,json_extract(result_json,'$.transcriptSha256') AS snapshot_sha256,0 AS expired FROM hook_transcript_receipts WHERE ${filter.sql} AND consumed_at > datetime('now','-7 days')`,
+			params: filter.params,
+			result: "get",
+			readonly: true,
+		},
+		read,
+	);
+	if (!receipt) throw new HookUploadMissing();
+	return receipt;
 }
 async function databasePath(): Promise<string> {
 	const row = await dbOwnerQuery<{ file: string }>(
@@ -114,6 +130,12 @@ async function databasePath(): Promise<string> {
 }
 async function declare(scope: WriteScope, size: number, reservation: number, available: number): Promise<void> {
 	const filter = stagedScopeFilter(scope, "");
+	const row = await metadata(scope);
+	if (row.base_offset > 0)
+		reservation +=
+			row.base_offset +
+			size +
+			Math.ceil((row.base_offset + size) / TRANSCRIPT_CHUNK_BYTES) * HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES;
 	await dbOwnerTransaction(
 		[
 			{
@@ -309,7 +331,7 @@ export async function getHookUploadForSessionEnd(principal: Principal, id: strin
  COALESCE(r.id,u.id) AS id,COALESCE(r.agent_id,u.agent_id) AS agent_id,COALESCE(r.principal_id,u.principal_id) AS principal_id,
  COALESCE(r.credential_kind,u.credential_kind) AS credential_kind,COALESCE(r.credential_id,u.credential_id) AS credential_id,
  COALESCE(r.harness,u.harness) AS harness,COALESCE(r.session_key,u.session_key) AS session_key,COALESCE(r.sha256,u.sha256) AS sha256,
- COALESCE(r.result_json,u.result_json) AS result_json,u.upload_generation,u.upload_offset,u.upload_size,u.upload_digest,u.storage_state,u.content_hash,u.updated_at,
+ COALESCE(r.result_json,u.result_json) AS result_json,u.upload_generation,u.upload_offset,u.upload_size,u.upload_digest,u.storage_state,u.content_hash,u.updated_at,u.boundary,u.base_offset,u.base_sha256,u.snapshot_generation,u.snapshot_size,u.snapshot_sha256,
  CASE WHEN r.id IS NOT NULL THEN r.consumed_at <= datetime('now','-7 days') ELSE u.updated_at <= datetime('now','-24 hours') END AS expired
  FROM (SELECT ? AS id) target LEFT JOIN hook_transcript_receipts r ON r.id = target.id LEFT JOIN hook_transcript_uploads u ON u.id = target.id
  WHERE (r.id IS NOT NULL OR u.id IS NOT NULL) AND COALESCE(r.principal_id,u.principal_id) = ? AND COALESCE(r.credential_kind,u.credential_kind) = ? AND COALESCE(r.credential_id,u.credential_id) = ?`,
@@ -357,17 +379,34 @@ export async function getHookUpload(principal: Principal, id: string): Promise<H
 export async function createHookUpload(
 	principal: Principal,
 	agentId: string,
-	input: { sessionKey: string; harness: string; totalBytes: number; sha256: string },
+	input: {
+		sessionKey: string;
+		harness: string;
+		totalBytes: number;
+		sha256: string;
+		boundary?: "turn" | "final";
+		baseOffset?: number;
+		baseSha256?: string;
+	},
 ): Promise<{ readonly id: string; readonly upload_offset: number }> {
 	requireUploadAgent(principal, agentId);
 	await withWritePrincipal({ userId: principal.userId }, () =>
 		admitWriteDestination(agentId, input, "/api/hooks/session-end/uploads", undefined),
 	);
-	if (!Number.isSafeInteger(input.totalBytes) || input.totalBytes < 1 || input.totalBytes > HOOK_TRANSCRIPT_BYTES)
+	const boundary = input.boundary ?? "final",
+		baseOffset = input.baseOffset ?? 0,
+		baseSha256 = input.baseSha256 ?? createHash("sha256").digest("hex");
+	if (!Number.isSafeInteger(baseOffset) || baseOffset < 0 || !/^[a-f0-9]{64}$/.test(baseSha256))
+		throw new RangeError("Invalid transcript base");
+	if (
+		!Number.isSafeInteger(input.totalBytes) ||
+		input.totalBytes < 0 ||
+		input.totalBytes + baseOffset > HOOK_TRANSCRIPT_BYTES
+	)
 		throw new RangeError("Transcript exceeds upload byte limit");
 	const receipt = await dbOwnerQuery<{ id: string; agent_id: string; size_bytes: number }>(
 		{
-			sql: "SELECT id,agent_id,size_bytes FROM hook_transcript_receipts WHERE principal_id = ? AND credential_kind = ? AND credential_id = ? AND agent_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND json_extract(result_json,'$.captureFailed') IS NOT 1 AND consumed_at > datetime('now','-7 days') ORDER BY consumed_at DESC,id LIMIT 1",
+			sql: "SELECT id,agent_id,size_bytes FROM hook_transcript_receipts WHERE principal_id = ? AND credential_kind = ? AND credential_id = ? AND agent_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND json_extract(result_json,'$.captureFailed') IS NOT 1 AND consumed_at > datetime('now','-7 days') ORDER BY consumed_at DESC,id LIMIT 1",
 			params: [
 				principalId(principal),
 				principal.credential.kind,
@@ -376,6 +415,9 @@ export async function createHookUpload(
 				input.harness,
 				input.sessionKey,
 				input.sha256,
+				boundary,
+				baseOffset,
+				baseSha256,
 			],
 			result: "get",
 			readonly: true,
@@ -388,8 +430,8 @@ export async function createHookUpload(
 	}
 	const existing = await dbOwnerQuery<HookUploadRow>(
 		{
-			sql: "SELECT *, updated_at <= datetime('now','-24 hours') AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND harness = ? AND session_key = ? AND sha256 = ?",
-			params: [principalId(principal), input.harness, input.sessionKey, input.sha256],
+			sql: "SELECT *, updated_at <= datetime('now','-24 hours') AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ?",
+			params: [principalId(principal), input.harness, input.sessionKey, input.sha256, boundary, baseOffset, baseSha256],
 			result: "get",
 			readonly: true,
 		},
@@ -407,7 +449,7 @@ export async function createHookUpload(
 	await dbOwnerTransaction(
 		[
 			{
-				sql: "INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256) SELECT ?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND storage_state IN ('uploading','sealed','purging') LIMIT 8)) < 8 AND (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE storage_state IN ('uploading','sealed','purging') LIMIT 256)) < 256 ON CONFLICT DO NOTHING",
+				sql: "INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,boundary,base_offset,base_sha256) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND storage_state IN ('uploading','sealed','purging') LIMIT 8)) < 8 AND (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE storage_state IN ('uploading','sealed','purging') LIMIT 256)) < 256 ON CONFLICT DO NOTHING",
 				params: [
 					id,
 					agentId,
@@ -417,6 +459,9 @@ export async function createHookUpload(
 					input.harness,
 					input.sessionKey,
 					input.sha256,
+					boundary,
+					baseOffset,
+					baseSha256,
 					principalId(principal),
 				],
 				result: "run",
@@ -426,8 +471,8 @@ export async function createHookUpload(
 	);
 	const inserted = await dbOwnerQuery<{ id: string }>(
 		{
-			sql: "SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND harness = ? AND session_key = ? AND sha256 = ?",
-			params: [principalId(principal), input.harness, input.sessionKey, input.sha256],
+			sql: "SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ?",
+			params: [principalId(principal), input.harness, input.sessionKey, input.sha256, boundary, baseOffset, baseSha256],
 			result: "get",
 			readonly: true,
 		},
@@ -479,7 +524,17 @@ export function hookUploadResult(row: { readonly result_json: unknown }): Sessio
 		};
 	if (!("transcriptCaptureJobId" in result) || typeof result.transcriptCaptureJobId !== "string")
 		throw new Error("Invalid upload receipt");
-	return { memoriesSaved: 0, queued: true, transcriptCaptureJobId: result.transcriptCaptureJobId };
+	const acknowledgment =
+		"transcriptOffset" in result &&
+		typeof result.transcriptOffset === "number" &&
+		Number.isSafeInteger(result.transcriptOffset) &&
+		result.transcriptOffset >= 0 &&
+		"transcriptSha256" in result &&
+		typeof result.transcriptSha256 === "string" &&
+		/^[a-f0-9]{64}$/.test(result.transcriptSha256)
+			? { transcriptOffset: result.transcriptOffset, transcriptSha256: result.transcriptSha256 }
+			: {};
+	return { memoriesSaved: 0, queued: true, transcriptCaptureJobId: result.transcriptCaptureJobId, ...acknowledgment };
 }
 export async function readHookUploadTranscript(
 	agentId: string,
@@ -495,17 +550,23 @@ export async function readHookUploadTranscript(
 		},
 		read,
 	);
-	if (!row || row.upload_size === null || row.upload_size > HOOK_TRANSCRIPT_BYTES) throw new HookUploadMissing();
-	const scope = { ...hookUploadScope(row), generation: row.upload_generation, signal: AbortSignal.timeout(60_000) };
+	if (!row) throw new HookUploadMissing();
+	const size = row.snapshot_size ?? row.upload_size;
+	if (size === null || size > HOOK_TRANSCRIPT_BYTES) throw new HookUploadMissing();
+	const scope = {
+		...hookUploadScope(row),
+		generation: row.snapshot_generation ?? row.upload_generation,
+		signal: AbortSignal.timeout(60_000),
+	};
 	const parts: Buffer[] = [];
 	const hash = createHash("sha256");
-	for (let offset = 0; offset < row.upload_size; ) {
-		const bytes = await hookUploadStaging.read(scope, offset, Math.min(65536, row.upload_size - offset));
+	for (let offset = 0; offset < size; ) {
+		const bytes = await hookUploadStaging.read(scope, offset, Math.min(65536, size - offset));
 		parts.push(bytes);
 		hash.update(bytes);
 		offset += bytes.length;
 	}
 	const sha256 = hash.digest("hex");
-	if (sha256 !== row.sha256) throw new Error("Transcript upload checksum mismatch");
-	return { raw: Buffer.concat(parts).toString("utf8"), sha256, sizeBytes: row.upload_size };
+	if (sha256 !== (row.snapshot_sha256 ?? row.sha256)) throw new Error("Transcript upload checksum mismatch");
+	return { raw: Buffer.concat(parts).toString("utf8"), sha256, sizeBytes: size };
 }

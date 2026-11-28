@@ -393,6 +393,8 @@ export interface SessionEndResponse {
 	queued?: boolean;
 	jobId?: string;
 	transcriptCaptureJobId?: string;
+	transcriptOffset?: number;
+	transcriptSha256?: string;
 }
 
 export interface StopRequest {
@@ -2055,14 +2057,62 @@ async function appendSessionEndAssistantTurn(
 	}
 }
 
+async function captureSessionEndEvidence(
+	req: SessionEndRequest,
+	upload: HookUploadRow | undefined,
+	endedAt: string | null,
+): Promise<SessionEndResponse> {
+	const sessionKey = req.sessionKey || req.sessionId;
+	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey });
+	const capturedAt = req.capturedAt ?? new Date().toISOString();
+	await ensureAgentRegistered(agentId);
+	const rawTranscript = req.transcriptPath ? "" : (req.transcript ?? "");
+	const transcript = rawTranscript ? normalizeSessionTranscript(req.harness, rawTranscript) : "";
+	const sessionId = deriveSessionEndFallbackId(req.sessionId?.trim() || sessionKey, req.transcriptPath, transcript);
+
+	let transcriptCaptureJobId: string | null = null;
+	if (upload || req.transcriptPath || transcript.trim().length > 0 || sessionKey !== null) {
+		try {
+			transcriptCaptureJobId = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				agentId,
+				upload: upload ? hookUploadScope(upload) : undefined,
+				expectedSourceSha256: upload?.sha256,
+				uploadBytes: upload?.upload_size ?? undefined,
+				harness: req.harness,
+				sessionKey: sessionKey ?? null,
+				sessionId,
+				project: req.cwd ?? null,
+				transcript: req.transcriptPath ? "" : transcript,
+				transcriptPath: req.transcriptPath ?? null,
+				basePath: getAgentsDir(),
+				capturedAt,
+				endedAt,
+			});
+		} catch (error) {
+			if (upload || isRetryableWritePressure(error)) throw error;
+			logger.warn("hooks", "Transcript capture enqueue failed", {
+				error: error instanceof Error ? error.message : String(error),
+				sessionKey,
+			});
+		}
+	}
+
+	if (upload) {
+		const receipt = hookUploadResult(await hookUploadStaging.get(hookUploadScope(upload)));
+		if (receipt) return receipt;
+	}
+	return {
+		memoriesSaved: 0,
+		queued: Boolean(transcriptCaptureJobId),
+		...(transcriptCaptureJobId ? { transcriptCaptureJobId } : {}),
+	};
+}
+
 export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUploadRow): Promise<SessionEndResponse> {
 	requireWriteAuthor(req.author);
 	if (upload) {
 		const cached = hookUploadResult(upload);
 		if (cached) return cached;
-		const boundary = normalizeSessionBoundaryReason(req.reason);
-		if (boundary === null || boundary === "clear")
-			throw new RangeError("transcriptUpload requires a session capture boundary");
 		const sealed = await hookUploadStaging.seal({
 			...hookUploadScope(upload),
 			generation: upload.upload_generation,
@@ -2073,12 +2123,15 @@ export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUplo
 			if (replay) return replay;
 		}
 	}
+	if (upload?.boundary === "turn") return captureSessionEndEvidence(req, upload, null);
 	const sessionKey = req.sessionKey || req.sessionId;
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey: req.sessionKey || req.sessionId });
 	await ensureAgentRegistered(agentId);
 	await appendSessionEndAssistantTurn(req, sessionKey, agentId);
 	const endedAt = req.capturedAt ?? new Date().toISOString();
-	const boundaryReason = normalizeSessionBoundaryReason(req.reason);
+	const boundaryReason = upload
+		? normalizeSessionBoundaryReason("session_shutdown")
+		: normalizeSessionBoundaryReason(req.reason);
 	try {
 		await flushPendingCheckpoints();
 	} catch (err) {
@@ -2166,36 +2219,7 @@ export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUplo
 		});
 		return { memoriesSaved: 0, queued: false };
 	}
-	const rawTranscript = req.transcriptPath ? "" : (req.transcript ?? "");
-	const transcript = rawTranscript ? normalizeSessionTranscript(req.harness, rawTranscript) : "";
-	const sessionId = deriveSessionEndFallbackId(req.sessionId?.trim() || sessionKey, req.transcriptPath, transcript);
-
-	let transcriptCaptureJobId: string | null = null;
-	if (upload || req.transcriptPath || transcript.trim().length > 0 || sessionKey !== null) {
-		try {
-			transcriptCaptureJobId = await enqueueTranscriptCaptureJob(getDbAccessor(), {
-				agentId,
-				upload: upload ? hookUploadScope(upload) : undefined,
-				expectedSourceSha256: upload?.sha256,
-				uploadBytes: upload?.upload_size ?? undefined,
-				harness: req.harness,
-				sessionKey: sessionKey ?? null,
-				sessionId,
-				project: req.cwd ?? null,
-				transcript: req.transcriptPath ? "" : transcript,
-				transcriptPath: req.transcriptPath ?? null,
-				basePath: getAgentsDir(),
-				capturedAt: endedAt,
-				endedAt,
-			});
-		} catch (error) {
-			if (upload || isRetryableWritePressure(error)) throw error;
-			logger.warn("hooks", "Transcript capture enqueue failed", {
-				error: error instanceof Error ? error.message : String(error),
-				sessionKey,
-			});
-		}
-	}
+	const captured = await captureSessionEndEvidence(req, upload, endedAt);
 
 	scheduleDeferredSessionEndWork({
 		sessionKey,
@@ -2203,11 +2227,7 @@ export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUplo
 		memoryCfg,
 	});
 
-	return {
-		memoriesSaved: 0,
-		queued: Boolean(transcriptCaptureJobId),
-		...(transcriptCaptureJobId ? { transcriptCaptureJobId } : {}),
-	};
+	return captured;
 }
 type StaleSessionSweepResult = { closed: number; skipped: number; totalMatching: number };
 

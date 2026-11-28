@@ -147,6 +147,12 @@ test("A21 receipt publication failure rolls back capture admission", async () =>
 				{ count: 0 },
 			);
 			assert.deepEqual(
+				after
+					.prepare("SELECT COUNT(*) AS count FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?")
+					.get(user.agentId, sessionKey),
+				{ count: 0 },
+			);
+			assert.deepEqual(
 				after.prepare("SELECT storage_state,result_json FROM hook_transcript_uploads WHERE id = ?").get(id),
 				{ storage_state: "sealed", result_json: null },
 			);

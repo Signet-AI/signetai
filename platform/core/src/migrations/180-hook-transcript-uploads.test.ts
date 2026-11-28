@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
-import { MIGRATIONS } from "./index";
+import { MIGRATIONS, runMigrations } from "./index";
+import { up } from "./180-hook-transcript-uploads";
 
 test("hook upload migration is self-contained, repeatable and preserves scoped chunks", () => {
 	const migration = MIGRATIONS.find((entry) => entry.version === 180);
@@ -41,5 +42,46 @@ test("hook upload migration is self-contained, repeatable and preserves scoped c
 		expect(db.prepare("SELECT id FROM hook_transcript_uploads").all()).toEqual([{ id: "second" }]);
 	} finally {
 		db.close();
+	}
+});
+
+function schema(db: Database) {
+	return db
+		.query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")
+		.all();
+}
+
+test("A21 snapshot schema is identical on a fresh install, a v175 upgrade, and reapplication", () => {
+	const fresh = new Database(":memory:"),
+		upgrade = new Database(":memory:");
+	try {
+		runMigrations(fresh);
+		for (const migration of MIGRATIONS.filter((entry) => entry.version <= 175)) migration.up(upgrade);
+		const ledger = fresh
+			.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE name = 'schema_migrations'")
+			.get();
+		expect(ledger).toBeDefined();
+		if (!ledger) throw new Error("Missing migration ledger schema");
+
+		for (const row of fresh
+			.query<{ version: number; applied_at: string; checksum: string }, []>(
+				"SELECT version,applied_at,checksum FROM schema_migrations WHERE version <= 175 ORDER BY version",
+			)
+			.all()) {
+			upgrade
+				.prepare("INSERT INTO schema_migrations(version,applied_at,checksum) VALUES (?,?,?)")
+				.run(row.version, row.applied_at, row.checksum);
+		}
+		expect(upgrade.query("SELECT MAX(version) AS version FROM schema_migrations").get()).toEqual({ version: 175 });
+		runMigrations(upgrade);
+		expect(schema(upgrade)).toEqual(schema(fresh));
+		const before = schema(upgrade);
+		up(upgrade);
+		up(upgrade);
+		expect(schema(upgrade)).toEqual(before);
+		expect(upgrade.query("PRAGMA foreign_key_check").all()).toEqual([]);
+	} finally {
+		fresh.close();
+		upgrade.close();
 	}
 });

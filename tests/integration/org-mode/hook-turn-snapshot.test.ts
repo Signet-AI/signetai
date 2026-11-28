@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { join } from "node:path";
+import { OrgDaemon } from "./daemon";
+import { Fixture } from "./fixture";
+import { record, request, success, text, until, type Credential } from "./http";
+
+const hash = (bytes: string): string => createHash("sha256").update(bytes).digest("hex");
+async function snapshot(
+	daemon: OrgDaemon,
+	credential: Credential,
+	agentId: string,
+	sessionKey: string,
+	boundary: "turn" | "final",
+	base: string,
+	delta: string,
+) {
+	const declared = await request(daemon.origin, "/api/hooks/session-end/uploads", credential, "POST", {
+		agentId,
+		sessionKey,
+		harness: "codex",
+		boundary,
+		baseOffset: Buffer.byteLength(base),
+		baseSha256: hash(base),
+		totalBytes: Buffer.byteLength(delta),
+		sha256: hash(delta),
+	});
+	if (declared.status === 409) return declared;
+	const id = text(success(declared, "snapshot declaration").uploadId);
+	if (delta.length) {
+		const uploaded = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
+			method: "PATCH",
+			headers: {
+				authorization: `Bearer ${credential.bearer}`,
+				"content-type": "application/octet-stream",
+				"upload-offset": "0",
+				"upload-checksum": hash(delta),
+			},
+			body: delta,
+		});
+		assert.equal(uploaded.status, 200, await uploaded.text());
+	}
+	const deliver = () =>
+		request(daemon.origin, "/api/hooks/session-end", credential, "POST", {
+			agentId,
+			sessionKey,
+			harness: "codex",
+			reason: boundary === "turn" ? "turn_snapshot" : "session_shutdown",
+			transcriptUpload: { uploadId: id },
+		});
+	const [first, duplicate] = await Promise.all([deliver(), deliver()]);
+	assert.equal(duplicate.status, first.status);
+	assert.deepEqual(duplicate.body, first.body);
+	return first;
+}
+
+test("A21 turn snapshots append a checked base and a final boundary preserves complete evidence", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const session = "incremental-snapshot";
+		const first = "User: cerulean snapshot begins.\nAssistant: first answer.\n";
+		const delta = "User: amber telescope continues.\nAssistant: second answer.";
+		const a = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "turn", "", first),
+			"first turn snapshot",
+		);
+		assert.equal(a.transcriptOffset, Buffer.byteLength(first));
+		assert.equal(a.transcriptSha256, hash(first));
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			assert.deepEqual(
+				db
+					.prepare("SELECT closed,size_bytes FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?")
+					.get(user.agentId, session),
+				{ closed: 0, size_bytes: Buffer.byteLength(first) },
+			);
+		} finally {
+			db.close();
+		}
+
+		const b = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "turn", first, delta),
+			"delta turn snapshot",
+		);
+		assert.equal(b.transcriptOffset, Buffer.byteLength(first + delta));
+		assert.equal(b.transcriptSha256, hash(first + delta));
+		assert.equal(b.transcriptCaptureJobId, a.transcriptCaptureJobId);
+		const mismatch = await snapshot(daemon, user.connector, user.agentId, session, "turn", "rewritten base", "tail");
+		assert.equal(mismatch.status, 409);
+		assert.equal(record(mismatch.body).reason, "transcript_base_mismatch");
+		const final = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "final", first + delta, ""),
+			"zero-delta final",
+		);
+		assert.equal(final.transcriptOffset, Buffer.byteLength(first + delta));
+		assert.equal(final.transcriptCaptureJobId, a.transcriptCaptureJobId);
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				if (response.status === 200 && text(record(response.body).content).includes("amber telescope continues"))
+					assert.equal(text(record(response.body).content), first + delta);
+				return response.status === 200 && text(record(response.body).content) === first + delta;
+			},
+			"complete ordered incremental evidence",
+			60_000,
+		);
+	} catch (error) {
+		const diagnostic = `${daemon.stdout}\n${daemon.stderr}`
+			.split("\n")
+			.filter((line) => /Session end hook failed|Transcript capture|DB owner|Unknown.*request|Error:/.test(line))
+			.join("\n")
+			.replace(/[A-Za-z0-9_-]{24,}/g, "[REDACTED]");
+		throw new Error(`${error instanceof Error ? error.message : String(error)}\n${diagnostic}`, { cause: error });
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
+test("A21 replaces a rewritten transcript after a base mismatch", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const session = "snapshot-rewrite";
+		const original = "User: before compaction the violet telescope preserves older details.\nAssistant: confirmed.";
+		const rewritten = "User: violet telescope compacted.\nAssistant: concise.";
+		const first = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "turn", "", original),
+			"initial snapshot",
+		);
+		const rejected = await snapshot(daemon, user.connector, user.agentId, session, "turn", rewritten, "");
+		assert.equal(rejected.status, 409);
+		assert.equal(record(rejected.body).reason, "transcript_base_mismatch");
+		const replacement = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "turn", "", rewritten),
+			"replacement snapshot",
+		);
+		assert.equal(replacement.transcriptOffset, Buffer.byteLength(rewritten));
+		assert.equal(replacement.transcriptSha256, hash(rewritten));
+		assert.equal(replacement.transcriptCaptureJobId, first.transcriptCaptureJobId);
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				return response.status === 200 && text(record(response.body).content) === rewritten;
+			},
+			"rewritten transcript replaces rather than appends old evidence",
+			60_000,
+		);
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
