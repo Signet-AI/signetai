@@ -52,6 +52,27 @@ test("one bounded owner request merges admitted keyword shards without hidden BM
 				},
 				{ operation: "test.keyword-owner", lane: "read", deadlineMs: 5000, estimatedWorkUnits: limit },
 			).result;
+		const readCombined = () =>
+			owner.submit<{
+				memories: readonly { id: string; raw_score: number }[];
+				hints: readonly { id: string; hint: string; raw_score: number }[];
+			}>(
+				{
+					kind: "content_read",
+					request: {
+						op: "fts_candidates",
+						family: "combined",
+						includeHints: true,
+						scope,
+						match: "alpha OR beta",
+						limit: 20,
+						filters: { agentId: "default" },
+					},
+				},
+				{ operation: "test.keyword-stage", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 20 },
+			).result;
+		const combinedBefore = await readCombined();
+		expect(combinedBefore.hints.map((row) => row.id)).toEqual(["V1"]);
 		const before = await read(20);
 		expect(before.map((row) => row.id).sort()).toEqual(["V1", "V2"]);
 		expect(await read(1)).toHaveLength(1);
@@ -59,29 +80,18 @@ test("one bounded owner request merges admitted keyword shards without hidden BM
 			const insert = db.prepare(
 				"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by) VALUES(?,?,'fact','bob','2020','2020','test')",
 			);
-			for (let i = 0; i < 3; i++) insert.run(`H${i}`, `alpha private ${i}`);
+			const hint = db.prepare(
+				"INSERT INTO memory_hints(id,memory_id,agent_id,hint,created_at) VALUES(?,?,'bob','alpha private','2020')",
+			);
+			for (let i = 0; i < 3; i++) {
+				insert.run(`H${i}`, `alpha private ${i}`);
+				hint.run(`bob-hint-${i}`, `H${i}`);
+			}
 		});
 		expect(await read(20)).toEqual(before);
-		const combined = await owner.submit<{
-			memories: readonly { id: string; raw_score: number }[];
-			hints: readonly { id: string; hint: string; raw_score: number }[];
-		}>(
-			{
-				kind: "content_read",
-				request: {
-					op: "fts_candidates",
-					family: "combined",
-					includeHints: true,
-					scope,
-					match: "alpha OR beta",
-					limit: 20,
-					filters: { agentId: "default" },
-				},
-			},
-			{ operation: "test.keyword-stage", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 20 },
-		).result;
+		const combined = await readCombined();
 		expect(combined.memories).toEqual(before);
-		expect(combined.hints.map((row) => row.id)).toEqual(["V1"]);
+		expect(combined).toEqual(combinedBefore);
 	} finally {
 		await closeDbAccessor();
 		if (previous === undefined) delete process.env.SIGNET_PATH;
