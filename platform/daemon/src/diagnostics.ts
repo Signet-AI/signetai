@@ -857,7 +857,7 @@ async function diagnosticTables(
 	return rows.flatMap((row) =>
 		typeof row.name === "string" &&
 		typeof row.type === "string" &&
-		(!scope || scope.organizationMode === false || !/__c\d+(?:_|$)/.test(row.name))
+		(!scope || scope.organizationMode === false || !/(?:__c\d+|__admission_\d+)(?:_|$)/.test(row.name))
 			? [{ name: row.name, type: row.type, sql: typeof row.sql === "string" ? row.sql : null }]
 			: [],
 	);
