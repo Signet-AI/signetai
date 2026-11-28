@@ -12,10 +12,70 @@ import { constructContextBlocksViaOwner } from "./pipeline/context-construction"
 import { handleUserPromptSubmit } from "./hooks";
 import { loadMemoryConfig } from "./memory-config";
 import { hybridRecall } from "./memory-search";
+import { setFtsIndexIncomplete } from "./fts-index-state";
 import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "./native-memory-constants";
 import { resolveReadScope, type ReadScope } from "./read-scope";
 
 const timestamp = "2026-11-25T12:00:00.000Z";
+
+test("local keyword recall matches the main ad5a3839e golden", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "keyword-golden-"));
+	const previous = process.env.SIGNET_PATH;
+	process.env.SIGNET_PATH = dir;
+	try {
+		mkdirSync(join(dir, "memory"));
+		writeFileSync(join(dir, "agent.yaml"), "name: Golden\nembedding:\n  provider: none\n");
+		initDbAccessor(join(dir, "memory", "memories.db"));
+		const raw = loadMemoryConfig(dir);
+		const config = {
+			...raw,
+			search: { ...raw.search, rehearsal_enabled: false, temporal_prior_enabled: false, min_score: 0 },
+			pipelineV2: {
+				...raw.pipelineV2,
+				graph: { ...raw.pipelineV2.graph, enabled: false },
+				reranker: { ...raw.pipelineV2.reranker, enabled: false },
+				continuity: { ...raw.pipelineV2.continuity, enabled: false },
+				feedback: { ...raw.pipelineV2.feedback, enabled: false },
+			},
+		};
+		getSyncDbAccessor().withWriteTx((db) => {
+			for (const [id, content] of [
+				["V1", "alpha alpha status report"],
+				["V2", "beta status report notes"],
+			])
+				db.prepare(
+					"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by,importance) VALUES (?,?,'fact','default',?,?,'t',0.5)",
+				).run(id, content, timestamp, timestamp);
+		});
+		setFtsIndexIncomplete(false);
+		const response = await hybridRecall(
+			{
+				query: "alpha beta gamma delta",
+				limit: 10,
+				agentId: "default",
+				trackRecallAccess: false,
+				readScope: { reach: { kind: "own", agentId: "default" }, compartments: [], projects: null },
+			},
+			config,
+			async () => null,
+		);
+		expect({
+			method: response.method,
+			results: response.results.map(({ id, score, source }) => ({ id, score, source })),
+		}).toEqual({
+			method: "keyword",
+			results: [
+				{ id: "V1", score: 1, source: "keyword" },
+				{ id: "V2", score: 0.73, source: "keyword" },
+			],
+		});
+	} finally {
+		await closeDbAccessor();
+		if (previous === undefined) delete process.env.SIGNET_PATH;
+		else process.env.SIGNET_PATH = previous;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
 
 test("hybrid recall and prompt injection cannot observe hidden corpus mutations", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "signet-recall-noninterference-"));
