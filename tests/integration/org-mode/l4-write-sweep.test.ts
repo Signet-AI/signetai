@@ -82,6 +82,9 @@ test("A16 actual HTTP writes reject classified destinations without persisted si
 			"embedding index owner settled on the configured startup profile",
 			60_000,
 		);
+		const auditsBefore = sweep.read((db) =>
+			db.query<Record<string, unknown>, []>("SELECT * FROM audit_events ORDER BY id").all(),
+		);
 		const before = snapshot();
 		const sourceConfig = Bun.file(join(sweep.daemon.workspace, "sources.json"));
 		const configBefore = (await sourceConfig.exists()) ? await sourceConfig.text() : "";
@@ -93,6 +96,38 @@ test("A16 actual HTTP writes reject classified destinations without persisted si
 		assert.equal(readd.status, 403, JSON.stringify(readd.body));
 		assert.equal(record(readd.body).reason, "classified_destination");
 		assert.equal((await sourceConfig.exists()) ? await sourceConfig.text() : "", configBefore);
+		const auditsAfter = sweep.read((db) =>
+			db.query<Record<string, unknown>, []>("SELECT * FROM audit_events ORDER BY id").all(),
+		);
+		const oldAuditIds = new Set(auditsBefore.map((row) => row.id));
+		assert.deepEqual(
+			auditsAfter.filter((row) => oldAuditIds.has(row.id)),
+			auditsBefore,
+		);
+		const addedAudits = auditsAfter.filter((row) => !oldAuditIds.has(row.id));
+		assert.equal(addedAudits.length, 1);
+		const audit = addedAudits[0];
+		assert(audit);
+		const { id: auditId, at, ...event } = audit;
+		assert.equal(typeof auditId, "string");
+		assert.match(String(auditId), /^aud_[a-f0-9]{32}$/);
+		assert.equal(typeof at, "string");
+		assert(Number.isFinite(Date.parse(String(at))));
+		const sessionId = sweep.credential.cookie?.match(/sig_ses_(ses_[a-f0-9]{32})_/)?.[1];
+		assert(sessionId);
+		assert.deepEqual(event, {
+			actor_user_id: sweep.userId,
+			actor_credential: `session:${sessionId}`,
+			action: "host.remote_request",
+			target_kind: "host_feature",
+			target_id: "sources.filesystem",
+			agent_id: null,
+			outcome: "ok",
+			detail_json: JSON.stringify({ method: "POST", path: "/api/sources/obsidian" }),
+		});
+		before.audit_events = createHash("sha256")
+			.update(JSON.stringify([...auditsBefore, audit].map((row) => JSON.stringify(row)).sort()))
+			.digest("hex");
 		assert.deepEqual(snapshot(), before, "source add wrote persisted state");
 		const common = {
 			agentId: sweep.agentId,

@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { workspaceSocketPath } from "../../../platform/core/src/local-endpoint";
+import { socketFetch } from "../../../surfaces/cli/src/lib/socket-transport";
 import { findSqliteVecExtension } from "../../../platform/core/src/database";
 import { compartmentForWrite } from "../../../platform/core/src/compartment-shards";
 import { OrgDaemon } from "./daemon";
@@ -24,6 +27,7 @@ export class WriteSweep {
 			await this.daemon.dispose();
 		} finally {
 			this.embeddingServer.stop(true);
+			await rm(this.runtime, { recursive: true, force: true });
 		}
 	}
 	constructor(
@@ -31,9 +35,16 @@ export class WriteSweep {
 		readonly credential: Credential,
 		readonly userId: string,
 		readonly agentId: string,
+		readonly runtime: string,
 	) {}
 	static async create(): Promise<WriteSweep> {
-		const daemon = await OrgDaemon.create();
+		const runtime = await mkdtemp(join(tmpdir(), ""));
+		const daemon = await OrgDaemon.create(async (owned) => {
+			owned.env.XDG_RUNTIME_DIR = runtime;
+		}).catch(async (error) => {
+			await rm(runtime, { recursive: true, force: true });
+			throw error;
+		});
 		try {
 			const claim = await request(daemon.origin, "/api/org/claim", {}, "POST", {
 				setupToken: await daemon.setupToken(),
@@ -46,9 +57,10 @@ export class WriteSweep {
 			const userId = id(who.user);
 			const agentId = text(record(who.agents).defaultWrite);
 			assert.notEqual(agentId, "default");
-			return new WriteSweep(daemon, credential, userId, agentId);
+			return new WriteSweep(daemon, credential, userId, agentId, runtime);
 		} catch (error) {
 			await daemon.dispose();
+			await rm(runtime, { recursive: true, force: true });
 			throw error;
 		}
 	}
@@ -144,6 +156,24 @@ export class WriteSweep {
 		}
 
 		await this.daemon.start();
+		const policy = await socketFetch(
+			workspaceSocketPath(this.daemon.workspace, this.daemon.env),
+			`${this.daemon.origin}/api/org/remote-features/sources.filesystem`,
+			{
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ allow: true }),
+			},
+		);
+		assert.equal(policy.status, 200, await policy.text());
+		const features = success(
+			await request(this.daemon.origin, "/api/org/remote-features", this.credential),
+			"source host feature readback",
+		).features;
+		assert(
+			Array.isArray(features) &&
+				features.some((feature) => record(feature).name === "sources.filesystem" && record(feature).allowed === true),
+		);
 		await until(
 			async () => {
 				const output = `${this.daemon.stdout}\n${this.daemon.stderr}`.replace(
