@@ -23,6 +23,36 @@ afterEach(() => {
 });
 
 describe("SignetTransport", () => {
+	test.each([399, 400, 401])("a clamped retry waking at %i ms is final and never dispatches late", async (wake) => {
+		let now = 0;
+		let attempts = 0;
+		const waits: number[] = [];
+		const transport = new SignetTransport(
+			{
+				baseUrl: "http://127.0.0.1:1",
+				timeoutMs: 400,
+				retryDelayMs: 0,
+				fetch: async () => {
+					attempts++;
+					return Response.json(
+						{ error: "Busy", retryable: true },
+						{ status: 503, headers: { "retry-after": "99999" } },
+					);
+				},
+			},
+			{
+				now: () => now,
+				sleep: async (ms) => {
+					waits.push(ms);
+					now = waits.length === 1 ? wake : 400;
+				},
+			},
+		);
+		await expect(transport.get("/pressure")).rejects.toMatchObject({ status: 503, body: { retryable: true } });
+		expect(attempts).toBe(wake <= 400 ? 2 : 1);
+		expect(waits).toEqual([400]);
+	});
+
 	test("successful GET returns parsed JSON", async () => {
 		const payload = { ok: true, data: [1, 2, 3] };
 		const server = mockServer(() => Response.json(payload));

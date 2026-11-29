@@ -107,11 +107,19 @@ function retryAfterDelay(value: string | null): number {
 	return Number.isFinite(delay) ? Math.max(0, Math.min(2_147_483_647, delay)) : 0;
 }
 
+interface RetryTiming {
+	now(): number;
+	sleep(ms: number, signal: AbortSignal): Promise<void>;
+}
+
 export class SignetTransport {
 	private readonly baseUrl: string;
 	private readonly retries: number;
 	private readonly retryDelayMs: number;
-	constructor(private readonly config: TransportConfig) {
+	constructor(
+		private readonly config: TransportConfig,
+		private readonly retryTiming: RetryTiming = { now: () => performance.now(), sleep },
+	) {
 		this.retries = config.retries ?? 2;
 		this.retryDelayMs = config.retryDelayMs ?? 500;
 		if (!Number.isSafeInteger(this.retries) || this.retries < 0 || this.retries > 2)
@@ -164,18 +172,30 @@ export class SignetTransport {
 			["GET", "HEAD", "OPTIONS", "PUT", "DELETE"].includes(method) ||
 			(method === "POST" && Boolean(headers.get("idempotency-key")));
 		const scope = requestSignal(opts, this.config.timeoutMs);
+		const deadline = this.retryTiming.now() + scope.timeoutMs;
 		let retryAfterMs = 0;
+		let finalAttempt = false;
+		let previousError: unknown;
+		const checkDeadline = () => {
+			scope.signal.throwIfAborted();
+			if (this.retryTiming.now() > deadline) throw previousError ?? new SignetTimeoutError(scope.timeoutMs);
+		};
 		try {
 			for (let attempt = 0; ; attempt++) {
 				let fetching = false;
 				try {
-					if (attempt > 0)
-						await sleep(
+					checkDeadline();
+					if (attempt > 0) {
+						const remainingMs = Math.max(0, deadline - this.retryTiming.now());
+						const delayMs = Math.min(
 							Math.max(retryAfterMs, this.retryDelayMs * 2 ** (attempt - 1) * (0.5 + Math.random())),
-							scope.signal,
+							remainingMs,
 						);
+						finalAttempt = delayMs >= remainingMs;
+						await this.retryTiming.sleep(delayMs, scope.signal);
+					}
 					retryAfterMs = 0;
-					scope.signal.throwIfAborted();
+					checkDeadline();
 					if (this.config.credentialProvider) {
 						const token = await this.credential(scope.signal);
 						if (token) headers.set("authorization", `Bearer ${token}`);
@@ -193,6 +213,7 @@ export class SignetTransport {
 						if (csrf) headers.set("x-signet-csrf", decodeURIComponent(csrf));
 						else headers.delete("x-signet-csrf");
 					}
+					checkDeadline();
 					fetching = true;
 					const response = await abortable(
 						(this.config.fetch ?? fetch)(url.toString(), {
@@ -219,7 +240,8 @@ export class SignetTransport {
 						error instanceof SignetApiError
 							? [408, 429, 500, 502, 503, 504].includes(error.status)
 							: !(error instanceof SignetError);
-					if (!retryable || !transient || attempt >= this.retries) throw error;
+					if (!retryable || !transient || finalAttempt || attempt >= this.retries) throw error;
+					previousError = error;
 				}
 			}
 		} catch (error) {

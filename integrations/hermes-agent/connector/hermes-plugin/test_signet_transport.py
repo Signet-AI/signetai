@@ -29,6 +29,32 @@ class UploadResumeConformanceTests(unittest.TestCase):
                 print(result.stdout.strip())
 
 class TransportTests(unittest.TestCase):
+    def test_clamped_retry_is_final_despite_early_late_or_backward_clock_wake(self):
+        for wake, expected in ((0.399, 2), (0.4, 2), (0.401, 1)):
+            with self.subTest(wake=wake):
+                now = [0.0]
+                wall = [1000.0]
+                waits = []
+                attempts = []
+                failure = transport.SignetApiError(503, {"error": "Busy", "retryable": True})
+                failure.retry_after = 99999
+                def exchange(*args):
+                    attempts.append(now[0])
+                    raise failure
+                def sleep(delay):
+                    waits.append(delay)
+                    now[0] = wake if len(waits) == 1 else 0.4
+                    wall[0] -= 10
+                with patch.object(transport.time, "time", side_effect=lambda: wall[0]), patch.object(transport.time, "monotonic", side_effect=lambda: now[0]), patch.object(transport.time, "sleep", side_effect=sleep), patch.object(transport.SignetTransport, "_exchange", side_effect=exchange):
+                    client = transport.SignetTransport("http://127.0.0.1:1", retry_delay=0)
+                    with self.assertRaises(transport.SignetApiError) as caught:
+                        client.request("GET", "/pressure", timeout=0.4)
+                self.assertIs(caught.exception, failure)
+                self.assertEqual(len(attempts), expected)
+                self.assertEqual(len(waits), 1)
+                self.assertAlmostEqual(waits[0], 0.4)
+
+
     def test_long_error_message_preserves_structured_reason(self):
         for status, reason in ((401, "expired"), (403, "permission")):
             error = transport._api_error(status, {"error": "x" * 8192, "reason": reason, "required": "audit"})
