@@ -526,11 +526,14 @@ tarballs are GitHub release assets, not separately published registry packages.
 Add new required scoped packages to both the publish/staging list and the
 rollback package list, with tests.
 
-Last, a stable release calls the **Docker Image** workflow, which builds
-`ghcr.io/signet-ai/signet` from the new tag and pushes `vX.Y.Z` and `X.Y.Z`. It
-moves the floating `latest`, `X.Y`, and `X` tags only when the version is
-GitHub's latest release. Development releases publish no image. If only the
-Docker job fails, dispatch **Docker Image** with the released version.
+Last, stable and next releases call the **Docker Image** workflow, which builds
+`ghcr.io/signet-ai/signet` from the new tag and pushes `vX.Y.Z`; stable also
+pushes `X.Y.Z`. It moves the floating `latest`, `X.Y`, and `X` tags only when
+the version is GitHub's latest release. Both channels move the floating `next`
+tag forward in SemVer order, read from the current `next` image's
+`org.opencontainers.image.version` label, the same rule as the npm `next`
+dist-tag. If only the Docker job fails, dispatch **Docker Image** with the
+released version.
 
 A build or upload failure leaves no new tag and at most a draft release. A
 later npm failure can also leave staged npm versions. Re-run the failed jobs to
