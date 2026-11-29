@@ -35,3 +35,19 @@ for (const partial of [false, true])
 			raw.close();
 		}
 	});
+test("a partial hint schema waits for its parent before enrollment", () => {
+	const raw = new Database(":memory:");
+	try {
+		admission(raw);
+		raw.exec(
+			"CREATE TABLE memory_hints(id TEXT,memory_id TEXT,agent_id TEXT,hint TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE memory_hints_fts USING fts5(hint)",
+		);
+		expect(() => up(raw)).not.toThrow();
+		expect(() => up(raw)).not.toThrow();
+		expect(raw.query("SELECT source_root FROM fts_shard_repairs WHERE base='memory_hints_fts'").get()).toEqual({
+			source_root: null,
+		});
+	} finally {
+		raw.close();
+	}
+});

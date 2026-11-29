@@ -1405,12 +1405,22 @@ function ftsPendingRowsSql(db: MigrationDb, base: FtsBase, condition: string): s
 			",",
 		)} FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base='${base}' AND k.retired_generation IS NULL AND k.generation<=(SELECT active_generation FROM fts_shard_repairs WHERE base=m.base) AND m.rowid IN(SELECT r.rowid FROM fts_shard_dirty r WHERE r.base='${base}' AND (${condition})) ON CONFLICT(base,rowid,fingerprint) DO NOTHING;`;
 }
+function ftsSourceReady(db: MigrationDb, base: FtsBase): boolean {
+	const source = ftsColumns(db, SOURCES[base].table);
+	return (
+		[...SOURCES[base].columns, "agent_id", "compartment_id"].every((column) => source.has(column)) &&
+		(base !== "memory_hints_fts" ||
+			(source.has("memory_id") &&
+				["id", "agent_id", "compartment_id"].every((column) => ftsColumns(db, "memories").has(column))))
+	);
+}
 export function initializeFtsPartitionRepairs(db: MigrationDb): void {
 	if (
 		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_pending'").get() ||
 		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get()
 	)
 		return;
+	ftsProjectionColumns.delete(db);
 	for (const base of FTS_BASES) {
 		const { table } = SOURCES[base];
 		const root = db.prepare("SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'").get(table)?.rootpage;
@@ -1419,8 +1429,7 @@ export function initializeFtsPartitionRepairs(db: MigrationDb): void {
 			!state ||
 			typeof root !== "number" ||
 			!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(base) ||
-			!ftsColumns(db, table).has("agent_id") ||
-			!ftsColumns(db, table).has("compartment_id")
+			!ftsSourceReady(db, base)
 		)
 			continue;
 		if (state.active_generation !== 0 && state.source_root === root) continue;
@@ -1445,7 +1454,7 @@ export function prepareFtsAdmissionWriter(db: MigrationDb): void {
 		const { table } = SOURCES[base];
 		const root = db.prepare("SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'").get(table)?.rootpage;
 		if (typeof root !== "number" || !db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(base)) continue;
-		if (!ftsColumns(db, table).has("agent_id") || !ftsColumns(db, table).has("compartment_id")) continue;
+		if (!ftsSourceReady(db, base)) continue;
 		const state = db
 			.prepare("SELECT source_root,active_generation,phase FROM fts_shard_repairs WHERE base=?")
 			.get(base);
@@ -1474,7 +1483,7 @@ export function prepareFtsAdmissionWriter(db: MigrationDb): void {
 				`CREATE TEMP TRIGGER IF NOT EXISTS ${base}_admission_dirty_${suffix} AFTER ${event} ON main.${table} BEGIN ${suffix === "au" ? `INSERT INTO fts_shard_dirty(base,rowid) VALUES('${base}',old.rowid) ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid;` : ""} INSERT INTO fts_shard_dirty(base,rowid) VALUES('${base}',${row}.rowid) ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid; END`,
 			);
 	}
-	if (ftsColumns(db, "memory_hints").has("memory_id"))
+	if (ftsSourceReady(db, "memory_hints_fts"))
 		db.exec(
 			"CREATE TEMP TRIGGER IF NOT EXISTS memory_hints_admission_parent_au AFTER UPDATE OF id,agent_id,visibility,project,compartment_id,source_id ON main.memories BEGIN INSERT INTO fts_shard_dirty(base,rowid) SELECT 'memory_hints_fts',rowid FROM memory_hints WHERE (memory_id=new.id AND agent_id=new.agent_id) OR (memory_id=old.id AND agent_id=old.agent_id) ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid; END;CREATE TEMP TRIGGER IF NOT EXISTS memory_hints_admission_parent_ad AFTER DELETE ON main.memories BEGIN INSERT INTO fts_shard_dirty(base,rowid) SELECT 'memory_hints_fts',rowid FROM memory_hints WHERE memory_id=old.id AND agent_id=old.agent_id ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid; END",
 		);

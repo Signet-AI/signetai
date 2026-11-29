@@ -471,3 +471,22 @@ test("hidden classification does not reject a visible bulk write", () => {
 		raw.close();
 	}
 });
+test("migration 189 converts a legacy base marker with active shards", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('V1','alpha alpha','alice','global'),('H1','alpha hidden','bob','private')",
+		).run();
+		const before = keywordSearch(raw, "alpha", 20, scope);
+		raw.exec("UPDATE fts_shard_repairs SET active_generation=0,phase='pending' WHERE base='memories_fts'");
+		partitionRepair(raw);
+		expect(() => keywordSearch(raw, "alpha", 20, scope)).toThrow("fts_shard_repair_pending");
+		let ready = false;
+		for (let i = 0; i < 50 && !ready; i++) ready = repairFtsAdmissionStepInTx(raw, "memories_fts", 1).phase === "ready";
+		expect(ready).toBe(true);
+		expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
+		expect(raw.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 0 });
+	} finally {
+		raw.close();
+	}
+});
