@@ -475,7 +475,8 @@ describe("createMcpServer", () => {
 		expect(names).toContain("signet_classification_purge_author");
 		expect(names).toContain("signet_classify_cancel");
 		expect(names).toContain("signet_pipeline_pause");
-		expect(names.length).toBe(80);
+		expect(names).toContain("memory_recover");
+		expect(names.length).toBe(81);
 	});
 
 	it("forwards bounded claim trace inputs to the canonical daemon route", async () => {
@@ -1425,6 +1426,18 @@ describe("createMcpServer", () => {
 
 			expect(result.isError).toBe(true);
 			expect(result.content[0].text).toContain("Forget failed");
+		});
+	});
+
+	describe("memory_recover", () => {
+		it("uses the scoped recover owner route", async () => {
+			const cap: { url?: string; method?: string; body?: string } = {};
+			mockFetch(200, { status: "recovered" }, cap);
+			const result = await callTool(server, "memory_recover", { id: "hr/id", reason: "restore", agent_id: "hr-agent" });
+			expect(result.isError).not.toBe(true);
+			expect(cap.url).toContain("/api/memory/hr%2Fid/recover?agentId=hr-agent");
+			expect(cap.method).toBe("POST");
+			expect(JSON.parse(cap.body ?? "{}")).toEqual({ reason: "restore" });
 		});
 	});
 

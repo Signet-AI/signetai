@@ -4,7 +4,14 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { runMigrations } from "../../core/src/migrations";
 import type { WriteDb } from "./db-accessor";
 import { beginEmbeddingIndexBuild, ensureEmbeddingIndexState } from "./embedding-index-state";
-import { insertHistoryEvent, txForgetMemory, txIngestEnvelope, txModifyMemory, txRecoverMemory } from "./transactions";
+import {
+	insertHistoryEvent,
+	txForgetMemory,
+	txIngestEnvelope,
+	txModifyMemory,
+	txRecoverMemory,
+	txSupersedeMemory,
+} from "./transactions";
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -58,6 +65,44 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 
 	afterEach(() => {
 		db.close();
+	});
+
+	it("mutation owners hide unreadable rows before version and immutability checks", () => {
+		insertMemory(db, { id: "hidden-owner", content: "HR evidence", contentHash: "hr-evidence" });
+		db.prepare("INSERT INTO compartments(id,key) VALUES(1,'hr')").run();
+		db.prepare("UPDATE memories SET compartment_id=1,memory_kind='episodic' WHERE id='hidden-owner'").run();
+		const ctx = {
+			author: SYSTEM_AUTHOR,
+			readScope: {
+				organizationMode: true,
+				reach: { kind: "own", agentId: "default" },
+				compartments: [],
+				projects: null,
+			},
+		};
+		for (const mutate of [txModifyMemory, txForgetMemory, txRecoverMemory, txSupersedeMemory]) {
+			const input = {
+				memoryId: "hidden-owner",
+				supersededBy: "hidden-owner",
+				patch: { content: "tampered" },
+				reason: "test",
+				changedBy: "test",
+				changedAt: new Date().toISOString(),
+				ifVersion: 999,
+				force: true,
+				retentionWindowMs: THIRTY_DAYS_MS,
+				ctx,
+			};
+			expect(Reflect.apply(mutate, undefined, [asWriteDb(db), input])).toEqual({
+				status: "not_found",
+				memoryId: "hidden-owner",
+			});
+		}
+		expect(db.prepare("SELECT content,version,is_deleted FROM memories WHERE id='hidden-owner'").get()).toEqual({
+			content: "HR evidence",
+			version: 1,
+			is_deleted: 0,
+		});
 	});
 
 	it("reuses a parent hash embedding when an edit keeps its hash", () => {

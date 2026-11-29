@@ -12,6 +12,19 @@ The [Memory](/memory/) API is the primary interface for reading and writing agen
 memory. All write operations respect the `mutationsFrozen` kill switch — if
 enabled, writes return `503`. For a typed client wrapper, see the [Sdk](/sdk/).
 
+In organization mode, a memory mutation requires both write access to its agent
+and read access to its classification audience. This applies to content and
+metadata edits, pinning, deletion, recovery, supersession, and batch requests.
+Unreadable IDs behave like missing IDs, before version or immutability checks;
+admin and compliance permissions do not bypass the audience. History and lineage
+reads use that same audience. Allowed edits preserve the original author and
+classification.
+
+For batch forget requests with explicit `ids`, unreadable or missing IDs appear
+in `results` with `status: "not_found"`. Preview counts and candidates include
+only readable memories. Execute reports each requested ID without exposing any
+hidden memory's version or deletion state.
+
 ### GET /api/memories
 
 List memories with basic stats. Simple pagination and a type filter only; for

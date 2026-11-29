@@ -611,19 +611,20 @@ function ownerParameters(values: readonly unknown[]): DbOwnerParameter[] {
 }
 
 interface MemoryMutationScope {
+	readonly readScope?: ReadScope;
 	readonly sql: string;
 	readonly args: readonly DbOwnerParameter[];
 }
 
-function resolveMemoryMutationScope(c: Context): MemoryMutationScope | Response {
+async function resolveMemoryMutationScope(c: Context): Promise<MemoryMutationScope | Response> {
 	if (c.get("organization")) {
 		const resolved = resolveScopedAgentId(c, undefined);
 		if (resolved.error) return c.json({ error: resolved.error, reason: resolved.error }, 403);
-		const projects = c.get("principal")?.allowedProjects;
-		return {
-			sql: ` AND m.agent_id = ?${projects ? (projects.length ? ` AND m.project IN (${projects.map(() => "?").join(",")})` : " AND 0") : ""}`,
-			args: [resolved.agentId, ...(projects ?? [])],
-		};
+		const read = await resolveMemoryReadScope(c);
+		if (read instanceof Response) return read;
+		const readScope: ReadScope = { ...read.readScope, reach: { kind: "own", agentId: resolved.agentId } };
+		const access = readScopeSql("m", readScope);
+		return { readScope, sql: access.sql, args: ownerParameters(access.args) };
 	}
 	const requestedAgentId = c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id");
 	const sessionKey = c.req.query("sessionKey") ?? c.req.query("session_key") ?? c.req.header("x-signet-session-key");
@@ -668,9 +669,11 @@ async function memoriesOutsideMutationScope(
 	return ids.filter((id) => !visible.has(id));
 }
 
-async function denyMemoryMutation(c: Context, memoryIds: readonly string[]): Promise<Response | undefined> {
-	const scope = resolveMemoryMutationScope(c);
-	if (scope instanceof Response) return scope;
+async function denyMemoryMutation(
+	c: Context,
+	scope: MemoryMutationScope,
+	memoryIds: readonly string[],
+): Promise<Response | undefined> {
 	const hidden = await memoriesOutsideMutationScope(scope, memoryIds);
 	if (hidden.length === 0) return undefined;
 	return c.json({ id: hidden[0], status: "not_found", error: "Not found" }, 404);
@@ -1502,7 +1505,16 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 		const enforcedProject =
 			auth?.claims && auth.claims.role !== "admin" ? parseOptionalString(auth.claims.scope?.project) : undefined;
-		if (requestedSupersedes && !(await supersedesTargetVisible(requestedSupersedes, agentId, enforcedProject))) {
+		const mutationScope: MemoryMutationScope | Response = c.get("organization")
+			? await resolveMemoryMutationScope(c)
+			: { sql: "", args: [] };
+		if (mutationScope instanceof Response) return mutationScope;
+		const supersedeReadScope = mutationScope.readScope;
+		if (
+			requestedSupersedes &&
+			((await memoriesOutsideMutationScope(mutationScope, [requestedSupersedes])).length > 0 ||
+				!(await supersedesTargetVisible(requestedSupersedes, agentId, enforcedProject)))
+		) {
 			return c.json({ error: "supersedes target rejected: not_found" }, 400);
 		}
 
@@ -1941,6 +1953,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 						changedBy: actor.changedBy,
 						changedAt: now,
 						ctx: {
+							readScope: supersedeReadScope,
 							author: actor.author,
 							actorType: actor.actorType,
 							sessionId: actor.sessionId,
@@ -2415,7 +2428,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ error: "job id is required" }, 400);
 		}
 
-		const scope = resolveMemoryMutationScope(c);
+		const scope = await resolveMemoryMutationScope(c);
 		if (scope instanceof Response) return scope;
 		const ownerSql = scope.sql
 			? ` AND (j.memory_id IS NULL OR EXISTS (SELECT 1 FROM memories m WHERE m.id = j.memory_id${scope.sql}))
@@ -2524,7 +2537,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (cfg.pipelineV2.mutationsFrozen) {
 			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		}
-		const denied = await denyMemoryMutation(c, [memoryId]);
+		const mutationScope = await resolveMemoryMutationScope(c);
+		if (mutationScope instanceof Response) return mutationScope;
+		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
 		if (denied) return denied;
 
 		const now = new Date().toISOString();
@@ -2537,7 +2552,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				changedAt: now,
 				retentionWindowMs: SOFT_DELETE_RETENTION_MS,
 				ifVersion,
-				ctx: actor,
+				ctx: { ...actor, readScope: mutationScope.readScope },
 			}),
 		);
 
@@ -2617,7 +2632,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (cfg.pipelineV2.mutationsFrozen) {
 			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		}
-		const denied = await denyMemoryMutation(c, [memoryId]);
+		const mutationScope = await resolveMemoryMutationScope(c);
+		if (mutationScope instanceof Response) return mutationScope;
+		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
 		if (denied) return denied;
 
 		let embeddingVector: number[] | null = null;
@@ -2642,7 +2659,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				embeddingModelOnContentChange: cfg.embedding.model,
 				embeddingVector,
 				embeddingConfig: cfg.embedding,
-				ctx: actor,
+				ctx: { ...actor, readScope: mutationScope.readScope },
 			}),
 		);
 
@@ -2762,7 +2779,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (cfg.pipelineV2.mutationsFrozen) {
 			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		}
-		const denied = await denyMemoryMutation(c, [memoryId]);
+		const mutationScope = await resolveMemoryMutationScope(c);
+		if (mutationScope instanceof Response) return mutationScope;
+		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
 		if (denied) return denied;
 
 		const now = new Date().toISOString();
@@ -2775,7 +2794,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				changedAt: now,
 				force,
 				ifVersion,
-				ctx: actor,
+				ctx: { ...actor, readScope: mutationScope.readScope },
 			}),
 		);
 
@@ -2840,7 +2859,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const cfg = await withActiveEmbeddingConfig(loadMemoryConfig(AGENTS_DIR));
 		if (cfg.pipelineV2.mutationsFrozen) return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
-		const denied = await denyMemoryMutation(c, [memoryId]);
+		const mutationScope = await resolveMemoryMutationScope(c);
+		if (mutationScope instanceof Response) return mutationScope;
+		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
 		if (denied) return denied;
 
 		const now = new Date().toISOString();
@@ -2854,7 +2875,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				changedBy: actor.changedBy,
 				changedAt: now,
 				force: true,
-				ctx: actor,
+				ctx: { ...actor, readScope: mutationScope.readScope },
 			}),
 		);
 
@@ -2880,7 +2901,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const cfg = loadMemoryConfig(AGENTS_DIR);
 		if (cfg.pipelineV2.mutationsFrozen) return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
-		const denied = await denyMemoryMutation(c, [memoryId, supersededBy]);
+		const mutationScope = await resolveMemoryMutationScope(c);
+		if (mutationScope instanceof Response) return mutationScope;
+		const denied = await denyMemoryMutation(c, mutationScope, [memoryId, supersededBy]);
 		if (denied) return denied;
 
 		const now = new Date().toISOString();
@@ -2893,7 +2916,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				reason,
 				changedBy: actor.changedBy,
 				changedAt: now,
-				ctx: actor,
+				ctx: { ...actor, readScope: mutationScope.readScope },
 			}),
 		);
 
@@ -3002,7 +3025,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				}
 				parsedIds.push(value.trim());
 			}
-			ids = parsedIds;
+			if (c.get("organization") && parsedIds.length > MAX_MUTATION_BATCH)
+				return c.json({ error: `ids exceeds maximum batch size (${MAX_MUTATION_BATCH})` }, 400);
+			ids = c.get("organization") ? [...new Set(parsedIds)] : parsedIds;
 		}
 
 		const request: ForgetCandidatesRequest = {
@@ -3014,7 +3039,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			since: parseOptionalString(payload.since) ?? "",
 			until: parseOptionalString(payload.until) ?? "",
 			scope: parseOptionalString(payload.scope) ?? null,
-			limit,
+			limit: c.get("organization") && ids.length ? ids.length : limit,
 		};
 
 		const hasQueryScope =
@@ -3035,7 +3060,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			);
 		}
 
-		const mutationScope = resolveMemoryMutationScope(c);
+		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
 		const read = await resolveMemoryReadScope(c);
 		if (read instanceof Response) return read;
@@ -3051,12 +3076,17 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			c.req.raw.signal,
 		);
 		const candidateIds = candidates.map((candidate) => candidate.id);
+		const candidateSet = new Set(candidateIds);
+		const missingResults = c.get("organization")
+			? ids.filter((id) => !candidateSet.has(id)).map((id) => ({ id, status: "not_found" }))
+			: [];
 		const confirmToken = buildForgetConfirmToken(candidateIds);
 		const requiresConfirm = candidateIds.length > FORGET_CONFIRM_THRESHOLD;
 
 		if (mode === "preview") {
 			return c.json({
 				mode: "preview",
+				results: c.get("organization") && ids.length ? missingResults : undefined,
 				count: candidates.length,
 				requiresConfirm,
 				confirmToken,
@@ -3119,6 +3149,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			newVersion?: number;
 		}> = [];
 
+		results.push(...missingResults);
 		for (const memoryId of candidateIds) {
 			const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
 				txForgetMemory(db, {
@@ -3127,7 +3158,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					changedBy: actor.changedBy,
 					changedAt,
 					force: force ?? false,
-					ctx: actor,
+					ctx: { ...actor, readScope: mutationScope.readScope },
 				}),
 			);
 			results.push({
@@ -3140,7 +3171,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		return c.json({
 			mode: "execute",
-			requested: candidateIds.length,
+			requested: candidateIds.length + missingResults.length,
 			deleted: results.filter((result) => result.status === "deleted").length,
 			results,
 		});
@@ -3170,7 +3201,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const defaultReason = parseOptionalString(payload.reason);
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
 		const changedAt = new Date().toISOString();
-		const mutationScope = resolveMemoryMutationScope(c);
+		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
 		const hidden = new Set(
 			await memoriesOutsideMutationScope(
@@ -3266,7 +3297,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					embeddingModelOnContentChange: cfg.embedding.model,
 					embeddingVector,
 					embeddingConfig: cfg.embedding,
-					ctx: actor,
+					ctx: { ...actor, readScope: mutationScope.readScope },
 				}),
 			);
 
