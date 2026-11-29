@@ -1,6 +1,3 @@
-import { repairFtsAdmissionThroughOwner } from "./embedding-projection";
-import { getDbAccessor } from "./db-accessor";
-import { getDbOwnerForAccessor } from "./db-owner-runtime";
 import { setTimeout as wait } from "node:timers/promises";
 import { logger } from "./logger";
 import type { Principal } from "./auth/principal";
@@ -70,7 +67,6 @@ export function requestOrganizationUpgradeContinuation(): void {
 async function runUpgrades(signal: AbortSignal): Promise<void> {
 	while (!signal.aborted) {
 		requested = false;
-		await repairFtsAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()), signal);
 		const pending = await operatorRequest<readonly { id: string }[]>({
 			op: "organization-upgrade",
 			actor: null,

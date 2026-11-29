@@ -26,6 +26,9 @@ import {
 	vectorSearchWithMetadata,
 	bindVectorAdmissionWriters,
 	withFtsAdmissionWrites,
+	FTS_BASES,
+	hasPendingFtsAdmissionRepair,
+	repairFtsAdmissionStepInTx,
 } from "@signet/core";
 import { removeAgentInTx } from "./agent-removal";
 import type { ReadDb, WriteDb } from "./db-accessor";
@@ -173,6 +176,10 @@ export function runDbOwnerWorker(): void {
 	let headDataVersion: unknown;
 	const headClassificationScopes = new Map<string, string>();
 	let parentWatch: ReturnType<typeof setInterval> | undefined;
+	let ftsRepairTimer: ReturnType<typeof setTimeout> | undefined;
+	let ftsRepairDue = true;
+	let ftsRepairBackoff = 25;
+	let ftsRepairCursor = 0;
 	let workspaceRoot: string | undefined;
 	function bindTranscriptWorkspace(candidate: string): string {
 		if (!candidate) throw new Error("Transcript operation requires an explicit workspace");
@@ -186,6 +193,7 @@ export function runDbOwnerWorker(): void {
 	}
 	const closeAndExit = (code: number): never => {
 		if (parentWatch !== undefined) clearInterval(parentWatch);
+		if (ftsRepairTimer !== undefined) clearTimeout(ftsRepairTimer);
 		try {
 			try {
 				readDb?.close(true);
@@ -1946,10 +1954,53 @@ export function runDbOwnerWorker(): void {
 		send({ type: "result", jobId, outcome: "failed", error: { name, message } });
 	}
 
+	function scheduleFtsRepair(delay = 25): void {
+		if (ftsRepairTimer !== undefined) return;
+		ftsRepairTimer = setTimeout(() => {
+			ftsRepairTimer = undefined;
+			ftsRepairDue = true;
+			runNext();
+		}, delay);
+	}
+	function repairFtsBatch(): void {
+		ftsRepairDue = false;
+		if (writeBlocked) {
+			scheduleFtsRepair(1000);
+			return;
+		}
+		try {
+			let pending = false;
+			for (let offset = 0; offset < FTS_BASES.length; offset++) {
+				const base = FTS_BASES[(ftsRepairCursor + offset) % FTS_BASES.length];
+				if (base === undefined || !hasPendingFtsAdmissionRepair(db, base)) continue;
+				ftsRepairCursor = (ftsRepairCursor + offset + 1) % FTS_BASES.length;
+				db.exec("PRAGMA busy_timeout=0");
+				db.exec("BEGIN IMMEDIATE");
+				try {
+					repairFtsAdmissionStepInTx(db, base, 100, performance.now() + 20);
+					db.exec("COMMIT");
+				} catch (error) {
+					db.exec("ROLLBACK");
+					throw error;
+				}
+				pending = true;
+				break;
+			}
+			ftsRepairBackoff = 25;
+			if (pending) scheduleFtsRepair();
+		} catch {
+			scheduleFtsRepair(ftsRepairBackoff);
+			ftsRepairBackoff = Math.min(1000, ftsRepairBackoff * 2);
+			writeDiagnostic("FTS partition repair deferred; durable progress is retained");
+		} finally {
+			db.exec("PRAGMA busy_timeout=5000");
+		}
+	}
 	function runNext(): void {
 		if (draining) return;
 		draining = true;
 		const next = async (): Promise<void> => {
+			if (ftsRepairDue) repairFtsBatch();
 			const job = nextJob();
 			if (job === undefined) {
 				draining = false;
@@ -1989,6 +2040,7 @@ export function runDbOwnerWorker(): void {
 				}
 			} finally {
 				activeJobId = null;
+				if (job.lane !== "read") scheduleFtsRepair();
 				setImmediate(() => void next());
 			}
 		};
@@ -2049,6 +2101,7 @@ export function runDbOwnerWorker(): void {
 		runNext();
 	}
 
+	scheduleFtsRepair();
 	const input = new DbOwnerLineBuffer();
 	process.stdin.setEncoding("utf8");
 	process.stdin.on("data", (chunk: string) => {
