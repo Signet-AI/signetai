@@ -160,7 +160,9 @@ test("enabled host features require an unrestricted administrator session", asyn
 		[{ boundAgentId: "agent-fixture" }, 403],
 		[{ allowedProjects: ["only-project"] }, 403],
 		[{ credential: { kind: "api_key", id: "fixture" } }, 403],
-		[{ sourceKeyId: "derived-key" }, 403],
+		[{ sourceKeyId: "derived-key", boundAgentId: "agent-fixture" }, 403],
+		[{ sourceKeyId: "derived-key", allowedProjects: ["only-project"] }, 403],
+		[{ sourceKeyId: "derived-key" }, 200],
 	];
 	replaceRemoteHostFeatures(["git.sync"]);
 	try {

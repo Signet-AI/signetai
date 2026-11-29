@@ -239,7 +239,7 @@ signet --local org remote-features allow git.sync
 signet --local org remote-features deny git.sync
 ```
 
-Changes take effect immediately and survive a restart. Invalid or unsafe `remote-host-features.json` disables every remote feature without preventing boot; `/health` reports `remoteFeatures: invalid(reason)`. Local mode ignores this file. Only the private socket can change the policy. Organization administrators can inspect it remotely, and the dashboard's organization health view shows it read-only, with a reminder to change it on the server. Allowing a feature requires an unrestricted administrator session: API keys, key-derived sessions, and agent- or project-bound sessions cannot use workspace-global host features. It does not elevate a member or bypass classification. Remote feature calls appear in the organization audit log.
+Changes take effect immediately and survive a restart. Invalid or unsafe `remote-host-features.json` disables every remote feature without preventing boot; `/health` reports `remoteFeatures: invalid(reason)`. Local mode ignores this file. Only the private socket can change the policy. Organization administrators can inspect it remotely, and the dashboard's organization health view shows it read-only, with a reminder to change it on the server. Using an allowed feature remotely requires an unrestricted administrator session. Direct API keys and agent- or project-bound sessions cannot use workspace-global host features. Key-derived sessions retain their key's permission and binding ceilings; an unbound administrator session can use allowed features. It does not elevate a member or bypass classification. Remote feature calls appear in the organization audit log.
 
 Features are grouped by capability:
 
