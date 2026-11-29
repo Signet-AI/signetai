@@ -1,11 +1,12 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runMigrations } from "../../core/src/migrations";
 
 const TEST_DIR = join(tmpdir(), `signet-path-feedback-test-${Date.now()}`);
+const previousPath = process.env.SIGNET_PATH;
 process.env.SIGNET_PATH = TEST_DIR;
 
 const { initDbAccessor, closeDbAccessor, getDbAccessor } = await import("./db-accessor");
@@ -31,8 +32,8 @@ function seedGraph(db: Database): void {
 	const ts = new Date().toISOString();
 	db.prepare(
 		`INSERT INTO memories
-		 (id, type, content, confidence, importance, created_at, updated_at, updated_by, vector_clock, is_deleted)
-		 VALUES (?, 'fact', ?, 1.0, 0.5, ?, ?, 'test', '{}', 0)`,
+		 (id, agent_id, memory_kind, type, content, confidence, importance, created_at, updated_at, updated_by, vector_clock, is_deleted)
+		 VALUES (?, 'default', 'episodic', 'fact', ?, 1.0, 0.5, ?, ?, 'test', '{}', 0)`,
 	).run("mem-a", "A memory", ts, ts);
 	db.prepare(
 		`INSERT INTO entities
@@ -61,8 +62,8 @@ function seedGraph(db: Database): void {
 	).run("dep-a", "ent-a", "ent-b", ts, ts);
 	db.prepare(
 		`INSERT INTO session_memories
-		 (id, session_key, memory_id, source, effective_score, final_score, rank, was_injected, fts_hit_count, created_at, path_json)
-		 VALUES (?, ?, ?, 'ka_traversal', 0.8, 0.8, 0, 1, 0, ?, ?)`,
+		 (id, session_key, agent_id, memory_id, source, effective_score, final_score, rank, was_injected, fts_hit_count, created_at, path_json)
+		 VALUES (?, ?, 'default', ?, 'ka_traversal', 0.8, 0.8, 0, 1, 0, ?, ?)`,
 	).run(
 		"sm-a",
 		"sess-a",
@@ -94,6 +95,8 @@ function seedSessionMemory(
 let db: Database;
 
 beforeEach(async () => {
+	await closeDbAccessor();
+	process.env.SIGNET_PATH = TEST_DIR;
 	if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
 	ensureDir(TEST_DIR);
 	db = await setupDb();
@@ -104,6 +107,11 @@ afterEach(async () => {
 	db.close();
 	await closeDbAccessor();
 	if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
+});
+
+afterAll(() => {
+	if (previousPath === undefined) delete process.env.SIGNET_PATH;
+	else process.env.SIGNET_PATH = previousPath;
 });
 
 describe("recordPathFeedback", () => {
