@@ -152,7 +152,7 @@ The daemon checks the agent-scoped base before reserving space for the delta, an
 
 Staged bytes and their capacity reservation are released when canonical capture commits, including turn-only sessions. The head retains the acknowledged hash and offset. Pending snapshots reference their predecessor's chunks rather than copying their base. A later delta uses canonical evidence as its base when those bytes match; normalization or removed hidden context can require full-snapshot recovery instead. Receipts are reused only for the current head, so repeating an earlier full snapshot after a rewind is processed again.
 
-The owner settles idle hook heads during the daemon's 15-minute maintenance sweep. The default idle TTL is 12 hours. Set `SIGNET_HOOK_HEAD_IDLE_TTL_MS` before starting the daemon to choose an integer duration from 1 through 604800000 milliseconds (seven days). Settlement closes the head and finalizes retained canonical evidence, clears staging, and releases reservations. Captures still awaiting a durable outcome are not discarded.
+The owner settles idle hook heads during the daemon's 15-minute maintenance sweep. The default idle TTL is 12 hours. Set `SIGNET_HOOK_HEAD_IDLE_TTL_MS` before starting the daemon to choose an integer duration from 1 through 604800000 milliseconds (seven days). Settlement closes the head and finalizes retained canonical evidence, clears staging, and releases reservations. Failed captures retain their uncommitted staged evidence and reservation until recovery or explicit session purge; idle settlement never discards evidence that has not committed.
 
 ## SSO
 

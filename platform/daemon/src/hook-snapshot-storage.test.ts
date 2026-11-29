@@ -5,11 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
 import { readHookUploadTranscript } from "./hook-transcript-uploads";
-import { enqueueTranscriptCaptureInTx } from "./transcript-capture-owner";
+import {
+	purgeHookUploadSessionBatchInTx,
+	transitionTranscriptCaptureInTx,
+	enqueueTranscriptCaptureInTx,
+} from "./transcript-capture-owner";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
-test("pending hook snapshots retain each uploaded byte once without recopying their bases", async () => {
+test("pending and failed hook snapshots retain each byte once until canonical commit or explicit purge", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "hook-snapshot-storage-"));
 	try {
 		initDbAccessor(join(directory, "data/signet.db"), { agentsDir: directory });
@@ -83,11 +87,77 @@ test("pending hook snapshots retain each uploaded byte once without recopying th
 			expect(storage).toEqual({ bytes: Buffer.byteLength(base) });
 		}
 		if (!jobId) throw new Error("Capture was not admitted");
+		const captureId = jobId;
+		await accessor.withWriteTxAsync((db) => {
+			const generation = db
+				.prepare("SELECT source_sha256,source_size_bytes,source_mtime_ms FROM transcript_capture_jobs WHERE id = ?")
+				.get(captureId);
+			if (
+				!generation ||
+				typeof generation.source_sha256 !== "string" ||
+				typeof generation.source_size_bytes !== "number" ||
+				typeof generation.source_mtime_ms !== "number"
+			)
+				throw new Error("Missing capture generation");
+			db.prepare("UPDATE transcript_capture_jobs SET status = 'processing' WHERE id = ?").run(captureId);
+			transitionTranscriptCaptureInTx(db, {
+				action: "fail",
+				job: {
+					id: captureId,
+					agentId: "agent-a",
+					sourceSha256: generation.source_sha256,
+					sourceSizeBytes: generation.source_size_bytes,
+					sourceMtimeMs: generation.source_mtime_ms,
+				},
+				at: new Date().toISOString(),
+				terminal: true,
+				error: "fixture canonical commit failed",
+			});
+		});
+		expect(
+			await accessor.withReadDbAsync((db) =>
+				db.prepare("SELECT SUM(length(content)) AS bytes FROM hook_transcript_chunks").get(),
+			),
+		).toEqual({ bytes: Buffer.byteLength(base) });
+		await accessor.withWriteTxAsync((db) =>
+			transitionTranscriptCaptureInTx(db, { action: "settle", idleBefore: new Date(Date.now() + 1000).toISOString() }),
+		);
+		expect(
+			await accessor.withReadDbAsync((db) => db.prepare("SELECT reserved_bytes FROM source_import_capacity").get()),
+		).toEqual({ reserved_bytes: Buffer.byteLength(base) });
+		expect(
+			await accessor.withReadDbAsync((db) =>
+				db
+					.prepare(
+						"SELECT json_extract(result_json,'$.queued') AS queued,json_extract(result_json,'$.captureFailed') AS captureFailed FROM hook_transcript_receipts WHERE id = ?",
+					)
+					.get(id),
+			),
+		).toEqual({ queued: 0, captureFailed: 1 });
+		expect(
+			await accessor.withReadDbAsync((db) =>
+				db
+					.prepare("SELECT closed FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?")
+					.get("agent-a", "pending-session"),
+			),
+		).toEqual({ closed: 0 });
 		expect(await readHookUploadTranscript("agent-a", jobId, id)).toEqual({
 			raw: base,
 			sha256: hash(base),
 			sizeBytes: Buffer.byteLength(base),
 		});
+		await accessor.withWriteTxAsync((db) => {
+			for (let batch = 0; batch < 16; batch++) {
+				if (purgeHookUploadSessionBatchInTx(db, "agent-a", "pending-session") === 0) return;
+			}
+			throw new Error("Explicit hook purge did not settle");
+		});
+		expect(
+			await accessor.withReadDbAsync((db) => db.prepare("SELECT reserved_bytes FROM source_import_capacity").get()),
+		).toEqual({ reserved_bytes: 0 });
+		expect(
+			await accessor.withReadDbAsync((db) => db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get()),
+		).toEqual({ count: 0 });
 	} finally {
 		await closeDbAccessor();
 		await rm(directory, { recursive: true, force: true });

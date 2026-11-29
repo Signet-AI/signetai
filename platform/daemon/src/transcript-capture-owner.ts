@@ -462,10 +462,19 @@ function settleCaptureUpload(db: WriteDb, agentId: string, jobId: string): numbe
 		`SELECT status FROM transcript_capture_jobs WHERE agent_id = ? AND id = ? AND status IN ('completed','dead')`,
 	).get(agentId, jobId);
 	if (!job) return 0;
-	if (job.status === "dead")
+	if (job.status === "dead") {
 		db.prepare(
-			`UPDATE hook_transcript_receipts SET result_json = json_object('memoriesSaved',0,'queued',json('false'),'captureFailed',json('true'),'transcriptCaptureJobId',?) WHERE agent_id = ? AND json_extract(result_json,'$.transcriptCaptureJobId') = ?`,
-		).run(jobId, agentId, jobId);
+			"UPDATE hook_transcript_receipts SET result_json = json_set(result_json,'$.queued',json('false'),'$.captureFailed',json('true')) WHERE agent_id = ? AND json_extract(result_json,'$.transcriptCaptureJobId') = ?",
+		).run(agentId, jobId);
+		db.prepare(
+			"UPDATE hook_transcript_uploads SET result_json = json_set(result_json,'$.queued',json('false'),'$.captureFailed',json('true')) WHERE agent_id = ? AND json_extract(result_json,'$.transcriptCaptureJobId') = ?",
+		).run(agentId, jobId);
+		const committed = prepareTypedStatement<{ content: string; size_bytes: number; sha256: string }>(
+			db,
+			"SELECT COALESCE(CAST(substr(CAST(t.content AS BLOB),1,h.size_bytes) AS TEXT),'') AS content,h.size_bytes,h.sha256 FROM hook_transcript_heads h JOIN hook_transcript_uploads u ON u.agent_id = h.agent_id AND u.id = h.upload_id JOIN session_transcripts t ON t.agent_id = h.agent_id AND t.session_key = h.session_key WHERE h.agent_id = ? AND json_extract(u.result_json,'$.transcriptCaptureJobId') = ? LIMIT 1",
+		).get(agentId, jobId);
+		if (!committed || !canonicalHookBase(committed.content, committed.size_bytes, committed.sha256)) return 0;
+	}
 	for (const row of rows) {
 		db.prepare("DELETE FROM hook_transcript_chunks WHERE agent_id = ? AND file_id = ?").run(agentId, row.id);
 		db.prepare("UPDATE hook_transcript_uploads SET reserved_bytes = 0 WHERE agent_id = ? AND id = ?").run(
@@ -481,7 +490,7 @@ function settleCaptureUpload(db: WriteDb, agentId: string, jobId: string): numbe
 function settleCompletedUploads(db: WriteDb): number {
 	const jobs = prepareTypedStatement<{ agent_id: string; id: string }>(
 		db,
-		`SELECT u.agent_id,json_extract(u.result_json,'$.transcriptCaptureJobId') AS id FROM hook_transcript_uploads u WHERE u.storage_state = 'consumed' AND (u.reserved_bytes > 0 OR NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = u.agent_id AND h.upload_id = u.id AND h.closed = 0)) AND EXISTS (SELECT 1 FROM transcript_capture_jobs j WHERE j.agent_id = u.agent_id AND j.id = json_extract(u.result_json,'$.transcriptCaptureJobId') AND j.status IN ('completed','dead')) LIMIT 16`,
+		`SELECT u.agent_id,json_extract(u.result_json,'$.transcriptCaptureJobId') AS id FROM hook_transcript_uploads u WHERE u.storage_state = 'consumed' AND (u.reserved_bytes > 0 OR NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = u.agent_id AND h.upload_id = u.id AND h.closed = 0)) AND EXISTS (SELECT 1 FROM transcript_capture_jobs j WHERE j.agent_id = u.agent_id AND j.id = json_extract(u.result_json,'$.transcriptCaptureJobId') AND (j.status = 'completed' OR (j.status = 'dead' AND json_extract(u.result_json,'$.captureFailed') IS NOT 1))) LIMIT 16`,
 	).all();
 	return jobs.reduce((count, job) => count + settleCaptureUpload(db, job.agent_id, job.id), 0);
 }
@@ -496,7 +505,7 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 		if (input.idleBefore) {
 			const heads = prepareTypedStatement<{ agent_id: string; session_key: string }>(
 				db,
-				"SELECT h.agent_id,h.session_key FROM hook_transcript_heads h JOIN hook_transcript_uploads u ON u.id = h.upload_id AND u.agent_id = h.agent_id WHERE h.closed = 0 AND u.updated_at <= datetime(?) AND EXISTS (SELECT 1 FROM transcript_capture_jobs j WHERE j.agent_id = u.agent_id AND j.id = json_extract(u.result_json,'$.transcriptCaptureJobId') AND j.status IN ('completed','dead')) ORDER BY u.updated_at,u.id LIMIT 16",
+				"SELECT h.agent_id,h.session_key FROM hook_transcript_heads h JOIN hook_transcript_uploads u ON u.id = h.upload_id AND u.agent_id = h.agent_id WHERE h.closed = 0 AND u.updated_at <= datetime(?) AND EXISTS (SELECT 1 FROM transcript_capture_jobs j WHERE j.agent_id = u.agent_id AND j.id = json_extract(u.result_json,'$.transcriptCaptureJobId') AND j.status = 'completed') ORDER BY u.updated_at,u.id LIMIT 16",
 			).all(input.idleBefore);
 			for (const head of heads) {
 				markSessionTranscriptCompletedInTx(db, head.session_key, head.agent_id, new Date().toISOString());
