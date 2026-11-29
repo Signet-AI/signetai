@@ -4,6 +4,8 @@ import { test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { OrgDaemon } from "./daemon";
+import { transitionTranscriptCaptureInTx } from "../../../platform/daemon/src/transcript-capture-owner";
+import { initDbAccessor, getDbAccessor, closeDbAccessor } from "../../../platform/daemon/src/db-accessor";
 import { Fixture } from "./fixture";
 import { record, request, success, text, until, type Credential } from "./http";
 
@@ -254,6 +256,89 @@ test("A21 receipt reuse cannot hide a rewind to an earlier full snapshot", async
 				"current snapshot evidence",
 				60_000,
 			);
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
+test("A21 turn commits release raw staging and idle settlement closes abandoned heads", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const plain = "User: durable amber\nAssistant: retained";
+		for (const [session, content] of [
+			["plain-turns", plain],
+			["hidden-turns", "User: visible\n<signet-memory>STAGED-HIDDEN-CANARY</signet-memory>\nAssistant: visible"],
+		]) {
+			if (!session || !content) throw new Error("Missing snapshot fixture");
+			const result = success(
+				await snapshot(daemon, user.connector, user.agentId, session, "turn", "", content),
+				"turn snapshot",
+			);
+			await until(
+				async () => {
+					const status = await request(
+						daemon.origin,
+						`/api/hooks/transcript-capture/${text(result.transcriptCaptureJobId)}?agentId=${user.agentId}`,
+						user.connector,
+					);
+					return status.status === 200 && record(status.body).status === "completed";
+				},
+				"committed turn capture",
+				60_000,
+			);
+			const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+			try {
+				assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get(), { count: 0 });
+				assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
+			} finally {
+				db.close();
+			}
+		}
+		const next = success(
+			await snapshot(daemon, user.connector, user.agentId, "plain-turns", "turn", plain, "\nUser: delta"),
+			"canonical-base delta",
+		);
+		assert.equal(next.transcriptSha256, hash(plain + "\nUser: delta"));
+		await until(
+			async () => {
+				const status = await request(
+					daemon.origin,
+					`/api/hooks/transcript-capture/${text(next.transcriptCaptureJobId)}?agentId=${user.agentId}`,
+					user.connector,
+				);
+				return status.status === 200 && record(status.body).status === "completed";
+			},
+			"committed canonical-base delta",
+			60_000,
+		);
+		await daemon.stop();
+		initDbAccessor(join(daemon.workspace, "data/signet.db"), { agentsDir: daemon.workspace });
+		try {
+			await getDbAccessor().withWriteTxAsync((db) =>
+				transitionTranscriptCaptureInTx(db, {
+					action: "settle",
+					idleBefore: new Date(Date.now() + 1000).toISOString(),
+				}),
+			);
+		} finally {
+			await closeDbAccessor();
+		}
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_heads WHERE closed = 0").get(), {
+				count: 0,
+			});
+			assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get(), { count: 0 });
+			assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
+			assert.deepEqual(
+				db.prepare("SELECT COUNT(*) AS count FROM session_transcripts WHERE completed_at IS NOT NULL").get(),
+				{ count: 2 },
+			);
+		} finally {
+			db.close();
 		}
 	} finally {
 		await daemon.dispose();

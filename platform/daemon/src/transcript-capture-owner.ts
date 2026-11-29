@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import type { WriteDb } from "./db-accessor";
 import { prepareTypedStatement } from "./db-accessor";
-import { admitSessionTranscriptInDb } from "./session-transcripts";
+import { markSessionTranscriptCompletedInTx, admitSessionTranscriptInDb } from "./session-transcripts";
 import type { TranscriptCaptureJobInput } from "./transcript-capture-worker";
 import { stagedScopeFilter } from "./staged-upload-owner";
 export interface CaptureEnqueueInput {
@@ -14,6 +14,7 @@ export interface CaptureEnqueueInput {
 	readonly id: string;
 	readonly createdAt: string;
 	readonly maxAttempts: number;
+	readonly canonicalBase?: boolean;
 }
 const MAX_INLINE_CAPTURE_BYTES = 4 * 1024 * 1024;
 const MAX_INLINE_CAPTURE_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -161,6 +162,17 @@ export class TranscriptBaseMismatchError extends Error {
 		super("Transcript base mismatch");
 	}
 }
+export function canonicalHookBase(content: string, offset: number, sha256: string): Buffer | null {
+	const bytes = Buffer.from(content);
+	for (const candidate of [
+		bytes.subarray(0, offset),
+		...(bytes.length + 1 === offset ? [Buffer.concat([bytes, Buffer.from("\n")])] : []),
+	]) {
+		if (candidate.length === offset && createHash("sha256").update(candidate).digest("hex") === sha256)
+			return candidate;
+	}
+	return null;
+}
 function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): CaptureEnqueueInput {
 	const scope = prepared.input.upload;
 	if (!scope || !prepared.source) return prepared;
@@ -193,9 +205,13 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		harness: string;
 		generation: number;
 		upload_generation: number;
+		canonical_base: number;
+		base_offset: number;
+		base_sha256: string;
+		upload_size: number;
 	}>(
 		db,
-		`SELECT h.*,COALESCE(u.snapshot_generation,u.upload_generation) AS upload_generation FROM hook_transcript_heads h JOIN hook_transcript_uploads u ON u.id = h.upload_id AND u.agent_id = h.agent_id WHERE h.agent_id = ? AND h.session_key = ?`,
+		`SELECT h.*,COALESCE(u.snapshot_generation,u.upload_generation) AS upload_generation,json_extract(u.result_json,'$.canonicalBase') AS canonical_base,u.base_offset,u.base_sha256,u.upload_size FROM hook_transcript_heads h JOIN hook_transcript_uploads u ON u.id = h.upload_id AND u.agent_id = h.agent_id WHERE h.agent_id = ? AND h.session_key = ?`,
 	).get(scope.agentId, scope.sessionKey);
 	if (
 		(head && (head.principal_id !== scope.principalId || head.harness !== scope.harness)) ||
@@ -205,7 +221,16 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 	const fullSize = row.base_offset + row.upload_size;
 	if (!Number.isSafeInteger(fullSize) || fullSize > 256 * 1024 * 1024)
 		throw new Error("Transcript snapshot exceeds byte limit");
-	const generation = row.upload_generation + (row.base_offset > 0 ? 1 : 0),
+	const stored =
+		row.base_offset > 0
+			? prepareTypedStatement<{ content: string }>(
+					db,
+					"SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+				).get(scope.agentId, scope.sessionKey)
+			: null;
+	const canonicalBase =
+		row.base_offset > 0 && stored ? canonicalHookBase(stored.content, row.base_offset, row.base_sha256) : null;
+	const generation = row.upload_generation + (row.base_offset > 0 && !canonicalBase ? 1 : 0),
 		version = (head?.generation ?? 0) + 1;
 	const hash = createHash("sha256"),
 		block = Buffer.alloc(65536);
@@ -232,7 +257,18 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		written += filled;
 		filled = 0;
 	};
-	const copy = (id: string, sourceGeneration: number, size: number) => {
+	const feed = (bytes: Buffer, stage: boolean) => {
+		hash.update(bytes);
+		if (!stage) return;
+		for (let at = 0; at < bytes.length; ) {
+			const count = Math.min(bytes.length - at, block.length - filled);
+			bytes.copy(block, filled, at, at + count);
+			filled += count;
+			at += count;
+			if (filled === block.length) flush();
+		}
+	};
+	const copy = (id: string, sourceGeneration: number, size: number, stage = true) => {
 		for (let offset = 0; offset < size; ) {
 			if (Date.now() > deadline) throw new Error("Transcript snapshot composition deadline exceeded");
 			const chunk = read.get(scope.agentId, id, sourceGeneration, offset);
@@ -244,20 +280,25 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 				createHash("sha256").update(bytes).digest("hex") !== chunk.checksum
 			)
 				throw new Error("Transcript snapshot source checksum mismatch");
-			hash.update(bytes);
-			for (let at = 0; at < bytes.length; ) {
-				const count = Math.min(bytes.length - at, block.length - filled);
-				bytes.copy(block, filled, at, at + count);
-				filled += count;
-				at += count;
-				if (filled === block.length) flush();
-			}
+			feed(bytes, stage);
 			offset += bytes.length;
 		}
 	};
-	if (row.base_offset && head) copy(head.upload_id, head.upload_generation, row.base_offset);
+	if (canonicalBase) feed(canonicalBase, false);
+	else if (row.base_offset && head) {
+		if (head.canonical_base) {
+			const prefix = stored ? canonicalHookBase(stored.content, head.base_offset, head.base_sha256) : null;
+			if (!prefix) throw new TranscriptBaseMismatchError();
+			feed(prefix, true);
+			copy(head.upload_id, head.upload_generation, head.upload_size);
+		} else {
+			const available = read.get(scope.agentId, head.upload_id, head.upload_generation, 0);
+			if (!available && row.base_offset) throw new TranscriptBaseMismatchError();
+			copy(head.upload_id, head.upload_generation, row.base_offset);
+		}
+	}
 	if (hash.copy().digest("hex") !== row.base_sha256) throw new TranscriptBaseMismatchError();
-	if (row.base_offset > 0) copy(scope.fileId, row.upload_generation, row.upload_size);
+	if (row.base_offset > 0) copy(scope.fileId, row.upload_generation, row.upload_size, !canonicalBase);
 	if (filled) flush();
 	const sha256 = row.base_offset > 0 ? hash.digest("hex") : prepared.sourceSha256;
 	if (!sha256) throw new Error("Missing snapshot checksum");
@@ -280,6 +321,7 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 	return {
 		...prepared,
 		source: { ...prepared.source, sizeBytes: fullSize, mtimeMs: version },
+		canonicalBase: Boolean(canonicalBase),
 		sourceSha256: sha256,
 		input: { ...prepared.input, endedAt: row.boundary === "turn" ? null : prepared.input.endedAt },
 	};
@@ -349,6 +391,7 @@ export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnque
 		const receipt = JSON.stringify({
 			memoriesSaved: 0,
 			queued: Boolean(id),
+			...(prepared.canonicalBase ? { canonicalBase: true } : {}),
 			transcriptOffset: prepared.source?.sizeBytes,
 			transcriptSha256: prepared.sourceSha256,
 			...(id ? { transcriptCaptureJobId: id } : {}),
@@ -388,7 +431,7 @@ export interface CaptureGeneration {
 }
 export type CaptureTransitionInput =
 	| { readonly action: "recover"; readonly at: string }
-	| { readonly action: "settle" }
+	| { readonly action: "settle"; readonly idleBefore?: string }
 	| {
 			readonly action: "session-pending";
 			readonly agentId: string;
@@ -417,7 +460,7 @@ export type CaptureTransitionInput =
 function settleCaptureUpload(db: WriteDb, agentId: string, jobId: string): number {
 	const rows = prepareTypedStatement<{ id: string }>(
 		db,
-		`SELECT id FROM hook_transcript_uploads WHERE agent_id = ? AND json_extract(result_json,'$.transcriptCaptureJobId') = ? AND storage_state = 'consumed' AND NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id AND h.closed = 0) LIMIT 16`,
+		`SELECT id FROM hook_transcript_uploads WHERE agent_id = ? AND json_extract(result_json,'$.transcriptCaptureJobId') = ? AND storage_state = 'consumed' AND (reserved_bytes > 0 OR NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id AND h.closed = 0)) LIMIT 16`,
 	).all(agentId, jobId);
 	const job = prepareTypedStatement<{ status: string }>(
 		db,
@@ -430,14 +473,20 @@ function settleCaptureUpload(db: WriteDb, agentId: string, jobId: string): numbe
 		).run(jobId, agentId, jobId);
 	for (const row of rows) {
 		db.prepare("DELETE FROM hook_transcript_chunks WHERE agent_id = ? AND file_id = ?").run(agentId, row.id);
-		db.prepare("DELETE FROM hook_transcript_uploads WHERE agent_id = ? AND id = ?").run(agentId, row.id);
+		db.prepare("UPDATE hook_transcript_uploads SET reserved_bytes = 0 WHERE agent_id = ? AND id = ?").run(
+			agentId,
+			row.id,
+		);
+		db.prepare(
+			"DELETE FROM hook_transcript_uploads WHERE agent_id = ? AND id = ? AND NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id AND h.closed = 0)",
+		).run(agentId, row.id);
 	}
 	return rows.length;
 }
 function settleCompletedUploads(db: WriteDb): number {
 	const jobs = prepareTypedStatement<{ agent_id: string; id: string }>(
 		db,
-		`SELECT u.agent_id,json_extract(u.result_json,'$.transcriptCaptureJobId') AS id FROM hook_transcript_uploads u WHERE u.storage_state = 'consumed' AND NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = u.agent_id AND h.upload_id = u.id AND h.closed = 0) AND EXISTS (SELECT 1 FROM transcript_capture_jobs j WHERE j.agent_id = u.agent_id AND j.id = json_extract(u.result_json,'$.transcriptCaptureJobId') AND j.status IN ('completed','dead')) LIMIT 16`,
+		`SELECT u.agent_id,json_extract(u.result_json,'$.transcriptCaptureJobId') AS id FROM hook_transcript_uploads u WHERE u.storage_state = 'consumed' AND (u.reserved_bytes > 0 OR NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = u.agent_id AND h.upload_id = u.id AND h.closed = 0)) AND EXISTS (SELECT 1 FROM transcript_capture_jobs j WHERE j.agent_id = u.agent_id AND j.id = json_extract(u.result_json,'$.transcriptCaptureJobId') AND j.status IN ('completed','dead')) LIMIT 16`,
 	).all();
 	return jobs.reduce((count, job) => count + settleCaptureUpload(db, job.agent_id, job.id), 0);
 }
@@ -448,7 +497,22 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 		).run(input.at);
 		return settleCompletedUploads(db);
 	}
-	if (input.action === "settle") return settleCompletedUploads(db);
+	if (input.action === "settle") {
+		if (input.idleBefore) {
+			const heads = prepareTypedStatement<{ agent_id: string; session_key: string }>(
+				db,
+				"SELECT h.agent_id,h.session_key FROM hook_transcript_heads h JOIN hook_transcript_uploads u ON u.id = h.upload_id AND u.agent_id = h.agent_id WHERE h.closed = 0 AND u.updated_at <= datetime(?) AND EXISTS (SELECT 1 FROM transcript_capture_jobs j WHERE j.agent_id = u.agent_id AND j.id = json_extract(u.result_json,'$.transcriptCaptureJobId') AND j.status IN ('completed','dead')) ORDER BY u.updated_at,u.id LIMIT 16",
+			).all(input.idleBefore);
+			for (const head of heads) {
+				markSessionTranscriptCompletedInTx(db, head.session_key, head.agent_id, new Date().toISOString());
+				db.prepare("UPDATE hook_transcript_heads SET closed = 1 WHERE agent_id = ? AND session_key = ?").run(
+					head.agent_id,
+					head.session_key,
+				);
+			}
+		}
+		return settleCompletedUploads(db);
+	}
 	if (input.action === "session-pending") {
 		return prepareTypedStatement<{ id: string }>(
 			db,

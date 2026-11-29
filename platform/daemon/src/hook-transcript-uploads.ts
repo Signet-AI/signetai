@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { TranscriptBaseMismatchError, TranscriptSessionClosedError } from "./transcript-capture-owner";
+import {
+	canonicalHookBase,
+	TranscriptBaseMismatchError,
+	TranscriptSessionClosedError,
+} from "./transcript-capture-owner";
 import { withWritePrincipal } from "@signet/core";
 import { admitWriteDestination } from "./auth/write-destination";
 import type { SessionEndResponse } from "./hooks";
@@ -283,9 +287,13 @@ async function purge(row: HookUploadRow, active: () => boolean): Promise<void> {
 		write,
 	);
 }
-export async function purgeExpiredHookUploads(): Promise<void> {
+export async function purgeExpiredHookUploads(options: { readonly idleTtlMs?: number } = {}): Promise<void> {
 	const deadline = Date.now() + 5000;
-	await dbOwnerCaptureTransition(await getDbOwner(), { action: "settle" }, { operation: "hooks.upload.settle" });
+	await dbOwnerCaptureTransition(
+		await getDbOwner(),
+		{ action: "settle", idleBefore: new Date(Date.now() - (options.idleTtlMs ?? 12 * 60 * 60 * 1000)).toISOString() },
+		{ operation: "hooks.upload.settle" },
+	);
 	await dbOwnerTransaction(
 		[
 			{
@@ -603,9 +611,9 @@ export async function readHookUploadTranscript(
 	jobId: string,
 	uploadId: string,
 ): Promise<{ raw: string; sha256: string; sizeBytes: number }> {
-	const row = await dbOwnerQuery<HookUploadRow>(
+	const row = await dbOwnerQuery<HookUploadRow & { readonly canonical_base: number }>(
 		{
-			sql: "SELECT * FROM hook_transcript_uploads WHERE id = ? AND agent_id = ? AND storage_state = 'consumed' AND json_extract(result_json,'$.transcriptCaptureJobId') = ?",
+			sql: "SELECT *,json_extract(result_json,'$.canonicalBase') AS canonical_base FROM hook_transcript_uploads WHERE id = ? AND agent_id = ? AND storage_state = 'consumed' AND json_extract(result_json,'$.transcriptCaptureJobId') = ?",
 			params: [uploadId, agentId, jobId],
 			result: "get",
 			readonly: true,
@@ -613,7 +621,7 @@ export async function readHookUploadTranscript(
 		read,
 	);
 	if (!row) throw new HookUploadMissing();
-	const size = row.snapshot_size ?? row.upload_size;
+	const size = row.canonical_base ? row.upload_size : (row.snapshot_size ?? row.upload_size);
 	if (size === null || size > HOOK_TRANSCRIPT_BYTES) throw new HookUploadMissing();
 	const scope = {
 		...hookUploadScope(row),
@@ -622,6 +630,21 @@ export async function readHookUploadTranscript(
 	};
 	const parts: Buffer[] = [];
 	const hash = createHash("sha256");
+	if (row.canonical_base) {
+		const stored = await dbOwnerQuery<{ content: string }>(
+			{
+				sql: "SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+				params: [agentId, row.session_key],
+				result: "get",
+				readonly: true,
+			},
+			read,
+		);
+		const base = stored ? canonicalHookBase(stored.content, row.base_offset, row.base_sha256) : null;
+		if (!base) throw new TranscriptBaseMismatchError();
+		parts.push(base);
+		hash.update(base);
+	}
 	for (let offset = 0; offset < size; ) {
 		const bytes = await hookUploadStaging.read(scope, offset, Math.min(65536, size - offset));
 		parts.push(bytes);
@@ -630,5 +653,5 @@ export async function readHookUploadTranscript(
 	}
 	const sha256 = hash.digest("hex");
 	if (sha256 !== (row.snapshot_sha256 ?? row.sha256)) throw new Error("Transcript upload checksum mismatch");
-	return { raw: Buffer.concat(parts).toString("utf8"), sha256, sizeBytes: size };
+	return { raw: Buffer.concat(parts).toString("utf8"), sha256, sizeBytes: row.snapshot_size ?? size };
 }

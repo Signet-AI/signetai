@@ -616,6 +616,13 @@ const MEMORY_IMPORT_POLL_MS = 30_000;
 const STALE_SESSION_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
 const ACP_DELIVERY_RECONCILIATION_INTERVAL_MS = 30_000;
 const STALE_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const HOOK_HEAD_IDLE_TTL_MS = Number(process.env.SIGNET_HOOK_HEAD_IDLE_TTL_MS ?? STALE_SESSION_TTL_MS);
+if (
+	!Number.isSafeInteger(HOOK_HEAD_IDLE_TTL_MS) ||
+	HOOK_HEAD_IDLE_TTL_MS < 1 ||
+	HOOK_HEAD_IDLE_TTL_MS > 7 * 24 * 60 * 60 * 1000
+)
+	throw new RangeError("SIGNET_HOOK_HEAD_IDLE_TTL_MS must be an integer from 1 through 604800000");
 const MEMORY_IMPORT_FILE_DELAY_MS = 50;
 let memoryImportTimer: ReturnType<typeof setInterval> | null = null;
 let staleSessionSweepTimer: ReturnType<typeof setInterval> | null = null;
@@ -1485,7 +1492,7 @@ function startStaleSessionSweeper(): void {
 	staleSessionSweepTimer = setInterval(() => {
 		void Promise.allSettled([
 			sweepStaleSessions({ staleOlderThanMs: STALE_SESSION_TTL_MS, limit: 10 }),
-			purgeExpiredHookUploads(),
+			purgeExpiredHookUploads({ idleTtlMs: HOOK_HEAD_IDLE_TTL_MS }),
 		]).then((results) => {
 			results.forEach((result, index) => {
 				if (result.status !== "rejected") return;
