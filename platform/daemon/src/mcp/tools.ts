@@ -1206,6 +1206,30 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 	);
 	registerMcpTool(
 		server,
+		"memory_recover",
+		{
+			title: "Recover Memory",
+			description: "Recover a soft-deleted memory within the retention window",
+			inputSchema: z.object({
+				id: z.string().describe("Memory ID to recover"),
+				reason: z.string().describe("Why this memory should be recovered"),
+				agent_id: z.string().optional().describe("Agent ID that owns the memory"),
+			}),
+			annotations: { readOnlyHint: false },
+		},
+		async ({ id, reason, agent_id }) => {
+			const path = memoryMutationPath(id, agent_id);
+			const [pathname, query] = path.split("?");
+			const result = await fetchDaemon<unknown>(baseUrl, `${pathname}/recover${query ? `?${query}` : ""}`, {
+				method: "POST",
+				body: { reason },
+			});
+			if (!result.ok) return errorResult(`Recover failed: ${result.error}`);
+			return textResult(result.data);
+		},
+	);
+	registerMcpTool(
+		server,
 		"memory_feedback",
 		{
 			title: "Rate Memory Relevance",

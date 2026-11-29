@@ -279,6 +279,14 @@ history tracking).
 
 **Daemon endpoint:** `PATCH /api/memory/:id`
 
+### memory_recover
+
+Recover a soft-deleted memory within the retention window. Requires `recover`
+permission. Accepts `id`, `reason`, and optional `agent_id`. Recovery uses the same
+daemon operation as the HTTP recovery route; in organization mode, a caller
+outside the memory's classification audience receives the same error as for a
+missing ID. Admin and compliance permissions do not bypass that audience.
+
 ### memory_forget
 
 Soft-delete a memory. The memory is not physically removed — it's marked

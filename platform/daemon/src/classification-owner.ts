@@ -535,7 +535,7 @@ function authorize(
 	if (!actor.compliance && !actor.local && target.kind !== "agent") {
 		const scope: ReadScope = {
 			reach: { kind: "all" },
-			...visibility(db, actor),
+			...classificationVisibilityInDb(db, actor),
 			projects: actor.allowedProjects,
 		};
 		if (
@@ -1285,7 +1285,7 @@ function executeJob(db: MigrationDb, jobId: string): unknown {
 		return { status: done ? "complete" : "running", updated: progress.updated };
 	});
 }
-function visibility(db: MigrationDb, subject: AudienceSubject) {
+export function classificationVisibilityInDb(db: MigrationDb, subject: AudienceSubject) {
 	if (subject.local) return { compartments: "all" as const };
 	if (subject.hostOperator) return { organizationMode: true, compartments: [] };
 	if (!subject.userId) throw new Error("unauthorized");
@@ -1451,7 +1451,7 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 			const scope: ReadScope = {
 				reach: { kind: "own", agentId: request.agentId },
 				projects: null,
-				...(request.actor?.legacy ? { compartments: [] } : visibility(db, subject)),
+				...(request.actor?.legacy ? { compartments: [] } : classificationVisibilityInDb(db, subject)),
 			};
 			const clause = readScopeSql("r", scope, { visibility: null, memory: null, session: null, source: "source_id" });
 			if (
@@ -1585,7 +1585,7 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 				: {}),
 		};
 	}
-	if (request.op === "visibility") return visibility(db, request.subject);
+	if (request.op === "visibility") return classificationVisibilityInDb(db, request.subject);
 	if (request.op === "readable") return request.subject.local ? "all" : readable(db, request.subject);
 	if (request.op === "record-error")
 		return transaction(db, () => {

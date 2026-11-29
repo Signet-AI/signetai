@@ -1,7 +1,9 @@
+import { organizationClaimedInDb } from "./auth/organization-store";
 import { auditAuthoredWriteInTx, requireWriteAuthor, type WriteAuthor } from "./auth/audit-owner";
 import { prepareTypedStatement, type WriteDb } from "./db-accessor";
 import { dreamingPassPartitionInDb, assertDreamingMutationLabelInDb } from "./classification-owner";
-import { compartmentForWrite } from "@signet/core";
+import { compartmentForWrite, readScopeSql, type ReadScope } from "@signet/core";
+import { classificationVisibilityInDb } from "./classification-owner";
 import {
 	evidenceCompartmentInTx,
 	memoryWriteDedupeSql,
@@ -66,6 +68,7 @@ export interface ModifyMemoryPatch {
 }
 
 export interface MutationContext {
+	readonly readScope?: ReadScope;
 	passId?: string;
 	author?: WriteAuthor;
 	actorType?: string;
@@ -342,16 +345,29 @@ export function txIngestEnvelope(db: WriteDb, mem: IngestEnvelope): string {
 	auditAuthoredWriteInTx(db, mem.author, "memory.created", "memory", mem.id, mem.agentId);
 	return mem.id;
 }
+function mutationReadPredicate(db: WriteDb, ctx: MutationContext | undefined) {
+	if (!ctx?.readScope) {
+		return { sql: ctx?.author?.userId && organizationClaimedInDb(db) ? " AND 0" : "", args: [] };
+	}
+	const userId = ctx.author?.userId;
+	const scope =
+		ctx.readScope.organizationMode && userId
+			? { ...ctx.readScope, ...classificationVisibilityInDb(db, { userId, groupIds: [], local: false }) }
+			: ctx.readScope;
+	return readScopeSql("memories", scope);
+}
+
 export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyMemoryTxResult {
+	const access = mutationReadPredicate(db, input.ctx);
 	const author = requireWriteAuthor(input.ctx?.author);
 	const existing = db
 		.prepare(
 			`SELECT id, content, type, tags, importance, pinned, version, is_deleted,
 			        agent_id, project, scope, visibility, memory_kind
 			 FROM memories
-			 WHERE id = ?`,
+			 WHERE id = ?${access.sql}`,
 		)
-		.get(input.memoryId) as MutableMemoryRow | undefined;
+		.get(input.memoryId, ...access.args) as MutableMemoryRow | undefined;
 
 	if (!existing) {
 		return { status: "not_found", memoryId: input.memoryId };
@@ -597,13 +613,14 @@ export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyM
 	};
 }
 export function txForgetMemory(db: WriteDb, input: ForgetMemoryTxInput): ForgetMemoryTxResult {
+	const access = mutationReadPredicate(db, input.ctx);
 	const existing = db
 		.prepare(
 			`SELECT id, content, pinned, version, is_deleted, agent_id
 			 FROM memories
-			 WHERE id = ?`,
+			 WHERE id = ?${access.sql}`,
 		)
-		.get(input.memoryId) as
+		.get(input.memoryId, ...access.args) as
 		| {
 				id: string;
 				content: string;
@@ -719,17 +736,17 @@ function normalizeMemoryScope(row: {
 }
 
 export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): SupersedeMemoryTxResult {
-	if (input.memoryId === input.supersededBy) {
+	const access = mutationReadPredicate(db, input.ctx);
+	if (!access.sql && input.memoryId === input.supersededBy) {
 		return { status: "self_supersede", memoryId: input.memoryId, supersededBy: input.supersededBy };
 	}
-
 	const existing = db
 		.prepare(
 			`SELECT id, content, version, is_deleted, superseded_by, agent_id, project, scope, visibility
 			 FROM memories
-			 WHERE id = ?`,
+			 WHERE id = ?${access.sql}`,
 		)
-		.get(input.memoryId) as
+		.get(input.memoryId, ...access.args) as
 		| {
 				id: string;
 				content: string;
@@ -743,6 +760,29 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 		  }
 		| undefined;
 	if (!existing) return { status: "not_found", memoryId: input.memoryId };
+	const selectTarget = () =>
+		db
+			.prepare(
+				`SELECT id, is_deleted, agent_id, project, scope, visibility
+			 FROM memories
+			 WHERE id = ?${access.sql}`,
+			)
+			.get(input.supersededBy, ...access.args) as
+			| {
+					id: string;
+					is_deleted: number;
+					agent_id: string | null;
+					project: string | null;
+					scope: string | null;
+					visibility: string | null;
+			  }
+			| undefined;
+	const scopedTarget = access.sql ? selectTarget() : undefined;
+	if (access.sql && !scopedTarget)
+		return { status: "target_not_found", memoryId: input.memoryId, supersededBy: input.supersededBy };
+	if (input.memoryId === input.supersededBy) {
+		return { status: "self_supersede", memoryId: input.memoryId, supersededBy: input.supersededBy };
+	}
 	if (existing.is_deleted === 1) {
 		return { status: "deleted", memoryId: input.memoryId, currentVersion: existing.version };
 	}
@@ -765,22 +805,7 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 		};
 	}
 
-	const target = db
-		.prepare(
-			`SELECT id, is_deleted, agent_id, project, scope, visibility
-			 FROM memories
-			 WHERE id = ?`,
-		)
-		.get(input.supersededBy) as
-		| {
-				id: string;
-				is_deleted: number;
-				agent_id: string | null;
-				project: string | null;
-				scope: string | null;
-				visibility: string | null;
-		  }
-		| undefined;
+	const target = scopedTarget ?? selectTarget();
 	if (!target) return { status: "target_not_found", memoryId: input.memoryId, supersededBy: input.supersededBy };
 	if (target.is_deleted === 1)
 		return { status: "target_deleted", memoryId: input.memoryId, supersededBy: input.supersededBy };
@@ -837,6 +862,7 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 	};
 }
 export function txRecoverMemory(db: WriteDb, input: RecoverMemoryTxInput): RecoverMemoryTxResult {
+	const access = mutationReadPredicate(db, input.ctx);
 	const existing = prepareTypedStatement<{
 		id: string;
 		content: string;
@@ -844,7 +870,10 @@ export function txRecoverMemory(db: WriteDb, input: RecoverMemoryTxInput): Recov
 		is_deleted: number;
 		deleted_at: string | null;
 		agent_id: string | null;
-	}>(db, "SELECT id,content,version,is_deleted,deleted_at,agent_id FROM memories WHERE id = ?").get(input.memoryId);
+	}>(db, `SELECT id,content,version,is_deleted,deleted_at,agent_id FROM memories WHERE id = ?${access.sql}`).get(
+		input.memoryId,
+		...access.args,
+	);
 
 	if (!existing) {
 		return { status: "not_found", memoryId: input.memoryId };

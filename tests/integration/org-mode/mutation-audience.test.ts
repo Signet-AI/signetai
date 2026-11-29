@@ -1,0 +1,288 @@
+import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { join } from "node:path";
+import { OrgDaemon } from "./daemon";
+import { Fixture } from "./fixture";
+import { record, request, success, text, type Credential } from "./http";
+
+for (const verb of ["patch", "delete", "modify", "recover"] as const) {
+	test(`non-audience ${verb} treats HR evidence as absent`, async () => {
+		const daemon = await OrgDaemon.create();
+		try {
+			const fixture = await Fixture.create(daemon, "single", false);
+			const memoryId = await fixture.remember(fixture.user("carol"), `HR mutation ${verb}`, true);
+			if (verb === "recover")
+				success(
+					await request(daemon.origin, `/api/memory/${memoryId}`, fixture.user("carol").session, "DELETE", {
+						reason: "prepare recovery",
+					}),
+					"delete HR evidence",
+				);
+			const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+			try {
+				const before = db.query("SELECT * FROM memories WHERE id=?").get(memoryId);
+				const response = await request(
+					daemon.origin,
+					verb === "modify" ? "/api/memory/modify" : `/api/memory/${memoryId}${verb === "recover" ? "/recover" : ""}`,
+					fixture.user("alice").session,
+					verb === "patch" ? "PATCH" : verb === "delete" ? "DELETE" : "POST",
+					verb === "modify"
+						? { reason: "unauthorized", patches: [{ id: memoryId, tags: "hijacked" }] }
+						: {
+								reason: "unauthorized",
+								...(verb === "patch" ? { tags: "hijacked", importance: 0.01, pinned: true } : {}),
+							},
+				);
+				if (verb === "modify") {
+					expect(record(response.body).updated).toBe(0);
+					expect(record(response.body).results).toEqual([{ id: memoryId, status: "not_found", error: "Not found" }]);
+				} else {
+					expect(response.status, JSON.stringify(response.body)).toBe(404);
+					expect(response.body).toEqual({ id: memoryId, status: "not_found", error: "Not found" });
+				}
+				expect(db.query("SELECT * FROM memories WHERE id=?").get(memoryId)).toEqual(before);
+			} finally {
+				db.close();
+			}
+		} finally {
+			await daemon.dispose();
+		}
+	}, 120_000);
+}
+
+interface MutationProbe {
+	readonly name: string;
+	readonly path: string;
+	readonly method: string;
+	readonly body?: object;
+}
+async function rawProbe(origin: string, credential: Credential, probe: MutationProbe) {
+	const headers = new Headers({ accept: "application/json, text/event-stream", "content-type": "application/json" });
+	if (credential.bearer) headers.set("authorization", `Bearer ${credential.bearer}`);
+	if (credential.cookie) headers.set("cookie", credential.cookie);
+	if (credential.csrf) headers.set("x-signet-csrf", credential.csrf);
+	const response = await fetch(`${origin}${probe.path}`, {
+		method: probe.method,
+		headers,
+		body: probe.body ? JSON.stringify(probe.body) : undefined,
+		signal: AbortSignal.timeout(30_000),
+	});
+	return { status: response.status, raw: await response.text() };
+}
+async function mutationKey(fixture: Fixture, credential: Credential, agentId = "default", admin = false) {
+	const key = success(
+		await request(fixture.daemon.origin, "/api/auth/api-keys", credential, "POST", {
+			name: "mutation parity",
+			agentId,
+			permissions: ["recall", "remember", "modify", "forget", "recover", ...(admin ? ["admin"] : [])],
+			expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+		}),
+		"create mutation key",
+	);
+	return { bearer: text(key.secret) };
+}
+
+test.each([false, true])(
+	"A14 mutations are byte-identical with hidden evidence and with the same id absent (deleted=%s)",
+	async (deleted) => {
+		const daemon = await OrgDaemon.create();
+		try {
+			const fixture = await Fixture.create(daemon, "single", false);
+			const memoryId = await fixture.remember(fixture.user("carol"), "HR mutation parity evidence", true);
+			if (deleted)
+				success(
+					await request(daemon.origin, `/api/memory/${memoryId}`, fixture.user("carol").session, "DELETE", {
+						reason: "prepare deleted parity",
+					}),
+					"prepare deleted parity",
+				);
+			const targetId = await fixture.remember(fixture.user("alice"), "Public supersede target");
+			const otherAgent = text(
+				success(
+					await request(daemon.origin, "/api/agents", fixture.admin, "POST", {
+						name: "mutation-isolated",
+						kind: "personal",
+					}),
+					"create separate agent",
+				).agentId,
+			);
+			const credentials = [
+				{ name: "member", credential: fixture.user("alice").session },
+				{ name: "admin with reach", credential: fixture.admin },
+				{ name: "admin without reach", credential: await mutationKey(fixture, fixture.admin, otherAgent, true) },
+				{ name: "agent key", credential: await mutationKey(fixture, fixture.user("alice").session) },
+				{ name: "compliance", credential: fixture.user("cora").session },
+			];
+			const reason = "mutation parity";
+			const probes: MutationProbe[] = [
+				...[
+					{ tags: "unauthorized" },
+					{ pinned: true },
+					{ importance: 0.01 },
+					{ content: "immutable content probe" },
+					{ type: "decision" },
+					{ tags: "stale", if_version: 999 },
+				].map((patch, index) => ({
+					name: `PATCH ${index}`,
+					path: `/api/memory/${memoryId}`,
+					method: "PATCH",
+					body: { ...patch, reason },
+				})),
+				{ name: "DELETE", path: `/api/memory/${memoryId}`, method: "DELETE", body: { reason } },
+				{ name: "DELETE stale", path: `/api/memory/${memoryId}`, method: "DELETE", body: { reason, if_version: 999 } },
+				{ name: "recover", path: `/api/memory/${memoryId}/recover`, method: "POST", body: { reason } },
+				{
+					name: "recover stale",
+					path: `/api/memory/${memoryId}/recover`,
+					method: "POST",
+					body: { reason, if_version: 999 },
+				},
+				{ name: "tombstone", path: `/api/memories/${memoryId}/tombstone`, method: "POST", body: { reason } },
+				{
+					name: "supersede hidden source",
+					path: `/api/memories/${memoryId}/supersede`,
+					method: "POST",
+					body: { reason, superseded_by: targetId },
+				},
+				{
+					name: "supersede hidden target",
+					path: `/api/memories/${targetId}/supersede`,
+					method: "POST",
+					body: { reason, superseded_by: memoryId },
+				},
+				{
+					name: "batch modify",
+					path: "/api/memory/modify",
+					method: "POST",
+					body: { reason, patches: [{ id: memoryId, tags: "unauthorized", if_version: 999 }] },
+				},
+				...(["preview", "execute"] as const).map((mode) => ({
+					name: `batch forget ${mode}`,
+					path: "/api/memory/forget",
+					method: "POST",
+					body: { reason, mode, ids: [memoryId] },
+				})),
+				...(["", "/history", "/lineage"] as const).map((suffix) => ({
+					name: `read ${suffix}`,
+					path: `/api/memory/${memoryId}${suffix}`,
+					method: "GET",
+				})),
+				{
+					name: "remember supersedes",
+					path: "/api/memory/remember",
+					method: "POST",
+					body: { content: "replacement evidence", supersedes: memoryId, reason },
+				},
+				...(["memory_modify", "memory_forget", "memory_recover"] as const).map((name) => ({
+					name,
+					path: "/mcp?agentId=default",
+					method: "POST",
+					body: {
+						jsonrpc: "2.0",
+						id: 1,
+						method: "tools/call",
+						params: {
+							name,
+							arguments: { id: memoryId, reason, ...(name === "memory_modify" ? { tags: "unauthorized" } : {}) },
+						},
+					},
+				})),
+			];
+			const observations: {
+				credential: Credential;
+				probe: MutationProbe;
+				result: { status: number; raw: string };
+				label: string;
+			}[] = [];
+			for (const { name, credential } of credentials) {
+				for (const probe of probes) {
+					const result = await rawProbe(daemon.origin, credential, probe);
+					expect(result.status, `${name}: ${probe.name}: ${result.raw}`).toBeLessThan(500);
+					if (probe.name.startsWith("memory_"))
+						expect(result.raw, `${name}: ${probe.name}`).toMatch(/isError|agent_binding_conflict/);
+					else if (probe.name === "batch modify" && result.status === 200) expect(result.raw).toContain("not_found");
+					else if (probe.name.startsWith("batch forget") && result.status === 200)
+						expect(JSON.parse(result.raw).results).toEqual([{ id: memoryId, status: "not_found" }]);
+					else expect(result.status, `${name}: ${probe.name}: ${result.raw}`).toBeGreaterThanOrEqual(400);
+					observations.push({ credential, probe, result, label: `${name}: ${probe.name}` });
+				}
+			}
+			await daemon.stop();
+			const db = new Database(join(daemon.workspace, "data/signet.db"));
+			try {
+				expect(db.query("SELECT version,is_deleted,tags FROM memories WHERE id=?").get(memoryId)).toEqual({
+					version: deleted ? 2 : 1,
+					is_deleted: deleted ? 1 : 0,
+					tags: null,
+				});
+				db.exec("PRAGMA foreign_keys=OFF");
+				db.query("DELETE FROM memories WHERE id=?").run(memoryId);
+			} finally {
+				db.close();
+			}
+			await daemon.start();
+			for (const observation of observations)
+				expect(await rawProbe(daemon.origin, observation.credential, observation.probe), observation.label).toEqual(
+					observation.result,
+				);
+		} finally {
+			await daemon.dispose();
+		}
+	},
+	120_000,
+);
+
+test("HR audience writes preserve the original author and classification", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.create(daemon, "single", false);
+		const carol = fixture.user("carol");
+		const memoryId = await fixture.remember(carol, "Allowed HR mutation evidence", true);
+		const targetId = await fixture.remember(carol, "Allowed HR replacement", true);
+		const writer = await mutationKey(fixture, fixture.user("audra").session);
+		const reason = "allowed mutation";
+		const beforeDb = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			const provenance = beforeDb.query("SELECT author_user_id,compartment_id FROM memories WHERE id=?").get(memoryId);
+			for (const patch of [{ tags: "allowed" }, { importance: 0.2 }, { pinned: true }, { pinned: false }])
+				success(
+					await request(daemon.origin, `/api/memory/${memoryId}`, writer, "PATCH", { reason, ...patch }),
+					"allowed patch",
+				);
+			for (const name of ["memory_modify", "memory_forget", "memory_recover"]) {
+				const reply = await request(daemon.origin, "/mcp?agentId=default", writer, "POST", {
+					jsonrpc: "2.0",
+					id: 2,
+					method: "tools/call",
+					params: {
+						name,
+						arguments: { id: memoryId, reason, ...(name === "memory_modify" ? { tags: "mcp-allowed" } : {}) },
+					},
+				});
+				expect(reply.status).toBe(200);
+				expect(JSON.stringify(reply.body)).not.toContain('"isError":true');
+				expect(JSON.stringify(reply.body)).toContain(
+					name === "memory_modify" ? "updated" : name === "memory_forget" ? "deleted" : "recovered",
+				);
+			}
+			success(
+				await request(daemon.origin, `/api/memories/${memoryId}/supersede`, writer, "POST", {
+					reason,
+					superseded_by: targetId,
+				}),
+				"allowed supersede",
+			);
+			expect(beforeDb.query("SELECT author_user_id,compartment_id FROM memories WHERE id=?").get(memoryId)).toEqual(
+				provenance,
+			);
+			expect(record(provenance).author_user_id).toBe(carol.id);
+			expect(
+				beforeDb.query("SELECT tags,importance,pinned,is_deleted,superseded_by FROM memories WHERE id=?").get(memoryId),
+			).toEqual({ tags: "mcp-allowed", importance: 0.2, pinned: 0, is_deleted: 0, superseded_by: targetId });
+		} finally {
+			beforeDb.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 120_000);
