@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { TranscriptBaseMismatchError } from "./transcript-capture-owner";
+import { TranscriptBaseMismatchError, TranscriptSessionClosedError } from "./transcript-capture-owner";
 import { withWritePrincipal } from "@signet/core";
 import { admitWriteDestination } from "./auth/write-destination";
 import type { SessionEndResponse } from "./hooks";
@@ -423,17 +423,24 @@ export async function createHookUpload(
 		if (receipt.agent_id !== agentId || receipt.size_bytes !== input.totalBytes) throw new HookUploadMissing();
 		return { id: receipt.id, upload_offset: receipt.size_bytes };
 	}
-	const head = await dbOwnerQuery<{ size_bytes: number; sha256: string; principal_id: string; harness: string }>(
+	const head = await dbOwnerQuery<{
+		size_bytes: number;
+		sha256: string;
+		principal_id: string;
+		harness: string;
+		closed: number;
+	}>(
 		{
-			sql: "SELECT size_bytes,sha256,principal_id,harness FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
-			params: [agentId, input.sessionKey],
+			sql: "SELECT size_bytes,sha256,principal_id,harness,closed FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ? UNION ALL SELECT 0 AS size_bytes,'' AS sha256,'' AS principal_id,'' AS harness,1 AS closed FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND completed_at IS NOT NULL ORDER BY closed DESC LIMIT 1",
+			params: [agentId, input.sessionKey, agentId, input.sessionKey],
 			result: "get",
 			readonly: true,
 		},
 		read,
 	);
+	if (boundary === "turn" && head?.closed) throw new TranscriptSessionClosedError();
 	if (
-		(head && (head.principal_id !== principalId(principal) || head.harness !== input.harness)) ||
+		(head && !head.closed && (head.principal_id !== principalId(principal) || head.harness !== input.harness)) ||
 		(baseOffset > 0 && (!head || head.size_bytes !== baseOffset || head.sha256 !== baseSha256)) ||
 		(baseOffset === 0 && baseSha256 !== createHash("sha256").digest("hex"))
 	)
@@ -547,6 +554,7 @@ export function hookUploadResult(row: { readonly result_json: unknown }): Sessio
 		typeof result.queued !== "boolean"
 	)
 		throw new Error("Invalid upload receipt");
+	if ("reason" in result && result.reason === "session_closed") throw new TranscriptSessionClosedError();
 	if ("reason" in result && result.reason === "transcript_base_mismatch") throw new TranscriptBaseMismatchError();
 	if ("reason" in result && result.reason === "upload_checksum_mismatch") throw new HookUploadChecksumMismatch();
 	if (!result.queued)

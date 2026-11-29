@@ -195,6 +195,42 @@ test("A21 rejects phantom bases at declaration without reserving capacity", asyn
 	}
 }, 180_000);
 
+test("A21 refuses late turns after the final evidence commits", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const content = "User: final evidence\nAssistant: preserved";
+		success(
+			await snapshot(daemon, user.connector, user.agentId, "closed-session", "final", "", content),
+			"final snapshot",
+		);
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/closed-session/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				return response.status === 200 && record(response.body).completedAt !== null;
+			},
+			"final evidence committed",
+			60_000,
+		);
+		const late = await snapshot(daemon, user.connector, user.agentId, "closed-session", "turn", "", "User: late\n");
+		assert.equal(late.status, 409);
+		assert.equal(record(late.body).reason, "session_closed");
+		const response = await request(
+			daemon.origin,
+			`/api/sessions/closed-session/transcript?agent_id=${user.agentId}`,
+			user.session,
+		);
+		assert.equal(record(response.body).content, content);
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
 test("A21 replaces a rewritten transcript after a base mismatch", async () => {
 	const daemon = await OrgDaemon.create();
 	try {
