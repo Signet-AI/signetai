@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { test, expect } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -99,3 +100,65 @@ test("one bounded owner request merges admitted keyword shards without hidden BM
 		rmSync(ws, { recursive: true, force: true });
 	}
 });
+for (const restart of [false, true])
+	test(`owner repairs a partition after a transient failure without another write, restart=${restart}`, async () => {
+		const ws = mkdtempSync(join(tmpdir(), "keyword-retry-"));
+		const previous = process.env.SIGNET_PATH;
+		process.env.SIGNET_PATH = ws;
+		let external: Database | undefined;
+		try {
+			mkdirSync(join(ws, "memory"));
+			writeFileSync(join(ws, "agent.yaml"), "name: RepairOwner\nembedding:\n  provider: none\n");
+			const path = join(ws, "memory/memories.db");
+			initDbAccessor(path);
+			const owner = await getDbOwner();
+			await repairFtsAdmissionThroughOwner(owner);
+			await owner.submit(
+				{
+					kind: "query",
+					statement: {
+						sql: "CREATE TRIGGER block_partition_repair BEFORE DELETE ON fts_shard_dirty BEGIN SELECT RAISE(ABORT,'transient_repair_failure'); END",
+						result: "run",
+						readonly: false,
+					},
+				},
+				{ operation: "test.block-repair", lane: "write", deadlineMs: 5000, estimatedWorkUnits: 1 },
+			).result;
+			await owner.submit(
+				{
+					kind: "query",
+					statement: {
+						sql: "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<150) INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by) SELECT 'bulk-'||x,'alpha test','fact','default','2020','2020','test' FROM n",
+						result: "run",
+						readonly: false,
+					},
+				},
+				{ operation: "test.bulk-write", lane: "write", deadlineMs: 5000, estimatedWorkUnits: 100 },
+			).result;
+			external = new Database(path);
+			await Bun.sleep(150);
+			expect(external.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 1 });
+			if (restart) {
+				await closeDbAccessor();
+				initDbAccessor(path);
+				await getDbOwner();
+			}
+			external.exec("DROP TRIGGER block_partition_repair");
+			const until = Date.now() + 2500;
+			while (
+				Date.now() < until &&
+				external.query<{ n: number }, []>("SELECT count(*) n FROM fts_shard_pending").get()?.n !== 0
+			)
+				await Bun.sleep(25);
+			expect(external.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 0 });
+			expect(external.query("SELECT count(*) n FROM fts_shard_members WHERE base='memories_fts'").get()).toEqual({
+				n: 150,
+			});
+		} finally {
+			external?.close();
+			await closeDbAccessor();
+			if (previous === undefined) delete process.env.SIGNET_PATH;
+			else process.env.SIGNET_PATH = previous;
+			rmSync(ws, { recursive: true, force: true });
+		}
+	});
