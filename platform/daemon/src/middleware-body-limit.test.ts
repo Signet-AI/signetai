@@ -2,6 +2,16 @@ import { expect, test } from "bun:test";
 import { Hono } from "hono";
 import { createSignetHttpServer } from "./http-server";
 import { registerGlobalMiddleware } from "./middleware";
+test("unhandled shard repair is retryable HTTP unavailability", async () => {
+	const app = new Hono();
+	registerGlobalMiddleware(app);
+	app.get("/api/test", () => {
+		throw new Error("fts_shard_repair_pending");
+	});
+	const response = await app.request("http://signet.test/api/test");
+	expect(response.status).toBe(503);
+	expect(await response.json()).toMatchObject({ reason: "fts_shard_repair_pending", retryable: true });
+});
 test("HTTP bodies are bounded without draining streamed transcript uploads", async () => {
 	const NativeResponse = globalThis.Response;
 	const app = new Hono();

@@ -3,6 +3,8 @@ import { ownerRequestProfiling } from "./db-request-profile";
 import { isIP } from "node:net";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { HTTPException } from "hono/http-exception";
+import { ftsRepairPendingResponse } from "./fts-read-status";
 import { cors } from "hono/cors";
 import { isAuthOpenPath } from "./auth";
 import { organizationReadRequest } from "./auth/agent-access";
@@ -31,6 +33,13 @@ function isForeignBrowserWrite(c: Context): boolean {
 }
 
 export function registerGlobalMiddleware(app: Hono): void {
+	app.onError((error, context) => {
+		const pending = ftsRepairPendingResponse(error, context);
+		if (pending) return pending;
+		if (error instanceof HTTPException) return error.getResponse();
+		logger.error("daemon", "HTTP request failed", error);
+		return context.text("Internal Server Error", 500);
+	});
 	app.use("*", ownerRequestProfiling(process.env.SIGNET_DB_PROFILE === "1"));
 	app.use(
 		"*",

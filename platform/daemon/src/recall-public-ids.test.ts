@@ -210,6 +210,26 @@ test("public recall ids and payloads do not change when hidden artifacts precede
 	expect(hidden.recall).toBe(empty.recall);
 }, 60000);
 
+test("pending FTS repair is retryable without exposing stale public results", async () => {
+	seedWorld("world-repair-pending", 3);
+	try {
+		await repairFtsAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()));
+		getSyncDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"UPDATE fts_shard_repairs SET active_generation=0,phase='pending' WHERE base IN ('memories_fts','memory_artifacts_fts')",
+			).run();
+		});
+		const app = appFor(readerPrincipal("alice"));
+		for (const path of ["/api/memory/search?q=Zephyr&agentId=default", "/memory/search?q=Zephyr&agentId=default"]) {
+			const response = await app.request(`http://signet.test${path}`);
+			expect(response.status).toBe(503);
+			expect(await response.json()).toMatchObject({ reason: "fts_shard_repair_pending", retryable: true });
+		}
+	} finally {
+		await closeDbAccessor();
+	}
+});
+
 test("telemetry keeps artifact labels for stable and legacy native artifact ids", async () => {
 	if (process.env.SIGNET_PUBLIC_IDS_TEST_ROOT === undefined) {
 		const directory = mkdtempSync(join(tmpdir(), "signet-public-ids-telemetry-"));

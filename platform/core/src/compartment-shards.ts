@@ -1430,8 +1430,25 @@ export function prepareFtsAdmissionWriter(db: MigrationDb): void {
 		);
 }
 export function synchronizeFtsAdmissionWritesInTx(db: MigrationDb): void {
-	const rows = db.prepare("SELECT base,rowid FROM fts_shard_dirty ORDER BY base,rowid LIMIT 101").all();
-	if (rows.length > 100) throw new Error("fts_write_admission_limit");
+	const rows = db
+		.prepare(
+			"SELECT d.base,d.rowid FROM fts_shard_repairs r CROSS JOIN fts_shard_dirty d WHERE r.active_generation>0 AND d.base=r.base LIMIT 101",
+		)
+		.all();
+	if (rows.length > 100) {
+		if (
+			db
+				.prepare(
+					"SELECT 1 FROM fts_shard_repairs r WHERE r.job_id IS NOT NULL AND EXISTS(SELECT 1 FROM fts_shard_dirty d WHERE d.base=r.base) LIMIT 1",
+				)
+				.get()
+		)
+			throw new Error("fts_write_admission_limit");
+		db.prepare(
+			"UPDATE fts_shard_repairs SET phase='pending',active_generation=0,building_generation=NULL,cursor=0,partition_cursor=0 WHERE active_generation>0 AND job_id IS NULL AND EXISTS(SELECT 1 FROM fts_shard_dirty d WHERE d.base=fts_shard_repairs.base)",
+		).run();
+		return;
+	}
 	const deadline = performance.now() + 100;
 	for (const row of rows) {
 		if (performance.now() >= deadline) throw new Error("fts_write_admission_deadline");
@@ -1705,9 +1722,30 @@ export function repairFtsAdmissionStepInTx(
 	limit = 100,
 	deadline = performance.now() + 100,
 ): { phase: string; updated: number } {
-	const state = db.prepare("SELECT phase,job_id,source_root FROM fts_shard_repairs WHERE base=?").get(base);
+	const state = db
+		.prepare(
+			"SELECT phase,job_id,source_root,active_generation,building_generation FROM fts_shard_repairs WHERE base=?",
+		)
+		.get(base);
 	if (!state || state.source_root === null) return { phase: "unavailable", updated: 0 };
 	if (state.job_id !== null) return { phase: "busy", updated: 0 };
+	if (state.active_generation === 0 && typeof state.building_generation === "number") {
+		const rows = db.prepare("SELECT rowid FROM fts_shard_dirty WHERE base=? ORDER BY rowid LIMIT ?").all(base, limit);
+		let updated = 0;
+		for (const row of rows) {
+			if (performance.now() >= deadline) break;
+			if (typeof row.rowid !== "number") throw new Error("invalid_fts_dirty_row");
+			moveFtsMember(db, base, state.building_generation, row.rowid, true);
+			db.prepare("DELETE FROM fts_shard_dirty WHERE base=? AND rowid=?").run(base, row.rowid);
+			updated++;
+		}
+		if (rows.length) {
+			const phase = state.phase === "copying" ? "copying" : "verify";
+			if (phase === "verify")
+				db.prepare("UPDATE fts_shard_repairs SET phase='verify',cursor=0,partition_cursor=0 WHERE base=?").run(base);
+			return { phase, updated };
+		}
+	}
 	if (state.phase === "ready") {
 		const updated = cleanupFtsAdmissionInTx(db, base, limit, deadline);
 		return { phase: updated > 0 ? "copying" : "ready", updated };

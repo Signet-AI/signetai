@@ -14,6 +14,7 @@ import {
 	vectorSearchWithMetadata,
 } from "@signet/core";
 import type { Context, Hono, MiddlewareHandler } from "hono";
+import { ftsRepairPendingResponse } from "../fts-read-status";
 import { stream } from "hono/streaming";
 import { ensureAgentRegistered, getAgentScope, resolveDaemonAgentId } from "../agent-id";
 import { resolveHookReadScope, resolvePrincipalReadScope } from "../hook-read-scope";
@@ -1368,7 +1369,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
 			if (isOwnerResultTooLarge(e)) return c.json({ results: [], error: RESULT_TOO_LARGE_ERROR }, 413);
 			logger.error("memory", "Error searching memories", e as Error);
-			return c.json({ results: [], error: "Search failed" }, 500);
+			return ftsRepairPendingResponse(e, c) ?? c.json({ results: [], error: "Search failed" }, 500);
 		}
 	});
 	app.post("/api/memory/codex-native-note", async (c) => {
@@ -2195,7 +2196,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					503,
 				);
 			}
-			return c.json({ error: "Recall failed", results: [] }, recallFailureStatus(e));
+			return ftsRepairPendingResponse(e, c) ?? c.json({ error: "Recall failed", results: [] }, recallFailureStatus(e));
 		}
 	});
 	app.get("/api/memory/:id", async (c) => {
@@ -3424,7 +3425,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					503,
 				);
 			}
-			return c.json({ error: "Recall failed", results: [] }, recallFailureStatus(e));
+			return ftsRepairPendingResponse(e, c) ?? c.json({ error: "Recall failed", results: [] }, recallFailureStatus(e));
 		}
 	});
 	app.get("/memory/similar", async (c) => {

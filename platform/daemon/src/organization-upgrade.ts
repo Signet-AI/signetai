@@ -43,15 +43,15 @@ export async function controlOrganizationUpgrade(
 		.strict()
 		.parse(input);
 	const result = await organizationUpgrade(p, { action, jobId, ...data });
-	if (action === "confirm" || action === "resume") dispatchUpgrade();
+	if (action === "confirm" || action === "resume") requestOrganizationUpgradeContinuation();
 	return result;
 }
 
 let running: Promise<void> | null = null;
 let controller: AbortController | null = null;
-let paused = false;
+let paused = true;
 let requested = false;
-function dispatchUpgrade(): void {
+export function requestOrganizationUpgradeContinuation(): void {
 	requested = true;
 	if (paused || running) return;
 	const abort = new AbortController();
@@ -64,20 +64,24 @@ function dispatchUpgrade(): void {
 		.finally(() => {
 			running = null;
 			if (controller === abort) controller = null;
-			if (requested && !paused) dispatchUpgrade();
+			if (requested && !paused) requestOrganizationUpgradeContinuation();
 		});
 }
 async function runUpgrades(signal: AbortSignal): Promise<void> {
-	await repairFtsAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()), signal);
 	while (!signal.aborted) {
 		requested = false;
+		await repairFtsAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()), signal);
 		const pending = await operatorRequest<readonly { id: string }[]>({
 			op: "organization-upgrade",
 			actor: null,
 			command: { action: "recover" },
 		});
 		const job = pending[0];
-		if (!job || signal.aborted) return;
+		if (signal.aborted) return;
+		if (!job) {
+			if (requested) continue;
+			return;
+		}
 		let status = "running";
 		while (status === "running" && !signal.aborted) {
 			const result = await operatorRequest<UpgradeView>({
@@ -92,7 +96,7 @@ async function runUpgrades(signal: AbortSignal): Promise<void> {
 }
 export function startOrganizationUpgradeRuntime(): void {
 	paused = false;
-	dispatchUpgrade();
+	requestOrganizationUpgradeContinuation();
 }
 export function pauseOrganizationUpgradeRuntime(): void {
 	paused = true;

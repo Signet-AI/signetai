@@ -4,6 +4,7 @@ import { recordAuthObservation } from "./observations";
 import { publishSetupToken, removeSetupToken } from "./setup-token-file";
 import { createHash, pbkdf2, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { requestOrganizationUpgradeContinuation } from "../organization-upgrade";
 import type { DbOwnerStatement } from "../db-owner-protocol";
 import { prepareTypedStatement, type ReadDb } from "../db-accessor";
 import { dbOwnerQuery, dbOwnerTransaction, ownerStatement } from "../db-owner-runtime";
@@ -43,7 +44,13 @@ export async function organizationWrite(
 	conflict?: 401 | 409 | 429,
 ): Promise<readonly unknown[]> {
 	try {
-		return await dbOwnerTransaction(statements, { operation: "organization.write", lane: "write", deadlineMs: 30_000 });
+		const results = await dbOwnerTransaction(statements, {
+			operation: "organization.write",
+			lane: "write",
+			deadlineMs: 30_000,
+		});
+		requestOrganizationUpgradeContinuation();
+		return results;
 	} catch (error) {
 		if (conflict && error instanceof Error && error.message === "DB owner transaction precondition changed zero rows")
 			throw new IdentityError(

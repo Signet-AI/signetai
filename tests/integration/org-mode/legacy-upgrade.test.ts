@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { admittedFtsShardTables } from "../../../platform/core/src/compartment-shards";
 import { join } from "node:path";
 import { repo } from "./daemon";
 import { legacyUpgradeFixture, legacyUpgradeSnapshot } from "./legacy-upgrade-fixture";
@@ -10,6 +12,40 @@ test("real legacy upgrade preserves evidence and resumes committed ownership and
 	try {
 		const call = (path: string, method = "GET", body?: object) =>
 			request(daemon.origin, path, fixture.admin, method, body);
+		const administrator = text(record(success(await call("/api/auth/whoami"), "claimed identity").user).id);
+		await until(async () => {
+			const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+			try {
+				if (
+					db.query<{ phase: string }, []>("SELECT phase FROM fts_shard_repairs WHERE base='entities_fts'").get()
+						?.phase !== "ready"
+				)
+					return false;
+				const shards = admittedFtsShardTables(db, "entities_fts", {
+					organizationMode: true,
+					reach: { kind: "own", agentId: "legacy-user" },
+					compartments: [],
+					projects: null,
+					inFlightUserId: administrator,
+				});
+				return shards.some((table) =>
+					db
+						.query(
+							`SELECT 1 FROM ${table} JOIN entities e ON e.rowid=${table}.rowid WHERE ${table} MATCH 'admin' AND e.person_user_id=?`,
+						)
+						.get(administrator),
+				);
+			} finally {
+				db.close();
+			}
+		}, "claimed person keyword search converges through bounded repair");
+		const searched = success(
+			await call("/api/memory/search?q=Existing&agentId=legacy-user"),
+			"claimed workspace search",
+		);
+		expect(Array.isArray(searched.results) && searched.results.some((row) => record(row).id === "legacy-public")).toBe(
+			true,
+		);
 		const before = await legacyUpgradeSnapshot(daemon);
 		expect(before.evidence).toHaveLength(3);
 		expect(before.assignments.length).toBeGreaterThan(0);

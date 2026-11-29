@@ -1,5 +1,8 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
 	admittedFtsShardTables,
 	withFtsAdmissionWrites,
@@ -17,8 +20,8 @@ import { up } from "./migrations/188-fts-admission-shards";
 import type { ReadScope } from "./read-scope";
 import { keywordSearch } from "./search";
 
-function fixture() {
-	const raw = new Database(":memory:");
+function fixture(path = ":memory:") {
+	const raw = new Database(path);
 	raw.exec(
 		"CREATE TABLE memories(id TEXT PRIMARY KEY,content TEXT,agent_id TEXT,visibility TEXT,project TEXT,compartment_id INTEGER,source_id TEXT);CREATE VIRTUAL TABLE memories_fts USING fts5(content,content='memories',content_rowid='rowid',tokenize='porter unicode61');CREATE TABLE agents(id TEXT PRIMARY KEY,archived_at TEXT,policy_group TEXT);INSERT INTO agents(id) VALUES('alice'),('bob');CREATE TABLE org_jobs(id TEXT PRIMARY KEY,kind TEXT,status TEXT,params_json TEXT);CREATE TABLE classification_assignments(target_kind TEXT,target_id TEXT,agent_id TEXT,classification_id TEXT);CREATE TABLE classification_audience(classification_id TEXT,principal_kind TEXT,principal_id TEXT);CREATE TABLE group_members(group_id TEXT,user_id TEXT)",
 	);
@@ -299,5 +302,82 @@ test("keyword BM25 and candidate order are independent of unreadable agents, pro
 		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty").get()).toEqual({ n: 0 });
 	} finally {
 		raw.close();
+	}
+});
+
+test("deferred identity FTS survives rollback and restart", () => {
+	const dir = mkdtempSync(join(tmpdir(), "fts-deferred-")),
+		path = join(dir, "index.db");
+	const { raw, db } = fixture(path);
+	let initialOpen = true;
+	let reopened: Database | undefined;
+	const step = (handle: Database) => handle.transaction(() => repairFtsAdmissionStepInTx(handle, "entities_fts", 10))();
+	try {
+		raw.exec("PRAGMA journal_mode=WAL");
+		raw.exec(
+			"CREATE TABLE principals(id TEXT PRIMARY KEY); CREATE TRIGGER authority_people AFTER INSERT ON principals BEGIN INSERT INTO entities(id,agent_id,name,canonical_name) WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<151) SELECT NEW.id||x,'alice','alpha person '||x,'alpha person '||x FROM n; END",
+		);
+		const before = raw.query("SELECT * FROM fts_shard_repairs ORDER BY base").all();
+		raw.exec("BEGIN");
+		db.prepare("INSERT INTO principals VALUES('rollback')").run();
+		expect(() => admittedFtsShardTables(raw, "entities_fts", scope)).toThrow("fts_shard_repair_pending");
+		raw.exec("ROLLBACK");
+		expect(raw.query("SELECT * FROM fts_shard_repairs ORDER BY base").all()).toEqual(before);
+		expect(raw.query("SELECT count(*) n FROM principals").get()).toEqual({ n: 0 });
+		expect(raw.query("SELECT count(*) n FROM entities").get()).toEqual({ n: 0 });
+		db.prepare("INSERT INTO principals VALUES('claim')").run();
+		expect(raw.query("SELECT count(*) n FROM principals").get()).toEqual({ n: 1 });
+		expect(raw.query("SELECT count(*) n FROM entities").get()).toEqual({ n: 151 });
+		step(raw);
+		step(raw);
+		const progress = raw.query("SELECT * FROM fts_shard_repairs WHERE base='entities_fts'").get();
+		raw.close();
+		initialOpen = false;
+		reopened = new Database(path);
+		const resumed = withFtsAdmissionWrites(reopened);
+		expect(reopened.query("SELECT * FROM fts_shard_repairs WHERE base='entities_fts'").get()).toEqual(progress);
+		resumed.prepare("UPDATE entities SET name='beta revised',canonical_name='beta revised' WHERE id='claim1'").run();
+		resumed.prepare("DELETE FROM entities WHERE id='claim2'").run();
+		resumed.prepare("INSERT INTO entities VALUES('new','alice','alpha added','alpha added',NULL)").run();
+		let ready = false;
+		for (let page = 0; page < 100 && !ready; page++) {
+			const result = step(reopened);
+			expect(result.updated).toBeLessThanOrEqual(10);
+			if (
+				reopened
+					.query<{ active_generation: number }, []>(
+						"SELECT active_generation FROM fts_shard_repairs WHERE base='entities_fts'",
+					)
+					.get()?.active_generation === 0
+			)
+				expect(() => admittedFtsShardTables(resumed, "entities_fts", scope)).toThrow("fts_shard_repair_pending");
+			ready = result.phase === "ready";
+		}
+		expect(ready).toBe(true);
+		const complete = reopened;
+		const actual = admittedFtsShardTables(complete, "entities_fts", scope)
+			.flatMap((t) =>
+				complete
+					.query<{ name: string }, []>(`SELECT name FROM ${t} WHERE ${t} MATCH 'alpha'`)
+					.all()
+					.map((r) => r.name),
+			)
+			.sort();
+		expect(actual).toEqual(
+			complete
+				.query<{ name: string }, []>(
+					"SELECT name FROM entities WHERE agent_id='alice' AND name LIKE '%alpha%' ORDER BY name",
+				)
+				.all()
+				.map((r) => r.name),
+		);
+		expect(
+			admittedFtsShardTables(complete, "entities_fts", { ...scope, reach: { kind: "own", agentId: "bob" } }),
+		).toEqual([]);
+		expect(complete.query("SELECT count(*) n FROM fts_shard_dirty").get()).toEqual({ n: 0 });
+	} finally {
+		if (initialOpen) raw.close();
+		reopened?.close();
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
