@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { isHostDaemonReady, resolveHostOrigin } from "./host-target";
+import { createServer } from "node:net";
+import { assertHostPortAvailable, isHostDaemonReady, resolveHostOrigin } from "./host-target";
 
 test("host listen origin resolves flag then port environment then URL then default", () => {
 	const env = { SIGNET_PORT: "43121", SIGNET_DAEMON_URL: "http://127.0.0.1:43122" };
@@ -50,5 +51,26 @@ test("host readiness requires database readiness and the launched PID and worksp
 		await expect(isHostDaemonReady(origin, process.pid, "/isolated/workspace")).rejects.toThrow("workspace");
 	} finally {
 		await server.stop(true);
+	}
+});
+
+test("host preflight checks the configured interface and wildcard bind", async () => {
+	for (const host of ["127.0.0.2", "::1"]) {
+		const server = createServer();
+		await new Promise<void>((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(0, host, resolve);
+		});
+		const address = server.address();
+		if (!address || typeof address === "string") throw new Error("Missing fixture port");
+		try {
+			const origin = `http://127.0.0.1:${address.port}`;
+			await expect(assertHostPortAvailable(origin, host)).rejects.toThrow("choose an unused --port");
+			if (host === "127.0.0.2")
+				await expect(assertHostPortAvailable(origin, "0.0.0.0")).rejects.toThrow("choose an unused --port");
+			await assertHostPortAvailable(origin, "127.0.0.1");
+		} finally {
+			await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+		}
 	}
 });

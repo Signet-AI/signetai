@@ -1,3 +1,4 @@
+import { remoteHostPolicyStatus } from "../operator-settings";
 import { preflightWorkspace } from "@signet/core";
 import { localEndpointStatus } from "../local-endpoint";
 import type { Hono } from "hono";
@@ -205,6 +206,7 @@ export function mountHealthRoutes(app: Hono): void {
 			port: PORT,
 			agentsDir: AGENTS_DIR,
 			localEndpoint: localEndpointStatus(),
+			remoteFeatures: remoteHostPolicyStatus(),
 			workspace: {
 				status: workspace.status,
 				path: workspace.path,

@@ -3,7 +3,7 @@ import { chmod, lstat, mkdir, unlink } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { userInfo } from "node:os";
 import { dirname } from "node:path";
-import { closeSignetHttpServer, createSignetHttpServer } from "./http-server";
+import { closeSignetHttpServer, createSignetHttpServer, type SignetHttpServerOptions } from "./http-server";
 
 export interface LocalTransportIdentity {
 	readonly uid: number;
@@ -52,7 +52,7 @@ async function stale(path: string): Promise<void> {
 	await unlink(path);
 }
 
-export async function bindLocalEndpoint(path: string, fetch: (request: Request) => Response | Promise<Response>) {
+export async function bindLocalEndpoint(path: string, fetch: SignetHttpServerOptions["fetch"]) {
 	if (process.platform === "win32" || !process.getuid) {
 		status = { status: "unavailable", reason: "Current-user-only Windows pipe DACL is not supported" };
 		throw new Error(status.reason);
@@ -78,7 +78,9 @@ export async function bindLocalEndpoint(path: string, fetch: (request: Request) 
 		throw new Error("Unsafe local socket directory");
 	await stale(path);
 	const identity = { uid: process.getuid(), username: userInfo().username };
-	const server = createSignetHttpServer({ fetch: (request) => authority.run(identity, () => fetch(request)) });
+	const server = createSignetHttpServer({
+		fetch: (request, env) => authority.run(identity, () => fetch(request, env)),
+	});
 	try {
 		await new Promise<void>((resolve, reject) => {
 			server.once("error", reject);

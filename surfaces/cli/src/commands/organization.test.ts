@@ -181,3 +181,26 @@ test("offboarding defaults to preview and --confirm --wait follows the job", asy
 		server.stop(true);
 	}
 });
+
+test("remote feature commands use the same explicit target as organization administration", async () => {
+	const target = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ selected: true }) });
+	const decoy = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ selected: false }) });
+	const previous = process.env.SIGNET_DAEMON_URL;
+	process.env.SIGNET_DAEMON_URL = decoy.url.origin;
+	try {
+		for (const args of [["list"], ["allow", "git.sync"], ["deny", "git.sync"]]) {
+			const output: string[] = [];
+			const program = new Command();
+			registerOrganizationCommands(program, { env: {}, print: (value) => output.push(value) });
+			await program.parseAsync(["org", "remote-features", ...args, "--url", target.url.origin, "--json"], {
+				from: "user",
+			});
+			expect(output.map((value) => JSON.parse(value))).toEqual([{ selected: true }]);
+		}
+	} finally {
+		if (previous === undefined) delete process.env.SIGNET_DAEMON_URL;
+		else process.env.SIGNET_DAEMON_URL = previous;
+		await target.stop(true);
+		await decoy.stop(true);
+	}
+});

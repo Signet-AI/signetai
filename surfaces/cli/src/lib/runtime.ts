@@ -1983,7 +1983,7 @@ export async function startDaemon(
 	preferredDaemonPath?: string,
 	target?: { readonly origin: string },
 ): Promise<boolean> {
-	if (target) await assertHostPortAvailable(target.origin);
+	if (target) await assertHostPortAvailable(target.origin, resolveDaemonNetwork(agentsDir, process.env).bind);
 	const port = target ? Number(new URL(target.origin).port || "80") : DEFAULT_PORT;
 	const workspace = preflightWorkspace({
 		env: { ...process.env, SIGNET_PATH: agentsDir },

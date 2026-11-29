@@ -12,7 +12,7 @@ import { open, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { formatYaml, parseRoutingConfig, parseSimpleYaml } from "@signet/core";
 import { z } from "zod";
-import type { Principal } from "./auth/principal";
+import { unrestrictedAdministratorSession, type Principal } from "./auth/principal";
 import { canActAs, principalAccess } from "./auth/agent-access";
 import { requireAdmin } from "./auth/organization-operations";
 import { auditStatement, IdentityError, organizationWrite } from "./auth/organization-store";
@@ -35,7 +35,7 @@ function record(value: unknown): Record<string, unknown> {
 async function authorize(p: Principal) {
 	try {
 		requireAdmin(p);
-		if (p.kind !== "user" || p.credential.kind !== "session" || p.boundAgentId !== null || p.allowedProjects !== null)
+		if (!unrestrictedAdministratorSession(p))
 			throw new IdentityError(403, "permission", "Requires an unrestricted administrator session");
 		await operatorRequest({ op: "authorize-global", actor: operatorActor(p) });
 	} catch (error) {
@@ -234,8 +234,23 @@ export async function setOperatorSettings(p: Principal, workspace: string, raw: 
 
 const remoteFeaturesFile = "remote-host-features.json";
 let remoteFeaturesBusy = false;
-export async function loadRemoteHostFeatures(workspace: string): Promise<void> {
+let policyStatus = "ignored";
+export function remoteHostPolicyStatus(): string {
+	return policyStatus;
+}
+export async function loadRemoteHostFeatures(workspace: string, organization = true): Promise<string> {
 	replaceRemoteHostFeatures([]);
+	policyStatus = "ignored";
+	if (!organization) return policyStatus;
+	try {
+		await readRemoteHostFeatures(workspace);
+		policyStatus = "valid";
+	} catch (error) {
+		policyStatus = `invalid(${error instanceof IdentityError ? error.reason : "remote_features_invalid"})`;
+	}
+	return policyStatus;
+}
+async function readRemoteHostFeatures(workspace: string): Promise<void> {
 	let file: Awaited<ReturnType<typeof open>>;
 	try {
 		file = await open(
@@ -290,6 +305,7 @@ export async function setRemoteHostFeature(p: Principal, workspace: string, raw:
 			throw error;
 		}
 		replaceRemoteHostFeatures(next);
+		policyStatus = "valid";
 		return remoteHostFeatureStatus();
 	} finally {
 		remoteFeaturesBusy = false;

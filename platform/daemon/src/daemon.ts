@@ -2555,7 +2555,7 @@ async function main() {
 			baseDelayMs: BIND_RETRY_BASE_MS,
 			createServer: () =>
 				createSignetHttpServer({
-					fetch: (request) => (bootstrapComplete ? app.fetch(request) : bootstrapApp.fetch(request)),
+					fetch: (request, env) => (bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env)),
 					hostname: BIND_HOST,
 					createServer: nodeCreateServer,
 				}),
@@ -3677,7 +3677,9 @@ async function main() {
 		});
 	};
 
-	await loadRemoteHostFeatures(AGENTS_DIR);
+	const remoteFeatures = await loadRemoteHostFeatures(AGENTS_DIR, authConfig.mode === "team");
+	if (remoteFeatures.startsWith("invalid("))
+		logger.warn("daemon", "Remote host features unavailable", { remoteFeatures });
 	try {
 		localEndpoint = await bindLocalEndpoint(workspaceSocketPath(AGENTS_DIR), app.fetch);
 	} catch (error) {

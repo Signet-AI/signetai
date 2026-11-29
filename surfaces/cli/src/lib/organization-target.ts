@@ -1,3 +1,5 @@
+import { resolveDefaultBasePath } from "@signet/core";
+import { resolve } from "node:path";
 import { SignetError } from "../../../../libs/sdk/src/index.js";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import type { Command } from "commander";
@@ -10,6 +12,7 @@ import {
 
 export interface CliTargetOptions {
 	readonly json?: boolean;
+	readonly path?: string;
 	readonly local?: boolean;
 	readonly socket?: string | false;
 	readonly org?: boolean;
@@ -17,6 +20,14 @@ export interface CliTargetOptions {
 	readonly agent?: string;
 	readonly nonInteractive?: boolean;
 	readonly join?: string;
+}
+const localWorkspaceTargets = new WeakSet<ResolvedTarget>();
+let workspace: string | undefined;
+export function cliWorkspace(): string | undefined {
+	return workspace;
+}
+export function cliLocalWorkspace(target = selected): boolean {
+	return target !== undefined && localWorkspaceTargets.has(target);
 }
 let selected: ResolvedTarget | undefined;
 let transport: NodeTransport | undefined;
@@ -59,7 +70,14 @@ export async function resolveCliTarget(
 	if (options.local) {
 		const env = deps.env ?? process.env;
 		const url = resolveSignetDaemonUrl({ env: { SIGNET_HOST: "127.0.0.1", SIGNET_PORT: env.SIGNET_PORT } });
-		return { url, origin: new URL(url).origin, remote: false, credential: { source: "none", get: async () => null } };
+		const target: ResolvedTarget = {
+			url,
+			origin: new URL(url).origin,
+			remote: false,
+			credential: { source: "none", get: async () => null },
+		};
+		localWorkspaceTargets.add(target);
+		return target;
 	}
 	if (
 		options.nonInteractive &&
@@ -77,6 +95,14 @@ export async function resolveCliTarget(
 	);
 	if (options.org && !target.remote)
 		throw new Error("No organization instance is configured. Run `signet login --url <url>`.");
+	if (
+		!target.remote &&
+		!options.url &&
+		!deps.flagUrl &&
+		!deps.configUrl &&
+		!(deps.env ?? process.env).SIGNET_DAEMON_URL?.trim()
+	)
+		localWorkspaceTargets.add(target);
 	return target;
 }
 export function localOnlyMessage(name: string): string {
@@ -204,6 +230,7 @@ const remoteCommands = new Set([
 ]);
 export function registerOrganizationTarget(program: Command, deps: ResolveTargetOptions = {}): void {
 	selected = undefined;
+	workspace = undefined;
 	transport = undefined;
 	selectedAgent = undefined;
 	selectedSocket = undefined;
@@ -221,6 +248,7 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 		if (options.nonInteractive && top.name() === "dashboard")
 			throw new SignetError("Browser opening is disabled by --non-interactive", "non_interactive");
 		selected = await resolveCliTarget({ ...options, url: options.join ?? options.url }, deps);
+		workspace = resolve(command.optsWithGlobals<CliTargetOptions>().path ?? resolveDefaultBasePath());
 		selectedAgent = options.agent;
 		selectedSocket = options.socket;
 		if (selected.remote && typeof selectedSocket === "string")
