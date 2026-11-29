@@ -315,6 +315,76 @@ test("A21 refuses late turns after the final evidence commits", async () => {
 	}
 }, 180_000);
 
+test("A21 keeps a closed head closed against stale and replacement late turns", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const one = "User: one alpha\nAssistant: a\n",
+			two = "User: two beta\nAssistant: b\n";
+		success(await snapshot(daemon, user.connector, user.agentId, "late-turns", "turn", "", one), "first turn");
+		success(await snapshot(daemon, user.connector, user.agentId, "late-turns", "final", one, two), "final");
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/late-turns/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				return response.status === 200 && record(response.body).completedAt !== null;
+			},
+			"final evidence committed",
+			60_000,
+		);
+		for (const base of ["User: stale\n", ""]) {
+			const late = await snapshot(
+				daemon,
+				user.connector,
+				user.agentId,
+				"late-turns",
+				"turn",
+				base,
+				`${one}User: late rewrite\n`,
+			);
+			assert.equal(late.status, 409);
+			assert.deepEqual(record(late.body), {
+				error: "Transcript session closed",
+				reason: "session_closed",
+				retryable: false,
+			});
+		}
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			assert.deepEqual(
+				db
+					.prepare("SELECT closed,size_bytes FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?")
+					.get(user.agentId, "late-turns"),
+				{ closed: 1, size_bytes: Buffer.byteLength(one + two) },
+			);
+			assert.deepEqual(
+				db.prepare("SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE status = 'dead'").get(),
+				{
+					count: 0,
+				},
+			);
+			assert.deepEqual(
+				db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE storage_state <> 'consumed'").get(),
+				{ count: 0 },
+			);
+		} finally {
+			db.close();
+		}
+		const response = await request(
+			daemon.origin,
+			`/api/sessions/late-turns/transcript?agent_id=${user.agentId}`,
+			user.session,
+		);
+		assert.equal(record(response.body).content, (one + two).trimEnd());
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
 test("A21 receipt reuse cannot hide a rewind to an earlier full snapshot", async () => {
 	const daemon = await OrgDaemon.create();
 	try {
@@ -475,6 +545,191 @@ test("A21 replaces a rewritten transcript after a base mismatch", async () => {
 			"rewritten transcript replaces rather than appends old evidence",
 			60_000,
 		);
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
+test("A21 upload ids cannot be replayed across session, principal, agent or harness", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			alice = fixture.user("alice"),
+			bob = fixture.user("bob");
+		const body = "User: secret alpha\nAssistant: ok\n";
+		const declared = success(
+			await request(daemon.origin, "/api/hooks/session-end/uploads", alice.connector, "POST", {
+				agentId: alice.agentId,
+				sessionKey: "replay-a",
+				harness: "codex",
+				boundary: "final",
+				baseOffset: 0,
+				baseSha256: hash(""),
+				totalBytes: Buffer.byteLength(body),
+				sha256: hash(body),
+			}),
+			"replay declaration",
+		);
+		const id = text(declared.uploadId);
+		const uploaded = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
+			method: "PATCH",
+			headers: {
+				authorization: `Bearer ${alice.connector.bearer}`,
+				"content-type": "application/octet-stream",
+				"upload-offset": "0",
+				"upload-checksum": hash(body),
+			},
+			body,
+		});
+		assert.equal(uploaded.status, 200, await uploaded.text());
+		const end = (credential: Credential, agentId: string, sessionKey: string, harness: string) =>
+			request(daemon.origin, "/api/hooks/session-end", credential, "POST", {
+				agentId,
+				sessionKey,
+				harness,
+				reason: "session_shutdown",
+				transcriptUpload: { uploadId: id },
+			});
+		assert.equal((await end(alice.connector, alice.agentId, "replay-b", "codex")).status, 404);
+		assert.equal((await end(bob.connector, bob.agentId, "replay-a", "codex")).status, 404);
+		assert.equal((await end(bob.connector, alice.agentId, "replay-a", "codex")).status, 403);
+		assert.equal((await request(daemon.origin, `/api/hooks/session-end/uploads/${id}`, bob.connector)).status, 404);
+		assert.equal(
+			(
+				await request(daemon.origin, "/api/hooks/session-end/uploads", bob.connector, "POST", {
+					agentId: alice.agentId,
+					sessionKey: "replay-a",
+					harness: "codex",
+					boundary: "final",
+					baseOffset: 0,
+					baseSha256: hash(""),
+					totalBytes: Buffer.byteLength(body),
+					sha256: hash(body),
+				})
+			).status,
+			403,
+		);
+		assert.equal((await end(alice.connector, alice.agentId, "replay-a", "claude-code")).status, 403);
+		success(await end(alice.connector, alice.agentId, "replay-a", "codex"), "bound session-end");
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/replay-a/transcript?agent_id=${alice.agentId}`,
+					alice.session,
+				);
+				return response.status === 200 && record(response.body).content === body.trimEnd();
+			},
+			"bound replay evidence",
+			60_000,
+		);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			assert.deepEqual(
+				db
+					.prepare(
+						"SELECT COUNT(*) AS count FROM session_transcripts WHERE (session_key = 'replay-b' OR (agent_id = ? AND session_key = 'replay-a')) AND length(content) > 0",
+					)
+					.get(bob.agentId),
+				{ count: 0 },
+			);
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
+test("A21 hidden context stays out of live tables and hook paths stay host-local", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const hidden =
+			'User: visible question\n<signet-memory source="x">HIDDENCANARY777 secret recall</signet-memory>\nAssistant: visible answer\n';
+		const turn = success(
+			await snapshot(daemon, user.connector, user.agentId, "hidden-final", "turn", "", hidden),
+			"hidden turn",
+		);
+		await until(
+			async () => {
+				const status = await request(
+					daemon.origin,
+					`/api/hooks/transcript-capture/${text(turn.transcriptCaptureJobId)}?agentId=${user.agentId}`,
+					user.connector,
+				);
+				return status.status === 200 && record(status.body).status === "completed";
+			},
+			"hidden turn committed",
+			60_000,
+		);
+		const split = "User: second <signet-memory>HIDDENCANARY888 split";
+		const delta = await snapshot(daemon, user.connector, user.agentId, "hidden-final", "final", hidden, split);
+		assert.equal(delta.status, 409);
+		assert.equal(record(delta.body).reason, "transcript_base_mismatch");
+		success(
+			await snapshot(daemon, user.connector, user.agentId, "hidden-final", "final", "", hidden + split),
+			"hidden full final",
+		);
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/hidden-final/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				return response.status === 200 && record(response.body).completedAt !== null;
+			},
+			"hidden final committed",
+			60_000,
+		);
+		const response = await request(
+			daemon.origin,
+			`/api/sessions/hidden-final/transcript?agent_id=${user.agentId}`,
+			user.session,
+		);
+		const content = text(record(response.body).content);
+		assert.match(content, /visible answer/);
+		assert.doesNotMatch(content, /HIDDENCANARY/);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			const tables = db
+				.prepare<{ name: string }, []>(
+					"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL%'",
+				)
+				.all();
+			const found: string[] = [];
+			for (const table of tables) {
+				const columns = db.prepare<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?)").all(table.name);
+				for (const column of columns) {
+					const hit = db
+						.prepare<{ count: number }, []>(
+							`SELECT COUNT(*) AS count FROM "${table.name}" WHERE instr(CAST("${column.name}" AS BLOB), CAST('HIDDENCANARY' AS BLOB)) > 0`,
+						)
+						.get();
+					if (hit?.count) found.push(`${table.name}.${column.name}`);
+				}
+			}
+			assert.deepEqual(found, []);
+		} finally {
+			db.close();
+		}
+		for (const [path, body] of [
+			["/api/hooks/session-end", { transcriptPath: "/etc/hostname" }],
+			["/api/hooks/user-prompt-submit", { userMessage: "x", transcript_path: "/etc/hostname" }],
+			["/api/hooks/stop", { transcriptPath: "/etc/hostname" }],
+			["/api/hooks/session-checkpoint-extract", { transcriptPath: "/etc/hostname" }],
+		] as const) {
+			const denied = await request(daemon.origin, path, user.connector, "POST", {
+				harness: "codex",
+				sessionKey: "host-path",
+				agentId: user.agentId,
+				...body,
+			});
+			assert.equal(denied.status, 403, path);
+			assert.equal(record(denied.body).reason, "host_operation_local_only", path);
+		}
 	} finally {
 		await daemon.dispose();
 	}
