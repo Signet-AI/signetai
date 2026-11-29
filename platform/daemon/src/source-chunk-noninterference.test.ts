@@ -8,6 +8,7 @@ import { closeDbAccessor, initDbAccessor } from "./db-accessor";
 import { ensureEmbeddingIndexState } from "./embedding-index-state";
 import { loadMemoryConfig, type ResolvedMemoryConfig } from "./memory-config";
 import { getDbOwner } from "./db-owner-runtime";
+import { repairFtsAdmissionThroughOwner } from "./embedding-projection";
 import { hybridRecallThroughDbOwner } from "./db-owner-recall";
 import { buildSourceChunkVectorHits } from "./memory-search";
 import { resolveReadScope, type ReadScope } from "./read-scope";
@@ -59,6 +60,7 @@ async function withSourceFixture<Result>(
 				if (step === 999) throw new Error("repair did not finish");
 			}
 		});
+		await repairFtsAdmissionThroughOwner(await getDbOwner());
 		const scope = await resolveReadScope(
 			{ reach: { kind: "own", agentId: "alice-agent" }, projects: null },
 			{ local: false, userId: "alice", groupIds: [] },
