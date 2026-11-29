@@ -1668,6 +1668,24 @@ function cleanupFtsAdmissionInTx(
 	}
 	return updated;
 }
+export function purgeFtsAgentPartitionsInTx(db: MigrationDb, agentId: string): number {
+	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fts_shard_keys'").get()) return 0;
+	const keys = db.prepare("SELECT id,base FROM fts_shard_keys WHERE agent_id=? ORDER BY id").all(agentId);
+	for (const key of keys) {
+		const base = FTS_BASES.find((candidate) => candidate === key.base);
+		if (typeof key.id !== "number" || !base) throw new Error("invalid_fts_admission_key");
+		const members = db.prepare("SELECT generation,rowid FROM fts_shard_members WHERE partition_id=?").all(key.id);
+		for (const member of members) {
+			if (typeof member.generation !== "number" || typeof member.rowid !== "number")
+				throw new Error("invalid_fts_admission_key");
+			removeFtsMember(db, base, member.generation, member.rowid);
+		}
+		db.exec(`DROP TABLE ${ftsPartitionTable(base, key.id)}`);
+		db.prepare("DELETE FROM fts_shard_repair_partitions WHERE base=? AND partition_id=?").run(base, key.id);
+		db.prepare("DELETE FROM fts_shard_keys WHERE id=?").run(key.id);
+	}
+	return keys.length;
+}
 export function beginFtsAdmissionRepairInTx(db: MigrationDb, base: FtsBase, jobId: string | null = null): void {
 	const state = db
 		.prepare("SELECT phase,last_generation,building_generation,job_id FROM fts_shard_repairs WHERE base=?")

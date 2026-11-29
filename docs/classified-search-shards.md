@@ -38,3 +38,12 @@ bounded batches after it starts. A migration that rebuilds a keyword source
 table must reinstall these triggers. The pending-job lookup they evaluate per row
 must stay on `idx_org_jobs_classification_target`; a scan of `org_jobs` makes
 every write cost grow with the classification queue.
+
+Each `fts_shard_keys` row owns a virtual table named `<base>__admission_<id>`,
+and key ids are reused once the highest key is gone. Removing keys outside
+`purgeFtsAgentPartitionsInTx` (owned by `platform/core/src/compartment-shards.ts`)
+leaves that table behind, and the next partition that gets the reused id fails
+every keyword write with `table ... already exists`. Agent purge
+(`platform/daemon/src/agent-removal.ts`) therefore leaves `fts_shard_keys` out
+of its generic `agent_id` sweep and drops the agent's partitions through the
+owner.

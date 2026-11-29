@@ -1,3 +1,4 @@
+import { purgeFtsAgentPartitionsInTx } from "@signet/core";
 import type { WriteDb } from "./db-accessor";
 import { syncVecDeleteByEmbeddingIds } from "./db-helpers";
 import { txDecrementEntityMentions } from "./pipeline/graph-transactions";
@@ -167,11 +168,13 @@ function purgeAgentRowsInTx(db: WriteDb, input: AgentRemovalInput, rows: Rows): 
 	recordHistoryInTx(db, rows, input, "purged", "agent_id = ?");
 
 	const tables = agentScopedTables(db);
+	const swept = tables.filter((table) => table !== "fts_shard_keys");
 	for (let pass = 0; pass < MAX_SWEEP_PASSES; pass++) {
 		let changed = 0;
-		for (const table of tables) changed += deleteCounted(db, rows, table, "agent_id = ?", [agentId]);
+		for (const table of swept) changed += deleteCounted(db, rows, table, "agent_id = ?", [agentId]);
 		if (changed === 0) break;
 	}
+	record(rows, "fts_shard_keys", purgeFtsAgentPartitionsInTx(db, agentId));
 	const remaining = tables.filter((table) => countWhere(db, table, "agent_id = ?", [agentId]) > 0);
 	if (remaining.length > 0) {
 		throw new Error(`agent purge left rows in: ${remaining.join(", ")}`);

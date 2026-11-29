@@ -776,6 +776,7 @@ export {
 	repairVectorAdmissionStepInTx,
 	admittedVectorPartitions,
 	VectorAdmissionLimitError,
+	purgeFtsAgentPartitionsInTx,
 } from "./compartment-shards";
 export {
 	ClassifiedDestinationError,
