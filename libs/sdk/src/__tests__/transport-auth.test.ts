@@ -1,6 +1,6 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, expect, test } from "bun:test";
-import { SignetTransport, type RequestControl } from "../transport.js";
+import { SignetTransport, type RequestControl, sleep } from "../transport.js";
 import {
 	SignetApiError,
 	SignetForbiddenError,
@@ -157,7 +157,11 @@ test("convenience calls honor whole-call deadline including retry waits", async 
 		calls++;
 		return Response.json({}, { status: 503 });
 	});
-	const transport = new SignetTransport({ baseUrl, retryDelayMs: 1000 });
+	const retryDelayMs = 1000;
+	const transport = new SignetTransport(
+		{ baseUrl, retryDelayMs },
+		{ now: () => performance.now(), sleep: (_clampedWait, signal) => sleep(retryDelayMs, signal) },
+	);
 	const start = Date.now();
 	await expect(transport.get("/slow", undefined, { deadline: Date.now() + 30 })).rejects.toBeInstanceOf(
 		SignetTimeoutError,
