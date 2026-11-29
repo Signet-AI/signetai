@@ -9,6 +9,7 @@ import {
 	ownerWriteQueryOne,
 } from "../db-owner-maintenance";
 import { getDbOwnerForAccessor } from "../db-owner-runtime";
+import { isDbOwnerUnavailable } from "../db-owner-client";
 import { logger } from "../logger";
 import type { PipelineV2Config } from "../memory-config";
 import { isSystemPressureHigh } from "../system-pressure";
@@ -234,7 +235,7 @@ async function recoverStaleLeasesOnOwner(
 }
 
 function isRetryableWriteAdmissionError(error: unknown): boolean {
-	return error instanceof DbWriteQueueFullError || (error instanceof Error && error.name === "DbOwnerAdmissionError");
+	return error instanceof DbWriteQueueFullError || isDbOwnerUnavailable(error);
 }
 
 export function startHintsWorker(deps: {

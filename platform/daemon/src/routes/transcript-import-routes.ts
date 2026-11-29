@@ -17,7 +17,7 @@ import {
 import { type Context, Hono } from "hono";
 import { resolveDaemonAgentId } from "../agent-id";
 import { type AuthMode, requirePermission, type TokenClaims } from "../auth";
-import { DbOwnerError } from "../db-owner-client";
+import { DbOwnerError, isDbOwnerUnavailable } from "../db-owner-client";
 import { dbOwnerQuery, dbOwnerTransaction } from "../db-owner-runtime";
 import { jsonBody } from "../request-body";
 import { resolveScopedAgent } from "../request-scope";
@@ -171,14 +171,9 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 		if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
 		const code = error instanceof DbOwnerError ? String(error.code) : "transcript_import_conflict";
 		const status =
-			code === "SQLITE_FULL"
-				? 507
-				: error instanceof DbOwnerError && code.startsWith("DB_OWNER_")
-					? 503
-					: error instanceof RangeError
-						? 413
-						: 409;
-		return c.json({ error: error.message, code }, status);
+			code === "SQLITE_FULL" ? 507 : isDbOwnerUnavailable(error) ? 503 : error instanceof RangeError ? 413 : 409;
+		if (status === 503) c.header("Retry-After", "1");
+		return c.json({ error: error.message, code, ...(status === 503 ? { retryable: true } : {}) }, status);
 	});
 	let transfers = 0;
 	app.use("/api/sources/imports/:jobId/files/*", async (c, next) => {

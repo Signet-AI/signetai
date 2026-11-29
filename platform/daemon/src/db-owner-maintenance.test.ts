@@ -820,7 +820,7 @@ describe("DB owner vector repair", () => {
 		expect(result.remaining).toBe(0);
 		expect(result.affected).toBe(250);
 		expect(batches).toBeGreaterThan(3);
-		expect(Math.max(...latencies)).toBeLessThan(500);
+		expect(latencies.reduce((maximum, latency) => Math.max(maximum, latency), 0)).toBeLessThan(500);
 		const finalDb = new Database(database.path, { readonly: true });
 		expect(finalDb.prepare("SELECT COUNT(*) AS n FROM vec_embeddings").get()).toEqual({ n: 251 });
 		expect(finalDb.prepare("SELECT id FROM vec_embeddings WHERE id = 'owner-vector-orphan'").get()).toEqual({

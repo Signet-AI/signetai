@@ -64,7 +64,7 @@ import {
 	wasWokenSince,
 } from "../cross-agent-wake";
 import { getDbAccessor, type ReadDb, type WriteDb } from "../db-accessor";
-import { DbOwnerAdmissionError, DbOwnerDiedError, DbOwnerError } from "../db-owner-client";
+import { isDbOwnerUnavailable } from "../db-owner-client";
 import { dbOwnerQuery, ownerStatement } from "../db-owner-runtime";
 import { fetchEmbedding } from "../embedding-fetch";
 import type { EmbeddingRole } from "../embedding-profile";
@@ -160,17 +160,7 @@ async function checkTranscriptLifecycle(input: Parameters<typeof updateTranscrip
 	try {
 		await updateTranscriptLifecycle(input);
 	} catch (error) {
-		if (
-			!(
-				error instanceof DbOwnerDiedError ||
-				error instanceof DbOwnerAdmissionError ||
-				(error instanceof DbOwnerError &&
-					["DB_OWNER_DEADLINE", "DB_OWNER_CLOSED", "DB_OWNER_START_TIMEOUT", "DB_OWNER_WRITES_BLOCKED"].includes(
-						String(error.code),
-					))
-			)
-		)
-			throw error;
+		if (!isDbOwnerUnavailable(error)) throw error;
 		logger.warn("hooks", "Transcript lifecycle check unavailable; owner admission still enforces deletion", {
 			action: input.action,
 			error: error.message,
@@ -590,6 +580,7 @@ function registerSessionStart(app: Hono): void {
 					{
 						error: "Write pressure; retry the session start",
 						reason: transcriptCapturePressureReason(e),
+						code: isDbOwnerUnavailable(e) ? String(e.code) : undefined,
 						retryable: true,
 					},
 					503,
@@ -994,6 +985,7 @@ function registerStop(app: Hono): void {
 						{
 							error: "Write pressure; retry the stop hook",
 							reason: transcriptCapturePressureReason(e),
+							code: isDbOwnerUnavailable(e) ? String(e.code) : undefined,
 							retryable: true,
 						},
 						503,
@@ -1129,6 +1121,7 @@ function registerSessionEnd(app: Hono): void {
 					{
 						error: "Write pressure; retry the session end",
 						reason: transcriptCapturePressureReason(e),
+						code: isDbOwnerUnavailable(e) ? String(e.code) : undefined,
 						retryable: true,
 					},
 					503,

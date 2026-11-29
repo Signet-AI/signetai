@@ -1083,6 +1083,7 @@ export async function backupBeforeMigrationAsync(
 	schemaVersion: number,
 	deps: MigrationBackupDeps = migrationBackupDeps,
 	deadlineAt = Number.POSITIVE_INFINITY,
+	onProgress?: (copiedBytes: number) => void,
 ): Promise<string> {
 	if (deps !== migrationBackupDeps) {
 		const space = prepareMigrationBackup(db, dbPath, deps);
@@ -1100,7 +1101,7 @@ export async function backupBeforeMigrationAsync(
 		pruneMigrationBackups(dbPath, MAX_MIGRATION_BACKUPS, deps, undefined, false, db);
 		return backupDest;
 	}
-	return await streamedMigrationBackup(db, dbPath, schemaVersion, deadlineAt);
+	return await streamedMigrationBackup(db, dbPath, schemaVersion, deadlineAt, onProgress);
 }
 
 async function streamedMigrationBackup(
@@ -1108,6 +1109,7 @@ async function streamedMigrationBackup(
 	dbPath: string,
 	schemaVersion: number,
 	deadlineAt: number,
+	onProgress?: (copiedBytes: number) => void,
 ): Promise<string> {
 	try {
 		db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -1119,6 +1121,7 @@ async function streamedMigrationBackup(
 	const resume = await readMigrationBackupCursor(dbPath, sourceSize, sourceMtimeMs);
 	const backupDest = resume?.destination ?? migrationBackupDestination(dbPath, schemaVersion, migrationBackupDeps);
 	const offset = resume?.offset ?? 0;
+	onProgress?.(offset);
 	if (resume === undefined) {
 		try {
 			prepareMigrationBackup(db, dbPath, migrationBackupDeps);
@@ -1129,12 +1132,32 @@ async function streamedMigrationBackup(
 			throw error;
 		}
 		await probeMigrationBackupThroughput(dbPath, sourceSize, backupDest, sourceMode, 0, deadlineAt);
-		await copyMigrationBackupChunks(dbPath, backupDest, sourceSize, sourceMtimeMs, sourceMode, offset, deadlineAt);
+		await copyMigrationBackupChunks(
+			dbPath,
+			backupDest,
+			sourceSize,
+			sourceMtimeMs,
+			sourceMode,
+			offset,
+			deadlineAt,
+			undefined,
+			onProgress,
+		);
 	} else {
 		pruneStaleMigrationBackups(dbPath, sourceSize, sourceMtimeMs, migrationBackupDeps, db);
 		preflightResumedMigrationBackupSpace(dbPath, sourceSize, offset, migrationBackupDeps);
 		await probeMigrationBackupThroughput(dbPath, sourceSize, backupDest, sourceMode, offset, deadlineAt);
-		await copyMigrationBackupChunks(dbPath, backupDest, sourceSize, sourceMtimeMs, sourceMode, offset, deadlineAt);
+		await copyMigrationBackupChunks(
+			dbPath,
+			backupDest,
+			sourceSize,
+			sourceMtimeMs,
+			sourceMode,
+			offset,
+			deadlineAt,
+			undefined,
+			onProgress,
+		);
 	}
 	finishMigrationBackup(dbPath, backupDest, migrationBackupDeps);
 	pruneMigrationBackups(dbPath, MAX_MIGRATION_BACKUPS, migrationBackupDeps, undefined, false, db);
@@ -1311,6 +1334,7 @@ export async function copyMigrationBackupChunks(
 	offset: number,
 	deadlineAt: number,
 	readChunk?: MigrationBackupReadChunk,
+	onProgress?: (copiedBytes: number) => void,
 ): Promise<void> {
 	const source = await openAsync(dbPath, "r");
 	let destination: Awaited<ReturnType<typeof openAsync>> | undefined;
@@ -1361,6 +1385,7 @@ export async function copyMigrationBackupChunks(
 				destination: backupDest,
 				offset,
 			});
+			onProgress?.(offset);
 		}
 		if (Date.now() >= deadlineAt - MIGRATION_BACKUP_STARTUP_RESERVE_MS) {
 			throw new MigrationBackupAdmissionError(
@@ -1609,8 +1634,14 @@ export async function initDbAccessorAsync(
 	}
 	const migrationBackup = deferMigrations
 		? null
-		: await backupBeforePendingMigrationsAsync(writeConn, path, opts?.deadlineAt);
-	return finishDbAccessorInit(writeConn, opts, migrationBackup, opts?.deadlineAt, false);
+		: await backupBeforePendingMigrationsAsync(writeConn, path, opts?.deadlineAt, opts?.onMigrationProgress);
+	return finishDbAccessorInit(
+		writeConn,
+		opts,
+		migrationBackup,
+		opts?.onMigrationProgress ? Number.POSITIVE_INFINITY : opts?.deadlineAt,
+		false,
+	);
 }
 
 function openDbAccessorConnection(path: string, opts?: { readonly agentsDir?: string }): SqliteDatabase {
@@ -1651,14 +1682,25 @@ async function backupBeforePendingMigrationsAsync(
 	writeConn: SqliteDatabase,
 	path: string,
 	deadlineAt?: number,
+	onProgress?: (progress: import("@signet/core").MigrationProgress) => void,
 ): Promise<string | null> {
 	if (existsSync(path) && hasPendingMigrations(toMigrationDb(writeConn))) {
+		const schemaVersion = readCurrentSchemaVersion(writeConn);
 		return await backupBeforeMigrationAsync(
 			writeConn,
 			path,
-			readCurrentSchemaVersion(writeConn),
+			schemaVersion,
 			migrationBackupDeps,
-			deadlineAt,
+			onProgress ? Number.POSITIVE_INFINITY : deadlineAt,
+			onProgress
+				? (copiedBytes) =>
+						onProgress({
+							version: Math.max(1, schemaVersion),
+							name: "Pre-migration backup",
+							phase: "running",
+							completedOperations: copiedBytes,
+						})
+				: undefined,
 		);
 	}
 	return null;

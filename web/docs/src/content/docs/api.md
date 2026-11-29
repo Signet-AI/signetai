@@ -369,6 +369,11 @@ estimated from queue position times recent mean slot hold time divided by capaci
 rounded up and clamped to 1–30 seconds. A refusal does not mean the requested
 capture or hook completed; retry explicitly if delivery is required.
 
+DB owner unavailability, including `owner_retired`, is retryable HTTP `503` with
+`Retry-After: 1`. Hook session-start, stop, and session-end responses include
+`retryable: true` and the owner `code`. A dispatched write interrupted by owner
+loss can have an unknown outcome; a retryable response does not assert rollback.
+
 Background document ingestion uses a separate two-slot pool shared across its
 workers. Polling ticks use non-waiting admission: if no slot is available, they skip
 the tick rather than queue or reserve future capacity. Unleased durable jobs remain

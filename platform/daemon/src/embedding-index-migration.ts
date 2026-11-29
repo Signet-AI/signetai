@@ -8,7 +8,7 @@ import {
 } from "@signet/core";
 import { randomUUID } from "node:crypto";
 import { type DbAccessor, DbWriteQueueFullError, type ReadDb, type WriteDb } from "./db-accessor";
-import { DbOwnerDiedError, DbOwnerRetiredError, type DbOwnerClient } from "./db-owner-client";
+import { DB_OWNER_SURVIVABLE_CODES, DbOwnerError, isDbOwnerUnavailable, type DbOwnerClient } from "./db-owner-client";
 import { ownerBatch, ownerReadAll, ownerReadOne, ownerRun } from "./db-owner-sql";
 import { vectorToBlob } from "./db-helpers";
 import type { EmbeddingFetchOptions } from "./embedding-fetch";
@@ -1491,13 +1491,18 @@ export async function startEmbeddingIndexMigration(input: {
 			consecutiveOwnerFailures = 0;
 		} catch (error) {
 			if (
-				((error instanceof DbOwnerDiedError && error.code === "DB_OWNER_DIED") ||
-					error instanceof DbOwnerRetiredError) &&
+				isDbOwnerUnavailable(error) &&
+				(DB_OWNER_SURVIVABLE_CODES.has(String(error.code)) ||
+					error.code === "DB_OWNER_DIED" ||
+					error.code === "DB_OWNER_START_TIMEOUT") &&
 				++consecutiveOwnerFailures < MAX_CONSECUTIVE_OWNER_FAILURES
 			) {
 				failed++;
-				nextDelayMs = Math.min(Math.max(input.pollMs, 100), MAX_PROVIDER_BACKOFF_MS);
-				logger.warn("embedding", "DB owner generation lost; resuming durable embedding migration", {
+				nextDelayMs = Math.min(
+					Math.max(input.pollMs, 100) * 2 ** Math.min(consecutiveOwnerFailures - 1, 2),
+					MAX_PROVIDER_BACKOFF_MS,
+				);
+				logger.warn("embedding", "Transient DB owner failure; resuming durable embedding migration", {
 					attempt: consecutiveOwnerFailures,
 				});
 				return;
@@ -1511,10 +1516,12 @@ export async function startEmbeddingIndexMigration(input: {
 				running = false;
 				return;
 			}
-			const pendingProjection = await (async () => {
-				const current = await ownerReadState(migrationOwner);
-				return current?.state === "building" && current.staging?.projectionRebuild === true;
-			})();
+			const pendingProjection =
+				!(error instanceof DbOwnerError) &&
+				(await (async () => {
+					const current = await ownerReadState(migrationOwner);
+					return current?.state === "building" && current.staging?.projectionRebuild === true;
+				})());
 			if (pendingProjection) {
 				logger.warn("embedding", "Vector projection rebuild remains queued for retry", {
 					error: error instanceof Error ? error.message : String(error),

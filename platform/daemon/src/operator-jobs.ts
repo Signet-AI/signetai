@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readRuntimeConfigFile } from "./runtime-config-file";
 import { getDbAccessor, resolveSqliteAgentsDir } from "./db-accessor";
 import { getDbOwnerForAccessor } from "./db-owner-runtime";
-import { DbOwnerError } from "./db-owner-client";
+import { DbOwnerError, isDbOwnerUnavailable } from "./db-owner-client";
 import { IdentityError } from "./auth/organization-store";
 import type { Principal } from "./auth/principal";
 import {
@@ -53,8 +53,7 @@ async function submitOperatorRequest<T>(request: OperatorRequest): Promise<T> {
 			},
 		).result;
 	} catch (error) {
-		if (error instanceof DbOwnerError && ["DB_OWNER_QUEUE_FULL", "DB_OWNER_TIMEOUT"].includes(String(error.code)))
-			throw new IdentityError(503, "busy");
+		if (isDbOwnerUnavailable(error)) throw new IdentityError(503, "busy");
 		if (error instanceof DbOwnerError && error.message.startsWith("operator:")) {
 			const reason = error.message.slice("operator:".length);
 			throw new IdentityError(
@@ -109,8 +108,7 @@ export async function startOperatorJob(p: Principal, raw: unknown, headerAgent?:
 	try {
 		return await startAdmittedOperatorJob(p, raw, headerAgent);
 	} catch (error) {
-		if (error instanceof DbOwnerError && String(error.code) === "DB_OWNER_QUEUE_FULL")
-			throw new IdentityError(503, "busy");
+		if (isDbOwnerUnavailable(error)) throw new IdentityError(503, "busy");
 		throw error;
 	} finally {
 		startingTotal--;
