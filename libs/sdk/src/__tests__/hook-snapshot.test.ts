@@ -12,7 +12,7 @@ afterEach(async () => {
 	await rm(home, { recursive: true, force: true });
 });
 
-test.each(["transcript_base_mismatch", "session_closed"])(
+test.each(["transcript_base_mismatch", "session_closed", "transcript_rewrite_on_closed_session"])(
 	"%s deletes the abandoned upload without retrying closed sessions",
 	async (reason) => {
 		const calls: string[] = [];
@@ -35,7 +35,10 @@ test.each(["transcript_base_mismatch", "session_closed"])(
 				}
 				if (req.method === "PATCH") return Response.json({ receivedBytes: (await req.arrayBuffer()).byteLength });
 				if (req.method === "DELETE") return Response.json({ deleted: true });
-				if (declarations === 1) return Response.json({ reason }, { status: 409 });
+				if (declarations === 1)
+					return Response.json(reason === "transcript_base_mismatch" ? { reason } : { reason, retryable: false }, {
+						status: 409,
+					});
 				return Response.json({ queued: true });
 			},
 		});
@@ -45,8 +48,8 @@ test.each(["transcript_base_mismatch", "session_closed"])(
 			const result = transport.request("POST", "/api/hooks/session-end", {
 				body: { harness: "codex", agentId: "agent-a", sessionKey: "session-a", transcript: "User: recovery\n" },
 			});
-			if (reason === "session_closed") {
-				await expect(result).rejects.toMatchObject({ status: 409, body: { reason: "session_closed" } });
+			if (reason !== "transcript_base_mismatch") {
+				await expect(result).rejects.toMatchObject({ status: 409, body: { reason } });
 				expect(declarations).toBe(1);
 				expect((await transport.outbox.status()).pending).toBe(0);
 			} else await result;

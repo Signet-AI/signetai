@@ -382,6 +382,18 @@ export function transcriptTextToTurns(transcript: string): TranscriptTurn[] {
 	return turns;
 }
 
+function canonicalTurns(transcript: string): TranscriptTurn[] {
+	return transcriptTextToTurns(transcript)
+		.map((turn) => ({ ...turn, content: cleanTurnContent(turn.content) }))
+		.filter((turn) => turn.content.length > 0);
+}
+
+export function canonicalTranscriptExtends(existing: string, incoming: string): boolean {
+	const prior = canonicalTurns(existing),
+		next = canonicalTurns(incoming);
+	return prior.length <= next.length && prior.every((turn, index) => sameTurn(turn, next[index]));
+}
+
 function parseRecords(text: string): CanonicalTranscriptRecord[] {
 	const records: CanonicalTranscriptRecord[] = [];
 	for (const line of text.split(/\r?\n/)) {

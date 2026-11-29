@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { extendsHookHead, TranscriptBaseMismatchError, TranscriptSessionClosedError } from "./transcript-capture-owner";
+import {
+	extendsHookHead,
+	TranscriptBaseMismatchError,
+	TranscriptSessionClosedError,
+	throwRejectedSnapshotReason,
+} from "./transcript-capture-owner";
 import { withWritePrincipal } from "@signet/core";
 import { admitWriteDestination } from "./auth/write-destination";
 import type { SessionEndResponse } from "./hooks";
@@ -450,11 +455,11 @@ export async function createHookUpload(
 	);
 	const head = state?.size_bytes === null || state?.size_bytes === undefined ? null : state;
 	const extendsHead = extendsHookHead(head, baseOffset, baseSha256);
-	if (boundary === "turn" && !extendsHead && (head?.closed || state?.completed))
+	if (boundary === "turn" && !extendsHead && (head?.closed || state?.completed) && (baseOffset > 0 || !head))
 		throw new TranscriptSessionClosedError();
 	if (
 		(head &&
-			(!head.closed || extendsHead) &&
+			(!head.closed || extendsHead || baseOffset === 0) &&
 			(head.principal_id !== principalId(principal) || head.harness !== input.harness)) ||
 		(baseOffset > 0 && !extendsHead) ||
 		(baseOffset === 0 && baseSha256 !== createHash("sha256").digest("hex"))
@@ -590,8 +595,7 @@ export function hookUploadResult(row: { readonly result_json: unknown }): Sessio
 		typeof result.queued !== "boolean"
 	)
 		throw new Error("Invalid upload receipt");
-	if ("reason" in result && result.reason === "session_closed") throw new TranscriptSessionClosedError();
-	if ("reason" in result && result.reason === "transcript_base_mismatch") throw new TranscriptBaseMismatchError();
+	if ("reason" in result) throwRejectedSnapshotReason(result.reason);
 	if ("reason" in result && result.reason === "upload_checksum_mismatch") throw new HookUploadChecksumMismatch();
 	if (!result.queued)
 		return {

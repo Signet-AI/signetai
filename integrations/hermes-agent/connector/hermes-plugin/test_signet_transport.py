@@ -354,15 +354,20 @@ sys.exit(78)
         self.assertEqual(len(self.staged),1)
 
     def test_closed_session_abandons_upload_without_retry(self):
-        self.authorized=True
-        self.hook_failure_once=(409,{"reason":"session_closed","retryable":False})
-        client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)
-        with self.assertRaises(transport.SignetApiError) as caught:
-            client.request("POST","/api/hooks/session-end",{"harness":self.harness,"agentId":"agent-a","sessionKey":"closed","transcript":"User: late"})
-        self.assertEqual(caught.exception.status,409)
-        self.assertEqual(len(self.deleted_uploads),1)
-        self.assertEqual([item[0] for item in self.received].count("/api/hooks/session-end"),1)
-        self.assertEqual(client.outbox.status()["pending"],0)
+        for reason in ("session_closed","transcript_rewrite_on_closed_session"):
+            with self.subTest(reason=reason):
+                self.authorized=True
+                self.deleted_uploads.clear()
+                self.received.clear()
+                self.hook_failure_once=(409,{"reason":reason,"retryable":False})
+                client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)
+                with self.assertRaises(transport.SignetApiError) as caught:
+                    client.request("POST","/api/hooks/session-end",{"harness":self.harness,"agentId":"agent-a","sessionKey":"closed-"+reason,"transcript":"User: late"})
+                self.assertEqual(caught.exception.status,409)
+                self.assertEqual(caught.exception.body["reason"],reason)
+                self.assertEqual(len(self.deleted_uploads),1)
+                self.assertEqual([item[0] for item in self.received].count("/api/hooks/session-end"),1)
+                self.assertEqual(client.outbox.status()["pending"],0)
 
     def test_local_hook_paths_never_preflight_auth_methods(self):
         self.authorized=True

@@ -5,6 +5,9 @@ import { prepareTypedStatement } from "./db-accessor";
 import { markSessionTranscriptCompletedInTx, admitSessionTranscriptInDb } from "./session-transcripts";
 import type { TranscriptCaptureJobInput } from "./transcript-capture-worker";
 import { stagedScopeFilter } from "./staged-upload-owner";
+import { stripInternalMemoryContext } from "@signet/core";
+import { normalizeSessionTranscript } from "./transcript-normalization";
+import { canonicalTranscriptExtends } from "./transcript-jsonl";
 export interface CaptureEnqueueInput {
 	readonly input: TranscriptCaptureJobInput;
 	readonly source: { readonly path: string; readonly sizeBytes: number; readonly mtimeMs: number } | null;
@@ -163,6 +166,24 @@ export class TranscriptBaseMismatchError extends Error {
 		super("Transcript base mismatch");
 	}
 }
+export class TranscriptRewriteOnClosedSessionError extends Error {
+	readonly code = "transcript_rewrite_on_closed_session";
+	constructor() {
+		super("Transcript rewrite on closed session");
+	}
+}
+const REJECTED_SNAPSHOT_REASONS = [
+	[TranscriptSessionClosedError, "session_closed"],
+	[TranscriptBaseMismatchError, "transcript_base_mismatch"],
+	[TranscriptRewriteOnClosedSessionError, "transcript_rewrite_on_closed_session"],
+] as const;
+export function rejectedSnapshotReason(error: unknown): string | null {
+	return REJECTED_SNAPSHOT_REASONS.find(([type]) => error instanceof type)?.[1] ?? null;
+}
+export function throwRejectedSnapshotReason(reason: unknown): void {
+	const match = REJECTED_SNAPSHOT_REASONS.find(([, code]) => code === reason);
+	if (match) throw new match[0]();
+}
 function canonicalHookBase(content: string, offset: number, sha256: string): Buffer | null {
 	const bytes = Buffer.from(content);
 	for (const candidate of [
@@ -209,16 +230,16 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		db,
 		"SELECT upload_id,size_bytes,sha256,principal_id,harness,generation,closed FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
 	).get(scope.agentId, scope.sessionKey);
-	if (
-		row.boundary === "turn" &&
+	const closed =
 		!extendsHookHead(head, row.base_offset, row.base_sha256) &&
-		(head?.closed ||
-			prepareTypedStatement<{ closed: number }>(
-				db,
-				"SELECT 1 AS closed FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND completed_at IS NOT NULL LIMIT 1",
-			).get(scope.agentId, scope.sessionKey))
-	)
-		throw new TranscriptSessionClosedError();
+		Boolean(
+			head?.closed ||
+				prepareTypedStatement<{ closed: number }>(
+					db,
+					"SELECT 1 AS closed FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND completed_at IS NOT NULL LIMIT 1",
+				).get(scope.agentId, scope.sessionKey),
+		);
+	if (row.boundary === "turn" && closed && (row.base_offset > 0 || !head)) throw new TranscriptSessionClosedError();
 	if (
 		(head && (head.principal_id !== scope.principalId || head.harness !== scope.harness)) ||
 		(row.base_offset > 0 && (!head || head.size_bytes !== row.base_offset || head.sha256 !== row.base_sha256))
@@ -242,7 +263,7 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		db,
 		"SELECT hex(content) AS content,checksum FROM hook_transcript_chunks WHERE agent_id = ? AND file_id = ? AND generation = ? AND byte_offset = ?",
 	);
-	const copyChunks = (id: string, generation: number, size: number) => {
+	const readChunks = (id: string, generation: number, size: number, sink: (bytes: Buffer) => void) => {
 		for (let offset = 0; offset < size; ) {
 			if (Date.now() > deadline) throw new Error("Transcript snapshot composition deadline exceeded");
 			const chunk = read.get(scope.agentId, id, generation, offset);
@@ -254,10 +275,25 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 				createHash("sha256").update(bytes).digest("hex") !== chunk.checksum
 			)
 				throw new Error("Transcript snapshot source checksum mismatch");
-			hash.update(bytes);
+			sink(bytes);
 			offset += bytes.length;
 		}
 	};
+	const copyChunks = (id: string, generation: number, size: number) =>
+		readChunks(id, generation, size, (bytes) => hash.update(bytes));
+	if (closed && head && row.base_offset === 0) {
+		const parts: Buffer[] = [];
+		readChunks(scope.fileId, row.upload_generation, row.upload_size, (bytes) => parts.push(bytes));
+		const evidence = prepareTypedStatement<{ content: string }>(
+			db,
+			"SELECT COALESCE(content,'') AS content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+		).get(scope.agentId, scope.sessionKey);
+		const incoming = stripInternalMemoryContext(
+			normalizeSessionTranscript(scope.harness, Buffer.concat(parts).toString("utf8")),
+		);
+		if (!canonicalTranscriptExtends(evidence?.content ?? "", incoming))
+			throw new TranscriptRewriteOnClosedSessionError();
+	}
 	const copySnapshot = (id: string, size: number, sha256: string, depth: number): void => {
 		if (depth > 128 || Date.now() > deadline) throw new TranscriptCapturePressureError("transcript_capture_queue_full");
 		const canonical = stored ? canonicalHookBase(stored.content, size, sha256) : null;
@@ -334,15 +370,12 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 
 export function discardRejectedHookSnapshotInTx(db: WriteDb, prepared: CaptureEnqueueInput, error: unknown): boolean {
 	const scope = prepared.input.upload;
-	if (!scope || (!(error instanceof TranscriptBaseMismatchError) && !(error instanceof TranscriptSessionClosedError)))
-		return false;
+	const reason = rejectedSnapshotReason(error);
+	if (!scope || !reason) return false;
 	const filter = stagedScopeFilter(scope, "");
 	db.prepare(
 		`INSERT OR IGNORE INTO hook_transcript_receipts (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,size_bytes,boundary,base_offset,base_sha256,result_json) SELECT id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,boundary,base_offset,base_sha256,json_object('memoriesSaved',0,'queued',json('false'),'captureFailed',json('true'),'reason',?) FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'sealed'`,
-	).run(
-		error instanceof TranscriptSessionClosedError ? "session_closed" : "transcript_base_mismatch",
-		...filter.params,
-	);
+	).run(reason, ...filter.params);
 	db.prepare(
 		`DELETE FROM hook_transcript_chunks WHERE agent_id = ? AND file_id = ? AND EXISTS (SELECT 1 FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'sealed')`,
 	).run(scope.agentId, scope.fileId, ...filter.params);
@@ -378,8 +411,7 @@ export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnque
 			const result: unknown = JSON.parse(row.result_json);
 			if (typeof result !== "object" || result === null || !("queued" in result))
 				throw new Error("Invalid upload receipt");
-			if ("reason" in result && result.reason === "session_closed") throw new TranscriptSessionClosedError();
-			if ("reason" in result && result.reason === "transcript_base_mismatch") throw new TranscriptBaseMismatchError();
+			if ("reason" in result) throwRejectedSnapshotReason(result.reason);
 			if (result.queued === false) return null;
 			if ("transcriptCaptureJobId" in result && typeof result.transcriptCaptureJobId === "string")
 				return result.transcriptCaptureJobId;

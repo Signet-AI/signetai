@@ -263,3 +263,161 @@ for (const runtime of ["typescript", "python"] as const) {
 		}
 	}, 180_000);
 }
+
+for (const runtime of ["typescript", "python"] as const) {
+	test(`${runtime} snapshot client resumes closed hidden-context sessions and stops on closed rewrites`, async () => {
+		const daemon = await OrgDaemon.create();
+		const declarations: { baseOffset: number; totalBytes: number }[] = [];
+		const deliveries: number[] = [];
+		let stopProxy: (() => void) | undefined;
+		try {
+			const proxy = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				async fetch(incoming) {
+					const url = new URL(incoming.url),
+						body = ["GET", "HEAD"].includes(incoming.method) ? undefined : new Uint8Array(await incoming.arrayBuffer());
+					if (url.pathname === "/api/hooks/session-end/uploads" && incoming.method === "POST" && body) {
+						const value = record(JSON.parse(new TextDecoder().decode(body)));
+						if (typeof value.baseOffset !== "number" || typeof value.totalBytes !== "number")
+							throw new Error("Missing snapshot declaration bounds");
+						declarations.push({ baseOffset: value.baseOffset, totalBytes: value.totalBytes });
+					}
+					if (incoming.method === "POST" && url.pathname === "/api/hooks/session-end") deliveries.push(1);
+					const headers = new Headers(incoming.headers);
+					headers.delete("host");
+					return fetch(`${daemon.origin}${url.pathname}${url.search}`, {
+						method: incoming.method,
+						headers,
+						body,
+						redirect: "manual",
+					});
+				},
+			});
+			stopProxy = () => proxy.stop(true);
+			const fixture = await Fixture.createIdentity(daemon),
+				user = fixture.user("alice");
+			const env = { HOME: join(daemon.root, "caller") };
+			const target = await resolveTarget({
+				flagUrl: proxy.url.origin,
+				flagKey: user.connector.bearer,
+				harness: "codex",
+				env,
+			});
+			const client = () => new NodeTransport(target, { env, retries: 0, retryDelayMs: 0, timeoutMs: 60_000 });
+			const file = join(daemon.root, "closed-client.txt"),
+				session = `${runtime}-closed-client`;
+			const capture = async (boundary: "turn" | "final"): Promise<Record<string, unknown>> => {
+				const body = { agentId: user.agentId, harness: "codex", sessionKey: session, boundary, transcriptPath: file };
+				if (runtime === "typescript") {
+					const transport = client();
+					try {
+						return { ok: true, value: await transport.request("POST", "/api/hooks/session-end", { body }) };
+					} catch (error) {
+						const failure = record(error);
+						return { ok: false, status: failure.status, body: failure.body };
+					} finally {
+						assert.equal((await transport.outbox.status()).pending, 0);
+					}
+				}
+				const child = Bun.spawn(
+					[
+						"python",
+						"-c",
+						"import json,sys;from signet_transport import NodeTransport,resolve_target,SignetApiError\nc=NodeTransport(resolve_target(harness='codex'),retries=0,retry_delay=0,timeout=60)\ntry: r={'ok':True,'value':c.request('POST','/api/hooks/session-end',json.load(sys.stdin),timeout=60)}\nexcept SignetApiError as e: r={'ok':False,'status':e.status,'body':e.body}\nassert c.outbox.status()['pending']==0\nprint(json.dumps(r))",
+					],
+					{
+						cwd: repo,
+						env: {
+							...daemon.env,
+							...env,
+							SIGNET_DAEMON_URL: proxy.url.origin,
+							SIGNET_API_KEY: user.connector.bearer,
+							PYTHONPATH: join(repo, "integrations/hermes-agent/connector/hermes-plugin"),
+						},
+						stdin: new Blob([JSON.stringify(body)]),
+						stdout: "pipe",
+						stderr: "pipe",
+					},
+				);
+				const [stdout, stderr, code] = await Promise.all([
+					new Response(child.stdout).text(),
+					new Response(child.stderr).text(),
+					child.exited,
+				]);
+				assert.equal(code, 0, stderr);
+				return record(JSON.parse(stdout));
+			};
+			const evidence = async () =>
+				record(
+					(await request(daemon.origin, `/api/sessions/${session}/transcript?agent_id=${user.agentId}`, user.session))
+						.body,
+				);
+			const hidden =
+				'User: closed client question\n<signet-memory source="x">CLIENTCANARY913 recall</signet-memory>\nAssistant: closed client answer\n';
+			await writeFile(file, hidden);
+			assert.equal(record((await capture("final")).value).queued, true);
+			await until(async () => (await evidence()).completedAt !== null, "closed client final committed", 60_000);
+			const resumed = "User: resumed client turn\nAssistant: appended\n";
+			await appendFile(file, resumed);
+			const beforeResume = declarations.length;
+			const turn = await capture("turn");
+			assert.equal(turn.ok, true, JSON.stringify(turn));
+			assert.equal(record(turn.value).transcriptSha256, sha(hidden + resumed));
+			assert.deepEqual(declarations.slice(beforeResume), [
+				{ baseOffset: Buffer.byteLength(hidden), totalBytes: Buffer.byteLength(resumed) },
+				{ baseOffset: 0, totalBytes: Buffer.byteLength(hidden + resumed) },
+			]);
+			await until(
+				async () => String((await evidence()).content).endsWith("User: resumed client turn\nAssistant: appended"),
+				"resumed client evidence",
+				60_000,
+			);
+			const resumedFinal = await capture("final");
+			assert.equal(resumedFinal.ok, true, JSON.stringify(resumedFinal));
+			await until(async () => (await evidence()).completedAt !== null, "resumed client final committed", 60_000);
+			const stored = await evidence();
+			assert.doesNotMatch(String(stored.content), /CLIENTCANARY/);
+			const acknowledged = async () => {
+				const states: string[] = [];
+				const walk = async (path: string): Promise<void> => {
+					for (const entry of await readdir(path, { withFileTypes: true })) {
+						const child = join(path, entry.name);
+						if (entry.isDirectory()) await walk(child);
+						else if (path.endsWith(".transcript-snapshots")) states.push(await readFile(child, "utf8"));
+					}
+				};
+				await walk(env.HOME);
+				return states.sort();
+			};
+			const ackBeforeRewrite = await acknowledged();
+			assert.equal(ackBeforeRewrite.length, 1);
+			await writeFile(file, "User: closed client question\nAssistant: rewritten answer\n");
+			const beforeRewrite = { declarations: declarations.length, deliveries: deliveries.length };
+			const refusedFinal = await capture("final");
+			assert.equal(refusedFinal.ok, false);
+			assert.equal(refusedFinal.status, 409);
+			assert.equal(record(refusedFinal.body).reason, "transcript_rewrite_on_closed_session");
+			assert.equal(declarations.length - beforeRewrite.declarations, 2);
+			assert.deepEqual(declarations.at(-1), {
+				baseOffset: 0,
+				totalBytes: Buffer.byteLength("User: closed client question\nAssistant: rewritten answer\n"),
+			});
+			assert.equal(deliveries.length - beforeRewrite.deliveries, 1);
+			const refusedTurn = await capture("turn");
+			assert.equal(refusedTurn.ok, false);
+			assert.equal(refusedTurn.status, 409);
+			assert.equal(record(refusedTurn.body).reason, "session_closed");
+			assert.equal(declarations.length - beforeRewrite.declarations, 3);
+			assert.equal(deliveries.length - beforeRewrite.deliveries, 1);
+			assert.deepEqual(await acknowledged(), ackBeforeRewrite);
+			assert.deepEqual(await evidence(), stored);
+		} finally {
+			try {
+				stopProxy?.();
+			} finally {
+				await daemon.dispose();
+			}
+		}
+	}, 180_000);
+}

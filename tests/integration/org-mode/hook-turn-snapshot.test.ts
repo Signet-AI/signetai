@@ -303,7 +303,7 @@ test("A21 refuses late turns after the final evidence commits", async () => {
 		);
 		const late = await snapshot(daemon, user.connector, user.agentId, "closed-session", "turn", "", "User: late\n");
 		assert.equal(late.status, 409);
-		assert.equal(record(late.body).reason, "session_closed");
+		assert.equal(record(late.body).reason, "transcript_rewrite_on_closed_session");
 		const response = await request(
 			daemon.origin,
 			`/api/sessions/closed-session/transcript?agent_id=${user.agentId}`,
@@ -347,11 +347,16 @@ test("A21 keeps a closed head closed against stale and replacement late turns", 
 				`${one}User: late rewrite\n`,
 			);
 			assert.equal(late.status, 409);
-			assert.deepEqual(record(late.body), {
-				error: "Transcript session closed",
-				reason: "session_closed",
-				retryable: false,
-			});
+			assert.deepEqual(
+				record(late.body),
+				base
+					? { error: "Transcript session closed", reason: "session_closed", retryable: false }
+					: {
+							error: "Transcript rewrite on closed session",
+							reason: "transcript_rewrite_on_closed_session",
+							retryable: false,
+						},
+			);
 		}
 		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
 		try {
@@ -463,6 +468,183 @@ test("A21 resumed sessions append turns that extend a closed head", async () => 
 		await daemon.dispose();
 	}
 }, 240_000);
+
+async function committed(daemon: OrgDaemon, credential: Credential, agentId: string, jobId: unknown, label: string) {
+	await until(
+		async () => {
+			const status = await request(
+				daemon.origin,
+				`/api/hooks/transcript-capture/${text(jobId)}?agentId=${agentId}`,
+				credential,
+			);
+			return status.status === 200 && record(status.body).status === "completed";
+		},
+		label,
+		60_000,
+	);
+}
+
+async function settleIdleHeads(daemon: OrgDaemon): Promise<void> {
+	await daemon.stop();
+	initDbAccessor(join(daemon.workspace, "data/signet.db"), { agentsDir: daemon.workspace });
+	try {
+		await getDbAccessor().withWriteTxAsync((db) =>
+			transitionTranscriptCaptureInTx(db, {
+				action: "settle",
+				idleBefore: new Date(Date.now() + 1000).toISOString(),
+			}),
+		);
+	} finally {
+		await closeDbAccessor();
+	}
+	await daemon.start();
+}
+
+function headState(daemon: OrgDaemon, agentId: string, sessionKey: string) {
+	const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+	try {
+		return db
+			.prepare("SELECT closed,size_bytes,sha256 FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?")
+			.get(agentId, sessionKey);
+	} finally {
+		db.close();
+	}
+}
+
+test("A21 resumed hidden-context sessions recover through a canonical full snapshot", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const hidden =
+			'User: visible question\n<signet-memory source="x">RESUMECANARY411 recall</signet-memory>\nAssistant: visible answer\n';
+		const delta = "User: after resume\nAssistant: resumed answer\n",
+			third = "User: third turn\nAssistant: still here\n";
+		const final = success(
+			await snapshot(daemon, user.connector, user.agentId, "hidden-resumed-final", "final", "", hidden),
+			"hidden final",
+		);
+		const idle = success(
+			await snapshot(daemon, user.connector, user.agentId, "hidden-resumed-idle", "turn", "", hidden),
+			"hidden idle turn",
+		);
+		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "hidden final committed");
+		await committed(daemon, user.connector, user.agentId, idle.transcriptCaptureJobId, "hidden idle committed");
+		await settleIdleHeads(daemon);
+		for (const session of ["hidden-resumed-final", "hidden-resumed-idle"]) {
+			assert.deepEqual(record(headState(daemon, user.agentId, session)).closed, 1, `${session} closed`);
+			const stored = await request(
+				daemon.origin,
+				`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+				user.session,
+			);
+			const canonical = text(record(stored.body).content);
+			assert.doesNotMatch(canonical, /RESUMECANARY/);
+			const exact = await snapshot(daemon, user.connector, user.agentId, session, "turn", hidden, delta);
+			assert.equal(exact.status, 409);
+			assert.equal(record(exact.body).reason, "transcript_base_mismatch");
+			for (const [label, full] of [
+				["first resumed turn", hidden + delta],
+				["second resumed turn", hidden + delta + third],
+			] as const) {
+				const resumed = success(
+					await snapshot(daemon, user.connector, user.agentId, session, "turn", "", full),
+					`${session} ${label}`,
+				);
+				assert.equal(resumed.transcriptSha256, hash(full));
+				await committed(daemon, user.connector, user.agentId, resumed.transcriptCaptureJobId, `${session} ${label}`);
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				const content = text(record(response.body).content);
+				assert(content.startsWith(canonical), `${session} ${label} keeps the closed evidence as its prefix`);
+				assert.match(content, /User: after resume\nAssistant: resumed answer/);
+				if (label === "second resumed turn") assert.match(content, /User: third turn\nAssistant: still here$/);
+				assert.doesNotMatch(content, /RESUMECANARY/);
+				assert.deepEqual(headState(daemon, user.agentId, session), {
+					closed: 0,
+					size_bytes: Buffer.byteLength(full),
+					sha256: hash(full),
+				});
+			}
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 240_000);
+
+test("A21 refuses full snapshots that rewrite closed-session evidence", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const hidden =
+			'User: kept question\n<signet-memory source="x">REWRITECANARY512 recall</signet-memory>\nAssistant: kept answer\n';
+		const session = "closed-rewrite";
+		const final = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "final", "", hidden),
+			"closed final",
+		);
+		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "closed final committed");
+		const before = await request(
+			daemon.origin,
+			`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+			user.session,
+		);
+		const evidence = record(before.body).content;
+		const head = headState(daemon, user.agentId, session);
+		for (const [boundary, rewrite] of [
+			["turn", "User: compacted question\nAssistant: kept answer\nUser: after\n"],
+			["final", "User: kept question\nAssistant: changed answer\n"],
+			["turn", "User: kept question\n"],
+		] as const) {
+			const refused = await snapshot(daemon, user.connector, user.agentId, session, boundary, "", rewrite);
+			assert.equal(refused.status, 409, `${boundary} rewrite`);
+			assert.deepEqual(record(refused.body), {
+				error: "Transcript rewrite on closed session",
+				reason: "transcript_rewrite_on_closed_session",
+				retryable: false,
+			});
+		}
+		const after = await request(
+			daemon.origin,
+			`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+			user.session,
+		);
+		assert.equal(record(after.body).content, evidence);
+		assert.notEqual(record(after.body).completedAt, null);
+		assert.deepEqual(headState(daemon, user.agentId, session), head);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			assert.deepEqual(
+				db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE storage_state <> 'consumed'").get(),
+				{ count: 0 },
+			);
+			assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get(), { count: 0 });
+			assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
+			assert.deepEqual(
+				db
+					.prepare(
+						"SELECT COUNT(*) AS count FROM hook_transcript_receipts WHERE agent_id = ? AND session_key = ? AND json_extract(result_json,'$.captureFailed') = 1 AND json_extract(result_json,'$.reason') = 'transcript_rewrite_on_closed_session'",
+					)
+					.get(user.agentId, session),
+				{ count: 3 },
+			);
+			assert.deepEqual(
+				db
+					.prepare("SELECT status FROM transcript_capture_jobs WHERE agent_id = ? AND session_key = ?")
+					.all(user.agentId, session),
+				[{ status: "completed" }],
+			);
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
 
 test("A21 receipt reuse cannot hide a rewind to an earlier full snapshot", async () => {
 	const daemon = await OrgDaemon.create();
