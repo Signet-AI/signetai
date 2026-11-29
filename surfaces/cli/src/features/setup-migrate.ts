@@ -441,7 +441,7 @@ export async function runExistingSetupWizard(
 		mkdirSync(dirname(dbPath), { recursive: true });
 		const db = Database(dbPath);
 		try {
-			const migrationResult = initializeDatabaseSchema(db);
+			const migrationResult = db.transaction(() => initializeDatabaseSchema(db))();
 			if (migrationResult.migrated) {
 				spinner.text = `Migrated ${migrationResult.memoriesMigrated} memories from ${migrationResult.fromSchema} schema...`;
 			}

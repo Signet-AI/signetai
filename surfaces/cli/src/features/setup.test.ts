@@ -4,7 +4,13 @@ import * as prompts from "@inquirer/prompts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SIGNET_SECRETS_PLUGIN_ID, parseSimpleYaml, readGraphiqState, updateGraphiqActiveProject } from "@signet/core";
+import {
+	LATEST_SCHEMA_VERSION,
+	SIGNET_SECRETS_PLUGIN_ID,
+	parseSimpleYaml,
+	readGraphiqState,
+	updateGraphiqActiveProject,
+} from "@signet/core";
 import { detectExistingSetup, type SetupDetection } from "../lib/setup-detection.js";
 import { defaultBackupRoot, getSnapshotProtection } from "../lib/workspace-protection.js";
 import * as openUrl from "../lib/open-url.js";
@@ -460,8 +466,23 @@ memory:
 		try {
 			expect(reopened.prepare("SELECT version FROM schema_migrations").all()).toEqual([]);
 			expect(reopened.prepare("SELECT name FROM sqlite_master WHERE name = 'memories'").all()).toEqual([]);
+			reopened.exec("DROP TRIGGER reject_migration");
 		} finally {
 			reopened.close();
+		}
+		await runExistingSetupWizard(basePath, fakeDetection(basePath), {}, deps, {
+			nonInteractive: true,
+			skipGit: true,
+			allowUnprotectedWorkspace: true,
+		});
+		const recovered = Database(dbPath);
+		try {
+			expect(recovered.prepare("SELECT MAX(version) version FROM schema_migrations").get()).toEqual({
+				version: LATEST_SCHEMA_VERSION,
+			});
+			expect(recovered.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+		} finally {
+			recovered.close();
 		}
 	});
 
