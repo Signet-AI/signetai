@@ -93,6 +93,14 @@ async function rejectedThrow(promise: Promise<unknown>): Promise<() => never> {
 
 describe("DB owner client", () => {
 	test("paused embedding startup repairs legacy admission without starting a model build", async () => {
+		let native: typeof import("@signet/native");
+		try {
+			native = await import("@signet/native");
+		} catch (error) {
+			throw new Error("This vector admission test requires bun run build:native", { cause: error });
+		}
+		if (typeof native.scanAdmittedVectors !== "function")
+			throw new Error("This vector admission test requires a current bun run build:native");
 		const fixture = await makeMigratedDb();
 		const extension = findSqliteVecExtension();
 		if (!extension) throw Error("vec_required");
