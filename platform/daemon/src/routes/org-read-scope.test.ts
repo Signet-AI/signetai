@@ -4,7 +4,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compartmentFor, addObsidianSource } from "@signet/core";
+import { compartmentFor, compartmentForWrite, addObsidianSource, syncEmbeddingCompartment } from "@signet/core";
+import { getDbOwnerForAccessor } from "../db-owner-runtime";
+import { repairFtsAdmissionThroughOwner, repairVectorAdmissionThroughOwner } from "../embedding-projection";
 import { Hono } from "hono";
 import { bindPrincipalAccess } from "../auth/agent-access";
 import { readOrganization } from "../auth/organization-store";
@@ -21,6 +23,8 @@ import { registerTranscriptImportRoutes } from "./transcript-import-routes";
 const previousPath = process.env.SIGNET_PATH;
 const directory = mkdtempSync(join(tmpdir(), "org-read-routes-"));
 const at = "2026-11-25T00:00:00.000Z";
+const testVector = (values: readonly number[]): Float32Array =>
+	Float32Array.from({ length: 768 }, (_, index) => values[index] ?? 0);
 let app: Hono;
 let compartment: number | null;
 let sourceId: string;
@@ -116,6 +120,9 @@ beforeAll(async () => {
 	registerSourcesRoutes(app, { agentsDir: directory });
 	registerTranscriptImportRoutes(app);
 	seed("visible", null);
+	const owner = await getDbOwnerForAccessor(getDbAccessor());
+	await repairFtsAdmissionThroughOwner(owner);
+	await repairVectorAdmissionThroughOwner(owner);
 });
 
 afterAll(async () => {
@@ -168,6 +175,9 @@ describe("organization session read routes", () => {
 		};
 		const beforeSearch = await search();
 		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_by,applied_at) VALUES ('session','private','beta','cls_hr','carol',?)",
+			).run(at);
 			db.prepare(
 				"INSERT INTO session_transcripts(session_key,agent_id,content,harness,created_at,updated_at,speaker_user_id,compartment_id) VALUES ('private','beta','atlas confidential session','test',?,?,'bob',?)",
 			).run(at, at, compartment);
@@ -251,7 +261,7 @@ describe("organization checkpoint routes", () => {
 			])
 				db.prepare(
 					"INSERT INTO session_checkpoints(id,session_key,harness,project,project_normalized,trigger,digest,prompt_count,created_at,agent_id,compartment_id) VALUES (?,'private','test','atlas','atlas','test','confidential digest',1,?,?,?)",
-				).run(id, at, agent ?? "beta", compartment);
+				).run(id, at, agent ?? "beta", compartmentForWrite(db, { agentId: agent ?? "beta", sessionKey: "private" }));
 			db.prepare("UPDATE session_checkpoints SET agent_id=NULL WHERE id='legacy-checkpoint'").run();
 		});
 		expect(await Promise.all(paths.map((path) => request(path)))).toEqual(before);
@@ -284,7 +294,7 @@ describe("organization source routes", () => {
 				.prepare(
 					"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,source_id,session_id,session_token,harness,captured_at,content,updated_at,author_user_id,compartment_id) VALUES ('beta','/atlas/private.md','hash','source_obsidian_markdown',?,'private','private','obsidian',?,'atlas confidential artifact',?,'bob',?)",
 				)
-				.run(sourceId, at, at, compartment),
+				.run(sourceId, at, at, compartmentForWrite(db, { agentId: "beta", sessionKey: "private", sourceId })),
 		);
 		expect(await Promise.all(paths.map((path) => normalized(path)))).toEqual(before);
 		const positive = await request(`/api/sources/${sourceId}/snapshot`, "carol");
@@ -315,9 +325,6 @@ describe("organization transcript import reads", () => {
 		const publicLine = '{"text":"atlas public import"}\n';
 		const privateLine = '{"text":"atlas private import"}\n';
 		getDbAccessor().withWriteTx((db) => {
-			db.prepare("INSERT INTO classification_assignments VALUES ('session','private','beta','cls_hr','carol',?)").run(
-				at,
-			);
 			db.prepare("INSERT INTO classification_assignments VALUES ('source','hr-import','beta','cls_hr','carol',?)").run(
 				at,
 			);
@@ -534,9 +541,9 @@ describe("organization memory read routes", () => {
 		getDbAccessor().withWriteTx((db) =>
 			db
 				.prepare(
-					"INSERT INTO embeddings(id,source_type,source_id,content_hash,chunk_text,vector,dimensions,created_at,agent_id,compartment_id) VALUES ('statistics-hidden','memory','statistics-parent','statistics-hidden','hidden',?,2,?,'beta',?)",
+					"INSERT INTO embeddings(id,source_type,source_id,content_hash,chunk_text,vector,dimensions,created_at,agent_id,compartment_id) VALUES ('statistics-hidden','memory','statistics-parent','statistics-hidden','hidden',?,768,?,'beta',?)",
 				)
-				.run(Buffer.from(new Float32Array([0, 1]).buffer), at, compartment),
+				.run(Buffer.from(testVector([0, 1]).buffer), at, compartment),
 		);
 		expect(await request("/api/memories")).toEqual(before);
 		const positive = JSON.parse((await request("/api/memories", "carol")).body);
@@ -548,28 +555,32 @@ describe("organization memory read routes", () => {
 		seed("neighbor", null);
 		getDbAccessor().withWriteTx((db) => {
 			for (const [id, vector] of [
-				["visible", new Float32Array([1, 0])],
-				["neighbor", new Float32Array([0.8, 0.2])],
-			] as const)
+				["visible", testVector([1, 0])],
+				["neighbor", testVector([0.8, 0.2])],
+			] as const) {
 				db.prepare(
-					"INSERT INTO embeddings(id,source_type,source_id,content_hash,chunk_text,vector,dimensions,created_at,agent_id) VALUES (?,'memory',?,?,'vector',?,2,?,'beta')",
+					"INSERT INTO embeddings(id,source_type,source_id,content_hash,chunk_text,vector,dimensions,created_at,agent_id) VALUES (?,'memory',?,?,'vector',?,768,?,'beta')",
 				).run(`${id}-vector`, id, `${id}-vector`, Buffer.from(vector.buffer), at);
+				syncEmbeddingCompartment(db, "embeddings", `${id}-vector`, "vec_embeddings");
+			}
 		});
 		const paths = ["/api/embeddings?limit=50", "/api/embeddings/projection?limit=50", "/memory/similar?id=visible&k=1"];
 		const before = await Promise.all(paths.map((path) => request(path)));
 		for (let n = 0; n < 100; n++) seed(`hidden-vector-${n}`, compartment);
 		getDbAccessor().withWriteTx((db) => {
-			for (let n = 0; n < 100; n++)
+			for (let n = 0; n < 100; n++) {
 				db.prepare(
-					"INSERT INTO embeddings(id,source_type,source_id,content_hash,chunk_text,vector,dimensions,created_at,agent_id,compartment_id) VALUES (?,'memory',?,?,'vector',?,2,?,'beta',?)",
+					"INSERT INTO embeddings(id,source_type,source_id,content_hash,chunk_text,vector,dimensions,created_at,agent_id,compartment_id) VALUES (?,'memory',?,?,'vector',?,768,?,'beta',?)",
 				).run(
 					`hidden-vector-${n}-embedding`,
 					`hidden-vector-${n}`,
 					`hidden-vector-${n}`,
-					Buffer.from(new Float32Array([1, 0]).buffer),
+					Buffer.from(testVector([1, 0]).buffer),
 					at,
 					compartment,
 				);
+				syncEmbeddingCompartment(db, "embeddings", `hidden-vector-${n}-embedding`, "vec_embeddings");
+			}
 		});
 		expect(await Promise.all(paths.map((path) => request(path)))).toEqual(before);
 		const positive = await request("/memory/similar?id=visible&k=1", "carol");
@@ -651,16 +662,9 @@ describe("organization memory read routes", () => {
 test("A15 indexed live lists remain responsive on 20000 memories", async () => {
 	seed("a15-bench-hidden", compartment);
 	getDbAccessor().withWriteTx((db) => {
-		const insert = db.prepare(
-			"INSERT INTO memories(id,agent_id,type,content,visibility,created_at,updated_at,updated_by,superseded_by) VALUES (?,'beta','fact','benchmark memory','global',?,?,'test',?)",
-		);
-		for (let index = 0; index < 20000; index++)
-			insert.run(
-				`a15-bench-${index}`,
-				at,
-				at,
-				index % 10 === 0 ? "visible" : index % 10 === 1 ? "a15-bench-hidden" : null,
-			);
+		db.prepare(
+			"WITH RECURSIVE fixture(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM fixture WHERE n<19999) INSERT INTO memories(id,agent_id,type,content,visibility,created_at,updated_at,updated_by,superseded_by) SELECT 'a15-bench-'||n,'beta','fact','benchmark memory','global',?,?,'test',CASE WHEN n%10=0 THEN 'visible' WHEN n%10=1 THEN 'a15-bench-hidden' ELSE NULL END FROM fixture",
+		).run(at, at);
 	});
 	await request("/api/memories?limit=100");
 	const timings: number[] = [];
