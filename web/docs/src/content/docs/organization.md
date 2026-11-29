@@ -239,7 +239,7 @@ signet --local org remote-features allow git.sync
 signet --local org remote-features deny git.sync
 ```
 
-Changes take effect immediately and survive a restart. Only the private socket can change the policy. Organization administrators can inspect it remotely, and the dashboard's organization health view shows it read-only, with a reminder to change it on the server. Allowing a feature does not elevate a member, restore a restricted credential's missing permissions, or bypass classification. Remote feature calls appear in the organization audit log.
+Changes take effect immediately and survive a restart. Only the private socket can change the policy. Organization administrators can inspect it remotely, and the dashboard's organization health view shows it read-only, with a reminder to change it on the server. Allowing a feature requires an unrestricted administrator session: API keys, key-derived sessions, and agent- or project-bound sessions cannot use workspace-global host features. It does not elevate a member or bypass classification. Remote feature calls appear in the organization audit log.
 
 Features are grouped by capability:
 

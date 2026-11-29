@@ -12,7 +12,7 @@ import { open, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { formatYaml, parseRoutingConfig, parseSimpleYaml } from "@signet/core";
 import { z } from "zod";
-import type { Principal } from "./auth/principal";
+import { unrestrictedAdministratorSession, type Principal } from "./auth/principal";
 import { canActAs, principalAccess } from "./auth/agent-access";
 import { requireAdmin } from "./auth/organization-operations";
 import { auditStatement, IdentityError, organizationWrite } from "./auth/organization-store";
@@ -35,7 +35,7 @@ function record(value: unknown): Record<string, unknown> {
 async function authorize(p: Principal) {
 	try {
 		requireAdmin(p);
-		if (p.kind !== "user" || p.credential.kind !== "session" || p.boundAgentId !== null || p.allowedProjects !== null)
+		if (!unrestrictedAdministratorSession(p))
 			throw new IdentityError(403, "permission", "Requires an unrestricted administrator session");
 		await operatorRequest({ op: "authorize-global", actor: operatorActor(p) });
 	} catch (error) {

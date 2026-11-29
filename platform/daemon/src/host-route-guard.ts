@@ -1,5 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import type {} from "./auth/identity-middleware";
+import { unrestrictedAdministratorSession } from "./auth/principal";
 import { hostFeatureAssignment, remoteHostFeatureAllowed, type HostFeature } from "./host-features";
 import { auditStatement, organizationWrite } from "./auth/organization-store";
 import routeEffects from "./route-effects.json";
@@ -46,9 +47,8 @@ export function requireLocalHost(
 		feature &&
 		feature !== "never-remote" &&
 		remoteHostFeatureAllowed(feature) &&
-		principal?.kind === "user" &&
-		principal.role === "admin" &&
-		principal.permissions.has("admin");
+		principal &&
+		unrestrictedAdministratorSession(principal);
 	if (c.get("organization") && !localTransportIdentity() && !remote)
 		return c.json({ error, reason: "host_operation_local_only" }, 403);
 

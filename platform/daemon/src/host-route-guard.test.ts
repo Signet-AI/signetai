@@ -8,7 +8,7 @@ import { Hono } from "hono";
 import { loadRouteInventory } from "../../../tests/integration/org-mode/route-inventory";
 import effects from "./route-effects.json";
 import { hostRouteGuard } from "./host-route-guard";
-import { localPrincipal } from "./auth/principal";
+import { localPrincipal, type Principal } from "./auth/principal";
 import type { OrganizationRow } from "./auth/organization-store";
 import { HOST_FEATURES, replaceRemoteHostFeatures } from "./host-features";
 import { requireLocalHost } from "./host-route-guard";
@@ -132,6 +132,7 @@ test("every remote host feature retains role and credential permission ceilings"
 									...localPrincipal(),
 									kind,
 									role,
+									credential: { kind: "session", id: "fixture" },
 									permissions: new Set(adminPermission ? (["admin"] as const) : (["recall"] as const)),
 								});
 								return next();
@@ -146,6 +147,32 @@ test("every remote host feature retains role and credential permission ceilings"
 					}
 				}
 			}
+		}
+	} finally {
+		replaceRemoteHostFeatures([]);
+	}
+});
+
+test("enabled host features require an unrestricted administrator session", async () => {
+	const base: Principal = { ...localPrincipal(), kind: "user", credential: { kind: "session", id: "fixture" } };
+	const cases: readonly [Partial<Principal>, number][] = [
+		[{}, 200],
+		[{ boundAgentId: "agent-fixture" }, 403],
+		[{ allowedProjects: ["only-project"] }, 403],
+		[{ credential: { kind: "api_key", id: "fixture" } }, 403],
+		[{ sourceKeyId: "derived-key" }, 403],
+	];
+	replaceRemoteHostFeatures(["git.sync"]);
+	try {
+		for (const [binding, expected] of cases) {
+			const app = new Hono();
+			app.use("*", async (c, next) => {
+				c.set("organization", organizationFixture);
+				c.set("principal", { ...base, ...binding });
+				return next();
+			});
+			app.get("/", (c) => requireLocalHost(c, "git.sync") ?? c.json({ admitted: true }));
+			expect((await app.request("/")).status, JSON.stringify(binding)).toBe(expected);
 		}
 	} finally {
 		replaceRemoteHostFeatures([]);

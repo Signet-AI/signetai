@@ -62,3 +62,15 @@ export function legacyPrincipal(claims: TokenClaims): Principal {
 		allowedProjects: claims.scope.project ? [claims.scope.project] : null,
 	};
 }
+
+export function unrestrictedAdministratorSession(p: Principal): boolean {
+	return (
+		p.kind === "user" &&
+		p.role === "admin" &&
+		p.permissions.has("admin") &&
+		p.credential.kind === "session" &&
+		p.boundAgentId === null &&
+		p.allowedProjects === null &&
+		p.sourceKeyId === undefined
+	);
+}
