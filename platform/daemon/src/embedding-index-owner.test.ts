@@ -1,13 +1,16 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { findSqliteVecExtension, runMigrations } from "@signet/core";
 import { migrationFixtureDb } from "./test-support/migration-fixture-db";
 import type { DbAccessor, WriteDb } from "./db-accessor";
 import { createDbOwnerClient } from "./db-owner-client";
-import { startEmbeddingIndexMigration } from "./embedding-index-migration";
+import { stageEmbeddingBatch, startEmbeddingIndexMigration } from "./embedding-index-migration";
+import { ownerRun } from "./db-owner-sql";
+import { embeddingProfileFingerprint } from "./embedding-profile";
 import { ensureEmbeddingIndexState } from "./embedding-index-state";
 import type { EmbeddingConfig } from "./memory-config";
 
@@ -76,75 +79,100 @@ async function waitForOwnerState(
 describe("embedding index DB-owner routing", () => {
 	let owner: ReturnType<typeof createDbOwnerClient> | null = null;
 	let directory: string | null = null;
+	let stagingObserver: Database | null = null;
 
 	afterEach(async () => {
+		stagingObserver?.close();
+		stagingObserver = null;
 		await owner?.close();
 		owner = null;
 		if (directory !== null) rmSync(directory, { recursive: true, force: true });
 		directory = null;
 	});
 
-	describe("staging recovery", () => {
-		const extension = findSqliteVecExtension();
-		let path = "";
+	const extension = findSqliteVecExtension();
+	let path = "";
+	let stagedCommitGate = "";
+	async function prepareStagingFixture(count: number, pauseStagingCommit = false): Promise<void> {
+		if (extension === null) return;
+		const rawDirectory = mkdtempSync(join(tmpdir(), "signet-embedding-owner-"));
+		directory = rawDirectory;
+		path = join(rawDirectory, "memories.db");
+		const raw = new Database(path);
+		raw.exec("PRAGMA journal_mode = WAL");
+		raw.loadExtension(extension);
+		runMigrations(migrationFixtureDb(raw));
+		raw.exec(`
+			DROP TABLE IF EXISTS vec_embeddings;
+			DROP TABLE IF EXISTS vec_embeddings_staging;
+			CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[4] distance_metric=cosine);
+			CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[2] distance_metric=cosine);
+			INSERT INTO agents(id,name,created_at,updated_at) VALUES('agent-a','A','now','now'),('agent-b','B','now','now');
+		`);
+		const insertMemory = raw.prepare(
+			"INSERT INTO memories (id, content, type, agent_id, embedding_model, created_at, updated_at, updated_by) VALUES (?, ?, 'fact', ?, ?, 'now', 'now', 'fixture')",
+		);
+		const insertEmbedding = raw.prepare(
+			"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		);
+		const insertProjection = raw.prepare("INSERT INTO vec_embeddings (id, embedding) VALUES (?, ?)");
+		raw.exec("BEGIN");
+		for (let index = 0; index < count; index++) {
+			const id = `memory-${index}`;
+			const embeddingId = `embedding-${index}`;
+			const agentId = index % 2 === 0 ? "agent-a" : "agent-b";
+			insertMemory.run(id, `owner-routed embedding ${index}`, agentId, "nomic-embed-text");
+			insertEmbedding.run(
+				embeddingId,
+				`hash-${index}`,
+				new Float32Array([1, 0, 0, 0]),
+				4,
+				"memory",
+				id,
+				`owner-routed embedding ${index}`,
+				"2026-01-01",
+				agentId,
+			);
+			insertProjection.run(embeddingId, new Float32Array([1, 0, 0, 0]));
+		}
+		raw.exec("COMMIT");
+		ensureEmbeddingIndexState(raw as unknown as WriteDb, activeConfig);
+		raw.close();
+		let workerPath: string | undefined;
+		if (pauseStagingCommit) {
+			stagedCommitGate = join(rawDirectory, "staged-commit");
+			workerPath = join(rawDirectory, "staging-worker.ts");
+			writeFileSync(
+				workerPath,
+				`process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS = "500";
+process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_GATE = ${JSON.stringify(stagedCommitGate)};
+const { runDbOwnerWorker } = await import(${JSON.stringify(fileURLToPath(new URL("./db-owner-worker.ts", import.meta.url)))});
+runDbOwnerWorker();
+`,
+			);
+		}
+		owner = createDbOwnerClient({ dbPath: path, workerPath });
+		await owner.start();
+	}
 
-		beforeAll(async () => {
-			if (extension === null) return;
-			const rawDirectory = mkdtempSync(join(tmpdir(), "signet-embedding-owner-"));
-			directory = rawDirectory;
-			path = join(rawDirectory, "memories.db");
-			const raw = new Database(path);
-			raw.exec("PRAGMA journal_mode = WAL");
-			raw.loadExtension(extension);
-			runMigrations(migrationFixtureDb(raw));
-			raw.exec(`
-				DROP TABLE IF EXISTS vec_embeddings;
-				DROP TABLE IF EXISTS vec_embeddings_staging;
-				CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[4] distance_metric=cosine);
-				CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[2] distance_metric=cosine);
-				INSERT INTO agents(id,name,created_at,updated_at) VALUES('agent-a','A','now','now'),('agent-b','B','now','now');
-			`);
-			const insertMemory = raw.prepare(
-				"INSERT INTO memories (id, content, type, agent_id, embedding_model, created_at, updated_at, updated_by) VALUES (?, ?, 'fact', ?, ?, 'now', 'now', 'fixture')",
-			);
-			const insertEmbedding = raw.prepare(
-				"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			);
-			const insertProjection = raw.prepare("INSERT INTO vec_embeddings (id, embedding) VALUES (?, ?)");
-			raw.exec("BEGIN");
-			for (let index = 0; index < 205; index++) {
-				const id = `memory-${index}`;
-				const embeddingId = `embedding-${index}`;
-				const agentId = index % 2 === 0 ? "agent-a" : "agent-b";
-				insertMemory.run(id, `owner-routed embedding ${index}`, agentId, "nomic-embed-text");
-				insertEmbedding.run(
-					embeddingId,
-					`hash-${index}`,
-					new Float32Array([1, 0, 0, 0]),
-					4,
-					"memory",
-					id,
-					`owner-routed embedding ${index}`,
-					"2026-01-01",
-					agentId,
-				);
-				insertProjection.run(embeddingId, new Float32Array([1, 0, 0, 0]));
-			}
-			raw.exec("COMMIT");
-			ensureEmbeddingIndexState(raw as unknown as WriteDb, activeConfig);
-			raw.close();
-			owner = createDbOwnerClient({ dbPath: path });
-			await owner.start();
-		});
+	describe("staging recovery", () => {
+		beforeAll(async () => prepareStagingFixture(205, true));
 
 		it("recovers staged embeddings and atomically promotes without daemon SQLite calls", async () => {
 			if (extension === null) return;
 			if (owner === null) throw new Error("recovery fixture owner did not start");
 			expect(owner.health()).toMatchObject({ state: "ready", generation: 1 });
+			stagingObserver = new Database(path, { readonly: true });
+			const versions = new Set<unknown>();
+			let fetched = 0;
 			const handle = await startEmbeddingIndexMigration({
 				accessor: ownerAccessor(),
 				configured: stagingConfig,
-				fetchEmbedding: async () => [0.25, 0.75],
+				fetchEmbedding: async () => {
+					if (++fetched === 1) writeFileSync(stagedCommitGate, "armed");
+					versions.add(stagingObserver?.prepare("PRAGMA data_version").get()?.data_version);
+					return [0.25, 0.75];
+				},
 				checkProvider: async () => ({ available: true }),
 				pollMs: 10,
 				batchSize: 205,
@@ -154,7 +182,13 @@ describe("embedding index DB-owner routing", () => {
 			let crashedDuringStaging = false;
 			await waitForOwnerState(path, extension, (state) => {
 				if (state.last_error) throw new Error(state.last_error);
-				if (state.state !== "building" || state.staged_count <= 0 || state.staged_count >= 205) return false;
+				if (
+					state.state !== "building" ||
+					state.staged_count <= 0 ||
+					state.staged_count >= 205 ||
+					existsSync(stagedCommitGate)
+				)
+					return false;
 				const pid = owner?.health().pid;
 				if (pid === null || pid === undefined) throw new Error("owner did not publish a pid before staging crash");
 				process.kill(pid, "SIGKILL");
@@ -162,13 +196,13 @@ describe("embedding index DB-owner routing", () => {
 				return true;
 			});
 			expect(crashedDuringStaging).toBe(true);
-			await waitForOwnerState(
-				path,
-				extension,
-				(state) => state.state === "ready" && state.active_profile_json.includes(stagingConfig.model),
-			);
+			await waitForOwnerState(path, extension, (state) => {
+				if (state.last_error) throw new Error(state.last_error);
+				return state.state === "ready" && state.active_profile_json.includes(stagingConfig.model);
+			});
 			expect(owner.health().generation).toBeGreaterThan(1);
 			await handle.stop();
+			expect(versions.size).toBeLessThanOrEqual(50);
 
 			const verify = new Database(path);
 			verify.loadExtension(extension);
@@ -199,6 +233,102 @@ describe("embedding index DB-owner routing", () => {
 				{ agent_id: "agent-b", count: 102 },
 			]);
 			verify.close();
+		});
+	});
+
+	describe("staging batch durability", () => {
+		beforeAll(async () => prepareStagingFixture(9));
+
+		it("persists fetched rows on provider failure but rejects rows whose ownership changed", async () => {
+			if (extension === null) return;
+			const batchOwner = owner;
+			if (batchOwner === null) throw new Error("staging fixture owner did not start");
+			await ownerRun(
+				batchOwner,
+				"UPDATE embedding_index_state SET state='building',staging_profile_json=? WHERE id=1",
+				[
+					JSON.stringify({
+						...stagingConfig,
+						fingerprint: embeddingProfileFingerprint(stagingConfig),
+						projectionSlot: "staging",
+					}),
+				],
+				{ operation: "fixture.begin", lane: "write" },
+			);
+			let fetched = 0;
+			await expect(
+				stageEmbeddingBatch({
+					accessor: ownerAccessor(),
+					owner: batchOwner,
+					configured: stagingConfig,
+					batchSize: 9,
+					fetchEmbedding: async () => {
+						if (++fetched === 3) {
+							await ownerRun(batchOwner, "UPDATE embeddings SET agent_id='agent-a' WHERE id='embedding-1'", [], {
+								operation: "fixture.move",
+								lane: "write",
+							});
+							throw new Error("provider interrupted");
+						}
+						return [0.25, 0.75];
+					},
+				}),
+			).rejects.toThrow("provider interrupted");
+			await batchOwner.close();
+			const verify = new Database(path, { readonly: true });
+			try {
+				verify.loadExtension(extension);
+				expect(verify.prepare("SELECT id,agent_id,dimensions FROM embeddings_staging ORDER BY id").all()).toEqual([
+					{ id: "embedding-0", agent_id: "agent-a", dimensions: 2 },
+				]);
+				expect(verify.prepare("SELECT id FROM vec_embeddings_staging").all()).toEqual([{ id: "embedding-0" }]);
+			} finally {
+				verify.close();
+			}
+		});
+	});
+
+	describe("owner recovery exhaustion", () => {
+		beforeAll(async () => prepareStagingFixture(64, true));
+
+		it("fails after six lost owner generations without discarding staged rows", async () => {
+			if (extension === null) return;
+			const recoveryOwner = owner;
+			if (recoveryOwner === null) throw new Error("recovery fixture owner did not start");
+			const handle = await startEmbeddingIndexMigration({
+				accessor: ownerAccessor(),
+				owner: recoveryOwner,
+				configured: stagingConfig,
+				fetchEmbedding: async () => {
+					writeFileSync(stagedCommitGate, "armed");
+					return [0.25, 0.75];
+				},
+				checkProvider: async () => ({ available: true }),
+				pollMs: 10,
+				batchSize: 64,
+			});
+			if (handle === null) throw new Error("recovery migration did not start");
+			let killed = 0;
+			let staged = 0;
+			try {
+				const state = await waitForOwnerState(path, extension, (snapshot) => {
+					if (snapshot.state === "failed") return true;
+					if (snapshot.staged_count > staged && !existsSync(stagedCommitGate)) {
+						const pid = recoveryOwner.health().pid;
+						if (pid === null) throw new Error("owner pid missing before crash");
+						staged = snapshot.staged_count;
+						process.kill(pid, "SIGKILL");
+						killed++;
+					}
+					return false;
+				});
+				expect(killed).toBe(6);
+				expect(state.last_error).toContain("SIGKILL");
+				expect(state.staged_count).toBeGreaterThan(0);
+				expect(state.staged_count).toBeLessThan(64);
+			} finally {
+				await handle.stop();
+			}
 		});
 	});
 
