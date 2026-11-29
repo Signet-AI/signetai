@@ -1497,11 +1497,20 @@ export function synchronizeFtsAdmissionWritesInTx(
 	repairBase?: FtsBase,
 	limit = 100,
 	deadline = performance.now() + 100,
+	agentId?: string,
 ): number {
 	const rows =
 		repairBase === undefined
 			? db.prepare("SELECT base,rowid FROM fts_admission_turn_dirty LIMIT 101").all()
-			: db.prepare("SELECT base,rowid FROM fts_shard_dirty WHERE base=? ORDER BY rowid LIMIT ?").all(repairBase, limit);
+			: agentId === undefined
+				? db
+						.prepare("SELECT base,rowid FROM fts_shard_dirty WHERE base=? ORDER BY rowid LIMIT ?")
+						.all(repairBase, limit)
+				: db
+						.prepare(
+							"SELECT DISTINCT base,rowid FROM fts_shard_pending_rows WHERE base=? AND agent_id=? ORDER BY rowid LIMIT ?",
+						)
+						.all(repairBase, agentId, limit);
 	if (rows.length === 0) return 0;
 	if (repairBase === undefined) db.exec("DELETE FROM fts_admission_turn_dirty");
 	if (rows.length > 100) return 0;
@@ -1765,7 +1774,7 @@ export function publishFtsAdmissionRepairInTx(db: MigrationDb, base: FtsBase, jo
 	const state = db.prepare("SELECT phase,job_id,building_generation FROM fts_shard_repairs WHERE base=?").get(base);
 	if (state?.phase !== "prepared" || state.job_id !== jobId || typeof state.building_generation !== "number")
 		throw new Error("fts_repair_not_prepared");
-	if (db.prepare("SELECT 1 FROM fts_shard_dirty WHERE base=? LIMIT 1").get(base))
+	if (ftsDirtyFor(db, base, jobId === null ? undefined : ftsJobAgent(db, jobId)))
 		throw new Error("fts_repair_changed_after_verification");
 	db.prepare(
 		"UPDATE fts_shard_keys SET retired_generation=? WHERE base=? AND generation<? AND retired_generation IS NULL AND (? IS NULL OR id IN(SELECT partition_id FROM fts_shard_repair_partitions WHERE base=? AND generation=?))",
@@ -1774,10 +1783,24 @@ export function publishFtsAdmissionRepairInTx(db: MigrationDb, base: FtsBase, jo
 		"UPDATE fts_shard_repairs SET phase='ready',active_generation=building_generation,building_generation=NULL,job_id=NULL,cursor=0,partition_cursor=0 WHERE base=?",
 	).run(base);
 }
-export function hasPendingFtsAdmissionRepair(db: MigrationDb, base: FtsBase): boolean {
+function ftsJobAgent(db: MigrationDb, jobId: string): string {
+	const agent = db
+		.prepare("SELECT json_extract(params_json,'$.target.agentId') agent_id FROM org_jobs WHERE id=?")
+		.get(jobId)?.agent_id;
+	if (typeof agent !== "string") throw new Error("invalid_fts_repair_job");
+	return agent;
+}
+function ftsDirtyFor(db: MigrationDb, base: FtsBase, agentId?: string): boolean {
+	return Boolean(
+		agentId === undefined
+			? db.prepare("SELECT 1 FROM fts_shard_dirty WHERE base=? LIMIT 1").get(base)
+			: db.prepare("SELECT 1 FROM fts_shard_pending_rows WHERE base=? AND agent_id=? LIMIT 1").get(base, agentId),
+	);
+}
+export function hasPendingFtsAdmissionRepair(db: MigrationDb, base: FtsBase, agentId?: string): boolean {
 	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get()) return false;
 	return Boolean(
-		db.prepare("SELECT 1 FROM fts_shard_dirty WHERE base=? LIMIT 1").get(base) ||
+		ftsDirtyFor(db, base, agentId) ||
 			db
 				.prepare(
 					"SELECT 1 FROM fts_shard_repairs WHERE base=? AND source_root IS NOT NULL AND job_id IS NULL AND phase!='ready'",
@@ -1791,6 +1814,7 @@ export function repairFtsAdmissionStepInTx(
 	base: FtsBase,
 	limit = 100,
 	deadline = performance.now() + 100,
+	agentId?: string,
 ): { phase: string; updated: number } {
 	const state = db
 		.prepare(
@@ -1798,7 +1822,7 @@ export function repairFtsAdmissionStepInTx(
 		)
 		.get(base);
 	if (!state || state.source_root === null) return { phase: "unavailable", updated: 0 };
-	const updated = synchronizeFtsAdmissionWritesInTx(db, base, limit, deadline);
+	const updated = synchronizeFtsAdmissionWritesInTx(db, base, limit, deadline, agentId);
 	if (updated > 0) return { phase: "copying", updated };
 	if (state.job_id !== null) return { phase: "busy", updated: 0 };
 	if (state.active_generation === 0 && typeof state.building_generation === "number") {
@@ -1839,14 +1863,17 @@ export function prepareFtsAdmissionFenceInTx(
 	deadline: number,
 ): { prepared: boolean; updated: number } {
 	let updated = 0;
+	let agent: string | undefined;
 	for (const base of FTS_BASES) {
 		if (updated >= limit || performance.now() >= deadline) return { prepared: false, updated };
 		let state = db.prepare("SELECT phase,job_id,source_root FROM fts_shard_repairs WHERE base=?").get(base);
 		if (!state || state.source_root === null) continue;
-		if (state.job_id === null && (state.phase !== "ready" || hasPendingFtsAdmissionRepair(db, base))) {
-			const result = repairFtsAdmissionStepInTx(db, base, limit - updated, deadline);
+		agent ??= ftsJobAgent(db, jobId);
+		if (state.job_id === null && (state.phase !== "ready" || hasPendingFtsAdmissionRepair(db, base, agent))) {
+			const result = repairFtsAdmissionStepInTx(db, base, limit - updated, deadline, agent);
 			updated += result.updated;
-			if (result.phase !== "ready" || hasPendingFtsAdmissionRepair(db, base)) return { prepared: false, updated };
+			if (result.phase !== "ready" || hasPendingFtsAdmissionRepair(db, base, agent))
+				return { prepared: false, updated };
 			state = db.prepare("SELECT phase,job_id FROM fts_shard_repairs WHERE base=?").get(base);
 		}
 		if (state?.phase === "ready") {

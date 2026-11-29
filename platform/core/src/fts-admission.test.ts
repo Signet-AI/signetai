@@ -535,3 +535,37 @@ test("migration 189 converts a legacy base marker with active shards", () => {
 		raw.close();
 	}
 });
+test("a keyword fence leaves another agent's deferred backlog to the repair worker", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare(
+			"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'B'||i,'alpha bob','bob','private' FROM c",
+		).run();
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha alice','alice','global')",
+		).run();
+		raw
+			.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "memory", id: "A1", agentId: "alice" } }));
+		let prepared = false;
+		let updated = 0;
+		for (let turn = 0; turn < 100 && !prepared; turn++) {
+			const result = prepareFtsAdmissionFenceInTx(raw, "job", 100, performance.now() + 100);
+			prepared = result.prepared;
+			updated += result.updated;
+		}
+		expect(prepared).toBe(true);
+		expect(updated).toBeLessThan(10);
+		expect(() => publishFtsAdmissionFenceInTx(raw, "job")).not.toThrow();
+		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty WHERE base='memories_fts'").get()).toEqual({ n: 150 });
+		const bob = { ...scope, reach: { kind: "own" as const, agentId: "bob" } };
+		expect(() => keywordSearch(raw, "alpha", 200, bob)).toThrow("fts_shard_repair_pending");
+		let ready = false;
+		for (let turn = 0; turn < 10 && !ready; turn++)
+			ready = repairFtsAdmissionStepInTx(raw, "memories_fts").phase === "ready";
+		expect(ready).toBe(true);
+		expect(keywordSearch(raw, "alpha", 200, bob)).toHaveLength(150);
+	} finally {
+		raw.close();
+	}
+});

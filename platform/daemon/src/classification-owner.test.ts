@@ -10,6 +10,9 @@ import {
 	syncEmbeddingCompartment,
 	repairVectorAdmissionStepInTx,
 	vectorSearchWithMetadata,
+	FTS_BASES,
+	repairFtsAdmissionStepInTx,
+	withFtsAdmissionWrites,
 } from "@signet/core";
 import { executeClassificationJob, resumeClassificationJobs } from "./classifications";
 import { currentClassificationFixture as classificationFixture } from "./test-support/classification-fixture.test";
@@ -523,6 +526,65 @@ test("hidden-agent vectors cannot delay another agent's classification publicati
 			db.close();
 		}
 	};
+	expect(run(401)).toBe(run(0));
+});
+
+test("a hidden agent's keyword backlog cannot delay another agent's classification publication", () => {
+	const run = (hidden: number) => {
+		const raw = classificationFixture();
+		const db = withFtsAdmissionWrites(raw);
+		try {
+			const extension = findSqliteVecExtension();
+			if (!extension) throw new Error("sqlite-vec required");
+			raw.loadExtension(extension);
+			raw.exec(
+				"CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+			);
+			repairVectorAdmissionStepInTx(raw, "vec_embeddings", "embeddings");
+			db.prepare(
+				"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('visible-vector','visible-hash','memory','m',?,3,'now','default','fixture')",
+			).run(new Float32Array([1, 0, 0]));
+			syncEmbeddingCompartment(raw, "embeddings", "visible-vector");
+			for (const base of FTS_BASES) {
+				let ready = false;
+				for (let turn = 0; turn < 20 && !ready; turn++) ready = repairFtsAdmissionStepInTx(raw, base).phase === "ready";
+				if (!ready) throw new Error("keyword fixture repair did not finish");
+			}
+			db.exec(
+				"INSERT INTO agents(id,name,kind,owner_user_id,created_at,updated_at) VALUES('hidden','Hidden','personal','bob','now','now')",
+			);
+			db.prepare(
+				"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO memories(id,content,agent_id,author_user_id,created_at,updated_at) SELECT 'hidden-'||i,'hidden fixture','hidden','bob','now','now' FROM n WHERE ?>0",
+			).run(hidden, hidden);
+			expect(raw.query("SELECT count(*) n FROM fts_shard_dirty WHERE base='memories_fts'").get()).toEqual({
+				n: hidden,
+			});
+			const label = field(
+				executeClassification(db, {
+					op: "create",
+					actor: compliance,
+					name: "Private",
+					color: null,
+					description: null,
+					audience: [{ kind: "user", id: "alice" }],
+					appliers: [],
+				}),
+				"id",
+			);
+			const jobId = field(
+				executeClassification(db, { op: "enqueue", actor: alice, id: label, target, remove: false }),
+				"jobId",
+			);
+			for (let ticks = 1; ticks <= 20; ticks++) {
+				executeClassification(db, { op: "execute", jobId });
+				if (raw.prepare("SELECT kind FROM org_jobs WHERE id=?").get(jobId)?.kind === "classify") return ticks;
+			}
+			throw new Error("classification never published");
+		} finally {
+			raw.close();
+		}
+	};
+
 	expect(run(401)).toBe(run(0));
 });
 
