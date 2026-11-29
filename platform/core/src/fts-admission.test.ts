@@ -99,6 +99,30 @@ for (const base of FTS_BASES)
 			expect(read()).toEqual(before);
 			const source = base.slice(0, -4),
 				key = base === "session_transcripts_fts" ? "session_key" : base === "memory_artifacts_fts" ? "source_id" : "id";
+			const columns = raw
+				.prepare<{ name: string }, []>(`PRAGMA table_info(${source})`)
+				.all()
+				.map((row) => row.name);
+			db.prepare(
+				`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<151) INSERT INTO ${source}(${columns.join(",")}) SELECT ${columns.map((column) => (column === key ? "'bulk-'||n.i" : `r.${column}`)).join(",")} FROM ${source} r CROSS JOIN n WHERE r.${key}='H0'`,
+			).run();
+			for (const operation of ["insert", "update", "delete"]) {
+				if (operation === "update")
+					db.prepare(
+						`UPDATE ${source} SET ${base === "entities_fts" ? "name" : base === "memory_hints_fts" ? "hint" : "content"}='beta hidden changed' WHERE ${key} LIKE 'bulk-%'`,
+					).run();
+				if (operation === "delete") db.prepare(`DELETE FROM ${source} WHERE ${key} LIKE 'bulk-%'`).run();
+				expect(read()).toEqual(before);
+				let ready = false;
+				for (let turn = 0; turn < 200 && !ready; turn++) {
+					const result = repairFtsAdmissionStepInTx(raw, base, 2);
+					expect(result.updated).toBeLessThanOrEqual(2);
+					expect(read()).toEqual(before);
+					ready = result.phase === "ready";
+				}
+				expect(ready).toBe(true);
+				expect(raw.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 0 });
+			}
 			db.prepare(`DELETE FROM ${source} WHERE ${key}='H0'`).run();
 			expect(read()).toEqual(before);
 		} finally {
@@ -299,6 +323,16 @@ test("keyword BM25 and candidate order are independent of unreadable agents, pro
 		expect(read()).toEqual(before);
 		db.prepare("DELETE FROM memories WHERE id='classified-0'").run();
 		expect(read()).toEqual(before);
+		db.prepare("UPDATE memories SET content='gamma hidden bulk' WHERE id NOT IN ('V1','V2')").run();
+		expect(read()).toEqual(before);
+		let ready = false;
+		for (let turn = 0; turn < 200 && !ready; turn++) {
+			const result = repairFtsAdmissionStepInTx(raw, "memories_fts", 10);
+			expect(result.updated).toBeLessThanOrEqual(10);
+			expect(read()).toEqual(before);
+			ready = result.phase === "ready";
+		}
+		expect(ready).toBe(true);
 		db.prepare("UPDATE memories SET content='alpha alpha alpha alpha' WHERE id='V2'").run();
 		expect(read()).not.toEqual(before);
 		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty").get()).toEqual({ n: 0 });
