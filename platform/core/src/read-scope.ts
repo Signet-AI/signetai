@@ -117,16 +117,18 @@ function matchingClassificationJobsSql(
 		? `(${applicable} OR (${j}.id=${preparingJob} AND ${j}.kind='classify-preparing'))`
 		: applicable;
 	const kinds = preparingJob ? "('classify','classify-preparing')" : "('classify')";
-	const targets: readonly (readonly [string, string])[] = [
-		["agent", ""],
-		["memory", ` AND ${target}=${memory}`],
+	const targets: readonly (readonly [string, string, string])[] = [
+		["agent", "", agent],
+		["memory", ` AND ${target}=${memory}`, memory],
 		[
 			"session",
 			` AND ${target} IN (${session},'session:'||${session},CASE WHEN substr(${session},1,8)='session:' THEN substr(${session},9) END)`,
+			session,
 		],
-		["source", ` AND (${rawTarget}=${source} OR substr(${source},1,length(${rawTarget})+1)=${rawTarget}||':')`],
+		["source", ` AND (${rawTarget}=${source} OR substr(${source},1,length(${rawTarget})+1)=${rawTarget}||':')`, source],
 	];
 	const candidates = targets
+		.filter(([, , column]) => column !== "NULL")
 		.map(
 			([targetKind, match]) =>
 				`SELECT ${c}.id FROM org_jobs ${c} WHERE ${c}.kind IN ${kinds} AND ${kind}='${targetKind}' AND ${matchesAgent}${match}`,

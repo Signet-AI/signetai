@@ -1272,7 +1272,13 @@ function ftsColumns(db: MigrationDb, table: string): Set<string> {
 	}
 	return columns;
 }
-function ftsAdmissionRowsSql(db: MigrationDb, base: FtsBase, condition: string, job = "NULL"): string {
+function ftsAdmissionRowsSql(
+	db: MigrationDb,
+	base: FtsBase,
+	condition: string,
+	job = "NULL",
+	jobsIdle = false,
+): string {
 	const { table, columns } = SOURCES[base];
 	const fields = ftsColumns(db, table);
 	const hints = base === "memory_hints_fts";
@@ -1288,7 +1294,9 @@ function ftsAdmissionRowsSql(db: MigrationDb, base: FtsBase, condition: string, 
 		job === "NULL" ? undefined : job,
 	);
 	const jobs =
-		!ftsColumns(db, "org_jobs").has("params_json") || !ftsColumns(db, "classification_assignments").has("agent_id")
+		jobsIdle ||
+		!ftsColumns(db, "org_jobs").has("params_json") ||
+		!ftsColumns(db, "classification_assignments").has("agent_id")
 			? "'[]'"
 			: hints
 				? `(SELECT json_group_array(value) FROM (SELECT value FROM json_each(${ownJobs}) UNION SELECT value FROM json_each(${inFlightClassificationJobsSql("m", undefined, job === "NULL" ? undefined : job)}) ORDER BY value))`
@@ -1343,7 +1351,10 @@ function removeFtsMember(db: MigrationDb, base: FtsBase, generation: number, row
 }
 function moveFtsMember(db: MigrationDb, base: FtsBase, generation: number, rowid: number, preparing: boolean): void {
 	removeFtsMember(db, base, generation, rowid);
-	const sql = ftsAdmissionRowsSql(db, base, "r.rowid=?", preparing ? "_fts_build.job_id" : "NULL");
+	const jobsIdle =
+		ftsColumns(db, "org_jobs").has("kind") &&
+		!db.prepare("SELECT 1 FROM org_jobs WHERE kind IN ('classify','classify-preparing') LIMIT 1").get();
+	const sql = ftsAdmissionRowsSql(db, base, "r.rowid=?", preparing ? "_fts_build.job_id" : "NULL", jobsIdle);
 	const row = db.prepare(`SELECT r.*,${vectorAdmissionFingerprint("r")} fingerprint FROM (${sql}) r`).get(rowid);
 	if (!row) return;
 	if (typeof row.fingerprint !== "string") throw new Error("invalid_fts_admission_key");
