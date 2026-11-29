@@ -1444,29 +1444,19 @@ export function initializeFtsPartitionRepairs(db: MigrationDb): void {
 		).run(root, base);
 	}
 }
-export function prepareFtsAdmissionWriter(db: MigrationDb): void {
-	if (
-		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get() ||
-		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_pending'").get()
-	)
-		return;
-	initializeFtsPartitionRepairs(db);
-	db.exec(
-		"CREATE TEMP TABLE IF NOT EXISTS fts_admission_turn_dirty(base TEXT NOT NULL,rowid INTEGER NOT NULL,PRIMARY KEY(base,rowid))",
-	);
+function ftsAdmissionTriggers(db: MigrationDb): Map<string, string> {
+	ftsProjectionColumns.delete(db);
+	const triggers = new Map<string, string>();
+	const dirty = (rows: string) =>
+		`INSERT INTO fts_shard_dirty(base,rowid) ${rows} ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid;`;
 	for (const base of FTS_BASES) {
 		const { table } = SOURCES[base];
-		const root = db.prepare("SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'").get(table)?.rootpage;
-		if (typeof root !== "number" || !db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(base)) continue;
-		if (!ftsSourceReady(db, base)) continue;
-		const state = db
-			.prepare("SELECT source_root,active_generation,phase FROM fts_shard_repairs WHERE base=?")
-			.get(base);
-		if (!state) throw new Error("fts_repair_marker_missing");
-		for (const event of ["INSERT", "UPDATE"] as const)
-			db.exec(
-				`CREATE TEMP TRIGGER IF NOT EXISTS ${base}_partition_dirty_${event} AFTER ${event} ON main.fts_shard_dirty WHEN new.base='${base}' BEGIN INSERT INTO fts_admission_turn_dirty VALUES(new.base,new.rowid) ON CONFLICT(base,rowid) DO NOTHING;${ftsPendingRowsSql(db, base, "r.rowid=new.rowid")} END`,
-			);
+		if (
+			!db.prepare("SELECT 1 FROM sqlite_master WHERE name=? AND type='table'").get(table) ||
+			!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(base) ||
+			!ftsSourceReady(db, base)
+		)
+			continue;
 		const updateColumns = [
 			...SOURCES[base].columns,
 			"id",
@@ -1478,18 +1468,78 @@ export function prepareFtsAdmissionWriter(db: MigrationDb): void {
 			"source_id",
 			"session_key",
 		].filter((column) => ftsColumns(db, table).has(column));
-		for (const [event, suffix, row] of [
-			["INSERT", "ai", "new"],
-			[`UPDATE OF rowid,${[...new Set(updateColumns)].join(",")}`, "au", "new"],
-			["DELETE", "ad", "old"],
-		] as const)
-			db.exec(
-				`CREATE TEMP TRIGGER IF NOT EXISTS ${base}_admission_dirty_${suffix} AFTER ${event} ON main.${table} BEGIN ${suffix === "au" ? `INSERT INTO fts_shard_dirty(base,rowid) VALUES('${base}',old.rowid) ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid;` : ""} INSERT INTO fts_shard_dirty(base,rowid) VALUES('${base}',${row}.rowid) ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid; END`,
+		for (const [suffix, event, rows] of [
+			["ai", "INSERT", ["new"]],
+			["au", `UPDATE OF rowid,${[...new Set(updateColumns)].join(",")}`, ["old", "new"]],
+			["ad", "DELETE", ["old"]],
+		] as const) {
+			const name = `fts_admission_${base}_${suffix}`;
+			const changed = rows.map((row) => `${row}.rowid`).join(",");
+			triggers.set(
+				name,
+				`CREATE TRIGGER ${name} AFTER ${event} ON ${table} BEGIN ${rows.map((row) => dirty(`VALUES('${base}',${row}.rowid)`)).join("")}${ftsPendingRowsSql(db, base, `r.rowid IN (${changed})`)} END`,
 			);
+		}
+		if (base !== "memory_hints_fts") continue;
+		for (const [suffix, event, parent] of [
+			[
+				"parent_au",
+				"UPDATE OF id,agent_id,visibility,project,compartment_id,source_id",
+				"(memory_id=new.id AND agent_id=new.agent_id) OR (memory_id=old.id AND agent_id=old.agent_id)",
+			],
+			["parent_ad", "DELETE", "memory_id=old.id AND agent_id=old.agent_id"],
+		] as const) {
+			const name = `fts_admission_${base}_${suffix}`;
+			const children = `SELECT rowid FROM memory_hints WHERE ${parent}`;
+			triggers.set(
+				name,
+				`CREATE TRIGGER ${name} AFTER ${event} ON memories BEGIN ${dirty(`SELECT '${base}',rowid FROM memory_hints WHERE ${parent}`)}${ftsPendingRowsSql(db, base, `r.rowid IN (${children})`)} END`,
+			);
+		}
 	}
-	if (ftsSourceReady(db, "memory_hints_fts"))
+	return triggers;
+}
+export function installFtsAdmissionTriggers(db: MigrationDb): void {
+	if (
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get() ||
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_pending'").get() ||
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_dirty'").get()
+	)
+		return;
+	const expected = ftsAdmissionTriggers(db);
+	const installed = new Map(
+		db
+			.prepare(
+				"SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'fts\\_admission\\_%' ESCAPE '\\'",
+			)
+			.all()
+			.flatMap((row) => (typeof row.name === "string" ? [[row.name, row.sql] as const] : [])),
+	);
+	for (const name of installed.keys())
+		if (!expected.has(name)) {
+			if (!/^\w+$/.test(name)) throw new Error("Invalid trigger name");
+			db.exec(`DROP TRIGGER ${name}`);
+		}
+	for (const [name, sql] of expected) {
+		if (installed.get(name) === sql) continue;
+		db.exec(`DROP TRIGGER IF EXISTS ${name}`);
+		db.exec(sql);
+	}
+}
+export function prepareFtsAdmissionWriter(db: MigrationDb): void {
+	if (
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get() ||
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_pending'").get()
+	)
+		return;
+	initializeFtsPartitionRepairs(db);
+	installFtsAdmissionTriggers(db);
+	db.exec(
+		"CREATE TEMP TABLE IF NOT EXISTS fts_admission_turn_dirty(base TEXT NOT NULL,rowid INTEGER NOT NULL,PRIMARY KEY(base,rowid))",
+	);
+	for (const event of ["INSERT", "UPDATE"] as const)
 		db.exec(
-			"CREATE TEMP TRIGGER IF NOT EXISTS memory_hints_admission_parent_au AFTER UPDATE OF id,agent_id,visibility,project,compartment_id,source_id ON main.memories BEGIN INSERT INTO fts_shard_dirty(base,rowid) SELECT 'memory_hints_fts',rowid FROM memory_hints WHERE (memory_id=new.id AND agent_id=new.agent_id) OR (memory_id=old.id AND agent_id=old.agent_id) ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid; END;CREATE TEMP TRIGGER IF NOT EXISTS memory_hints_admission_parent_ad AFTER DELETE ON main.memories BEGIN INSERT INTO fts_shard_dirty(base,rowid) SELECT 'memory_hints_fts',rowid FROM memory_hints WHERE memory_id=old.id AND agent_id=old.agent_id ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid; END",
+			`CREATE TEMP TRIGGER IF NOT EXISTS fts_admission_turn_dirty_${event.toLowerCase()} AFTER ${event} ON main.fts_shard_dirty BEGIN INSERT INTO fts_admission_turn_dirty VALUES(new.base,new.rowid) ON CONFLICT(base,rowid) DO NOTHING; END`,
 		);
 }
 export function synchronizeFtsAdmissionWritesInTx(

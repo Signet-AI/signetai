@@ -1,4 +1,5 @@
 import type { MigrationArtifacts, MigrationDb } from "./contract";
+import { installFtsAdmissionTriggers } from "../compartment-shards";
 import { CLASSIFICATION_JOB_TARGET_INDEX, classificationJobTargetIndexSql } from "../read-scope";
 
 export const artifacts: MigrationArtifacts = {
@@ -16,4 +17,5 @@ export function up(db: MigrationDb): void {
 		db.exec(
 			"CREATE INDEX IF NOT EXISTS idx_fts_shard_pending_rows_agent ON fts_shard_pending_rows(base,agent_id,rowid)",
 		);
+	installFtsAdmissionTriggers(db);
 }

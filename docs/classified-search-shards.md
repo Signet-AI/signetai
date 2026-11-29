@@ -26,3 +26,15 @@ steady-state non-interference guarantee does not describe that transition.
 If a job exhausts its batch retries after applying an assignment, the read
 restriction remains until the classification is retried or removed, rather than
 re-exposing unmoved evidence. A failed job no longer holds the agent's queue.
+
+Keyword admission partitions are journaled by schema triggers, not by the
+connection wrapper (`installFtsAdmissionTriggers`, installed by migration 190
+and re-checked when a writer opens). Offline CLI writers open the database
+directly, so a wrapper-only journal would let their rows go silently unindexed.
+The triggers record each changed row in `fts_shard_dirty` and its admission
+partition in `fts_shard_pending`; readers of that partition fail with
+`fts_shard_repair_pending` and the owner's repair worker drains the backlog in
+bounded batches after it starts. A migration that rebuilds a keyword source
+table must reinstall these triggers. The pending-job lookup they evaluate per row
+must stay on `idx_org_jobs_classification_target`; a scan of `org_jobs` makes
+every write cost grow with the classification queue.
