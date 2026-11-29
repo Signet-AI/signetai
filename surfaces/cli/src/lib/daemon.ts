@@ -6,7 +6,14 @@ import { LOOPBACK_HOST, parseSimpleYaml, resolveSignetDaemonUrl } from "@signet/
 import chalk from "chalk";
 import { resolveDefaultBasePath } from "@signet/core";
 import { selectLocalSocket, socketFetch } from "./socket-transport.js";
-import { cliSocket, cliAgent, cliTarget, cliTransport } from "./organization-target.js";
+import {
+	cliSocket,
+	cliAgent,
+	cliTarget,
+	cliTransport,
+	cliWorkspace,
+	cliLocalWorkspace,
+} from "./organization-target.js";
 import { SignetError, apiError, SignetNetworkError, SignetTimeoutError } from "../../../../libs/sdk/src/errors.js";
 
 export type DaemonFetch = <T>(path: string, opts?: RequestInit & { timeout?: number }) => Promise<T | null>;
@@ -130,8 +137,8 @@ export function createDaemonClient(
 	const localFetch = async (requestUrl: string, options: RequestInit): Promise<Response> => {
 		const target = cliTarget();
 		const socket = await selectLocalSocket(
-			agentsDir ?? resolveDefaultBasePath(),
-			target ? !target.remote : localWorkspace,
+			cliWorkspace() ?? agentsDir ?? resolveDefaultBasePath(),
+			target ? !target.remote && (cliLocalWorkspace(target) || typeof cliSocket() === "string") : localWorkspace,
 			cliSocket(),
 		);
 		usedTransport = socket ? "socket" : "tcp";
@@ -308,7 +315,7 @@ export function createDaemonClient(
 		},
 		get localWorkspace() {
 			const target = cliTarget();
-			return target ? !target.remote : localWorkspace;
+			return target ? cliLocalWorkspace(target) : localWorkspace;
 		},
 		get hasCredential() {
 			const target = cliTarget();
