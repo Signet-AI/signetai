@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { workspaceSocketPath } from "../../../platform/core/src/local-endpoint";
 import { socketFetch } from "../../../surfaces/cli/src/lib/socket-transport";
 import { findSqliteVecExtension } from "../../../platform/core/src/database";
-import { compartmentForWrite } from "../../../platform/core/src/compartment-shards";
+import { admittedFtsShardTables, compartmentForWrite } from "../../../platform/core/src/compartment-shards";
 import { OrgDaemon } from "./daemon";
 import { browser, id, record, request, success, text, type Credential, until } from "./http";
 
@@ -242,9 +242,17 @@ export class WriteSweep {
 						null,
 						`${table}: classified evidence in base FTS`,
 					);
-					const shard = `${fts}__c${Number(row.compartment_id)}`;
+					const shards = admittedFtsShardTables(db, fts, {
+						organizationMode: true,
+						reach: { kind: "own", agentId: this.agentId },
+						compartments: [Number(row.compartment_id)],
+						projects: null,
+						inFlightUserId: this.userId,
+					});
 					assert(
-						db.query(`SELECT rowid FROM ${shard} WHERE ${shard} MATCH 'L4' AND rowid=?`).get(Number(row.rowid)),
+						shards.some((shard) =>
+							db.query(`SELECT rowid FROM ${shard} WHERE ${shard} MATCH 'L4' AND rowid=?`).get(Number(row.rowid)),
+						),
 						`${table}: evidence missing from shard`,
 					);
 				}

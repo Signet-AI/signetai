@@ -241,7 +241,9 @@ test("classified evidence HTTP write sweep preserves compartments and principal 
 					sweep.read((db) =>
 						Boolean(
 							db
-								.query("SELECT session_key FROM session_transcripts WHERE agent_id=? AND session_key=?")
+								.query(
+									"SELECT session_key FROM session_transcripts WHERE agent_id=? AND session_key=? AND content LIKE '%L4 prompt evidence%'",
+								)
 								.get(sweep.agentId, common.sessionKey),
 						),
 					),
