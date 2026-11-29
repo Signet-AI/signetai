@@ -257,6 +257,7 @@ sys.exit(78)
         self.received = []
         self.staged = {}
         self.hook_failure_once = None
+        self.harness = "hermes-agent"
         self.deleted_uploads = []
         self.authorized = False
         self.refresh_response = None
@@ -345,7 +346,7 @@ sys.exit(78)
         self.authorized=True
         self.hook_failure_once=(409,{"reason":"transcript_base_mismatch"})
         client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env,retries=0)
-        client.request("POST","/api/hooks/session-end",{"harness":"hermes-agent","agentId":"agent-a","sessionKey":"mismatch","transcript":"User: preserved"})
+        client.request("POST","/api/hooks/session-end",{"harness":self.harness,"agentId":"agent-a","sessionKey":"mismatch","transcript":"User: preserved"})
         self.assertEqual(len(self.deleted_uploads),1)
         self.assertEqual(len(self.staged),1)
 
@@ -354,7 +355,7 @@ sys.exit(78)
         self.hook_failure_once=(409,{"reason":"session_closed","retryable":False})
         client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)
         with self.assertRaises(transport.SignetApiError) as caught:
-            client.request("POST","/api/hooks/session-end",{"harness":"hermes-agent","agentId":"agent-a","sessionKey":"closed","transcript":"User: late"})
+            client.request("POST","/api/hooks/session-end",{"harness":self.harness,"agentId":"agent-a","sessionKey":"closed","transcript":"User: late"})
         self.assertEqual(caught.exception.status,409)
         self.assertEqual(len(self.deleted_uploads),1)
         self.assertEqual([item[0] for item in self.received].count("/api/hooks/session-end"),1)
@@ -364,7 +365,7 @@ sys.exit(78)
         self.authorized=True
         target=transport.dataclasses.replace(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),remote=False)
         client=transport.NodeTransport(target,env=self.env,retries=0)
-        body={"harness":"hermes-agent","sessionKey":"local-golden","transcriptPath":"/host/not-readable.jsonl"}
+        body={"harness":self.harness,"sessionKey":"local-golden","transcriptPath":"/host/not-readable.jsonl"}
         client.request("POST","/api/hooks/session-end",body)
         self.assertEqual([item[0] for item in self.received],["/api/hooks/session-end"])
         self.assertEqual(self.received[0][2],body)
