@@ -17,6 +17,7 @@ import {
 	cancelFtsAdmissionFenceInTx,
 } from "./compartment-shards";
 import { up } from "./migrations/188-fts-admission-shards";
+import { up as partitionRepair } from "./migrations/189-fts-partition-repair";
 import type { ReadScope } from "./read-scope";
 import { keywordSearch } from "./search";
 
@@ -29,6 +30,7 @@ function fixture(path = ":memory:") {
 		"CREATE TABLE memory_hints(id TEXT PRIMARY KEY,memory_id TEXT,agent_id TEXT,hint TEXT,compartment_id INTEGER);CREATE INDEX hints_parent ON memory_hints(memory_id,agent_id);CREATE VIRTUAL TABLE memory_hints_fts USING fts5(hint,content='memory_hints',content_rowid='rowid');CREATE TABLE session_transcripts(session_key TEXT PRIMARY KEY,source_id TEXT,agent_id TEXT,content TEXT,project TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE session_transcripts_fts USING fts5(content,content='session_transcripts',content_rowid='rowid');CREATE TABLE memory_artifacts(source_id TEXT PRIMARY KEY,source_path TEXT,agent_id TEXT,content TEXT,project TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE memory_artifacts_fts USING fts5(content,source_path,content='memory_artifacts',content_rowid='rowid');CREATE TABLE entities(id TEXT PRIMARY KEY,agent_id TEXT,name TEXT,canonical_name TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE entities_fts USING fts5(name,canonical_name,content='entities',content_rowid='rowid')",
 	);
 	up(raw);
+	partitionRepair(raw);
 	installCompartmentFts(raw, "memories_fts", null);
 	const db = withFtsAdmissionWrites(raw);
 	for (const base of FTS_BASES) {

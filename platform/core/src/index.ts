@@ -752,6 +752,7 @@ export {
 	type FtsBase,
 	withFtsAdmissionWrites,
 	prepareFtsAdmissionWriter,
+	hasPendingFtsAdmissionRepair,
 	repairFtsAdmissionStepInTx,
 	prepareFtsAdmissionFenceInTx,
 	publishFtsAdmissionFenceInTx,
