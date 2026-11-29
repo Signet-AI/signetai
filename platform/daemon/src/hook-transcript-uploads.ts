@@ -401,7 +401,7 @@ export async function createHookUpload(
 		throw new RangeError("Transcript exceeds upload byte limit");
 	const receipt = await dbOwnerQuery<{ id: string; agent_id: string; size_bytes: number }>(
 		{
-			sql: "SELECT id,agent_id,size_bytes FROM hook_transcript_receipts WHERE principal_id = ? AND credential_kind = ? AND credential_id = ? AND agent_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND json_extract(result_json,'$.captureFailed') IS NOT 1 AND consumed_at > datetime('now','-7 days') ORDER BY consumed_at DESC,id LIMIT 1",
+			sql: "SELECT id,agent_id,size_bytes FROM hook_transcript_receipts WHERE principal_id = ? AND credential_kind = ? AND credential_id = ? AND agent_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND json_extract(result_json,'$.captureFailed') IS NOT 1 AND NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_receipts.agent_id AND h.session_key = hook_transcript_receipts.session_key AND (h.upload_id <> hook_transcript_receipts.id OR h.sha256 <> json_extract(hook_transcript_receipts.result_json,'$.transcriptSha256'))) AND consumed_at > datetime('now','-7 days') ORDER BY consumed_at DESC,id LIMIT 1",
 			params: [
 				principalId(principal),
 				principal.credential.kind,
@@ -445,6 +445,27 @@ export async function createHookUpload(
 		(baseOffset === 0 && baseSha256 !== createHash("sha256").digest("hex"))
 	)
 		throw new TranscriptBaseMismatchError();
+	await dbOwnerTransaction(
+		[
+			{
+				sql: "DELETE FROM hook_transcript_uploads WHERE agent_id = ? AND principal_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND storage_state = 'consumed' AND NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id)",
+				params: [
+					agentId,
+					principalId(principal),
+					principal.credential.kind,
+					principal.credential.id,
+					input.harness,
+					input.sessionKey,
+					input.sha256,
+					boundary,
+					baseOffset,
+					baseSha256,
+				],
+				result: "run",
+			},
+		],
+		write,
+	);
 	const existing = await dbOwnerQuery<HookUploadRow>(
 		{
 			sql: "SELECT *, updated_at <= datetime('now','-24 hours') AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND agent_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ?",

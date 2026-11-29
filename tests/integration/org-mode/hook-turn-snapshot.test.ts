@@ -231,6 +231,35 @@ test("A21 refuses late turns after the final evidence commits", async () => {
 	}
 }, 180_000);
 
+test("A21 receipt reuse cannot hide a rewind to an earlier full snapshot", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		for (const content of [
+			"User: first amber\nAssistant: a",
+			"User: second violet\nAssistant: b",
+			"User: first amber\nAssistant: a",
+		]) {
+			success(await snapshot(daemon, user.connector, user.agentId, "rewind", "turn", "", content), "rewind snapshot");
+			await until(
+				async () => {
+					const response = await request(
+						daemon.origin,
+						`/api/sessions/rewind/transcript?agent_id=${user.agentId}`,
+						user.session,
+					);
+					return response.status === 200 && record(response.body).content === content;
+				},
+				"current snapshot evidence",
+				60_000,
+			);
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
 test("A21 replaces a rewritten transcript after a base mismatch", async () => {
 	const daemon = await OrgDaemon.create();
 	try {
