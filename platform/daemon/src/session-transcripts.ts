@@ -5,7 +5,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { compartmentForWrite } from "@signet/core";
 import { dirname, join } from "node:path";
 import { attempt, resolveWorkspaceLayout, redactCredentials } from "@signet/core";
-import { extractAnchorTerms } from "./anchor-terms";
 import {
 	evidenceCompartmentInTx,
 	recordEvidenceCitationsInTx,
@@ -23,7 +22,6 @@ import {
 } from "./db-owner-runtime";
 import { linkDerivedMemorySourcesInTx, markDerivedMemoriesStaleForSourceInTx } from "./derived-memory-provenance";
 import { logger } from "./logger";
-import { sanitizeFtsQuery } from "./memory-search";
 import { enqueueDreamingAttentionInTx } from "./pipeline/dreaming-attention";
 import { normalizeSessionKey } from "./session-end-state";
 import {
@@ -305,15 +303,6 @@ export function commitCompactionSummaryInTx(db: WriteDb, input: CompactionSummar
 		harness: input.harness,
 	});
 	return true;
-}
-
-interface TranscriptRow {
-	readonly session_key: string;
-	readonly project: string | null;
-	readonly seen_at: string;
-	readonly excerpt?: string | null;
-	readonly content?: string;
-	readonly rank?: number | null;
 }
 
 interface StoredTranscriptBackfillRow {
@@ -1081,14 +1070,6 @@ export interface SessionTranscriptUpsertOptions {
 	readonly signal?: AbortSignal;
 }
 
-export interface TranscriptHit {
-	readonly sessionKey: string;
-	readonly project: string | null;
-	readonly updatedAt: string;
-	readonly excerpt: string;
-	readonly rank: number;
-}
-
 interface BackfillSeen {
 	readonly classification: TranscriptSessionKeyClassification;
 }
@@ -1509,37 +1490,6 @@ function hasUpdatedAt(): boolean {
 	} catch {
 		return false;
 	}
-}
-
-function cleanExcerpt(text: string): string {
-	return text
-		.replace(/^(?:Human|User|Assistant):\s*/gim, "")
-		.replace(/\s+/g, " ")
-		.trim();
-}
-
-function buildExcerpt(content: string, query: string): string {
-	const base = cleanExcerpt(content);
-	if (base.length <= 220) return base;
-
-	const terms = query
-		.toLowerCase()
-		.split(/\W+/)
-		.filter((term) => term.length >= 3)
-		.slice(0, 8);
-	const lower = base.toLowerCase();
-
-	for (const term of terms) {
-		const idx = lower.indexOf(term);
-		if (idx === -1) continue;
-		const start = Math.max(0, idx - 90);
-		const end = Math.min(base.length, idx + 130);
-		const prefix = start > 0 ? "..." : "";
-		const suffix = end < base.length ? "..." : "";
-		return `${prefix}${base.slice(start, end).trim()}${suffix}`;
-	}
-
-	return `${base.slice(0, 217).trim()}...`;
 }
 
 export function upsertSessionTranscript(
@@ -1980,182 +1930,6 @@ export function findStaleLiveSessions(staleOlderThanMs: number, limit = 50): Sta
 			}));
 		}, "db:transcript.stale.list");
 	} catch {
-		return [];
-	}
-}
-
-export function searchTranscriptFallback(params: {
-	readonly query: string;
-	readonly agentId: string;
-	readonly sessionKey?: string;
-	readonly project?: string;
-	readonly limit: number;
-	readonly allowScanFallback?: boolean;
-}): TranscriptHit[] {
-	const limit = Math.max(1, Math.min(8, Math.trunc(params.limit)));
-	if (!tableExists("session_transcripts")) return [];
-
-	const seenExpr = hasUpdatedAt() ? "COALESCE(st.updated_at, st.created_at)" : "st.created_at";
-	const sameProject = (project: string | null): number =>
-		params.project && project && params.project === project ? 0 : 1;
-	const exactQuery = params.query.trim();
-	if (exactQuery.length > 0) {
-		const aliases = [...new Set([exactQuery, canonicalizeTranscriptLookup(exactQuery)])];
-		const hasSessionId = sessionTranscriptsHasColumn("session_id");
-		const placeholders = aliases.map(() => "?").join(", ");
-		const keyPredicates = [`st.session_key IN (${placeholders})`];
-		if (hasSessionId) keyPredicates.push(`st.session_id IN (${placeholders})`);
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const exactRows: TranscriptRow[] = getDbAccessor().withReadDb((db: ReadDb) => {
-			const args: unknown[] = [
-				params.agentId,
-				...aliases,
-				...(hasSessionId ? aliases : []),
-				exactQuery,
-				params.project ?? "",
-				limit,
-			];
-			return db
-				.prepare(
-					[
-						`SELECT st.session_key, st.project, ${seenExpr} AS seen_at, st.content, 0 AS rank`,
-						"FROM session_transcripts st",
-						"WHERE st.agent_id = ?",
-						`AND (${keyPredicates.join(" OR ")})`,
-						`ORDER BY CASE WHEN st.session_key = ? THEN 0 ELSE 1 END, CASE WHEN st.project = ? THEN 0 ELSE 1 END, ${seenExpr} DESC LIMIT ?`,
-					].join("\n"),
-				)
-				.all(...args) as unknown as TranscriptRow[];
-		}, "db:transcript.search.exact");
-		if (exactRows.length > 0) {
-			return exactRows
-				.map((row) => ({
-					sessionKey: row.session_key,
-					project: row.project,
-					updatedAt: row.seen_at,
-					excerpt: buildExcerpt(typeof row.content === "string" ? row.content : "", params.query),
-					rank: 0,
-				}))
-				.sort((a, b) => sameProject(a.project) - sameProject(b.project))
-				.slice(0, limit);
-		}
-	}
-
-	try {
-		if (tableExists("session_transcripts_fts")) {
-			const anchors = extractAnchorTerms(params.query)
-				.map((term) => term.replace(/[_:/.-]+/g, " "))
-				.join(" ");
-			const ftsQueries = [...new Set([sanitizeFtsQuery(params.query), sanitizeFtsQuery(anchors)].filter(Boolean))];
-			for (const fts of ftsQueries) {
-				try {
-					const rows: TranscriptRow[] =
-						// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-						getDbAccessor().withReadDb((db: ReadDb) => {
-							const parts = [
-								`SELECT st.session_key, st.project, ${seenExpr} AS seen_at,`,
-								`snippet(session_transcripts_fts, 0, '', '', ' … ', 18) AS excerpt,`,
-								"bm25(session_transcripts_fts) AS rank",
-								"FROM session_transcripts_fts",
-								"JOIN session_transcripts st ON st.rowid = session_transcripts_fts.rowid",
-								"WHERE session_transcripts_fts MATCH ?",
-								"AND st.agent_id = ?",
-							];
-							const args: unknown[] = [fts, params.agentId];
-							if (params.sessionKey) {
-								parts.push("AND st.session_key != ?");
-								args.push(params.sessionKey);
-							}
-							parts.push(`ORDER BY rank ASC, ${seenExpr} DESC LIMIT ?`);
-							args.push(limit * 2);
-							return db.prepare(parts.join("\n")).all(...args) as unknown as TranscriptRow[];
-						}, "db:transcript.search.fts");
-
-					const hits = rows
-						.map((row) => ({
-							sessionKey: row.session_key,
-							project: row.project,
-							updatedAt: row.seen_at,
-							excerpt: buildExcerpt(typeof row.excerpt === "string" ? row.excerpt : "", params.query),
-							rank: typeof row.rank === "number" ? row.rank : 0,
-						}))
-						.filter((row) => row.excerpt.length > 0)
-						.sort((a, b) => sameProject(a.project) - sameProject(b.project) || a.rank - b.rank)
-						.slice(0, limit);
-					if (hits.length > 0) return hits;
-				} catch (error) {
-					logger.warn(
-						"transcripts",
-						params.allowScanFallback === false
-							? "Transcript FTS query failed, skipping scan fallback"
-							: "Transcript FTS query failed, falling back to LIKE",
-						{
-							error: error instanceof Error ? error.message : String(error),
-						},
-					);
-				}
-			}
-		}
-	} catch (error) {
-		logger.warn("transcripts", "Transcript FTS table check failed", {
-			error: error instanceof Error ? error.message : String(error),
-		});
-	}
-	if (params.allowScanFallback === false) return [];
-
-	const words = params.query
-		.toLowerCase()
-		.split(/\W+/)
-		.filter((term) => term.length >= 3)
-		.slice(0, 5);
-	const anchors = extractAnchorTerms(params.query).slice(0, 5);
-	const terms = anchors.length > 0 ? anchors : words;
-	if (terms.length === 0) return [];
-
-	try {
-		const rows: TranscriptRow[] =
-			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-			getDbAccessor().withReadDb((db: ReadDb) => {
-				const score = terms.map(() => "CASE WHEN LOWER(st.content) LIKE ? THEN 1 ELSE 0 END").join(" + ");
-				const any = terms.map(() => "LOWER(st.content) LIKE ?").join(" OR ");
-				const parts = [
-					`SELECT st.session_key, st.project, ${seenExpr} AS seen_at, st.content, ${score} AS rank`,
-					"FROM session_transcripts st",
-					"WHERE st.agent_id = ?",
-				];
-				const args: unknown[] = [];
-				for (const term of terms) {
-					args.push(`%${term}%`);
-				}
-				args.push(params.agentId);
-				if (params.sessionKey) {
-					parts.push("AND st.session_key != ?");
-					args.push(params.sessionKey);
-				}
-				parts.push(`AND (${any})`);
-				for (const term of terms) {
-					args.push(`%${term}%`);
-				}
-				parts.push(`ORDER BY rank DESC, ${seenExpr} DESC LIMIT ?`);
-				args.push(limit);
-				return db.prepare(parts.join("\n")).all(...args) as unknown as TranscriptRow[];
-			}, "db:transcript.search.like");
-
-		return rows
-			.map((row) => ({
-				sessionKey: row.session_key,
-				project: row.project,
-				updatedAt: row.seen_at,
-				excerpt: buildExcerpt(typeof row.content === "string" ? row.content : "", params.query),
-				rank: typeof row.rank === "number" ? row.rank : 0,
-			}))
-			.filter((row) => row.excerpt.length > 0)
-			.sort((a, b) => sameProject(a.project) - sameProject(b.project) || b.rank - a.rank)
-			.slice(0, limit);
-	} catch (error) {
-		logger.warn("transcripts", "Transcript fallback search failed", {
-			error: error instanceof Error ? error.message : String(error),
-		});
 		return [];
 	}
 }

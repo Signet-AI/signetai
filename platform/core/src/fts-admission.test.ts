@@ -17,6 +17,7 @@ import {
 	cancelFtsAdmissionFenceInTx,
 } from "./compartment-shards";
 import { up } from "./migrations/188-fts-admission-shards";
+import { up as partitionRepair } from "./migrations/189-fts-partition-repair";
 import type { ReadScope } from "./read-scope";
 import { keywordSearch } from "./search";
 
@@ -29,6 +30,7 @@ function fixture(path = ":memory:") {
 		"CREATE TABLE memory_hints(id TEXT PRIMARY KEY,memory_id TEXT,agent_id TEXT,hint TEXT,compartment_id INTEGER);CREATE INDEX hints_parent ON memory_hints(memory_id,agent_id);CREATE VIRTUAL TABLE memory_hints_fts USING fts5(hint,content='memory_hints',content_rowid='rowid');CREATE TABLE session_transcripts(session_key TEXT PRIMARY KEY,source_id TEXT,agent_id TEXT,content TEXT,project TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE session_transcripts_fts USING fts5(content,content='session_transcripts',content_rowid='rowid');CREATE TABLE memory_artifacts(source_id TEXT PRIMARY KEY,source_path TEXT,agent_id TEXT,content TEXT,project TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE memory_artifacts_fts USING fts5(content,source_path,content='memory_artifacts',content_rowid='rowid');CREATE TABLE entities(id TEXT PRIMARY KEY,agent_id TEXT,name TEXT,canonical_name TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE entities_fts USING fts5(name,canonical_name,content='entities',content_rowid='rowid')",
 	);
 	up(raw);
+	partitionRepair(raw);
 	installCompartmentFts(raw, "memories_fts", null);
 	const db = withFtsAdmissionWrites(raw);
 	for (const base of FTS_BASES) {
@@ -97,6 +99,30 @@ for (const base of FTS_BASES)
 			expect(read()).toEqual(before);
 			const source = base.slice(0, -4),
 				key = base === "session_transcripts_fts" ? "session_key" : base === "memory_artifacts_fts" ? "source_id" : "id";
+			const columns = raw
+				.prepare<{ name: string }, []>(`PRAGMA table_info(${source})`)
+				.all()
+				.map((row) => row.name);
+			db.prepare(
+				`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<151) INSERT INTO ${source}(${columns.join(",")}) SELECT ${columns.map((column) => (column === key ? "'bulk-'||n.i" : `r.${column}`)).join(",")} FROM ${source} r CROSS JOIN n WHERE r.${key}='H0'`,
+			).run();
+			for (const operation of ["insert", "update", "delete"]) {
+				if (operation === "update")
+					db.prepare(
+						`UPDATE ${source} SET ${base === "entities_fts" ? "name" : base === "memory_hints_fts" ? "hint" : "content"}='beta hidden changed' WHERE ${key} LIKE 'bulk-%'`,
+					).run();
+				if (operation === "delete") db.prepare(`DELETE FROM ${source} WHERE ${key} LIKE 'bulk-%'`).run();
+				expect(read()).toEqual(before);
+				let ready = false;
+				for (let turn = 0; turn < 200 && !ready; turn++) {
+					const result = repairFtsAdmissionStepInTx(raw, base, 2);
+					expect(result.updated).toBeLessThanOrEqual(2);
+					expect(read()).toEqual(before);
+					ready = result.phase === "ready";
+				}
+				expect(ready).toBe(true);
+				expect(raw.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 0 });
+			}
 			db.prepare(`DELETE FROM ${source} WHERE ${key}='H0'`).run();
 			expect(read()).toEqual(before);
 		} finally {
@@ -297,6 +323,16 @@ test("keyword BM25 and candidate order are independent of unreadable agents, pro
 		expect(read()).toEqual(before);
 		db.prepare("DELETE FROM memories WHERE id='classified-0'").run();
 		expect(read()).toEqual(before);
+		db.prepare("UPDATE memories SET content='gamma hidden bulk' WHERE id NOT IN ('V1','V2')").run();
+		expect(read()).toEqual(before);
+		let ready = false;
+		for (let turn = 0; turn < 200 && !ready; turn++) {
+			const result = repairFtsAdmissionStepInTx(raw, "memories_fts", 10);
+			expect(result.updated).toBeLessThanOrEqual(10);
+			expect(read()).toEqual(before);
+			ready = result.phase === "ready";
+		}
+		expect(ready).toBe(true);
 		db.prepare("UPDATE memories SET content='alpha alpha alpha alpha' WHERE id='V2'").run();
 		expect(read()).not.toEqual(before);
 		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty").get()).toEqual({ n: 0 });
@@ -379,5 +415,78 @@ test("deferred identity FTS survives rollback and restart", () => {
 		if (initialOpen) raw.close();
 		reopened?.close();
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+for (const hiddenJob of [false, true])
+	test(`hidden bulk writes preserve reader responses during repair with fence=${hiddenJob}`, () => {
+		const { raw, db } = fixture();
+		try {
+			db.prepare(
+				"INSERT INTO memories(id,content,agent_id,visibility) VALUES('V1','alpha alpha','alice','global'),('B1','alpha','bob','private')",
+			).run();
+			const before = keywordSearch(raw, "alpha", 20, scope);
+			if (hiddenJob) {
+				raw
+					.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+					.run(JSON.stringify({ id: "cls_hidden", target: { kind: "agent", id: "bob", agentId: "bob" } }));
+				let prepared = false;
+				for (let t = 0; t < 100 && !prepared; t++)
+					prepared = prepareFtsAdmissionFenceInTx(raw, "job", 2, performance.now() + 100).prepared;
+				expect(prepared).toBe(true);
+			}
+			db.prepare(
+				"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'H'||i,'alpha private','bob','private' FROM c",
+			).run();
+			expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
+			for (let t = 0; t < 100; t++) {
+				const result = repairFtsAdmissionStepInTx(raw, "memories_fts", 2);
+				expect(result.updated).toBeLessThanOrEqual(2);
+				expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
+				if (result.phase === "ready" || result.phase === "busy") break;
+			}
+		} finally {
+			raw.close();
+		}
+	});
+
+test("hidden classification does not reject a visible bulk write", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES('B1','alpha','bob','private')").run();
+		raw
+			.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "agent", id: "bob", agentId: "bob" } }));
+		let prepared = false;
+		for (let t = 0; t < 100 && !prepared; t++)
+			prepared = prepareFtsAdmissionFenceInTx(raw, "job", 2, performance.now() + 100).prepared;
+		expect(prepared).toBe(true);
+		expect(() =>
+			db
+				.prepare(
+					"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'A'||i,'alpha mine','alice','global' FROM c",
+				)
+				.run(),
+		).not.toThrow();
+	} finally {
+		raw.close();
+	}
+});
+test("migration 189 converts a legacy base marker with active shards", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('V1','alpha alpha','alice','global'),('H1','alpha hidden','bob','private')",
+		).run();
+		const before = keywordSearch(raw, "alpha", 20, scope);
+		raw.exec("UPDATE fts_shard_repairs SET active_generation=0,phase='pending' WHERE base='memories_fts'");
+		partitionRepair(raw);
+		expect(() => keywordSearch(raw, "alpha", 20, scope)).toThrow("fts_shard_repair_pending");
+		let ready = false;
+		for (let i = 0; i < 50 && !ready; i++) ready = repairFtsAdmissionStepInTx(raw, "memories_fts", 1).phase === "ready";
+		expect(ready).toBe(true);
+		expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
+		expect(raw.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 0 });
+	} finally {
+		raw.close();
 	}
 });

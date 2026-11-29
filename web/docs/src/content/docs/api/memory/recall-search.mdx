@@ -65,7 +65,7 @@ In organization mode, keyword indexes are partitioned by agent, visibility, proj
 
 The first organization-mode upgrade builds and verifies these derived indexes in resumable owner batches. Until verification finishes, recall can report `partial: true` with `degradation: "fts_incomplete"` and use bounded lexical fallback; it never searches a shared legacy keyword index for an organization caller.
 
-Large authority changes, including claiming an existing workspace, commit principals and identity grants atomically without waiting for derived keyword indexes to catch up. If a required shard is under repair and the request cannot return a degraded result, search returns HTTP `503` with `reason: "fts_shard_repair_pending"`, `retryable: true`, and `Retry-After: 1`. Retry after that interval; bounded repair resumes automatically and survives daemon restarts.
+Large authority changes, including claiming an existing workspace, commit principals and identity grants atomically without waiting for derived keyword indexes to catch up. Repair is isolated to the affected agent, visibility, project, and compartment partition; writes and classification jobs outside the reader’s admitted partitions do not change its response. If a required shard is under repair and the request cannot return a degraded result, search returns HTTP `503` with `reason: "fts_shard_repair_pending"`, `retryable: true`, and `Retry-After: 1`. Retry after that interval; bounded repair resumes automatically and survives daemon restarts.
 
 ## POST /api/memory/recall
 

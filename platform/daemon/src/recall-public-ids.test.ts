@@ -317,3 +317,32 @@ test("telemetry keeps artifact labels for stable and legacy native artifact ids"
 		await closeDbAccessor();
 	}
 }, 60000);
+for (const count of [50, 150])
+	test(`hidden compartment bulk write preserves HTTP status and payload during repair: ${count}`, async () => {
+		const compartment = seedWorld(`bulk-hidden-${count}`, 0);
+		try {
+			const owner = await getDbOwnerForAccessor(getDbAccessor());
+			await repairFtsAdmissionThroughOwner(owner);
+			const app = appFor(readerPrincipal("alice"));
+			const ask = async () => {
+				const response = await app.request("http://signet.test/api/memory/search?q=Zephyr&agentId=default");
+				return {
+					status: response.status,
+					retry: response.headers.get("Retry-After"),
+					body: stable(await response.json()),
+				};
+			};
+			const before = await ask();
+			expect(before.status).toBe(200);
+			getSyncDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<?) INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_key,session_token,harness,captured_at,content,updated_at,compartment_id) SELECT 'default','h/'||i,'hh'||i,'transcript','s'||i,'s'||i,'t'||i,'codex',?,'user: Zephyr hidden '||i,?,? FROM c`,
+				).run(count, timestamp, timestamp, compartment);
+			});
+			expect(await ask()).toEqual(before);
+			await repairFtsAdmissionThroughOwner(owner);
+			expect(await ask()).toEqual(before);
+		} finally {
+			await closeDbAccessor();
+		}
+	});
