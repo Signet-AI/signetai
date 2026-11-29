@@ -2555,7 +2555,7 @@ async function main() {
 			baseDelayMs: BIND_RETRY_BASE_MS,
 			createServer: () =>
 				createSignetHttpServer({
-					fetch: (request) => (bootstrapComplete ? app.fetch(request) : bootstrapApp.fetch(request)),
+					fetch: (request, env) => (bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env)),
 					hostname: BIND_HOST,
 					createServer: nodeCreateServer,
 				}),

@@ -23,14 +23,19 @@ function get(path: string): Promise<string> {
 test("local endpoint confines authority to a private socket and restarts cleanly", async () => {
 	const root = await mkdtemp(join(tmpdir(), "local-endpoint-"));
 	const path = join(root, "private", "daemon.sock");
-	const fetch = () => Response.json(localTransportIdentity());
+	const fetch = (_request: Request, env: { incoming: { socket: { remoteAddress?: string } } }) =>
+		Response.json({
+			...localTransportIdentity(),
+			hasPeerSocket: !!env?.incoming.socket,
+			peer: env?.incoming.socket.remoteAddress ?? null,
+		});
 	try {
 		const endpoint = await bindLocalEndpoint(path, fetch);
 		try {
 			expect((await lstat(join(root, "private"))).mode & 0o777).toBe(0o700);
 			expect((await lstat(path)).mode & 0o777).toBe(0o600);
 			expect((await lstat(path)).uid).toBe(process.getuid?.());
-			expect(JSON.parse(await get(path)).uid).toBe(process.getuid?.());
+			expect(JSON.parse(await get(path))).toMatchObject({ uid: process.getuid?.(), hasPeerSocket: true, peer: null });
 			expect(localTransportIdentity()).toBeUndefined();
 			await expect(bindLocalEndpoint(path, fetch)).rejects.toThrow("listening");
 		} finally {
