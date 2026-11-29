@@ -1776,15 +1776,14 @@ export function publishFtsAdmissionRepairInTx(db: MigrationDb, base: FtsBase, jo
 }
 export function hasPendingFtsAdmissionRepair(db: MigrationDb, base: FtsBase): boolean {
 	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get()) return false;
-	return (
-		db.prepare("SELECT 1 FROM fts_shard_dirty WHERE base=? LIMIT 1").get(base) !== undefined ||
-		db
-			.prepare(
-				"SELECT 1 FROM fts_shard_repairs WHERE base=? AND source_root IS NOT NULL AND job_id IS NULL AND phase!='ready'",
-			)
-			.get(base) !== undefined ||
-		db.prepare("SELECT 1 FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL LIMIT 1").get(base) !==
-			undefined
+	return Boolean(
+		db.prepare("SELECT 1 FROM fts_shard_dirty WHERE base=? LIMIT 1").get(base) ||
+			db
+				.prepare(
+					"SELECT 1 FROM fts_shard_repairs WHERE base=? AND source_root IS NOT NULL AND job_id IS NULL AND phase!='ready'",
+				)
+				.get(base) ||
+			db.prepare("SELECT 1 FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL LIMIT 1").get(base),
 	);
 }
 export function repairFtsAdmissionStepInTx(

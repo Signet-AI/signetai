@@ -12,6 +12,7 @@ import {
 	prepareFtsAdmissionFenceInTx,
 	publishFtsAdmissionFenceInTx,
 	repairFtsAdmissionStepInTx,
+	hasPendingFtsAdmissionRepair,
 	FTS_BASES,
 	installCompartmentFts,
 	cancelFtsAdmissionFenceInTx,
@@ -457,6 +458,18 @@ test("a synchronized write keeps the change count of the statement it wraps", ()
 		expect(db.prepare("SELECT changes() n").get()).toEqual({ n: 2 });
 		db.prepare("UPDATE agents SET policy_group='staff'").run();
 		expect(db.prepare("SELECT changes() n").get()).toEqual({ n: 2 });
+	} finally {
+		raw.close();
+	}
+});
+test("a converged keyword index reports no pending repair", () => {
+	const { raw, db } = fixture();
+	try {
+		expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(raw, base))).toEqual([]);
+		db.prepare(
+			"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'P'||i,'alpha pending','alice','global' FROM c",
+		).run();
+		expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(raw, base))).toEqual(["memories_fts"]);
 	} finally {
 		raw.close();
 	}
