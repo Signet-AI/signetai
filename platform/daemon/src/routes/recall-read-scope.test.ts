@@ -9,7 +9,9 @@ import { z } from "zod";
 import { bindPrincipalAccess } from "../auth/agent-access";
 import { readOrganization } from "../auth/organization-store";
 import type { Principal } from "../auth/principal";
-import { closeDbAccessor, initDbAccessor } from "../db-accessor";
+import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db-accessor";
+import { getDbOwnerForAccessor } from "../db-owner-runtime";
+import { repairFtsAdmissionThroughOwner } from "../embedding-projection";
 import { registerMemoryRoutes } from "./memory-routes";
 import { reloadAuthState } from "./state";
 
@@ -38,6 +40,7 @@ test("HTTP recall resolves organization scope and ignores a forged readScope", a
 			insert.run("route-public-peer", "Atlas deployment public peer", "peer", null);
 			insert.run("route-hidden", "Atlas deployment secret", "default", c);
 		});
+		await repairFtsAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()));
 		const principal: Principal = {
 			kind: "user",
 			userId: "alice",

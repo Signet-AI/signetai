@@ -35,6 +35,9 @@ function writeAuthConfig(mode: "local" | "team"): void {
 async function makeApp(mode: "local" | "team"): Promise<Hono> {
 	writeAuthConfig(mode);
 	state.reloadAuthState(agentsDir);
+	const { repairFtsAdmissionThroughOwner } = await import("../embedding-projection");
+	const { getDbOwnerForAccessor } = await import("../db-owner-runtime");
+	await repairFtsAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()));
 	const app = new appFactory();
 	app.use("*", createIdentityMiddleware(state.authConfig, state.authSecret));
 	registerMemoryRoutes(app, { fetchEmbedding: async () => null });
@@ -87,8 +90,8 @@ function seedMemory(
 		if (options.embedded) {
 			db.prepare(
 				`INSERT INTO embeddings (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id)
-				 VALUES (?, ?, ?, 1, 'memory', ?, 'chunk', ?, ?)`,
-			).run(`${id}-emb`, `${id}-hash`, new Uint8Array(4), id, NOW, agentId);
+				 VALUES (?, ?, ?, 768, 'memory', ?, 'chunk', ?, ?)`,
+			).run(`${id}-emb`, `${id}-hash`, new Uint8Array(768 * Float32Array.BYTES_PER_ELEMENT), id, NOW, agentId);
 		}
 	});
 }
@@ -1030,16 +1033,17 @@ describe("scope boundaries around memory routes", () => {
 	it("does not let out-of-scope neighbors fill the candidate window", async () => {
 		const app = await makeApp("team");
 		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
-		const vector = (values: number[]) => new Uint8Array(new Float32Array(values).buffer);
+		const vector = (values: number[]) =>
+			new Uint8Array(Float32Array.from({ length: 768 }, (_, index) => values[index] ?? 0).buffer);
 		seedMemory("alpha-neighbor", "alpha");
 		for (let i = 0; i < 8; i++) seedMemory(`beta-near-${i}`, "beta");
 		getDbAccessor().withWriteTx((db) => {
-			db.prepare("UPDATE embeddings SET vector = ?, dimensions = 2 WHERE source_id = 'alpha-global'").run(
+			db.prepare("UPDATE embeddings SET vector = ?, dimensions = 768 WHERE source_id = 'alpha-global'").run(
 				vector([1, 0]),
 			);
 			const put = db.prepare(
 				`INSERT INTO embeddings (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id)
-				 VALUES (?, ?, ?, 2, 'memory', ?, 'chunk', ?, ?)`,
+				 VALUES (?, ?, ?, 768, 'memory', ?, 'chunk', ?, ?)`,
 			);
 			put.run("alpha-neighbor-emb", "alpha-neighbor-hash", vector([0.8, 0.6]), "alpha-neighbor", NOW, "alpha");
 			for (let i = 0; i < 8; i++) {
@@ -1047,6 +1051,9 @@ describe("scope boundaries around memory routes", () => {
 			}
 		});
 
+		const { repairVectorAdmissionThroughOwner } = await import("../embedding-projection");
+		const { getDbOwnerForAccessor } = await import("../db-owner-runtime");
+		await repairVectorAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()));
 		const res = await get(app, "/memory/similar?id=alpha-global&k=1", headers);
 		expect(res.status).toBe(200);
 		expect(JSON.stringify(res.body.results)).not.toContain("beta-near");

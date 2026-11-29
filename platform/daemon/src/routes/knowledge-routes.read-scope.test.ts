@@ -10,6 +10,7 @@ import { localPrincipal, type Principal } from "../auth/principal";
 import { closeDbAccessor, getDbAccessor, getDbAccessorPath, initDbAccessor } from "../db-accessor";
 import { ownerReadAll } from "../db-owner-sql";
 import { getDbOwner } from "../db-owner-runtime";
+import { repairFtsAdmissionThroughOwner } from "../embedding-projection";
 import { knowledgeReadOwner } from "../knowledge-graph-hygiene";
 import { resolveFocalEntitiesViaOwner } from "../pipeline/graph-traversal";
 import { resolveReadScope } from "../read-scope";
@@ -182,7 +183,7 @@ describe("knowledge and ontology organization reads", () => {
 	});
 
 	let dir = "";
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-knowledge-read-scope-"));
 		initDbAccessor(join(dir, "signet.db"));
 		getDbAccessor().withWriteTx((db) => {
@@ -210,6 +211,7 @@ describe("knowledge and ontology organization reads", () => {
 			ensureCompartmentShards(db, 9, 384);
 		});
 		seed();
+		await repairFtsAdmissionThroughOwner(await getDbOwner(getDbAccessorPath()));
 	});
 	afterEach(async () => {
 		await closeDbAccessor();
