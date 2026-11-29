@@ -1,4 +1,4 @@
-import { localAllReadScope } from "@signet/core";
+import { localAllReadScope, syncEmbeddingCompartment } from "@signet/core";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,6 +13,7 @@ import {
 	MAX_DB_OWNER_RESULT_BYTES,
 } from "./db-owner-client";
 import { getDbOwner } from "./db-owner-runtime";
+import { repairVectorAdmissionThroughOwner } from "./embedding-projection";
 import { ensureEmbeddingIndexState } from "./embedding-index-state";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "./memory-config";
 import { isFtsIndexIncomplete, setFtsIndexIncomplete } from "./fts-index-state";
@@ -130,14 +131,7 @@ describe("hybridRecall", () => {
 			input.chunkText,
 			input.now,
 		);
-		db.prepare("INSERT OR REPLACE INTO vec_embeddings (id, embedding) VALUES (?, ?)").run(
-			input.id,
-			new Float32Array(
-				input.vector.buffer,
-				input.vector.byteOffset,
-				input.vector.byteLength / Float32Array.BYTES_PER_ELEMENT,
-			),
-		);
+		syncEmbeddingCompartment(db, "embeddings", input.id, "vec_embeddings");
 	}
 
 	function unitVector(): number[] {
@@ -793,6 +787,7 @@ describe("hybridRecall", () => {
 
 	it("returns provider-generic source chunk vector fallback hits", async () => {
 		await markActiveEmbeddingProfileKnown();
+		await repairVectorAdmissionThroughOwner(await getDbOwner());
 		const now = new Date().toISOString();
 		const vec = unitVector();
 		getDbAccessor().withWriteTx((db) => {
@@ -829,6 +824,7 @@ describe("hybridRecall", () => {
 
 	it("can restrict recall to source-backed artifacts", async () => {
 		await markActiveEmbeddingProfileKnown();
+		await repairVectorAdmissionThroughOwner(await getDbOwner());
 		const now = new Date().toISOString();
 		const vec = unitVector();
 		getDbAccessor().withWriteTx((db) => {

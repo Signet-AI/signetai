@@ -7,6 +7,8 @@ import { type EmbeddingConfig, loadMemoryConfig } from "./memory-config";
 import { hybridRecall as scopedHybridRecall } from "./memory-search";
 import { awaitEmbeddingProviderAvailable, resetEmbeddingCircuitBreakers } from "./embedding-circuit-breaker";
 import { logger } from "./logger";
+import { getDbOwnerForAccessor } from "./db-owner-runtime";
+import { repairVectorAdmissionThroughOwner } from "./embedding-projection";
 import {
 	buildObsidianSourceChunks,
 	indexObsidianSourceEmbeddings,
@@ -42,7 +44,7 @@ describe("Obsidian source embeddings", () => {
 	let prevSignetPath: string | undefined;
 	let prevAgentId: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-obsidian-embeddings-"));
 		vault = join(dir, "vault");
 		mkdirSync(join(dir, "memory"), { recursive: true });
@@ -52,6 +54,7 @@ describe("Obsidian source embeddings", () => {
 		process.env.SIGNET_PATH = dir;
 		process.env.SIGNET_AGENT_ID = "obsidian-embedding-agent";
 		initDbAccessor(join(dir, "memory", "memories.db"));
+		await repairVectorAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()));
 	});
 
 	afterEach(async () => {
