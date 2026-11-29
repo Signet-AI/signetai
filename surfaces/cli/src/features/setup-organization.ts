@@ -5,6 +5,7 @@ import { SignetTransport, SignetError } from "../../../../libs/sdk/src/index.js"
 import { readKeyFile } from "../../../../libs/sdk/src/node.js";
 import { runDashboardSetupBootstrap } from "./setup-fresh.js";
 import type { SetupDeps, SetupWizardOptions } from "./setup-types.js";
+import { resolveDaemonNetwork } from "../lib/network.js";
 import { assertHostPortAvailable, resolveHostOrigin } from "../lib/host-target.js";
 
 export async function setupOrganizationHost(
@@ -44,7 +45,7 @@ export async function setupOrganizationHost(
 		);
 		return;
 	}
-	await assertHostPortAvailable(origin);
+	await assertHostPortAvailable(origin, resolveDaemonNetwork(basePath, process.env).bind);
 	const local = new SignetTransport({
 		baseUrl: origin,
 		retries: 0,

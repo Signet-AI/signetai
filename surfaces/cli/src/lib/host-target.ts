@@ -16,14 +16,17 @@ export function resolveHostOrigin(portFlag: string | undefined, env: NodeJS.Proc
 	return `http://127.0.0.1:${Number(raw)}`;
 }
 
-export async function assertHostPortAvailable(origin: string): Promise<void> {
+export async function assertHostPortAvailable(
+	origin: string,
+	bind = new URL(origin).hostname.replace(/^\[|\]$/g, ""),
+): Promise<void> {
 	const port = Number(new URL(origin).port || "80");
 	await new Promise<void>((resolve, reject) => {
 		const server = createServer();
 		server.once("error", (error) =>
 			reject(new Error(`Cannot listen on port ${port}; choose an unused --port <port>`, { cause: error })),
 		);
-		server.listen({ host: "127.0.0.1", port, exclusive: true }, () =>
+		server.listen({ host: bind, port, exclusive: true }, () =>
 			server.close((error) => (error ? reject(error) : resolve())),
 		);
 	});
