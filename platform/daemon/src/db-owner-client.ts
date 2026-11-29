@@ -584,8 +584,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				throw new Error("Invalid migration progress");
 			if (
 				migration !== null &&
+				(migration.name !== "Pre-migration backup" || event.progress.name === migration.name) &&
 				(event.progress.version < migration.version ||
 					(event.progress.version === migration.version &&
+						event.progress.name === migration.name &&
 						event.progress.completedOperations <= migration.completedOperations &&
 						event.progress.phase === migration.phase))
 			)

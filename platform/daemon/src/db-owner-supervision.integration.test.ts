@@ -106,7 +106,10 @@ const startupHealth = z.object({
 	dbOwner: z
 		.object({
 			pid: z.number().nullable(),
-			migration: z.object({ version: z.number(), completedOperations: z.number() }).nullable().optional(),
+			migration: z
+				.object({ version: z.number(), name: z.string(), completedOperations: z.number() })
+				.nullable()
+				.optional(),
 		})
 		.nullable(),
 });
@@ -136,6 +139,12 @@ for (const stalled of [false, true]) {
 					expect(health.agentsDir).toBe(join(root, "workspace"));
 					if (health.status === "migrating") {
 						expect(health.db).toBe(false);
+						if (health.dbOwner?.migration?.name === "Pre-migration backup") {
+							expect(health.dbOwner.migration.version).toBe(188);
+							expect(health.dbOwner.migration.completedOperations).toBeGreaterThanOrEqual(0);
+							await Bun.sleep(100);
+							continue;
+						}
 						expect(health.dbOwner?.migration?.version).toBe(183);
 						const operation = health.dbOwner?.migration?.completedOperations;
 						if (operation !== undefined) operations.add(operation);

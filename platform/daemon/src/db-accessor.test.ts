@@ -1154,6 +1154,47 @@ describe("DbAccessor", () => {
 			Date.now = realNow;
 		}
 	});
+	test("slow backup chunks report durable progress within the stall window", async () => {
+		const dbPath = tmpDbPath();
+		cleanupDirs.push(join(dbPath, ".."));
+		writeFileSync(dbPath, "slow disk fixture");
+		const sourceStat = statSync(dbPath);
+		const backupPath = `${dbPath}.bak-v74-9001`;
+		const realNow = Date.now;
+		let now = realNow();
+		const start = now;
+		const progress: { offset: number; at: number }[] = [];
+		Date.now = () => now;
+		try {
+			await copyMigrationBackupChunks(
+				dbPath,
+				backupPath,
+				sourceStat.size,
+				sourceStat.mtimeMs,
+				sourceStat.mode & 0o7777,
+				0,
+				Number.POSITIVE_INFINITY,
+				async (buffer, length) => {
+					await new Promise<void>((resolve) => setTimeout(resolve, 5));
+					now += 20_000;
+					const bytesRead = Math.min(4, length);
+					buffer.fill(1, 0, bytesRead);
+					return { bytesRead };
+				},
+				(offset) => {
+					const cursor = JSON.parse(readFileSync(`${backupPath}.cursor.json`, "utf8"));
+					expect(cursor.offset).toBe(offset);
+					progress.push({ offset, at: now });
+				},
+			);
+			expect(now - start).toBeGreaterThan(60_000);
+			expect(progress.map((p) => p.offset)).toEqual([4, 8, 12, 16, 17]);
+			for (let i = 1; i < progress.length; i++) expect(progress[i].at - progress[i - 1].at).toBeLessThan(30_000);
+		} finally {
+			Date.now = realNow;
+		}
+	});
+
 	test("retains the cursor when the final chunk crosses the absolute deadline", async () => {
 		const dbPath = tmpDbPath();
 		cleanupDirs.push(join(dbPath, ".."));

@@ -116,6 +116,8 @@ The daemon binds its diagnostic HTTP surface before database initialization. Whi
 
 The migration owner sends sequenced progress after completed database operations, throttled to one update per 250 ms plus phase transitions. These are not timer-only keepalives: a blocked native call cannot renew its own lease. Increasing progress suspends the ordinary 60-second initialization budget; that unchanged budget starts after migrations finish. Thirty seconds without new progress retires the owner once with `DB_OWNER_MIGRATION_STALLED`, preserves the backup, and fails startup instead of restarting automatically. A single native statement must finish within that observation window; longer backfills need bounded operations between progress updates.
 
+The pre-migration backup uses the same progress supervision: it reports copied bytes only after each chunk and resume cursor are durable. During `Pre-migration backup`, `completedOperations` is the copied-byte offset. Slow but advancing copies can exceed the ordinary initialization budget; a copy or flush that makes no progress for 30 seconds still fails closed. Offline callers without a supervisor retain their absolute backup deadlines.
+
 Migration transactions remain atomic. Restart skips committed migration versions; an interrupted version rolls back and repeats. Backup-copy checkpoints retain their existing resume behavior. The aggregate repair markers are not row-level resume cursors.
 
 ## Session transcript writes
