@@ -15,6 +15,7 @@ export interface CaptureEnqueueInput {
 	readonly createdAt: string;
 	readonly maxAttempts: number;
 	readonly canonicalBase?: boolean;
+	readonly snapshotBaseId?: string;
 }
 const MAX_INLINE_CAPTURE_BYTES = 4 * 1024 * 1024;
 const MAX_INLINE_CAPTURE_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -162,7 +163,7 @@ export class TranscriptBaseMismatchError extends Error {
 		super("Transcript base mismatch");
 	}
 }
-export function canonicalHookBase(content: string, offset: number, sha256: string): Buffer | null {
+function canonicalHookBase(content: string, offset: number, sha256: string): Buffer | null {
 	const bytes = Buffer.from(content);
 	for (const candidate of [
 		bytes.subarray(0, offset),
@@ -183,10 +184,9 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		boundary: "turn" | "final";
 		upload_generation: number;
 		upload_size: number;
-		principal_id: string;
 	}>(
 		db,
-		`SELECT base_offset,base_sha256,boundary,upload_generation,upload_size,principal_id FROM hook_transcript_uploads WHERE ${filter.sql}`,
+		`SELECT base_offset,base_sha256,boundary,upload_generation,upload_size FROM hook_transcript_uploads WHERE ${filter.sql}`,
 	).get(...filter.params);
 	if (!row) throw new Error("Transcript upload not found");
 	if (
@@ -204,14 +204,9 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		principal_id: string;
 		harness: string;
 		generation: number;
-		upload_generation: number;
-		canonical_base: number;
-		base_offset: number;
-		base_sha256: string;
-		upload_size: number;
 	}>(
 		db,
-		`SELECT h.*,COALESCE(u.snapshot_generation,u.upload_generation) AS upload_generation,json_extract(u.result_json,'$.canonicalBase') AS canonical_base,u.base_offset,u.base_sha256,u.upload_size FROM hook_transcript_heads h JOIN hook_transcript_uploads u ON u.id = h.upload_id AND u.agent_id = h.agent_id WHERE h.agent_id = ? AND h.session_key = ?`,
+		"SELECT upload_id,size_bytes,sha256,principal_id,harness,generation FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
 	).get(scope.agentId, scope.sessionKey);
 	if (
 		(head && (head.principal_id !== scope.principalId || head.harness !== scope.harness)) ||
@@ -221,58 +216,26 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 	const fullSize = row.base_offset + row.upload_size;
 	if (!Number.isSafeInteger(fullSize) || fullSize > 256 * 1024 * 1024)
 		throw new Error("Transcript snapshot exceeds byte limit");
+	const version = (head?.generation ?? 0) + 1;
 	const stored =
 		row.base_offset > 0
 			? prepareTypedStatement<{ content: string }>(
 					db,
-					"SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-				).get(scope.agentId, scope.sessionKey)
+					"SELECT CAST(substr(CAST(content AS BLOB),1,?) AS TEXT) AS content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+				).get(row.base_offset, scope.agentId, scope.sessionKey)
 			: null;
-	const canonicalBase =
-		row.base_offset > 0 && stored ? canonicalHookBase(stored.content, row.base_offset, row.base_sha256) : null;
-	const generation = row.upload_generation + (row.base_offset > 0 && !canonicalBase ? 1 : 0),
-		version = (head?.generation ?? 0) + 1;
-	const hash = createHash("sha256"),
-		block = Buffer.alloc(65536);
-	let filled = 0,
-		written = 0;
+	const canonicalBase = stored ? canonicalHookBase(stored.content, row.base_offset, row.base_sha256) : null;
+	const hash = createHash("sha256");
 	const deadline = Date.now() + 5000;
 	const read = prepareTypedStatement<{ content: string; checksum: string }>(
 		db,
-		`SELECT hex(content) AS content,checksum FROM hook_transcript_chunks WHERE agent_id = ? AND file_id = ? AND generation = ? AND byte_offset = ?`,
+		"SELECT hex(content) AS content,checksum FROM hook_transcript_chunks WHERE agent_id = ? AND file_id = ? AND generation = ? AND byte_offset = ?",
 	);
-	const insert = db.prepare(
-		`INSERT INTO hook_transcript_chunks(agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,?,?,?,?)`,
-	);
-	const flush = () => {
-		const bytes = block.subarray(0, filled);
-		insert.run(
-			scope.agentId,
-			scope.fileId,
-			generation,
-			written,
-			createHash("sha256").update(bytes).digest("hex"),
-			bytes,
-		);
-		written += filled;
-		filled = 0;
-	};
-	const feed = (bytes: Buffer, stage: boolean) => {
-		hash.update(bytes);
-		if (!stage) return;
-		for (let at = 0; at < bytes.length; ) {
-			const count = Math.min(bytes.length - at, block.length - filled);
-			bytes.copy(block, filled, at, at + count);
-			filled += count;
-			at += count;
-			if (filled === block.length) flush();
-		}
-	};
-	const copy = (id: string, sourceGeneration: number, size: number, stage = true) => {
+	const copyChunks = (id: string, generation: number, size: number) => {
 		for (let offset = 0; offset < size; ) {
 			if (Date.now() > deadline) throw new Error("Transcript snapshot composition deadline exceeded");
-			const chunk = read.get(scope.agentId, id, sourceGeneration, offset);
-			if (!chunk) throw new Error("Transcript snapshot source truncated");
+			const chunk = read.get(scope.agentId, id, generation, offset);
+			if (!chunk) throw new TranscriptBaseMismatchError();
 			const bytes = Buffer.from(chunk.content, "hex");
 			if (
 				!bytes.length ||
@@ -280,33 +243,63 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 				createHash("sha256").update(bytes).digest("hex") !== chunk.checksum
 			)
 				throw new Error("Transcript snapshot source checksum mismatch");
-			feed(bytes, stage);
+			hash.update(bytes);
 			offset += bytes.length;
 		}
 	};
-	if (canonicalBase) feed(canonicalBase, false);
-	else if (row.base_offset && head) {
-		if (head.canonical_base) {
-			const prefix = stored ? canonicalHookBase(stored.content, head.base_offset, head.base_sha256) : null;
-			if (!prefix) throw new TranscriptBaseMismatchError();
-			feed(prefix, true);
-			copy(head.upload_id, head.upload_generation, head.upload_size);
-		} else {
-			const available = read.get(scope.agentId, head.upload_id, head.upload_generation, 0);
-			if (!available && row.base_offset) throw new TranscriptBaseMismatchError();
-			copy(head.upload_id, head.upload_generation, row.base_offset);
+	const copySnapshot = (id: string, size: number, sha256: string, depth: number): void => {
+		if (depth > 128 || Date.now() > deadline) throw new TranscriptCapturePressureError("transcript_capture_queue_full");
+		const canonical = stored ? canonicalHookBase(stored.content, size, sha256) : null;
+		if (canonical) {
+			hash.update(canonical);
+			return;
 		}
-	}
+		const parent = prepareTypedStatement<{
+			base_offset: number;
+			base_sha256: string;
+			base_upload_id: string | null;
+			upload_generation: number;
+			upload_size: number;
+			snapshot_generation: number | null;
+			snapshot_size: number | null;
+			snapshot_sha256: string | null;
+			sha256: string;
+		}>(
+			db,
+			"SELECT base_offset,base_sha256,json_extract(result_json,'$.baseUploadId') AS base_upload_id,upload_generation,upload_size,snapshot_generation,snapshot_size,snapshot_sha256,sha256 FROM hook_transcript_uploads WHERE id = ? AND agent_id = ? AND principal_id = ? AND harness = ? AND session_key = ? AND storage_state = 'consumed'",
+		).get(id, scope.agentId, scope.principalId, scope.harness, scope.sessionKey);
+		if (
+			!parent ||
+			(parent.snapshot_size ?? parent.upload_size) !== size ||
+			(parent.snapshot_sha256 ?? parent.sha256) !== sha256
+		)
+			throw new TranscriptBaseMismatchError();
+		if (parent.snapshot_generation !== null && parent.snapshot_generation > parent.upload_generation) {
+			copyChunks(id, parent.snapshot_generation, size);
+			return;
+		}
+		if (parent.base_offset > 0) {
+			if (typeof parent.base_upload_id === "string")
+				copySnapshot(parent.base_upload_id, parent.base_offset, parent.base_sha256, depth + 1);
+			else {
+				const prefix = stored ? canonicalHookBase(stored.content, parent.base_offset, parent.base_sha256) : null;
+				if (!prefix) throw new TranscriptBaseMismatchError();
+				hash.update(prefix);
+			}
+		}
+		copyChunks(id, parent.upload_generation, parent.upload_size);
+	};
+	if (canonicalBase) hash.update(canonicalBase);
+	else if (row.base_offset > 0 && head) copySnapshot(head.upload_id, row.base_offset, row.base_sha256, 0);
 	if (hash.copy().digest("hex") !== row.base_sha256) throw new TranscriptBaseMismatchError();
-	if (row.base_offset > 0) copy(scope.fileId, row.upload_generation, row.upload_size, !canonicalBase);
-	if (filled) flush();
+	if (row.base_offset > 0) copyChunks(scope.fileId, row.upload_generation, row.upload_size);
 	const sha256 = row.base_offset > 0 ? hash.digest("hex") : prepared.sourceSha256;
 	if (!sha256) throw new Error("Missing snapshot checksum");
 	db.prepare(
 		`UPDATE hook_transcript_uploads SET snapshot_generation = ?,snapshot_size = ?,snapshot_sha256 = ?,content_hash = ?,size_bytes = ? WHERE ${filter.sql}`,
-	).run(generation, fullSize, sha256, sha256, fullSize, ...filter.params);
+	).run(row.upload_generation, fullSize, sha256, sha256, fullSize, ...filter.params);
 	db.prepare(
-		`INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(agent_id,session_key) DO UPDATE SET upload_id = excluded.upload_id,size_bytes = excluded.size_bytes,sha256 = excluded.sha256,generation = excluded.generation,closed = excluded.closed`,
+		"INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(agent_id,session_key) DO UPDATE SET upload_id = excluded.upload_id,size_bytes = excluded.size_bytes,sha256 = excluded.sha256,generation = excluded.generation,closed = excluded.closed",
 	).run(
 		scope.agentId,
 		scope.sessionKey,
@@ -322,6 +315,7 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		...prepared,
 		source: { ...prepared.source, sizeBytes: fullSize, mtimeMs: version },
 		canonicalBase: Boolean(canonicalBase),
+		...(row.base_offset > 0 && head && !canonicalBase ? { snapshotBaseId: head.upload_id } : {}),
 		sourceSha256: sha256,
 		input: { ...prepared.input, endedAt: row.boundary === "turn" ? null : prepared.input.endedAt },
 	};
@@ -392,6 +386,7 @@ export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnque
 			memoriesSaved: 0,
 			queued: Boolean(id),
 			...(prepared.canonicalBase ? { canonicalBase: true } : {}),
+			...(prepared.snapshotBaseId ? { baseUploadId: prepared.snapshotBaseId } : {}),
 			transcriptOffset: prepared.source?.sizeBytes,
 			transcriptSha256: prepared.sourceSha256,
 			...(id ? { transcriptCaptureJobId: id } : {}),

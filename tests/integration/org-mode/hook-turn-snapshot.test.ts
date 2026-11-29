@@ -166,6 +166,88 @@ test("A21 mismatch storms release every rejected reservation before full recover
 	}
 }, 180_000);
 
+test("A21 rejects and discards uploads whose declared head changes before sealing", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		for (const boundary of ["turn", "final"] as const) {
+			const session = `raced-${boundary}`;
+			const base = "User: initial\nAssistant: first";
+			success(await snapshot(daemon, user.connector, user.agentId, session, "turn", "", base), "initial raced head");
+			const delta = "\nUser: stale tail";
+			const declared = success(
+				await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", {
+					agentId: user.agentId,
+					sessionKey: session,
+					harness: "codex",
+					boundary: "turn",
+					baseOffset: Buffer.byteLength(base),
+					baseSha256: hash(base),
+					totalBytes: Buffer.byteLength(delta),
+					sha256: hash(delta),
+				}),
+				"valid base declaration",
+			);
+			const id = text(declared.uploadId);
+			const patch = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
+				method: "PATCH",
+				headers: {
+					authorization: `Bearer ${user.connector.bearer}`,
+					"content-type": "application/octet-stream",
+					"upload-offset": "0",
+					"upload-checksum": hash(delta),
+				},
+				body: delta,
+			});
+			assert.equal(patch.status, 200);
+			success(
+				await snapshot(
+					daemon,
+					user.connector,
+					user.agentId,
+					session,
+					boundary,
+					"",
+					"User: advanced head\nAssistant: current",
+				),
+				"advance raced head",
+			);
+			for (let attempt = 0; attempt < 2; attempt++) {
+				const rejected = await request(daemon.origin, "/api/hooks/session-end", user.connector, "POST", {
+					agentId: user.agentId,
+					sessionKey: session,
+					harness: "codex",
+					transcriptUpload: { uploadId: id },
+				});
+				assert.equal(rejected.status, 409);
+				assert.equal(
+					record(rejected.body).reason,
+					boundary === "final" ? "session_closed" : "transcript_base_mismatch",
+				);
+			}
+			const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+			try {
+				assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE id = ?").get(id), {
+					count: 0,
+				});
+				assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id = ?").get(id), {
+					count: 0,
+				});
+			} finally {
+				db.close();
+			}
+			if (boundary === "turn")
+				success(
+					await snapshot(daemon, user.connector, user.agentId, session, "turn", "", "User: immediate recovery"),
+					"full snapshot recovery",
+				);
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
 test("A21 rejects phantom bases at declaration without reserving capacity", async () => {
 	const daemon = await OrgDaemon.create();
 	try {
