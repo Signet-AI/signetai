@@ -198,6 +198,22 @@ export const DB_OWNER_SURVIVABLE_CODES: ReadonlySet<string> = new Set([
 	"owner_retired",
 ] as const);
 
+const DB_OWNER_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
+	...DB_OWNER_SURVIVABLE_CODES,
+	"DB_OWNER_DIED",
+	"DB_OWNER_START_TIMEOUT",
+	"DB_OWNER_CLOSED",
+	"DB_OWNER_WRITES_BLOCKED",
+	"DB_OWNER_MIGRATION_STALLED",
+]);
+
+export function isDbOwnerUnavailable(error: unknown): error is DbOwnerError {
+	return (
+		error instanceof DbOwnerError &&
+		(error instanceof DbOwnerDiedError || DB_OWNER_UNAVAILABLE_CODES.has(String(error.code)))
+	);
+}
+
 interface PendingJob<Result> {
 	readonly job: DbOwnerJob;
 	readonly resolve: (value: Result | PromiseLike<Result>) => void;
@@ -493,7 +509,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			() => {
 				if (closed || child !== owner || !hardDeadlineTimers.has(jobId)) return;
 				const reinitialize = initialization === "ready";
-				retireOwner(new DbOwnerRetiredError(jobId), owner, "failed");
+				retireOwner(new DbOwnerRetiredError(jobId), owner, "failed", true);
 				initialization = "not_started";
 				const replacement = (async () => {
 					await start();
@@ -832,6 +848,17 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				);
 			},
 			(error: unknown) => {
+				const entry = pending.get(jobId);
+				if (
+					error instanceof DbOwnerRetiredError &&
+					entry !== undefined &&
+					!entry.dispatched &&
+					!entry.dispatching &&
+					!closed
+				) {
+					dispatch(jobId);
+					return;
+				}
 				settle(jobId, (entry) => {
 					entry.resolveMetrics(undefined);
 					if (!entry.settled) {

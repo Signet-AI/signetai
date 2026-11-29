@@ -18,7 +18,7 @@ import { hybridProxyDetected } from "../auth/middleware";
 import { auditRuntimeStatus } from "../auth/organization-runtime";
 import type { ReadDb } from "../db-accessor";
 import { getDbAccessor } from "../db-accessor.js";
-import { DbOwnerCancelledError, DbOwnerError } from "../db-owner-client";
+import { DbOwnerCancelledError, isDbOwnerUnavailable } from "../db-owner-client";
 import {
 	getDbOwnerMaintenanceState,
 	ownerQueryAll,
@@ -756,8 +756,9 @@ export function registerPipelineRoutes(app: Hono): void {
 		try {
 			registered = await isAgentRegistered(scopedAgent.agentId);
 		} catch (error) {
-			if (error instanceof DbOwnerError && String(error.code).startsWith("DB_OWNER_")) {
-				return c.json({ error: error.message, code: String(error.code) }, 503);
+			if (isDbOwnerUnavailable(error)) {
+				c.header("Retry-After", String(WRITE_PRESSURE_RETRY_AFTER_SECONDS));
+				return c.json({ error: error.message, code: String(error.code), retryable: true }, 503);
 			}
 			throw error;
 		}
@@ -1342,7 +1343,7 @@ export function registerPipelineRoutes(app: Hono): void {
 		} catch (e) {
 			if (e instanceof AlreadyRunningError) return c.json({ error: e.message }, 409);
 			const msg = e instanceof Error ? e.message : String(e);
-			if (isRetryableWritePressure(e) || (e instanceof Error && e.name === "DbOwnerDeadlineError")) {
+			if (isRetryableWritePressure(e)) {
 				c.header("Retry-After", String(WRITE_PRESSURE_RETRY_AFTER_SECONDS));
 				return c.json({ error: msg, retryable: true }, 503);
 			}

@@ -54,6 +54,32 @@ for (const write of [false, true]) {
 			{ operation: "organization.supervision-queued", lane: "read", deadlineMs: 5000 },
 		)
 		.result.catch((error: unknown) => (error instanceof Error && "code" in error ? error.code : String(error)));
+	const routes = write
+		? []
+		: Promise.all(
+				[
+					["/api/dream/evidence/coverage", undefined],
+					["/api/hooks/session-start", { sessionId: "retirement-start", harness: "claude-code" }],
+					["/api/hooks/session-end", { sessionId: "retirement-end", harness: "claude-code" }],
+				].map(async ([path, body]) => {
+					const response = await fetch(
+						`${endpoint}${path}`,
+						body === undefined
+							? undefined
+							: {
+									method: "POST",
+									headers: { "Content-Type": "application/json" },
+									body: JSON.stringify(body),
+								},
+					);
+					const text = await response.text();
+					if (response.status !== 200 && response.status !== 503)
+						throw new Error(`${path}: expected 200 or retryable 503, got ${response.status}: ${text}`);
+					if (response.status === 503 && (!text.includes('"retryable":true') || !response.headers.has("Retry-After")))
+						throw new Error(`${path}: missing retryable error contract: ${text}`);
+					return { path, status: response.status, text };
+				}),
+			);
 	const queuedOutcome = await queued;
 	const deadlineOutcome = await expired;
 	if (queuedOutcome !== "owner_retired") {
@@ -83,7 +109,15 @@ for (const write of [false, true]) {
 	).result;
 	const healthy = await (await fetch(`${endpoint}/health`)).json();
 	if (!healthy.db || healthy.status !== "healthy") throw new Error("Replacement did not restore healthy reads");
-	results.push({ write, previous, current: owner.health(), queuedOutcome, deadlineOutcome, recovered });
+	results.push({
+		write,
+		routes: await routes,
+		previous,
+		current: owner.health(),
+		queuedOutcome,
+		deadlineOutcome,
+		recovered,
+	});
 }
 console.log(`SUPERVISION_RESULT ${JSON.stringify({ daemonPid: process.pid, health, results })}`);
 process.kill(process.pid, "SIGTERM");

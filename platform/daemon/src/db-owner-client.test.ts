@@ -1515,6 +1515,54 @@ describe("DB owner client", () => {
 		expect(rows).toEqual([{ id: "m1" }]);
 	});
 
+	test("redispatches a never-dispatched write across hard retirement", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		const active = client.submit(
+			{
+				kind: "query",
+				statement: {
+					sql: "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT SUM(x) FROM n",
+					result: "get",
+					readonly: true,
+				},
+			},
+			{ operation: "test.retirement-runaway", lane: "read", deadlineMs: 100 },
+		);
+		const expired = active.result.catch((error: unknown) => error);
+		const owned = client;
+		const result = await new Promise<unknown>((resolve, reject) => {
+			setTimeout(
+				() => {
+					const handle = owned.submit(
+						{
+							kind: "query",
+							statement: { sql: "INSERT INTO memories(id,content) VALUES('undispatched','once')", result: "run" },
+						},
+						{ operation: "test.never-dispatched-write", lane: "write", deadlineMs: 3000 },
+					);
+					void handle.result.then(resolve, reject);
+					const until = Date.now() + 5;
+					while (Date.now() < until) {}
+				},
+				Math.max(0, active.job.deadlineAt + 999 - Date.now()),
+			);
+		});
+		expect(result).toBeDefined();
+		expect(await expired).toBeInstanceOf(DbOwnerDeadlineError);
+		expect(owned.health().generation).toBe(2);
+		const rows = await owned.submit(
+			{
+				kind: "query",
+				statement: { sql: "SELECT id,content FROM memories WHERE id='undispatched'", result: "all", readonly: true },
+			},
+			{ operation: "test.verify-undispatched-write", lane: "read", deadlineMs: 1000 },
+		).result;
+		expect(rows).toEqual([{ id: "undispatched", content: "once" }]);
+	});
+
 	test("retires a broken stdin without starving the queue in a retry loop", async () => {
 		const database = makeDb();
 		directory = database.directory;

@@ -4,7 +4,7 @@ import { IdentityError } from "./auth/organization-store";
 import { z } from "zod";
 import { attemptAsync, type CompartmentWriteScope } from "@signet/core";
 import { logger } from "./logger";
-import { DbOwnerError, type DbOwnerClient } from "./db-owner-client";
+import { isDbOwnerUnavailable, type DbOwnerClient } from "./db-owner-client";
 import type { AudienceSubject, ReadScope } from "./read-scope";
 import { getDbAccessor } from "./db-accessor";
 import { getDbOwnerForAccessor } from "./db-owner-runtime";
@@ -248,13 +248,7 @@ export async function executeClassificationJob(
 			value = await request({ op: "execute", jobId });
 			retries = 0;
 		} catch (error) {
-			if (
-				error instanceof DbOwnerError &&
-				(error.code === "DB_OWNER_DIED" ||
-					error.code === "DB_OWNER_DEADLINE" ||
-					error.code === "DB_OWNER_QUEUE_FULL") &&
-				retries < 5
-			) {
+			if (isDbOwnerUnavailable(error) && retries < 5) {
 				await new Promise<void>((resolve) => setTimeout(resolve, 100 * 2 ** retries));
 				retries++;
 				continue;

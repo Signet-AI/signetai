@@ -1,4 +1,5 @@
 import "./request-read";
+import { isDbOwnerUnavailable } from "./db-owner-client";
 import { ownerRequestProfiling } from "./db-request-profile";
 import { isIP } from "node:net";
 import type { Context, Hono } from "hono";
@@ -36,6 +37,10 @@ export function registerGlobalMiddleware(app: Hono): void {
 	app.onError((error, context) => {
 		const pending = ftsRepairPendingResponse(error, context);
 		if (pending) return pending;
+		if (isDbOwnerUnavailable(error)) {
+			context.header("Retry-After", "1");
+			return context.json({ error: "DB owner unavailable", code: String(error.code), retryable: true }, 503);
+		}
 		if (error instanceof HTTPException) return error.getResponse();
 		logger.error("daemon", "HTTP request failed", error);
 		return context.text("Internal Server Error", 500);
