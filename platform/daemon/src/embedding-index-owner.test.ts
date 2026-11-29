@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { findSqliteVecExtension, runMigrations } from "@signet/core";
 import { migrationFixtureDb } from "./test-support/migration-fixture-db";
 import type { DbAccessor, WriteDb } from "./db-accessor";
@@ -91,7 +92,8 @@ describe("embedding index DB-owner routing", () => {
 
 	const extension = findSqliteVecExtension();
 	let path = "";
-	async function prepareStagingFixture(count: number): Promise<void> {
+	let stagedCommitGate = "";
+	async function prepareStagingFixture(count: number, pauseStagingCommit = false): Promise<void> {
 		if (extension === null) return;
 		const rawDirectory = mkdtempSync(join(tmpdir(), "signet-embedding-owner-"));
 		directory = rawDirectory;
@@ -136,12 +138,25 @@ describe("embedding index DB-owner routing", () => {
 		raw.exec("COMMIT");
 		ensureEmbeddingIndexState(raw as unknown as WriteDb, activeConfig);
 		raw.close();
-		owner = createDbOwnerClient({ dbPath: path });
+		let workerPath: string | undefined;
+		if (pauseStagingCommit) {
+			stagedCommitGate = join(rawDirectory, "staged-commit");
+			workerPath = join(rawDirectory, "staging-worker.ts");
+			writeFileSync(
+				workerPath,
+				`process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS = "500";
+process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_GATE = ${JSON.stringify(stagedCommitGate)};
+const { runDbOwnerWorker } = await import(${JSON.stringify(fileURLToPath(new URL("./db-owner-worker.ts", import.meta.url)))});
+runDbOwnerWorker();
+`,
+			);
+		}
+		owner = createDbOwnerClient({ dbPath: path, workerPath });
 		await owner.start();
 	}
 
 	describe("staging recovery", () => {
-		beforeAll(async () => prepareStagingFixture(205));
+		beforeAll(async () => prepareStagingFixture(205, true));
 
 		it("recovers staged embeddings and atomically promotes without daemon SQLite calls", async () => {
 			if (extension === null) return;
@@ -149,10 +164,12 @@ describe("embedding index DB-owner routing", () => {
 			expect(owner.health()).toMatchObject({ state: "ready", generation: 1 });
 			stagingObserver = new Database(path, { readonly: true });
 			const versions = new Set<unknown>();
+			let fetched = 0;
 			const handle = await startEmbeddingIndexMigration({
 				accessor: ownerAccessor(),
 				configured: stagingConfig,
 				fetchEmbedding: async () => {
+					if (++fetched === 1) writeFileSync(stagedCommitGate, "armed");
 					versions.add(stagingObserver?.prepare("PRAGMA data_version").get()?.data_version);
 					return [0.25, 0.75];
 				},
@@ -165,7 +182,13 @@ describe("embedding index DB-owner routing", () => {
 			let crashedDuringStaging = false;
 			await waitForOwnerState(path, extension, (state) => {
 				if (state.last_error) throw new Error(state.last_error);
-				if (state.state !== "building" || state.staged_count <= 0 || state.staged_count >= 205) return false;
+				if (
+					state.state !== "building" ||
+					state.staged_count <= 0 ||
+					state.staged_count >= 205 ||
+					existsSync(stagedCommitGate)
+				)
+					return false;
 				const pid = owner?.health().pid;
 				if (pid === null || pid === undefined) throw new Error("owner did not publish a pid before staging crash");
 				process.kill(pid, "SIGKILL");
@@ -173,11 +196,10 @@ describe("embedding index DB-owner routing", () => {
 				return true;
 			});
 			expect(crashedDuringStaging).toBe(true);
-			await waitForOwnerState(
-				path,
-				extension,
-				(state) => state.state === "ready" && state.active_profile_json.includes(stagingConfig.model),
-			);
+			await waitForOwnerState(path, extension, (state) => {
+				if (state.last_error) throw new Error(state.last_error);
+				return state.state === "ready" && state.active_profile_json.includes(stagingConfig.model);
+			});
 			expect(owner.health().generation).toBeGreaterThan(1);
 			await handle.stop();
 			expect(versions.size).toBeLessThanOrEqual(50);
@@ -262,6 +284,50 @@ describe("embedding index DB-owner routing", () => {
 				expect(verify.prepare("SELECT id FROM vec_embeddings_staging").all()).toEqual([{ id: "embedding-0" }]);
 			} finally {
 				verify.close();
+			}
+		});
+	});
+
+	describe("owner recovery exhaustion", () => {
+		beforeAll(async () => prepareStagingFixture(64, true));
+
+		it("fails after six lost owner generations without discarding staged rows", async () => {
+			if (extension === null) return;
+			const recoveryOwner = owner;
+			if (recoveryOwner === null) throw new Error("recovery fixture owner did not start");
+			const handle = await startEmbeddingIndexMigration({
+				accessor: ownerAccessor(),
+				owner: recoveryOwner,
+				configured: stagingConfig,
+				fetchEmbedding: async () => {
+					writeFileSync(stagedCommitGate, "armed");
+					return [0.25, 0.75];
+				},
+				checkProvider: async () => ({ available: true }),
+				pollMs: 10,
+				batchSize: 64,
+			});
+			if (handle === null) throw new Error("recovery migration did not start");
+			let killed = 0;
+			let staged = 0;
+			try {
+				const state = await waitForOwnerState(path, extension, (snapshot) => {
+					if (snapshot.state === "failed") return true;
+					if (snapshot.staged_count > staged && !existsSync(stagedCommitGate)) {
+						const pid = recoveryOwner.health().pid;
+						if (pid === null) throw new Error("owner pid missing before crash");
+						staged = snapshot.staged_count;
+						process.kill(pid, "SIGKILL");
+						killed++;
+					}
+					return false;
+				});
+				expect(killed).toBe(6);
+				expect(state.last_error).toContain("SIGKILL");
+				expect(state.staged_count).toBeGreaterThan(0);
+				expect(state.staged_count).toBeLessThan(64);
+			} finally {
+				await handle.stop();
 			}
 		});
 	});

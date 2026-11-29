@@ -92,6 +92,10 @@ durable migration-failure table, are excluded from future polls for that
 target profile, and do not block promotion. The status response therefore
 reports staging coverage separately from active-index coverage.
 
+An interrupted database-owner write does not discard committed staging
+progress. Signet resumes the build from durable state after the owner restarts;
+six consecutive owner failures still fail the build instead of retrying forever.
+
 On failure, `available` is `false` and `error` contains a description.
 If a native inference call times out, Signet disables that native worker for
 the rest of the daemon session and reports it unavailable here. Signet probes

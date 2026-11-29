@@ -8,7 +8,7 @@ import {
 } from "@signet/core";
 import { randomUUID } from "node:crypto";
 import { type DbAccessor, DbWriteQueueFullError, type ReadDb, type WriteDb } from "./db-accessor";
-import type { DbOwnerClient } from "./db-owner-client";
+import { DbOwnerDiedError, DbOwnerRetiredError, type DbOwnerClient } from "./db-owner-client";
 import { ownerBatch, ownerReadAll, ownerReadOne, ownerRun } from "./db-owner-sql";
 import { vectorToBlob } from "./db-helpers";
 import type { EmbeddingFetchOptions } from "./embedding-fetch";
@@ -40,6 +40,7 @@ const ACTIVE_VECTOR_TABLE = "vec_embeddings";
 const VECTOR_REBUILD_BATCH_SIZE = 50;
 const VECTOR_REBUILD_RETRY_DELAY_MS = 100;
 const MAX_VECTOR_REBUILD_RETRIES_WITHOUT_CANCELLATION = 3;
+const MAX_CONSECUTIVE_OWNER_FAILURES = 6;
 
 interface ActiveEmbeddingRow {
 	readonly id: string;
@@ -1327,6 +1328,7 @@ export async function startEmbeddingIndexMigration(input: {
 	let failed = 0;
 	let coverage: EmbeddingMigrationCoverage | null = null;
 	let consecutiveFailures = 0;
+	let consecutiveOwnerFailures = 0;
 	let noProgressTicks = 0;
 	let nextDelayMs = input.pollMs;
 	let tickPromise: Promise<void> | null = null;
@@ -1486,7 +1488,20 @@ export async function startEmbeddingIndexMigration(input: {
 				running = false;
 				input.onPromoted?.();
 			}
+			consecutiveOwnerFailures = 0;
 		} catch (error) {
+			if (
+				((error instanceof DbOwnerDiedError && error.code === "DB_OWNER_DIED") ||
+					error instanceof DbOwnerRetiredError) &&
+				++consecutiveOwnerFailures < MAX_CONSECUTIVE_OWNER_FAILURES
+			) {
+				failed++;
+				nextDelayMs = Math.min(Math.max(input.pollMs, 100), MAX_PROVIDER_BACKOFF_MS);
+				logger.warn("embedding", "DB owner generation lost; resuming durable embedding migration", {
+					attempt: consecutiveOwnerFailures,
+				});
+				return;
+			}
 			if (error instanceof DbWriteQueueFullError) {
 				nextDelayMs = Math.min(Math.max(input.pollMs, 100), MAX_PROVIDER_BACKOFF_MS);
 				logger.warn("embedding", "Embedding migration write admission is full; retrying later");
