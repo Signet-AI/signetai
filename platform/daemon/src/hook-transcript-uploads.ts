@@ -626,15 +626,6 @@ export async function readHookUploadTranscript(
 	const size = row.snapshot_size ?? row.upload_size;
 	const expectedHash = row.snapshot_sha256 ?? row.sha256;
 	if (size === null || size > HOOK_TRANSCRIPT_BYTES) throw new HookUploadMissing();
-	const stored = await dbOwnerQuery<{ content: string }>(
-		{
-			sql: "SELECT COALESCE(CAST(substr(CAST(content AS BLOB),1,?) AS TEXT),'') AS content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-			params: [size, agentId, row.session_key],
-			result: "get",
-			readonly: true,
-		},
-		read,
-	);
 	const parts: Buffer[] = [];
 	const hash = createHash("sha256");
 	const signal = AbortSignal.timeout(60_000);
@@ -666,19 +657,26 @@ export async function readHookUploadTranscript(
 			return;
 		}
 		if (snapshot.base_offset > 0) {
-			if (snapshot.canonical_base && stored) {
-				const bytes = Buffer.from(stored.content);
-				const prefix =
-					bytes.length >= snapshot.base_offset
-						? bytes.subarray(0, snapshot.base_offset)
-						: bytes.length + 1 === snapshot.base_offset
-							? Buffer.concat([bytes, Buffer.from("\n")])
-							: null;
-				if (!prefix) throw new TranscriptBaseMismatchError();
-				for (let offset = 0; offset < prefix.length; offset += 65536) {
+			if (snapshot.canonical_base) {
+				for (let offset = 0; offset < snapshot.base_offset; ) {
 					signal.throwIfAborted();
-					append(prefix.subarray(offset, Math.min(offset + 65536, prefix.length)));
-					await new Promise<void>((resolve) => setImmediate(resolve));
+					const length = Math.min(65536, snapshot.base_offset - offset);
+					const canonical = await dbOwnerQuery<{ content: string }>(
+						{
+							sql: "SELECT COALESCE(hex(substr(CAST(content AS BLOB),?,?)),'') AS content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+							params: [offset + 1, length, agentId, row.session_key],
+							result: "get",
+							readonly: true,
+						},
+						read,
+					);
+					if (!canonical) throw new TranscriptBaseMismatchError();
+					const bytes = Buffer.from(canonical.content, "hex");
+					if (bytes.length !== length && !(bytes.length + 1 === length && offset + length === snapshot.base_offset))
+						throw new TranscriptBaseMismatchError();
+					append(bytes);
+					if (bytes.length !== length) append(Buffer.from("\n"));
+					offset += length;
 				}
 			} else if (typeof snapshot.base_upload_id === "string") {
 				const parent = await dbOwnerQuery<Snapshot>(
