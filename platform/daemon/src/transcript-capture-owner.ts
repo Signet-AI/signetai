@@ -271,6 +271,22 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 	};
 }
 
+export function discardRejectedHookSnapshotInTx(db: WriteDb, prepared: CaptureEnqueueInput, error: unknown): boolean {
+	const scope = prepared.input.upload;
+	if (!scope || !(error instanceof TranscriptBaseMismatchError)) return false;
+	const filter = stagedScopeFilter(scope, "");
+	db.prepare(
+		`INSERT OR IGNORE INTO hook_transcript_receipts (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,size_bytes,boundary,base_offset,base_sha256,result_json) SELECT id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,boundary,base_offset,base_sha256,json_object('memoriesSaved',0,'queued',json('false'),'captureFailed',json('true'),'reason','transcript_base_mismatch') FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'sealed'`,
+	).run(...filter.params);
+	db.prepare(
+		`DELETE FROM hook_transcript_chunks WHERE agent_id = ? AND file_id = ? AND EXISTS (SELECT 1 FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'sealed')`,
+	).run(scope.agentId, scope.fileId, ...filter.params);
+	db.prepare(`DELETE FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'sealed'`).run(
+		...filter.params,
+	);
+	return true;
+}
+
 export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 	const scope = prepared.input.upload;
 	const filter = scope ? stagedScopeFilter(scope, "") : null;
@@ -297,6 +313,7 @@ export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnque
 			const result: unknown = JSON.parse(row.result_json);
 			if (typeof result !== "object" || result === null || !("queued" in result))
 				throw new Error("Invalid upload receipt");
+			if ("reason" in result && result.reason === "transcript_base_mismatch") throw new TranscriptBaseMismatchError();
 			if (result.queued === false) return null;
 			if ("transcriptCaptureJobId" in result && typeof result.transcriptCaptureJobId === "string")
 				return result.transcriptCaptureJobId;

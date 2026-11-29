@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { TranscriptBaseMismatchError } from "./transcript-capture-owner";
 import { withWritePrincipal } from "@signet/core";
 import { admitWriteDestination } from "./auth/write-destination";
 import type { SessionEndResponse } from "./hooks";
@@ -515,6 +516,7 @@ export function hookUploadResult(row: { readonly result_json: unknown }): Sessio
 		typeof result.queued !== "boolean"
 	)
 		throw new Error("Invalid upload receipt");
+	if ("reason" in result && result.reason === "transcript_base_mismatch") throw new TranscriptBaseMismatchError();
 	if ("reason" in result && result.reason === "upload_checksum_mismatch") throw new HookUploadChecksumMismatch();
 	if (!result.queued)
 		return {

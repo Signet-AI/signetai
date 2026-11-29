@@ -12,6 +12,47 @@ afterEach(async () => {
 	await rm(home, { recursive: true, force: true });
 });
 
+test("base mismatch deletes the abandoned upload before full snapshot recovery", async () => {
+	const calls: string[] = [];
+	let declarations = 0;
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch(req) {
+			const path = new URL(req.url).pathname;
+			calls.push(`${req.method} ${path}`);
+			if (req.method === "HEAD") return new Response(null);
+			if (path === "/api/hooks/session-end/uploads") {
+				declarations++;
+				return Response.json({
+					uploadId:
+						declarations === 1 ? "11111111-1111-4111-8111-111111111111" : "22222222-2222-4222-8222-222222222222",
+					receivedBytes: 0,
+					chunkBytes: 65536,
+				});
+			}
+			if (req.method === "PATCH") return Response.json({ receivedBytes: (await req.arrayBuffer()).byteLength });
+			if (req.method === "DELETE") return Response.json({ deleted: true });
+			if (declarations === 1) return Response.json({ reason: "transcript_base_mismatch" }, { status: 409 });
+			return Response.json({ queued: true });
+		},
+	});
+	try {
+		const target = await resolveTarget({ flagUrl: server.url.origin, flagKey: "fixture-key", env: { HOME: home } });
+		await new NodeTransport(target, { env: { HOME: home }, retries: 0 }).request("POST", "/api/hooks/session-end", {
+			body: { harness: "codex", agentId: "agent-a", sessionKey: "session-a", transcript: "User: recovery\n" },
+		});
+		expect(calls.filter((call) => call.startsWith("DELETE"))).toEqual([
+			"DELETE /api/hooks/session-end/uploads/11111111-1111-4111-8111-111111111111",
+		]);
+		expect(calls.indexOf("DELETE /api/hooks/session-end/uploads/11111111-1111-4111-8111-111111111111")).toBeLessThan(
+			calls.lastIndexOf("POST /api/hooks/session-end/uploads"),
+		);
+	} finally {
+		server.stop(true);
+	}
+});
+
 for (const source of ["path", "inline"] as const) {
 	test(`remote session-end stages even small ${source} transcripts through A21`, async () => {
 		const transcript = "User: A21 preserves the orange fox.\nAssistant: agreed.\n";

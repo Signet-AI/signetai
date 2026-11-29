@@ -124,6 +124,46 @@ test("A21 turn snapshots append a checked base and a final boundary preserves co
 	}
 }, 180_000);
 
+test("A21 mismatch storms release every rejected reservation before full recovery", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		for (let i = 0; i < 10; i++) {
+			const response = await snapshot(
+				daemon,
+				user.connector,
+				user.agentId,
+				`storm-${i}`,
+				"turn",
+				"missing base",
+				"tail",
+			);
+			assert.equal(response.status, 409);
+			const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+			try {
+				assert.deepEqual(
+					db
+						.prepare(
+							"SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE storage_state IN ('uploading','sealed','purging')",
+						)
+						.get(),
+					{ count: 0 },
+				);
+				assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
+			} finally {
+				db.close();
+			}
+		}
+		assert.equal(
+			(await snapshot(daemon, user.connector, user.agentId, "recovery", "turn", "", "User: recovery\n")).status,
+			200,
+		);
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
 test("A21 replaces a rewritten transcript after a base mismatch", async () => {
 	const daemon = await OrgDaemon.create();
 	try {

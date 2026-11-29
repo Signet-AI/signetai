@@ -91,6 +91,18 @@ export class NodeTransport extends SignetTransport {
 						"Upload checksum failed after recovery; original transcript retained",
 						"transcript_upload_checksum_failed",
 					);
+				if (current.uploadId) {
+					try {
+						await this.sendAttempt(
+							"DELETE",
+							`/api/hooks/session-end/uploads/${current.uploadId}`,
+							{ ...opts, body: undefined, rawBody: undefined },
+							capturedHeaders,
+						);
+					} catch (cleanupError) {
+						if (!(cleanupError instanceof SignetApiError) || cleanupError.status !== 404) throw cleanupError;
+					}
+				}
 				await save({
 					...current,
 					uploadId: null,
