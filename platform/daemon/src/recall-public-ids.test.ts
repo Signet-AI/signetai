@@ -11,7 +11,9 @@ import { Hono } from "hono";
 import { bindPrincipalAccess } from "./auth/agent-access";
 import { readOrganization } from "./auth/organization-store";
 import { localPrincipal, type Principal } from "./auth/principal";
-import { closeDbAccessor, initDbAccessor } from "./db-accessor";
+import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
+import { getDbOwnerForAccessor } from "./db-owner-runtime";
+import { repairFtsAdmissionThroughOwner } from "./embedding-projection";
 import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "./native-memory-constants";
 import { telemetryEvidenceInTx } from "./session-recall-dedupe";
 
@@ -36,7 +38,8 @@ beforeAll(async () => {
 	({ registerMemoryRoutes } = await import("./routes/memory-routes"));
 });
 
-afterAll(() => {
+afterAll(async () => {
+	await closeDbAccessor();
 	globalThis.fetch = previousFetch;
 	if (previousPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 	else process.env.SIGNET_PATH = previousPath;
@@ -122,6 +125,7 @@ async function readJson(response: Response): Promise<unknown> {
 }
 
 async function observe(principal: Principal) {
+	await repairFtsAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()));
 	const app = appFor(principal);
 	const query = { query: "Zephyr rollout cadence", agentId: "default", limit: 10 };
 	const recall = await readJson(
