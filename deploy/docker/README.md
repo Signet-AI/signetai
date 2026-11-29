@@ -45,6 +45,10 @@ Release tags publish the multi-arch image to GHCR:
 docker pull ghcr.io/signet-ai/signet:latest
 ```
 
+`latest` follows stable releases. `next` follows the newest development or
+stable release, and each release is also tagged `vX.Y.Z` or
+`vX.Y.Z-next.N`.
+
 The package must remain public. Release CI verifies anonymous pulls after
 pushing so package visibility regressions do not look green while users see
 `unauthorized`.

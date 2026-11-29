@@ -458,7 +458,7 @@ jobs:
 
   docker:
     needs: [plan, publish]
-    if: inputs.channel == 'stable'
+    if: inputs.channel != 'check'
     permissions:
       contents: read
       packages: write
