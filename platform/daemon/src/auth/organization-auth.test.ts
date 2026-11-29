@@ -848,7 +848,15 @@ describe("organization credential boundary", () => {
 				changedBy: `user:${userId}`,
 				changedAt: new Date().toISOString(),
 				force: false,
-				ctx: { author: { userId, credential: "session:test" } },
+				ctx: {
+					author: { userId, credential: "session:test" },
+					readScope: {
+						organizationMode: true,
+						reach: { kind: "own", agentId: "default" },
+						compartments: [],
+						projects: null,
+					},
+				},
 			}),
 		);
 		expect(
