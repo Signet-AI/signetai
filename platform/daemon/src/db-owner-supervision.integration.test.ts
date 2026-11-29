@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { Database } from "bun:sqlite";
+import { LATEST_SCHEMA_VERSION } from "@signet/core";
 import { z } from "zod";
 
 async function unusedPort(): Promise<number> {
@@ -140,7 +141,7 @@ for (const stalled of [false, true]) {
 					if (health.status === "migrating") {
 						expect(health.db).toBe(false);
 						if (health.dbOwner?.migration?.name === "Pre-migration backup") {
-							expect(health.dbOwner.migration.version).toBe(188);
+							expect(health.dbOwner.migration.version).toBe(LATEST_SCHEMA_VERSION);
 							expect(health.dbOwner.migration.completedOperations).toBeGreaterThanOrEqual(0);
 							await Bun.sleep(100);
 							continue;
