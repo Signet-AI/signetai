@@ -86,6 +86,12 @@ interface ClassificationColumns {
 	session?: string | null;
 	source?: string | null;
 }
+function classificationJobKinds(preparingJob?: string): string {
+	return preparingJob ? "('classify','classify-preparing')" : "('classify')";
+}
+function classificationJobsExistSql(preparingJob?: string): string {
+	return `EXISTS(SELECT 1 FROM org_jobs WHERE kind IN ${classificationJobKinds(preparingJob)})`;
+}
 function matchingClassificationJobsSql(
 	alias: string,
 	cols?: ClassificationColumns,
@@ -116,7 +122,7 @@ function matchingClassificationJobsSql(
 	const active = preparingJob
 		? `(${applicable} OR (${j}.id=${preparingJob} AND ${j}.kind='classify-preparing'))`
 		: applicable;
-	const kinds = preparingJob ? "('classify','classify-preparing')" : "('classify')";
+	const kinds = classificationJobKinds(preparingJob);
 	const targets: readonly (readonly [string, string, string])[] = [
 		["agent", "", agent],
 		["memory", ` AND ${target}=${memory}`, memory],
@@ -141,14 +147,14 @@ export function inFlightClassificationLabelsSql(
 	cols?: ClassificationColumns,
 	preparingJob?: string,
 ): string {
-	return `(SELECT json_group_array(classification_id) FROM (SELECT DISTINCT classification_id FROM (${matchingClassificationJobsSql(alias, cols, preparingJob)}) ORDER BY classification_id))`;
+	return `(CASE WHEN ${classificationJobsExistSql(preparingJob)} THEN (SELECT json_group_array(classification_id) FROM (SELECT DISTINCT classification_id FROM (${matchingClassificationJobsSql(alias, cols, preparingJob)}) ORDER BY classification_id)) ELSE '[]' END)`;
 }
 export function inFlightClassificationJobsSql(
 	alias: string,
 	cols?: ClassificationColumns,
 	preparingJob?: string,
 ): string {
-	return `(SELECT json_group_array(job_id) FROM (${matchingClassificationJobsSql(alias, cols, preparingJob, true)}))`;
+	return `(CASE WHEN ${classificationJobsExistSql(preparingJob)} THEN (SELECT json_group_array(job_id) FROM (${matchingClassificationJobsSql(alias, cols, preparingJob, true)})) ELSE '[]' END)`;
 }
 export function classificationLabelsForJobsSql(alias: string, field: string): string {
 	const jobs = `${identifier(alias)}.${identifier(field)}`;
