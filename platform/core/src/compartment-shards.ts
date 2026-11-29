@@ -1445,7 +1445,11 @@ export function initializeFtsPartitionRepairs(db: MigrationDb): void {
 	}
 }
 export function prepareFtsAdmissionWriter(db: MigrationDb): void {
-	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get()) return;
+	if (
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get() ||
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_pending'").get()
+	)
+		return;
 	initializeFtsPartitionRepairs(db);
 	db.exec(
 		"CREATE TEMP TABLE IF NOT EXISTS fts_admission_turn_dirty(base TEXT NOT NULL,rowid INTEGER NOT NULL,PRIMARY KEY(base,rowid))",
@@ -1906,7 +1910,11 @@ export function cancelFtsAdmissionFenceInTx(db: MigrationDb, jobId: string): boo
 const ftsSynchronizedConnections = new WeakSet<MigrationDb>();
 export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 	if (ftsSynchronizedConnections.has(db)) return db;
-	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get()) return db;
+	if (
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get() ||
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_pending'").get()
+	)
+		return db;
 	prepareFtsAdmissionWriter(db);
 	let inside = false;
 	const synchronized = <R>(run: () => R): R => {

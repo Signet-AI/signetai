@@ -51,3 +51,22 @@ test("a partial hint schema waits for its parent before enrollment", () => {
 		raw.close();
 	}
 });
+test("opening a v188 writer before upgrade does not consume legacy pending rows", () => {
+	const raw = new Database(":memory:");
+	try {
+		admission(raw);
+		raw.exec(
+			"CREATE TABLE memories(id TEXT PRIMARY KEY,content TEXT,agent_id TEXT,visibility TEXT,project TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE memories_fts USING fts5(content);INSERT INTO memories VALUES('old','alpha','alice','global',NULL,NULL)",
+		);
+		const early = withFtsAdmissionWrites(raw);
+		up(early);
+		const db = withFtsAdmissionWrites(early);
+		let ready = false;
+		for (let i = 0; i < 20 && !ready; i++) ready = repairFtsAdmissionStepInTx(db, "memories_fts", 1).phase === "ready";
+		expect(ready).toBe(true);
+		expect(raw.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 0 });
+		expect(raw.query("SELECT count(*) n FROM fts_shard_members").get()).toEqual({ n: 1 });
+	} finally {
+		raw.close();
+	}
+});
