@@ -1,11 +1,11 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../core/src/migrations";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const TEST_DIR = join(tmpdir(), `signet-structural-features-${Date.now()}`);
+const previousPath = process.env.SIGNET_PATH;
 process.env.SIGNET_PATH = TEST_DIR;
 
 const { closeDbAccessor, getDbAccessor, initDbAccessor } = await import("./db-accessor");
@@ -22,8 +22,8 @@ async function setupDb(): Promise<Database> {
 		if (file.startsWith("memories.db")) rmSync(join(join(TEST_DIR, "memory"), file), { force: true });
 	}
 
+	initDbAccessor(dbPath, { agentsDir: TEST_DIR });
 	const db = new Database(dbPath);
-	runMigrations(db as Parameters<typeof runMigrations>[0]);
 
 	const now = new Date().toISOString();
 	db.prepare(
@@ -40,21 +40,21 @@ async function setupDb(): Promise<Database> {
 
 	db.prepare(
 		`INSERT INTO memories
-		 (id, type, content, confidence, importance, created_at, updated_at,
+		 (id, agent_id, type, content, confidence, importance, created_at, updated_at,
 		  updated_by, vector_clock, is_deleted, access_count)
-		 VALUES (?, 'fact', ?, 1.0, ?, ?, ?, 'test', '{}', 0, ?)`,
+		 VALUES (?, 'default', 'fact', ?, 1.0, ?, ?, ?, 'test', '{}', 0, ?)`,
 	).run("mem-1", "Auth uses WorkOS", 0.9, now, now, 3);
 	db.prepare(
 		`INSERT INTO memories
-		 (id, type, content, confidence, importance, created_at, updated_at,
+		 (id, agent_id, type, content, confidence, importance, created_at, updated_at,
 		  updated_by, vector_clock, is_deleted, access_count)
-		 VALUES (?, 'fact', ?, 1.0, ?, ?, ?, 'test', '{}', 0, ?)`,
+		 VALUES (?, 'default', 'fact', ?, 1.0, ?, ?, ?, 'test', '{}', 0, ?)`,
 	).run("mem-2", "Constraints matter", 0.7, now, now, 1);
 	db.prepare(
 		`INSERT INTO memories
-		 (id, type, content, confidence, importance, created_at, updated_at,
+		 (id, agent_id, type, content, confidence, importance, created_at, updated_at,
 		  updated_by, vector_clock, is_deleted, access_count)
-		 VALUES (?, 'fact', ?, 1.0, ?, ?, ?, 'test', '{}', 0, ?)`,
+		 VALUES (?, 'default', 'fact', ?, 1.0, ?, ?, ?, 'test', '{}', 0, ?)`,
 	).run("mem-3", "Unassigned memory", 0.5, now, now, 0);
 
 	db.prepare(
@@ -72,18 +72,18 @@ async function setupDb(): Promise<Database> {
 
 	db.prepare(
 		`INSERT INTO embeddings
-		 (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at)
-		 VALUES (?, ?, ?, 3, 'memory', ?, ?, ?)`,
+		 (id, agent_id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at)
+		 VALUES (?, 'default', ?, ?, 3, 'memory', ?, ?, ?)`,
 	).run("emb-1", "hash-mem-1", new Uint8Array(12), "mem-1", "Auth uses WorkOS", now);
 
-	await closeDbAccessor();
-	initDbAccessor(dbPath);
 	return db;
 }
 
 let db: Database;
 
 beforeEach(async () => {
+	await closeDbAccessor();
+	process.env.SIGNET_PATH = TEST_DIR;
 	if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
 	ensureDir(TEST_DIR);
 	db = await setupDb();
@@ -93,6 +93,11 @@ afterEach(async () => {
 	await closeDbAccessor();
 	if (db) db.close();
 	if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
+});
+
+afterAll(() => {
+	if (previousPath === undefined) delete process.env.SIGNET_PATH;
+	else process.env.SIGNET_PATH = previousPath;
 });
 
 describe("getStructuralFeatures", () => {
