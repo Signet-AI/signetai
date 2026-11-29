@@ -1,5 +1,15 @@
 [
 	{
+		"path": "platform/daemon/src/subagent-context.ts#searchSessionTranscripts",
+		"reason": "Retire the uncalled base-FTS reader; transcript keyword reads belong to the scoped content-read shard owner.",
+		"retiredIn": "2026-11-29"
+	},
+	{
+		"path": "platform/daemon/src/session-transcripts.ts#searchTranscriptFallback",
+		"reason": "Retire the uncalled base-FTS reader; transcript keyword reads belong to the scoped content-read shard owner.",
+		"retiredIn": "2026-11-29"
+	},
+	{
 		"path": "libs/sdk/src/hook-lifecycle.json",
 		"reason": "Each integration owns its lifecycle mapping; shared capture helpers accept a supplied mapping.",
 		"retiredIn": "2026-11-28"

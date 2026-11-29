@@ -1,17 +1,9 @@
 import { type ReadScope, redactCredentials } from "@signet/core";
 import type { ReadDb } from "./db-accessor";
 import { tableExists } from "./db-helpers";
-import { sanitizeFtsQuery } from "./memory-search";
 import { derivedScopeSql, evidenceScopeSql } from "./read-scope-tables";
 
 const transcriptColumns = { memory: null, session: "session_key", source: "source_id" } as const;
-
-const OMP_UUID_LIKE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}[:-][0-9a-f]{4}[:-][0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function canonicalizeTranscriptLookup(value: string): string {
-	const trimmed = value.trim();
-	return OMP_UUID_LIKE_SESSION_ID.test(trimmed) ? trimmed.replace(/:/g, "-") : trimmed;
-}
 
 export interface SubagentContextRequest {
 	readonly harness: string;
@@ -34,14 +26,6 @@ export interface ParentSessionRef {
 	readonly sessionKey: string;
 	readonly agentId: string;
 	readonly source: "explicit" | "openclaw" | "claude-code";
-}
-
-export interface SessionSearchHit {
-	readonly sessionKey: string;
-	readonly project: string | null;
-	readonly updatedAt: string;
-	readonly excerpt: string;
-	readonly rank: number;
 }
 
 function cleanString(value: unknown): string | undefined {
@@ -252,173 +236,4 @@ export function assembleInheritedContextBlock(
 	}
 
 	return lines.join("\n");
-}
-
-function cleanExcerpt(text: string): string {
-	return text
-		.replace(/^(?:Human|User|Assistant):\s*/gim, "")
-		.replace(/\s+/g, " ")
-		.trim();
-}
-
-function excerptFor(content: string, query: string, maxChars = 320): string {
-	const clean = cleanExcerpt(redactCredentials(content));
-	if (clean.length <= maxChars) return clean;
-	const terms = query
-		.toLowerCase()
-		.split(/\W+/)
-		.filter((term) => term.length >= 3)
-		.slice(0, 8);
-	const lower = clean.toLowerCase();
-	for (const term of terms) {
-		const idx = lower.indexOf(term);
-		if (idx === -1) continue;
-		const start = Math.max(0, idx - Math.floor(maxChars * 0.35));
-		const end = Math.min(clean.length, start + maxChars);
-		return `${start > 0 ? "..." : ""}${clean.slice(start, end).trim()}${end < clean.length ? "..." : ""}`;
-	}
-	return `${clean.slice(0, maxChars - 3).trim()}...`;
-}
-
-export function searchSessionTranscripts(params: {
-	readonly db: ReadDb;
-	readonly query: string;
-	readonly agentId: string;
-	readonly sessionKey?: string;
-	readonly currentSessionKey?: string;
-	readonly project?: string;
-	readonly limit: number;
-}): SessionSearchHit[] {
-	if (!tableExists(params.db, "session_transcripts")) return [];
-	const query = params.query.trim();
-	if (query.length === 0) return [];
-	const limit = Math.max(1, Math.min(20, Math.trunc(params.limit)));
-	const targetSessionKey = cleanString(params.sessionKey) ?? parentSessionKeyFromOpenClaw(params.currentSessionKey);
-	const seen = timestampExpr(params.db, "st");
-
-	const exactAliases = [...new Set([query, canonicalizeTranscriptLookup(query)])];
-	const hasSessionId = columnExists(params.db, "session_transcripts", "session_id");
-	const exactPlaceholders = exactAliases.map(() => "?").join(", ");
-	const exactPredicates = [`st.session_key IN (${exactPlaceholders})`];
-	if (hasSessionId) exactPredicates.push(`st.session_id IN (${exactPlaceholders})`);
-	const exactRows = params.db
-		.prepare(
-			[
-				`SELECT st.session_key, st.project, ${seen} AS updated_at, st.content, st.content AS excerpt, 0 AS rank`,
-				"FROM session_transcripts st",
-				"WHERE st.agent_id = ?",
-				`AND (${exactPredicates.join(" OR ")})`,
-				`ORDER BY CASE WHEN st.project = ? THEN 0 ELSE 1 END, ${seen} DESC LIMIT ?`,
-			].join("\n"),
-		)
-		.all(params.agentId, ...exactAliases, ...(hasSessionId ? exactAliases : []), params.project ?? "", limit) as Array<{
-		readonly session_key: string;
-		readonly project: string | null;
-		readonly updated_at: string;
-		readonly content: string;
-		readonly excerpt: string;
-		readonly rank: number;
-	}>;
-	if (exactRows.length > 0) {
-		return exactRows.map((row) => ({
-			sessionKey: row.session_key,
-			project: row.project,
-			updatedAt: row.updated_at,
-			excerpt: excerptFor(row.content, query),
-			rank: 0,
-		}));
-	}
-
-	if (tableExists(params.db, "session_transcripts_fts")) {
-		const fts = sanitizeFtsQuery(query);
-		if (fts.length > 0) {
-			const parts = [
-				`SELECT st.session_key, st.project, ${seen} AS updated_at, st.content,`,
-				"snippet(session_transcripts_fts, 0, '', '', ' ... ', 24) AS excerpt,",
-				"bm25(session_transcripts_fts) AS rank",
-				"FROM session_transcripts_fts",
-				"JOIN session_transcripts st ON st.rowid = session_transcripts_fts.rowid",
-				"WHERE session_transcripts_fts MATCH ?",
-				"AND st.agent_id = ?",
-			];
-			const args: unknown[] = [fts, params.agentId];
-			if (targetSessionKey) {
-				parts.push("AND st.session_key = ?");
-				args.push(targetSessionKey);
-			} else if (params.currentSessionKey) {
-				parts.push("AND st.session_key != ?");
-				args.push(params.currentSessionKey);
-			}
-			if (params.project) {
-				parts.push("AND st.project = ?");
-				args.push(params.project);
-			}
-			parts.push(`ORDER BY rank ASC, ${seen} DESC LIMIT ?`);
-			args.push(limit);
-			const rows = params.db.prepare(parts.join("\n")).all(...args) as Array<{
-				readonly session_key: string;
-				readonly project: string | null;
-				readonly updated_at: string;
-				readonly content: string;
-				readonly excerpt: string | null;
-				readonly rank: number;
-			}>;
-			if (rows.length > 0) {
-				return rows.map((row) => ({
-					sessionKey: row.session_key,
-					project: row.project,
-					updatedAt: row.updated_at,
-					excerpt: excerptFor(row.content || row.excerpt || "", query),
-					rank: row.rank,
-				}));
-			}
-		}
-	}
-
-	const words = query
-		.toLowerCase()
-		.split(/\W+/)
-		.filter((term) => term.length >= 3)
-		.slice(0, 8);
-	if (words.length === 0) return [];
-	const score = words.map(() => "CASE WHEN LOWER(st.content) LIKE ? THEN 1 ELSE 0 END").join(" + ");
-	const any = words.map(() => "LOWER(st.content) LIKE ?").join(" OR ");
-	const patterns = words.map((word) => `%${word}%`);
-	const parts = [
-		`SELECT st.session_key, st.project, ${seen} AS updated_at, st.content, ${score} AS rank`,
-		"FROM session_transcripts st",
-		"WHERE st.agent_id = ?",
-	];
-	const scoreArgs: unknown[] = patterns;
-	const whereArgs: unknown[] = [params.agentId];
-	if (targetSessionKey) {
-		parts.push("AND st.session_key = ?");
-		whereArgs.push(targetSessionKey);
-	} else if (params.currentSessionKey) {
-		parts.push("AND st.session_key != ?");
-		whereArgs.push(params.currentSessionKey);
-	}
-	if (params.project) {
-		parts.push("AND st.project = ?");
-		whereArgs.push(params.project);
-	}
-	parts.push(`AND (${any})`);
-	parts.push(`ORDER BY rank DESC, ${seen} DESC LIMIT ?`);
-	const args = [...scoreArgs, ...whereArgs, ...patterns, limit];
-
-	return (
-		params.db.prepare(parts.join("\n")).all(...args) as Array<{
-			readonly session_key: string;
-			readonly project: string | null;
-			readonly updated_at: string;
-			readonly content: string;
-			readonly rank: number;
-		}>
-	).map((row) => ({
-		sessionKey: row.session_key,
-		project: row.project,
-		updatedAt: row.updated_at,
-		excerpt: excerptFor(row.content, query),
-		rank: row.rank,
-	}));
 }
