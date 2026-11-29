@@ -50,11 +50,17 @@ test("shutdown closes idle TCP preconnections without aborting an active respons
 for (const method of ["POST", "PUT", "PATCH", "DELETE"])
 	test(`chunked ${method} preserves method and body through the middleware stack`, async () => {
 		const app = new Hono();
+		const materialized = Promise.withResolvers<{ method: string; bodyUsed: boolean }>();
 		app.use("*", bodyLimit({ maxSize: 1024 }));
 		app.all("*", async (c) =>
 			c.json({ method: c.req.method, value: await c.req.text(), forged: c.req.header("x-signet-local") ?? null }),
 		);
-		const server = createSignetHttpServer({ fetch: app.fetch });
+		const server = createSignetHttpServer({
+			fetch: (incoming, env) => {
+				materialized.resolve({ method: incoming.method, bodyUsed: incoming.bodyUsed });
+				return app.fetch(incoming, env);
+			},
+		});
 		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 		const address = server.address();
 		if (!address || typeof address === "string") throw new Error("No port");
@@ -65,6 +71,7 @@ for (const method of ["POST", "PUT", "PATCH", "DELETE"])
 						host: "127.0.0.1",
 						port: address.port,
 						method,
+						signal: AbortSignal.timeout(1000),
 						headers: { "x-signet-local": "true", "transfer-encoding": "chunked" },
 					},
 					(incoming) => {
@@ -79,7 +86,12 @@ for (const method of ["POST", "PUT", "PATCH", "DELETE"])
 				);
 				outgoing.once("error", reject);
 				outgoing.write("first ");
-				outgoing.end("second");
+				materialized.promise
+					.then((state) => {
+						expect(state).toEqual({ method, bodyUsed: false });
+						outgoing.end("second");
+					})
+					.catch(reject);
 			});
 			expect(JSON.parse(result)).toEqual({ method, value: "first second", forged: null });
 		} finally {
