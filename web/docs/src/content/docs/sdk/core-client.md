@@ -38,7 +38,7 @@ await client.recall("deployment preferences", { limit: 5 }, {
 });
 ```
 
-At most two retries use jittered exponential backoff. GET, HEAD, OPTIONS, PUT, and DELETE are eligible. POST is eligible only with a nonempty `Idempotency-Key` header. Network failures and HTTP 408/429/500/502/503/504 can retry; 401 and 403 never enter this retry loop.
+At most two retries use jittered exponential backoff. GET, HEAD, OPTIONS, PUT, and DELETE are eligible. POST is eligible only with a nonempty `Idempotency-Key` header. Network failures and HTTP 408/429/500/502/503/504 can retry; 401 and 403 never enter this retry loop. HTTP 429 and 503 honor `Retry-After` within the remaining request budget, measured with a monotonic clock. A wait clamped to that budget permits at most one final attempt, and only if it wakes no later than the deadline. An early wake does not renew the budget or admit another retry; a late wake sends nothing.
 
 ## Login storage and refresh
 

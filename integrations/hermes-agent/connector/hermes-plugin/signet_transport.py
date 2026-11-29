@@ -1087,10 +1087,19 @@ def _request_end(default_timeout, timeout=None, deadline=None):
     return min(time.time() + duration, deadline / 1000 if deadline is not None else float("inf"))
 
 
+@dataclasses.dataclass(frozen=True)
+class _RequestBudget:
+    expires_at: float
+
+
+def _remaining(end):
+    return end.expires_at - time.monotonic() if isinstance(end, _RequestBudget) else end - time.time()
+
+
 def _check_control(end, cancel):
     if cancel and cancel.is_set():
         raise SignetNetworkError("Request cancelled")
-    if end is not None and time.time() >= end:
+    if end is not None and (_remaining(end) < 0 if isinstance(end, _RequestBudget) else _remaining(end) <= 0):
         raise SignetTimeoutError("Request deadline exceeded")
 
 
@@ -1117,7 +1126,7 @@ def _bounded(call, end, cancel, on_cancel=None, workers=_HTTP_WORKERS):
                 on_cancel()
             raise
         try:
-            ok, value = result.get(timeout=min(0.01, max(0.001, end - time.time())))
+            ok, value = result.get(timeout=min(0.01, max(0.001, _remaining(end))))
         except queue.Empty:
             continue
         _check_control(end, cancel)
@@ -1172,7 +1181,7 @@ class SignetTransport:
             connection_type = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
             if parsed.hostname is None:
                 raise ValueError("Invalid daemon host")
-            connection = connection_type(parsed.hostname, parsed.port, timeout=max(0.001, end - time.time()))
+            connection = connection_type(parsed.hostname, parsed.port, timeout=max(0.001, _remaining(end)))
             try:
                 connection.connect()
                 connection.auto_open = 0
@@ -1180,7 +1189,7 @@ class SignetTransport:
                 _check_control(end, stopped)
                 _check_control(end, cancel)
                 if connection.sock:
-                    connection.sock.settimeout(max(0.001, end - time.time()))
+                    connection.sock.settimeout(max(0.001, _remaining(end)))
                 connection.request(method, path, body=data, headers={k.title(): v for k, v in headers.items()})
                 with connection.getresponse() as response:
                     chunks = []
@@ -1213,6 +1222,8 @@ class SignetTransport:
         method = method.upper()
         headers = {k.lower(): v for k, v in {**self.headers, **(headers or {})}.items() if k.lower() not in ("x-signet-actor", "x-signet-actor-type")}
         end = _request_end(self.timeout, timeout, deadline)
+        duration = (self.timeout if timeout is None else timeout) if deadline is None else max(0, end - time.time())
+        end = _RequestBudget(time.monotonic() + duration)
         retryable = method in ("GET", "HEAD", "OPTIONS", "PUT", "DELETE") or method == "POST" and bool(headers.get("idempotency-key"))
         if body is not None and raw_body is not None:
             raise ValueError("Use JSON or raw body, not both")
@@ -1222,16 +1233,27 @@ class SignetTransport:
         if data is not None:
             headers["content-type"] = "application/octet-stream" if raw_body is not None else "application/json"
         retry_after = 0.0
+        final_attempt = False
+        previous_error = None
+        def check_deadline():
+            try:
+                _check_control(end, cancel)
+            except SignetTimeoutError:
+                if previous_error is not None:
+                    raise previous_error
+                raise
         for attempt in range(self.retries + 1 if retryable else 1):
-            _check_control(end, cancel)
+            check_deadline()
             if attempt:
                 delay = max(retry_after, self.retry_delay * 2 ** (attempt - 1) * (0.5 + random.random()))
-                wait = min(delay, max(0, end - time.time()))
+                remaining = max(0, _remaining(end))
+                wait = min(delay, remaining)
+                final_attempt = wait >= remaining
                 if cancel:
                     cancel.wait(wait)
                 else:
                     time.sleep(wait)
-            _check_control(end, cancel)
+            check_deadline()
             fetching = False
             try:
                 if self.credential_provider:
@@ -1248,6 +1270,7 @@ class SignetTransport:
                         headers["authorization"] = "Bearer " + token
                     else:
                         headers.pop("authorization", None)
+                check_deadline()
                 fetching = True
                 return self._exchange(method, path, data, headers, end, cancel)
             except (socket.timeout, TimeoutError) as error:
@@ -1260,7 +1283,8 @@ class SignetTransport:
                     raise
                 if isinstance(error, SignetTimeoutError):
                     raise
-                if not retryable or attempt >= self.retries or cancel and cancel.is_set():
+                previous_error = error
+                if not retryable or final_attempt or attempt >= self.retries or cancel and cancel.is_set():
                     if isinstance(error, (SignetApiError, SignetNetworkError)):
                         raise
                     raise SignetNetworkError("Signet network request failed") from error
