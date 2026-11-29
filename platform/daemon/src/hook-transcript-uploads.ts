@@ -628,7 +628,7 @@ export async function readHookUploadTranscript(
 	if (size === null || size > HOOK_TRANSCRIPT_BYTES) throw new HookUploadMissing();
 	const stored = await dbOwnerQuery<{ content: string }>(
 		{
-			sql: "SELECT CAST(substr(CAST(content AS BLOB),1,?) AS TEXT) AS content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+			sql: "SELECT COALESCE(CAST(substr(CAST(content AS BLOB),1,?) AS TEXT),'') AS content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
 			params: [size, agentId, row.session_key],
 			result: "get",
 			readonly: true,

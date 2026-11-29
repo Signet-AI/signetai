@@ -221,7 +221,7 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		row.base_offset > 0
 			? prepareTypedStatement<{ content: string }>(
 					db,
-					"SELECT CAST(substr(CAST(content AS BLOB),1,?) AS TEXT) AS content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+					"SELECT COALESCE(CAST(substr(CAST(content AS BLOB),1,?) AS TEXT),'') AS content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
 				).get(row.base_offset, scope.agentId, scope.sessionKey)
 			: null;
 	const canonicalBase = stored ? canonicalHookBase(stored.content, row.base_offset, row.base_sha256) : null;
