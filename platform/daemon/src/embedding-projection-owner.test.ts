@@ -52,7 +52,12 @@ test("new vectors inherit their memory label and profile rebuilds preserve shard
 		}),
 		"jobId",
 	);
-	executeClassification(db, { op: "execute", jobId });
+	let turns = 0;
+	while (db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)?.status !== "complete" && turns < 32) {
+		executeClassification(db, { op: "execute", jobId });
+		turns++;
+	}
+	expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)).toEqual({ status: "complete" });
 	db.prepare(
 		"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text,compartment_id) VALUES('emb','hash','memory','m',?,3,'now','default','chunk',(SELECT compartment_id FROM memories WHERE id='m'))",
 	).run(new Float32Array([1, 0, 0]));
