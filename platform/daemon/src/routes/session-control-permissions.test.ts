@@ -858,6 +858,7 @@ describe("session control permissions in team mode", () => {
 			messages: [{ role: "user", content: "private imported evidence" }],
 		});
 		const commit = buildCompletedTranscriptCommit(record, {
+			author: { userId: null, credential: "system" },
 			agentId: "agent-a",
 			sourceId: "import-source",
 			sourceRecordId: "first-record",
@@ -928,6 +929,7 @@ describe("session control permissions in team mode", () => {
 			messages: [{ role: "user", content: "private alias" }],
 		});
 		const commit = buildCompletedTranscriptCommit(record, {
+			author: { userId: null, credential: "system" },
 			agentId: "agent-a",
 			sourceId: "alias-source",
 			sourceRecordId: "alias-record",
@@ -1137,6 +1139,9 @@ describe("session control permissions in team mode", () => {
 			memory.run("heron-b", "Heron deploys through the beta pipeline.", "proj-b", now, now);
 			db.prepare("DELETE FROM embedding_index_state").run();
 		});
+		const { repairFtsAdmissionThroughOwner } = await import("../embedding-projection");
+		const { getDbOwnerForAccessor } = await import("../db-owner-runtime");
+		await repairFtsAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()));
 		writeFileSync(
 			join(agentsDir, "agent.yaml"),
 			"embedding:\n  provider: none\n  promptSubmitTimeoutMs: 10000\nhooks:\n  userPromptSubmit:\n    minScore: 0\nmemory:\n  pipelineV2:\n    reranker:\n      enabled: false\nauth:\n  mode: team\n",
