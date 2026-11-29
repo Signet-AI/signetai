@@ -99,6 +99,8 @@ afterAll(async () => {
 	const closing = new Promise<void>((resolve) => server.close(() => resolve()));
 	if ("closeAllConnections" in server) server.closeAllConnections();
 	await closing;
+	writeFileSync(join(agentsDir, "agent.yaml"), "auth:\n  mode: local\n");
+	state.reloadAuthState(agentsDir);
 	if (previousSignetPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 	else process.env.SIGNET_PATH = previousSignetPath;
 	rmSync(agentsDir, { recursive: true, force: true });
@@ -158,6 +160,13 @@ describe("method-gated middleware behind the body limit", () => {
 		expect(res.status).toBe(200);
 		expect(res.json.method).toBe("GET");
 	});
+
+	for (const method of ["TRACE"]) {
+		it(`${method} reaches the application instead of failing native construction`, async () => {
+			const res = await send(method, { chunked: false });
+			expect(res.status).toBe(401);
+		});
+	}
 
 	it("rejects missing credentials", async () => {
 		expect((await send("POST", { chunked: true, body: "{}" })).status).toBe(401);
