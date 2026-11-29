@@ -19,6 +19,7 @@ import {
 } from "./compartment-shards";
 import { up } from "./migrations/188-fts-admission-shards";
 import { up as partitionRepair } from "./migrations/189-fts-partition-repair";
+import { up as admissionWriters } from "./migrations/190-fts-admission-writers";
 import type { ReadScope } from "./read-scope";
 import { keywordSearch } from "./search";
 
@@ -32,6 +33,7 @@ function fixture(path = ":memory:") {
 	);
 	up(raw);
 	partitionRepair(raw);
+	admissionWriters(raw);
 	installCompartmentFts(raw, "memories_fts", null);
 	const db = withFtsAdmissionWrites(raw);
 	for (const base of FTS_BASES) {
@@ -533,5 +535,74 @@ test("migration 189 converts a legacy base marker with active shards", () => {
 		expect(raw.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 0 });
 	} finally {
 		raw.close();
+	}
+});
+test("a keyword fence leaves another agent's deferred backlog to the repair worker", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare(
+			"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'B'||i,'alpha bob','bob','private' FROM c",
+		).run();
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha alice','alice','global')",
+		).run();
+		raw
+			.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "memory", id: "A1", agentId: "alice" } }));
+		let prepared = false;
+		let updated = 0;
+		for (let turn = 0; turn < 100 && !prepared; turn++) {
+			const result = prepareFtsAdmissionFenceInTx(raw, "job", 100, performance.now() + 100);
+			prepared = result.prepared;
+			updated += result.updated;
+		}
+		expect(prepared).toBe(true);
+		expect(updated).toBeLessThan(10);
+		expect(() => publishFtsAdmissionFenceInTx(raw, "job")).not.toThrow();
+		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty WHERE base='memories_fts'").get()).toEqual({ n: 150 });
+		const bob = { ...scope, reach: { kind: "own" as const, agentId: "bob" } };
+		expect(() => keywordSearch(raw, "alpha", 200, bob)).toThrow("fts_shard_repair_pending");
+		let ready = false;
+		for (let turn = 0; turn < 10 && !ready; turn++)
+			ready = repairFtsAdmissionStepInTx(raw, "memories_fts").phase === "ready";
+		expect(ready).toBe(true);
+		expect(keywordSearch(raw, "alpha", 200, bob)).toHaveLength(150);
+	} finally {
+		raw.close();
+	}
+});
+test("rows written on an unwrapped connection stay pending for their partition until repair", () => {
+	const dir = mkdtempSync(join(tmpdir(), "fts-offline-"));
+	const { raw, db } = fixture(join(dir, "index.db"));
+	const offline = new Database(join(dir, "index.db"));
+	try {
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('B1','alpha bob','bob','private'),('V1','beta alice','alice','global')",
+		).run();
+		const bob = { ...scope, reach: { kind: "own" as const, agentId: "bob" } };
+		const bobBefore = keywordSearch(raw, "alpha", 20, bob);
+		expect(bobBefore.map((row) => row.id)).toEqual(["B1"]);
+		const insert = offline.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,?,'alice','global')");
+		for (let i = 0; i < 3; i++) insert.run(`offline-${i}`, `alpha offline ${i}`);
+		offline.prepare("UPDATE memories SET content='alpha beta alice' WHERE id='V1'").run();
+		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty WHERE base='memories_fts'").get()).toEqual({ n: 4 });
+		expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(raw, base))).toEqual(["memories_fts"]);
+		expect(() => keywordSearch(raw, "alpha", 20, scope)).toThrow("fts_shard_repair_pending");
+		expect(keywordSearch(raw, "alpha", 20, bob)).toEqual(bobBefore);
+		let ready = false;
+		for (let turn = 0; turn < 10 && !ready; turn++)
+			ready = raw.transaction(() => repairFtsAdmissionStepInTx(raw, "memories_fts", 2))().phase === "ready";
+		expect(ready).toBe(true);
+		expect(
+			keywordSearch(raw, "alpha", 20, scope)
+				.map((row) => row.id)
+				.sort(),
+		).toEqual(["V1", "offline-0", "offline-1", "offline-2"]);
+		expect(keywordSearch(raw, "alpha", 20, bob)).toEqual(bobBefore);
+		expect(raw.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 0 });
+	} finally {
+		offline.close();
+		raw.close();
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

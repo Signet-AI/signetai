@@ -1272,7 +1272,13 @@ function ftsColumns(db: MigrationDb, table: string): Set<string> {
 	}
 	return columns;
 }
-function ftsAdmissionRowsSql(db: MigrationDb, base: FtsBase, condition: string, job = "NULL"): string {
+function ftsAdmissionRowsSql(
+	db: MigrationDb,
+	base: FtsBase,
+	condition: string,
+	job = "NULL",
+	jobsIdle = false,
+): string {
 	const { table, columns } = SOURCES[base];
 	const fields = ftsColumns(db, table);
 	const hints = base === "memory_hints_fts";
@@ -1288,7 +1294,9 @@ function ftsAdmissionRowsSql(db: MigrationDb, base: FtsBase, condition: string, 
 		job === "NULL" ? undefined : job,
 	);
 	const jobs =
-		!ftsColumns(db, "org_jobs").has("params_json") || !ftsColumns(db, "classification_assignments").has("agent_id")
+		jobsIdle ||
+		!ftsColumns(db, "org_jobs").has("params_json") ||
+		!ftsColumns(db, "classification_assignments").has("agent_id")
 			? "'[]'"
 			: hints
 				? `(SELECT json_group_array(value) FROM (SELECT value FROM json_each(${ownJobs}) UNION SELECT value FROM json_each(${inFlightClassificationJobsSql("m", undefined, job === "NULL" ? undefined : job)}) ORDER BY value))`
@@ -1343,7 +1351,10 @@ function removeFtsMember(db: MigrationDb, base: FtsBase, generation: number, row
 }
 function moveFtsMember(db: MigrationDb, base: FtsBase, generation: number, rowid: number, preparing: boolean): void {
 	removeFtsMember(db, base, generation, rowid);
-	const sql = ftsAdmissionRowsSql(db, base, "r.rowid=?", preparing ? "_fts_build.job_id" : "NULL");
+	const jobsIdle =
+		ftsColumns(db, "org_jobs").has("kind") &&
+		!db.prepare("SELECT 1 FROM org_jobs WHERE kind IN ('classify','classify-preparing') LIMIT 1").get();
+	const sql = ftsAdmissionRowsSql(db, base, "r.rowid=?", preparing ? "_fts_build.job_id" : "NULL", jobsIdle);
 	const row = db.prepare(`SELECT r.*,${vectorAdmissionFingerprint("r")} fingerprint FROM (${sql}) r`).get(rowid);
 	if (!row) return;
 	if (typeof row.fingerprint !== "string") throw new Error("invalid_fts_admission_key");
@@ -1444,29 +1455,19 @@ export function initializeFtsPartitionRepairs(db: MigrationDb): void {
 		).run(root, base);
 	}
 }
-export function prepareFtsAdmissionWriter(db: MigrationDb): void {
-	if (
-		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get() ||
-		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_pending'").get()
-	)
-		return;
-	initializeFtsPartitionRepairs(db);
-	db.exec(
-		"CREATE TEMP TABLE IF NOT EXISTS fts_admission_turn_dirty(base TEXT NOT NULL,rowid INTEGER NOT NULL,PRIMARY KEY(base,rowid))",
-	);
+function ftsAdmissionTriggers(db: MigrationDb): Map<string, string> {
+	ftsProjectionColumns.delete(db);
+	const triggers = new Map<string, string>();
+	const dirty = (rows: string) =>
+		`INSERT INTO fts_shard_dirty(base,rowid) ${rows} ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid;`;
 	for (const base of FTS_BASES) {
 		const { table } = SOURCES[base];
-		const root = db.prepare("SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'").get(table)?.rootpage;
-		if (typeof root !== "number" || !db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(base)) continue;
-		if (!ftsSourceReady(db, base)) continue;
-		const state = db
-			.prepare("SELECT source_root,active_generation,phase FROM fts_shard_repairs WHERE base=?")
-			.get(base);
-		if (!state) throw new Error("fts_repair_marker_missing");
-		for (const event of ["INSERT", "UPDATE"] as const)
-			db.exec(
-				`CREATE TEMP TRIGGER IF NOT EXISTS ${base}_partition_dirty_${event} AFTER ${event} ON main.fts_shard_dirty WHEN new.base='${base}' BEGIN INSERT INTO fts_admission_turn_dirty VALUES(new.base,new.rowid) ON CONFLICT(base,rowid) DO NOTHING;${ftsPendingRowsSql(db, base, "r.rowid=new.rowid")} END`,
-			);
+		if (
+			!db.prepare("SELECT 1 FROM sqlite_master WHERE name=? AND type='table'").get(table) ||
+			!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(base) ||
+			!ftsSourceReady(db, base)
+		)
+			continue;
 		const updateColumns = [
 			...SOURCES[base].columns,
 			"id",
@@ -1478,18 +1479,78 @@ export function prepareFtsAdmissionWriter(db: MigrationDb): void {
 			"source_id",
 			"session_key",
 		].filter((column) => ftsColumns(db, table).has(column));
-		for (const [event, suffix, row] of [
-			["INSERT", "ai", "new"],
-			[`UPDATE OF rowid,${[...new Set(updateColumns)].join(",")}`, "au", "new"],
-			["DELETE", "ad", "old"],
-		] as const)
-			db.exec(
-				`CREATE TEMP TRIGGER IF NOT EXISTS ${base}_admission_dirty_${suffix} AFTER ${event} ON main.${table} BEGIN ${suffix === "au" ? `INSERT INTO fts_shard_dirty(base,rowid) VALUES('${base}',old.rowid) ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid;` : ""} INSERT INTO fts_shard_dirty(base,rowid) VALUES('${base}',${row}.rowid) ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid; END`,
+		for (const [suffix, event, rows] of [
+			["ai", "INSERT", ["new"]],
+			["au", `UPDATE OF rowid,${[...new Set(updateColumns)].join(",")}`, ["old", "new"]],
+			["ad", "DELETE", ["old"]],
+		] as const) {
+			const name = `fts_admission_${base}_${suffix}`;
+			const changed = rows.map((row) => `${row}.rowid`).join(",");
+			triggers.set(
+				name,
+				`CREATE TRIGGER ${name} AFTER ${event} ON ${table} BEGIN ${rows.map((row) => dirty(`VALUES('${base}',${row}.rowid)`)).join("")}${ftsPendingRowsSql(db, base, `r.rowid IN (${changed})`)} END`,
 			);
+		}
+		if (base !== "memory_hints_fts") continue;
+		for (const [suffix, event, parent] of [
+			[
+				"parent_au",
+				"UPDATE OF id,agent_id,visibility,project,compartment_id,source_id",
+				"(memory_id=new.id AND agent_id=new.agent_id) OR (memory_id=old.id AND agent_id=old.agent_id)",
+			],
+			["parent_ad", "DELETE", "memory_id=old.id AND agent_id=old.agent_id"],
+		] as const) {
+			const name = `fts_admission_${base}_${suffix}`;
+			const children = `SELECT rowid FROM memory_hints WHERE ${parent}`;
+			triggers.set(
+				name,
+				`CREATE TRIGGER ${name} AFTER ${event} ON memories BEGIN ${dirty(`SELECT '${base}',rowid FROM memory_hints WHERE ${parent}`)}${ftsPendingRowsSql(db, base, `r.rowid IN (${children})`)} END`,
+			);
+		}
 	}
-	if (ftsSourceReady(db, "memory_hints_fts"))
+	return triggers;
+}
+export function installFtsAdmissionTriggers(db: MigrationDb): void {
+	if (
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get() ||
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_pending'").get() ||
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_dirty'").get()
+	)
+		return;
+	const expected = ftsAdmissionTriggers(db);
+	const installed = new Map(
+		db
+			.prepare(
+				"SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'fts\\_admission\\_%' ESCAPE '\\'",
+			)
+			.all()
+			.flatMap((row) => (typeof row.name === "string" ? [[row.name, row.sql] as const] : [])),
+	);
+	for (const name of installed.keys())
+		if (!expected.has(name)) {
+			if (!/^\w+$/.test(name)) throw new Error("Invalid trigger name");
+			db.exec(`DROP TRIGGER ${name}`);
+		}
+	for (const [name, sql] of expected) {
+		if (installed.get(name) === sql) continue;
+		db.exec(`DROP TRIGGER IF EXISTS ${name}`);
+		db.exec(sql);
+	}
+}
+export function prepareFtsAdmissionWriter(db: MigrationDb): void {
+	if (
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get() ||
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_pending'").get()
+	)
+		return;
+	initializeFtsPartitionRepairs(db);
+	installFtsAdmissionTriggers(db);
+	db.exec(
+		"CREATE TEMP TABLE IF NOT EXISTS fts_admission_turn_dirty(base TEXT NOT NULL,rowid INTEGER NOT NULL,PRIMARY KEY(base,rowid))",
+	);
+	for (const event of ["INSERT", "UPDATE"] as const)
 		db.exec(
-			"CREATE TEMP TRIGGER IF NOT EXISTS memory_hints_admission_parent_au AFTER UPDATE OF id,agent_id,visibility,project,compartment_id,source_id ON main.memories BEGIN INSERT INTO fts_shard_dirty(base,rowid) SELECT 'memory_hints_fts',rowid FROM memory_hints WHERE (memory_id=new.id AND agent_id=new.agent_id) OR (memory_id=old.id AND agent_id=old.agent_id) ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid; END;CREATE TEMP TRIGGER IF NOT EXISTS memory_hints_admission_parent_ad AFTER DELETE ON main.memories BEGIN INSERT INTO fts_shard_dirty(base,rowid) SELECT 'memory_hints_fts',rowid FROM memory_hints WHERE memory_id=old.id AND agent_id=old.agent_id ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid; END",
+			`CREATE TEMP TRIGGER IF NOT EXISTS fts_admission_turn_dirty_${event.toLowerCase()} AFTER ${event} ON main.fts_shard_dirty BEGIN INSERT INTO fts_admission_turn_dirty VALUES(new.base,new.rowid) ON CONFLICT(base,rowid) DO NOTHING; END`,
 		);
 }
 export function synchronizeFtsAdmissionWritesInTx(
@@ -1497,11 +1558,20 @@ export function synchronizeFtsAdmissionWritesInTx(
 	repairBase?: FtsBase,
 	limit = 100,
 	deadline = performance.now() + 100,
+	agentId?: string,
 ): number {
 	const rows =
 		repairBase === undefined
 			? db.prepare("SELECT base,rowid FROM fts_admission_turn_dirty LIMIT 101").all()
-			: db.prepare("SELECT base,rowid FROM fts_shard_dirty WHERE base=? ORDER BY rowid LIMIT ?").all(repairBase, limit);
+			: agentId === undefined
+				? db
+						.prepare("SELECT base,rowid FROM fts_shard_dirty WHERE base=? ORDER BY rowid LIMIT ?")
+						.all(repairBase, limit)
+				: db
+						.prepare(
+							"SELECT DISTINCT base,rowid FROM fts_shard_pending_rows WHERE base=? AND agent_id=? ORDER BY rowid LIMIT ?",
+						)
+						.all(repairBase, agentId, limit);
 	if (rows.length === 0) return 0;
 	if (repairBase === undefined) db.exec("DELETE FROM fts_admission_turn_dirty");
 	if (rows.length > 100) return 0;
@@ -1765,7 +1835,7 @@ export function publishFtsAdmissionRepairInTx(db: MigrationDb, base: FtsBase, jo
 	const state = db.prepare("SELECT phase,job_id,building_generation FROM fts_shard_repairs WHERE base=?").get(base);
 	if (state?.phase !== "prepared" || state.job_id !== jobId || typeof state.building_generation !== "number")
 		throw new Error("fts_repair_not_prepared");
-	if (db.prepare("SELECT 1 FROM fts_shard_dirty WHERE base=? LIMIT 1").get(base))
+	if (ftsDirtyFor(db, base, jobId === null ? undefined : ftsJobAgent(db, jobId)))
 		throw new Error("fts_repair_changed_after_verification");
 	db.prepare(
 		"UPDATE fts_shard_keys SET retired_generation=? WHERE base=? AND generation<? AND retired_generation IS NULL AND (? IS NULL OR id IN(SELECT partition_id FROM fts_shard_repair_partitions WHERE base=? AND generation=?))",
@@ -1774,10 +1844,24 @@ export function publishFtsAdmissionRepairInTx(db: MigrationDb, base: FtsBase, jo
 		"UPDATE fts_shard_repairs SET phase='ready',active_generation=building_generation,building_generation=NULL,job_id=NULL,cursor=0,partition_cursor=0 WHERE base=?",
 	).run(base);
 }
-export function hasPendingFtsAdmissionRepair(db: MigrationDb, base: FtsBase): boolean {
+function ftsJobAgent(db: MigrationDb, jobId: string): string {
+	const agent = db
+		.prepare("SELECT json_extract(params_json,'$.target.agentId') agent_id FROM org_jobs WHERE id=?")
+		.get(jobId)?.agent_id;
+	if (typeof agent !== "string") throw new Error("invalid_fts_repair_job");
+	return agent;
+}
+function ftsDirtyFor(db: MigrationDb, base: FtsBase, agentId?: string): boolean {
+	return Boolean(
+		agentId === undefined
+			? db.prepare("SELECT 1 FROM fts_shard_dirty WHERE base=? LIMIT 1").get(base)
+			: db.prepare("SELECT 1 FROM fts_shard_pending_rows WHERE base=? AND agent_id=? LIMIT 1").get(base, agentId),
+	);
+}
+export function hasPendingFtsAdmissionRepair(db: MigrationDb, base: FtsBase, agentId?: string): boolean {
 	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get()) return false;
 	return Boolean(
-		db.prepare("SELECT 1 FROM fts_shard_dirty WHERE base=? LIMIT 1").get(base) ||
+		ftsDirtyFor(db, base, agentId) ||
 			db
 				.prepare(
 					"SELECT 1 FROM fts_shard_repairs WHERE base=? AND source_root IS NOT NULL AND job_id IS NULL AND phase!='ready'",
@@ -1791,6 +1875,7 @@ export function repairFtsAdmissionStepInTx(
 	base: FtsBase,
 	limit = 100,
 	deadline = performance.now() + 100,
+	agentId?: string,
 ): { phase: string; updated: number } {
 	const state = db
 		.prepare(
@@ -1798,7 +1883,7 @@ export function repairFtsAdmissionStepInTx(
 		)
 		.get(base);
 	if (!state || state.source_root === null) return { phase: "unavailable", updated: 0 };
-	const updated = synchronizeFtsAdmissionWritesInTx(db, base, limit, deadline);
+	const updated = synchronizeFtsAdmissionWritesInTx(db, base, limit, deadline, agentId);
 	if (updated > 0) return { phase: "copying", updated };
 	if (state.job_id !== null) return { phase: "busy", updated: 0 };
 	if (state.active_generation === 0 && typeof state.building_generation === "number") {
@@ -1839,14 +1924,17 @@ export function prepareFtsAdmissionFenceInTx(
 	deadline: number,
 ): { prepared: boolean; updated: number } {
 	let updated = 0;
+	let agent: string | undefined;
 	for (const base of FTS_BASES) {
 		if (updated >= limit || performance.now() >= deadline) return { prepared: false, updated };
 		let state = db.prepare("SELECT phase,job_id,source_root FROM fts_shard_repairs WHERE base=?").get(base);
 		if (!state || state.source_root === null) continue;
-		if (state.job_id === null && (state.phase !== "ready" || hasPendingFtsAdmissionRepair(db, base))) {
-			const result = repairFtsAdmissionStepInTx(db, base, limit - updated, deadline);
+		agent ??= ftsJobAgent(db, jobId);
+		if (state.job_id === null && (state.phase !== "ready" || hasPendingFtsAdmissionRepair(db, base, agent))) {
+			const result = repairFtsAdmissionStepInTx(db, base, limit - updated, deadline, agent);
 			updated += result.updated;
-			if (result.phase !== "ready" || hasPendingFtsAdmissionRepair(db, base)) return { prepared: false, updated };
+			if (result.phase !== "ready" || hasPendingFtsAdmissionRepair(db, base, agent))
+				return { prepared: false, updated };
 			state = db.prepare("SELECT phase,job_id FROM fts_shard_repairs WHERE base=?").get(base);
 		}
 		if (state?.phase === "ready") {

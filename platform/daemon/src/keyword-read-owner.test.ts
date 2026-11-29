@@ -162,3 +162,76 @@ for (const restart of [false, true])
 			rmSync(ws, { recursive: true, force: true });
 		}
 	});
+test("rows written without the daemon read as pending until the owner indexes them", async () => {
+	const ws = mkdtempSync(join(tmpdir(), "keyword-offline-"));
+	const previous = process.env.SIGNET_PATH;
+	process.env.SIGNET_PATH = ws;
+	let external: Database | undefined;
+	try {
+		mkdirSync(join(ws, "memory"));
+		writeFileSync(join(ws, "agent.yaml"), "name: OfflineWriter\nembedding:\n  provider: none\n");
+		const path = join(ws, "memory/memories.db");
+		initDbAccessor(path);
+		await repairFtsAdmissionThroughOwner(await getDbOwner());
+		getSyncDbAccessor().withWriteTx((db) => {
+			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES('bob','Bob','2020','2020')").run();
+			db.prepare(
+				"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by) VALUES('B1','alpha bob','fact','bob','2020','2020','test')",
+			).run();
+		});
+		await closeDbAccessor();
+		external = new Database(path);
+		external.exec(
+			"CREATE TRIGGER block_partition_repair BEFORE DELETE ON fts_shard_dirty BEGIN SELECT RAISE(ABORT,'transient_repair_failure'); END",
+		);
+		external
+			.prepare(
+				"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by) VALUES(?,?,'fact','default','2020','2020','cli')",
+			)
+			.run("offline-1", "alpha offline import");
+		external
+			.prepare(
+				"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by) VALUES(?,?,'fact','default','2020','2020','cli')",
+			)
+			.run("offline-2", "alpha offline repair");
+		external.close();
+		external = undefined;
+		initDbAccessor(path);
+		const owner = await getDbOwner();
+		const read = (agentId: string) =>
+			owner.submit<readonly { id: string }[]>(
+				{
+					kind: "content_read",
+					request: {
+						op: "fts_candidates",
+						family: "memory",
+						scope: { organizationMode: true, reach: { kind: "own", agentId }, compartments: [], projects: null },
+						match: "alpha",
+						limit: 20,
+						filters: { agentId },
+					},
+				},
+				{ operation: "test.offline-keyword", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 20 },
+			).result;
+		await Bun.sleep(150);
+		await expect(read("default")).rejects.toThrow("fts_shard_repair_pending");
+		expect((await read("bob")).map((row) => row.id)).toEqual(["B1"]);
+		external = new Database(path);
+		external.exec("DROP TRIGGER block_partition_repair");
+		const until = Date.now() + 2500;
+		while (
+			Date.now() < until &&
+			external.query<{ n: number }, []>("SELECT count(*) n FROM fts_shard_dirty").get()?.n !== 0
+		)
+			await Bun.sleep(25);
+		expect(external.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 0 });
+		expect((await read("default")).map((row) => row.id).sort()).toEqual(["offline-1", "offline-2"]);
+		expect((await read("bob")).map((row) => row.id)).toEqual(["B1"]);
+	} finally {
+		external?.close();
+		await closeDbAccessor();
+		if (previous === undefined) delete process.env.SIGNET_PATH;
+		else process.env.SIGNET_PATH = previous;
+		rmSync(ws, { recursive: true, force: true });
+	}
+});
