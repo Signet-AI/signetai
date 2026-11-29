@@ -131,12 +131,6 @@ async function databasePath(): Promise<string> {
 }
 async function declare(scope: WriteScope, size: number, reservation: number, available: number): Promise<void> {
 	const filter = stagedScopeFilter(scope, "");
-	const row = await metadata(scope);
-	if (row.base_offset > 0)
-		reservation +=
-			row.base_offset +
-			size +
-			Math.ceil((row.base_offset + size) / TRANSCRIPT_CHUNK_BYTES) * HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES;
 	await dbOwnerTransaction(
 		[
 			{
@@ -146,7 +140,7 @@ async function declare(scope: WriteScope, size: number, reservation: number, ava
 				requireChanges: true,
 			},
 			{
-				sql: `UPDATE hook_transcript_uploads SET upload_size = ?, reserved_bytes = ? WHERE ${filter.sql} AND upload_generation = ? AND upload_size IS NULL AND storage_state = 'uploading' AND updated_at > datetime('now','-24 hours')`,
+				sql: `UPDATE hook_transcript_uploads SET upload_size = ?, reserved_bytes = ? WHERE ${filter.sql} AND upload_generation = ? AND upload_size IS NULL AND storage_state = 'uploading' AND updated_at > datetime('now','-24 hours') AND (base_offset = 0 OR EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.session_key = hook_transcript_uploads.session_key AND h.principal_id = hook_transcript_uploads.principal_id AND h.harness = hook_transcript_uploads.harness AND h.size_bytes = base_offset AND h.sha256 = base_sha256))`,
 				params: [size, reservation, ...filter.params, scope.generation],
 				result: "run",
 				requireChanges: true,
@@ -429,10 +423,36 @@ export async function createHookUpload(
 		if (receipt.agent_id !== agentId || receipt.size_bytes !== input.totalBytes) throw new HookUploadMissing();
 		return { id: receipt.id, upload_offset: receipt.size_bytes };
 	}
+	const head = await dbOwnerQuery<{ size_bytes: number; sha256: string; principal_id: string; harness: string }>(
+		{
+			sql: "SELECT size_bytes,sha256,principal_id,harness FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
+			params: [agentId, input.sessionKey],
+			result: "get",
+			readonly: true,
+		},
+		read,
+	);
+	if (
+		(head && (head.principal_id !== principalId(principal) || head.harness !== input.harness)) ||
+		(baseOffset > 0 && (!head || head.size_bytes !== baseOffset || head.sha256 !== baseSha256)) ||
+		(baseOffset === 0 && baseSha256 !== createHash("sha256").digest("hex"))
+	)
+		throw new TranscriptBaseMismatchError();
 	const existing = await dbOwnerQuery<HookUploadRow>(
 		{
-			sql: "SELECT *, updated_at <= datetime('now','-24 hours') AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ?",
-			params: [principalId(principal), input.harness, input.sessionKey, input.sha256, boundary, baseOffset, baseSha256],
+			sql: "SELECT *, updated_at <= datetime('now','-24 hours') AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND agent_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ?",
+			params: [
+				principalId(principal),
+				agentId,
+				principal.credential.kind,
+				principal.credential.id,
+				input.harness,
+				input.sessionKey,
+				input.sha256,
+				boundary,
+				baseOffset,
+				baseSha256,
+			],
 			result: "get",
 			readonly: true,
 		},
@@ -472,8 +492,19 @@ export async function createHookUpload(
 	);
 	const inserted = await dbOwnerQuery<{ id: string }>(
 		{
-			sql: "SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ?",
-			params: [principalId(principal), input.harness, input.sessionKey, input.sha256, boundary, baseOffset, baseSha256],
+			sql: "SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND agent_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ?",
+			params: [
+				principalId(principal),
+				agentId,
+				principal.credential.kind,
+				principal.credential.id,
+				input.harness,
+				input.sessionKey,
+				input.sha256,
+				boundary,
+				baseOffset,
+				baseSha256,
+			],
 			result: "get",
 			readonly: true,
 		},

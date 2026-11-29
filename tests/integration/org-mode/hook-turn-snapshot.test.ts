@@ -164,6 +164,37 @@ test("A21 mismatch storms release every rejected reservation before full recover
 	}
 }, 180_000);
 
+test("A21 rejects phantom bases at declaration without reserving capacity", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		for (let i = 0; i < 9; i++) {
+			const response = await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", {
+				agentId: user.agentId,
+				sessionKey: `phantom-${i}`,
+				harness: "codex",
+				boundary: "turn",
+				baseOffset: 250 * 1024 * 1024,
+				baseSha256: hash("missing"),
+				totalBytes: 0,
+				sha256: hash(""),
+			});
+			assert.equal(response.status, 409);
+			assert.equal(record(response.body).reason, "transcript_base_mismatch");
+		}
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
+			assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads").get(), { count: 0 });
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
 test("A21 replaces a rewritten transcript after a base mismatch", async () => {
 	const daemon = await OrgDaemon.create();
 	try {
