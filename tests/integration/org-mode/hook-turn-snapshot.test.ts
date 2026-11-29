@@ -385,6 +385,85 @@ test("A21 keeps a closed head closed against stale and replacement late turns", 
 	}
 }, 180_000);
 
+test("A21 resumed sessions append turns that extend a closed head", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const base = "User: before resume\nAssistant: first\n";
+		success(await snapshot(daemon, user.connector, user.agentId, "resumed-final", "final", "", base), "final");
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/resumed-final/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				return response.status === 200 && record(response.body).completedAt !== null;
+			},
+			"final evidence committed",
+			60_000,
+		);
+		const idle = success(
+			await snapshot(daemon, user.connector, user.agentId, "resumed-idle", "turn", "", base),
+			"idle turn",
+		);
+		await until(
+			async () => {
+				const status = await request(
+					daemon.origin,
+					`/api/hooks/transcript-capture/${text(idle.transcriptCaptureJobId)}?agentId=${user.agentId}`,
+					user.connector,
+				);
+				return status.status === 200 && record(status.body).status === "completed";
+			},
+			"idle turn committed",
+			60_000,
+		);
+		await daemon.stop();
+		initDbAccessor(join(daemon.workspace, "data/signet.db"), { agentsDir: daemon.workspace });
+		try {
+			await getDbAccessor().withWriteTxAsync((db) =>
+				transitionTranscriptCaptureInTx(db, {
+					action: "settle",
+					idleBefore: new Date(Date.now() + 1000).toISOString(),
+				}),
+			);
+		} finally {
+			await closeDbAccessor();
+		}
+		await daemon.start();
+		const delta = "User: after resume\nAssistant: second\n";
+		for (const [session, prior, next] of [
+			["resumed-final", base, delta],
+			["resumed-idle", base, delta],
+			["resumed-final", base + delta, "User: third\n"],
+			["resumed-idle", base + delta, "User: third\n"],
+		] as const) {
+			const resumed = success(
+				await snapshot(daemon, user.connector, user.agentId, session, "turn", prior, next),
+				`${session} resumed turn`,
+			);
+			assert.equal(resumed.transcriptOffset, Buffer.byteLength(prior + next));
+			assert.equal(resumed.transcriptSha256, hash(prior + next));
+			await until(
+				async () => {
+					const response = await request(
+						daemon.origin,
+						`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+						user.session,
+					);
+					return response.status === 200 && record(response.body).content === (prior + next).trimEnd();
+				},
+				`${session} resumed evidence`,
+				60_000,
+			);
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 240_000);
+
 test("A21 receipt reuse cannot hide a rewind to an earlier full snapshot", async () => {
 	const daemon = await OrgDaemon.create();
 	try {

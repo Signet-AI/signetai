@@ -174,6 +174,14 @@ function canonicalHookBase(content: string, offset: number, sha256: string): Buf
 	}
 	return null;
 }
+export function extendsHookHead(
+	head: { readonly size_bytes: number | null; readonly sha256: string | null } | null | undefined,
+	baseOffset: number,
+	baseSha256: string,
+): boolean {
+	if (!head || baseOffset <= 0) return false;
+	return head.size_bytes === baseOffset && head.sha256 === baseSha256;
+}
 function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): CaptureEnqueueInput {
 	const scope = prepared.input.upload;
 	if (!scope || !prepared.source) return prepared;
@@ -189,14 +197,6 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		`SELECT base_offset,base_sha256,boundary,upload_generation,upload_size FROM hook_transcript_uploads WHERE ${filter.sql}`,
 	).get(...filter.params);
 	if (!row) throw new Error("Transcript upload not found");
-	if (
-		row.boundary === "turn" &&
-		prepareTypedStatement<{ closed: number }>(
-			db,
-			"SELECT 1 AS closed FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ? AND closed = 1 UNION ALL SELECT 1 AS closed FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND completed_at IS NOT NULL LIMIT 1",
-		).get(scope.agentId, scope.sessionKey, scope.agentId, scope.sessionKey)
-	)
-		throw new TranscriptSessionClosedError();
 	const head = prepareTypedStatement<{
 		upload_id: string;
 		size_bytes: number;
@@ -204,10 +204,21 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		principal_id: string;
 		harness: string;
 		generation: number;
+		closed: number;
 	}>(
 		db,
-		"SELECT upload_id,size_bytes,sha256,principal_id,harness,generation FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
+		"SELECT upload_id,size_bytes,sha256,principal_id,harness,generation,closed FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
 	).get(scope.agentId, scope.sessionKey);
+	if (
+		row.boundary === "turn" &&
+		!extendsHookHead(head, row.base_offset, row.base_sha256) &&
+		(head?.closed ||
+			prepareTypedStatement<{ closed: number }>(
+				db,
+				"SELECT 1 AS closed FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND completed_at IS NOT NULL LIMIT 1",
+			).get(scope.agentId, scope.sessionKey))
+	)
+		throw new TranscriptSessionClosedError();
 	if (
 		(head && (head.principal_id !== scope.principalId || head.harness !== scope.harness)) ||
 		(row.base_offset > 0 && (!head || head.size_bytes !== row.base_offset || head.sha256 !== row.base_sha256))

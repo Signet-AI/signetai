@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { TranscriptBaseMismatchError, TranscriptSessionClosedError } from "./transcript-capture-owner";
+import { extendsHookHead, TranscriptBaseMismatchError, TranscriptSessionClosedError } from "./transcript-capture-owner";
 import { withWritePrincipal } from "@signet/core";
 import { admitWriteDestination } from "./auth/write-destination";
 import type { SessionEndResponse } from "./hooks";
@@ -432,25 +432,31 @@ export async function createHookUpload(
 		if (receipt.agent_id !== agentId || receipt.size_bytes !== input.totalBytes) throw new HookUploadMissing();
 		return { id: receipt.id, upload_offset: receipt.size_bytes };
 	}
-	const head = await dbOwnerQuery<{
-		size_bytes: number;
-		sha256: string;
-		principal_id: string;
-		harness: string;
-		closed: number;
+	const state = await dbOwnerQuery<{
+		size_bytes: number | null;
+		sha256: string | null;
+		principal_id: string | null;
+		harness: string | null;
+		closed: number | null;
+		completed: number;
 	}>(
 		{
-			sql: "SELECT size_bytes,sha256,principal_id,harness,closed FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ? UNION ALL SELECT 0 AS size_bytes,'' AS sha256,'' AS principal_id,'' AS harness,1 AS closed FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND completed_at IS NOT NULL ORDER BY closed DESC LIMIT 1",
+			sql: "SELECT h.size_bytes,h.sha256,h.principal_id,h.harness,h.closed,EXISTS (SELECT 1 FROM session_transcripts t WHERE t.agent_id = ? AND t.session_key = ? AND t.completed_at IS NOT NULL) AS completed FROM (SELECT 1) LEFT JOIN hook_transcript_heads h ON h.agent_id = ? AND h.session_key = ?",
 			params: [agentId, input.sessionKey, agentId, input.sessionKey],
 			result: "get",
 			readonly: true,
 		},
 		read,
 	);
-	if (boundary === "turn" && head?.closed) throw new TranscriptSessionClosedError();
+	const head = state?.size_bytes === null || state?.size_bytes === undefined ? null : state;
+	const extendsHead = extendsHookHead(head, baseOffset, baseSha256);
+	if (boundary === "turn" && !extendsHead && (head?.closed || state?.completed))
+		throw new TranscriptSessionClosedError();
 	if (
-		(head && !head.closed && (head.principal_id !== principalId(principal) || head.harness !== input.harness)) ||
-		(baseOffset > 0 && (!head || head.size_bytes !== baseOffset || head.sha256 !== baseSha256)) ||
+		(head &&
+			(!head.closed || extendsHead) &&
+			(head.principal_id !== principalId(principal) || head.harness !== input.harness)) ||
+		(baseOffset > 0 && !extendsHead) ||
 		(baseOffset === 0 && baseSha256 !== createHash("sha256").digest("hex"))
 	)
 		throw new TranscriptBaseMismatchError();
