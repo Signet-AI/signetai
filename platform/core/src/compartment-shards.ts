@@ -1843,10 +1843,10 @@ export function prepareFtsAdmissionFenceInTx(
 		if (updated >= limit || performance.now() >= deadline) return { prepared: false, updated };
 		let state = db.prepare("SELECT phase,job_id,source_root FROM fts_shard_repairs WHERE base=?").get(base);
 		if (!state || state.source_root === null) continue;
-		if (state.job_id === null && state.phase !== "ready") {
+		if (state.job_id === null && (state.phase !== "ready" || hasPendingFtsAdmissionRepair(db, base))) {
 			const result = repairFtsAdmissionStepInTx(db, base, limit - updated, deadline);
 			updated += result.updated;
-			if (result.phase !== "ready") return { prepared: false, updated };
+			if (result.phase !== "ready" || hasPendingFtsAdmissionRepair(db, base)) return { prepared: false, updated };
 			state = db.prepare("SELECT phase,job_id FROM fts_shard_repairs WHERE base=?").get(base);
 		}
 		if (state?.phase === "ready") {

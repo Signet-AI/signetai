@@ -474,6 +474,26 @@ test("a converged keyword index reports no pending repair", () => {
 		raw.close();
 	}
 });
+test("a keyword fence drains a deferred bulk-write backlog before it publishes", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare(
+			"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'D'||i,'alpha backlog','alice','global' FROM c",
+		).run();
+		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty WHERE base='memories_fts'").get()).toEqual({ n: 150 });
+		raw
+			.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "memory", id: "D1", agentId: "alice" } }));
+		let prepared = false;
+		for (let turn = 0; turn < 100 && !prepared; turn++)
+			prepared = prepareFtsAdmissionFenceInTx(raw, "job", 100, performance.now() + 100).prepared;
+		expect(prepared).toBe(true);
+		expect(() => publishFtsAdmissionFenceInTx(raw, "job")).not.toThrow();
+		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty").get()).toEqual({ n: 0 });
+	} finally {
+		raw.close();
+	}
+});
 test("hidden classification does not reject a visible bulk write", () => {
 	const { raw, db } = fixture();
 	try {
