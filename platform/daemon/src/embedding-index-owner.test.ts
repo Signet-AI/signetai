@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { findSqliteVecExtension, runMigrations } from "@signet/core";
 import { migrationFixtureDb } from "./test-support/migration-fixture-db";
 import type { DbAccessor, WriteDb } from "./db-accessor";
-import { createDbOwnerClient } from "./db-owner-client";
+import { createDbOwnerClient, DbOwnerDeadlineError, DbOwnerError, type DbOwnerClient } from "./db-owner-client";
 import { stageEmbeddingBatch, startEmbeddingIndexMigration } from "./embedding-index-migration";
 import { ownerRun } from "./db-owner-sql";
 import { embeddingProfileFingerprint } from "./embedding-profile";
@@ -154,6 +154,106 @@ runDbOwnerWorker();
 		owner = createDbOwnerClient({ dbPath: path, workerPath });
 		await owner.start();
 	}
+
+	for (const transient of [true, false]) {
+		it(`${transient ? "resumes transient" : "stops permanent"} owner failures without losing staging`, async () => {
+			if (extension === null) throw new Error("sqlite-vec required");
+			await prepareStagingFixture(12);
+			if (owner === null) throw new Error("owner required");
+			const realOwner = owner;
+			const failuresAt: number[] = [];
+			let armed = false;
+			const faultOwner: DbOwnerClient = {
+				...realOwner,
+				submit(request, options) {
+					if (armed && failuresAt.length < (transient ? 2 : 1)) {
+						failuresAt.push(Date.now());
+						throw transient
+							? new DbOwnerDeadlineError("fixture")
+							: new DbOwnerError("SQLITE_ERROR", "permanent fixture failure");
+					}
+					return realOwner.submit(request, options);
+				},
+			};
+			const handle = await startEmbeddingIndexMigration({
+				accessor: ownerAccessor(),
+				configured: stagingConfig,
+				owner: faultOwner,
+				fetchEmbedding: async () => [0.25, 0.75],
+				checkProvider: async () => {
+					armed = true;
+					return { available: true };
+				},
+				pollMs: 10,
+				batchSize: 8,
+			});
+			if (handle === null) throw new Error("migration required");
+			try {
+				const state = await waitForOwnerState(path, extension, (state) => {
+					if (transient && !handle.getStats().running && state.state !== "ready")
+						throw new Error(`Transient owner error stopped migration in ${state.state}`);
+					return state.state === (transient ? "ready" : "failed");
+				});
+				expect(failuresAt).toHaveLength(transient ? 2 : 1);
+				if (transient) {
+					expect(failuresAt[1] - failuresAt[0]).toBeGreaterThanOrEqual(100);
+					expect(state.staged_count).toBe(12);
+				} else {
+					expect(state.last_error).toContain("permanent fixture failure");
+				}
+			} finally {
+				await handle.stop();
+			}
+		});
+	}
+
+	describe("transient owner retry exhaustion", () => {
+		beforeAll(async () => prepareStagingFixture(12));
+		it("stops after six failures with increasing backoff and durable failed state", async () => {
+			if (extension === null || owner === null) throw new Error("vector owner required");
+			const realOwner = owner;
+			let armed = false;
+			const failuresAt: number[] = [];
+			const faultOwner: DbOwnerClient = {
+				...realOwner,
+				submit(request, options) {
+					if (armed && failuresAt.length < 6) {
+						failuresAt.push(Date.now());
+						throw new DbOwnerDeadlineError("exhaustion fixture");
+					}
+					return realOwner.submit(request, options);
+				},
+			};
+			const handle = await startEmbeddingIndexMigration({
+				accessor: ownerAccessor(),
+				configured: stagingConfig,
+				owner: faultOwner,
+				fetchEmbedding: async () => [0.25, 0.75],
+				checkProvider: async () => {
+					armed = true;
+					return { available: true };
+				},
+				pollMs: 1,
+				batchSize: 8,
+			});
+			if (handle === null) throw new Error("migration required");
+			try {
+				const state = await waitForOwnerState(
+					path,
+					extension,
+					(state) => state.state === "failed" && !handle.getStats().running,
+					4000,
+				);
+				expect(failuresAt).toHaveLength(6);
+				for (let i = 1; i < failuresAt.length; i++)
+					expect(failuresAt[i] - failuresAt[i - 1]).toBeGreaterThanOrEqual(100 * 2 ** Math.min(i - 1, 2));
+				expect(state.last_error).toContain("exhaustion fixture");
+				expect(handle.getStats().running).toBe(false);
+			} finally {
+				await handle.stop();
+			}
+		});
+	});
 
 	describe("staging recovery", () => {
 		beforeAll(async () => prepareStagingFixture(205, true));
