@@ -43,41 +43,49 @@ for (const hook of ["user-prompt-submit", "pre-compaction", "session-checkpoint-
 	});
 }
 
-test("same-host local-mode hook path payloads match the pinned baseline wire bytes", async () => {
-	const seen: Record<string, string> = {};
-	const server = Bun.serve({
-		hostname: "127.0.0.1",
-		port: 0,
-		async fetch(req) {
-			const path = new URL(req.url).pathname;
-			if (path === "/api/auth/methods") return Response.json({ mode: "local" });
-			seen[path] = await req.text();
-			return Response.json({ ok: true });
-		},
-	});
-	try {
-		const target = await resolveTarget({
-			flagUrl: server.url.origin,
-			env: { HOME: home },
-			keyring: {
-				get: async () => ({ state: "unavailable" as const }),
-				set: async () => ({ state: "unavailable" as const }),
+test.each(["local", "team", "hybrid", "404", "500"])(
+	"same-host %s hook path payloads match the pinned baseline without preflight",
+	async (mode) => {
+		const seen: Record<string, string> = {};
+		let preflights = 0;
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			async fetch(req) {
+				const path = new URL(req.url).pathname;
+				if (path === "/api/auth/methods") {
+					preflights++;
+					return Response.json({ mode }, { status: mode === "404" || mode === "500" ? Number(mode) : 200 });
+				}
+				seen[path] = await req.text();
+				return Response.json({ ok: true });
 			},
 		});
-		const transport = new NodeTransport(target, { env: { HOME: home }, retries: 0 });
-		for (const path of Object.keys(golden.requests))
-			await transport.request("POST", path, {
-				body: {
-					harness: "claude-code",
-					sessionKey: "golden-session",
-					agentId: "golden-agent",
-					transcriptPath: "/host/session.jsonl",
-					userMessage: "golden café prompt",
-					sessionContext: "existing context",
+		try {
+			const target = await resolveTarget({
+				flagUrl: server.url.origin,
+				env: { HOME: home },
+				keyring: {
+					get: async () => ({ state: "unavailable" as const }),
+					set: async () => ({ state: "unavailable" as const }),
 				},
 			});
-		expect(seen).toEqual(golden.requests);
-	} finally {
-		server.stop(true);
-	}
-});
+			const transport = new NodeTransport(target, { env: { HOME: home }, retries: 0 });
+			for (const path of Object.keys(golden.requests))
+				await transport.request("POST", path, {
+					body: {
+						harness: "claude-code",
+						sessionKey: "golden-session",
+						agentId: "golden-agent",
+						transcriptPath: "/host/session.jsonl",
+						userMessage: "golden café prompt",
+						sessionContext: "existing context",
+					},
+				});
+			expect(seen).toEqual(golden.requests);
+			expect(preflights).toBe(0);
+		} finally {
+			server.stop(true);
+		}
+	},
+);

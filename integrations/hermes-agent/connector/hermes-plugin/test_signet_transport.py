@@ -325,6 +325,15 @@ sys.exit(78)
         self.addCleanup(self.thread.join)
         self.addCleanup(self.server.shutdown)
 
+    def test_local_hook_paths_never_preflight_auth_methods(self):
+        self.authorized=True
+        target=transport.dataclasses.replace(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),remote=False)
+        client=transport.NodeTransport(target,env=self.env,retries=0)
+        body={"harness":"hermes-agent","sessionKey":"local-golden","transcriptPath":"/host/not-readable.jsonl"}
+        client.request("POST","/api/hooks/session-end",body)
+        self.assertEqual([item[0] for item in self.received],["/api/hooks/session-end"])
+        self.assertEqual(self.received[0][2],body)
+
     def test_small_session_end_sources_use_the_existing_a21_upload(self):
         self.authorized=True
         text="User: caller snapshot preserves café evidence.\nAssistant: agreed."

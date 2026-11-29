@@ -1803,6 +1803,10 @@ def _iso(timestamp):
     return datetime.datetime.fromtimestamp(timestamp, datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _hook_upload_required(error,body):
+    return isinstance(body,dict) and any(isinstance(body.get(k),str) and body[k] for k in ("transcriptPath","transcript_path")) and isinstance(error.body,dict) and (error.status==403 and error.body.get("reason")=="host_operation_local_only" or error.status==400 and error.body.get("error")=="Provide transcriptUpload instead of transcript or transcriptPath")
+
+
 class NodeTransport(SignetTransport):
     def __init__(self, target, *, env=None, delivery_paths=(), hook_lifecycle=None, **options):
         self.hook_lifecycle = hook_lifecycle
@@ -1817,7 +1821,10 @@ class NodeTransport(SignetTransport):
 
     def _send_entry(self, entry, deadline, **options):
         if entry["path"] != "/api/hooks/session-end" or not self._remote_hook(entry["path"],entry["body"],deadline=deadline,**options):
-            return self._send(entry["method"],entry["path"],entry["body"],captured_headers=entry["headers"],deadline=deadline,**options)
+            try:
+                return self._send(entry["method"],entry["path"],entry["body"],captured_headers=entry["headers"],deadline=deadline,**options)
+            except SignetApiError as error:
+                if entry["path"] != "/api/hooks/session-end" or not _hook_upload_required(error,entry["body"]): raise
         upload=entry.get("upload")
         end=deadline/1000
         def checkpoint(state):
@@ -1842,10 +1849,7 @@ class NodeTransport(SignetTransport):
 
     def _remote_hook(self, path, body, **options):
         if not path.startswith("/api/hooks/") or path.startswith("/api/hooks/session-end/uploads"): return False
-        if self.target.remote: return True
-        if not isinstance(body,dict) or not any(isinstance(body.get(k),str) and body[k] for k in ("transcriptPath","transcript_path")): return False
-        methods=self._send("GET","/api/auth/methods",**options)
-        return not isinstance(methods,dict) or methods.get("mode") != "local"
+        return self.target.remote
 
     def _send(self, method, path, body=None, *, captured_headers=None, **options):
         if method.upper() == "POST" and path != "/api/hooks/session-end" and self._remote_hook(path,body,**options):
@@ -1882,6 +1886,14 @@ class NodeTransport(SignetTransport):
             except Exception as failure:
                 raise SignetCredentialError(failure) from failure
             return client.request(method, path, body, **options)
+        except SignetApiError as error:
+            if method.upper() != "POST" or not path.startswith("/api/hooks/") or path == "/api/hooks/session-end" or self.target.remote or not _hook_upload_required(error,body): raise
+            end=options.get("deadline",time.time()*1000+self.timeout*1000)/1000
+            captured=_capture_remote_session_end(body,None,None,None,end,options.get("cancel"))
+            if path == "/api/hooks/pre-compaction" and isinstance(captured,dict) and isinstance(captured.get("transcript"),str):
+                context=captured.get("sessionContext")
+                captured={**captured,"sessionContext":context+"\n\n"+captured["transcript"] if isinstance(context,str) and context else captured["transcript"]}
+            return self._send(method,path,captured,captured_headers=captured_headers,**options)
 
     def request(self, method, path, body=None, **options):
         deadline = _request_end(self.timeout, options.get("timeout"), options.get("deadline")) * 1000
