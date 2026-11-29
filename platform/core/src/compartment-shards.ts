@@ -1502,6 +1502,7 @@ export function synchronizeFtsAdmissionWritesInTx(
 		repairBase === undefined
 			? db.prepare("SELECT base,rowid FROM fts_admission_turn_dirty LIMIT 101").all()
 			: db.prepare("SELECT base,rowid FROM fts_shard_dirty WHERE base=? ORDER BY rowid LIMIT ?").all(repairBase, limit);
+	if (rows.length === 0) return 0;
 	if (repairBase === undefined) db.exec("DELETE FROM fts_admission_turn_dirty");
 	if (rows.length > 100) return 0;
 	let updated = 0;

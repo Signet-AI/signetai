@@ -449,6 +449,18 @@ for (const hiddenJob of [false, true])
 		}
 	});
 
+test("a synchronized write keeps the change count of the statement it wraps", () => {
+	const { raw, db } = fixture();
+	try {
+		raw.exec("CREATE TABLE unrelated_rows(id TEXT PRIMARY KEY)");
+		db.prepare("INSERT INTO unrelated_rows(id) VALUES ('one'),('two')").run();
+		expect(db.prepare("SELECT changes() n").get()).toEqual({ n: 2 });
+		db.prepare("UPDATE agents SET policy_group='staff'").run();
+		expect(db.prepare("SELECT changes() n").get()).toEqual({ n: 2 });
+	} finally {
+		raw.close();
+	}
+});
 test("hidden classification does not reject a visible bulk write", () => {
 	const { raw, db } = fixture();
 	try {
