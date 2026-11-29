@@ -381,3 +381,57 @@ test("deferred identity FTS survives rollback and restart", () => {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+for (const hiddenJob of [false, true])
+	test(`hidden bulk writes preserve reader responses during repair with fence=${hiddenJob}`, () => {
+		const { raw, db } = fixture();
+		try {
+			db.prepare(
+				"INSERT INTO memories(id,content,agent_id,visibility) VALUES('V1','alpha alpha','alice','global'),('B1','alpha','bob','private')",
+			).run();
+			const before = keywordSearch(raw, "alpha", 20, scope);
+			if (hiddenJob) {
+				raw
+					.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+					.run(JSON.stringify({ id: "cls_hidden", target: { kind: "agent", id: "bob", agentId: "bob" } }));
+				let prepared = false;
+				for (let t = 0; t < 100 && !prepared; t++)
+					prepared = prepareFtsAdmissionFenceInTx(raw, "job", 2, performance.now() + 100).prepared;
+				expect(prepared).toBe(true);
+			}
+			db.prepare(
+				"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'H'||i,'alpha private','bob','private' FROM c",
+			).run();
+			expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
+			for (let t = 0; t < 100; t++) {
+				const result = repairFtsAdmissionStepInTx(raw, "memories_fts", 2);
+				expect(result.updated).toBeLessThanOrEqual(2);
+				expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
+				if (result.phase === "ready" || result.phase === "busy") break;
+			}
+		} finally {
+			raw.close();
+		}
+	});
+
+test("hidden classification does not reject a visible bulk write", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES('B1','alpha','bob','private')").run();
+		raw
+			.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "agent", id: "bob", agentId: "bob" } }));
+		let prepared = false;
+		for (let t = 0; t < 100 && !prepared; t++)
+			prepared = prepareFtsAdmissionFenceInTx(raw, "job", 2, performance.now() + 100).prepared;
+		expect(prepared).toBe(true);
+		expect(() =>
+			db
+				.prepare(
+					"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'A'||i,'alpha mine','alice','global' FROM c",
+				)
+				.run(),
+		).not.toThrow();
+	} finally {
+		raw.close();
+	}
+});
