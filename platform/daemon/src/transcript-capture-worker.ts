@@ -661,6 +661,7 @@ export async function startTranscriptCaptureWorker(
 	basePath: string,
 ): Promise<TranscriptCaptureWorkerHandle> {
 	let stopped = false;
+	const stopping = new AbortController();
 	let running = false;
 	let drainFinished = Promise.resolve();
 	const runInOwner = AsyncLocalStorage.snapshot();
@@ -698,7 +699,8 @@ export async function startTranscriptCaptureWorker(
 			let processed = false;
 			let processedThisTick = 0;
 			do {
-				if (isSystemPressureHigh()) await awaitPressureClear();
+				if (isSystemPressureHigh()) await awaitPressureClear(undefined, stopping.signal);
+				if (stopped) break;
 				processed = await runTranscriptCaptureOnce(dbAccessor, basePath);
 				if (processed && !stopped) {
 					processedThisTick++;
@@ -724,6 +726,7 @@ export async function startTranscriptCaptureWorker(
 		async stop(): Promise<void> {
 			if (activeCaptureWorkers.get(dbAccessor) === handle) activeCaptureWorkers.delete(dbAccessor);
 			stopped = true;
+			stopping.abort();
 			if (timer) clearTimeout(timer);
 			timer = null;
 			await drainFinished;

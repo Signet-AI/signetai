@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "./memory-lineage";
 import { upsertSessionTranscriptAsync } from "./session-transcripts";
+import { reportStartupGrace, resetPressureState } from "./system-pressure";
 import {
 	appendCanonicalLiveTranscriptTurns,
 	enqueueLivePromptCapture,
@@ -51,6 +52,19 @@ describe("transcript capture worker", () => {
 		if (prevSignetPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 		else process.env.SIGNET_PATH = prevSignetPath;
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("stops promptly while startup pressure defers its drain", async () => {
+		reportStartupGrace(60_000);
+		try {
+			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			const started = performance.now();
+			await worker.stop();
+			expect(performance.now() - started).toBeLessThan(1_000);
+		} finally {
+			resetPressureState();
+		}
 	});
 
 	it("recovers admitted prompt evidence after restart and consumes its intent only after commit", async () => {
