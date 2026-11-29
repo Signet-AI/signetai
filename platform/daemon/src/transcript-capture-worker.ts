@@ -494,7 +494,7 @@ async function processTranscriptCaptureJob(
 		})
 			? undefined
 			: {
-					writeSession: !sourceBacked || !resolved.sessionCompleted || job.previouslyCompleted,
+					writeSession: uploadedSnapshot || !sourceBacked || !resolved.sessionCompleted || job.previouslyCompleted,
 					completedAt: job.endedAt ?? (uploadedSnapshot ? undefined : job.capturedAt),
 					endedAt: job.endedAt,
 					capturedAt: job.endedAt ?? job.capturedAt,

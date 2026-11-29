@@ -1,4 +1,5 @@
 import { logger } from "../logger";
+import { TranscriptBaseMismatchError, TranscriptSessionClosedError } from "../transcript-capture-owner";
 import { DbOwnerError } from "../db-owner-client";
 import { resolveDaemonAgentId } from "../agent-id";
 import type { Context, Hono } from "hono";
@@ -23,7 +24,9 @@ import { UploadOffsetConflict, UploadIncomplete, TRANSCRIPT_UPLOAD_BYTES } from 
 
 export function isHookUploadCallerError(error: unknown): boolean {
 	return (
-		(error instanceof DbOwnerError && error.code === "transcript_base_mismatch") ||
+		(error instanceof DbOwnerError && (error.code === "transcript_base_mismatch" || error.code === "session_closed")) ||
+		error instanceof TranscriptBaseMismatchError ||
+		error instanceof TranscriptSessionClosedError ||
 		error instanceof HookUploadMissing ||
 		error instanceof HookUploadBusy ||
 		error instanceof HookUploadChecksumMismatch ||
@@ -32,7 +35,15 @@ export function isHookUploadCallerError(error: unknown): boolean {
 	);
 }
 export function hookUploadErrorResponse(c: Context, error: unknown): Response {
-	if (error instanceof DbOwnerError && error.code === "transcript_base_mismatch")
+	if (
+		error instanceof TranscriptSessionClosedError ||
+		(error instanceof DbOwnerError && error.code === "session_closed")
+	)
+		return c.json({ error: "Transcript session closed", reason: "session_closed", retryable: false }, 409);
+	if (
+		error instanceof TranscriptBaseMismatchError ||
+		(error instanceof DbOwnerError && error.code === "transcript_base_mismatch")
+	)
 		return c.json({ error: "Transcript base mismatch", reason: "transcript_base_mismatch" }, 409);
 	if (error instanceof DbOwnerError && error.code === "classified_destination")
 		return c.json({ error: "classified destination", reason: "classified_destination" }, 403);

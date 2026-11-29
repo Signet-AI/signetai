@@ -1655,9 +1655,20 @@ export function runDbOwnerWorker(): void {
 			return withBusyRetry(() => transitionTranscriptCaptureInTx(db, input), context);
 		}
 		if (job.request.kind === "transcript_capture_enqueue") {
-			const { enqueueTranscriptCaptureInTx } = await import("./transcript-capture-owner");
+			const { enqueueTranscriptCaptureInTx, discardRejectedHookSnapshotInTx } = await import(
+				"./transcript-capture-owner"
+			);
 			const input = job.request.input;
-			return withBusyRetry(() => enqueueTranscriptCaptureInTx(db, input), context);
+			const result = withBusyRetry(() => {
+				try {
+					return { ok: true, value: enqueueTranscriptCaptureInTx(db, input) } as const;
+				} catch (error) {
+					if (!discardRejectedHookSnapshotInTx(db, input, error)) throw error;
+					return { ok: false, error } as const;
+				}
+			}, context);
+			if (!result.ok) throw result.error;
+			return result.value;
 		}
 
 		if (job.request.kind === "session_transcript_capture") {

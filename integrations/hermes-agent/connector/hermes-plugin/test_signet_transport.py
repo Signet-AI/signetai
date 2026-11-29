@@ -256,6 +256,10 @@ sys.exit(78)
         self.enterContext(patch.dict(os.environ, self.env))
         self.received = []
         self.staged = {}
+        self.hook_failure_once = None
+        self.path_failures = {}
+        self.harness = "hermes-agent"
+        self.deleted_uploads = []
         self.authorized = False
         self.refresh_response = None
         self.refresh_status = 200
@@ -286,6 +290,11 @@ sys.exit(78)
                     status, value = 403, {"error": "denied", "reason": "permission", "required": "audit"}
                 elif not owner.authorized:
                     status, value = 401, {"error": "expired", "reason": "expired"}
+                elif owner.path_failures.get(self.path):
+                    status,value=owner.path_failures[self.path].pop(0)
+                elif self.path == "/api/hooks/session-end" and owner.hook_failure_once:
+                    status,value=owner.hook_failure_once
+                    owner.hook_failure_once=None
                 elif self.path == "/api/hooks/session-end/uploads":
                     upload_id=str(uuid.uuid4())
                     owner.staged[upload_id]={"content":b"","headers":{k.lower():v for k,v in self.headers.items()},"declaration":json.loads(body)}
@@ -301,6 +310,17 @@ sys.exit(78)
                     self.wfile.write(encoded)
                 except BrokenPipeError:
                     pass
+
+            def do_DELETE(self):
+                upload_id=self.path.rsplit("/",1)[-1]
+                owner.deleted_uploads.append(upload_id)
+                owner.staged.pop(upload_id,None)
+                encoded=b'{"deleted":true}'
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
 
             def do_PATCH(self):
                 body=self.rfile.read(int(self.headers.get("Content-Length",0)))
@@ -324,6 +344,73 @@ sys.exit(78)
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.thread.join)
         self.addCleanup(self.server.shutdown)
+
+    def test_abandoned_mismatch_upload_is_deleted_before_recovery(self):
+        self.authorized=True
+        self.hook_failure_once=(409,{"reason":"transcript_base_mismatch"})
+        client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env,retries=0)
+        client.request("POST","/api/hooks/session-end",{"harness":self.harness,"agentId":"agent-a","sessionKey":"mismatch","transcript":"User: preserved"})
+        self.assertEqual(len(self.deleted_uploads),1)
+        self.assertEqual(len(self.staged),1)
+
+    def test_closed_session_abandons_upload_without_retry(self):
+        self.authorized=True
+        self.hook_failure_once=(409,{"reason":"session_closed","retryable":False})
+        client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)
+        with self.assertRaises(transport.SignetApiError) as caught:
+            client.request("POST","/api/hooks/session-end",{"harness":self.harness,"agentId":"agent-a","sessionKey":"closed","transcript":"User: late"})
+        self.assertEqual(caught.exception.status,409)
+        self.assertEqual(len(self.deleted_uploads),1)
+        self.assertEqual([item[0] for item in self.received].count("/api/hooks/session-end"),1)
+        self.assertEqual(client.outbox.status()["pending"],0)
+
+    def test_local_hook_paths_never_preflight_auth_methods(self):
+        self.authorized=True
+        target=transport.dataclasses.replace(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),remote=False)
+        client=transport.NodeTransport(target,env=self.env,retries=0)
+        body={"harness":self.harness,"sessionKey":"local-golden","transcriptPath":"/host/not-readable.jsonl"}
+        client.request("POST","/api/hooks/session-end",body)
+        self.assertEqual([item[0] for item in self.received],["/api/hooks/session-end"])
+        self.assertEqual(self.received[0][2],body)
+
+    def test_local_path_denial_retries_once_with_caller_bytes(self):
+        self.authorized=True
+        text="User: local fallback preserves evidence\nAssistant: kept\n"
+        path=Path(self.home)/"fallback.txt"
+        path.write_text(text,encoding="utf8")
+        target=transport.dataclasses.replace(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),remote=False)
+        denials=((403,{"error":"host operation is local only","reason":"host_operation_local_only"}),(400,{"error":"Provide transcriptUpload instead of transcript or transcriptPath"}))
+        for status,denial in denials:
+            for hook in ("session-end","user-prompt-submit"):
+                with self.subTest(status=status,hook=hook):
+                    self.received.clear()
+                    self.path_failures["/api/hooks/"+hook]=[(status,denial)]
+                    client=transport.NodeTransport(target,env=self.env,retries=0)
+                    body={"harness":self.harness,"agentId":"agent-a","sessionKey":"fallback-%s-%s"%(status,hook),"transcriptPath":str(path)}
+                    client.request("POST","/api/hooks/"+hook,body)
+                    paths=[item[0] for item in self.received]
+                    self.assertNotIn("/api/auth/methods",paths)
+                    self.assertEqual(paths.count("/api/hooks/"+hook),2)
+                    posted=[item[2] for item in self.received if item[0]=="/api/hooks/"+hook]
+                    self.assertEqual(posted[0],body)
+                    self.assertNotIn("transcriptPath",posted[1])
+                    if hook=="session-end":
+                        self.assertEqual(self.staged[posted[1]["transcriptUpload"]["uploadId"]]["content"],text.encode("utf8"))
+                    else:
+                        self.assertEqual(posted[1]["transcript"],text)
+
+    def test_local_path_denial_falls_back_at_most_once(self):
+        self.authorized=True
+        path=Path(self.home)/"denied.txt"
+        path.write_text("User: denied twice\n",encoding="utf8")
+        target=transport.dataclasses.replace(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),remote=False)
+        denial=(403,{"error":"host operation is local only","reason":"host_operation_local_only"})
+        self.path_failures["/api/hooks/user-prompt-submit"]=[denial,denial,denial]
+        client=transport.NodeTransport(target,env=self.env,retries=0)
+        with self.assertRaises(transport.SignetApiError) as caught:
+            client.request("POST","/api/hooks/user-prompt-submit",{"harness":self.harness,"agentId":"agent-a","sessionKey":"twice","transcriptPath":str(path)})
+        self.assertEqual(caught.exception.status,403)
+        self.assertEqual([item[0] for item in self.received].count("/api/hooks/user-prompt-submit"),2)
 
     def test_small_session_end_sources_use_the_existing_a21_upload(self):
         self.authorized=True

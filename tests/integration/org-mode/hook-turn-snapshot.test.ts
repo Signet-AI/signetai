@@ -4,6 +4,8 @@ import { test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { OrgDaemon } from "./daemon";
+import { transitionTranscriptCaptureInTx } from "../../../platform/daemon/src/transcript-capture-owner";
+import { initDbAccessor, getDbAccessor, closeDbAccessor } from "../../../platform/daemon/src/db-accessor";
 import { Fixture } from "./fixture";
 import { record, request, success, text, until, type Credential } from "./http";
 
@@ -124,6 +126,456 @@ test("A21 turn snapshots append a checked base and a final boundary preserves co
 	}
 }, 180_000);
 
+test("A21 mismatch storms release every rejected reservation before full recovery", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		for (let i = 0; i < 10; i++) {
+			const response = await snapshot(
+				daemon,
+				user.connector,
+				user.agentId,
+				`storm-${i}`,
+				"turn",
+				"missing base",
+				"tail",
+			);
+			assert.equal(response.status, 409);
+			const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+			try {
+				assert.deepEqual(
+					db
+						.prepare(
+							"SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE storage_state IN ('uploading','sealed','purging')",
+						)
+						.get(),
+					{ count: 0 },
+				);
+				assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
+			} finally {
+				db.close();
+			}
+		}
+		assert.equal(
+			(await snapshot(daemon, user.connector, user.agentId, "recovery", "turn", "", "User: recovery\n")).status,
+			200,
+		);
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
+test("A21 rejects and discards uploads whose declared head changes before sealing", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		for (const boundary of ["turn", "final"] as const) {
+			const session = `raced-${boundary}`;
+			const base = "User: initial\nAssistant: first";
+			success(await snapshot(daemon, user.connector, user.agentId, session, "turn", "", base), "initial raced head");
+			const delta = "\nUser: stale tail";
+			const declared = success(
+				await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", {
+					agentId: user.agentId,
+					sessionKey: session,
+					harness: "codex",
+					boundary: "turn",
+					baseOffset: Buffer.byteLength(base),
+					baseSha256: hash(base),
+					totalBytes: Buffer.byteLength(delta),
+					sha256: hash(delta),
+				}),
+				"valid base declaration",
+			);
+			const id = text(declared.uploadId);
+			const patch = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
+				method: "PATCH",
+				headers: {
+					authorization: `Bearer ${user.connector.bearer}`,
+					"content-type": "application/octet-stream",
+					"upload-offset": "0",
+					"upload-checksum": hash(delta),
+				},
+				body: delta,
+			});
+			assert.equal(patch.status, 200);
+			success(
+				await snapshot(
+					daemon,
+					user.connector,
+					user.agentId,
+					session,
+					boundary,
+					"",
+					"User: advanced head\nAssistant: current",
+				),
+				"advance raced head",
+			);
+			for (let attempt = 0; attempt < 2; attempt++) {
+				const rejected = await request(daemon.origin, "/api/hooks/session-end", user.connector, "POST", {
+					agentId: user.agentId,
+					sessionKey: session,
+					harness: "codex",
+					transcriptUpload: { uploadId: id },
+				});
+				assert.equal(rejected.status, 409);
+				assert.equal(
+					record(rejected.body).reason,
+					boundary === "final" ? "session_closed" : "transcript_base_mismatch",
+				);
+			}
+			const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+			try {
+				assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE id = ?").get(id), {
+					count: 0,
+				});
+				assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id = ?").get(id), {
+					count: 0,
+				});
+			} finally {
+				db.close();
+			}
+			if (boundary === "turn")
+				success(
+					await snapshot(daemon, user.connector, user.agentId, session, "turn", "", "User: immediate recovery"),
+					"full snapshot recovery",
+				);
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
+test("A21 rejects phantom bases at declaration without reserving capacity", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		for (let i = 0; i < 9; i++) {
+			const response = await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", {
+				agentId: user.agentId,
+				sessionKey: `phantom-${i}`,
+				harness: "codex",
+				boundary: "turn",
+				baseOffset: 250 * 1024 * 1024,
+				baseSha256: hash("missing"),
+				totalBytes: 0,
+				sha256: hash(""),
+			});
+			assert.equal(response.status, 409);
+			assert.equal(record(response.body).reason, "transcript_base_mismatch");
+		}
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
+			assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads").get(), { count: 0 });
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
+test("A21 refuses late turns after the final evidence commits", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const content = "User: final evidence\nAssistant: preserved";
+		success(
+			await snapshot(daemon, user.connector, user.agentId, "closed-session", "final", "", content),
+			"final snapshot",
+		);
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/closed-session/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				return response.status === 200 && record(response.body).completedAt !== null;
+			},
+			"final evidence committed",
+			60_000,
+		);
+		const late = await snapshot(daemon, user.connector, user.agentId, "closed-session", "turn", "", "User: late\n");
+		assert.equal(late.status, 409);
+		assert.equal(record(late.body).reason, "session_closed");
+		const response = await request(
+			daemon.origin,
+			`/api/sessions/closed-session/transcript?agent_id=${user.agentId}`,
+			user.session,
+		);
+		assert.equal(record(response.body).content, content);
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
+test("A21 keeps a closed head closed against stale and replacement late turns", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const one = "User: one alpha\nAssistant: a\n",
+			two = "User: two beta\nAssistant: b\n";
+		success(await snapshot(daemon, user.connector, user.agentId, "late-turns", "turn", "", one), "first turn");
+		success(await snapshot(daemon, user.connector, user.agentId, "late-turns", "final", one, two), "final");
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/late-turns/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				return response.status === 200 && record(response.body).completedAt !== null;
+			},
+			"final evidence committed",
+			60_000,
+		);
+		for (const base of ["User: stale\n", ""]) {
+			const late = await snapshot(
+				daemon,
+				user.connector,
+				user.agentId,
+				"late-turns",
+				"turn",
+				base,
+				`${one}User: late rewrite\n`,
+			);
+			assert.equal(late.status, 409);
+			assert.deepEqual(record(late.body), {
+				error: "Transcript session closed",
+				reason: "session_closed",
+				retryable: false,
+			});
+		}
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			assert.deepEqual(
+				db
+					.prepare("SELECT closed,size_bytes FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?")
+					.get(user.agentId, "late-turns"),
+				{ closed: 1, size_bytes: Buffer.byteLength(one + two) },
+			);
+			assert.deepEqual(
+				db.prepare("SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE status = 'dead'").get(),
+				{
+					count: 0,
+				},
+			);
+			assert.deepEqual(
+				db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE storage_state <> 'consumed'").get(),
+				{ count: 0 },
+			);
+		} finally {
+			db.close();
+		}
+		const response = await request(
+			daemon.origin,
+			`/api/sessions/late-turns/transcript?agent_id=${user.agentId}`,
+			user.session,
+		);
+		assert.equal(record(response.body).content, (one + two).trimEnd());
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
+test("A21 resumed sessions append turns that extend a closed head", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const base = "User: before resume\nAssistant: first\n";
+		success(await snapshot(daemon, user.connector, user.agentId, "resumed-final", "final", "", base), "final");
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/resumed-final/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				return response.status === 200 && record(response.body).completedAt !== null;
+			},
+			"final evidence committed",
+			60_000,
+		);
+		const idle = success(
+			await snapshot(daemon, user.connector, user.agentId, "resumed-idle", "turn", "", base),
+			"idle turn",
+		);
+		await until(
+			async () => {
+				const status = await request(
+					daemon.origin,
+					`/api/hooks/transcript-capture/${text(idle.transcriptCaptureJobId)}?agentId=${user.agentId}`,
+					user.connector,
+				);
+				return status.status === 200 && record(status.body).status === "completed";
+			},
+			"idle turn committed",
+			60_000,
+		);
+		await daemon.stop();
+		initDbAccessor(join(daemon.workspace, "data/signet.db"), { agentsDir: daemon.workspace });
+		try {
+			await getDbAccessor().withWriteTxAsync((db) =>
+				transitionTranscriptCaptureInTx(db, {
+					action: "settle",
+					idleBefore: new Date(Date.now() + 1000).toISOString(),
+				}),
+			);
+		} finally {
+			await closeDbAccessor();
+		}
+		await daemon.start();
+		const delta = "User: after resume\nAssistant: second\n";
+		for (const [session, prior, next] of [
+			["resumed-final", base, delta],
+			["resumed-idle", base, delta],
+			["resumed-final", base + delta, "User: third\n"],
+			["resumed-idle", base + delta, "User: third\n"],
+		] as const) {
+			const resumed = success(
+				await snapshot(daemon, user.connector, user.agentId, session, "turn", prior, next),
+				`${session} resumed turn`,
+			);
+			assert.equal(resumed.transcriptOffset, Buffer.byteLength(prior + next));
+			assert.equal(resumed.transcriptSha256, hash(prior + next));
+			await until(
+				async () => {
+					const response = await request(
+						daemon.origin,
+						`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+						user.session,
+					);
+					return response.status === 200 && record(response.body).content === (prior + next).trimEnd();
+				},
+				`${session} resumed evidence`,
+				60_000,
+			);
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 240_000);
+
+test("A21 receipt reuse cannot hide a rewind to an earlier full snapshot", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		for (const content of [
+			"User: first amber\nAssistant: a",
+			"User: second violet\nAssistant: b",
+			"User: first amber\nAssistant: a",
+		]) {
+			success(await snapshot(daemon, user.connector, user.agentId, "rewind", "turn", "", content), "rewind snapshot");
+			await until(
+				async () => {
+					const response = await request(
+						daemon.origin,
+						`/api/sessions/rewind/transcript?agent_id=${user.agentId}`,
+						user.session,
+					);
+					return response.status === 200 && record(response.body).content === content;
+				},
+				"current snapshot evidence",
+				60_000,
+			);
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
+test("A21 turn commits release raw staging and idle settlement closes abandoned heads", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const plain = "User: durable amber\nAssistant: retained";
+		for (const [session, content] of [
+			["plain-turns", plain],
+			["hidden-turns", "User: visible\n<signet-memory>STAGED-HIDDEN-CANARY</signet-memory>\nAssistant: visible"],
+		]) {
+			if (!session || !content) throw new Error("Missing snapshot fixture");
+			const result = success(
+				await snapshot(daemon, user.connector, user.agentId, session, "turn", "", content),
+				"turn snapshot",
+			);
+			await until(
+				async () => {
+					const status = await request(
+						daemon.origin,
+						`/api/hooks/transcript-capture/${text(result.transcriptCaptureJobId)}?agentId=${user.agentId}`,
+						user.connector,
+					);
+					return status.status === 200 && record(status.body).status === "completed";
+				},
+				"committed turn capture",
+				60_000,
+			);
+			const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+			try {
+				assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get(), { count: 0 });
+				assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
+			} finally {
+				db.close();
+			}
+		}
+		const next = success(
+			await snapshot(daemon, user.connector, user.agentId, "plain-turns", "turn", plain, "\nUser: delta"),
+			"canonical-base delta",
+		);
+		assert.equal(next.transcriptSha256, hash(plain + "\nUser: delta"));
+		await until(
+			async () => {
+				const status = await request(
+					daemon.origin,
+					`/api/hooks/transcript-capture/${text(next.transcriptCaptureJobId)}?agentId=${user.agentId}`,
+					user.connector,
+				);
+				return status.status === 200 && record(status.body).status === "completed";
+			},
+			"committed canonical-base delta",
+			60_000,
+		);
+		await daemon.stop();
+		initDbAccessor(join(daemon.workspace, "data/signet.db"), { agentsDir: daemon.workspace });
+		try {
+			await getDbAccessor().withWriteTxAsync((db) =>
+				transitionTranscriptCaptureInTx(db, {
+					action: "settle",
+					idleBefore: new Date(Date.now() + 1000).toISOString(),
+				}),
+			);
+		} finally {
+			await closeDbAccessor();
+		}
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_heads WHERE closed = 0").get(), {
+				count: 0,
+			});
+			assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get(), { count: 0 });
+			assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
+			assert.deepEqual(
+				db.prepare("SELECT COUNT(*) AS count FROM session_transcripts WHERE completed_at IS NOT NULL").get(),
+				{ count: 2 },
+			);
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
 test("A21 replaces a rewritten transcript after a base mismatch", async () => {
 	const daemon = await OrgDaemon.create();
 	try {
@@ -172,6 +624,191 @@ test("A21 replaces a rewritten transcript after a base mismatch", async () => {
 			"rewritten transcript replaces rather than appends old evidence",
 			60_000,
 		);
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
+test("A21 upload ids cannot be replayed across session, principal, agent or harness", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			alice = fixture.user("alice"),
+			bob = fixture.user("bob");
+		const body = "User: secret alpha\nAssistant: ok\n";
+		const declared = success(
+			await request(daemon.origin, "/api/hooks/session-end/uploads", alice.connector, "POST", {
+				agentId: alice.agentId,
+				sessionKey: "replay-a",
+				harness: "codex",
+				boundary: "final",
+				baseOffset: 0,
+				baseSha256: hash(""),
+				totalBytes: Buffer.byteLength(body),
+				sha256: hash(body),
+			}),
+			"replay declaration",
+		);
+		const id = text(declared.uploadId);
+		const uploaded = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
+			method: "PATCH",
+			headers: {
+				authorization: `Bearer ${alice.connector.bearer}`,
+				"content-type": "application/octet-stream",
+				"upload-offset": "0",
+				"upload-checksum": hash(body),
+			},
+			body,
+		});
+		assert.equal(uploaded.status, 200, await uploaded.text());
+		const end = (credential: Credential, agentId: string, sessionKey: string, harness: string) =>
+			request(daemon.origin, "/api/hooks/session-end", credential, "POST", {
+				agentId,
+				sessionKey,
+				harness,
+				reason: "session_shutdown",
+				transcriptUpload: { uploadId: id },
+			});
+		assert.equal((await end(alice.connector, alice.agentId, "replay-b", "codex")).status, 404);
+		assert.equal((await end(bob.connector, bob.agentId, "replay-a", "codex")).status, 404);
+		assert.equal((await end(bob.connector, alice.agentId, "replay-a", "codex")).status, 403);
+		assert.equal((await request(daemon.origin, `/api/hooks/session-end/uploads/${id}`, bob.connector)).status, 404);
+		assert.equal(
+			(
+				await request(daemon.origin, "/api/hooks/session-end/uploads", bob.connector, "POST", {
+					agentId: alice.agentId,
+					sessionKey: "replay-a",
+					harness: "codex",
+					boundary: "final",
+					baseOffset: 0,
+					baseSha256: hash(""),
+					totalBytes: Buffer.byteLength(body),
+					sha256: hash(body),
+				})
+			).status,
+			403,
+		);
+		assert.equal((await end(alice.connector, alice.agentId, "replay-a", "claude-code")).status, 403);
+		success(await end(alice.connector, alice.agentId, "replay-a", "codex"), "bound session-end");
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/replay-a/transcript?agent_id=${alice.agentId}`,
+					alice.session,
+				);
+				return response.status === 200 && record(response.body).content === body.trimEnd();
+			},
+			"bound replay evidence",
+			60_000,
+		);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			assert.deepEqual(
+				db
+					.prepare(
+						"SELECT COUNT(*) AS count FROM session_transcripts WHERE (session_key = 'replay-b' OR (agent_id = ? AND session_key = 'replay-a')) AND length(content) > 0",
+					)
+					.get(bob.agentId),
+				{ count: 0 },
+			);
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
+test("A21 hidden context stays out of live tables and hook paths stay host-local", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const hidden =
+			'User: visible question\n<signet-memory source="x">HIDDENCANARY777 secret recall</signet-memory>\nAssistant: visible answer\n';
+		const turn = success(
+			await snapshot(daemon, user.connector, user.agentId, "hidden-final", "turn", "", hidden),
+			"hidden turn",
+		);
+		await until(
+			async () => {
+				const status = await request(
+					daemon.origin,
+					`/api/hooks/transcript-capture/${text(turn.transcriptCaptureJobId)}?agentId=${user.agentId}`,
+					user.connector,
+				);
+				return status.status === 200 && record(status.body).status === "completed";
+			},
+			"hidden turn committed",
+			60_000,
+		);
+		const split = "User: second <signet-memory>HIDDENCANARY888 split";
+		const delta = await snapshot(daemon, user.connector, user.agentId, "hidden-final", "final", hidden, split);
+		assert.equal(delta.status, 409);
+		assert.equal(record(delta.body).reason, "transcript_base_mismatch");
+		success(
+			await snapshot(daemon, user.connector, user.agentId, "hidden-final", "final", "", hidden + split),
+			"hidden full final",
+		);
+		await until(
+			async () => {
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/hidden-final/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				return response.status === 200 && record(response.body).completedAt !== null;
+			},
+			"hidden final committed",
+			60_000,
+		);
+		const response = await request(
+			daemon.origin,
+			`/api/sessions/hidden-final/transcript?agent_id=${user.agentId}`,
+			user.session,
+		);
+		const content = text(record(response.body).content);
+		assert.match(content, /visible answer/);
+		assert.doesNotMatch(content, /HIDDENCANARY/);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			const tables = db
+				.prepare<{ name: string }, []>(
+					"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL%'",
+				)
+				.all();
+			const found: string[] = [];
+			for (const table of tables) {
+				const columns = db.prepare<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?)").all(table.name);
+				for (const column of columns) {
+					const hit = db
+						.prepare<{ count: number }, []>(
+							`SELECT COUNT(*) AS count FROM "${table.name}" WHERE instr(CAST("${column.name}" AS BLOB), CAST('HIDDENCANARY' AS BLOB)) > 0`,
+						)
+						.get();
+					if (hit?.count) found.push(`${table.name}.${column.name}`);
+				}
+			}
+			assert.deepEqual(found, []);
+		} finally {
+			db.close();
+		}
+		for (const [path, body] of [
+			["/api/hooks/session-end", { transcriptPath: "/etc/hostname" }],
+			["/api/hooks/user-prompt-submit", { userMessage: "x", transcript_path: "/etc/hostname" }],
+			["/api/hooks/stop", { transcriptPath: "/etc/hostname" }],
+			["/api/hooks/session-checkpoint-extract", { transcriptPath: "/etc/hostname" }],
+		] as const) {
+			const denied = await request(daemon.origin, path, user.connector, "POST", {
+				harness: "codex",
+				sessionKey: "host-path",
+				agentId: user.agentId,
+				...body,
+			});
+			assert.equal(denied.status, 403, path);
+			assert.equal(record(denied.body).reason, "host_operation_local_only", path);
+		}
 	} finally {
 		await daemon.dispose();
 	}

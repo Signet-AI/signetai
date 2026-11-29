@@ -77,9 +77,26 @@ export class NodeTransport extends SignetTransport {
 					"reason" in error.body &&
 					error.body.reason === "transcript_base_mismatch";
 				if (
+					error instanceof SignetApiError &&
+					error.status >= 400 &&
+					error.status < 500 &&
+					![401, 408, 429].includes(error.status) &&
+					current?.uploadId
+				) {
+					try {
+						await this.sendAttempt(
+							"DELETE",
+							`/api/hooks/session-end/uploads/${current.uploadId}`,
+							{ ...opts, body: undefined, rawBody: undefined },
+							capturedHeaders,
+						);
+					} catch (cleanupError) {
+						if (!(cleanupError instanceof SignetApiError) || cleanupError.status !== 404) throw cleanupError;
+					}
+				}
+				if (
 					!(error instanceof SignetApiError) ||
 					(error.status !== 422 && !baseMismatch) ||
-					!this.target.remote ||
 					path !== "/api/hooks/session-end" ||
 					!current ||
 					!save
@@ -115,21 +132,15 @@ export class NodeTransport extends SignetTransport {
 		capturedHeaders?: Readonly<Record<string, string>>,
 		upload?: OutboxEntry["upload"],
 		checkpoint?: UploadCheckpoint,
+		forceBytes = false,
 	): Promise<T> {
 		let acceptSnapshot: ((value: unknown) => Promise<void>) | undefined;
-		let remote = this.target.remote;
+		const remote = this.target.remote || forceBytes;
 		const hook =
 			method.toUpperCase() === "POST" &&
 			path.startsWith("/api/hooks/") &&
 			!path.startsWith("/api/hooks/session-end/uploads");
-		if (hook && !remote && hasTranscriptPath(opts.body)) {
-			const methods = await this.send<unknown>("GET", "/api/auth/methods", {
-				signal: opts.signal,
-				deadline: opts.deadline,
-				timeoutMs: opts.timeoutMs,
-			});
-			remote = typeof methods !== "object" || methods === null || !("mode" in methods) || methods.mode !== "local";
-		}
+
 		if (hook && remote) {
 			try {
 				opts = {
@@ -198,6 +209,20 @@ export class NodeTransport extends SignetTransport {
 			await acceptSnapshot?.(value);
 			return value;
 		} catch (error) {
+			if (
+				hook &&
+				!remote &&
+				hasTranscriptPath(opts.body) &&
+				error instanceof SignetApiError &&
+				typeof error.body === "object" &&
+				error.body !== null &&
+				((error.status === 403 && "reason" in error.body && error.body.reason === "host_operation_local_only") ||
+					(error.status === 400 &&
+						"error" in error.body &&
+						error.body.error === "Provide transcriptUpload instead of transcript or transcriptPath"))
+			) {
+				return this.sendAttempt<T>(method, path, opts, capturedHeaders, upload, checkpoint, true);
+			}
 			if (
 				!acquired ||
 				used === null ||
