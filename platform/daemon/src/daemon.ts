@@ -3677,7 +3677,9 @@ async function main() {
 		});
 	};
 
-	await loadRemoteHostFeatures(AGENTS_DIR);
+	const remoteFeatures = await loadRemoteHostFeatures(AGENTS_DIR, authConfig.mode === "team");
+	if (remoteFeatures.startsWith("invalid("))
+		logger.warn("daemon", "Remote host features unavailable", { remoteFeatures });
 	try {
 		localEndpoint = await bindLocalEndpoint(workspaceSocketPath(AGENTS_DIR), app.fetch);
 	} catch (error) {

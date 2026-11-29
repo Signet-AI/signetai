@@ -46,3 +46,35 @@ test("daemon listener separates trusted forwarded clients and honors HTTPS origi
 		await daemon.dispose();
 	}
 }, 30_000);
+
+test("bad remote policy cannot prevent local or claimed organization boot", async () => {
+	const daemon = await OrgDaemon.create(async (host) => {
+		const path = join(host.workspace, "agent.yaml");
+		await writeFile(path, (await readFile(path, "utf8")).replace("mode: team", "mode: local"));
+		await writeFile(join(host.workspace, "remote-host-features.json"), "corrupt", { mode: 0o644 });
+	});
+	try {
+		expect((await (await fetch(`${daemon.origin}/health`)).json()).remoteFeatures).toBe("ignored");
+		await daemon.stop();
+		const config = join(daemon.workspace, "agent.yaml");
+		await writeFile(config, (await readFile(config, "utf8")).replace("mode: local", "mode: team"));
+		await daemon.start();
+		const claim = await fetch(`${daemon.origin}/api/org/claim`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				setupToken: await daemon.setupToken(),
+				organizationName: "Policy fixture",
+				admin: { username: "admin", displayName: "Admin", password: "policy-fixture-password" },
+			}),
+		});
+		expect(claim.status).toBe(200);
+		await claim.text();
+		await daemon.restart();
+		expect((await (await fetch(`${daemon.origin}/health`)).json()).remoteFeatures).toBe(
+			"invalid(remote_features_file_unsafe)",
+		);
+	} finally {
+		await daemon.dispose();
+	}
+}, 30_000);
