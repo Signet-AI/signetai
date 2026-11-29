@@ -282,6 +282,8 @@ test(
 			});
 			assert.equal(ninth.status, 503);
 			assert.equal(record(ninth.body).reason, "busy");
+			assert.equal(record(ninth.body).retryable, true);
+			assert.equal(ninth.headers.get("retry-after"), "1");
 		}),
 	180000,
 );
@@ -330,7 +332,8 @@ test(
 				]);
 				assert(first, "One principal must not admit five slow PATCHes");
 				assert.equal(first.status, 503);
-				await first.arrayBuffer();
+				assert.equal(first.headers.get("retry-after"), "1");
+				assert.equal(record(await first.json()).retryable, true);
 				const other = await append(daemon, bob, text(b.uploadId), 0, bytes);
 				assert.equal(other.status, 200);
 				await other.arrayBuffer();

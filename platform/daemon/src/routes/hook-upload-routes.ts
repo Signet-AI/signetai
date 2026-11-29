@@ -11,6 +11,7 @@ import { jsonBody } from "../request-body";
 import { requirePermission } from "../auth";
 import { attemptAsync } from "@signet/core";
 import { authConfig } from "./state";
+import { WRITE_PRESSURE_RETRY_AFTER_SECONDS } from "../write-pressure";
 import { resolveScopedAgentId, validateSessionControl } from "./utils";
 import {
 	createHookUpload,
@@ -41,6 +42,13 @@ export function isHookUploadCallerError(error: unknown): boolean {
 		error instanceof UploadOffsetConflict ||
 		error instanceof UploadIncomplete
 	);
+}
+export function captureUnavailableResponse(
+	c: Context,
+	body: { readonly error: string; readonly reason?: string; readonly code?: string },
+): Response {
+	c.header("Retry-After", String(WRITE_PRESSURE_RETRY_AFTER_SECONDS));
+	return c.json({ ...body, retryable: true }, 503);
 }
 export function hookUploadErrorResponse(c: Context, error: unknown): Response {
 	if (
@@ -77,12 +85,13 @@ export function hookUploadErrorResponse(c: Context, error: unknown): Response {
 	if (error instanceof HookUploadChecksumMismatch)
 		return c.json({ error: "Upload checksum mismatch", reason: "upload_checksum_mismatch" }, 422);
 	if (error instanceof HookUploadMissing) return c.json({ error: "Upload not found" }, 404);
-	if (error instanceof HookUploadBusy) return c.json({ error: "Upload capacity unavailable", reason: "busy" }, 503);
+	if (error instanceof HookUploadBusy)
+		return captureUnavailableResponse(c, { error: "Upload capacity unavailable", reason: "busy" });
 	if (error instanceof RangeError) return c.json({ error: "Invalid upload bounds or checksum" }, 400);
 	logger.warn("hooks", "Hook upload unavailable", {
 		error: error instanceof Error ? error.message : "Unknown upload failure",
 	});
-	return c.json({ error: "Upload unavailable", reason: "upload_unavailable" }, 503);
+	return captureUnavailableResponse(c, { error: "Upload unavailable", reason: "upload_unavailable" });
 }
 async function chunkBytes(request: Request): Promise<Uint8Array> {
 	const reader = request.body?.getReader();
@@ -199,7 +208,7 @@ export function registerHookUploadRoutes(app: Hono): void {
 		const principal = c.get("principal");
 		if (!principal) return c.json({ error: "Authentication required" }, 401);
 		const release = acquireTransfer(principal);
-		if (!release) return c.json({ error: "Upload capacity unavailable", reason: "busy" }, 503);
+		if (!release) return captureUnavailableResponse(c, { error: "Upload capacity unavailable", reason: "busy" });
 		try {
 			const row = await getHookUpload(principal, c.req.param("id"));
 			const offset = c.req.header("upload-offset"),
