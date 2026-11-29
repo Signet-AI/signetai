@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { readScopeSql, resolveReadScope } from "./read-scope";
+import { readScopeSql, readVisibilitySchema, resolveReadScope } from "./read-scope";
 import { buildAgentScopeClause } from "./memory-access-scope";
 
 test("read scope preserves all three local policies and restricts compartments and projects before limits", () => {
@@ -51,6 +51,14 @@ test("read scope preserves all three local policies and restricts compartments a
 		{ id: "legacy" },
 	]);
 	db.close();
+});
+
+test("owner visibility validation preserves organization admission state", () => {
+	for (const organizationMode of [true, false]) {
+		const visibility = { compartments: [], organizationMode };
+		expect(readVisibilitySchema.parse(visibility)).toEqual(visibility);
+	}
+	expect(readVisibilitySchema.safeParse({ compartments: [], organizationMode: "true" }).success).toBe(false);
 });
 
 test("an unresolved audience identity cannot construct a public organization read scope", async () => {

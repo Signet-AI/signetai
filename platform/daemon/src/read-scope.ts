@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Principal } from "./auth/principal";
 export const readVisibilitySchema = z.object({
+	organizationMode: z.boolean().optional(),
 	compartments: z.union([z.literal("all"), z.array(z.number().int().positive())]),
 	inFlightUserId: z.string().min(1).optional(),
 });

@@ -1,4 +1,5 @@
 import type { ReadScope } from "../read-scope";
+import { ftsRepairPendingResponse } from "../fts-read-status";
 import { principalMessageReadScope } from "../auth/message-read-scope";
 import {
 	getHookUploadForSessionEnd,
@@ -1472,7 +1473,7 @@ function registerRecall(app: Hono): void {
 				if (recallAttempted) recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
 				logger.error("hooks", "Recall hook failed", e as Error);
 				c.header("x-signet-operation-cause", normalizePipelineCause(e));
-				return c.json({ error: "Hook execution failed" }, 500);
+				return ftsRepairPendingResponse(e, c) ?? c.json({ error: "Hook execution failed" }, 500);
 			}
 		});
 	});

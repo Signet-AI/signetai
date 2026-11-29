@@ -1287,12 +1287,16 @@ function executeJob(db: MigrationDb, jobId: string): unknown {
 }
 function visibility(db: MigrationDb, subject: AudienceSubject) {
 	if (subject.local) return { compartments: "all" as const };
-	if (subject.hostOperator) return { compartments: [] };
+	if (subject.hostOperator) return { organizationMode: true, compartments: [] };
 	if (!subject.userId) throw new Error("unauthorized");
 	const pending = db
 		.prepare(`SELECT 1 FROM org_jobs j WHERE ${inFlightClassificationSql("j")} LIMIT 1`)
 		.get(subject.userId, subject.userId);
-	return { compartments: readable(db, subject), ...(pending ? { inFlightUserId: subject.userId } : {}) };
+	return {
+		organizationMode: true,
+		compartments: readable(db, subject),
+		...(pending ? { inFlightUserId: subject.userId } : {}),
+	};
 }
 function importSourceLabelsInTx(db: MigrationDb, agentId: string, sourceId: string): readonly string[] {
 	return db

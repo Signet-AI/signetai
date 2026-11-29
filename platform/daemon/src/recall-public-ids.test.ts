@@ -80,7 +80,7 @@ function seedWorld(name: string, hiddenArtifacts: number): number {
 	initDbAccessor(join(root, "memory", `${name}.db`));
 	const compartment = getSyncDbAccessor().withWriteTx((db) => {
 		db.exec(
-			"INSERT INTO classifications(id,name) VALUES ('cls_public_ids','Public ids hidden'); INSERT INTO classification_audience VALUES ('cls_public_ids','user','carol')",
+			"UPDATE organization SET claimed_at='2026-11-25',agent_model='single' WHERE id=1; UPDATE agents SET kind='organization' WHERE id='default'; INSERT INTO classifications(id,name) VALUES ('cls_public_ids','Public ids hidden'); INSERT INTO classification_audience VALUES ('cls_public_ids','user','carol')",
 		);
 		const id = compartmentFor(db, ["cls_public_ids"]);
 		if (id === null) throw new Error("Missing fixture compartment");
@@ -222,8 +222,23 @@ test("pending FTS repair is retryable without exposing stale public results", as
 		const app = appFor(readerPrincipal("alice"));
 		for (const path of ["/api/memory/search?q=Zephyr&agentId=default", "/memory/search?q=Zephyr&agentId=default"]) {
 			const response = await app.request(`http://signet.test${path}`);
-			expect(response.status).toBe(503);
+			expect(response.status, `${path}: ${await response.clone().text()}`).toBe(503);
 			expect(await response.json()).toMatchObject({ reason: "fts_shard_repair_pending", retryable: true });
+		}
+		for (const path of ["/api/memory/recall", "/api/hooks/recall"]) {
+			const response = await app.request(`http://signet.test${path}`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ query: "Zephyr rollout cadence", agentId: "default", harness: "codex" }),
+			});
+			expect(response.status, `${path}: ${await response.clone().text()}`).toBe(503);
+			expect(response.headers.get("Retry-After")).toBe("1");
+			expect(await response.json()).toEqual({
+				error: "Keyword index repair pending",
+				reason: "fts_shard_repair_pending",
+				retryable: true,
+				results: [],
+			});
 		}
 	} finally {
 		await closeDbAccessor();

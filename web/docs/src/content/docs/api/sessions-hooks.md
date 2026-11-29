@@ -380,6 +380,11 @@ Explicit memory save from within a session. Requires `remember` permission.
 
 Explicit memory query from within a session. Requires `recall` permission.
 
+While keyword admission shards are being repaired, this endpoint returns HTTP
+`503` with `reason: "fts_shard_repair_pending"`, `retryable: true`, an empty
+`results` array, and `Retry-After: 1`. Retry after the repair finishes; no stale
+keyword results are returned.
+
 **Request body**
 
 ```json
