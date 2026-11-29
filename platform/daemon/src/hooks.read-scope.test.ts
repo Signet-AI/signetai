@@ -353,15 +353,18 @@ describe("hook injection read scope", () => {
 	it("resolves the hook read scope from the authenticated principal", async () => {
 		const read = async (app: Hono, agent: string) => await (await app.request(`/scope/${agent}`)).json();
 		expect(await read(organizationApp(user("usr_alice"), organization), "default")).toEqual({
+			organizationMode: true,
 			reach: { kind: "all" },
 			compartments: [hr],
 			projects: null,
 		});
 		expect(await read(organizationApp(user("usr_alice"), organization), "usr_alice-personal")).toMatchObject({
+			organizationMode: true,
 			reach: { kind: "own", agentId: "usr_alice-personal" },
 			compartments: [hr],
 		});
 		expect(await read(organizationApp(user("usr_bob"), organization), "default")).toMatchObject({
+			organizationMode: true,
 			reach: { kind: "all" },
 			compartments: [],
 		});
