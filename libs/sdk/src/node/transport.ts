@@ -77,6 +77,24 @@ export class NodeTransport extends SignetTransport {
 					"reason" in error.body &&
 					error.body.reason === "transcript_base_mismatch";
 				if (
+					error instanceof SignetApiError &&
+					error.status >= 400 &&
+					error.status < 500 &&
+					![401, 408, 429].includes(error.status) &&
+					current?.uploadId
+				) {
+					try {
+						await this.sendAttempt(
+							"DELETE",
+							`/api/hooks/session-end/uploads/${current.uploadId}`,
+							{ ...opts, body: undefined, rawBody: undefined },
+							capturedHeaders,
+						);
+					} catch (cleanupError) {
+						if (!(cleanupError instanceof SignetApiError) || cleanupError.status !== 404) throw cleanupError;
+					}
+				}
+				if (
 					!(error instanceof SignetApiError) ||
 					(error.status !== 422 && !baseMismatch) ||
 					path !== "/api/hooks/session-end" ||
@@ -90,18 +108,6 @@ export class NodeTransport extends SignetTransport {
 						"Upload checksum failed after recovery; original transcript retained",
 						"transcript_upload_checksum_failed",
 					);
-				if (current.uploadId) {
-					try {
-						await this.sendAttempt(
-							"DELETE",
-							`/api/hooks/session-end/uploads/${current.uploadId}`,
-							{ ...opts, body: undefined, rawBody: undefined },
-							capturedHeaders,
-						);
-					} catch (cleanupError) {
-						if (!(cleanupError instanceof SignetApiError) || cleanupError.status !== 404) throw cleanupError;
-					}
-				}
 				await save({
 					...current,
 					uploadId: null,

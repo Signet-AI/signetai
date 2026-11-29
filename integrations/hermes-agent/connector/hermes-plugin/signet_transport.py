@@ -1840,6 +1840,11 @@ class NodeTransport(SignetTransport):
                 return value
             except SignetApiError as error:
                 mismatch=error.status==409 and isinstance(error.body,dict) and error.body.get("reason")=="transcript_base_mismatch"
+                if 400 <= error.status < 500 and error.status not in (401,408,429) and upload and upload.get("uploadId"):
+                    try:
+                        self._send("DELETE",f"/api/hooks/session-end/uploads/{upload['uploadId']}",captured_headers=entry["headers"],deadline=deadline,cancel=options.get("cancel"),timeout=options.get("timeout"))
+                    except SignetApiError as cleanup_error:
+                        if cleanup_error.status != 404: raise
                 if (error.status != 422 and not mismatch) or upload is None:
                     raise
                 if recovering and mismatch: raise

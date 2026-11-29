@@ -256,6 +256,8 @@ sys.exit(78)
         self.enterContext(patch.dict(os.environ, self.env))
         self.received = []
         self.staged = {}
+        self.hook_failure_once = None
+        self.deleted_uploads = []
         self.authorized = False
         self.refresh_response = None
         self.refresh_status = 200
@@ -286,6 +288,9 @@ sys.exit(78)
                     status, value = 403, {"error": "denied", "reason": "permission", "required": "audit"}
                 elif not owner.authorized:
                     status, value = 401, {"error": "expired", "reason": "expired"}
+                elif self.path == "/api/hooks/session-end" and owner.hook_failure_once:
+                    status,value=owner.hook_failure_once
+                    owner.hook_failure_once=None
                 elif self.path == "/api/hooks/session-end/uploads":
                     upload_id=str(uuid.uuid4())
                     owner.staged[upload_id]={"content":b"","headers":{k.lower():v for k,v in self.headers.items()},"declaration":json.loads(body)}
@@ -301,6 +306,17 @@ sys.exit(78)
                     self.wfile.write(encoded)
                 except BrokenPipeError:
                     pass
+
+            def do_DELETE(self):
+                upload_id=self.path.rsplit("/",1)[-1]
+                owner.deleted_uploads.append(upload_id)
+                owner.staged.pop(upload_id,None)
+                encoded=b'{"deleted":true}'
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
 
             def do_PATCH(self):
                 body=self.rfile.read(int(self.headers.get("Content-Length",0)))
@@ -324,6 +340,25 @@ sys.exit(78)
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.thread.join)
         self.addCleanup(self.server.shutdown)
+
+    def test_abandoned_mismatch_upload_is_deleted_before_recovery(self):
+        self.authorized=True
+        self.hook_failure_once=(409,{"reason":"transcript_base_mismatch"})
+        client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env,retries=0)
+        client.request("POST","/api/hooks/session-end",{"harness":"hermes-agent","agentId":"agent-a","sessionKey":"mismatch","transcript":"User: preserved"})
+        self.assertEqual(len(self.deleted_uploads),1)
+        self.assertEqual(len(self.staged),1)
+
+    def test_closed_session_abandons_upload_without_retry(self):
+        self.authorized=True
+        self.hook_failure_once=(409,{"reason":"session_closed","retryable":False})
+        client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)
+        with self.assertRaises(transport.SignetApiError) as caught:
+            client.request("POST","/api/hooks/session-end",{"harness":"hermes-agent","agentId":"agent-a","sessionKey":"closed","transcript":"User: late"})
+        self.assertEqual(caught.exception.status,409)
+        self.assertEqual(len(self.deleted_uploads),1)
+        self.assertEqual([item[0] for item in self.received].count("/api/hooks/session-end"),1)
+        self.assertEqual(client.outbox.status()["pending"],0)
 
     def test_local_hook_paths_never_preflight_auth_methods(self):
         self.authorized=True
