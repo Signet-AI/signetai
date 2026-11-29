@@ -75,7 +75,12 @@ for (const write of [false, true]) {
 					const text = await response.text();
 					if (response.status !== 200 && response.status !== 503)
 						throw new Error(`${path}: expected 200 or retryable 503, got ${response.status}: ${text}`);
-					if (response.status === 503 && (!text.includes('"retryable":true') || !response.headers.has("Retry-After")))
+					if (
+						response.status === 503 &&
+						(!text.includes('"retryable":true') ||
+							!/"code":"(?:owner_retired|DB_OWNER_[A-Z_]+)"/.test(text) ||
+							!response.headers.has("Retry-After"))
+					)
 						throw new Error(`${path}: missing retryable error contract: ${text}`);
 					return { path, status: response.status, text };
 				}),
