@@ -32,9 +32,14 @@ import {
 
 export type TranscriptCaptureInput = (
 	| { readonly kind: "audit"; readonly input: Parameters<typeof writeTranscriptAudit>[0] }
-	| { readonly kind: "backfill"; readonly input: Parameters<typeof appendCanonicalTranscriptSnapshotIfMissing>[0] }
+	| {
+			readonly kind: "backfill";
+			readonly input: Parameters<typeof appendCanonicalTranscriptSnapshotIfMissing>[0];
+			readonly textDeferred?: true;
+	  }
 	| {
 			readonly kind: "snapshot";
+			readonly textDeferred?: true;
 			readonly input: Omit<Parameters<typeof writeCanonicalTranscriptSnapshot>[0], "onLegacySessionReplaced"> & {
 				readonly rawTranscript?: string;
 				readonly projection?: {
@@ -70,6 +75,7 @@ export type TranscriptCaptureInput = (
 
 export type TranscriptCaptureAdmission =
 	| { readonly status: "admitted"; readonly capture: Exclude<TranscriptCaptureInput, { readonly kind: "audit" }> }
+	| { readonly status: "text_required" }
 	| import("./transcript-audit").TranscriptAuditWrite
 	| null;
 
@@ -92,11 +98,37 @@ type CanonicalCaptureResult = readonly CanonicalTranscriptRecord[] | readonly st
 const captureQueues = new WeakMap<DbAccessor, TranscriptCaptureQueue<CanonicalCapture, CanonicalCaptureResult>>();
 
 async function admitCapture(input: TranscriptCaptureInput, accessor: DbAccessor): Promise<TranscriptCaptureAdmission> {
-	return dbOwnerTranscriptOperation<TranscriptCaptureAdmission>(
-		await getDbOwnerForAccessor(accessor),
-		{ kind: "session_transcript_capture", input },
-		{ operation: "transcripts.capture", deadlineMs: 2_000 },
+	const owner = await getDbOwnerForAccessor(accessor);
+	const admit = (request: TranscriptCaptureInput) =>
+		dbOwnerTranscriptOperation<TranscriptCaptureAdmission>(
+			owner,
+			{ kind: "session_transcript_capture", input: request },
+			{ operation: "transcripts.capture", deadlineMs: 2_000 },
+		);
+	if (input.kind !== "snapshot" && input.kind !== "backfill") return admit(input);
+	const deferred = await admit(
+		input.kind === "snapshot"
+			? { ...input, textDeferred: true, input: { ...input.input, transcript: "", rawTranscript: undefined } }
+			: { ...input, textDeferred: true, input: { ...input.input, transcript: "" } },
 	);
+	if (deferred === null) return null;
+	if (!("status" in deferred)) throw new Error("Invalid deferred transcript admission");
+	if (deferred.status === "text_required") return admit(input);
+	const capture = deferred.capture;
+	if (capture.kind === "snapshot" && input.kind === "snapshot")
+		return {
+			status: "admitted",
+			capture: {
+				kind: "snapshot",
+				input: { ...capture.input, transcript: input.input.transcript, rawTranscript: input.input.rawTranscript },
+			},
+		};
+	if (capture.kind === "backfill" && input.kind === "backfill")
+		return {
+			status: "admitted",
+			capture: { kind: "backfill", input: { ...capture.input, transcript: input.input.transcript } },
+		};
+	throw new Error("Invalid deferred transcript admission");
 }
 
 function coveredCapture(active: CanonicalCapture, incoming: CanonicalCapture): boolean {

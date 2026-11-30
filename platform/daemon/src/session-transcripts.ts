@@ -86,22 +86,30 @@ function evidenceTurns(harness: string, transcript: string, raw?: string): reado
 	return (records.length > 0 ? records : transcriptTextToTurns(transcript)).filter((turn) => turn.content.length > 0);
 }
 
+function transcriptFilterWatermark(
+	db: ReadDb,
+	input: { readonly agentId: string; readonly sessionKey: string | null; readonly sessionId?: string | null },
+): { readonly watermark: string } | undefined {
+	const key = input.sessionKey ?? input.sessionId;
+	if (
+		!key ||
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_transcript_deletions'").get()
+	)
+		return undefined;
+	return prepareTypedStatement<{ watermark: string }>(
+		db,
+		"SELECT watermark FROM session_transcript_deletions WHERE agent_id = ? AND session_key = ?",
+	).get(input.agentId, normalizeSessionKey(key));
+}
+
 export function filterTranscriptMessagesInDb<T extends EvidenceTurn>(
 	db: ReadDb,
 	input: { readonly agentId: string; readonly sessionKey: string | null; readonly sessionId?: string | null },
 	turns: readonly T[],
 ): readonly T[] {
 	const key = input.sessionKey ?? input.sessionId;
-	if (
-		!key ||
-		!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_transcript_deletions'").get()
-	)
-		return turns;
-	const row = prepareTypedStatement<{ watermark: string }>(
-		db,
-		"SELECT watermark FROM session_transcript_deletions WHERE agent_id = ? AND session_key = ?",
-	).get(input.agentId, normalizeSessionKey(key));
-	if (!row) return turns;
+	const row = transcriptFilterWatermark(db, input);
+	if (!key || !row) return turns;
 	const prefixes = prepareTypedStatement<{ generation: number; origin: string; record_count: number }>(
 		db,
 		"SELECT generation,origin,record_count FROM session_transcript_deleted_prefixes WHERE agent_id = ? AND session_key = ? ORDER BY generation,origin",
@@ -135,6 +143,7 @@ export function filterTranscriptRecordsInDb(
 		readonly rawTranscript?: string;
 	},
 ): string {
+	if (!transcriptFilterWatermark(db, input)) return input.transcript;
 	const turns = evidenceTurns(input.harness, input.transcript, input.rawTranscript);
 	const kept = filterTranscriptMessagesInDb(db, input, turns);
 	if (kept === turns || (kept.length === turns.length && !input.rawTranscript)) return input.transcript;
@@ -493,6 +502,10 @@ export async function captureSessionTranscriptOwned(
 			basePath,
 		});
 	if (input.kind === "turns") return { status: "admitted", capture: { ...input, input: { ...input.input, basePath } } };
+	if (input.textDeferred === true) {
+		if (transcriptFilterWatermark(db, input.input)) return { status: "text_required" };
+		return { status: "admitted", capture: { ...input, input: { ...input.input, basePath } } };
+	}
 
 	return {
 		status: "admitted",
