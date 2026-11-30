@@ -101,7 +101,8 @@ test("a session retry policy outlasts provider throttling that exhausts the defa
 	const server = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
-		async fetch() {
+		async fetch(request) {
+			if (request.method !== "POST") return new Response("", { status: 405 });
 			requests++;
 			if (requests <= 6) {
 				return new Response(JSON.stringify({ code: "1302", message: "rate limited" }), {
@@ -519,7 +520,8 @@ test("a chat turn without a retry policy survives one transient 503 through Pi d
 	const server = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
-		async fetch() {
+		async fetch(request) {
+			if (request.method !== "POST") return new Response("", { status: 405 });
 			requests++;
 			if (requests === 1) return new Response("temporarily unavailable", { status: 503 });
 			const content = completion({ role: "assistant", content: "Recovered." }) + completion({}, "stop");
