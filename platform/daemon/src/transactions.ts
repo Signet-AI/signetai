@@ -400,9 +400,11 @@ export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyM
 	}
 	const isAttributeProjection =
 		existing.memory_kind === "derived" &&
-		db
-			.prepare("SELECT 1 FROM entity_attributes WHERE id = ? AND memory_id = ? AND agent_id = ?")
-			.get(existing.id, existing.id, existing.agent_id) !== undefined;
+		Boolean(
+			db
+				.prepare("SELECT 1 FROM entity_attributes WHERE id = ? AND memory_id = ? AND agent_id = ?")
+				.get(existing.id, existing.id, existing.agent_id),
+		);
 	if (
 		isAttributeProjection &&
 		((input.patch.content !== undefined && input.patch.content !== existing.content) ||

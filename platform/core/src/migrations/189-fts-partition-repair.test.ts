@@ -2,7 +2,11 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { up as admission } from "./188-fts-admission-shards";
 import { up } from "./189-fts-partition-repair";
-import { repairFtsAdmissionStepInTx, withFtsAdmissionWrites } from "../compartment-shards";
+import {
+	hasPendingFtsAdmissionRepair,
+	repairFtsAdmissionStepInTx,
+	withFtsAdmissionWrites,
+} from "../compartment-shards";
 
 for (const partial of [false, true])
 	test(`partition markers tolerate legacy and partial schemas, partial=${partial}`, () => {
@@ -47,6 +51,8 @@ test("a partial hint schema waits for its parent before enrollment", () => {
 		expect(raw.query("SELECT source_root FROM fts_shard_repairs WHERE base='memory_hints_fts'").get()).toEqual({
 			source_root: null,
 		});
+		const db = withFtsAdmissionWrites(raw);
+		expect(hasPendingFtsAdmissionRepair(db, "memory_hints_fts")).toBe(false);
 	} finally {
 		raw.close();
 	}

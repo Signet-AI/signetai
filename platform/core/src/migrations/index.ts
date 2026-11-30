@@ -1806,7 +1806,7 @@ function ensureMetaTables(db: MigrationDb): void {
 }
 function currentVersion(db: MigrationDb): number {
 	const row = db.prepare("SELECT MAX(version) as version FROM schema_migrations").get();
-	if (row === undefined) return 0;
+	if (!row) return 0;
 	const v = row.version;
 	return typeof v === "number" ? v : 0;
 }

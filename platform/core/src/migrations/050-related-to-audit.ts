@@ -1,7 +1,7 @@
 import type { MigrationDb } from "./contract";
 
 function hasTable(db: MigrationDb, name: string): boolean {
-	return (
+	return Boolean(
 		db
 			.prepare(
 				`SELECT name
@@ -9,7 +9,7 @@ function hasTable(db: MigrationDb, name: string): boolean {
 			 WHERE type = 'table' AND name = ?
 			 LIMIT 1`,
 			)
-			.get(name) !== undefined
+			.get(name),
 	);
 }
 

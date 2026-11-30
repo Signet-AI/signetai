@@ -66,6 +66,7 @@ for (const schema of ["fresh", "legacy", "partial-hints"] as const)
 							"fts_admission_memory_hints_fts_ai",
 							"fts_admission_memory_hints_fts_au",
 							"fts_admission_memory_hints_fts_parent_ad",
+							"fts_admission_memory_hints_fts_parent_ai",
 							"fts_admission_memory_hints_fts_parent_au",
 						],
 			);

@@ -560,7 +560,7 @@ export function deleteSessionTranscriptInTx(
 	if (input.generation !== undefined && input.generation !== generation) return { status: "conflict", generation };
 	const scope = [input.agentId, input.sessionKey, generation];
 	if (previous?.receipt_generation !== generation) {
-		const counts = { transcripts: Number(stored !== undefined) };
+		const counts = { transcripts: Number(Boolean(stored)) };
 		db.prepare("DELETE FROM session_extract_cursors WHERE agent_id = ? AND session_key = ?").run(
 			input.agentId,
 			input.sessionKey,

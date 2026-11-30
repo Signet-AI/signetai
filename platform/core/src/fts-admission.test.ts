@@ -133,6 +133,140 @@ for (const base of FTS_BASES)
 		}
 	});
 
+function prepareAgentFence(raw: Database, job: string, agent: string): number[] {
+	raw
+		.prepare("INSERT INTO org_jobs VALUES(?,'classify-preparing','pending',?)")
+		.run(job, JSON.stringify({ id: `cls-${job}`, target: { kind: "agent", id: agent, agentId: agent } }));
+	const work: number[] = [];
+	for (let turn = 0; turn < 100; turn++) {
+		const result = prepareFtsAdmissionFenceInTx(raw, job, 100, performance.now() + 1000);
+		work.push(result.updated);
+		if (result.prepared) return work;
+	}
+	throw new Error("fence did not prepare");
+}
+
+function drainAdmission(raw: Database): void {
+	for (const base of FTS_BASES) {
+		let ready = false;
+		for (let turn = 0; turn < 100 && !ready; turn++) ready = repairFtsAdmissionStepInTx(raw, base).phase === "ready";
+		expect(ready).toBe(true);
+	}
+}
+
+test("another agent's writes during a prepared fence retain unique keyword results", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha one','alice','global'),('B1','alpha bob','bob','private')",
+		).run();
+		prepareAgentFence(raw, "bob-job", "bob");
+		db.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES('A2','alpha two','alice','global')").run();
+		db.prepare("UPDATE memories SET content='alpha one edited' WHERE id='A1'").run();
+		publishFtsAdmissionFenceInTx(raw, "bob-job");
+		for (const drained of [false, true]) {
+			if (drained) drainAdmission(raw);
+			expect(
+				keywordSearch(raw, "alpha", 20, scope)
+					.map((row) => row.id)
+					.sort(),
+			).toEqual(["A1", "A2"]);
+			expect(keywordSearch(raw, "edited", 20, scope).map((row) => row.id)).toEqual(["A1"]);
+			expect(
+				keywordSearch(raw, "alpha", 20, { ...scope, reach: { kind: "own", agentId: "bob" } }).map((row) => row.id),
+			).toEqual(["B1"]);
+		}
+	} finally {
+		raw.close();
+	}
+});
+
+test("startup duplicate scanning does not schedule work while a fence owns the base", () => {
+	const { raw } = fixture();
+	const restarted = Database.deserialize(raw.serialize());
+	raw.close();
+	try {
+		const db = withFtsAdmissionWrites(restarted);
+		prepareAgentFence(db, "bob-job", "bob");
+		expect(hasPendingFtsAdmissionRepair(db, "memories_fts")).toBe(false);
+		publishFtsAdmissionFenceInTx(db, "bob-job");
+		expect(hasPendingFtsAdmissionRepair(db, "memories_fts")).toBe(true);
+		drainAdmission(db);
+		expect(hasPendingFtsAdmissionRepair(db, "memories_fts")).toBe(false);
+	} finally {
+		restarted.close();
+	}
+});
+
+test("opening a writer repairs duplicate live partitions persisted by an earlier owner", () => {
+	const dir = mkdtempSync(join(tmpdir(), "fts-duplicate-"));
+	const path = join(dir, "index.db");
+	const { raw, db } = fixture(path);
+	try {
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha alice','alice','global'),('B1','alpha bob','bob','private')",
+		).run();
+		const before = keywordSearch(raw, "alpha", 20, scope);
+		raw.exec(
+			"INSERT INTO fts_shard_keys(base,generation,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count) SELECT base,generation+1,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count FROM fts_shard_keys WHERE agent_id='alice';UPDATE fts_shard_repairs SET active_generation=active_generation+1,last_generation=last_generation+1 WHERE base='memories_fts'",
+		);
+		const key = raw.prepare<{ id: number }, []>("SELECT max(id) id FROM fts_shard_keys").get();
+		if (!key) throw new Error("missing duplicate fixture key");
+		raw.exec(
+			`CREATE VIRTUAL TABLE memories_fts__admission_${key.id} USING fts5(content,tokenize='porter unicode61');INSERT INTO memories_fts__admission_${key.id}(rowid,content) SELECT rowid,content FROM memories WHERE agent_id='alice';INSERT INTO fts_shard_members SELECT base,generation,rowid,${key.id} FROM fts_shard_members WHERE partition_id IN (SELECT id FROM fts_shard_keys WHERE agent_id='alice' AND id!=${key.id})`.replace(
+				"SELECT base,generation,rowid,",
+				"SELECT base,generation+1,rowid,",
+			),
+		);
+		expect(keywordSearch(raw, "alpha", 20, scope)).toHaveLength(2);
+		raw.close();
+		const reopened = new Database(path);
+		try {
+			const owner = withFtsAdmissionWrites(reopened);
+			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
+			owner.exec("BEGIN");
+			expect(repairFtsAdmissionStepInTx(owner, "memories_fts", 1).updated).toBeLessThanOrEqual(1);
+			owner.exec("ROLLBACK");
+			drainAdmission(owner);
+			expect(keywordSearch(reopened, "alpha", 20, scope)).toEqual(before);
+			expect(
+				reopened
+					.query(
+						"SELECT m.rowid FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE k.retired_generation IS NULL GROUP BY m.base,m.rowid HAVING count(*)>1",
+					)
+					.all(),
+			).toEqual([]);
+		} finally {
+			reopened.close();
+		}
+	} finally {
+		raw.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+for (const wrapped of [false, true])
+	test(`a hint written before its parent is indexed when the parent arrives with wrapped=${wrapped}`, () => {
+		const { raw, db } = fixture();
+		try {
+			const writer = wrapped ? db : raw;
+			writer
+				.prepare("INSERT INTO memory_hints(id,memory_id,agent_id,hint) VALUES('hint','late','alice','zebra')")
+				.run();
+			drainAdmission(raw);
+			writer
+				.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES('late','anchor','alice','global')")
+				.run();
+			drainAdmission(raw);
+			const matches = admittedFtsShardTables(raw, "memory_hints_fts", scope).flatMap((table) =>
+				raw.prepare(`SELECT rowid FROM ${table} WHERE ${table} MATCH 'zebra'`).all(),
+			);
+			expect(matches).toEqual([{ rowid: 1 }]);
+		} finally {
+			raw.close();
+		}
+	});
+
 test("the core keyword entry point uses read-admission shards", () => {
 	const { raw, db } = fixture();
 	try {
@@ -537,6 +671,62 @@ test("migration 189 converts a legacy base marker with active shards", () => {
 		raw.close();
 	}
 });
+test("a fence does identical work regardless of another agent's retired partitions", () => {
+	const now = performance.now;
+	const frozen = now.call(performance);
+	performance.now = () => frozen;
+	const run = (bobJob: boolean) => {
+		const { raw, db } = fixture();
+		try {
+			db.prepare(
+				"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha alice','alice','global')",
+			).run();
+			db.prepare(
+				"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<800) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'B'||i,'alpha bob','bob','private' FROM n",
+			).run();
+			drainAdmission(raw);
+			if (bobJob) {
+				prepareAgentFence(raw, "bob-job", "bob");
+				publishFtsAdmissionFenceInTx(raw, "bob-job");
+				raw.exec("UPDATE org_jobs SET kind='classify-done',status='complete' WHERE id='bob-job'");
+			}
+			const plans: string[] = [];
+			const observed = new Proxy(raw, {
+				get(target, key) {
+					if (key === "prepare")
+						return (sql: string) => {
+							if (sql.startsWith("SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation")) {
+								const statement = target.prepare<{ detail: string }, [string, string]>(`EXPLAIN QUERY PLAN ${sql}`);
+								try {
+									plans.push(...statement.all("memories_fts", "alice").map((row) => row.detail));
+								} finally {
+									statement.finalize();
+								}
+							}
+							return target.prepare(sql);
+						};
+					const value = Reflect.get(target, key);
+					return typeof value === "function" ? value.bind(target) : value;
+				},
+			});
+			const work = prepareAgentFence(observed, "alice-job", "alice");
+			expect(plans.length).toBeGreaterThan(0);
+			expect(plans.every((detail) => detail.includes("base=? AND agent_id=?"))).toBe(true);
+			expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "alice")).toBe(false);
+			publishFtsAdmissionFenceInTx(raw, "alice-job");
+			if (bobJob) expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "bob")).toBe(true);
+			return work;
+		} finally {
+			raw.close();
+		}
+	};
+	try {
+		expect(run(true)).toEqual(run(false));
+	} finally {
+		performance.now = now;
+	}
+});
+
 test("a keyword fence leaves another agent's deferred backlog to the repair worker", () => {
 	const { raw, db } = fixture();
 	try {

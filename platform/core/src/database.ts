@@ -298,7 +298,7 @@ export class Database {
 
 	getMemoryById(id: string): Memory | null {
 		const row = this.getDb().prepare("SELECT * FROM memories WHERE id = ?").get(id);
-		if (row === undefined) return null;
+		if (!row) return null;
 		return rowToMemory(row);
 	}
 
@@ -377,7 +377,7 @@ export class Database {
 			)
 			.get(jobType);
 
-		if (row === undefined) return null;
+		if (!row) return null;
 
 		const id = row.id as string;
 
@@ -392,7 +392,7 @@ export class Database {
 			)
 			.run(now, now, id);
 		const updated = this.getDb().prepare("SELECT * FROM memory_jobs WHERE id = ?").get(id);
-		if (updated === undefined) return null;
+		if (!updated) return null;
 		return rowToJob(updated);
 	}
 
@@ -414,8 +414,8 @@ export class Database {
 		const now = new Date().toISOString();
 		const row = this.getDb().prepare("SELECT attempts, max_attempts FROM memory_jobs WHERE id = ?").get(id);
 
-		const attempts = row !== undefined ? (row.attempts as number) : 0;
-		const maxAttempts = row !== undefined ? (row.max_attempts as number) : 3;
+		const attempts = row ? (row.attempts as number) : 0;
+		const maxAttempts = row ? (row.max_attempts as number) : 3;
 		const nextStatus = attempts >= maxAttempts ? "dead" : "failed";
 
 		this.getDb()
@@ -445,7 +445,7 @@ export class Database {
 			.run(now);
 
 		const count = this.getDb().prepare("SELECT changes() as n").get();
-		return count !== undefined ? (count.n as number) : 0;
+		return count ? (count.n as number) : 0;
 	}
 
 	close(): void {

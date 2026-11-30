@@ -706,7 +706,7 @@ function isDreamingAttentionEvidenceInTx(
 	const row = db
 		.prepare(`SELECT id FROM dreaming_attention WHERE id = ? AND agent_id = ? ${scope.sql}`)
 		.get(sourceId, agentId, ...scope.args) as { id: string } | undefined;
-	return row !== undefined;
+	return Boolean(row);
 }
 
 function insertProposalInTx(db: WriteDb, input: CreateOntologyProposalInput, ts: string): OntologyProposal {
@@ -1357,7 +1357,7 @@ function applyAddClaimValue(
 	const addEntityRow = db.prepare("SELECT id, name FROM entities WHERE id = ?").get(entityId) as
 		| { id: string; name: string }
 		| undefined;
-	if (addEntityRow !== undefined) enforceAspectCapForNewAspect(db, addEntityRow, agentId, aspect, proposal, writeCaps);
+	if (addEntityRow) enforceAspectCapForNewAspect(db, addEntityRow, agentId, aspect, proposal, writeCaps);
 	const aspectId = resolveOrCreateAspect(db, entityId, agentId, aspect, proposal);
 	const scope = {
 		sql: " AND compartment_id IS ?",

@@ -1493,6 +1493,7 @@ function ftsAdmissionTriggers(db: MigrationDb): Map<string, string> {
 		}
 		if (base !== "memory_hints_fts") continue;
 		for (const [suffix, event, parent] of [
+			["parent_ai", "INSERT", "memory_id=new.id AND agent_id=new.agent_id"],
 			[
 				"parent_au",
 				"UPDATE OF id,agent_id,visibility,project,compartment_id,source_id",
@@ -1537,6 +1538,37 @@ export function installFtsAdmissionTriggers(db: MigrationDb): void {
 		db.exec(sql);
 	}
 }
+const ftsDuplicateScans = new WeakSet<MigrationDb>();
+
+function scanFtsDuplicateMembersInTx(db: MigrationDb, base: FtsBase, limit: number, deadline: number): number {
+	if (!ftsDuplicateScans.has(db)) return 0;
+	const cursor = db.prepare("SELECT cursor FROM temp.fts_duplicate_scans WHERE base=?").get(base)?.cursor;
+	if (cursor === undefined) return 0;
+	const rows = db
+		.prepare("SELECT DISTINCT rowid FROM fts_shard_members WHERE base=? AND rowid>? ORDER BY rowid LIMIT ?")
+		.all(base, cursor, limit);
+	let updated = 0;
+	for (const row of rows) {
+		if (performance.now() >= deadline) break;
+		if (typeof row.rowid !== "number") throw new Error("invalid_fts_dirty_row");
+		const live = db
+			.prepare(
+				"SELECT m.partition_id FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id JOIN fts_shard_repairs r ON r.base=m.base WHERE m.base=? AND m.rowid=? AND k.retired_generation IS NULL AND m.generation<=r.active_generation LIMIT 2",
+			)
+			.all(base, row.rowid);
+		if (live.length > 1) {
+			db.exec(
+				`INSERT OR IGNORE INTO fts_shard_dirty(base,rowid) VALUES('${base}',${row.rowid});${ftsPendingRowsSql(db, base, `r.rowid=${row.rowid}`)}`,
+			);
+		}
+		db.prepare("UPDATE temp.fts_duplicate_scans SET cursor=? WHERE base=?").run(row.rowid, base);
+		updated++;
+	}
+	if (updated === rows.length && rows.length < limit)
+		db.prepare("DELETE FROM temp.fts_duplicate_scans WHERE base=?").run(base);
+	return updated;
+}
+
 export function prepareFtsAdmissionWriter(db: MigrationDb): void {
 	if (
 		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get() ||
@@ -1545,6 +1577,11 @@ export function prepareFtsAdmissionWriter(db: MigrationDb): void {
 		return;
 	initializeFtsPartitionRepairs(db);
 	installFtsAdmissionTriggers(db);
+	if (!ftsDuplicateScans.has(db)) {
+		db.exec("CREATE TEMP TABLE fts_duplicate_scans(base TEXT PRIMARY KEY,cursor INTEGER NOT NULL)");
+		for (const base of FTS_BASES) db.prepare("INSERT INTO temp.fts_duplicate_scans VALUES(?,0)").run(base);
+		ftsDuplicateScans.add(db);
+	}
 	db.exec(
 		"CREATE TEMP TABLE IF NOT EXISTS fts_admission_turn_dirty(base TEXT NOT NULL,rowid INTEGER NOT NULL,PRIMARY KEY(base,rowid))",
 	);
@@ -1588,9 +1625,11 @@ export function synchronizeFtsAdmissionWritesInTx(
 			)
 			.all(base, row.rowid);
 		const cohort = (partition: unknown) =>
-			db
-				.prepare("SELECT 1 FROM fts_shard_repair_partitions WHERE base=? AND generation=? AND partition_id=?")
-				.get(base, state.building_generation, partition) !== undefined;
+			Boolean(
+				db
+					.prepare("SELECT 1 FROM fts_shard_repair_partitions WHERE base=? AND generation=? AND partition_id=?")
+					.get(base, state.building_generation, partition),
+			);
 		const affected =
 			state.job_id !== null &&
 			live.some(
@@ -1639,14 +1678,15 @@ function cleanupFtsAdmissionInTx(
 	base: FtsBase,
 	limit = 100,
 	deadline = performance.now() + 100,
+	agentId?: string,
 ): number {
 	let updated = 0;
 	while (updated < limit && performance.now() < deadline) {
 		const key = db
 			.prepare(
-				"SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL ORDER BY retired_generation,id LIMIT 1",
+				`SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL${agentId === undefined ? "" : " AND agent_id=?"} ORDER BY ${agentId === undefined ? "retired_generation,id" : "id"} LIMIT 1`,
 			)
-			.get(base);
+			.get(base, ...(agentId === undefined ? [] : [agentId]));
 		if (!key) break;
 		if (typeof key.id !== "number") throw new Error("invalid_fts_admission_key");
 		const rows = db
@@ -1879,13 +1919,24 @@ function ftsDirtyFor(db: MigrationDb, base: FtsBase, agentId?: string): boolean 
 export function hasPendingFtsAdmissionRepair(db: MigrationDb, base: FtsBase, agentId?: string): boolean {
 	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get()) return false;
 	return Boolean(
-		ftsDirtyFor(db, base, agentId) ||
+		(agentId === undefined &&
+			ftsDuplicateScans.has(db) &&
+			db
+				.prepare(
+					"SELECT 1 FROM temp.fts_duplicate_scans s JOIN fts_shard_repairs r ON r.base=s.base WHERE s.base=? AND r.source_root IS NOT NULL AND r.job_id IS NULL",
+				)
+				.get(base)) ||
+			ftsDirtyFor(db, base, agentId) ||
 			db
 				.prepare(
 					"SELECT 1 FROM fts_shard_repairs WHERE base=? AND source_root IS NOT NULL AND job_id IS NULL AND phase!='ready'",
 				)
 				.get(base) ||
-			db.prepare("SELECT 1 FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL LIMIT 1").get(base),
+			db
+				.prepare(
+					`SELECT 1 FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL${agentId === undefined ? "" : " AND agent_id=?"} LIMIT 1`,
+				)
+				.get(base, ...(agentId === undefined ? [] : [agentId])),
 	);
 }
 export function repairFtsAdmissionStepInTx(
@@ -1922,7 +1973,9 @@ export function repairFtsAdmissionStepInTx(
 		}
 	}
 	if (state.phase === "ready") {
-		const updated = cleanupFtsAdmissionInTx(db, base, limit, deadline);
+		const scanned = agentId === undefined ? scanFtsDuplicateMembersInTx(db, base, limit, deadline) : 0;
+		if (scanned > 0) return { phase: "copying", updated: scanned };
+		const updated = cleanupFtsAdmissionInTx(db, base, limit, deadline, agentId);
 		return { phase: updated > 0 ? "copying" : "ready", updated };
 	}
 	if (state.phase === "pending") {
@@ -1956,7 +2009,7 @@ export function prepareFtsAdmissionFenceInTx(
 			state = db.prepare("SELECT phase,job_id FROM fts_shard_repairs WHERE base=?").get(base);
 		}
 		if (state?.phase === "ready") {
-			const cleaned = cleanupFtsAdmissionInTx(db, base, limit - updated, deadline);
+			const cleaned = cleanupFtsAdmissionInTx(db, base, limit - updated, deadline, agent);
 			updated += cleaned;
 			if (cleaned > 0) return { prepared: false, updated };
 			beginFtsAdmissionRepairInTx(db, base, jobId);
@@ -1997,7 +2050,7 @@ export function cancelFtsAdmissionFenceInTx(db: MigrationDb, jobId: string): boo
 			base,
 			state.building_generation,
 		);
-		if (cleanupFtsAdmissionInTx(db, base, 100, deadline) > 0) return false;
+		if (cleanupFtsAdmissionInTx(db, base, 100, deadline, ftsJobAgent(db, jobId)) > 0) return false;
 		db.prepare(
 			"DELETE FROM fts_shard_repair_partitions WHERE base=? AND generation=? AND partition_id IN (SELECT partition_id FROM fts_shard_repair_partitions WHERE base=? AND generation=? LIMIT 100)",
 		).run(base, state.building_generation, base, state.building_generation);
@@ -2064,5 +2117,6 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 		},
 	});
 	ftsSynchronizedConnections.add(proxy);
+	ftsDuplicateScans.add(proxy);
 	return proxy;
 }
