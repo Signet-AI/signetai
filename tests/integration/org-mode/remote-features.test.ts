@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { HOST_FEATURES, NEVER_REMOTE_ROUTES, type HostFeature } from "../../../platform/daemon/src/host-features";
 import { sourceBody } from "./host-gap-cases";
 import { HostFixture, fixtureAnswer, rows } from "./host-fixture";
-import { record, success, text, type Credential, type Reply } from "./http";
+import { browser, record, success, text, type Credential, type Reply } from "./http";
 
 interface FeatureCase {
 	name: HostFeature;
@@ -30,6 +30,20 @@ test("all twelve remote host features enforce the complete operator-controlled l
 			"low-permission admin key",
 		);
 		const low: Credential = { bearer: text(issued.secret) };
+		const adminKey = success(
+			await host.tcp("/api/auth/api-keys", admin.session, "POST", {
+				name: "host-unbound-admin-key",
+				permissions: ["admin", "recall", "remember", "modify"],
+				expiresAt: new Date(Date.now() + 300_000).toISOString(),
+			}),
+			"unbound admin key",
+		);
+		const direct: Credential = { bearer: text(adminKey.secret) };
+		const exchanged = await host.tcp("/api/auth/session", direct, "POST", {});
+		success(exchanged, "exchange unbound admin key");
+		const keySession = browser(exchanged);
+		const keyIdentity = success(await host.tcp("/api/auth/whoami", keySession), "exchanged key identity");
+		expect(keyIdentity.permissions).toContain("admin");
 		await mkdir(join(host.daemon.home, ".codex"), { recursive: true });
 		await writeFile(join(host.daemon.home, ".codex/config.toml"), 'model = "host-fixture"\n');
 		const connectorRoot = join(host.daemon.root, "remote-connector");
@@ -187,7 +201,7 @@ test("all twelve remote host features enforce the complete operator-controlled l
 				).toBe(403);
 			await policy(entry.name, true);
 			await entry.verify(await invoke(entry));
-			for (const credential of [member.session, low]) await ceiling(entry, credential);
+			for (const credential of [member.session, low, direct, keySession]) await ceiling(entry, credential);
 		}
 		for (const signature of NEVER_REMOTE_ROUTES) {
 			const [method, pattern] = signature.split(" ");
@@ -226,7 +240,7 @@ test("all twelve remote host features enforce the complete operator-controlled l
 		await host.daemon.restart();
 		for (const entry of featureCases) {
 			await entry.verify(await invoke(entry));
-			for (const credential of [member.session, low]) await ceiling(entry, credential);
+			for (const credential of [member.session, low, direct, keySession]) await ceiling(entry, credential);
 			await policy(entry.name, false);
 			expect((await invoke(entry)).status, `${entry.name} denied again`).toBe(403);
 		}

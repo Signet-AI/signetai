@@ -69,6 +69,7 @@ export function unrestrictedAdministratorSession(p: Principal): boolean {
 		p.role === "admin" &&
 		p.permissions.has("admin") &&
 		p.credential.kind === "session" &&
+		!p.sourceKeyId &&
 		p.boundAgentId === null &&
 		p.allowedProjects === null
 	);
