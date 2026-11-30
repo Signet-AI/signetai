@@ -27,6 +27,22 @@ import {
 
 export const HOOK_TRANSCRIPT_BYTES = 256 * 1024 * 1024;
 export const HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES = 4096;
+const UNSTARTED_IDLE_SECONDS = 120;
+const UNSTARTED_RESERVATION_BYTES =
+	HOOK_TRANSCRIPT_BYTES +
+	Math.ceil(HOOK_TRANSCRIPT_BYTES / TRANSCRIPT_CHUNK_BYTES) * HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES;
+async function expireUnstartedUploads(): Promise<void> {
+	await dbOwnerTransaction(
+		[
+			{
+				sql: "DELETE FROM hook_transcript_uploads WHERE id IN (SELECT id FROM hook_transcript_uploads WHERE storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now',?) ORDER BY updated_at,id LIMIT 256)",
+				params: [`-${UNSTARTED_IDLE_SECONDS} seconds`],
+				result: "run",
+			},
+		],
+		write,
+	);
+}
 export class HookUploadMissing extends Error {}
 export class HookUploadChecksumMismatch extends Error {}
 export class HookUploadBusy extends Error {}
@@ -106,7 +122,7 @@ async function metadata(scope: HookUploadScope): Promise<HookUploadRow> {
 	const filter = stagedScopeFilter(scope, "");
 	const row = await dbOwnerQuery<HookUploadRow>(
 		{
-			sql: `SELECT *, updated_at <= datetime('now','-24 hours') AS expired FROM hook_transcript_uploads WHERE ${filter.sql}`,
+			sql: `SELECT *, (updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now','-120 seconds'))) AS expired FROM hook_transcript_uploads WHERE ${filter.sql}`,
 			params: filter.params,
 			result: "get",
 			readonly: true,
@@ -202,7 +218,7 @@ async function beginPurge(scope: HookUploadScope): Promise<void> {
 	await dbOwnerTransaction(
 		[
 			{
-				sql: `UPDATE hook_transcript_uploads SET storage_state = 'purging', upload_generation = upload_generation + 1 WHERE ${filter.sql} AND storage_state NOT IN ('purging','purged') AND updated_at <= datetime('now','-24 hours')`,
+				sql: `UPDATE hook_transcript_uploads SET storage_state = 'purging', upload_generation = upload_generation + 1 WHERE ${filter.sql} AND storage_state NOT IN ('purging','purged') AND (updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now','-120 seconds')))`,
 				params: filter.params,
 				result: "run",
 			},
@@ -290,6 +306,7 @@ async function purge(row: HookUploadRow, active: () => boolean): Promise<void> {
 }
 export async function purgeExpiredHookUploads(options: { readonly idleTtlMs?: number } = {}): Promise<void> {
 	const deadline = Date.now() + 5000;
+	await expireUnstartedUploads();
 	await dbOwnerCaptureTransition(
 		await getDbOwner(),
 		{
@@ -365,7 +382,7 @@ export async function getHookUploadForSessionEnd(principal: Principal, id: strin
 export async function getHookUpload(principal: Principal, id: string): Promise<HookUploadRow> {
 	const row = await dbOwnerQuery<HookUploadRow>(
 		{
-			sql: "SELECT *, updated_at <= datetime('now','-24 hours') AS expired FROM hook_transcript_uploads WHERE id = ? AND principal_id = ? AND credential_kind = ? AND credential_id = ?",
+			sql: "SELECT *, (updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now','-120 seconds'))) AS expired FROM hook_transcript_uploads WHERE id = ? AND principal_id = ? AND credential_kind = ? AND credential_id = ?",
 			params: [id, principalId(principal), principal.credential.kind, principal.credential.id],
 			result: "get",
 			readonly: true,
@@ -488,7 +505,7 @@ export async function createHookUpload(
 	);
 	const existing = await dbOwnerQuery<HookUploadRow>(
 		{
-			sql: "SELECT *, updated_at <= datetime('now','-24 hours') AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND agent_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND (storage_state <> 'consumed' OR EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id))",
+			sql: "SELECT *, (updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now','-120 seconds'))) AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND agent_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND (storage_state <> 'consumed' OR EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id))",
 			params: [
 				principalId(principal),
 				agentId,
@@ -514,11 +531,12 @@ export async function createHookUpload(
 			await hookUploadStaging.begin({ ...hookUploadScope(row), generation: row.upload_generation }, input.totalBytes);
 		return getHookUpload(principal, row.id);
 	}
+	await expireUnstartedUploads();
 	const id = crypto.randomUUID();
 	await dbOwnerTransaction(
 		[
 			{
-				sql: "INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,boundary,base_offset,base_sha256) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND (storage_state IN ('uploading','sealed','purging') OR (storage_state = 'consumed' AND reserved_bytes > 0)) LIMIT 8)) < 8 AND (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE (storage_state IN ('uploading','sealed','purging') OR (storage_state = 'consumed' AND reserved_bytes > 0)) LIMIT 256)) < 256 ON CONFLICT DO NOTHING",
+				sql: "INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,boundary,base_offset,base_sha256) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND (storage_state IN ('uploading','sealed','purging') OR (storage_state = 'consumed' AND reserved_bytes > 0)) LIMIT 8)) < 8 AND (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE (storage_state IN ('uploading','sealed','purging') OR (storage_state = 'consumed' AND reserved_bytes > 0)) LIMIT 256)) < 256 AND (SELECT COALESCE(SUM(CASE WHEN upload_size IS NULL THEN ? ELSE reserved_bytes END),0) FROM hook_transcript_uploads WHERE principal_id = ? AND storage_state = 'uploading' AND upload_offset = 0) + ? <= ? ON CONFLICT DO NOTHING",
 				params: [
 					id,
 					agentId,
@@ -532,6 +550,11 @@ export async function createHookUpload(
 					baseOffset,
 					baseSha256,
 					principalId(principal),
+					UNSTARTED_RESERVATION_BYTES,
+					principalId(principal),
+					input.totalBytes +
+						Math.ceil(input.totalBytes / TRANSCRIPT_CHUNK_BYTES) * HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES,
+					UNSTARTED_RESERVATION_BYTES,
 				],
 				result: "run",
 			},

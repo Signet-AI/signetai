@@ -245,6 +245,52 @@ test(
 );
 
 test(
+	"A21 zero-byte declarations cannot reserve gigabytes and expire after two idle minutes",
+	() =>
+		withUpload(async (daemon, fixture) => {
+			const user = fixture.user("alice");
+			const input = (sessionKey: string) => ({
+				harness: "codex",
+				sessionKey,
+				totalBytes: 256 * 1024 * 1024 - 1,
+				sha256: "a".repeat(64),
+			});
+			const first = success(
+				await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", input("idle-first")),
+				"first declaration",
+			);
+			const second = await request(
+				daemon.origin,
+				"/api/hooks/session-end/uploads",
+				user.connector,
+				"POST",
+				input("idle-second"),
+			);
+			assert.equal(second.status, 503);
+			assert.equal(record(second.body).reason, "busy");
+			await daemon.stop();
+			const db = new Database(join(daemon.workspace, "data/signet.db"));
+			try {
+				db.prepare("UPDATE hook_transcript_uploads SET updated_at = datetime('now','-3 minutes') WHERE id = ?").run(
+					text(first.uploadId),
+				);
+			} finally {
+				db.close();
+			}
+			await daemon.start();
+			assert.equal(
+				(await request(daemon.origin, `/api/hooks/session-end/uploads/${text(first.uploadId)}`, user.connector)).status,
+				404,
+			);
+			success(
+				await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", input("idle-second")),
+				"capacity recovered",
+			);
+		}),
+	180_000,
+);
+
+test(
 	"A21 hook upload cap is 256 MiB at declaration",
 	() =>
 		withUpload(async (daemon, fixture) => {
