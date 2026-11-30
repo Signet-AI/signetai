@@ -240,11 +240,10 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 					"SELECT 1 AS closed FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND completed_at IS NOT NULL LIMIT 1",
 				).get(scope.agentId, scope.sessionKey),
 		);
+	if (head && (head.principal_id !== scope.principalId || head.harness !== scope.harness))
+		throw new TranscriptBaseMismatchError();
 	if (row.boundary === "turn" && closed && (row.base_offset > 0 || !head)) throw new TranscriptSessionClosedError();
-	if (
-		(head && (head.principal_id !== scope.principalId || head.harness !== scope.harness)) ||
-		(row.base_offset > 0 && (!head || head.size_bytes !== row.base_offset || head.sha256 !== row.base_sha256))
-	)
+	if (row.base_offset > 0 && (!head || head.size_bytes !== row.base_offset || head.sha256 !== row.base_sha256))
 		throw new TranscriptBaseMismatchError();
 	const fullSize = row.base_offset + row.upload_size;
 	if (!Number.isSafeInteger(fullSize) || fullSize > 256 * 1024 * 1024)

@@ -472,15 +472,11 @@ export async function createHookUpload(
 	);
 	const head = state?.size_bytes === null || state?.size_bytes === undefined ? null : state;
 	const extendsHead = extendsHookHead(head, baseOffset, baseSha256);
+	if (head && (head.principal_id !== principalId(principal) || head.harness !== input.harness))
+		throw new TranscriptBaseMismatchError();
 	if (boundary === "turn" && !extendsHead && (head?.closed || state?.completed) && (baseOffset > 0 || !head))
 		throw new TranscriptSessionClosedError();
-	if (
-		(head &&
-			(!head.closed || extendsHead || baseOffset === 0) &&
-			(head.principal_id !== principalId(principal) || head.harness !== input.harness)) ||
-		(baseOffset > 0 && !extendsHead) ||
-		(baseOffset === 0 && baseSha256 !== createHash("sha256").digest("hex"))
-	)
+	if ((baseOffset > 0 && !extendsHead) || (baseOffset === 0 && baseSha256 !== createHash("sha256").digest("hex")))
 		throw new TranscriptBaseMismatchError();
 	await dbOwnerTransaction(
 		[
