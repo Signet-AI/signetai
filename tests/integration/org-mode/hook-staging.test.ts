@@ -278,6 +278,13 @@ test(
 				db.close();
 			}
 			await daemon.start();
+			const expiredDelivery = await request(daemon.origin, "/api/hooks/session-end", user.connector, "POST", {
+				harness: "codex",
+				sessionKey: "idle-first",
+				reason: "session_shutdown",
+				transcriptUpload: { uploadId: text(first.uploadId) },
+			});
+			assert.equal(expiredDelivery.status, 404);
 			assert.equal(
 				(await request(daemon.origin, `/api/hooks/session-end/uploads/${text(first.uploadId)}`, user.connector)).status,
 				404,
