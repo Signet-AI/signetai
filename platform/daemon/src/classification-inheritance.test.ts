@@ -562,7 +562,7 @@ test("at-rest narrowing supersede repair resumes from its marker and never start
 		insert.run(9001, "covered", "Covered predecessor", compartment, "hidden", "same audience");
 		expect(recover()).toEqual({ jobs: ["job_supersede_audience_repair"], nextCursor: null });
 		db.prepare("UPDATE org_jobs SET progress_json=? WHERE id='job_supersede_audience_repair'").run(
-			JSON.stringify({ table: 0, rowid: 6000, updated: 0 }),
+			JSON.stringify({ rowid: 6000 }),
 		);
 		await executeClassificationJob("job_supersede_audience_repair", async (request) =>
 			executeClassification(db, request),
@@ -599,8 +599,8 @@ test("at-rest narrowing supersede repair resumes from its marker and never start
 						)
 						.get()?.progress_json,
 				),
-			).updated,
-		).toBe(1);
+			),
+		).toEqual({ rowid: 9072 });
 		expect(recover()).toEqual({ jobs: [], nextCursor: null });
 	} finally {
 		db.close();

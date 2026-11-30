@@ -773,17 +773,18 @@ function restoreSupersedeLinksAfterClassificationInTx(db: MigrationDb, jobId: st
 	}
 	for (const predecessorId of predecessors) restoreSupersedeLinkInTx(db, predecessorId, cause);
 }
+const repairCursorSchema = z.object({ rowid: z.number().int().nonnegative() });
 function ensureSupersedeAudienceRepair(db: MigrationDb): void {
 	if (!organizationClaimed(db)) return;
 	db.prepare(
 		"INSERT OR IGNORE INTO org_jobs(id,kind,status,params_json,progress_json,created_at) VALUES(?,'supersede-audience-repair','pending','{}',?,?)",
-	).run(SUPERSEDE_REPAIR_JOB, JSON.stringify({ table: 0, rowid: 0, updated: 0 }), new Date().toISOString());
+	).run(SUPERSEDE_REPAIR_JOB, JSON.stringify({ rowid: 0 }), new Date().toISOString());
 }
 function rearmSupersedeAudienceRepair(db: MigrationDb): string | null {
 	if (!organizationClaimed(db)) return null;
 	db.prepare(
 		"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at) VALUES(?,'supersede-audience-repair','pending','{}',?,?) ON CONFLICT(id) DO UPDATE SET status='pending',progress_json=excluded.progress_json,error=NULL,finished_at=NULL",
-	).run(SUPERSEDE_REPAIR_JOB, JSON.stringify({ table: 0, rowid: 0, updated: 0 }), new Date().toISOString());
+	).run(SUPERSEDE_REPAIR_JOB, JSON.stringify({ rowid: 0 }), new Date().toISOString());
 	return SUPERSEDE_REPAIR_JOB;
 }
 function repairSupersedeAudience(db: MigrationDb, jobId: string, deadline: number): { status: "complete" | "running" } {
@@ -794,7 +795,7 @@ function repairSupersedeAudience(db: MigrationDb, jobId: string, deadline: numbe
 		if (!job) throw new Error("job_not_pending");
 		if (job.status === "complete") return { status: "complete" as const };
 		if (job.status !== "pending" && job.status !== "running") throw new Error("job_not_pending");
-		let progress = cursorSchema.parse(JSON.parse(String(job.progress_json)));
+		let progress = repairCursorSchema.parse(JSON.parse(String(job.progress_json)));
 		const last = db.prepare("SELECT COALESCE(MAX(rowid),0) AS last FROM memories").get();
 		const end = typeof last?.last === "number" ? last.last : 0;
 		do {
@@ -804,8 +805,7 @@ function repairSupersedeAudience(db: MigrationDb, jobId: string, deadline: numbe
 				)
 				.all(progress.rowid, progress.rowid + SUPERSEDE_REPAIR_WINDOW);
 			for (const row of links) detachSupersedeLinkInTx(db, supersedeLinkSchema.parse(row), "repair");
-			progress = { ...progress, updated: progress.updated + links.length };
-			progress = { ...progress, rowid: progress.rowid + SUPERSEDE_REPAIR_WINDOW };
+			progress = { rowid: progress.rowid + SUPERSEDE_REPAIR_WINDOW };
 		} while (progress.rowid < end && performance.now() < deadline);
 		const done = progress.rowid >= end;
 		db.prepare(
@@ -1801,8 +1801,8 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 					db.prepare("UPDATE org_jobs SET error=? WHERE id=?").run(request.error.slice(0, 1000), request.jobId);
 				return { status: job.status, failures: 0 };
 			}
-			const progress = cursorSchema
-				.extend({ failures: z.number().int().nonnegative().default(0) })
+			const progress = z
+				.looseObject({ failures: z.number().int().nonnegative().default(0) })
 				.parse(JSON.parse(String(job.progress_json)));
 			progress.failures++;
 			const failed = progress.failures >= 5;
