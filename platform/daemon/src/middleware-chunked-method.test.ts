@@ -84,6 +84,10 @@ beforeAll(async () => {
 		if (c.req.method === "GET") return requirePermission("diagnostics", state.authConfig)(c, next);
 		return requirePermission("admin", state.authConfig)(c, next);
 	});
+	app.use("/", async (c, next) => {
+		if (c.req.method === "HEAD") return c.body(null, 200);
+		await next();
+	});
 	app.all("*", async (c) => {
 		seen = {
 			method: c.req.raw.method,
@@ -120,6 +124,7 @@ describe("method-gated middleware behind the body limit", () => {
 				seen = null;
 				downstreamMethod = "";
 				const res = await send(method, { chunked, body: '{"x":1}', token: mint("admin") });
+				expect((await fetch(`http://127.0.0.1:${port}/`, { method: "HEAD" })).status).toBe(200);
 				expect(downstreamMethod).toBe(method);
 				expect(res.status).toBe(200);
 				expect(res.json).toEqual({ method, rawMethod: method, body: '{"x":1}' });
