@@ -253,11 +253,16 @@ export function readScopeSql(
 		args.push(scope.inFlightUserId, scope.inFlightUserId);
 	}
 	if (cols?.current) {
-		const target = readScopeSql("_readable_superseder", scope);
+		const target = readScopeSql("_readable_superseder", { ...scope, compartments: "all" });
+		const held = scope.compartments === "all" ? [] : scope.compartments;
+		const labelClosure =
+			scope.compartments === "all"
+				? ""
+				: ` AND (_readable_superseder.compartment_id IS NULL OR NOT EXISTS(SELECT 1 FROM compartment_members _superseder_label WHERE _superseder_label.compartment_id=_readable_superseder.compartment_id AND _superseder_label.classification_id NOT IN (SELECT _held_label.classification_id FROM compartment_members _held_label WHERE _held_label.compartment_id IN (${held.map(() => "?").join(",") || "NULL"}))))`;
 		clauses.push(
-			`(${col("superseded_by")} IS NULL OR NOT EXISTS(SELECT 1 FROM memories _readable_superseder WHERE _readable_superseder.id=${col("superseded_by")}${target.sql}))`,
+			`(${col("superseded_by")} IS NULL OR NOT EXISTS(SELECT 1 FROM memories _readable_superseder WHERE _readable_superseder.id=${col("superseded_by")}${target.sql}${labelClosure}))`,
 		);
-		args.push(...target.args);
+		args.push(...target.args, ...held);
 	}
 	return { sql: clauses.map((c) => ` AND ${c}`).join(""), args };
 }
