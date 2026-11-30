@@ -632,6 +632,41 @@ test("migration 189 converts a legacy base marker with active shards", () => {
 		raw.close();
 	}
 });
+test("a fence does identical work regardless of another agent's retired partitions", () => {
+	const now = performance.now;
+	const frozen = now.call(performance);
+	performance.now = () => frozen;
+	const run = (bobJob: boolean) => {
+		const { raw, db } = fixture();
+		try {
+			db.prepare(
+				"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha alice','alice','global')",
+			).run();
+			db.prepare(
+				"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<800) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'B'||i,'alpha bob','bob','private' FROM n",
+			).run();
+			drainAdmission(raw);
+			if (bobJob) {
+				prepareAgentFence(raw, "bob-job", "bob");
+				publishFtsAdmissionFenceInTx(raw, "bob-job");
+				raw.exec("UPDATE org_jobs SET kind='classify-done',status='complete' WHERE id='bob-job'");
+			}
+			const work = prepareAgentFence(raw, "alice-job", "alice");
+			expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "alice")).toBe(false);
+			publishFtsAdmissionFenceInTx(raw, "alice-job");
+			if (bobJob) expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "bob")).toBe(true);
+			return work;
+		} finally {
+			raw.close();
+		}
+	};
+	try {
+		expect(run(true)).toEqual(run(false));
+	} finally {
+		performance.now = now;
+	}
+});
+
 test("a keyword fence leaves another agent's deferred backlog to the repair worker", () => {
 	const { raw, db } = fixture();
 	try {
