@@ -1684,7 +1684,7 @@ function cleanupFtsAdmissionInTx(
 	while (updated < limit && performance.now() < deadline) {
 		const key = db
 			.prepare(
-				`SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL${agentId === undefined ? "" : " AND agent_id=?"} ORDER BY retired_generation,id LIMIT 1`,
+				`SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL${agentId === undefined ? "" : " AND agent_id=?"} ORDER BY ${agentId === undefined ? "retired_generation,id" : "id"} LIMIT 1`,
 			)
 			.get(base, ...(agentId === undefined ? [] : [agentId]));
 		if (!key) break;
