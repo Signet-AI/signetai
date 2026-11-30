@@ -2571,9 +2571,39 @@ process.stdin.on("data", (chunk) => {
 		).toEqual({ value: 1 });
 	});
 
+	test("reports no pending vector backfill for a corpus without embeddings", async () => {
+		const database = await makeMigratedDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+
+		expect(await client.initialize(database.directory)).toEqual({
+			initialized: true,
+			pendingVecBackfill: false,
+			extensionPath: findSqliteVecExtension(),
+		});
+	});
+
 	test("carries pending vector backfill state through the initialize protocol", async () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
+		const fixture = new Database(database.path);
+		fixture
+			.prepare(
+				"INSERT INTO embeddings (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			)
+			.run(
+				"pending-backfill",
+				"hash-pending-backfill",
+				Buffer.from(new Float32Array(768).fill(0.5).buffer),
+				768,
+				"memory",
+				"pending-backfill-memory",
+				"pending backfill",
+				"2026-01-01T00:00:00.000Z",
+				"default",
+			);
+		fixture.close();
 		client = createDbOwnerClient({ dbPath: database.path });
 		await client.start();
 
