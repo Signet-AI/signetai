@@ -181,6 +181,23 @@ test("another agent's writes during a prepared fence retain unique keyword resul
 	}
 });
 
+test("startup duplicate scanning does not schedule work while a fence owns the base", () => {
+	const { raw } = fixture();
+	const restarted = Database.deserialize(raw.serialize());
+	raw.close();
+	try {
+		const db = withFtsAdmissionWrites(restarted);
+		prepareAgentFence(db, "bob-job", "bob");
+		expect(hasPendingFtsAdmissionRepair(db, "memories_fts")).toBe(false);
+		publishFtsAdmissionFenceInTx(db, "bob-job");
+		expect(hasPendingFtsAdmissionRepair(db, "memories_fts")).toBe(true);
+		drainAdmission(db);
+		expect(hasPendingFtsAdmissionRepair(db, "memories_fts")).toBe(false);
+	} finally {
+		restarted.close();
+	}
+});
+
 test("opening a writer repairs duplicate live partitions persisted by an earlier owner", () => {
 	const dir = mkdtempSync(join(tmpdir(), "fts-duplicate-"));
 	const path = join(dir, "index.db");

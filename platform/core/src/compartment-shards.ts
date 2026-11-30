@@ -1921,7 +1921,11 @@ export function hasPendingFtsAdmissionRepair(db: MigrationDb, base: FtsBase, age
 	return Boolean(
 		(agentId === undefined &&
 			ftsDuplicateScans.has(db) &&
-			db.prepare("SELECT 1 FROM temp.fts_duplicate_scans WHERE base=?").get(base)) ||
+			db
+				.prepare(
+					"SELECT 1 FROM temp.fts_duplicate_scans s JOIN fts_shard_repairs r ON r.base=s.base WHERE s.base=? AND r.source_root IS NOT NULL AND r.job_id IS NULL",
+				)
+				.get(base)) ||
 			ftsDirtyFor(db, base, agentId) ||
 			db
 				.prepare(
