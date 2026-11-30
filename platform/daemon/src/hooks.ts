@@ -1,5 +1,11 @@
 import type { Principal } from "./auth/principal";
-import { hookUploadScope, hookUploadStaging, hookUploadResult, type HookUploadRow } from "./hook-transcript-uploads";
+import {
+	hookUploadScope,
+	hookUploadStaging,
+	hookUploadResult,
+	hookUploadWorkSignal,
+	type HookUploadRow,
+} from "./hook-transcript-uploads";
 import { requestMemoryHead } from "./memory-head";
 import { buildCrossAgentSessionSection } from "./cross-agent-session-section";
 import { budgetIdentityContent } from "./identity-context";
@@ -2096,7 +2102,7 @@ export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUplo
 		const sealed = await hookUploadStaging.seal({
 			...hookUploadScope(upload),
 			generation: upload.upload_generation,
-			signal: AbortSignal.timeout(60_000),
+			signal: hookUploadWorkSignal(60_000),
 		});
 		if (sealed.kind === "consumed") {
 			const replay = hookUploadResult(sealed.upload);

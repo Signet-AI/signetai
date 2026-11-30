@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { open, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { OrgDaemon } from "./daemon";
 import { Fixture } from "./fixture";
-import { request, success, text, until } from "./http";
+import { record, request, success, text, until } from "./http";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 for (const [mebibytes, waitForCommit] of [
@@ -86,3 +89,93 @@ for (const [mebibytes, waitForCommit] of [
 		}
 	}, 180_000);
 }
+
+test("A21 captures a 100 MiB local transcript path without replacing the DB owner", async () => {
+	const daemon = await OrgDaemon.create(async (created) => {
+		const config = join(created.workspace, "agent.yaml");
+		await writeFile(config, (await readFile(config, "utf8")).replace("auth:\n  mode: team", "auth:\n  mode: local"));
+	});
+	try {
+		const sessionKey = "large-local-path",
+			transcriptPath = join(daemon.root, "large-local.txt");
+		const block = `User: ${"x".repeat(1000)}\nAssistant: ok\n`.repeat(1024);
+		const file = await open(transcriptPath, "w");
+		try {
+			for (let written = 0; written < 100 * 1024 * 1024; written += Buffer.byteLength(block)) await file.write(block);
+			await file.write("User: LASTLOCALTURN\n");
+		} finally {
+			await file.close();
+		}
+		const owner = async () => record(record((await request(daemon.origin, "/health")).body).dbOwner);
+		const before = await owner();
+		const failedReads: string[] = [];
+		let reads = 0,
+			probing = true;
+		const probe = (async () => {
+			while (probing) {
+				const response = await request(daemon.origin, "/api/memories?limit=1");
+				reads++;
+				if (response.status !== 200) failedReads.push(`${response.status} ${JSON.stringify(response.body)}`);
+				await Bun.sleep(10);
+			}
+		})();
+		try {
+			const ended = success(
+				await request(daemon.origin, "/api/hooks/session-end", {}, "POST", {
+					harness: "codex",
+					sessionKey,
+					transcriptPath,
+					reason: "session_shutdown",
+				}),
+				"large local session end",
+			);
+			assert.equal(ended.queued, true);
+			const job = text(ended.transcriptCaptureJobId);
+			await until(
+				async () => {
+					const current = await owner();
+					assert.equal(current.generation, before.generation, "DB owner was replaced during capture");
+					const status = success(
+						await request(daemon.origin, `/api/hooks/transcript-capture/${job}`),
+						"large local capture status",
+					);
+					if (status.status === "dead") throw new Error(String(status.error));
+					return status.status === "completed";
+				},
+				"100 MiB local transcript committed",
+				240_000,
+			);
+		} finally {
+			probing = false;
+			await probe;
+		}
+		assert.deepEqual(failedReads, [], "concurrent reads failed during capture");
+		assert(reads >= 20, `only ${reads} concurrent reads`);
+		const after = await owner();
+		assert.equal(after.generation, before.generation);
+		assert.equal(after.pid, before.pid);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			const row = db
+				.prepare(
+					"SELECT length(CAST(content AS BLOB)) AS bytes, substr(content, -13) AS tail FROM session_transcripts WHERE session_key = ?",
+				)
+				.get(sessionKey);
+			assert(row !== null && typeof row === "object");
+			const stored = record(row);
+			assert(Number(stored.bytes) > 100 * 1024 * 1024, `stored ${String(stored.bytes)} bytes`);
+			assert.equal(stored.tail, "LASTLOCALTURN");
+		} finally {
+			db.close();
+		}
+	} catch (error) {
+		const diagnostic = `${daemon.stdout}\n${daemon.stderr}`
+			.split("\n")
+			.filter((line) => /Error|Transcript|Session end|DB owner|frame/.test(line))
+			.slice(-40)
+			.join("\n");
+		throw new Error(`${error instanceof Error ? error.message : String(error)}\n${diagnostic}`, { cause: error });
+	} finally {
+		await daemon.dispose();
+	}
+}, 600_000);

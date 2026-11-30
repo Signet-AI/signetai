@@ -329,7 +329,7 @@ export async function readStagedChunks(
 			result: "all",
 			readonly: true,
 		},
-		{ operation: "transcripts.staging.read", lane: "read" },
+		{ operation: "transcripts.staging.read", lane: "read", signal: scope.signal },
 	);
 }
 export async function purgeStagedChunkBatch(scope: StagedChunkScope): Promise<number> {

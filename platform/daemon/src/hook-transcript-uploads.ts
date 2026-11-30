@@ -368,7 +368,12 @@ const snapshotComparisons = new Map<string, Promise<SnapshotComparison>>();
 const comparisonControllers = new Set<AbortController>();
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 const comparisonDeadline = () => new TranscriptCapturePressureError("transcript_capture_queue_deadline");
-export function abortHookSnapshotComparisons(): void {
+const uploadWorkShutdown = new AbortController();
+export function hookUploadWorkSignal(timeoutMs: number): AbortSignal {
+	return AbortSignal.any([AbortSignal.timeout(timeoutMs), uploadWorkShutdown.signal]);
+}
+export function abortHookUploadWork(): void {
+	if (!uploadWorkShutdown.signal.aborted) uploadWorkShutdown.abort(comparisonDeadline());
 	for (const controller of comparisonControllers) controller.abort(comparisonDeadline());
 }
 function waitForComparison(pending: Promise<SnapshotComparison>, signal: AbortSignal): Promise<SnapshotComparison> {
@@ -388,7 +393,7 @@ function waitForComparison(pending: Promise<SnapshotComparison>, signal: AbortSi
 		);
 	});
 }
-async function storedEvidence(scope: HookUploadScope): Promise<StoredEvidence | null> {
+async function storedEvidence(scope: HookUploadScope, signal: AbortSignal): Promise<StoredEvidence | null> {
 	return (
 		(await dbOwnerQuery<StoredEvidence | undefined>(
 			{
@@ -397,7 +402,7 @@ async function storedEvidence(scope: HookUploadScope): Promise<StoredEvidence | 
 				result: "get",
 				readonly: true,
 			},
-			read,
+			{ ...read, signal },
 		)) ?? null
 	);
 }
@@ -416,7 +421,7 @@ async function storedFingerprint(
 				result: "get",
 				readonly: true,
 			},
-			read,
+			{ ...read, signal },
 		);
 		if (!page || page.content_hash !== evidence.content_hash) throw comparisonDeadline();
 		fingerprint.write(Buffer.from(page.page, "hex"));
@@ -437,8 +442,10 @@ async function compareHookSnapshot(
 		COMPARISON_BASE_DEADLINE_MS + Math.ceil(uploadSize / (1024 * 1024)) * COMPARISON_DEADLINE_MS_PER_MIB,
 	);
 	comparisonControllers.add(controller);
+	if (uploadWorkShutdown.signal.aborted) controller.abort(comparisonDeadline());
 	try {
-		const evidence = await storedEvidence(scope);
+		signal.throwIfAborted();
+		const evidence = await storedEvidence(scope, signal);
 		const comparison = new SnapshotCanonicalComparison(scope.harness, await storedFingerprint(scope, evidence, signal));
 		for (let offset = 0; offset < uploadSize; ) {
 			signal.throwIfAborted();
@@ -455,8 +462,9 @@ async function compareHookSnapshot(
 			}
 			offset += bytes.length;
 		}
+		signal.throwIfAborted();
 		const extendsEvidence = comparison.end();
-		const after = await storedEvidence(scope);
+		const after = await storedEvidence(scope, signal);
 		if (after?.content_hash !== evidence?.content_hash || after?.bytes !== evidence?.bytes) throw comparisonDeadline();
 		return {
 			headUploadId: head.upload_id,
@@ -840,7 +848,7 @@ export async function readHookUploadTranscript(
 	if (size === null || size > HOOK_TRANSCRIPT_BYTES) throw new HookUploadMissing();
 	const parts: Buffer[] = [];
 	const hash = createHash("sha256");
-	const signal = AbortSignal.timeout(60_000);
+	const signal = hookUploadWorkSignal(60_000);
 	let sizeBytes = 0;
 	const append = (bytes: Buffer) => {
 		sizeBytes += bytes.length;

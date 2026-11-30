@@ -1,5 +1,5 @@
 import { executeEmbeddingProjectionInTx } from "./embedding-projection-owner";
-import { DbOwnerLineBuffer } from "./db-owner-line-buffer";
+import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./db-owner-line-buffer";
 import { ScopedHeadCache } from "./scoped-head-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
@@ -219,9 +219,22 @@ export function runDbOwnerWorker(): void {
 				scopedHeads.invalidate(row.cache_key);
 			db.exec("DELETE FROM temp.signet_head_dirty");
 		}
-		process.stdout.write(
-			`${JSON.stringify({ ...event, authorityVersion: `${authorityInstance}:${authorityEpoch}` })}\n`,
-		);
+		let frames: readonly string[];
+		try {
+			frames = encodeDbOwnerMessage(
+				JSON.stringify({ ...event, authorityVersion: `${authorityInstance}:${authorityEpoch}` }),
+			);
+		} catch (error) {
+			if (!(error instanceof DbOwnerFrameTooLargeError) || event.type !== "result") throw error;
+			send({
+				type: "result",
+				jobId: event.jobId,
+				outcome: "failed",
+				error: { name: error.code, message: error.message },
+			});
+			return;
+		}
+		for (const frame of frames) process.stdout.write(frame);
 	}
 	function writeDiagnostic(message: string): void {
 		process.stderr.write(`${message}\n`);
@@ -2113,7 +2126,15 @@ export function runDbOwnerWorker(): void {
 	}
 
 	scheduleFtsRepair();
-	const input = new DbOwnerLineBuffer();
+	const input = new DbOwnerLineBuffer(undefined, (head, reason) => {
+		const jobId = /^\{"type":"submit","job":\{"id":"([^"\\]+)"/.exec(head)?.[1];
+		const message =
+			reason === "DB_OWNER_FRAME_TOO_LARGE"
+				? "DB owner protocol frame exceeds its byte limit"
+				: "DB owner protocol message was malformed";
+		if (jobId === undefined) writeDiagnostic(`${message}; rejected an unattributed frame`);
+		else failed(jobId, reason, message);
+	});
 	process.stdin.setEncoding("utf8");
 	process.stdin.on("data", (chunk: string) => {
 		let lines: readonly string[];
