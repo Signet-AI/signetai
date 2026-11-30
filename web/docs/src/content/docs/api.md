@@ -201,9 +201,22 @@ again for every reader and its evidence is unchanged. A `supersede_detached`
 history event on the successor records the predecessor and the original
 supersede time and reason; only the successor's audience can read it. When the
 classification is removed, or the predecessor is classified to match, the link
-is restored from that event and a `supersede_restored` event is added. Organization
-databases upgraded with narrowing links detach them in a bounded, resumable
-background repair. Local mode has no classifications and is unaffected.
+is restored from that event and a `supersede_restored` event is added. A
+classification job labels its targets while it is pending or running, so a
+supersede in that window can detach a link too. If the job is cancelled, is
+reversed before it publishes, or fails before it starts, the link is restored
+in the same transaction with a `supersede_restored` event whose reason is
+`classification_cancelled` or `classification_failed`. A memory has at most one
+successor: when it was superseded again after a detach, only its newest
+successor is restored, and an older detached successor stays recorded in its own
+history. Organization databases upgraded with narrowing links detach them in a
+bounded, resumable background repair. Local mode has no classifications and is
+unaffected.
+
+`GET /api/memory/:id/lineage` follows live `superseded_by` links only. While a
+link is detached the predecessor is current, so lineage does not show it; the
+successor's `GET /api/memory/:id/history` is where readers of the successor see
+the detached relationship.
 
 Session-start and prompt-submit context use that same read access, independently
 of a redirected personal write agent. Generated `MEMORY.md` context is rendered

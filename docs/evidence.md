@@ -79,3 +79,14 @@ pre-existing links. Detach and restore are recorded as `supersede_detached` and
 `supersede_restored` history on the successor, which is the only record of the
 link while it is detached. Retention keeps those rows. Never add a second
 covering check; derive it from the read predicate so the two cannot drift.
+
+Detach records are numbered per predecessor, and restore only considers the
+newest one. A predecessor holds one `superseded_by`, so after a detach it can be
+superseded again; reviving an older successor would leave the newer one
+stranded with two heads in the chain. In-flight classification labels also
+detach links. Every transition that stops a job's labels from applying without
+publishing them (cancel, reversal admission, failed admission) re-evaluates the
+detach records written since the job was created, because no publish will
+reconcile those rows. Lineage deliberately does not render detached links: it
+reports live `superseded_by` state, and showing a detached predecessor there
+would contradict the recall and mutation answers that treat it as current.
