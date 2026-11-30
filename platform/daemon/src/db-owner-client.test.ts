@@ -990,6 +990,78 @@ describe("DB owner client", () => {
 		expect(client.health().state).toBe("ready");
 	});
 
+	test("owner answers an oversized frame with a typed job failure and keeps serving", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		const owner = Bun.spawn([process.execPath, join(import.meta.dir, "db-owner-worker.ts")], {
+			env: {
+				...process.env,
+				SIGNET_DB_OWNER_DB_PATH: database.path,
+				SIGNET_DB_OWNER_WORKER: "1",
+				SIGNET_DB_OWNER_CANCEL_REGISTRY: join(database.directory, "cancel-registry"),
+			},
+			stdin: "pipe",
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const events: Record<string, unknown>[] = [];
+		const reading = (async () => {
+			const decoder = new TextDecoder();
+			let buffered = "";
+			for await (const chunk of owner.stdout) {
+				buffered += decoder.decode(chunk, { stream: true });
+				let newline = buffered.indexOf("\n");
+				while (newline !== -1) {
+					events.push(JSON.parse(buffered.slice(0, newline)));
+					buffered = buffered.slice(newline + 1);
+					newline = buffered.indexOf("\n");
+				}
+			}
+		})();
+		const submit = (id: string, params: readonly string[]) => {
+			const now = Date.now();
+			owner.stdin.write(
+				`${JSON.stringify({
+					type: "submit",
+					job: {
+						id,
+						operation: "oversized-frame",
+						lane: "read",
+						workloadClass: "foreground",
+						enqueuedAt: now,
+						deadlineAt: now + 10_000,
+						estimatedWorkUnits: 1,
+						cancellation: "pending",
+						request: {
+							kind: "query",
+							statement: { sql: "SELECT length(?) AS bytes", params, result: "get" },
+						},
+					},
+				})}\n`,
+			);
+			owner.stdin.flush();
+		};
+		const resultFor = async (jobId: string) => {
+			await waitFor(() => events.some((event) => event.type === "result" && event.jobId === jobId), 30_000);
+			return events.find((event) => event.type === "result" && event.jobId === jobId);
+		};
+		try {
+			await waitFor(() => events.some((event) => event.type === "ready"), 30_000);
+			submit("oversized", ["x".repeat(65 * 1024 * 1024)]);
+			expect(await resultFor("oversized")).toMatchObject({
+				outcome: "failed",
+				error: { name: "DB_OWNER_FRAME_TOO_LARGE" },
+			});
+			submit("after", ["still serving"]);
+			expect(await resultFor("after")).toMatchObject({ outcome: "completed", result: { bytes: 13 } });
+			expect(owner.exitCode).toBeNull();
+		} finally {
+			owner.kill();
+			await owner.exited;
+			await reading;
+		}
+	}, 60_000);
+
 	test("reaps malformed protocol output before allowing replacement startup", async () => {
 		const database = makeDb();
 		directory = database.directory;

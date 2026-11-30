@@ -65,3 +65,18 @@ test("DB owner message encoding refuses messages over the assembled byte limit b
 	);
 	expect(encodeDbOwnerMessage("Σ".repeat(4), 9)).toEqual([`${"Σ".repeat(4)}\n`]);
 });
+
+test("DB owner framing can discard oversized frames and messages, report their heads and keep reading", () => {
+	const rejected: string[] = [];
+	const buffer = new DbOwnerLineBuffer(8, (head, reason) => rejected.push(`${reason}:${head}`), 12);
+	expect(buffer.read('{"id":"a"')).toEqual([]);
+	expect(buffer.read("xxxxxxxx")).toEqual([]);
+	expect(buffer.read('xx\n{"ok":1}\n')).toEqual(['{"ok":1}']);
+	expect(buffer.read('\u001e{"id":\n\u001e"b"}xx\n\u001exxxxx\n\u001d\nnext\n')).toEqual(["next"]);
+	expect(buffer.read("\u001e{}\nloose\n")).toEqual(["loose"]);
+	expect(rejected).toEqual([
+		'DB_OWNER_FRAME_TOO_LARGE:{"id":"a"',
+		'DB_OWNER_FRAME_TOO_LARGE:{"id":',
+		"DB_OWNER_FRAME_INVALID:{}",
+	]);
+});

@@ -1,6 +1,6 @@
 import { observeRequestOwnerJob } from "./db-request-profile";
 import { randomUUID } from "node:crypto";
-import { DbOwnerLineBuffer, encodeDbOwnerMessage } from "./db-owner-line-buffer";
+import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./db-owner-line-buffer";
 import {
 	spawnHidden as spawn,
 	type ChildProcess,
@@ -845,6 +845,16 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 					},
 					(error: unknown) => {
 						const current = pending.get(jobId);
+						if (error instanceof DbOwnerFrameTooLargeError) {
+							settle(jobId, (job) => {
+								job.resolveMetrics(undefined);
+								if (!job.settled) {
+									job.settled = true;
+									job.reject(new DbOwnerError(error.code, error.message));
+								}
+							});
+							return;
+						}
 						if (error instanceof DbOwnerDiedError && current !== undefined) current.dispatching = false;
 						if (child !== owner || closed) return;
 						const transportError =
