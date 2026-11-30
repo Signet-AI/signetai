@@ -2067,6 +2067,14 @@ export function cancelFtsAdmissionFenceInTx(db: MigrationDb, jobId: string): boo
 	return true;
 }
 const ftsSynchronizedConnections = new WeakSet<MigrationDb>();
+function loadCurrentSchema(db: MigrationDb): void {
+	const statement = db.prepare("SELECT 1 FROM main.sqlite_schema LIMIT 0");
+	try {
+		statement.get();
+	} finally {
+		statement.finalize?.();
+	}
+}
 export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 	if (ftsSynchronizedConnections.has(db)) return db;
 	if (
@@ -2097,11 +2105,16 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 	const proxy = new Proxy(db, {
 		get(target, key) {
 			if (key === "exec")
-				return (sql: string) => (writes(sql) ? synchronized(() => target.exec(sql)) : target.exec(sql));
+				return (sql: string) => {
+					if (!writes(sql)) return target.exec(sql);
+					loadCurrentSchema(target);
+					return synchronized(() => target.exec(sql));
+				};
 			if (key === "prepare" || key === "query")
 				return (sql: string) => {
+					if (!writes(sql)) return target.prepare(sql);
+					loadCurrentSchema(target);
 					const statement = target.prepare(sql);
-					if (!writes(sql)) return statement;
 					return new Proxy(statement, {
 						get(statement, method) {
 							const value = Reflect.get(statement, method);

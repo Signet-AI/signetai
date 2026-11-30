@@ -63,6 +63,7 @@ import {
 	recordEventLoopHeartbeat,
 	resetDbObservability,
 } from "./db-observability";
+import { withFtsAdmissionWrites } from "@signet/core";
 import { createDbOwnerClient } from "./db-owner-client";
 import { isFtsIndexIncomplete } from "./fts-index-state";
 
@@ -248,6 +249,54 @@ describe("DbAccessor", () => {
 		initDbAccessor(dbPath);
 		expect(isFtsIndexIncomplete()).toBe(true);
 	});
+	test("writers opened before an ADD COLUMN upgrade still compile their write triggers", async () => {
+		const dbPath = tmpDbPath();
+		cleanupDirs.push(join(dbPath, ".."));
+		initDbAccessor(dbPath);
+		await closeDbAccessor();
+		for (const name of readdirSync(join(dbPath, ".."))) {
+			if (name.startsWith("test.db.bak-v") && !name.endsWith(".cursor.json")) rmSync(join(dbPath, "..", name));
+		}
+		const downgrade = new FixtureDatabase(dbPath);
+		try {
+			downgrade.exec(
+				"DROP TRIGGER hook_head_finalized_insert;DROP TRIGGER hook_head_finalized_update;ALTER TABLE hook_transcript_heads DROP COLUMN ever_finalized;DELETE FROM schema_migrations WHERE version = 191",
+			);
+		} finally {
+			downgrade.close(true);
+		}
+		const ownerConnection = new FixtureDatabase(dbPath);
+		const migrator = new FixtureDatabase(dbPath);
+		const insertMemory = (id: string) =>
+			`INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES ('${id}', '${id}', 'fact', 'default', 'global', datetime('now'), datetime('now'), 'test')`;
+		try {
+			const owner = withFtsAdmissionWrites(ownerConnection);
+			initDbAccessor(dbPath);
+			expect(migrator.prepare("SELECT 1 AS present FROM schema_migrations WHERE version = 191").get()).toEqual({
+				present: 1,
+			});
+			owner.prepare("DELETE FROM session_transcripts WHERE session_key = 'missing'").run();
+			owner.prepare(insertMemory("owner-after-upgrade")).run();
+			const futureMigration = {
+				version: 10_000,
+				up: (db: FixtureDatabase) => db.exec("ALTER TABLE memory_history ADD COLUMN future_fixture INTEGER"),
+			};
+			futureMigration.up(migrator);
+			await getDbAccessor().withWriteTxAsync((db) => {
+				db.prepare(insertMemory("accessor-after-future")).run();
+				db.prepare("DELETE FROM session_transcripts WHERE session_key = 'missing'").run();
+			});
+			owner.prepare(insertMemory("owner-after-future")).run();
+			expect(
+				await getDbAccessor().withReadDbAsync((db) =>
+					db.prepare("SELECT id FROM memories WHERE id LIKE '%-after-%' ORDER BY id").all(),
+				),
+			).toEqual([{ id: "accessor-after-future" }, { id: "owner-after-future" }, { id: "owner-after-upgrade" }]);
+		} finally {
+			migrator.close(true);
+			ownerConnection.close(true);
+		}
+	});
 	test("defers migration when a retained rollback backup is unverified", () => {
 		const dbPath = tmpDbPath();
 		cleanupDirs.push(join(dbPath, ".."));
@@ -407,7 +456,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db-accessor.test.ts:402" },
+				{ siteToken: "db-accessor.test.ts:451" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -440,7 +489,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db-accessor.test.ts:437");
+			}, "db-accessor.test.ts:486");
 		} finally {
 			Date.now = realNow;
 		}
@@ -472,7 +521,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db-accessor.test.ts:467" },
+				{ siteToken: "db-accessor.test.ts:516" },
 			);
 		} finally {
 			Date.now = realNow;

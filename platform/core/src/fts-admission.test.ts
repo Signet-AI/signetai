@@ -796,3 +796,41 @@ test("rows written on an unwrapped connection stay pending for their partition u
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+test("a writer compiles keyword triggers after another connection adds a column", () => {
+	const dir = mkdtempSync(join(tmpdir(), "fts-schema-change-"));
+	const path = join(dir, "index.db");
+	const { raw } = fixture(path);
+	raw.exec(
+		"CREATE TABLE transcript_owners(session_key TEXT PRIMARY KEY);CREATE TABLE entity_deletions(n INTEGER);INSERT INTO entity_deletions VALUES(0);CREATE TRIGGER entities_deletion_count AFTER DELETE ON entities BEGIN UPDATE entity_deletions SET n=n+1; END;CREATE VIRTUAL TABLE deleted_entity_names USING fts5(name);CREATE TRIGGER entities_keyword_delete AFTER DELETE ON entities BEGIN INSERT INTO deleted_entity_names(name) VALUES(old.name); END;CREATE TRIGGER transcript_owner_purge AFTER DELETE ON transcript_owners BEGIN DELETE FROM entities WHERE agent_id=old.session_key; END",
+	);
+	raw.close();
+	const writer = new Database(path);
+	const migrator = new Database(path);
+	try {
+		const db = withFtsAdmissionWrites(writer);
+		db.prepare("INSERT INTO transcript_owners VALUES('alice')").run();
+		db.prepare("INSERT INTO entities VALUES('owned','alice','alpha owned','alpha owned',NULL)").run();
+		const fixtureMigration = {
+			version: 10_000,
+			up: (target: Database) => target.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER"),
+		};
+		fixtureMigration.up(migrator);
+		db.prepare("DELETE FROM transcript_owners WHERE session_key='alice'").run();
+		expect(writer.query("SELECT count(*) n FROM transcript_owners").get()).toEqual({ n: 0 });
+		expect(writer.query("SELECT n FROM entity_deletions").get()).toEqual({ n: 1 });
+		expect(writer.query("SELECT count(*) n FROM entities").get()).toEqual({ n: 0 });
+		expect(
+			writer.query("SELECT name FROM deleted_entity_names WHERE deleted_entity_names MATCH 'owned'").all(),
+		).toEqual([{ name: "alpha owned" }]);
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('after-upgrade','alpha after','alice','global')",
+		).run();
+		expect(writer.query("SELECT fixture_added FROM memories WHERE id='after-upgrade'").get()).toEqual({
+			fixture_added: null,
+		});
+	} finally {
+		migrator.close();
+		writer.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

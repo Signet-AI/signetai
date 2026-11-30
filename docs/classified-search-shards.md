@@ -46,6 +46,20 @@ it never chooses one conflicting partition as authority. Its connection-local SQ
 cursor rolls back with the repair transaction and restarts on owner restart.
 Classification fences do not run this cross-agent maintenance scan.
 
+The SQLite bundled with Bun 1.4 (3.53.x) fails to compile a write whose
+trigger program writes an FTS5 table when two things are true: another
+connection changed the schema since this connection last read it, and this
+connection has not yet connected that FTS5 table. Connecting it runs FTS5's
+config query, which resets the stale schema in the middle of the outer compile,
+and the prepare fails with `no such table: <target>` instead of retrying. An
+`ALTER TABLE ... ADD COLUMN` migration disconnects every virtual table on the
+migrating connection, and FTS shard creation changes the schema at runtime, so
+any daemon writer can hit this after an upgrade or after another connection
+admits a shard. `withFtsAdmissionWrites` therefore runs a schema-cookie read
+before it compiles any write. Inside `BEGIN IMMEDIATE` that read cannot race
+another writer; an autocommit write keeps a window between the read and the
+compile. SQLite 3.54.1 does not reproduce the failure.
+
 Each `fts_shard_keys` row owns a virtual table named `<base>__admission_<id>`,
 and key ids are reused once the highest key is gone. Removing keys outside
 `purgeFtsAgentPartitionsInTx` (owned by `platform/core/src/compartment-shards.ts`)
