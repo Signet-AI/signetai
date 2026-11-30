@@ -632,6 +632,8 @@ const SUPERSEDE_RESTORED = "supersede_restored";
 const SUPERSEDE_REPAIR_JOB = "job_supersede_audience_repair";
 const SUPERSEDE_REPAIR_WINDOW = 1024;
 const SUPERSEDE_SEQUENCE_DIGITS = 12;
+const SUPERSEDE_CLASSIFICATION_CANCELLED = "classification_cancelled";
+const SUPERSEDE_CLASSIFICATION_FAILED = "classification_failed";
 interface SupersedeLink {
 	readonly id: string;
 	readonly superseded_by: string | null;
@@ -758,6 +760,23 @@ export function reconcileSupersedeAudienceInTx(db: MigrationDb, memoryId: string
 		.all(memoryId, SUPERSEDE_DETACHED);
 	const predecessors = new Set<string>();
 	for (const row of detached) {
+		const parsed = detachedRecordSchema.safeParse(attempt(() => JSON.parse(String(row.metadata))));
+		if (parsed.success) predecessors.add(parsed.data.supersedes);
+	}
+	for (const predecessorId of predecessors) restoreSupersedeLinkInTx(db, predecessorId, cause);
+}
+function restoreSupersedeLinksAfterClassificationInTx(db: MigrationDb, jobId: string, cause: string): void {
+	if (!organizationClaimed(db)) return;
+	const job = db.prepare("SELECT created_at FROM org_jobs WHERE id=?").get(jobId);
+	const since = text(job?.created_at);
+	if (since === null) return;
+	const records = db
+		.prepare(
+			"SELECT metadata FROM memory_history WHERE id>=? AND id<? AND created_at>=? AND event=? ORDER BY created_at,id",
+		)
+		.all(`${SUPERSEDE_DETACHED}:`, `${SUPERSEDE_DETACHED};`, since, SUPERSEDE_DETACHED);
+	const predecessors = new Set<string>();
+	for (const row of records) {
 		const parsed = detachedRecordSchema.safeParse(attempt(() => JSON.parse(String(row.metadata))));
 		if (parsed.success) predecessors.add(parsed.data.supersedes);
 	}
@@ -1337,6 +1356,7 @@ function cancelJob(db: MigrationDb, actor: ClassificationActor, jobId: string): 
 			JSON.stringify({ reversal, cancelling: true }),
 			jobId,
 		);
+		if (!reversal) restoreSupersedeLinksAfterClassificationInTx(db, jobId, SUPERSEDE_CLASSIFICATION_CANCELLED);
 		audit(db, actor, "classification.cancel", request.target, request.id, { jobId, reversal });
 		return { jobId, status: "running" };
 	});
@@ -1396,8 +1416,10 @@ function executeJob(db: MigrationDb, jobId: string): unknown {
 			)
 				throw Error("invalid_job");
 			changeAssignment(db, request);
-			if (request.cancellationOf)
+			if (request.cancellationOf) {
 				db.prepare("UPDATE org_jobs SET kind='classify-cancelling' WHERE id=?").run(request.cancellationOf);
+				restoreSupersedeLinksAfterClassificationInTx(db, request.cancellationOf, SUPERSEDE_CLASSIFICATION_CANCELLED);
+			}
 			db.prepare("UPDATE org_jobs SET params_json=? WHERE id=?").run(
 				JSON.stringify({ ...request, previousAssignment }),
 				jobId,
@@ -1993,11 +2015,18 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 				});
 			return executeJob(db, request.jobId);
 		} catch (error) {
-			db.prepare("UPDATE org_jobs SET status='failed',error=?,finished_at=? WHERE id=? AND status='pending'").run(
-				error instanceof Error ? error.message : "classification_failed",
-				new Date().toISOString(),
-				request.jobId,
-			);
+			transaction(db, () => {
+				const failed = db
+					.prepare(
+						"UPDATE org_jobs SET status='failed',error=?,finished_at=? WHERE id=? AND status='pending' RETURNING id",
+					)
+					.get(
+						error instanceof Error ? error.message : "classification_failed",
+						new Date().toISOString(),
+						request.jobId,
+					);
+				if (failed) restoreSupersedeLinksAfterClassificationInTx(db, request.jobId, SUPERSEDE_CLASSIFICATION_FAILED);
+			});
 			throw error;
 		}
 	}

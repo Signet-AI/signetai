@@ -671,6 +671,86 @@ function supersedeEvents(db: ReturnType<typeof supersedeFixture>, memoryId: stri
 		)
 		.all(memoryId);
 }
+function detachDuringFlight(db: ReturnType<typeof supersedeFixture>) {
+	insertMemory(db, "flight-successor");
+	insertMemory(db, "flight-predecessor", "flight-successor");
+	const jobId = enqueueClassification(db, "flight-successor", "cls_flight");
+	expect(db.prepare("SELECT kind,status FROM org_jobs WHERE id=?").get(jobId)).toEqual({
+		kind: "classify",
+		status: "pending",
+	});
+	expect(attemptSupersede(db, "flight-predecessor", "missing-replacement")).toMatchObject({
+		status: "target_not_found",
+	});
+	expect(link(db, "flight-predecessor")).toEqual({ superseded_by: null, superseded_reason: null });
+	expect(supersedeEvents(db, "flight-successor")).toEqual([
+		{ event: "supersede_detached", reason: "supersede", supersedes: "flight-predecessor" },
+	]);
+	return jobId;
+}
+function expectFlightRestored(db: ReturnType<typeof supersedeFixture>, reason: string) {
+	expect(link(db, "flight-predecessor")).toEqual({
+		superseded_by: "flight-successor",
+		superseded_reason: "newer evidence",
+	});
+	expect(supersedeEvents(db, "flight-successor")).toEqual([
+		{ event: "supersede_detached", reason: "supersede", supersedes: "flight-predecessor" },
+		{ event: "supersede_restored", reason, supersedes: "flight-predecessor" },
+	]);
+}
+
+test("cancelling a pending classification restores a link supersede detached during its window", () => {
+	const db = supersedeFixture();
+	try {
+		const jobId = detachDuringFlight(db);
+		expect(executeClassification(db, { op: "cancel", actor: supersedeActor, jobId })).toEqual({
+			jobId,
+			status: "running",
+		});
+		expectFlightRestored(db, "classification_cancelled");
+		runClassification(db, jobId, "cancelled");
+		expectFlightRestored(db, "classification_cancelled");
+	} finally {
+		db.close();
+	}
+});
+
+test("a pending classification that fails admission restores a link detached during its window", () => {
+	const db = supersedeFixture();
+	try {
+		const jobId = detachDuringFlight(db);
+		db.exec("UPDATE classifications SET archived_at='now' WHERE id='cls_flight'");
+		expect(() => executeClassification(db, { op: "execute", jobId })).toThrow("archived_classification");
+		expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)).toEqual({ status: "failed" });
+		expectFlightRestored(db, "classification_failed");
+	} finally {
+		db.close();
+	}
+});
+
+test("reversing a started classification before it publishes restores a link detached during its window", () => {
+	const db = supersedeFixture();
+	try {
+		const jobId = detachDuringFlight(db);
+		db.exec(
+			"INSERT INTO classification_assignments VALUES('memory','flight-successor','default','cls_flight','carol','now')",
+		);
+		db.prepare(
+			"UPDATE org_jobs SET status='running',started_at='now',progress_json=?,params_json=json_set(params_json,'$.previousAssignment',json('false')) WHERE id=?",
+		).run(JSON.stringify({ table: 0, rowid: 0, updated: 0 }), jobId);
+		expect(link(db, "flight-predecessor")).toEqual({ superseded_by: null, superseded_reason: null });
+		const cancelled = executeClassification(db, { op: "cancel", actor: supersedeActor, jobId });
+		expect(cancelled).toEqual({ jobId, status: "running" });
+		runClassification(db, jobId, "cancelled");
+		expect(db.prepare("SELECT compartment_id FROM memories WHERE id='flight-successor'").get()).toEqual({
+			compartment_id: null,
+		});
+		expectFlightRestored(db, "classification_cancelled");
+	} finally {
+		db.close();
+	}
+});
+
 test("several detached successors of one predecessor end with the newest live successor", () => {
 	setSystemTime(new Date("2026-11-30T12:00:00.000Z"));
 	let next = 99_999_999;
