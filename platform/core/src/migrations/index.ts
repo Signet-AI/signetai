@@ -196,6 +196,7 @@ import { up as writeProvenance, artifacts as writeProvenanceArtifacts } from "./
 import { up as ftsAdmissionShards, artifacts as ftsAdmissionShardsArtifacts } from "./188-fts-admission-shards";
 import { up as ftsPartitionRepair, artifacts as ftsPartitionRepairArtifacts } from "./189-fts-partition-repair";
 import { up as ftsAdmissionWriters, artifacts as ftsAdmissionWritersArtifacts } from "./190-fts-admission-writers";
+import { up as hookFinalization, artifacts as hookFinalizationArtifacts } from "./191-hook-finalization";
 import type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
 
 export type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
@@ -1779,6 +1780,7 @@ export const MIGRATIONS: readonly Migration[] = [
 	{ version: 188, name: "fts-admission-shards", up: ftsAdmissionShards, artifacts: ftsAdmissionShardsArtifacts },
 	{ version: 189, name: "fts-partition-repair", up: ftsPartitionRepair, artifacts: ftsPartitionRepairArtifacts },
 	{ version: 190, name: "fts-admission-writers", up: ftsAdmissionWriters, artifacts: ftsAdmissionWritersArtifacts },
+	{ version: 191, name: "hook-finalization", up: hookFinalization, artifacts: hookFinalizationArtifacts },
 ];
 function checksum(m: Migration): string {
 	let h = 0;

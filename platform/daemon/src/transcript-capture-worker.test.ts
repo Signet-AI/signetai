@@ -54,6 +54,41 @@ describe("transcript capture worker", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
+	it("validates both principals on one agent before exposing a closed session", async () => {
+		const { createHookUpload } = await import("./hook-transcript-uploads");
+		const { localPrincipal } = await import("./auth/principal");
+		const first = { ...localPrincipal(), credential: { kind: "local" as const, id: "first" } };
+		const second = { ...localPrincipal(), credential: { kind: "local" as const, id: "second" } };
+		await getDbAccessor().withWriteDbAsync((db) => {
+			db.prepare(
+				"INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed) VALUES (?,?,?,?,?,?,?,?,?)",
+			).run(
+				"agent-a",
+				"closed-other",
+				JSON.stringify([first.kind, first.credential.id]),
+				"codex",
+				"old",
+				1,
+				"a".repeat(64),
+				1,
+				1,
+			);
+		});
+		const input = {
+			harness: "codex",
+			totalBytes: 1,
+			sha256: "b".repeat(64),
+			boundary: "turn" as const,
+			baseOffset: 1,
+			baseSha256: "c".repeat(64),
+		};
+		for (const sessionKey of ["closed-other", "absent"]) {
+			await expect(createHookUpload(second, "agent-a", { ...input, sessionKey })).rejects.toMatchObject({
+				code: "transcript_base_mismatch",
+			});
+		}
+	});
+
 	it("stops promptly while startup pressure defers its drain", async () => {
 		reportStartupGrace(60_000);
 		try {

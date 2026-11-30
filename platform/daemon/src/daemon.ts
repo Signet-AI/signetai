@@ -2,7 +2,7 @@
 import { workspaceLayoutStartup } from "./workspace-layout-startup";
 import { localAllReadScope } from "@signet/core";
 import { stopProjectionWorkers } from "./projection-worker-client";
-import { purgeExpiredHookUploads } from "./hook-transcript-uploads";
+import { abortHookSnapshotComparisons, purgeExpiredHookUploads } from "./hook-transcript-uploads";
 import type { Server } from "node:net";
 import { stopAuthObservations } from "./auth/observations";
 import { SYSTEM_AUTHOR } from "./auth/audit-owner";
@@ -2132,6 +2132,7 @@ async function cleanup() {
 	setShuttingDown(true);
 	if (authConfig.mode === "team") pauseOrganizationRuntime();
 	bindAbort.abort();
+	abortHookSnapshotComparisons();
 	await stopHarnessInstall();
 	await stopHarnessHealth();
 	logger.info("daemon", "Shutting down");

@@ -142,6 +142,7 @@ test("pending and failed hook snapshots retain each byte once until canonical co
 			),
 		).toEqual({ closed: 0 });
 		expect(await readHookUploadTranscript("agent-a", jobId, id)).toEqual({
+			everFinalized: false,
 			raw: base,
 			sha256: hash(base),
 			sizeBytes: Buffer.byteLength(base),

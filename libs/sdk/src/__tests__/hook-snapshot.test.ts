@@ -13,7 +13,7 @@ afterEach(async () => {
 });
 
 test.each(["transcript_base_mismatch", "session_closed", "transcript_rewrite_on_closed_session"])(
-	"%s deletes the abandoned upload without retrying closed sessions",
+	"%s preserves the primary error when consumed-upload cleanup conflicts",
 	async (reason) => {
 		const calls: string[] = [];
 		let declarations = 0;
@@ -34,7 +34,7 @@ test.each(["transcript_base_mismatch", "session_closed", "transcript_rewrite_on_
 					});
 				}
 				if (req.method === "PATCH") return Response.json({ receivedBytes: (await req.arrayBuffer()).byteLength });
-				if (req.method === "DELETE") return Response.json({ deleted: true });
+				if (req.method === "DELETE") return Response.json({ reason: "upload_consumed" }, { status: 409 });
 				if (declarations === 1)
 					return Response.json(reason === "transcript_base_mismatch" ? { reason } : { reason, retryable: false }, {
 						status: 409,

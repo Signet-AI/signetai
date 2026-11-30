@@ -5,9 +5,6 @@ import { prepareTypedStatement } from "./db-accessor";
 import { markSessionTranscriptCompletedInTx, admitSessionTranscriptInDb } from "./session-transcripts";
 import type { TranscriptCaptureJobInput } from "./transcript-capture-worker";
 import { stagedScopeFilter } from "./staged-upload-owner";
-import { stripInternalMemoryContext } from "@signet/core";
-import { normalizeSessionTranscript } from "./transcript-normalization";
-import { canonicalTranscriptExtends } from "./transcript-jsonl";
 export interface CaptureEnqueueInput {
 	readonly input: TranscriptCaptureJobInput;
 	readonly source: { readonly path: string; readonly sizeBytes: number; readonly mtimeMs: number } | null;
@@ -18,7 +15,15 @@ export interface CaptureEnqueueInput {
 	readonly createdAt: string;
 	readonly maxAttempts: number;
 	readonly canonicalBase?: boolean;
+	readonly preserveFinalizedHistory?: boolean;
 	readonly snapshotBaseId?: string;
+	readonly comparison?: {
+		readonly headUploadId: string;
+		readonly headGeneration: number;
+		readonly prefixSha256: string | null;
+		readonly prefixBytes: number;
+		readonly result: "extends" | "rewrite";
+	} | null;
 }
 const MAX_INLINE_CAPTURE_BYTES = 4 * 1024 * 1024;
 const MAX_INLINE_CAPTURE_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -226,9 +231,10 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		harness: string;
 		generation: number;
 		closed: number;
+		ever_finalized: number;
 	}>(
 		db,
-		"SELECT upload_id,size_bytes,sha256,principal_id,harness,generation,closed FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
+		"SELECT upload_id,size_bytes,sha256,principal_id,harness,generation,closed,ever_finalized FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
 	).get(scope.agentId, scope.sessionKey);
 	const closed =
 		!extendsHookHead(head, row.base_offset, row.base_sha256) &&
@@ -239,11 +245,10 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 					"SELECT 1 AS closed FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND completed_at IS NOT NULL LIMIT 1",
 				).get(scope.agentId, scope.sessionKey),
 		);
+	if (head && (head.principal_id !== scope.principalId || head.harness !== scope.harness))
+		throw new TranscriptBaseMismatchError();
 	if (row.boundary === "turn" && closed && (row.base_offset > 0 || !head)) throw new TranscriptSessionClosedError();
-	if (
-		(head && (head.principal_id !== scope.principalId || head.harness !== scope.harness)) ||
-		(row.base_offset > 0 && (!head || head.size_bytes !== row.base_offset || head.sha256 !== row.base_sha256))
-	)
+	if (row.base_offset > 0 && (!head || head.size_bytes !== row.base_offset || head.sha256 !== row.base_sha256))
 		throw new TranscriptBaseMismatchError();
 	const fullSize = row.base_offset + row.upload_size;
 	if (!Number.isSafeInteger(fullSize) || fullSize > 256 * 1024 * 1024)
@@ -281,18 +286,16 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 	};
 	const copyChunks = (id: string, generation: number, size: number) =>
 		readChunks(id, generation, size, (bytes) => hash.update(bytes));
-	if (closed && head && row.base_offset === 0) {
-		const parts: Buffer[] = [];
-		readChunks(scope.fileId, row.upload_generation, row.upload_size, (bytes) => parts.push(bytes));
-		const evidence = prepareTypedStatement<{ content: string }>(
+	if ((closed || head?.ever_finalized) && head && row.base_offset === 0) {
+		const proof = prepared.comparison;
+		if (!proof || proof.headUploadId !== head.upload_id || proof.headGeneration !== head.generation)
+			throw new TranscriptBaseMismatchError();
+		const evidence = prepareTypedStatement<{ content_hash: string | null }>(
 			db,
-			"SELECT COALESCE(content,'') AS content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+			"SELECT content_hash FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
 		).get(scope.agentId, scope.sessionKey);
-		const incoming = stripInternalMemoryContext(
-			normalizeSessionTranscript(scope.harness, Buffer.concat(parts).toString("utf8")),
-		);
-		if (!canonicalTranscriptExtends(evidence?.content ?? "", incoming))
-			throw new TranscriptRewriteOnClosedSessionError();
+		if ((evidence?.content_hash ?? null) !== proof.prefixSha256) throw new TranscriptBaseMismatchError();
+		if (proof.result !== "extends") throw new TranscriptRewriteOnClosedSessionError();
 	}
 	const copySnapshot = (id: string, size: number, sha256: string, depth: number): void => {
 		if (depth > 128 || Date.now() > deadline) throw new TranscriptCapturePressureError("transcript_capture_queue_full");
@@ -362,6 +365,7 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		...prepared,
 		source: { ...prepared.source, sizeBytes: fullSize, mtimeMs: version },
 		canonicalBase: Boolean(canonicalBase),
+		preserveFinalizedHistory: Boolean(head?.ever_finalized || closed),
 		...(row.base_offset > 0 && head && !canonicalBase ? { snapshotBaseId: head.upload_id } : {}),
 		sourceSha256: sha256,
 		input: { ...prepared.input, endedAt: row.boundary === "turn" ? null : prepared.input.endedAt },
@@ -377,11 +381,8 @@ export function discardRejectedHookSnapshotInTx(db: WriteDb, prepared: CaptureEn
 		`INSERT OR IGNORE INTO hook_transcript_receipts (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,size_bytes,boundary,base_offset,base_sha256,result_json) SELECT id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,boundary,base_offset,base_sha256,json_object('memoriesSaved',0,'queued',json('false'),'captureFailed',json('true'),'reason',?) FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'sealed'`,
 	).run(reason, ...filter.params);
 	db.prepare(
-		`DELETE FROM hook_transcript_chunks WHERE agent_id = ? AND file_id = ? AND EXISTS (SELECT 1 FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'sealed')`,
-	).run(scope.agentId, scope.fileId, ...filter.params);
-	db.prepare(`DELETE FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'sealed'`).run(
-		...filter.params,
-	);
+		`UPDATE hook_transcript_uploads SET storage_state = 'purging', reserved_bytes = 0, upload_generation = upload_generation + 1, result_json = json_object('memoriesSaved',0,'queued',json('false'),'captureFailed',json('true'),'reason',?) WHERE ${filter.sql} AND storage_state = 'sealed'`,
+	).run(reason, ...filter.params);
 	return true;
 }
 
@@ -429,6 +430,7 @@ export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnque
 			memoriesSaved: 0,
 			queued: Boolean(id),
 			...(prepared.canonicalBase ? { canonicalBase: true } : {}),
+			preserveFinalizedHistory: prepared.preserveFinalizedHistory === true,
 			...(prepared.snapshotBaseId ? { baseUploadId: prepared.snapshotBaseId } : {}),
 			transcriptOffset: prepared.source?.sizeBytes,
 			transcriptSha256: prepared.sourceSha256,
