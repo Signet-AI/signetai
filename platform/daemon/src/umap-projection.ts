@@ -395,7 +395,7 @@ function loadProjectionRows(db: ReadDb, query: ProjectionQuery): ProjectionRowsR
 		const totalRow = db.prepare(`SELECT COUNT(*) AS count ${countClause}`).get(...params) as
 			| { count?: number }
 			| undefined;
-		effectiveTotal = totalRow !== undefined && typeof totalRow.count === "number" ? totalRow.count : 0;
+		effectiveTotal = totalRow && typeof totalRow.count === "number" ? totalRow.count : 0;
 
 		if (rawRows.length !== rows.length && !hasMore) {
 			hasMore = offset + trimmedRows.length < effectiveTotal;

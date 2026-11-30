@@ -1070,7 +1070,7 @@ async function doReindex(agentId?: string): Promise<void> {
 				const row = db
 					.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_artifacts'`)
 					.get();
-				return row !== undefined;
+				return Boolean(row);
 			},
 			{ siteToken: "db:memory.reindex.schema" },
 		);

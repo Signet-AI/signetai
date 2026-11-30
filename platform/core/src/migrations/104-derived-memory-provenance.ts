@@ -1,7 +1,7 @@
 import type { MigrationDb } from "./contract";
 
 function tableExists(db: MigrationDb, table: string): boolean {
-	return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined;
+	return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table));
 }
 
 function hasColumn(db: MigrationDb, table: string, column: string): boolean {

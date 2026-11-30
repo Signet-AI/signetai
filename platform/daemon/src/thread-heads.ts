@@ -30,7 +30,7 @@ export function deriveThreadKey(input: {
 	readonly harness: string | null;
 }): string {
 	const project = input.project?.trim();
-	let sourceRef = input.sourceRef?.trim();
+	const sourceRef = input.sourceRef?.trim();
 	const sessionKey = input.sessionKey?.trim();
 	const harness = input.harness?.trim();
 
@@ -59,7 +59,7 @@ export function deriveThreadLabel(input: {
 	readonly harness: string | null;
 }): string {
 	const project = projectTag(input.project);
-	let sourceRef = input.sourceRef?.trim();
+	const sourceRef = input.sourceRef?.trim();
 	const sessionKey = input.sessionKey?.trim();
 	const harness = input.harness?.trim();
 
@@ -89,7 +89,7 @@ export function summarizeThreadContent(content: string, limit = 240): string {
 
 function hasThreadHeadsTable(db: Pick<Database | WriteDb, "prepare">): boolean {
 	const row = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_thread_heads'`).get();
-	return row !== undefined;
+	return Boolean(row);
 }
 
 export function upsertThreadHead(db: Pick<Database | WriteDb, "prepare">, seed: ThreadHeadSeed): void {

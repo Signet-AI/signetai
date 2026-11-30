@@ -1577,7 +1577,7 @@ function verifyMigrationArtifacts(writeConn: SqliteDatabase, auditHighWaterMark:
 				const row = writeConn
 					.prepare("SELECT 1 AS present FROM sqlite_schema WHERE type = ? AND name = ? LIMIT 1")
 					.get(type, name);
-				if (row === undefined) missing.push(`${type} ${name} (migration ${migration.version})`);
+				if (!row) missing.push(`${type} ${name} (migration ${migration.version})`);
 			}
 		}
 		for (const column of migration.artifacts?.columns ?? []) {
@@ -1900,7 +1900,7 @@ function activeVecTables(db: SqliteWriteSurface): { readonly table: string; read
 	const table = activeVectorProjectionTable(db);
 	try {
 		const rowids = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(`${table}_rowids`);
-		return { table, idTable: rowids === undefined ? table : `${table}_rowids` };
+		return { table, idTable: rowids ? `${table}_rowids` : table };
 	} catch {
 		return { table, idTable: table };
 	}
@@ -1909,7 +1909,7 @@ function activeVecTables(db: SqliteWriteSurface): { readonly table: string; read
 function hasMissingVecEmbeddings(db: SqliteWriteSurface, expectedDimensions: number): boolean {
 	try {
 		const targetTable = activeVecTables(db).idTable;
-		return (
+		return Boolean(
 			db
 				.prepare(
 					`SELECT 1 FROM embeddings e
@@ -1917,7 +1917,7 @@ function hasMissingVecEmbeddings(db: SqliteWriteSurface, expectedDimensions: num
 					 LEFT JOIN vec_embeddings_quarantine q ON q.rowid = e.id
 					 WHERE ${missingCompartmentVectorSql(db, targetTable, "e")} AND q.rowid IS NULL AND e.dimensions = ? LIMIT 1`,
 				)
-				.get(expectedDimensions) !== undefined
+				.get(expectedDimensions),
 		);
 	} catch {
 		return false;

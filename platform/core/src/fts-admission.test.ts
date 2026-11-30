@@ -133,6 +133,101 @@ for (const base of FTS_BASES)
 		}
 	});
 
+function prepareAgentFence(raw: Database, job: string, agent: string): number[] {
+	raw
+		.prepare("INSERT INTO org_jobs VALUES(?,'classify-preparing','pending',?)")
+		.run(job, JSON.stringify({ id: `cls-${job}`, target: { kind: "agent", id: agent, agentId: agent } }));
+	const work: number[] = [];
+	for (let turn = 0; turn < 100; turn++) {
+		const result = prepareFtsAdmissionFenceInTx(raw, job, 100, performance.now() + 1000);
+		work.push(result.updated);
+		if (result.prepared) return work;
+	}
+	throw new Error("fence did not prepare");
+}
+
+function drainAdmission(raw: Database): void {
+	for (const base of FTS_BASES) {
+		let ready = false;
+		for (let turn = 0; turn < 100 && !ready; turn++) ready = repairFtsAdmissionStepInTx(raw, base).phase === "ready";
+		expect(ready).toBe(true);
+	}
+}
+
+test("another agent's writes during a prepared fence retain unique keyword results", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha one','alice','global'),('B1','alpha bob','bob','private')",
+		).run();
+		prepareAgentFence(raw, "bob-job", "bob");
+		db.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES('A2','alpha two','alice','global')").run();
+		db.prepare("UPDATE memories SET content='alpha one edited' WHERE id='A1'").run();
+		publishFtsAdmissionFenceInTx(raw, "bob-job");
+		for (const drained of [false, true]) {
+			if (drained) drainAdmission(raw);
+			expect(
+				keywordSearch(raw, "alpha", 20, scope)
+					.map((row) => row.id)
+					.sort(),
+			).toEqual(["A1", "A2"]);
+			expect(keywordSearch(raw, "edited", 20, scope).map((row) => row.id)).toEqual(["A1"]);
+			expect(
+				keywordSearch(raw, "alpha", 20, { ...scope, reach: { kind: "own", agentId: "bob" } }).map((row) => row.id),
+			).toEqual(["B1"]);
+		}
+	} finally {
+		raw.close();
+	}
+});
+
+test("opening a writer repairs duplicate live partitions persisted by an earlier owner", () => {
+	const dir = mkdtempSync(join(tmpdir(), "fts-duplicate-"));
+	const path = join(dir, "index.db");
+	const { raw, db } = fixture(path);
+	try {
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha alice','alice','global'),('B1','alpha bob','bob','private')",
+		).run();
+		const before = keywordSearch(raw, "alpha", 20, scope);
+		raw.exec(
+			"INSERT INTO fts_shard_keys(base,generation,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count) SELECT base,generation+1,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count FROM fts_shard_keys WHERE agent_id='alice';UPDATE fts_shard_repairs SET active_generation=active_generation+1,last_generation=last_generation+1 WHERE base='memories_fts'",
+		);
+		const key = raw.prepare<{ id: number }, []>("SELECT max(id) id FROM fts_shard_keys").get();
+		if (!key) throw new Error("missing duplicate fixture key");
+		raw.exec(
+			`CREATE VIRTUAL TABLE memories_fts__admission_${key.id} USING fts5(content,tokenize='porter unicode61');INSERT INTO memories_fts__admission_${key.id}(rowid,content) SELECT rowid,content FROM memories WHERE agent_id='alice';INSERT INTO fts_shard_members SELECT base,generation,rowid,${key.id} FROM fts_shard_members WHERE partition_id IN (SELECT id FROM fts_shard_keys WHERE agent_id='alice' AND id!=${key.id})`.replace(
+				"SELECT base,generation,rowid,",
+				"SELECT base,generation+1,rowid,",
+			),
+		);
+		expect(keywordSearch(raw, "alpha", 20, scope)).toHaveLength(2);
+		raw.close();
+		const reopened = new Database(path);
+		try {
+			withFtsAdmissionWrites(reopened);
+			expect(hasPendingFtsAdmissionRepair(reopened, "memories_fts")).toBe(true);
+			reopened.exec("BEGIN");
+			expect(repairFtsAdmissionStepInTx(reopened, "memories_fts", 1).updated).toBeLessThanOrEqual(1);
+			reopened.exec("ROLLBACK");
+			drainAdmission(reopened);
+			expect(keywordSearch(reopened, "alpha", 20, scope)).toEqual(before);
+			expect(
+				reopened
+					.query(
+						"SELECT m.rowid FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE k.retired_generation IS NULL GROUP BY m.base,m.rowid HAVING count(*)>1",
+					)
+					.all(),
+			).toEqual([]);
+		} finally {
+			reopened.close();
+		}
+	} finally {
+		raw.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("the core keyword entry point uses read-admission shards", () => {
 	const { raw, db } = fixture();
 	try {

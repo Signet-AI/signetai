@@ -39,6 +39,13 @@ table must reinstall these triggers. The pending-job lookup they evaluate per ro
 must stay on `idx_org_jobs_classification_target`; a scan of `org_jobs` makes
 every write cost grow with the classification queue.
 
+On writer open, the same core owner schedules an indexed, bounded scan for rows
+with multiple published memberships left by the old SQLite null-miss bug. The
+repair worker journals those rows and reconstructs their membership from evidence;
+it never chooses one conflicting partition as authority. Its connection-local SQL
+cursor rolls back with the repair transaction and restarts on owner restart.
+Classification fences do not run this cross-agent maintenance scan.
+
 Each `fts_shard_keys` row owns a virtual table named `<base>__admission_<id>`,
 and key ids are reused once the highest key is gone. Removing keys outside
 `purgeFtsAgentPartitionsInTx` (owned by `platform/core/src/compartment-shards.ts`)

@@ -436,7 +436,7 @@ export function executeMemoryHead(
 				.get(agentId, head.revision),
 		);
 	if (request.action === "publish") {
-		if (publicationPending && head !== undefined) {
+		if (publicationPending && head) {
 			try {
 				publish(db, root, agentId, head);
 			} catch (error) {
