@@ -539,3 +539,70 @@ test("A18 nonunique embedding stores preserve equal rows for the same parent", (
 		expect(db.prepare(`SELECT count(*) n FROM ${table} WHERE source_id='m'`).get()).toEqual({ n: 2 });
 	db.close();
 });
+
+test("at-rest narrowing supersede repair resumes from its marker and never starts in local mode", async () => {
+	const db = currentClassificationFixture();
+	try {
+		const recover = () => executeClassification(db, { op: "recover" });
+		db.exec("UPDATE organization SET claimed_at=NULL WHERE id=1");
+		expect(recover()).toEqual({ jobs: [], nextCursor: null });
+		expect(db.prepare("SELECT COUNT(*) AS n FROM org_jobs WHERE kind='supersede-audience-repair'").get()).toEqual({
+			n: 0,
+		});
+		db.exec(
+			"UPDATE organization SET claimed_at='now' WHERE id=1;INSERT INTO classifications(id,name) VALUES('cls_repair','Repair')",
+		);
+		const compartment = shards.compartmentFor(db, ["cls_repair"]);
+		const insert = db.prepare(
+			"INSERT INTO memories(rowid,id,content,agent_id,visibility,project,compartment_id,superseded_by,superseded_reason,created_at,updated_at) VALUES(?,?,?,'default','private','atlas',?,?,?,'now','now')",
+		);
+		insert.run(4000, "hidden", "Hidden superseder", compartment, null, null);
+		insert.run(4005, "early", "Early predecessor", null, "hidden", "pre-upgrade");
+		insert.run(9000, "late", "Late predecessor", null, "hidden", "pre-upgrade");
+		insert.run(9001, "covered", "Covered predecessor", compartment, "hidden", "same audience");
+		expect(recover()).toEqual({ jobs: ["job_supersede_audience_repair"], nextCursor: null });
+		db.prepare("UPDATE org_jobs SET progress_json=? WHERE id='job_supersede_audience_repair'").run(
+			JSON.stringify({ table: 0, rowid: 6000, updated: 0 }),
+		);
+		await executeClassificationJob("job_supersede_audience_repair", async (request) =>
+			executeClassification(db, request),
+		);
+		expect(
+			db
+				.prepare(
+					"SELECT id,superseded_by,superseded_reason FROM memories WHERE id IN ('early','late','covered') ORDER BY rowid",
+				)
+				.all(),
+		).toEqual([
+			{ id: "early", superseded_by: "hidden", superseded_reason: "pre-upgrade" },
+			{ id: "late", superseded_by: null, superseded_reason: null },
+			{ id: "covered", superseded_by: "hidden", superseded_reason: "same audience" },
+		]);
+		const records = db
+			.prepare("SELECT id,event,reason,metadata,compartment_id FROM memory_history WHERE memory_id='hidden'")
+			.all();
+		expect(records).toEqual([
+			{
+				id: expect.stringMatching(/^supersede_detached:[0-9a-f]{64}:/),
+				event: "supersede_detached",
+				reason: "repair",
+				metadata: JSON.stringify({ supersedes: "late", supersededAt: null, supersededReason: "pre-upgrade" }),
+				compartment_id: compartment,
+			},
+		]);
+		expect(
+			JSON.parse(
+				String(
+					db
+						.prepare(
+							"SELECT progress_json FROM org_jobs WHERE id='job_supersede_audience_repair' AND status='complete'",
+						)
+						.get()?.progress_json,
+				),
+			).updated,
+		).toBe(1);
+		expect(recover()).toEqual({ jobs: [], nextCursor: null });
+	} finally {
+		db.close();
+	}
+});

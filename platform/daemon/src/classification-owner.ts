@@ -629,6 +629,8 @@ function publishCompartment(db: MigrationDb, item: ContentRow, compartment: numb
 }
 const SUPERSEDE_DETACHED = "supersede_detached";
 const SUPERSEDE_RESTORED = "supersede_restored";
+const SUPERSEDE_REPAIR_JOB = "job_supersede_audience_repair";
+const SUPERSEDE_REPAIR_WINDOW = 1024;
 interface SupersedeLink {
 	readonly id: string;
 	readonly superseded_by: string | null;
@@ -752,6 +754,46 @@ export function reconcileSupersedeAudienceInTx(db: MigrationDb, memoryId: string
 		if (parsed.success) predecessors.add(parsed.data.supersedes);
 	}
 	for (const predecessorId of predecessors) restoreSupersedeLinkInTx(db, predecessorId, cause);
+}
+function ensureSupersedeAudienceRepair(db: MigrationDb): void {
+	if (!organizationClaimed(db)) return;
+	db.prepare(
+		"INSERT OR IGNORE INTO org_jobs(id,kind,status,params_json,progress_json,created_at) VALUES(?,'supersede-audience-repair','pending','{}',?,?)",
+	).run(SUPERSEDE_REPAIR_JOB, JSON.stringify({ table: 0, rowid: 0, updated: 0 }), new Date().toISOString());
+}
+function repairSupersedeAudience(db: MigrationDb, jobId: string, deadline: number): { status: "complete" | "running" } {
+	return transaction(db, () => {
+		const job = db
+			.prepare("SELECT status,progress_json FROM org_jobs WHERE id=? AND kind='supersede-audience-repair'")
+			.get(jobId);
+		if (!job) throw new Error("job_not_pending");
+		if (job.status === "complete") return { status: "complete" as const };
+		if (job.status !== "pending" && job.status !== "running") throw new Error("job_not_pending");
+		let progress = cursorSchema.parse(JSON.parse(String(job.progress_json)));
+		const last = db.prepare("SELECT COALESCE(MAX(rowid),0) AS last FROM memories").get();
+		const end = typeof last?.last === "number" ? last.last : 0;
+		do {
+			const links = db
+				.prepare(
+					`SELECT p.id,p.superseded_by,p.superseded_at,p.superseded_reason FROM memories p JOIN memories s ON s.id=p.superseded_by WHERE p.rowid>? AND p.rowid<=? AND NOT ${readAudienceCoversSql("p", "s")} ORDER BY p.rowid`,
+				)
+				.all(progress.rowid, progress.rowid + SUPERSEDE_REPAIR_WINDOW);
+			for (const row of links) detachSupersedeLinkInTx(db, supersedeLinkSchema.parse(row), "repair");
+			progress = { ...progress, updated: progress.updated + links.length };
+			progress = { ...progress, rowid: progress.rowid + SUPERSEDE_REPAIR_WINDOW };
+		} while (progress.rowid < end && performance.now() < deadline);
+		const done = progress.rowid >= end;
+		db.prepare(
+			"UPDATE org_jobs SET status=?,progress_json=?,started_at=COALESCE(started_at,?),finished_at=? WHERE id=?",
+		).run(
+			done ? "complete" : "running",
+			JSON.stringify(progress),
+			new Date().toISOString(),
+			done ? new Date().toISOString() : null,
+			jobId,
+		);
+		return { status: done ? ("complete" as const) : ("running" as const) };
+	});
 }
 const CLASSIFICATION_TURN_ROWS = 1024;
 const CLASSIFICATION_TURN_MS = 20;
@@ -1722,7 +1764,7 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 		return transaction(db, () => {
 			const job = db
 				.prepare(
-					"SELECT kind,status,progress_json,params_json FROM org_jobs WHERE id=? AND kind IN ('classify','unclassify','classify-preparing','classify-cancelling','recompute')",
+					"SELECT kind,status,progress_json,params_json FROM org_jobs WHERE id=? AND kind IN ('classify','unclassify','classify-preparing','classify-cancelling','recompute','supersede-audience-repair')",
 				)
 				.get(request.jobId);
 			if (!job) throw new Error("not_found");
@@ -1743,7 +1785,7 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 				failed ? new Date().toISOString() : null,
 				request.jobId,
 			);
-			if (failed && job.kind !== "recompute") {
+			if (failed && job.kind !== "recompute" && job.kind !== "supersede-audience-repair") {
 				const params = enqueuedSchema.parse(JSON.parse(String(job.params_json)));
 				audit(
 					db,
@@ -1758,9 +1800,10 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 			return { status: failed ? "failed" : "running", failures: progress.failures };
 		});
 	if (request.op === "recover") {
+		if (request.cursor === undefined) ensureSupersedeAudienceRepair(db);
 		const jobs = db
 			.prepare(
-				"SELECT id FROM org_jobs WHERE kind IN ('classify','unclassify','classify-preparing','classify-cancelling','recompute') AND status IN ('pending','running') AND id>? ORDER BY id LIMIT 100",
+				"SELECT id FROM org_jobs WHERE kind IN ('classify','unclassify','classify-preparing','classify-cancelling','recompute','supersede-audience-repair') AND status IN ('pending','running') AND id>? ORDER BY id LIMIT 100",
 			)
 			.all(request.cursor ?? "")
 			.flatMap((row) => (typeof row.id === "string" ? [row.id] : []));
@@ -1919,6 +1962,8 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 		});
 	if (request.op === "execute") {
 		try {
+			if (db.prepare("SELECT 1 FROM org_jobs WHERE id=? AND kind='supersede-audience-repair'").get(request.jobId))
+				return repairSupersedeAudience(db, request.jobId, performance.now() + CLASSIFICATION_TURN_MS);
 			const repair = db.prepare("SELECT * FROM org_jobs WHERE id=? AND kind='recompute'").get(request.jobId);
 			if (repair)
 				return transaction(db, () => {

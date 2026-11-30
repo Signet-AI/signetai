@@ -2,7 +2,11 @@ import { auditAuthoredWriteInTx, requireWriteAuthor, type WriteAuthor } from "./
 import { prepareTypedStatement, type WriteDb } from "./db-accessor";
 import { dreamingPassPartitionInDb, assertDreamingMutationLabelInDb } from "./classification-owner";
 import { compartmentForWrite, readScopeSql, type ReadScope } from "@signet/core";
-import { classificationVisibilityInDb, supersedeAudienceCoversInDb } from "./classification-owner";
+import {
+	classificationVisibilityInDb,
+	detachNarrowingSupersedeLinkInTx,
+	supersedeAudienceCoversInDb,
+} from "./classification-owner";
 import {
 	evidenceCompartmentInTx,
 	memoryWriteDedupeSql,
@@ -759,6 +763,7 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 		  }
 		| undefined;
 	if (!existing) return { status: "not_found", memoryId: input.memoryId };
+	const currentSupersededBy = detachNarrowingSupersedeLinkInTx(db, existing.id, "supersede");
 	const selectTarget = () =>
 		db
 			.prepare(
@@ -785,22 +790,22 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 	if (existing.is_deleted === 1) {
 		return { status: "deleted", memoryId: input.memoryId, currentVersion: existing.version };
 	}
-	if (existing.superseded_by === input.supersededBy) {
+	if (currentSupersededBy === input.supersededBy) {
 		return {
 			status: "already_superseded",
 			memoryId: input.memoryId,
 			supersededBy: input.supersededBy,
 			currentVersion: existing.version,
-			currentSupersededBy: existing.superseded_by,
+			currentSupersededBy,
 		};
 	}
-	if (existing.superseded_by !== null && existing.superseded_by !== input.supersededBy) {
+	if (currentSupersededBy !== null) {
 		return {
 			status: "already_superseded_by_other",
 			memoryId: input.memoryId,
-			supersededBy: existing.superseded_by,
+			supersededBy: currentSupersededBy,
 			currentVersion: existing.version,
-			currentSupersededBy: existing.superseded_by,
+			currentSupersededBy,
 		};
 	}
 
@@ -842,7 +847,7 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 		reason: input.reason ?? "superseded",
 		metadata: JSON.stringify({
 			supersededBy: input.supersededBy,
-			previousSupersededBy: existing.superseded_by ?? null,
+			previousSupersededBy: currentSupersededBy,
 		}),
 		createdAt: input.changedAt,
 		author: input.ctx?.author,
@@ -859,7 +864,7 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 		supersededBy: input.supersededBy,
 		currentVersion: existing.version,
 		newVersion: existing.version + 1,
-		currentSupersededBy: existing.superseded_by,
+		currentSupersededBy,
 	};
 }
 export function txRecoverMemory(db: WriteDb, input: RecoverMemoryTxInput): RecoverMemoryTxResult {

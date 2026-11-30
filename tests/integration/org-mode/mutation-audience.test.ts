@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { OrgDaemon } from "./daemon";
 import { Fixture } from "./fixture";
-import { record, request, success, text, type Credential } from "./http";
+import { record, request, success, text, until, type Credential } from "./http";
 
 for (const verb of ["patch", "delete", "modify", "recover"] as const) {
 	test(`non-audience ${verb} treats HR evidence as absent`, async () => {
@@ -448,6 +448,18 @@ async function supersedeWorld(withHidden: boolean): Promise<SupersedeWorld> {
 				});
 				refusals.push({ status: refused.status, body: JSON.parse(refused.raw) });
 			}
+			await daemon.stop();
+			const db = new Database(join(daemon.workspace, "data/signet.db"));
+			try {
+				const link = db.query(
+					"UPDATE memories SET superseded_by=?,superseded_at='2026-01-01T00:00:00.000Z',superseded_reason='pre-upgrade link' WHERE id=?",
+				);
+				for (const id of [routeId, rememberId, repairId]) link.run(hiddenId, id);
+				db.query("DELETE FROM org_jobs WHERE kind='supersede-audience-repair'").run();
+			} finally {
+				db.close();
+			}
+			await daemon.start();
 		}
 		const probes = {
 			route: await rawProbe(daemon.origin, alice.session, {
@@ -470,11 +482,29 @@ async function supersedeWorld(withHidden: boolean): Promise<SupersedeWorld> {
 		};
 		const created = record(JSON.parse(probes.remember.raw)).id;
 		if (typeof created === "string") names.set(created, "<created>");
-		if (hiddenId)
-			carolRecords = (await supersedeRecords(daemon.origin, carol.session, hiddenId)).map((row) => ({
+		if (hiddenId) {
+			const hidden = hiddenId;
+			await until(
+				async () => (await supersededBy(daemon.origin, carol.session, repairId)) === null,
+				"at-rest narrowing supersede repair",
+				60_000,
+			);
+			carolRecords = (await supersedeRecords(daemon.origin, carol.session, hidden)).map((row) => ({
 				...row,
 				supersedes: names.get(String(row.supersedes)),
 			}));
+			expect((await request(daemon.origin, `/api/memory/${hidden}/history`, alice.session)).status).toBe(404);
+			await daemon.stop();
+			const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+			try {
+				expect(db.query("SELECT status FROM org_jobs WHERE kind='supersede-audience-repair'").all()).toEqual([
+					{ status: "complete" },
+				]);
+				expect(db.query("SELECT COUNT(*) AS n FROM memories WHERE superseded_by=?").get(hidden)).toEqual({ n: 0 });
+			} finally {
+				db.close();
+			}
+		}
 		const normalize = (raw: string) => [...names].reduce((value, [id, name]) => value.replaceAll(id, name), raw);
 		return {
 			refusals,
@@ -503,7 +533,14 @@ test("supersede responses are byte-identical with and without a formerly hidden 
 	expect(control.probes.route?.status).toBe(200);
 	expect(control.probes.remember?.status).toBe(200);
 	expect(hidden.probes).toEqual(control.probes);
-	expect(hidden.carolRecords).toEqual([]);
+	expect(hidden.carolRecords).toEqual(
+		expect.arrayContaining([
+			{ event: "supersede_detached", reason: "repair", supersedes: "<repair>" },
+			expect.objectContaining({ event: "supersede_detached", supersedes: "<route>" }),
+			expect.objectContaining({ event: "supersede_detached", supersedes: "<remember>" }),
+		]),
+	);
+	expect(hidden.carolRecords).toHaveLength(3);
 }, 360_000);
 
 test("remember refuses a superseder that is narrower than its predecessor", async () => {
