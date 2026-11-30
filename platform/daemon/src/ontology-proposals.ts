@@ -1253,7 +1253,7 @@ function supersedeAttributeMemoryInTx(
 	const result = txSupersedeMemory(db, {
 		memoryId: input.memoryId,
 		supersededBy: input.replacementMemoryId,
-		ctx: { passId: input.proposal.dreaming_pass_id ?? undefined },
+		ctx: { readScope: "internal", passId: input.proposal.dreaming_pass_id ?? undefined },
 		reason: input.proposal.rationale || null,
 		changedBy: input.actor,
 		changedAt: now(),
@@ -1281,7 +1281,7 @@ function archiveAttributeMemoryInTx(
 	const result = txForgetMemory(db, {
 		memoryId,
 		reason: proposal.rationale || "Semantic claim archived",
-		ctx: { passId: proposal.dreaming_pass_id ?? undefined },
+		ctx: { readScope: "internal", passId: proposal.dreaming_pass_id ?? undefined },
 		changedBy: actor,
 		changedAt: now(),
 		force,

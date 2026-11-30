@@ -741,7 +741,7 @@ export function deleteSessionTranscriptInTx(
 							preservePinnedDerived: true,
 							changedBy: input.changedBy,
 							changedAt: row.watermark,
-							ctx: { actorType: "operator" },
+							ctx: { readScope: "internal", actorType: "operator" },
 						});
 			if (result.status === "pinned_requires_force") throw new Error("Pinned memory changed during deletion");
 			add("embeddings", purgeMemoryEmbeddingsInTx(db, memory.id, input.readScope));

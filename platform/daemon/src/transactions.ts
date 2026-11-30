@@ -1,4 +1,3 @@
-import { organizationClaimedInDb } from "./auth/organization-store";
 import { auditAuthoredWriteInTx, requireWriteAuthor, type WriteAuthor } from "./auth/audit-owner";
 import { prepareTypedStatement, type WriteDb } from "./db-accessor";
 import { dreamingPassPartitionInDb, assertDreamingMutationLabelInDb } from "./classification-owner";
@@ -68,7 +67,7 @@ export interface ModifyMemoryPatch {
 }
 
 export interface MutationContext {
-	readonly readScope?: ReadScope;
+	readonly readScope: ReadScope | "internal";
 	passId?: string;
 	author?: WriteAuthor;
 	actorType?: string;
@@ -118,7 +117,7 @@ export interface ForgetMemoryTxInput {
 	changedAt: string;
 	force: boolean;
 	ifVersion?: number;
-	ctx?: MutationContext;
+	ctx: MutationContext;
 }
 
 export type ForgetMemoryTxStatus =
@@ -143,7 +142,7 @@ export interface RecoverMemoryTxInput {
 	changedAt: string;
 	retentionWindowMs: number;
 	ifVersion?: number;
-	ctx?: MutationContext;
+	ctx: MutationContext;
 }
 
 export type RecoverMemoryTxStatus =
@@ -166,7 +165,7 @@ export interface SupersedeMemoryTxInput {
 	reason: string | null;
 	changedBy: string;
 	changedAt: string;
-	ctx?: MutationContext;
+	ctx: MutationContext;
 }
 
 export type SupersedeMemoryTxStatus =
@@ -345,20 +344,19 @@ export function txIngestEnvelope(db: WriteDb, mem: IngestEnvelope): string {
 	auditAuthoredWriteInTx(db, mem.author, "memory.created", "memory", mem.id, mem.agentId);
 	return mem.id;
 }
-function mutationReadPredicate(db: WriteDb, ctx: MutationContext | undefined) {
-	if (!ctx?.readScope) {
-		return { sql: ctx?.author?.userId && organizationClaimedInDb(db) ? " AND 0" : "", args: [] };
-	}
-	const userId = ctx.author?.userId;
+function mutationReadPredicate(db: WriteDb, readScope: ReadScope | "internal", author?: WriteAuthor) {
+	if (readScope === "internal") return { sql: "", args: [] };
+	if (!readScope) throw new Error("Mutation read scope is required");
+	const userId = author?.userId;
 	const scope =
-		ctx.readScope.organizationMode && userId
-			? { ...ctx.readScope, ...classificationVisibilityInDb(db, { userId, groupIds: [], local: false }) }
-			: ctx.readScope;
+		readScope.organizationMode && userId
+			? { ...readScope, ...classificationVisibilityInDb(db, { userId, groupIds: [], local: false }) }
+			: readScope;
 	return readScopeSql("memories", scope);
 }
 
 export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyMemoryTxResult {
-	const access = mutationReadPredicate(db, input.ctx);
+	const access = mutationReadPredicate(db, input.ctx.readScope, input.ctx.author);
 	const author = requireWriteAuthor(input.ctx?.author);
 	const existing = db
 		.prepare(
@@ -613,7 +611,7 @@ export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyM
 	};
 }
 export function txForgetMemory(db: WriteDb, input: ForgetMemoryTxInput): ForgetMemoryTxResult {
-	const access = mutationReadPredicate(db, input.ctx);
+	const access = mutationReadPredicate(db, input.ctx.readScope, input.ctx.author);
 	const existing = db
 		.prepare(
 			`SELECT id, content, pinned, version, is_deleted, agent_id
@@ -736,7 +734,7 @@ function normalizeMemoryScope(row: {
 }
 
 export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): SupersedeMemoryTxResult {
-	const access = mutationReadPredicate(db, input.ctx);
+	const access = mutationReadPredicate(db, input.ctx.readScope, input.ctx.author);
 	if (!access.sql && input.memoryId === input.supersededBy) {
 		return { status: "self_supersede", memoryId: input.memoryId, supersededBy: input.supersededBy };
 	}
@@ -862,7 +860,7 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 	};
 }
 export function txRecoverMemory(db: WriteDb, input: RecoverMemoryTxInput): RecoverMemoryTxResult {
-	const access = mutationReadPredicate(db, input.ctx);
+	const access = mutationReadPredicate(db, input.ctx.readScope, input.ctx.author);
 	const existing = prepareTypedStatement<{
 		id: string;
 		content: string;

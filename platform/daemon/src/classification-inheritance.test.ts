@@ -148,7 +148,7 @@ test("A14 embedding hashes coexist for separate classified evidence parents", ()
 				reason: "edit",
 				changedBy: "alice",
 				changedAt: "now",
-				ctx: { author: { userId: "alice", credential: "session:alice" } },
+				ctx: { readScope: "internal", author: { userId: "alice", credential: "session:alice" } },
 			}),
 		)(),
 	).toMatchObject({ status: "updated" });
@@ -236,7 +236,7 @@ test("modifying a classified memory labels the replacement embedding before its 
 	expect(
 		db.transaction(() =>
 			txModifyMemory(db, {
-				ctx: { author: { userId: "alice", credential: "session:alice" } },
+				ctx: { readScope: "internal", author: { userId: "alice", credential: "session:alice" } },
 				memoryId: "m",
 				patch: { content: "updated secret", contentHash: "updated-hash" },
 				reason: "edit",
