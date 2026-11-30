@@ -351,6 +351,12 @@ export async function validateSessionControl(
 	if (!key || !shouldEnforceAuthScope(c)) return undefined;
 	const stored = await getStoredSessionTranscriptInfoStrictAsync(key, agentId);
 	if (stored) {
+		if (
+			projectLimited &&
+			stored.project === null &&
+			(stored.content.trim().length > 0 || options.project === undefined)
+		)
+			return "project_not_permitted";
 		const projectError = resolveScopedProject(c, stored.project ?? undefined).error;
 		if (projectError) return projectError;
 		if (
