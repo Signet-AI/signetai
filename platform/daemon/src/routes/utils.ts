@@ -358,10 +358,20 @@ export async function validateSessionControl(
 	const key = parseOptionalString(sessionKey);
 	const projectLimited =
 		c.get("auth")?.claims?.scope.project || (c.get("organization") && c.get("principal")?.allowedProjects !== null);
-	if (!key || !shouldEnforceAuthScope(c) || !projectLimited) return undefined;
+	if (!key || !shouldEnforceAuthScope(c)) return undefined;
 	const stored = await getStoredSessionTranscriptInfoStrictAsync(key, agentId);
-	if (stored) return stored.project ? resolveScopedProject(c, stored.project).error : undefined;
-	if (getAgentPresenceForSession(key) || !hasSession(key, agentId)) return undefined;
+	if (stored) {
+		const projectError = resolveScopedProject(c, stored.project ?? undefined).error;
+		if (projectError) return projectError;
+		if (
+			options.project !== undefined &&
+			stored.project !== options.project &&
+			(stored.project !== null || stored.content.trim().length > 0)
+		)
+			return `${options.context} project does not match the stored session`;
+		return undefined;
+	}
+	if (!projectLimited || getAgentPresenceForSession(key) || !hasSession(key, agentId)) return undefined;
 	return `${options.context} project cannot be verified`;
 }
 

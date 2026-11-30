@@ -116,6 +116,8 @@ The `single` agent model stores default writes in the organization agent. Admini
 
 Connector keys bind an agent. A different agent in a request body, query, session key, or `x-signet-agent-id` is rejected, not silently substituted. Conflicting request aliases return `400 agent_conflict`. The daemon records the user from the credential, not a submitted author or actor header. The `x-signet-agent-id` response header on memory capture reports the agent actually used.
 
+Hook session operations check the agent-scoped stored session and its project, including after a daemon restart. A supplied project cannot replace an existing session's assigned project. Project-limited credentials cannot stop, clear, remember into, or finalize another project's session; an ended session returns the same denial as an open one.
+
 ## Authentication freshness
 
 Signet reuses validated identity metadata in bounded process memory. Role and group changes, deactivation, credential rotation or revocation, and ancestry changes invalidate that metadata before the mutation is acknowledged. They take effect on the next request, without a revocation TTL. Expiration is still checked against the current clock. An owner restart invalidates earlier entries, and an unavailable owner cannot authorize requests from cached metadata. Memory visibility and classification checks are never served from this cache.
@@ -245,7 +247,7 @@ signet --local org remote-features allow git.sync
 signet --local org remote-features deny git.sync
 ```
 
-Changes take effect immediately and survive a restart. Invalid or unsafe `remote-host-features.json` disables every remote feature without preventing boot; `/health` reports `remoteFeatures: invalid(reason)`. Local mode ignores this file. Only the private socket can change the policy. Organization administrators can inspect it remotely, and the dashboard's organization health view shows it read-only, with a reminder to change it on the server. Using an allowed feature remotely requires an unrestricted administrator session. Direct API keys and agent- or project-bound sessions cannot use workspace-global host features. Key-derived sessions retain their key's permission and binding ceilings; an unbound administrator session can use allowed features. It does not elevate a member or bypass classification. Remote feature calls appear in the organization audit log.
+Changes take effect immediately and survive a restart. Invalid or unsafe `remote-host-features.json` disables every remote feature without preventing boot; `/health` reports `remoteFeatures: invalid(reason)`. Local mode ignores this file. Only the private socket can change the policy. Organization administrators can inspect it remotely, and the dashboard's organization health view shows it read-only, with a reminder to change it on the server. Using an allowed feature remotely requires an unrestricted human administrator's device or SSO session with the `admin` permission. Direct API keys, all key-derived sessions (including unbound administrator keys), and agent- or project-bound sessions receive `403 host_operation_local_only` for workspace-global host features. It does not elevate a member or bypass classification. Remote feature calls appear in the organization audit log.
 
 Features are grouped by capability:
 

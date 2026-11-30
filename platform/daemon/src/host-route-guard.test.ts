@@ -162,7 +162,7 @@ test("enabled host features require an unrestricted administrator session", asyn
 		[{ credential: { kind: "api_key", id: "fixture" } }, 403],
 		[{ sourceKeyId: "derived-key", boundAgentId: "agent-fixture" }, 403],
 		[{ sourceKeyId: "derived-key", allowedProjects: ["only-project"] }, 403],
-		[{ sourceKeyId: "derived-key" }, 200],
+		[{ sourceKeyId: "derived-key" }, 403],
 	];
 	replaceRemoteHostFeatures(["git.sync"]);
 	try {
@@ -174,7 +174,9 @@ test("enabled host features require an unrestricted administrator session", asyn
 				return next();
 			});
 			app.get("/", (c) => requireLocalHost(c, "git.sync") ?? c.json({ admitted: true }));
-			expect((await app.request("/")).status, JSON.stringify(binding)).toBe(expected);
+			const response = await app.request("/");
+			expect(response.status, JSON.stringify(binding)).toBe(expected);
+			if (expected === 403) expect(await response.json()).toMatchObject({ reason: "host_operation_local_only" });
 		}
 	} finally {
 		replaceRemoteHostFeatures([]);
