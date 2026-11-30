@@ -181,6 +181,29 @@ agent reads cover non-archived agents, while personal and team agent reads stay
 within the selected agent. Classification audiences and credential project
 bindings apply before candidate ranking and result limits. Unreadable
 compartments do not contribute to the reader's full-text or vector ranking.
+A readable memory stays current for a reader who cannot read its successor.
+Recall and prompt context follow the same rule as memory detail, history, and
+lineage reads; a hidden successor does not suppress its predecessor.
+
+### Supersede audiences
+
+A supersede link may only point to a memory that every reader of the
+superseded memory can also read: the same agent and project, visibility at
+least as broad, and no classification the superseded memory lacks.
+`POST /api/memories/:id/supersede` and `POST /api/memory/remember` with
+`supersedes` refuse a narrower successor with HTTP 409 and
+`status: "supersede_narrows_audience"`. The caller can read both memories, so
+the refusal reveals nothing hidden.
+
+When classification makes an existing successor narrower than its predecessor,
+the same owner transaction detaches the link. The predecessor becomes current
+again for every reader and its evidence is unchanged. A `supersede_detached`
+history event on the successor records the predecessor and the original
+supersede time and reason; only the successor's audience can read it. When the
+classification is removed, or the predecessor is classified to match, the link
+is restored from that event and a `supersede_restored` event is added. Organization
+databases upgraded with narrowing links detach them in a bounded, resumable
+background repair. Local mode has no classifications and is unaffected.
 
 Session-start and prompt-submit context use that same read access, independently
 of a redirected personal write agent. Generated `MEMORY.md` context is rendered

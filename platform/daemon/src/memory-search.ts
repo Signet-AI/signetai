@@ -37,7 +37,7 @@ import {
 import { parseEmbeddingIndexStateRow, type EmbeddingIndexStateRow } from "./embedding-index-state";
 import {
 	buildMemorySearchFilterClause as buildFilterClause,
-	currentMemorySql,
+	activeMemoryStateSql,
 	dateBoundsSql,
 	hasDateBounds,
 	hasMemoryMetadataFilters,
@@ -94,7 +94,7 @@ import { recordRecallPerformed } from "./recall-telemetry";
 import { type TemporalTimeOptions, hasFreshnessIntent, resolveTemporalRecall } from "./temporal-recall";
 
 export { buildAgentScopeClause } from "./memory-access-scope";
-export { currentMemorySql };
+export { activeMemoryStateSql };
 
 interface ScopeClause {
 	readonly sql: string;
@@ -712,7 +712,7 @@ async function readLexicalFallbackThroughOwner(
 			SELECT m.*
 			FROM memories m
 			WHERE 1 = 1
-			  ${currentMemorySql("m")}
+			  ${activeMemoryStateSql("m")}
 			  ${filter.sql}
 			ORDER BY m.rowid DESC
 			LIMIT ?
@@ -750,7 +750,7 @@ async function authorizeScoredCandidates(
 			`SELECT m.id
 			 FROM memories m
 			 WHERE m.id IN (${placeholders})
-			   ${currentMemorySql("m")}
+			   ${activeMemoryStateSql("m")}
 			   ${filter.sql}`,
 			[...batch, ...filter.args],
 			{
@@ -2126,12 +2126,12 @@ async function buildNativeArtifactRecallHits(
 		const mirroredHashes = new Set<string>();
 		if (candidateHashes.size > 0) {
 			const hashPlaceholders = [...candidateHashes].map(() => "?").join(", ");
-			const mirrorScope = readScopeSql("m", scopes.owned, { visibility: null });
+			const mirrorScope = readScopeSql("m", scopes.owned, { visibility: null, current: true });
 			const mirrorParts = [
 				"SELECT DISTINCT m.content_hash",
 				"FROM memories m",
 				`WHERE 1 = 1${mirrorScope.sql}`,
-				`${currentMemorySql("m")}`,
+				`${activeMemoryStateSql("m")}`,
 				"AND COALESCE(m.visibility, 'global') != 'archived'",
 				"AND m.source_type = 'hermes-memory-write'",
 			];
@@ -3143,7 +3143,7 @@ async function scopedHybridRecall(
 										   ON ea.memory_id = m.id${attribute.sql}
 										  AND ea.status = 'active'
 										 WHERE m.id IN (${placeholders})
-										   ${currentMemorySql("m")}
+										   ${activeMemoryStateSql("m")}
 										   ${filter.sql}
 										 GROUP BY m.id, m.importance`,
 											[...attribute.args, ...missingIds, ...filter.args],
@@ -3785,7 +3785,7 @@ async function scopedHybridRecall(
 								`WITH wanted(id) AS (VALUES ${wantedIds})
  SELECT m.id, m.content, m.source_id, m.type, m.tags, m.pinned, m.importance, m.who, m.project, m.created_at, m.visibility, m.scope
  FROM wanted CROSS JOIN memories m ON m.id = wanted.id
- WHERE 1 = 1${currentMemorySql("m")}${filter.sql}`,
+ WHERE 1 = 1${activeMemoryStateSql("m")}${filter.sql}`,
 							)
 							.all(...topIds, ...filter.args) as Array<{
 							id: string;
@@ -4040,7 +4040,7 @@ async function scopedHybridRecall(
 						 JOIN memories m ON m.id = mem.memory_id
 						 WHERE mem.entity_id IN (${ePlaceholders})
 						   AND m.type = 'rationale'
-						   ${currentMemorySql("m")}
+						   ${activeMemoryStateSql("m")}
 						   ${filter.sql}
 						 LIMIT 10`,
 								[...eIds, ...filter.args],
@@ -4107,7 +4107,7 @@ async function scopedHybridRecall(
 						 JOIN memories m ON m.id = mem.memory_id
 						 ${scopes.child === null ? "" : `JOIN entities en ON en.id = mem.entity_id${contextEntity.sql}`}
 						 WHERE mem.entity_id IN (${ph})
-						   ${currentMemorySql("m")}
+						   ${activeMemoryStateSql("m")}
 						   ${filter.sql}`,
 						[...contextEntity.args, ...eids, ...filter.args],
 						"memory-search.entity-context.scope",

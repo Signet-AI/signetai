@@ -350,7 +350,12 @@ async function executeRetentionSweep(
 		pruneSessionRecallEventsInTx(db, telemetryCutoff, normalizedCfg.batchLimit),
 	);
 	const steps = [
-		{ table: "memory_history", where: "created_at < ?", cutoff: historyCutoff, allowMissingTable: false },
+		{
+			table: "memory_history",
+			where: "created_at < ? AND event NOT IN ('supersede_detached','supersede_restored')",
+			cutoff: historyCutoff,
+			allowMissingTable: false,
+		},
 		{
 			table: "memory_jobs",
 			where: "status = 'completed' AND completed_at IS NOT NULL AND completed_at < ?",

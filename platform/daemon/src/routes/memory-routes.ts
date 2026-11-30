@@ -47,7 +47,7 @@ import type { EmbeddingRole } from "../embedding-profile";
 import { getInferenceRouterOrNull } from "../inference-router";
 import { logger } from "../logger";
 import { type EmbeddingConfig, loadMemoryConfig, type ResolvedMemoryConfig } from "../memory-config";
-import { currentMemorySql, hybridRecall, type RecallParams, type RecallResponse } from "../memory-search";
+import { activeMemoryStateSql, hybridRecall, type RecallParams, type RecallResponse } from "../memory-search";
 import { recordMemorySearchTelemetry } from "../memory-search-telemetry";
 import { publicRecallResponse } from "../recall-public-response";
 import { resolveMemorySearchTelemetryProject } from "../memory-search-telemetry-project";
@@ -611,7 +611,7 @@ function ownerParameters(values: readonly unknown[]): DbOwnerParameter[] {
 }
 
 interface MemoryMutationScope {
-	readonly readScope?: ReadScope;
+	readonly readScope: ReadScope | "internal";
 	readonly sql: string;
 	readonly args: readonly DbOwnerParameter[];
 }
@@ -647,7 +647,11 @@ async function resolveMemoryMutationScope(c: Context): Promise<MemoryMutationSco
 		parts.push(" AND m.project = ?");
 		args.push(project);
 	}
-	return { sql: parts.join(""), args };
+	return {
+		readScope: "internal",
+		sql: parts.join(""),
+		args,
+	};
 }
 
 async function memoriesOutsideMutationScope(
@@ -1507,7 +1511,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			auth?.claims && auth.claims.role !== "admin" ? parseOptionalString(auth.claims.scope?.project) : undefined;
 		const mutationScope: MemoryMutationScope | Response = c.get("organization")
 			? await resolveMemoryMutationScope(c)
-			: { sql: "", args: [] };
+			: { readScope: "internal", sql: "", args: [] };
 		if (mutationScope instanceof Response) return mutationScope;
 		const supersedeReadScope = mutationScope.readScope;
 		if (
@@ -1999,6 +2003,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				return c.json({ error: "this session's transcript belongs to another project" }, 409);
 			}
 			logger.error("memory", "Failed to save memory", e as Error);
+			if (e instanceof Error && e.message === "supersedes target rejected: supersede_narrows_audience") {
+				return c.json({ error: e.message, status: "supersede_narrows_audience" }, 409);
+			}
 			if (e instanceof Error && e.message.startsWith("supersedes target rejected:")) {
 				return c.json({ error: e.message }, 400);
 			}
@@ -2942,6 +2949,16 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				409,
 			);
 		}
+		if (txResult.status === "supersede_narrows_audience") {
+			return c.json(
+				{
+					id: txResult.memoryId,
+					status: txResult.status,
+					error: "superseded_by must be readable by every reader of the memory",
+				},
+				409,
+			);
+		}
 		return c.json({ id: txResult.memoryId, status: txResult.status, error: "Supersede failed" }, 409);
 	});
 	app.post("/api/memory/feedback", async (c) => {
@@ -3467,7 +3484,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const k = parseBoundedInt(c.req.query("k"), 10, 1, 50);
 		const type = c.req.query("type");
-		const scope = await resolveMemoryReadScope(c);
+		const scope = await resolveMemoryReadScope(c, { current: true });
 		if (scope instanceof Response) return scope;
 
 		try {
@@ -3477,7 +3494,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					 FROM embeddings e
 					 INNER JOIN memories m ON m.id = e.source_id
 					 WHERE e.source_type = 'memory' AND e.source_id = ?
-					   AND COALESCE(m.source_type, '') != 'aggregate-recall'${currentMemorySql("m")}${scope.sql}
+					   AND COALESCE(m.source_type, '') != 'aggregate-recall'${activeMemoryStateSql("m")}${scope.sql}
 					 LIMIT 1`,
 					params: [id, ...scope.args],
 					result: "get",
@@ -3528,7 +3545,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				{
 					sql: `SELECT m.id, m.content, m.author_user_id AS authorUserId, m.type, m.tags, m.confidence, m.created_at
 					 FROM memories m
-					 WHERE m.id IN (${ids.map(() => "?").join(", ")})${currentMemorySql("m")}${scope.sql}`,
+					 WHERE m.id IN (${ids.map(() => "?").join(", ")})${activeMemoryStateSql("m")}${scope.sql}`,
 					params: [...ids, ...scope.args],
 					result: "all",
 				},

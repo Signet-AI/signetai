@@ -63,3 +63,19 @@ SQLite triggers on `entity_dependencies` (insert, update, delete) write the depe
 Why: only triggers see foreign-key cascades and direct SQL, so they are the only writer that can guarantee complete history.
 
 Owner: `platform/core/src/migrations/050-related-to-audit.ts`.
+
+## Supersede links never narrow their audience
+
+Owner: `platform/daemon/src/classification-owner.ts`; covering relation:
+`readAudienceCoversSql` in `platform/core/src/read-scope.ts`.
+
+A memory may point at a successor only when every reader of the memory can read
+the successor. Reads can redact a hidden `superseded_by`, but a mutation cannot:
+refusing to supersede a row that looks current reveals the hidden successor, and
+accepting it forks the chain for readers who see both heads. So the narrowing
+link must not exist. Supersede refuses it, classification publication detaches
+it in the same transaction, and a resumable repair (an `org_jobs` marker) clears
+pre-existing links. Detach and restore are recorded as `supersede_detached` and
+`supersede_restored` history on the successor, which is the only record of the
+link while it is detached. Retention keeps those rows. Never add a second
+covering check; derive it from the read predicate so the two cannot drift.

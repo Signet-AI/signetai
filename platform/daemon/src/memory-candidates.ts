@@ -6,7 +6,7 @@ import { getDbOwner } from "./db-owner-runtime";
 import { ownerReadAll } from "./db-owner-sql";
 import { logger } from "./logger";
 import { effectiveScore } from "./memory-classification";
-import { currentMemorySql } from "./memory-search";
+import { activeMemoryStateSql } from "./memory-search";
 import { derivedScopeSql, evidenceScopeSql } from "./read-scope-tables";
 
 export interface ScoredMemory {
@@ -126,7 +126,7 @@ async function readScoredMemoryRows(
 	options: { readonly operation: string; readonly estimatedWorkUnits: number },
 ): Promise<ScoredMemory[]> {
 	const boost = derivedScopeSql("ea", scope, { memory: "memory_id", session: null, source: "source_id" });
-	const visible = readScopeSql("m", scope);
+	const visible = readScopeSql("m", scope, { current: true });
 
 	const rows = await ownerReadAll<ScoredMemory>(
 		owner,
@@ -134,7 +134,7 @@ async function readScoredMemoryRows(
 		        m.source_type, m.source_id, COALESCE(m.access_count, 0) AS access_count,
 		        COALESCE((SELECT MAX(ea.importance) FROM entity_attributes ea WHERE ea.memory_id=m.id AND ea.status='active'${boost.sql}),m.importance,0.5) AS effScore
 		 FROM memories m
-		 WHERE ${filter.sql}${currentMemorySql("m")}${visible.sql}${tail.sql}`,
+		 WHERE ${filter.sql}${activeMemoryStateSql("m")}${visible.sql}${tail.sql}`,
 		[...boost.args, ...filter.args, ...visible.args, ...tail.args],
 		{ ...options, lane: "read", deadlineMs: 5_000 },
 	);
@@ -317,7 +317,7 @@ export async function getPredictedContextMemories(
 
 		if (recurring.length === 0) return [];
 		const ftsQuery = recurring.join(" OR ");
-		const visible = readScopeSql("m", scope);
+		const visible = readScopeSql("m", scope, { current: true });
 		const tables = await readableMemoryFtsTables(owner, scope, {
 			...readOptions,
 			operation: "session-start.predicted-context.shards",
@@ -345,7 +345,7 @@ export async function getPredictedContextMemories(
 			 FROM ${table}
 			 JOIN memories m ON ${table}.rowid = m.rowid
 			 WHERE ${table} MATCH ?
-			   ${currentMemorySql("m")}
+			   ${activeMemoryStateSql("m")}
 			   AND m.project = ?${visible.sql}`,
 				)
 				.join(" UNION ALL ")} ORDER BY bm25_score, id LIMIT ?`,

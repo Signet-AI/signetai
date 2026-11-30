@@ -67,6 +67,29 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 		db.close();
 	});
 
+	it("mutation owners reject omitted audience authority without changing evidence", () => {
+		insertMemory(db, { id: "authority-required", content: "Original", contentHash: "authority-required" });
+		for (const mutate of [txModifyMemory, txForgetMemory, txRecoverMemory, txSupersedeMemory]) {
+			const input = {
+				memoryId: "authority-required",
+				supersededBy: "authority-required",
+				patch: { tags: "unauthorized" },
+				reason: "test",
+				changedBy: "test",
+				changedAt: new Date().toISOString(),
+				force: true,
+				retentionWindowMs: THIRTY_DAYS_MS,
+				ctx: { author: SYSTEM_AUTHOR },
+			};
+			expect(() => Reflect.apply(mutate, undefined, [asWriteDb(db), input])).toThrow();
+		}
+		expect(db.prepare("SELECT tags,version,is_deleted FROM memories WHERE id='authority-required'").get()).toEqual({
+			tags: "alpha,beta",
+			version: 1,
+			is_deleted: 0,
+		});
+	});
+
 	it("mutation owners hide unreadable rows before version and immutability checks", () => {
 		insertMemory(db, { id: "hidden-owner", content: "HR evidence", contentHash: "hr-evidence" });
 		db.prepare("INSERT INTO compartments(id,key) VALUES(1,'hr')").run();
@@ -119,7 +142,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 			reason: "normalize",
 			changedBy: "test",
 			changedAt: new Date().toISOString(),
-			ctx: { author: SYSTEM_AUTHOR },
+			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			embeddingVector: [0, 0, 1],
 		});
 		expect(result.status).toBe("updated");
@@ -143,6 +166,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 					asWriteDb(db),
 					{
 						memoryId: "author-required",
+						ctx: { readScope: "internal" },
 						patch,
 						reason: "correction",
 						changedBy: "caller",
@@ -168,7 +192,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 			reason: "correction",
 			changedBy: "caller",
 			changedAt: new Date().toISOString(),
-			ctx: { author: { userId: "usr_editor", credential: "session:ses_editor" } },
+			ctx: { readScope: "internal", author: { userId: "usr_editor", credential: "session:ses_editor" } },
 		});
 		expect(result.status).toBe("updated");
 		expect(db.prepare("SELECT author_user_id FROM memories WHERE id = ?").get("authored")).toEqual({
@@ -221,7 +245,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 
 		const changedAt = new Date().toISOString();
 		const result = txModifyMemory(asWriteDb(db), {
-			ctx: { author: SYSTEM_AUTHOR },
+			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "mem-1",
 			patch: {
 				content: "User prefers dark theme",
@@ -344,7 +368,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 		).run("Signet is a memory system.", "signet is a memory system.");
 
 		const result = txModifyMemory(asWriteDb(db), {
-			ctx: { author: SYSTEM_AUTHOR },
+			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "semantic-claim",
 			patch: {
 				content: "Signet is a search engine.",
@@ -374,7 +398,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 		});
 
 		const result = txModifyMemory(asWriteDb(db), {
-			ctx: { author: SYSTEM_AUTHOR },
+			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "mem-b",
 			patch: {
 				content: "Fact A duplicate",
@@ -405,7 +429,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 		});
 
 		const result = txModifyMemory(asWriteDb(db), {
-			ctx: { author: SYSTEM_AUTHOR },
+			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "mem-version",
 			patch: { tags: "new-tags" },
 			reason: "stale write",
@@ -426,7 +450,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 		});
 
 		const result = txModifyMemory(asWriteDb(db), {
-			ctx: { author: SYSTEM_AUTHOR },
+			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "mem-nochange",
 			patch: {},
 			reason: "noop",
@@ -447,6 +471,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 		});
 
 		const blocked = txForgetMemory(asWriteDb(db), {
+			ctx: { readScope: "internal" },
 			memoryId: "mem-pinned",
 			reason: "cleanup",
 			changedBy: "operator",
@@ -461,6 +486,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 		expect(rowAfterBlocked.is_deleted).toBe(0);
 
 		const allowed = txForgetMemory(asWriteDb(db), {
+			ctx: { readScope: "internal" },
 			memoryId: "mem-pinned",
 			reason: "cleanup with force",
 			changedBy: "operator",
@@ -522,6 +548,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 
 		const changedAt = "2026-07-09T10:05:00.000Z";
 		const result = txForgetMemory(asWriteDb(db), {
+			ctx: { readScope: "internal" },
 			memoryId: "mem-forget-jobs",
 			reason: "privacy request",
 			changedBy: "operator",
@@ -615,6 +642,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 		link.run("mem-other-aggregate", "mem-other-source", now);
 
 		const result = txForgetMemory(asWriteDb(db), {
+			ctx: { readScope: "internal" },
 			memoryId: "mem-aggregate",
 			reason: "cleanup",
 			changedBy: "operator",
@@ -649,6 +677,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 
 		const deletedAt = new Date().toISOString();
 		const deleted = txForgetMemory(asWriteDb(db), {
+			ctx: { readScope: "internal" },
 			memoryId: "mem-recoverable",
 			reason: "cleanup",
 			changedBy: "operator",
@@ -658,6 +687,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 		expect(deleted.status).toBe("deleted");
 
 		const recovered = txRecoverMemory(asWriteDb(db), {
+			ctx: { readScope: "internal" },
 			memoryId: "mem-recoverable",
 			reason: "mistake rollback",
 			changedBy: "operator",
@@ -709,6 +739,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 		).run(oldDeletedAt, "mem-expired");
 
 		const recovered = txRecoverMemory(asWriteDb(db), {
+			ctx: { readScope: "internal" },
 			memoryId: "mem-expired",
 			reason: "too late",
 			changedBy: "operator",
@@ -740,7 +771,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 		insertMemory(db, { id: "mem-race", content: "original content", contentHash: "hash-race-old" });
 
 		const result = txModifyMemory(asWriteDb(db), {
-			ctx: { author: SYSTEM_AUTHOR },
+			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "mem-race",
 			patch: {
 				content: "updated content",
@@ -792,7 +823,7 @@ describe("transactions: autonomous force-delete policy gate", () => {
 			changedBy: "pipeline-v2",
 			changedAt: new Date().toISOString(),
 			force: true,
-			ctx: { actorType: "pipeline" },
+			ctx: { readScope: "internal", actorType: "pipeline" },
 		});
 
 		expect(result.status).toBe("autonomous_force_denied");
@@ -815,7 +846,7 @@ describe("transactions: autonomous force-delete policy gate", () => {
 			changedBy: "nicholai",
 			changedAt: new Date().toISOString(),
 			force: true,
-			ctx: { actorType: "operator" },
+			ctx: { readScope: "internal", actorType: "operator" },
 		});
 
 		expect(result.status).toBe("deleted");
@@ -839,11 +870,7 @@ describe("transactions: autonomous force-delete policy gate", () => {
 			changedBy: "test-harness",
 			changedAt: new Date().toISOString(),
 			force: false,
-			ctx: {
-				actorType: "harness",
-				sessionId: "sess-123",
-				requestId: "req-456",
-			},
+			ctx: { readScope: "internal", actorType: "harness", sessionId: "sess-123", requestId: "req-456" },
 		});
 
 		const history = db

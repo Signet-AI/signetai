@@ -86,7 +86,7 @@ export function buildMemorySearchFilterClause(params: MemorySearchFilterInput): 
 		sql: parts.length > 0 ? ` AND ${parts.join(" AND ")}` : "",
 		args,
 	};
-	const scope = readScopeSql("m", readScope);
+	const scope = readScopeSql("m", readScope, { current: true });
 	return { sql: base.sql + scope.sql, args: [...base.args, ...scope.args] };
 }
 
@@ -160,7 +160,7 @@ export function memoryOriginEligibilitySql(
 	const linked = `EXISTS (
 		SELECT 1 FROM memories m
 		WHERE m.id = ${attributeAlias}.memory_id
-		  ${currentMemorySql("m")}
+		  ${activeMemoryStateSql("m")}
 		  ${filter.sql}
 	)`;
 	return allowUnlinked
@@ -168,6 +168,6 @@ export function memoryOriginEligibilitySql(
 		: `(${attributeAlias}.memory_id IS NOT NULL AND ${linked})`;
 }
 
-export function currentMemorySql(alias = "m"): string {
-	return ` AND ${alias}.is_deleted = 0 AND ${alias}.superseded_by IS NULL AND ${alias}.stale_at IS NULL`;
+export function activeMemoryStateSql(alias = "m"): string {
+	return ` AND ${alias}.is_deleted = 0 AND ${alias}.stale_at IS NULL`;
 }

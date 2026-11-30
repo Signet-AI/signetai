@@ -8,7 +8,7 @@ import { getDbAccessor } from "./db-accessor";
 import { tableExists } from "./db-helpers";
 import {
 	buildMemorySearchFilterClause,
-	currentMemorySql,
+	activeMemoryStateSql,
 	type MemorySearchFilterInput,
 	memorySearchReadScope,
 } from "./memory-search-filters";
@@ -515,7 +515,7 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 					`SELECT m.id, m.content, m.source_id, m.type, m.tags, m.pinned, m.importance, m.who, m.project,
 						        m.created_at, m.visibility, m.scope
 					 FROM memories m
-					 WHERE 1 = 1${currentMemorySql("m")}
+					 WHERE 1 = 1${activeMemoryStateSql("m")}
 					   AND m.created_at >= ?
 					   AND m.created_at < ?${memoryFilter.sql}
 					 ORDER BY m.created_at DESC
@@ -681,7 +681,7 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 					 LEFT JOIN memories m
 					   ON te.subject_type = 'memory'
 					  AND m.id = te.subject_id
-					  ${currentMemorySql("m")}
+					  ${activeMemoryStateSql("m")}
 					 WHERE te.facet IN (${intent.facets.map(() => "?").join(", ")})${edgeScope.sql}
 					   AND ${overlapClause("te.start_at", "te.end_at")}
 					   AND ((te.subject_type = 'memory' AND m.id IS NOT NULL${memoryFilter.sql})${nonMemoryEligibility})

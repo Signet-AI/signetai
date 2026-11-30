@@ -165,6 +165,19 @@ export function readAdmissionKeySql(alias: string): string {
 	const row = identifier(alias);
 	return `json_array(${row}.agent_id,${row}.visibility,${row}.project,${row}.compartment_id,${row}.embedding_compartment_id,json(${classificationLabelsForJobsSql(row, "in_flight_jobs")}))`;
 }
+function readLabelsSql(alias: string): string {
+	const row = identifier(alias);
+	return `SELECT classification_id AS label FROM compartment_members WHERE compartment_id=${row}.compartment_id UNION SELECT value FROM json_each(${inFlightClassificationLabelsSql(row)})`;
+}
+function visibilityReachSql(alias: string): string {
+	const visibility = `COALESCE(${identifier(alias)}.visibility,'global')`;
+	return `(CASE WHEN ${visibility}='archived' THEN 0 WHEN ${visibility}='global' THEN 2 ELSE 1 END)`;
+}
+export function readAudienceCoversSql(covered: string, covering: string): string {
+	const a = identifier(covered);
+	const h = identifier(covering);
+	return `(${visibilityReachSql(a)}=0 OR (${a}.agent_id IS ${h}.agent_id AND ${visibilityReachSql(h)}>=${visibilityReachSql(a)} AND (${a}.project IS NULL OR ${a}.project=${h}.project) AND NOT EXISTS(SELECT 1 FROM (${readLabelsSql(h)}) _covering_label WHERE _covering_label.label NOT IN (${readLabelsSql(a)}))))`;
+}
 export function readScopeSql(
 	alias: string,
 	scope: ReadScope,
