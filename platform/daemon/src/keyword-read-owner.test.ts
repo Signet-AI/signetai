@@ -3,7 +3,7 @@ import { test, expect } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ReadScope } from "@signet/core";
+import { FTS_BASES, hasPendingFtsAdmissionRepair, type ReadScope } from "@signet/core";
 import { getSyncDbAccessor } from "../legacy-sync/db-accessor-sync";
 import { initDbAccessor, closeDbAccessor } from "./db-accessor";
 import { getDbOwner } from "./db-owner-runtime";
@@ -97,7 +97,7 @@ test("one bounded owner request merges admitted keyword shards without hidden BM
 		const offline = new Database(join(ws, "memory/memories.db"));
 		try {
 			offline.exec(
-				"INSERT INTO fts_shard_keys(base,generation,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count) SELECT base,generation+1,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count FROM fts_shard_keys WHERE base='memories_fts' AND agent_id='default';UPDATE fts_shard_repairs SET active_generation=active_generation+1,last_generation=last_generation+1 WHERE base='memories_fts'",
+				"INSERT INTO fts_shard_keys(base,generation,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count) SELECT base,generation+1,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count FROM fts_shard_keys WHERE base='memories_fts' AND agent_id='default';UPDATE fts_shard_repairs SET active_generation=active_generation+1,last_generation=last_generation+1 WHERE base='memories_fts';DELETE FROM fts_shard_repairs WHERE base='memories_fts:duplicate_scan'",
 			);
 			const keys = offline
 				.query<{ id: number; generation: number; project: string }, []>(
@@ -264,6 +264,65 @@ test("rows written without the daemon read as pending until the owner indexes th
 		expect((await read("bob")).map((row) => row.id)).toEqual(["B1"]);
 	} finally {
 		external?.close();
+		await closeDbAccessor();
+		if (previous === undefined) delete process.env.SIGNET_PATH;
+		else process.env.SIGNET_PATH = previous;
+		rmSync(ws, { recursive: true, force: true });
+	}
+});
+
+test("a restarted owner does not rescan a completed duplicate scan and writes repair late duplicates", async () => {
+	const ws = mkdtempSync(join(tmpdir(), "keyword-scan-restart-"));
+	const previous = process.env.SIGNET_PATH;
+	process.env.SIGNET_PATH = ws;
+	const path = join(ws, "memory/memories.db");
+	const duplicates =
+		"SELECT m.rowid FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE k.retired_generation IS NULL GROUP BY m.base,m.rowid HAVING count(*)>1";
+	try {
+		mkdirSync(join(ws, "memory"));
+		writeFileSync(join(ws, "agent.yaml"), "name: ScanRestart\nembedding:\n  provider: none\n");
+		initDbAccessor(path);
+		getSyncDbAccessor().withWriteTx((db) =>
+			db
+				.prepare(
+					"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by) VALUES('V1','alpha scanned','fact','default','2020','2020','test')",
+				)
+				.run(),
+		);
+		await repairFtsAdmissionThroughOwner(await getDbOwner());
+		await closeDbAccessor();
+		const offline = new Database(path);
+		try {
+			expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(offline, base))).toEqual([]);
+			offline.exec(
+				"INSERT INTO fts_shard_keys(base,generation,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count) SELECT base,generation+1,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count FROM fts_shard_keys WHERE base='memories_fts' AND agent_id='default';UPDATE fts_shard_repairs SET active_generation=active_generation+1,last_generation=last_generation+1 WHERE base='memories_fts'",
+			);
+			const key = offline
+				.query<{ id: number; generation: number }, []>(
+					"SELECT id,generation FROM fts_shard_keys WHERE base='memories_fts' ORDER BY id DESC LIMIT 1",
+				)
+				.get();
+			if (!key) throw new Error("missing duplicate fixture key");
+			offline.exec(
+				`CREATE VIRTUAL TABLE memories_fts__admission_${key.id} USING fts5(content,tokenize='porter unicode61');INSERT INTO memories_fts__admission_${key.id}(rowid,content) SELECT rowid,content FROM memories;INSERT INTO fts_shard_members SELECT base,${key.generation},rowid,${key.id} FROM fts_shard_members WHERE base='memories_fts'`,
+			);
+			expect(offline.query(duplicates).all()).toHaveLength(1);
+		} finally {
+			offline.close();
+		}
+		initDbAccessor(path);
+		await repairFtsAdmissionThroughOwner(await getDbOwner());
+		const external = new Database(path);
+		try {
+			expect(external.query(duplicates).all()).toHaveLength(1);
+			getSyncDbAccessor().withWriteTx((db) =>
+				db.prepare("UPDATE memories SET content='alpha rewritten' WHERE id='V1'").run(),
+			);
+			expect(external.query(duplicates).all()).toEqual([]);
+		} finally {
+			external.close();
+		}
+	} finally {
 		await closeDbAccessor();
 		if (previous === undefined) delete process.env.SIGNET_PATH;
 		else process.env.SIGNET_PATH = previous;

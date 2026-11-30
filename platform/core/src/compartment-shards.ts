@@ -1538,12 +1538,15 @@ export function installFtsAdmissionTriggers(db: MigrationDb): void {
 		db.exec(sql);
 	}
 }
-const ftsDuplicateScans = new WeakSet<MigrationDb>();
+const ftsDuplicateScanMarker = (base: FtsBase) => `${base}:duplicate_scan`;
 
 function scanFtsDuplicateMembersInTx(db: MigrationDb, base: FtsBase, limit: number, deadline: number): number {
-	if (!ftsDuplicateScans.has(db)) return 0;
-	const cursor = db.prepare("SELECT cursor FROM temp.fts_duplicate_scans WHERE base=?").get(base)?.cursor;
-	if (cursor === undefined) return 0;
+	const marker = db
+		.prepare("SELECT phase,cursor FROM fts_shard_repairs WHERE base=?")
+		.get(ftsDuplicateScanMarker(base));
+	if (marker?.phase === "complete") return 0;
+	let cursor = marker?.cursor ?? 0;
+	if (typeof cursor !== "number") throw new Error("invalid_fts_duplicate_scan_cursor");
 	const rows = db
 		.prepare("SELECT DISTINCT rowid FROM fts_shard_members WHERE base=? AND rowid>? ORDER BY rowid LIMIT ?")
 		.all(base, cursor, limit);
@@ -1561,11 +1564,12 @@ function scanFtsDuplicateMembersInTx(db: MigrationDb, base: FtsBase, limit: numb
 				`INSERT OR IGNORE INTO fts_shard_dirty(base,rowid) VALUES('${base}',${row.rowid});${ftsPendingRowsSql(db, base, `r.rowid=${row.rowid}`)}`,
 			);
 		}
-		db.prepare("UPDATE temp.fts_duplicate_scans SET cursor=? WHERE base=?").run(row.rowid, base);
+		cursor = row.rowid;
 		updated++;
 	}
-	if (updated === rows.length && rows.length < limit)
-		db.prepare("DELETE FROM temp.fts_duplicate_scans WHERE base=?").run(base);
+	db.prepare(
+		"INSERT INTO fts_shard_repairs(base,phase,cursor) VALUES(?,?,?) ON CONFLICT(base) DO UPDATE SET phase=excluded.phase,cursor=excluded.cursor",
+	).run(ftsDuplicateScanMarker(base), updated === rows.length && rows.length < limit ? "complete" : "scanning", cursor);
 	return updated;
 }
 
@@ -1577,11 +1581,6 @@ export function prepareFtsAdmissionWriter(db: MigrationDb): void {
 		return;
 	initializeFtsPartitionRepairs(db);
 	installFtsAdmissionTriggers(db);
-	if (!ftsDuplicateScans.has(db)) {
-		db.exec("CREATE TEMP TABLE fts_duplicate_scans(base TEXT PRIMARY KEY,cursor INTEGER NOT NULL)");
-		for (const base of FTS_BASES) db.prepare("INSERT INTO temp.fts_duplicate_scans VALUES(?,0)").run(base);
-		ftsDuplicateScans.add(db);
-	}
 	db.exec(
 		"CREATE TEMP TABLE IF NOT EXISTS fts_admission_turn_dirty(base TEXT NOT NULL,rowid INTEGER NOT NULL,PRIMARY KEY(base,rowid))",
 	);
@@ -1920,12 +1919,11 @@ export function hasPendingFtsAdmissionRepair(db: MigrationDb, base: FtsBase, age
 	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get()) return false;
 	return Boolean(
 		(agentId === undefined &&
-			ftsDuplicateScans.has(db) &&
 			db
 				.prepare(
-					"SELECT 1 FROM temp.fts_duplicate_scans s JOIN fts_shard_repairs r ON r.base=s.base WHERE s.base=? AND r.source_root IS NOT NULL AND r.job_id IS NULL",
+					"SELECT 1 FROM fts_shard_repairs r LEFT JOIN fts_shard_repairs s ON s.base=? WHERE r.base=? AND r.source_root IS NOT NULL AND r.job_id IS NULL AND s.phase IS NOT 'complete'",
 				)
-				.get(base)) ||
+				.get(ftsDuplicateScanMarker(base), base)) ||
 			ftsDirtyFor(db, base, agentId) ||
 			db
 				.prepare(
@@ -2138,6 +2136,5 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 		},
 	});
 	ftsSynchronizedConnections.add(proxy);
-	ftsDuplicateScans.add(proxy);
 	return proxy;
 }

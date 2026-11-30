@@ -39,11 +39,19 @@ table must reinstall these triggers. The pending-job lookup they evaluate per ro
 must stay on `idx_org_jobs_classification_target`; a scan of `org_jobs` makes
 every write cost grow with the classification queue.
 
-On writer open, the same core owner schedules an indexed, bounded scan for rows
-with multiple published memberships left by the old SQLite null-miss bug. The
-repair worker journals those rows and reconstructs their membership from evidence;
-it never chooses one conflicting partition as authority. Its connection-local SQL
-cursor rolls back with the repair transaction and restarts on owner restart.
+The same core owner runs an indexed, bounded scan for rows with multiple
+published memberships left by the old SQLite null-miss bug. The repair worker
+journals those rows and reconstructs their membership from evidence; it never
+chooses one conflicting partition as authority. The scan's cursor and completion
+live in an `fts_shard_repairs` row keyed `<base>:duplicate_scan`, written in the
+same transaction as the batch it covers. An interrupted scan resumes from its
+cursor, and a completed scan never reruns, so a database copied from a build
+that predates the marker is scanned once. That is sound only while nothing
+creates new duplicates. Every journaled write removes all of the row's live
+memberships before it admits one, so a write to an affected row also repairs
+it. A fence that rebuilds a row enrolls the row's live partition in its cohort,
+and publication retires that partition. Code that adds rows to
+`fts_shard_repairs` must keep `base` filters on every query of that table.
 Classification fences do not run this cross-agent maintenance scan.
 
 The SQLite bundled with Bun 1.4 (3.53.x) fails to compile a write whose
