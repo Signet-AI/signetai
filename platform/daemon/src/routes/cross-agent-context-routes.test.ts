@@ -313,14 +313,20 @@ describe("presence context metadata", () => {
 			});
 			expect(own.status).toBe(200);
 			expect(((await own.json()) as PresenceBody).presence.agentId).toBe("alpha");
-			for (const extra of [{ agentId: "beta", sessionKey: "alpha-1" }, { sessionKey: "beta-1" }]) {
-				const spoof = await request(scoped, "POST", "/api/cross-agent/presence", {
-					harness: "pi",
-					context: { task: "owned" },
-					...extra,
-				});
-				expect(spoof.status).toBe(403);
-			}
+			const spoof = await request(scoped, "POST", "/api/cross-agent/presence", {
+				harness: "pi",
+				context: { task: "owned" },
+				agentId: "beta",
+				sessionKey: "alpha-1",
+			});
+			expect(spoof.status).toBe(403);
+			const shared = await request(scoped, "POST", "/api/cross-agent/presence", {
+				harness: "pi",
+				context: { task: "owned" },
+				sessionKey: "beta-1",
+			});
+			expect(shared.status).toBe(200);
+			expect(((await shared.json()) as PresenceBody).presence.agentId).toBe("alpha");
 			const peers = await request(scoped, "GET", "/api/cross-agent/presence?include_self=true");
 			const sessions = ((await peers.json()) as { sessions: PresenceBody["presence"][] }).sessions;
 			expect(sessions.find((s) => s.agentId === "beta")?.context).toBeUndefined();
@@ -514,12 +520,13 @@ describe("session inspection", () => {
 		expect((await request(app, "GET", inspectPath("iso-1", { agent_id: "sharer" }))).status).toBe(200);
 		expect((await request(app, "GET", inspectPath("iso-1", { agent_id: "iso" }))).status).toBe(200);
 		expect((await request(app, "GET", inspectPath("g2-1", { agent_id: "g1" }))).status).toBe(200);
-		expect((await request(app, "GET", inspectPath("g2-1", { agent_id: "outsider" }))).status).toBe(403);
+		expect((await request(app, "GET", inspectPath("g2-1", { agent_id: "outsider" }))).status).toBe(404);
 		const denied = await request(app, "GET", inspectPath("iso-1", { agent_id: "g1" }));
-		expect(denied.status).toBe(403);
-		expect(await denied.text()).not.toContain("iso words");
+		const missing = await request(app, "GET", inspectPath("never-existed", { agent_id: "g1" }));
+		expect(denied.status).toBe(404);
+		expect(await denied.text()).toBe(await missing.text());
 		const isolatedViewer = await request(app, "GET", inspectPath("g2-1", { agent_id: "iso" }));
-		expect(isolatedViewer.status).toBe(403);
+		expect(isolatedViewer.status).toBe(404);
 	});
 
 	it(
@@ -532,7 +539,7 @@ describe("session inspection", () => {
 			upsertAgentPresence({ agentId: "alpha", harness: "pi", sessionKey: "alpha-1" });
 
 			expect((await request(scoped, "GET", inspectPath("alpha-1"))).status).toBe(200);
-			expect((await request(scoped, "GET", inspectPath("beta-1"))).status).toBe(403);
+			expect((await request(scoped, "GET", inspectPath("beta-1"))).status).toBe(404);
 			expect((await request(scoped, "GET", inspectPath("beta-1", { agent_id: "beta" }))).status).toBe(403);
 			expect((await request(scoped, "GET", inspectPath("beta-1", { scope: "all" }))).status).toBe(403);
 			expect((await request(scoped, "GET", inspectPath("beta-1", { caller_session_key: "beta-1" }))).status).toBe(403);
@@ -548,7 +555,7 @@ describe("session inspection", () => {
 			upsertAgentPresence({ agentId: "beta", harness: "pi", sessionKey: "beta-1" });
 			await storeTranscript("beta", "beta-1", "User: operator can read");
 			const implicit = await request(admin, "GET", inspectPath("beta-1", { agent_id: "other" }));
-			expect(implicit.status).toBe(403);
+			expect(implicit.status).toBe(404);
 			const explicit = await request(admin, "GET", inspectPath("beta-1", { scope: "all" }));
 			expect(explicit.status).toBe(200);
 			expect(JSON.stringify(await explicit.json())).toContain("operator can read");
@@ -698,7 +705,7 @@ describe("session identity and request handling", () => {
 		expect((await request(app, "GET", inspectPath(key, { agent_id: "alpha", target_agent_id: "other" }))).status).toBe(
 			404,
 		);
-		const removed = await request(app, "DELETE", `/api/cross-agent/presence/${encodeURIComponent(key)}`);
+		const removed = await request(app, "DELETE", `/api/cross-agent/presence/${encodeURIComponent(key)}?agent_id=beta`);
 		expect(((await removed.json()) as { removed: boolean }).removed).toBe(true);
 	});
 

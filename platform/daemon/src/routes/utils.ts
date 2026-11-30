@@ -9,7 +9,7 @@ import {
 } from "../auth/agent-access";
 import type { WriteAuthor } from "../auth/audit-owner";
 import { normalizeAndHashContent } from "../content-normalization";
-import { getAgentPresenceForSession } from "../cross-agent";
+import { getAgentPresenceForSessionAgent } from "../cross-agent";
 import {
 	fetchEmbedding,
 	findLlamaCppEmbeddingModel,
@@ -29,7 +29,7 @@ import {
 	resolveScopedProject as resolveScopedProjectForClaims,
 	shouldEnforceScope,
 } from "../request-scope";
-import { getActiveSessions, hasSession, normalizeSessionKey } from "../session-tracker";
+import { hasSession } from "../session-tracker";
 import { getStoredSessionTranscriptInfoStrictAsync } from "../session-transcripts";
 import { authConfig } from "./state";
 
@@ -329,19 +329,9 @@ export function validateSessionAgentBinding(
 	const requestedProject = resolveScopedProject(c, options.project);
 	if (requestedProject.error) return requestedProject.error;
 
-	const trackedKey = normalizeSessionKey(normalizedSessionKey);
-	const claimants = getActiveSessions().filter((session) => session.key === trackedKey);
-	if (claimants.length > 0 && !claimants.some((session) => session.agentId === agentId)) {
-		return `${options.context} belongs to a different agent`;
-	}
-
-	const existing = getAgentPresenceForSession(normalizedSessionKey);
+	const existing = getAgentPresenceForSessionAgent(normalizedSessionKey, agentId);
 	if (!existing) {
 		return options.requireExisting ? `${options.context} is not an active session` : undefined;
-	}
-
-	if (existing.agentId !== agentId) {
-		return `${options.context} belongs to a different agent`;
 	}
 
 	return existing.project ? resolveScopedProject(c, existing.project).error : undefined;
@@ -371,7 +361,7 @@ export async function validateSessionControl(
 			return `${options.context} project does not match the stored session`;
 		return undefined;
 	}
-	if (!projectLimited || getAgentPresenceForSession(key) || !hasSession(key, agentId)) return undefined;
+	if (!projectLimited || getAgentPresenceForSessionAgent(key, agentId) || !hasSession(key, agentId)) return undefined;
 	return `${options.context} project cannot be verified`;
 }
 

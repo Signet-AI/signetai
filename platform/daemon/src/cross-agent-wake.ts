@@ -6,7 +6,7 @@ import { dbOwnerBatch, dbOwnerQuery, ownerStatement } from "./db-owner-runtime";
 import {
 	type AgentMessage,
 	type CrossAgentMessageRow,
-	getAgentPresenceForSession,
+	getAgentPresenceForSessionAgent,
 	isDirectAgentMessage,
 	rowToAgentMessage,
 	subscribeCrossAgentEvents,
@@ -306,8 +306,8 @@ async function attemptClaim(waiter: Waiter): Promise<void> {
 	}
 }
 
-function lastSeenMs(sessionKey: string): number {
-	const seen = getAgentPresenceForSession(sessionKey)?.lastSeenAt;
+function lastSeenMs(waiter: Pick<Waiter, "agentId" | "sessionKey">): number {
+	const seen = getAgentPresenceForSessionAgent(waiter.sessionKey, waiter.agentId)?.lastSeenAt;
 	const parsed = seen ? Date.parse(seen) : Number.NaN;
 	return Number.isFinite(parsed) ? parsed : 0;
 }
@@ -318,12 +318,12 @@ type AgentAddressedPreference =
 	| { readonly mode: "from"; readonly sessionKey: string };
 
 function agentAddressedPreference(waiter: Waiter, nowMs: number): AgentAddressedPreference {
-	const seen = lastSeenMs(waiter.sessionKey);
+	const seen = lastSeenMs(waiter);
 	const moreRecent: string[] = [];
 	for (const other of waiters.values()) {
 		if (other === waiter || other.done || other.agentId !== waiter.agentId) continue;
 		if (rateLimitRetryAfter(waiterKey(other), nowMs) !== null) continue;
-		if (lastSeenMs(other.sessionKey) > seen) moreRecent.push(other.sessionKey);
+		if (lastSeenMs(other) > seen) moreRecent.push(other.sessionKey);
 	}
 	if (moreRecent.length === 0) return { mode: "all" };
 	const only = moreRecent[0];
@@ -357,7 +357,7 @@ export function selectWakeTarget(message: AgentMessage, nowMs = performance.now(
 	}
 	const candidates = [...waiters.values()]
 		.filter((waiter) => waiter.agentId === message.toAgentId && eligible(waiter))
-		.sort((a, b) => lastSeenMs(b.sessionKey) - lastSeenMs(a.sessionKey));
+		.sort((a, b) => lastSeenMs(b) - lastSeenMs(a));
 	const best = candidates[0];
 	return best ? waiterKey(best) : null;
 }

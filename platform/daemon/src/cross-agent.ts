@@ -259,9 +259,13 @@ function parseDeliveryReceipt(value: string | null): Record<string, unknown> | u
 	}
 }
 
+function sessionPresenceKey(agentId: string, sessionKey: string): string {
+	return `session:${encodeURIComponent(agentId)}:${sessionKey}`;
+}
+
 function presenceKey(input: UpsertAgentPresenceInput): string {
 	const sessionKey = normalizeText(input.sessionKey);
-	if (sessionKey) return `session:${sessionKey}`;
+	if (sessionKey) return sessionPresenceKey(normalizeText(input.agentId) ?? "default", sessionKey);
 
 	const agentId = normalizeText(input.agentId) ?? "default";
 	const harness = normalizeText(input.harness) ?? "unknown";
@@ -271,7 +275,7 @@ function presenceKey(input: UpsertAgentPresenceInput): string {
 
 function clonePresence(presence: MutableAgentPresence): AgentPresence {
 	return {
-		key: presence.key,
+		key: presence.sessionKey ? `session:${presence.sessionKey}` : presence.key,
 		sessionKey: presence.sessionKey,
 		agentId: presence.agentId,
 		harness: presence.harness,
@@ -340,8 +344,8 @@ function pruneExpiredMessages(db: WriteDb, now: string): void {
 }
 
 function agentForSession(sessionKey: string): string | undefined {
-	const presence = presenceByKey.get(`session:${sessionKey}`);
-	return presence?.agentId;
+	const agents = [...presenceByKey.values()].filter((presence) => presence.sessionKey === sessionKey);
+	return agents.length === 1 ? agents[0]?.agentId : undefined;
 }
 
 function sessionKeysForAgent(agentId: string): readonly string[] {
@@ -354,19 +358,23 @@ export function isDirectAgentMessage(message: AgentMessage): boolean {
 	return message.deliveryPath === "local" && !message.broadcast && (!!message.toAgentId || !!message.toSessionKey);
 }
 
-export function getAgentPresenceForSession(sessionKey: string): AgentPresence | null {
+export function getAgentPresenceForSessionAgent(sessionKey: string, agentId: string): AgentPresence | null {
 	const normalized = normalizeText(sessionKey);
-	if (!normalized) return null;
+	const normalizedAgent = normalizeText(agentId);
+	if (!normalized || !normalizedAgent) return null;
 	prunePresence();
-	const presence = presenceByKey.get(`session:${normalized}`);
+	const presence = presenceByKey.get(sessionPresenceKey(normalizedAgent, normalized));
 	return presence ? clonePresence(presence) : null;
 }
 
-export function getAgentPresenceForSessionAgent(sessionKey: string, agentId: string): AgentPresence | null {
-	const normalizedAgent = normalizeText(agentId);
-	if (!normalizedAgent) return null;
-	const presence = getAgentPresenceForSession(sessionKey);
-	return presence && presence.agentId === normalizedAgent ? presence : null;
+export function listAgentPresenceForSession(sessionKey: string): AgentPresence[] {
+	const normalized = normalizeText(sessionKey);
+	if (!normalized) return [];
+	prunePresence();
+	return [...presenceByKey.values()]
+		.filter((presence) => presence.sessionKey === normalized)
+		.sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt))
+		.map(clonePresence);
 }
 
 export function isMessageVisibleToAgent(
@@ -393,7 +401,7 @@ export function isMessageVisibleToAgent(
 		agentId &&
 		message.toSessionKey &&
 		!message.toSessionAgentId &&
-		agentForSession(message.toSessionKey) === agentId
+		presenceByKey.has(sessionPresenceKey(agentId, message.toSessionKey))
 	) {
 		return true;
 	}
@@ -414,18 +422,7 @@ export function upsertAgentPresence(input: UpsertAgentPresenceInput): AgentPrese
 	const project = normalizeText(input.project);
 	const provider = normalizeText(input.provider);
 
-	let existing = presenceByKey.get(key);
-	if (existing && existing.agentId !== agentId) {
-		presenceByKey.delete(key);
-		emit({
-			type: "presence",
-			action: "remove",
-			presence: clonePresence(existing),
-			activeCount: presenceByKey.size,
-			timestamp: now,
-		});
-		existing = undefined;
-	}
+	const existing = presenceByKey.get(key);
 	if (existing) {
 		existing.sessionKey = sessionKey;
 		existing.agentId = agentId;
@@ -474,7 +471,7 @@ export function upsertAgentPresence(input: UpsertAgentPresenceInput): AgentPrese
 
 export function touchAgentPresence(
 	sessionKey: string,
-	agentId?: string,
+	agentId: string,
 	contextInput: {
 		readonly context?: AgentPresenceContextPatch;
 		readonly contextDefaults?: AgentPresenceContextPatch;
@@ -483,20 +480,19 @@ export function touchAgentPresence(
 	const normalized = normalizeText(sessionKey);
 	if (!normalized) return null;
 	prunePresence();
-	const presence = presenceByKey.get(`session:${normalized}`);
+	const presence = presenceByKey.get(sessionPresenceKey(agentId, normalized));
 	if (!presence) return null;
-	if (agentId && presence.agentId !== agentId) return null;
 	const now = new Date().toISOString();
 	presence.lastSeenAt = now;
 	applyPresenceContext(presence, contextInput, now);
 	return clonePresence(presence);
 }
 
-export function removeAgentPresence(sessionKey: string): boolean {
+export function removeAgentPresence(sessionKey: string, agentId: string): boolean {
 	const normalized = normalizeText(sessionKey);
 	if (!normalized) return false;
 	prunePresence();
-	const key = `session:${normalized}`;
+	const key = sessionPresenceKey(agentId, normalized);
 	const existing = presenceByKey.get(key);
 	if (!existing) return false;
 

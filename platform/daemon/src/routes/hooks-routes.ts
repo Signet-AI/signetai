@@ -33,6 +33,7 @@ import { admissionKey, type ConcurrencyAdmission, createConcurrencyAdmission } f
 import {
 	type AcpDeliveryAttempt,
 	type AgentMessage,
+	type AgentPresence,
 	AgentMessageCapacityError,
 	AgentMessageNotFoundError,
 	type AgentMessageType,
@@ -40,7 +41,7 @@ import {
 	claimAcpMessageDelivery,
 	completeAcpMessageDelivery,
 	createAgentMessageAsync,
-	getAgentPresenceForSession,
+	listAgentPresenceForSession,
 	getAgentPresenceForSessionAgent,
 	listAgentMessagePage,
 	listAgentMessages,
@@ -1053,7 +1054,7 @@ function registerSessionEnd(app: Hono): void {
 			if (sessionKey && isSessionBypassed(sessionKey, agentId)) {
 				await checkTranscriptLifecycle({ agentId, sessionKey: normalizeSessionKey(sessionKey), action: "end" });
 				markSessionEnded(sessionKey, runtimePath, agentId);
-				removeAgentPresence(sessionKey);
+				removeAgentPresence(sessionKey, agentId);
 				return c.json({ memoriesSaved: 0, bypassed: true });
 			}
 
@@ -1070,7 +1071,7 @@ function registerSessionEnd(app: Hono): void {
 					await checkTranscriptLifecycle({ agentId, sessionKey: normalizeSessionKey(sessionKey), action: "end" });
 					if (!woken()) {
 						markSessionEnded(sessionKey, runtimePath, agentId);
-						removeAgentPresence(sessionKey);
+						removeAgentPresence(sessionKey, agentId);
 					}
 				}
 				if (transcriptPath) {
@@ -1088,7 +1089,7 @@ function registerSessionEnd(app: Hono): void {
 			} catch (e) {
 				if (sessionKey && upload?.boundary !== "turn") {
 					releaseSession(sessionKey, agentId);
-					removeAgentPresence(sessionKey);
+					removeAgentPresence(sessionKey, agentId);
 				}
 				throw e;
 			}
@@ -1775,8 +1776,7 @@ function registerCrossAgentPresence(app: Hono): void {
 			return c.json({ error: sessionError }, 403);
 		}
 
-		const existing = sessionKey ? getAgentPresenceForSession(sessionKey) : null;
-		const owned = existing && existing.agentId === scopedAgent.agentId ? existing : null;
+		const owned = sessionKey ? getAgentPresenceForSessionAgent(sessionKey, scopedAgent.agentId) : null;
 		const harness = parseOptionalString(payload.harness) ?? owned?.harness;
 		if (!harness) {
 			return c.json({ error: "harness is required" }, 400);
@@ -1834,18 +1834,29 @@ function registerCrossAgentPresence(app: Hono): void {
 		}
 
 		const targetAgentId = parseOptionalString(c.req.query("target_agent_id"));
-		const target =
-			targetAgentId === undefined
-				? getAgentPresenceForSession(targetSessionKey)
-				: getAgentPresenceForSessionAgent(targetSessionKey, targetAgentId);
-		if (!target) {
-			return c.json({ error: "session not found" }, 404);
-		}
-
 		try {
-			if (!operator && !(await canViewSessionOf(scopedAgent.agentId, target.agentId))) {
-				return c.json({ error: "session is not visible to this agent" }, 403);
+			const candidates =
+				targetAgentId === undefined
+					? listAgentPresenceForSession(targetSessionKey)
+					: [getAgentPresenceForSessionAgent(targetSessionKey, targetAgentId)].filter(
+							(entry): entry is AgentPresence => entry !== null,
+						);
+			const ordered = [
+				...candidates.filter((entry) => entry.agentId === scopedAgent.agentId),
+				...candidates.filter((entry) => entry.agentId !== scopedAgent.agentId),
+			];
+			let target: AgentPresence | undefined;
+			for (const entry of ordered) {
+				if (
+					operator ||
+					entry.agentId === scopedAgent.agentId ||
+					(await canViewSessionOf(scopedAgent.agentId, entry.agentId))
+				) {
+					target = entry;
+					break;
+				}
 			}
+			if (!target) return c.json({ error: "session not found" }, 404);
 			const tail = await readTranscriptTail(target.agentId, targetSessionKey, maxMessages);
 			return c.json({
 				presence: target,
@@ -1873,7 +1884,11 @@ function registerCrossAgentPresence(app: Hono): void {
 
 	app.delete("/api/cross-agent/presence/:sessionKey", (c) => {
 		const sessionKey = c.req.param("sessionKey");
-		const scopedAgent = resolveCrossAgentScope(c, undefined, sessionKey);
+		const scopedAgent = resolveCrossAgentScope(
+			c,
+			parseOptionalString(c.req.query("agent_id")) ?? parseOptionalString(c.req.header("x-signet-agent-id")),
+			sessionKey,
+		);
 		if (scopedAgent.error) {
 			return c.json({ error: scopedAgent.error }, 403);
 		}
@@ -1884,7 +1899,7 @@ function registerCrossAgentPresence(app: Hono): void {
 		if (sessionError) {
 			return c.json({ error: sessionError }, 403);
 		}
-		const removed = removeAgentPresence(sessionKey);
+		const removed = removeAgentPresence(sessionKey, scopedAgent.agentId);
 		return c.json({ removed });
 	});
 }
