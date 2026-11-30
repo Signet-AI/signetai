@@ -197,6 +197,10 @@ import { up as ftsAdmissionShards, artifacts as ftsAdmissionShardsArtifacts } fr
 import { up as ftsPartitionRepair, artifacts as ftsPartitionRepairArtifacts } from "./189-fts-partition-repair";
 import { up as ftsAdmissionWriters, artifacts as ftsAdmissionWritersArtifacts } from "./190-fts-admission-writers";
 import { up as hookFinalization, artifacts as hookFinalizationArtifacts } from "./191-hook-finalization";
+import {
+	up as supersedeAudienceRecords,
+	artifacts as supersedeAudienceRecordsArtifacts,
+} from "./192-supersede-audience-records";
 import type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
 
 export type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
@@ -1781,6 +1785,12 @@ export const MIGRATIONS: readonly Migration[] = [
 	{ version: 189, name: "fts-partition-repair", up: ftsPartitionRepair, artifacts: ftsPartitionRepairArtifacts },
 	{ version: 190, name: "fts-admission-writers", up: ftsAdmissionWriters, artifacts: ftsAdmissionWritersArtifacts },
 	{ version: 191, name: "hook-finalization", up: hookFinalization, artifacts: hookFinalizationArtifacts },
+	{
+		version: 192,
+		name: "supersede-audience-records",
+		up: supersedeAudienceRecords,
+		artifacts: supersedeAudienceRecordsArtifacts,
+	},
 ];
 function checksum(m: Migration): string {
 	let h = 0;

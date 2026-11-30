@@ -376,6 +376,7 @@ export {
 	usesAdmissionShards,
 } from "./read-scope";
 export type { ReadScope, AgentReach } from "./read-scope";
+export { SUPERSEDE_DETACHED_PREDECESSOR_SQL } from "./migrations/192-supersede-audience-records";
 export {
 	PROMPT_CONTEXT_CLOSE,
 	PROMPT_CONTEXT_OPEN,

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
 	compartmentFor,
 	classificationsForWrite,
@@ -14,6 +13,7 @@ import {
 	cancelVectorAdmissionRepairInTx,
 	COMPARTMENT_TABLES,
 	backfillEvidenceCitations,
+	SUPERSEDE_DETACHED_PREDECESSOR_SQL,
 	type MigrationDb,
 } from "@signet/core";
 import type { WriteAuthor } from "./auth/audit-owner";
@@ -631,7 +631,6 @@ const SUPERSEDE_DETACHED = "supersede_detached";
 const SUPERSEDE_RESTORED = "supersede_restored";
 const SUPERSEDE_REPAIR_JOB = "job_supersede_audience_repair";
 const SUPERSEDE_REPAIR_WINDOW = 1024;
-const SUPERSEDE_SEQUENCE_DIGITS = 12;
 const SUPERSEDE_CLASSIFICATION_CANCELLED = "classification_cancelled";
 const SUPERSEDE_CLASSIFICATION_FAILED = "classification_failed";
 interface SupersedeLink {
@@ -651,9 +650,6 @@ const detachedRecordSchema = z.object({
 	supersededAt: z.string().nullable(),
 	supersededReason: z.string().nullable(),
 });
-function supersedeRecordPrefix(event: string, predecessorId: string): string {
-	return `${event}:${createHash("sha256").update(predecessorId).digest("hex")}:`;
-}
 export function supersedeAudienceCoversInDb(db: MigrationDb, predecessorId: string, supersederId: string): boolean {
 	const row = db
 		.prepare(
@@ -664,12 +660,12 @@ export function supersedeAudienceCoversInDb(db: MigrationDb, predecessorId: stri
 }
 function insertSupersedeRecordInTx(
 	db: MigrationDb,
-	id: string,
 	supersederId: string,
 	event: string,
 	cause: string,
 	metadata: Record<string, string | null>,
 ): void {
+	const id = crypto.randomUUID();
 	const inserted = db
 		.prepare(
 			`INSERT INTO memory_history
@@ -679,41 +675,36 @@ function insertSupersedeRecordInTx(
 		.get(id, event, cause, JSON.stringify(metadata), new Date().toISOString(), supersederId);
 	if (inserted?.id !== id) throw new Error("supersede_record_scope_missing");
 }
-function supersedeRecordRange(predecessorId: string): readonly [string, string] {
-	const prefix = supersedeRecordPrefix(SUPERSEDE_DETACHED, predecessorId);
-	return [prefix, `${prefix.slice(0, -1)};`];
-}
 function detachSupersedeLinkInTx(db: MigrationDb, link: SupersedeLink, cause: string): void {
 	if (link.superseded_by === null) return;
 	db.prepare(
 		"UPDATE memories SET superseded_by=NULL,superseded_at=NULL,superseded_reason=NULL WHERE id=? AND superseded_by=?",
 	).run(link.id, link.superseded_by);
-	const [prefix, end] = supersedeRecordRange(link.id);
-	const earlier = db.prepare("SELECT COUNT(*) AS n FROM memory_history WHERE id>=? AND id<?").get(prefix, end);
-	const sequence = (typeof earlier?.n === "number" ? earlier.n : 0) + 1;
-	insertSupersedeRecordInTx(
-		db,
-		`${prefix}${String(sequence).padStart(SUPERSEDE_SEQUENCE_DIGITS, "0")}`,
-		link.superseded_by,
-		SUPERSEDE_DETACHED,
-		cause,
-		{ supersedes: link.id, supersededAt: link.superseded_at, supersededReason: link.superseded_reason },
-	);
+	insertSupersedeRecordInTx(db, link.superseded_by, SUPERSEDE_DETACHED, cause, {
+		supersedes: link.id,
+		supersededAt: link.superseded_at,
+		supersededReason: link.superseded_reason,
+	});
 }
 function restoreSupersedeLinkInTx(db: MigrationDb, predecessorId: string, cause: string): void {
-	const [prefix, end] = supersedeRecordRange(predecessorId);
 	const record = db
 		.prepare(
-			"SELECT id,memory_id,metadata FROM memory_history WHERE id>=? AND id<? AND event=? ORDER BY id DESC LIMIT 1",
+			`SELECT id,memory_id,metadata FROM memory_history WHERE event='supersede_detached' AND ${SUPERSEDE_DETACHED_PREDECESSOR_SQL}=? ORDER BY rowid DESC LIMIT 1`,
 		)
-		.get(prefix, end, SUPERSEDE_DETACHED);
+		.get(predecessorId);
 	const recordId = text(record?.id);
 	const supersederId = text(record?.memory_id);
 	if (recordId === null || supersederId === null) return;
 	const detached = detachedRecordSchema.safeParse(attempt(() => JSON.parse(String(record?.metadata))));
 	if (!detached.success || detached.data.supersedes !== predecessorId) return;
-	const restoredId = `${SUPERSEDE_RESTORED}:${recordId.slice(SUPERSEDE_DETACHED.length + 1)}`;
-	if (db.prepare("SELECT 1 FROM memory_history WHERE id=?").get(restoredId)) return;
+	if (
+		db
+			.prepare(
+				"SELECT 1 FROM memory_history WHERE memory_id=? AND event=? AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.detachedRecordId') END=?",
+			)
+			.get(supersederId, SUPERSEDE_RESTORED, recordId)
+	)
+		return;
 	const live = db
 		.prepare(
 			"SELECT 1 FROM memories p JOIN memories s ON s.id=? AND COALESCE(s.is_deleted,0)=0 WHERE p.id=? AND p.superseded_by IS NULL AND COALESCE(p.is_deleted,0)=0",
@@ -723,7 +714,7 @@ function restoreSupersedeLinkInTx(db: MigrationDb, predecessorId: string, cause:
 	db.prepare(
 		"UPDATE memories SET superseded_by=?,superseded_at=?,superseded_reason=? WHERE id=? AND superseded_by IS NULL",
 	).run(supersederId, detached.data.supersededAt, detached.data.supersededReason, predecessorId);
-	insertSupersedeRecordInTx(db, restoredId, supersederId, SUPERSEDE_RESTORED, cause, {
+	insertSupersedeRecordInTx(db, supersederId, SUPERSEDE_RESTORED, cause, {
 		supersedes: predecessorId,
 		detachedRecordId: recordId,
 	});
@@ -756,7 +747,7 @@ export function reconcileSupersedeAudienceInTx(db: MigrationDb, memoryId: string
 	for (const row of narrowing) detachSupersedeLinkInTx(db, supersedeLinkSchema.parse(row), cause);
 	restoreSupersedeLinkInTx(db, memoryId, cause);
 	const detached = db
-		.prepare("SELECT metadata FROM memory_history WHERE memory_id=? AND event=? ORDER BY created_at,id")
+		.prepare("SELECT metadata FROM memory_history WHERE memory_id=? AND event=? ORDER BY rowid")
 		.all(memoryId, SUPERSEDE_DETACHED);
 	const predecessors = new Set<string>();
 	for (const row of detached) {
@@ -772,9 +763,9 @@ function restoreSupersedeLinksAfterClassificationInTx(db: MigrationDb, jobId: st
 	if (since === null) return;
 	const records = db
 		.prepare(
-			"SELECT metadata FROM memory_history WHERE id>=? AND id<? AND created_at>=? AND event=? ORDER BY created_at,id",
+			"SELECT metadata FROM memory_history WHERE event='supersede_detached' AND created_at>=? ORDER BY created_at,rowid",
 		)
-		.all(`${SUPERSEDE_DETACHED}:`, `${SUPERSEDE_DETACHED};`, since, SUPERSEDE_DETACHED);
+		.all(since);
 	const predecessors = new Set<string>();
 	for (const row of records) {
 		const parsed = detachedRecordSchema.safeParse(attempt(() => JSON.parse(String(row.metadata))));

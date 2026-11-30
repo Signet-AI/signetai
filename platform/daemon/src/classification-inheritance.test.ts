@@ -583,7 +583,7 @@ test("at-rest narrowing supersede repair resumes from its marker and never start
 			.all();
 		expect(records).toEqual([
 			{
-				id: expect.stringMatching(/^supersede_detached:[0-9a-f]{64}:/),
+				id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
 				event: "supersede_detached",
 				reason: "repair",
 				metadata: JSON.stringify({ supersedes: "late", supersededAt: null, supersededReason: "pre-upgrade" }),
@@ -667,7 +667,7 @@ function link(db: ReturnType<typeof supersedeFixture>, id: string) {
 function supersedeEvents(db: ReturnType<typeof supersedeFixture>, memoryId: string) {
 	return db
 		.prepare(
-			"SELECT event,reason,json_extract(metadata,'$.supersedes') AS supersedes FROM memory_history WHERE memory_id=? AND event LIKE 'supersede_%' ORDER BY id LIKE 'supersede_restored:%',created_at,id",
+			"SELECT event,reason,json_extract(metadata,'$.supersedes') AS supersedes FROM memory_history WHERE memory_id=? AND event LIKE 'supersede_%' ORDER BY rowid",
 		)
 		.all(memoryId);
 }
@@ -789,5 +789,59 @@ test("several detached successors of one predecessor end with the newest live su
 		db.close();
 		uuid.mockRestore();
 		setSystemTime();
+	}
+});
+
+test("a purged earlier detach record does not block detaching the predecessor again", () => {
+	const db = supersedeFixture();
+	try {
+		insertMemory(db, "purge-first");
+		insertMemory(db, "purge-second");
+		insertMemory(db, "purge-third");
+		insertMemory(db, "purge-predecessor", "purge-first");
+		runClassification(db, enqueueClassification(db, "purge-first", "cls_flight"), "complete");
+		expect(attemptSupersede(db, "purge-predecessor", "purge-second")).toMatchObject({ status: "superseded" });
+		runClassification(db, enqueueClassification(db, "purge-second", "cls_later"), "complete");
+		db.prepare("DELETE FROM memory_history WHERE memory_id='purge-first'").run();
+		expect(attemptSupersede(db, "purge-predecessor", "purge-third")).toMatchObject({ status: "superseded" });
+		runClassification(db, enqueueClassification(db, "purge-third", "cls_later"), "complete");
+		expect(link(db, "purge-predecessor")).toEqual({ superseded_by: null, superseded_reason: null });
+		expect(supersedeEvents(db, "purge-third")).toEqual([
+			{ event: "supersede_detached", reason: "classification", supersedes: "purge-predecessor" },
+		]);
+		runClassification(db, enqueueClassification(db, "purge-third", "cls_later", true), "complete");
+		expect(link(db, "purge-predecessor")).toEqual({
+			superseded_by: "purge-third",
+			superseded_reason: "alice replacement",
+		});
+	} finally {
+		db.close();
+	}
+});
+
+test("supersede audience records carry opaque ids that reveal no other successor", () => {
+	const db = supersedeFixture();
+	try {
+		insertMemory(db, "opaque-first");
+		insertMemory(db, "opaque-second");
+		insertMemory(db, "opaque-predecessor", "opaque-first");
+		runClassification(db, enqueueClassification(db, "opaque-first", "cls_flight"), "complete");
+		expect(attemptSupersede(db, "opaque-predecessor", "opaque-second")).toMatchObject({ status: "superseded" });
+		runClassification(db, enqueueClassification(db, "opaque-second", "cls_later"), "complete");
+		runClassification(db, enqueueClassification(db, "opaque-second", "cls_later", true), "complete");
+		const records = db
+			.prepare(
+				"SELECT id,event,metadata FROM memory_history WHERE event IN ('supersede_detached','supersede_restored') ORDER BY rowid",
+			)
+			.all();
+		expect(records.map((row) => row.event)).toEqual(["supersede_detached", "supersede_detached", "supersede_restored"]);
+		const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+		for (const row of records) {
+			expect(String(row.id)).toMatch(uuid);
+			for (const value of Object.values(JSON.parse(String(row.metadata))))
+				if (typeof value === "string" && value !== "opaque-predecessor") expect(value).not.toMatch(/:\d+$/);
+		}
+	} finally {
+		db.close();
 	}
 });
