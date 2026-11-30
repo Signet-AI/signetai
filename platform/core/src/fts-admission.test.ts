@@ -228,6 +228,28 @@ test("opening a writer repairs duplicate live partitions persisted by an earlier
 	}
 });
 
+for (const wrapped of [false, true])
+	test(`a hint written before its parent is indexed when the parent arrives with wrapped=${wrapped}`, () => {
+		const { raw, db } = fixture();
+		try {
+			const writer = wrapped ? db : raw;
+			writer
+				.prepare("INSERT INTO memory_hints(id,memory_id,agent_id,hint) VALUES('hint','late','alice','zebra')")
+				.run();
+			drainAdmission(raw);
+			writer
+				.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES('late','anchor','alice','global')")
+				.run();
+			drainAdmission(raw);
+			const matches = admittedFtsShardTables(raw, "memory_hints_fts", scope).flatMap((table) =>
+				raw.prepare(`SELECT rowid FROM ${table} WHERE ${table} MATCH 'zebra'`).all(),
+			);
+			expect(matches).toEqual([{ rowid: 1 }]);
+		} finally {
+			raw.close();
+		}
+	});
+
 test("the core keyword entry point uses read-admission shards", () => {
 	const { raw, db } = fixture();
 	try {

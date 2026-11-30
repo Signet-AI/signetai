@@ -1493,6 +1493,7 @@ function ftsAdmissionTriggers(db: MigrationDb): Map<string, string> {
 		}
 		if (base !== "memory_hints_fts") continue;
 		for (const [suffix, event, parent] of [
+			["parent_ai", "INSERT", "memory_id=new.id AND agent_id=new.agent_id"],
 			[
 				"parent_au",
 				"UPDATE OF id,agent_id,visibility,project,compartment_id,source_id",
