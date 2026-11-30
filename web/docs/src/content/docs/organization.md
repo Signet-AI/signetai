@@ -54,7 +54,7 @@ Organization instructions are saved as the instance's `AGENTS.md`, not a member'
 
 Invitations are one-time links to copy and send yourself; Signet sends no email. Copying or leaving the invitation step clears the displayed link. Allowed SSO email domains support joining on first sign-in. Finishing setup writes durable completion and reads it back before opening the dashboard. Setup remains available to administrators later.
 
-The wizard uses `GET` and `PATCH /api/org/operator/settings`, not the unrestricted configuration-file interface. Only unrestricted administrator sessions can read or change this projection. Member, compliance-only and API-key credentials are rejected. Each successful read/update and denied authorization is audited without instruction text or secret values. Agents with an administrator session can use `signet_operator_settings_get` and `signet_operator_settings_set` through the same HTTP authorization.
+The wizard uses `GET` and `PATCH /api/org/operator/settings`, not the unrestricted configuration-file interface. Only unrestricted administrator sessions can read or change this projection. Member, compliance-only, API-key and key-derived session credentials are rejected. Each successful read/update and denied authorization is audited without instruction text or secret values. Agents with an administrator session can use `signet_operator_settings_get` and `signet_operator_settings_set` through the same HTTP authorization.
 
 ## Classified imports
 

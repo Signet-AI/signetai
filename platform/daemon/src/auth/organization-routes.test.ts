@@ -158,7 +158,7 @@ describe("organization HTTP flows", () => {
 			const isAdmin = permissions.includes("admin");
 			const gate = (permission: Permission) => permissions.includes(permission);
 			const unbound = credential !== "connector";
-			const signedInAdmin = credential === "interactive" || credential === "derived-admin";
+			const humanAdminSession = credential === "interactive";
 			type Cell = readonly [string, string, unknown, boolean, number, number?];
 			const plan = { mappings: [], keys: [], legacyKeyDeadline: new Date(Date.now() + 86400_000).toISOString() };
 			const reads: readonly Cell[] = [
@@ -177,7 +177,7 @@ describe("organization HTTP flows", () => {
 				["GET", "/api/org/audit/export", undefined, gate("audit"), 200],
 				["GET", "/api/org/operator/doctor", undefined, gate("diagnostics"), 200],
 				["GET", "/api/org/operator/capabilities", undefined, isAdmin, 200],
-				["GET", "/api/org/operator/settings", undefined, signedInAdmin, 200],
+				["GET", "/api/org/operator/settings", undefined, humanAdminSession, 200],
 				["GET", "/api/org/jobs", undefined, isAdmin, 200],
 				["GET", "/api/org/jobs/matrix-job", undefined, isAdmin, 200],
 				["GET", "/api/org/jobs/matrix-own-job", undefined, true, 200],
@@ -233,7 +233,7 @@ describe("organization HTTP flows", () => {
 					"PATCH",
 					"/api/org/operator/settings",
 					{ section: "instructions", value: "Matrix instance" },
-					signedInAdmin,
+					humanAdminSession,
 					200,
 				],
 				[
