@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { availableParallelism } from "node:os";
 import { createHash } from "node:crypto";
 import { test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -894,6 +895,77 @@ test("A21 a restart during a large comparison neither stalls nor leaks staging",
 		assert.equal(refused.status, 409, JSON.stringify(refused.body));
 		assert.equal(record(refused.body).reason, "transcript_rewrite_on_closed_session");
 		assertStagingReleased(daemon, user.agentId, session);
+	} finally {
+		await daemon.dispose();
+	}
+}, 600_000);
+
+test("A21 a restart under CPU and owner contention cancels the comparison without SIGKILL", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const session = "large-restart-contended",
+			original = "User: original q\nAssistant: original a\n";
+		const final = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "final", "", original),
+			"final",
+		);
+		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "final committed");
+		const rewritten = "User: original q\nAssistant: REWRITTEN a\n";
+		const bytes = Buffer.alloc(250 * 1024 * 1024);
+		bytes.write(rewritten);
+		bytes.fill(Buffer.from(`User: ${"q".repeat(60)}\nAssistant: ${"a".repeat(60)}\n`), Buffer.byteLength(rewritten));
+		const id = await uploadLarge(daemon, user.connector, user.agentId, session, "codex", bytes);
+		const burners = Array.from({ length: Math.max(2, availableParallelism()) }, () =>
+			Bun.spawn(["sh", "-c", "while :; do :; done"], { stdout: "ignore", stderr: "ignore" }),
+		);
+		let flooding = true;
+		const flood = Array.from({ length: 24 }, async () => {
+			while (flooding) {
+				await request(
+					daemon.origin,
+					`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+					user.session,
+				).catch(() => undefined);
+			}
+		});
+		const started = performance.now();
+		let interrupted: Promise<number | string> = Promise.resolve("not started");
+		try {
+			interrupted = deliverUpload(daemon, user.connector, user.agentId, session, "codex", id).then(
+				(response) => response.status,
+				() => "aborted",
+			);
+			await new Promise((resolve) => setTimeout(resolve, 1500));
+			await daemon.restart();
+		} finally {
+			flooding = false;
+			for (const burner of burners) burner.kill("SIGKILL");
+			await Promise.all([...burners.map((burner) => burner.exited), ...flood]);
+		}
+		assert(performance.now() - started < 20_000, "restart stalled behind the comparison");
+		assert.notEqual(await interrupted, 200);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			assert.deepEqual(
+				db
+					.prepare(
+						"SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE agent_id = ? AND session_key = ? AND status <> 'completed'",
+					)
+					.get(user.agentId, session),
+				{ count: 0 },
+			);
+		} finally {
+			db.close();
+		}
+		const refused = await deliverUpload(daemon, user.connector, user.agentId, session, "codex", id);
+		assert.equal(refused.status, 409, JSON.stringify(refused.body));
+		assert.equal(record(refused.body).reason, "transcript_rewrite_on_closed_session");
+		assertStagingReleased(daemon, user.agentId, session);
+	} catch (error) {
+		const tail = `${daemon.stdout}\n${daemon.stderr}`.split("\n").slice(-60).join("\n");
+		throw new Error(`${error instanceof Error ? error.message : String(error)}\n${tail}`, { cause: error });
 	} finally {
 		await daemon.dispose();
 	}
