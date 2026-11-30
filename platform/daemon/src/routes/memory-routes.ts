@@ -611,7 +611,7 @@ function ownerParameters(values: readonly unknown[]): DbOwnerParameter[] {
 }
 
 interface MemoryMutationScope {
-	readonly readScope: ReadScope;
+	readonly readScope: ReadScope | "internal";
 	readonly sql: string;
 	readonly args: readonly DbOwnerParameter[];
 }
@@ -648,12 +648,7 @@ async function resolveMemoryMutationScope(c: Context): Promise<MemoryMutationSco
 		args.push(project);
 	}
 	return {
-		readScope: {
-			organizationMode: false,
-			reach: agentId ? { kind: "own", agentId } : { kind: "all" },
-			compartments: "all",
-			projects: project ? [project] : null,
-		},
+		readScope: "internal",
 		sql: parts.join(""),
 		args,
 	};
@@ -1514,7 +1509,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 		const enforcedProject =
 			auth?.claims && auth.claims.role !== "admin" ? parseOptionalString(auth.claims.scope?.project) : undefined;
-		const mutationScope = await resolveMemoryMutationScope(c);
+		const mutationScope: MemoryMutationScope | Response = c.get("organization")
+			? await resolveMemoryMutationScope(c)
+			: { readScope: "internal", sql: "", args: [] };
 		if (mutationScope instanceof Response) return mutationScope;
 		const supersedeReadScope = mutationScope.readScope;
 		if (
