@@ -946,6 +946,24 @@ describe("DB owner client", () => {
 		).toEqual({ ok: 1 });
 	});
 
+	test("carries a request larger than one protocol frame without replacing the owner", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		const before = client.health();
+		const payload = `${"Σ".repeat(40 * 1024 * 1024)}😀tail`;
+		const result = await client.submit<{ readonly bytes: number }>(
+			{
+				kind: "query",
+				statement: { sql: "SELECT length(CAST(? AS BLOB)) AS bytes", params: [payload], result: "get" },
+			},
+			{ operation: "multi-frame", lane: "read", deadlineMs: 30_000 },
+		).result;
+		expect(result).toMatchObject({ bytes: Buffer.byteLength(payload) });
+		expect(client.health()).toMatchObject({ pid: before.pid, generation: before.generation, state: "ready" });
+	}, 60_000);
+
 	test("reaps oversized protocol frames with a typed failure before replacement startup", async () => {
 		const database = makeDb();
 		directory = database.directory;

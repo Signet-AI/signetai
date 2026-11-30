@@ -1,5 +1,5 @@
 import { executeEmbeddingProjectionInTx } from "./embedding-projection-owner";
-import { DbOwnerLineBuffer } from "./db-owner-line-buffer";
+import { DbOwnerLineBuffer, encodeDbOwnerMessage } from "./db-owner-line-buffer";
 import { ScopedHeadCache } from "./scoped-head-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
@@ -219,9 +219,10 @@ export function runDbOwnerWorker(): void {
 				scopedHeads.invalidate(row.cache_key);
 			db.exec("DELETE FROM temp.signet_head_dirty");
 		}
-		process.stdout.write(
-			`${JSON.stringify({ ...event, authorityVersion: `${authorityInstance}:${authorityEpoch}` })}\n`,
-		);
+		for (const frame of encodeDbOwnerMessage(
+			JSON.stringify({ ...event, authorityVersion: `${authorityInstance}:${authorityEpoch}` }),
+		))
+			process.stdout.write(frame);
 	}
 	function writeDiagnostic(message: string): void {
 		process.stderr.write(`${message}\n`);

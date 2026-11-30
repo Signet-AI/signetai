@@ -1,6 +1,6 @@
 import { observeRequestOwnerJob } from "./db-request-profile";
 import { randomUUID } from "node:crypto";
-import { DbOwnerLineBuffer } from "./db-owner-line-buffer";
+import { DbOwnerLineBuffer, encodeDbOwnerMessage } from "./db-owner-line-buffer";
 import {
 	spawnHidden as spawn,
 	type ChildProcess,
@@ -394,9 +394,17 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		) {
 			return Promise.reject(new DbOwnerDiedError());
 		}
+		let frames: readonly string[];
+		try {
+			frames = encodeDbOwnerMessage(JSON.stringify(command));
+		} catch (error) {
+			return Promise.reject(error);
+		}
 		return new Promise<void>((resolve, reject) => {
 			try {
-				stdin.write(`${JSON.stringify(command)}\n`, (error?: Error | null) => {
+				const last = frames.length - 1;
+				for (let index = 0; index < last; index++) stdin.write(frames[index] ?? "");
+				stdin.write(frames[last] ?? "", (error?: Error | null) => {
 					if (error === undefined || error === null) resolve();
 					else reject(error);
 				});
@@ -920,8 +928,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		};
 		const now = dbOwnerWallClockNow();
 		const job: DbOwnerJob = {
-			writePrincipal: currentWritePrincipal(),
 			id: `db-owner-${process.pid}-${++sequence}`,
+			writePrincipal: currentWritePrincipal(),
 			operation: submitOptions.operation,
 			lane: submitOptions.lane,
 			...(submitOptions.lane === "verify" ? { allowWriteBlocked: true } : {}),
