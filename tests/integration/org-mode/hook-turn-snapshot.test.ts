@@ -575,6 +575,40 @@ test("A21 resumed hidden-context sessions recover through a canonical full snaps
 	}
 }, 240_000);
 
+test("A21 finalized history stays append-only after resume and restart", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const session = "ever-finalized",
+			original = "User: original q\nAssistant: original a\n";
+		const final = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "final", "", original),
+			"final",
+		);
+		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "final committed");
+		const extension = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "turn", "", original + "User: extra\n"),
+			"extension",
+		);
+		await committed(daemon, user.connector, user.agentId, extension.transcriptCaptureJobId, "extension committed");
+		await daemon.restart();
+		for (const boundary of ["turn", "final"] as const) {
+			const rewrite = await snapshot(daemon, user.connector, user.agentId, session, boundary, "", "User: REWRITTEN\n");
+			assert.equal(rewrite.status, 409);
+			assert.equal(record(rewrite.body).reason, "transcript_rewrite_on_closed_session");
+		}
+		const evidence = success(
+			await request(daemon.origin, `/api/sessions/${session}/transcript?agent_id=${user.agentId}`, user.session),
+			"retained evidence",
+		);
+		assert.equal(evidence.content, (original + "User: extra\n").trim());
+		assert.equal(evidence.completedAt, null);
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
 test("A21 refuses full snapshots that rewrite closed-session evidence", async () => {
 	const daemon = await OrgDaemon.create();
 	try {

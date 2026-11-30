@@ -644,11 +644,15 @@ export async function readHookUploadTranscript(
 	agentId: string,
 	jobId: string,
 	uploadId: string,
-): Promise<{ raw: string; sha256: string; sizeBytes: number }> {
-	type Snapshot = HookUploadRow & { readonly base_upload_id: string | null; readonly canonical_base: number };
+): Promise<{ raw: string; sha256: string; sizeBytes: number; everFinalized: boolean }> {
+	type Snapshot = HookUploadRow & {
+		readonly base_upload_id: string | null;
+		readonly canonical_base: number;
+		readonly ever_finalized?: number;
+	};
 	const row = await dbOwnerQuery<Snapshot>(
 		{
-			sql: "SELECT *,json_extract(result_json,'$.baseUploadId') AS base_upload_id,json_extract(result_json,'$.canonicalBase') AS canonical_base FROM hook_transcript_uploads WHERE id = ? AND agent_id = ? AND storage_state = 'consumed' AND json_extract(result_json,'$.transcriptCaptureJobId') = ?",
+			sql: "SELECT *, (SELECT ever_finalized FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.session_key = hook_transcript_uploads.session_key) AS ever_finalized,json_extract(result_json,'$.baseUploadId') AS base_upload_id,json_extract(result_json,'$.canonicalBase') AS canonical_base FROM hook_transcript_uploads WHERE id = ? AND agent_id = ? AND storage_state = 'consumed' AND json_extract(result_json,'$.transcriptCaptureJobId') = ?",
 			params: [uploadId, agentId, jobId],
 			result: "get",
 			readonly: true,
@@ -731,5 +735,5 @@ export async function readHookUploadTranscript(
 	await collect(row, size, expectedHash, 0);
 	const sha256 = hash.digest("hex");
 	if (sha256 !== expectedHash || sizeBytes !== size) throw new Error("Transcript upload checksum mismatch");
-	return { raw: Buffer.concat(parts).toString("utf8"), sha256, sizeBytes };
+	return { raw: Buffer.concat(parts).toString("utf8"), sha256, sizeBytes, everFinalized: row.ever_finalized === 1 };
 }

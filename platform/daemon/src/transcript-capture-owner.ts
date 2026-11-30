@@ -226,9 +226,10 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		harness: string;
 		generation: number;
 		closed: number;
+		ever_finalized: number;
 	}>(
 		db,
-		"SELECT upload_id,size_bytes,sha256,principal_id,harness,generation,closed FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
+		"SELECT upload_id,size_bytes,sha256,principal_id,harness,generation,closed,ever_finalized FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
 	).get(scope.agentId, scope.sessionKey);
 	const closed =
 		!extendsHookHead(head, row.base_offset, row.base_sha256) &&
@@ -281,7 +282,7 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 	};
 	const copyChunks = (id: string, generation: number, size: number) =>
 		readChunks(id, generation, size, (bytes) => hash.update(bytes));
-	if (closed && head && row.base_offset === 0) {
+	if ((closed || head?.ever_finalized) && head && row.base_offset === 0) {
 		const parts: Buffer[] = [];
 		readChunks(scope.fileId, row.upload_generation, row.upload_size, (bytes) => parts.push(bytes));
 		const evidence = prepareTypedStatement<{ content: string }>(

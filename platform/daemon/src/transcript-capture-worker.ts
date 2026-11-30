@@ -382,7 +382,7 @@ async function resolveJobTranscript(dbAccessor: DbAccessor, job: TranscriptCaptu
 			sourceSha256: source.fingerprint.sha256,
 			sourceSizeBytes: source.fingerprint.sizeBytes,
 			sourceMtimeMs: source.fingerprint.mtimeMs,
-			sessionCompleted: stored.completed,
+			sessionCompleted: stored.completed || upload?.everFinalized === true,
 		};
 	}
 	const raw = stored.content || job.rawTranscript || job.transcript;
