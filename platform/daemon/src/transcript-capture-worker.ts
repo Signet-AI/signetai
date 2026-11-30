@@ -257,21 +257,32 @@ export async function enqueueTranscriptCaptureJob(
 	const basePath = basePathFor(input.basePath);
 	const lockPath = sourceLockPath(basePath, input.agentId, sourceIdentity);
 	const submit = async () => {
+		const { prepareHookSnapshotComparison, cleanupRejectedHookSnapshot } = await import("./hook-transcript-uploads");
+		const comparison = input.upload ? await prepareHookSnapshotComparison(input.upload, signal) : null;
 		const owner = await getDbOwnerForAccessor(dbAccessor);
-		return dbOwnerEnqueueTranscriptCapture(
-			owner,
-			{
-				input,
-				source,
-				stored: stored ?? null,
-				sourceIdentity,
-				sourceSha256,
-				id,
-				createdAt,
-				maxAttempts,
-			},
-			{ operation: "transcript-capture.enqueue", signal, deadlineMs: input.liveCaptureId ? 2_000 : undefined },
-		);
+		try {
+			return await dbOwnerEnqueueTranscriptCapture(
+				owner,
+				{
+					input,
+					source,
+					stored: stored ?? null,
+					sourceIdentity,
+					sourceSha256,
+					id,
+					createdAt,
+					maxAttempts,
+					comparison,
+				},
+				{
+					operation: "transcript-capture.enqueue",
+					signal: comparison?.result === "limit" ? undefined : signal,
+					deadlineMs: input.liveCaptureId ? 2_000 : undefined,
+				},
+			);
+		} finally {
+			if (input.upload && comparison?.result === "limit") await cleanupRejectedHookSnapshot(input.upload);
+		}
 	};
 	const result = await (input.upload || input.liveCaptureId ? submit() : withTranscriptFileLock(lockPath, submit));
 	activeCaptureWorkers.get(dbAccessor)?.nudge();

@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import { attemptAsync, stripInternalMemoryContext } from "@signet/core";
+import { normalizeSessionTranscript } from "./transcript-normalization";
+import { canonicalTranscriptExtends } from "./transcript-jsonl";
+import type { CaptureEnqueueInput } from "./transcript-capture-owner";
 import {
 	extendsHookHead,
 	TranscriptBaseMismatchError,
@@ -328,7 +332,7 @@ export async function purgeExpiredHookUploads(options: { readonly idleTtlMs?: nu
 	);
 	const rows = await dbOwnerQuery<HookUploadRow[]>(
 		{
-			sql: "SELECT *, 1 AS expired FROM hook_transcript_uploads WHERE storage_state <> 'consumed' AND updated_at <= datetime('now','-24 hours') ORDER BY updated_at,id LIMIT 16",
+			sql: "SELECT *, 1 AS expired FROM hook_transcript_uploads WHERE storage_state = 'purging' OR (storage_state <> 'consumed' AND updated_at <= datetime('now','-24 hours')) ORDER BY updated_at,id LIMIT 16",
 			result: "all",
 			readonly: true,
 		},
@@ -339,6 +343,90 @@ export async function purgeExpiredHookUploads(options: { readonly idleTtlMs?: nu
 		await purge(row, () => Date.now() < deadline);
 	}
 }
+const COMPARISON_BYTES = 4 * 1024 * 1024;
+export async function prepareHookSnapshotComparison(
+	scope: HookUploadScope,
+	signal?: AbortSignal,
+): Promise<CaptureEnqueueInput["comparison"]> {
+	const row = await metadata(scope);
+	if (row.storage_state !== "sealed" || row.base_offset > 0) return null;
+	const head = await dbOwnerQuery<{
+		upload_id: string;
+		generation: number;
+		ever_finalized: number;
+		closed: number;
+		principal_id: string;
+		harness: string;
+	}>(
+		{
+			sql: "SELECT upload_id,generation,ever_finalized,closed,principal_id,harness FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
+			params: [scope.agentId, scope.sessionKey],
+			result: "get",
+			readonly: true,
+		},
+		read,
+	);
+	if (
+		!head ||
+		(!head.ever_finalized && !head.closed) ||
+		head.principal_id !== scope.principalId ||
+		head.harness !== scope.harness
+	)
+		return null;
+	const proof = {
+		headUploadId: head.upload_id,
+		headGeneration: head.generation,
+		prefixSha256: null,
+		prefixBytes: 0,
+		result: "limit",
+	} as const;
+	if (row.upload_size === null || row.upload_size > COMPARISON_BYTES) return proof;
+	const uploadSize = row.upload_size;
+	const compared = await attemptAsync(async (): Promise<NonNullable<CaptureEnqueueInput["comparison"]>> => {
+		const deadline = performance.now() + 5_000;
+		const evidence = await dbOwnerQuery<{ content: string; content_hash: string | null }>(
+			{
+				sql: "SELECT CAST(substr(CAST(content AS BLOB),1,?) AS TEXT) AS content,content_hash FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+				params: [COMPARISON_BYTES + 1, scope.agentId, scope.sessionKey],
+				result: "get",
+				readonly: true,
+			},
+			read,
+		);
+		if (Buffer.byteLength(evidence?.content ?? "") > COMPARISON_BYTES) return proof;
+		const parts: Buffer[] = [];
+		for (let offset = 0; offset < uploadSize; ) {
+			if (signal?.aborted || performance.now() >= deadline) return proof;
+			const bytes = await hookUploadStaging.read(
+				{ ...scope, generation: row.upload_generation, signal },
+				offset,
+				Math.min(65536, uploadSize - offset),
+			);
+			if (!bytes.length) return proof;
+			parts.push(bytes);
+			offset += bytes.length;
+		}
+		if (signal?.aborted || performance.now() >= deadline) return proof;
+		const incoming = stripInternalMemoryContext(
+			normalizeSessionTranscript(scope.harness, Buffer.concat(parts).toString("utf8")),
+		);
+		const extendsEvidence = canonicalTranscriptExtends(evidence?.content ?? "", incoming);
+		if (signal?.aborted || performance.now() >= deadline) return proof;
+		return {
+			...proof,
+			prefixSha256: evidence?.content_hash ?? null,
+			prefixBytes: Buffer.byteLength(evidence?.content ?? ""),
+			result: extendsEvidence ? "extends" : "rewrite",
+		};
+	});
+	return compared ?? proof;
+}
+export async function cleanupRejectedHookSnapshot(scope: HookUploadScope): Promise<void> {
+	const row = await metadata(scope);
+	if (row.storage_state !== "purging") return;
+	await purge(row, () => true);
+}
+
 export type HookUploadEndState =
 	| (HookUploadRow & { readonly kind: "upload" })
 	| {

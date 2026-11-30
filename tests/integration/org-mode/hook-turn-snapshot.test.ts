@@ -575,6 +575,106 @@ test("A21 resumed hidden-context sessions recover through a canonical full snaps
 	}
 }, 240_000);
 
+test("A21 250 MiB closed snapshots fail cleanly without blocking owner reads", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const session = "large-closed",
+			original = "User: original q\nAssistant: original a\n";
+		const final = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "final", "", original),
+			"final",
+		);
+		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "final committed");
+		const bytes = Buffer.alloc(250 * 1024 * 1024);
+		bytes.write(original);
+		bytes.fill(Buffer.from(`User: ${"q".repeat(60)}\nAssistant: ${"a".repeat(60)}\n`), Buffer.byteLength(original));
+		const id = text(
+			success(
+				await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", {
+					agentId: user.agentId,
+					harness: "codex",
+					sessionKey: session,
+					boundary: "turn",
+					baseOffset: 0,
+					baseSha256: hash(""),
+					totalBytes: bytes.length,
+					sha256: createHash("sha256").update(bytes).digest("hex"),
+				}),
+				"large declaration",
+			).uploadId,
+		);
+		for (let offset = 0; offset < bytes.length; offset += 1024 * 1024) {
+			const chunk = bytes.subarray(offset, offset + 1024 * 1024);
+			const response = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
+				method: "PATCH",
+				headers: {
+					authorization: `Bearer ${user.connector.bearer}`,
+					"content-type": "application/octet-stream",
+					"upload-offset": String(offset),
+					"upload-checksum": createHash("sha256").update(chunk).digest("hex"),
+				},
+				body: chunk,
+			});
+			assert.equal(response.status, 200, await response.text());
+		}
+		const latencies: number[] = [];
+		let stop = false;
+		const probe = (async () => {
+			while (!stop) {
+				const started = performance.now();
+				const response = await request(
+					daemon.origin,
+					`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+					user.session,
+				);
+				latencies.push(performance.now() - started);
+				assert.equal(response.status, 200);
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+		})();
+		try {
+			const deliver = () =>
+				request(daemon.origin, "/api/hooks/session-end", user.connector, "POST", {
+					agentId: user.agentId,
+					harness: "codex",
+					sessionKey: session,
+					reason: "turn_snapshot",
+					transcriptUpload: { uploadId: id },
+				});
+			const result = await deliver();
+			assert.equal(result.status, 413);
+			assert.equal(record(result.body).reason, "transcript_comparison_limit");
+			assert.equal(record(result.body).retryable, false);
+			const replay = await deliver();
+			assert.equal(replay.status, 413);
+			assert.deepEqual(replay.body, result.body);
+			await new Promise((resolve) => setTimeout(resolve, 250));
+		} finally {
+			stop = true;
+			await probe;
+		}
+		assert(latencies.length >= 20);
+		latencies.sort((a, b) => a - b);
+		const p95 = latencies[Math.floor(latencies.length * 0.95)];
+		assert(p95 !== undefined && p95 < 50, `owner read p95 ${p95} ms`);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
+			assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get(), { count: 0 });
+			assert.deepEqual(
+				db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE storage_state <> 'consumed'").get(),
+				{ count: 0 },
+			);
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
 test("A21 finalized history stays append-only after resume and restart", async () => {
 	const daemon = await OrgDaemon.create();
 	try {
