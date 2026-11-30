@@ -15,6 +15,7 @@ export interface CaptureEnqueueInput {
 	readonly createdAt: string;
 	readonly maxAttempts: number;
 	readonly canonicalBase?: boolean;
+	readonly preserveFinalizedHistory?: boolean;
 	readonly snapshotBaseId?: string;
 	readonly comparison?: {
 		readonly headUploadId: string;
@@ -372,6 +373,7 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		...prepared,
 		source: { ...prepared.source, sizeBytes: fullSize, mtimeMs: version },
 		canonicalBase: Boolean(canonicalBase),
+		preserveFinalizedHistory: Boolean(head?.ever_finalized || closed),
 		...(row.base_offset > 0 && head && !canonicalBase ? { snapshotBaseId: head.upload_id } : {}),
 		sourceSha256: sha256,
 		input: { ...prepared.input, endedAt: row.boundary === "turn" ? null : prepared.input.endedAt },
@@ -445,6 +447,7 @@ export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnque
 			memoriesSaved: 0,
 			queued: Boolean(id),
 			...(prepared.canonicalBase ? { canonicalBase: true } : {}),
+			preserveFinalizedHistory: prepared.preserveFinalizedHistory === true,
 			...(prepared.snapshotBaseId ? { baseUploadId: prepared.snapshotBaseId } : {}),
 			transcriptOffset: prepared.source?.sizeBytes,
 			transcriptSha256: prepared.sourceSha256,

@@ -736,7 +736,7 @@ export async function readHookUploadTranscript(
 	};
 	const row = await dbOwnerQuery<Snapshot>(
 		{
-			sql: "SELECT *, (SELECT ever_finalized FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.session_key = hook_transcript_uploads.session_key) AS ever_finalized,json_extract(result_json,'$.baseUploadId') AS base_upload_id,json_extract(result_json,'$.canonicalBase') AS canonical_base FROM hook_transcript_uploads WHERE id = ? AND agent_id = ? AND storage_state = 'consumed' AND json_extract(result_json,'$.transcriptCaptureJobId') = ?",
+			sql: "SELECT *, json_extract(result_json,'$.preserveFinalizedHistory') AS ever_finalized,json_extract(result_json,'$.baseUploadId') AS base_upload_id,json_extract(result_json,'$.canonicalBase') AS canonical_base FROM hook_transcript_uploads WHERE id = ? AND agent_id = ? AND storage_state = 'consumed' AND json_extract(result_json,'$.transcriptCaptureJobId') = ?",
 			params: [uploadId, agentId, jobId],
 			result: "get",
 			readonly: true,
