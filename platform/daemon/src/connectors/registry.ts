@@ -1,5 +1,5 @@
 import type { DbAccessor } from "../db-accessor";
-import type { ConnectorConfig, ConnectorRow, ConnectorStatus, SyncCursor } from "@signet/core";
+import { attempt, type ConnectorConfig, type ConnectorRow, type ConnectorStatus, type SyncCursor } from "@signet/core";
 export function registerConnector(accessor: DbAccessor, config: ConnectorConfig): string {
 	const id = crypto.randomUUID();
 	const now = new Date().toISOString();
@@ -59,7 +59,8 @@ export function removeConnector(accessor: DbAccessor, id: string): boolean {
 export function getConnector(accessor: DbAccessor, id: string): ConnectorRow | undefined {
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 	return accessor.withReadDb((db: import("../db-accessor").ReadDb) => {
-		return db.prepare("SELECT * FROM connectors WHERE id = ?").get(id) as ConnectorRow | undefined;
+		const row = db.prepare("SELECT * FROM connectors WHERE id = ?").get(id) as ConnectorRow | null | undefined;
+		return row ?? undefined;
 	}, "connectors/registry.ts:61");
 }
 export function listConnectors(accessor: DbAccessor): readonly ConnectorRow[] {
@@ -78,18 +79,17 @@ export function getConnectorDocumentCount(accessor: DbAccessor, connectorId: str
 	const row = getConnector(accessor, connectorId);
 	if (row === undefined) return 0;
 	let rootPath: string | null = null;
-	try {
-		const parsed: unknown = JSON.parse(row.config_json);
-		if (typeof parsed === "object" && parsed !== null && "settings" in parsed) {
-			const settings = (parsed as { settings: unknown }).settings;
-			if (typeof settings === "object" && settings !== null && "path" in settings) {
-				const path = (settings as { path: unknown }).path;
-				if (typeof path === "string") {
-					rootPath = path;
-				}
+	const config = row.config_json;
+	const parsed: unknown = attempt(() => JSON.parse(config));
+	if (typeof parsed === "object" && parsed !== null && "settings" in parsed) {
+		const settings = (parsed as { settings: unknown }).settings;
+		if (typeof settings === "object" && settings !== null && "path" in settings) {
+			const path = (settings as { path: unknown }).path;
+			if (typeof path === "string") {
+				rootPath = path;
 			}
 		}
-	} catch {}
+	}
 
 	if (rootPath === null) return 0;
 
