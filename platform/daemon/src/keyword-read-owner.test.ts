@@ -30,7 +30,7 @@ test("one bounded owner request merges admitted keyword shards without hidden BM
 				)
 				.run(),
 		);
-		const owner = await getDbOwner();
+		let owner = await getDbOwner();
 		await repairFtsAdmissionThroughOwner(owner);
 		const scope: ReadScope = {
 			organizationMode: true,
@@ -93,6 +93,41 @@ test("one bounded owner request merges admitted keyword shards without hidden BM
 		const combined = await readCombined();
 		expect(combined.memories).toEqual(before);
 		expect(combined).toEqual(combinedBefore);
+		await closeDbAccessor();
+		const offline = new Database(join(ws, "memory/memories.db"));
+		try {
+			offline.exec(
+				"INSERT INTO fts_shard_keys(base,generation,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count) SELECT base,generation+1,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count FROM fts_shard_keys WHERE base='memories_fts' AND agent_id='default';UPDATE fts_shard_repairs SET active_generation=active_generation+1,last_generation=last_generation+1 WHERE base='memories_fts'",
+			);
+			const keys = offline
+				.query<{ id: number; generation: number; project: string }, []>(
+					"SELECT id,generation,project FROM fts_shard_keys WHERE base='memories_fts' AND agent_id='default' AND generation=(SELECT active_generation FROM fts_shard_repairs WHERE base='memories_fts')",
+				)
+				.all();
+			for (const key of keys) {
+				offline.exec(
+					`CREATE VIRTUAL TABLE memories_fts__admission_${key.id} USING fts5(content,tokenize='porter unicode61')`,
+				);
+				offline
+					.prepare(
+						`INSERT INTO memories_fts__admission_${key.id}(rowid,content) SELECT rowid,content FROM memories WHERE agent_id='default' AND project=?`,
+					)
+					.run(key.project);
+				offline
+					.prepare(
+						"INSERT INTO fts_shard_members SELECT base,?,rowid,? FROM fts_shard_members WHERE partition_id IN (SELECT id FROM fts_shard_keys WHERE base='memories_fts' AND agent_id='default' AND project=? AND generation<?)",
+					)
+					.run(key.generation, key.id, key.project, key.generation);
+			}
+			expect(keys).toHaveLength(2);
+		} finally {
+			offline.close();
+		}
+		initDbAccessor(join(ws, "memory/memories.db"));
+		owner = await getDbOwner();
+		await repairFtsAdmissionThroughOwner(owner);
+		expect(await read(20)).toEqual(before);
+		expect(await readCombined()).toEqual(combinedBefore);
 	} finally {
 		await closeDbAccessor();
 		if (previous === undefined) delete process.env.SIGNET_PATH;

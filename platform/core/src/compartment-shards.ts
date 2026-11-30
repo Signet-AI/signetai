@@ -1557,8 +1557,9 @@ function scanFtsDuplicateMembersInTx(db: MigrationDb, base: FtsBase, limit: numb
 			)
 			.all(base, row.rowid);
 		if (live.length > 1) {
-			db.prepare("INSERT OR IGNORE INTO fts_shard_dirty(base,rowid) VALUES(?,?)").run(base, row.rowid);
-			db.exec(ftsPendingRowsSql(db, base, `r.rowid=${row.rowid}`));
+			db.exec(
+				`INSERT OR IGNORE INTO fts_shard_dirty(base,rowid) VALUES('${base}',${row.rowid});${ftsPendingRowsSql(db, base, `r.rowid=${row.rowid}`)}`,
+			);
 		}
 		db.prepare("UPDATE temp.fts_duplicate_scans SET cursor=? WHERE base=?").run(row.rowid, base);
 		updated++;
@@ -2112,5 +2113,6 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 		},
 	});
 	ftsSynchronizedConnections.add(proxy);
+	ftsDuplicateScans.add(proxy);
 	return proxy;
 }

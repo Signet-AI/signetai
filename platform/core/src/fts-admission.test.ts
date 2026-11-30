@@ -205,12 +205,12 @@ test("opening a writer repairs duplicate live partitions persisted by an earlier
 		raw.close();
 		const reopened = new Database(path);
 		try {
-			withFtsAdmissionWrites(reopened);
-			expect(hasPendingFtsAdmissionRepair(reopened, "memories_fts")).toBe(true);
-			reopened.exec("BEGIN");
-			expect(repairFtsAdmissionStepInTx(reopened, "memories_fts", 1).updated).toBeLessThanOrEqual(1);
-			reopened.exec("ROLLBACK");
-			drainAdmission(reopened);
+			const owner = withFtsAdmissionWrites(reopened);
+			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
+			owner.exec("BEGIN");
+			expect(repairFtsAdmissionStepInTx(owner, "memories_fts", 1).updated).toBeLessThanOrEqual(1);
+			owner.exec("ROLLBACK");
+			drainAdmission(owner);
 			expect(keywordSearch(reopened, "alpha", 20, scope)).toEqual(before);
 			expect(
 				reopened
