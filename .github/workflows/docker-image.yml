@@ -21,6 +21,7 @@ jobs:
     concurrency:
       group: docker-image-publish
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write
@@ -37,6 +38,15 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
+
+      - name: Stamp release version
+        shell: bash
+        run: |
+          if [ "$RELEASE_VERSION" != "$(bun -p 'require("./package.json").version')" ]; then
+            bun scripts/version-sync.ts --to "$RELEASE_VERSION"
+          fi
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
 
       - name: Decide floating tags
         id: floating
