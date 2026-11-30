@@ -3679,6 +3679,85 @@ describe("ontology proposals", () => {
 		expect(entity).toBeNull();
 	});
 
+	it("a proposal whose replacement would narrow its predecessor's audience ends rejected", async () => {
+		partitionFixture();
+		const payload = {
+			entity: "Signet",
+			entity_type: "project",
+			aspect: "architecture",
+			group_key: "ontology",
+			claim_key: "narrowing_claim",
+		};
+		const author = { userId: null, credential: "system" };
+		const v1 = await applyOntologyOperation(getDbAccessor(), {
+			author,
+			agentId: "ant",
+			actor: "operator",
+			operation: "set_claim_value",
+			payload: { ...payload, value: "Public version." },
+			sourceId: "public-source",
+		});
+		const predecessor = String(v1.result?.attributeId);
+		const proposed = await applyOntologyOperation(getDbAccessor(), {
+			author,
+			agentId: "ant",
+			actor: "dreaming",
+			operation: "set_claim_value",
+			payload: { ...payload, value: "Classified version." },
+			sourceId: "classified-source",
+			propose: true,
+		});
+		getDbAccessor().withWriteTx((db) =>
+			db
+				.prepare(
+					"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('job_in_flight','classify','pending',?,'now')",
+				)
+				.run(JSON.stringify({ id: "cls_alpha", target: { kind: "source", id: "classified-source", agentId: "ant" } })),
+		);
+		const history = () =>
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT COUNT(*) AS n FROM memory_history WHERE memory_id=?").get(predecessor),
+			);
+		const before = history();
+		const apply = () =>
+			applyOntologyProposal(getDbAccessor(), { author, agentId: "ant", id: proposed.proposal.id, actor: "operator" });
+		await expect(apply()).rejects.toMatchObject({ status: 409 });
+		expect(
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT status,rejected_by,result FROM ontology_proposals WHERE id=?").get(proposed.proposal.id),
+			),
+		).toEqual({
+			status: "rejected",
+			rejected_by: "signet:supersede-audience",
+			result: JSON.stringify({ reason: "supersede_narrows_audience" }),
+		});
+		await expect(apply()).rejects.toMatchObject({ status: 409, message: "Proposal is rejected, not pending" });
+		expect(
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT superseded_by,is_deleted FROM memories WHERE id=?").get(predecessor),
+			),
+		).toEqual({ superseded_by: null, is_deleted: 0 });
+		expect(history()).toEqual(before);
+		getDbAccessor().withWriteTx((db) =>
+			db
+				.prepare(
+					"INSERT INTO classification_audience(classification_id,principal_kind,principal_id) VALUES('cls_alpha','user','insider')",
+				)
+				.run(),
+		);
+		const reader = (userId: string) => ({
+			reach: { kind: "own" as const, agentId: "ant" },
+			compartments: [] as number[],
+			projects: null,
+			organizationMode: true,
+			inFlightUserId: userId,
+		});
+		expect(await getOntologyProposal(getDbAccessor(), proposed.proposal.id, "ant", reader("outsider"))).toBeNull();
+		expect(
+			(await getOntologyProposal(getDbAccessor(), proposed.proposal.id, "ant", reader("insider")))?.result,
+		).toEqual({ reason: "supersede_narrows_audience" });
+	});
+
 	it("set_claim_value creates queryable version chains and restore switches the active version", async () => {
 		const payload = {
 			entity: "Signet",
