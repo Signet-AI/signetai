@@ -278,6 +278,17 @@ test("explicit forget ids select visible scoped evidence without exposing hidden
 	}
 }, 120_000);
 
+async function supersededBy(origin: string, viewer: Credential, memoryId: string): Promise<unknown> {
+	const lineage = success(await request(origin, `/api/memory/${memoryId}/lineage`, viewer), "memory lineage");
+	const rows = Array.isArray(lineage.lineage) ? lineage.lineage.map(record) : [];
+	return rows.find((row) => row.id === memoryId)?.supersededBy;
+}
+async function supersedeRecords(origin: string, viewer: Credential, memoryId: string) {
+	const history = success(await request(origin, `/api/memory/${memoryId}/history`, viewer), "memory history");
+	return (Array.isArray(history.history) ? history.history.map(record) : [])
+		.filter((row) => row.event === "supersede_detached" || row.event === "supersede_restored")
+		.map((row) => ({ event: row.event, reason: row.reason, supersedes: record(row.metadata).supersedes }));
+}
 async function changeClassification(fixture: Fixture, op: "apply" | "remove", memoryId: string, agentId: string) {
 	const result = success(
 		await request(
@@ -292,7 +303,7 @@ async function changeClassification(fixture: Fixture, op: "apply" | "remove", me
 	if (result.jobId) await fixture.waitJob(text(result.jobId));
 }
 
-test("recall keeps a visible predecessor live only for viewers whose superseder is hidden", async () => {
+test("recall treats a predecessor of a newly classified superseder as live for every viewer", async () => {
 	const daemon = await OrgDaemon.create();
 	try {
 		const fixture = await Fixture.create(daemon, "single", false);
@@ -332,12 +343,75 @@ test("recall keeps a visible predecessor live only for viewers whose superseder 
 		expect(aliceIds).toContain(memoryId);
 		expect(aliceIds).not.toContain(replacementId);
 		const carolIds = await recall(carol);
+		expect(carolIds).toContain(memoryId);
 		expect(carolIds).toContain(replacementId);
-		expect(carolIds).not.toContain(memoryId);
 	} finally {
 		await daemon.dispose();
 	}
 }, 120_000);
+
+test("classifying a superseder detaches a narrowing link and removing the classification restores it", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.create(daemon, "single", false);
+		const alice = fixture.user("alice");
+		const carol = fixture.user("carol");
+		const predecessor = await fixture.remember(alice, "Public detach predecessor");
+		const successor = await fixture.remember(carol, "Public detach successor");
+		success(
+			await request(daemon.origin, `/api/memories/${predecessor}/supersede`, carol.session, "POST", {
+				superseded_by: successor,
+				reason: "newer evidence",
+			}),
+			"supersede public predecessor",
+		);
+		for (const viewer of [alice, carol])
+			expect(await supersededBy(daemon.origin, viewer.session, predecessor)).toBe(successor);
+		await changeClassification(fixture, "apply", successor, carol.agentId);
+		for (const viewer of [alice, carol])
+			expect(await supersededBy(daemon.origin, viewer.session, predecessor)).toBeNull();
+		expect(await supersedeRecords(daemon.origin, carol.session, successor)).toEqual([
+			{ event: "supersede_detached", reason: "classification", supersedes: predecessor },
+		]);
+		expect((await request(daemon.origin, `/api/memory/${successor}/history`, alice.session)).status).toBe(404);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			expect(
+				db.query("SELECT superseded_by,superseded_reason,is_deleted FROM memories WHERE id=?").get(predecessor),
+			).toEqual({
+				superseded_by: null,
+				superseded_reason: null,
+				is_deleted: 0,
+			});
+			expect(
+				db
+					.query(
+						"SELECT m.compartment_id=h.compartment_id AS same FROM memories m JOIN memory_history h ON h.memory_id=m.id WHERE m.id=? AND h.event='supersede_detached'",
+					)
+					.get(successor),
+			).toEqual({ same: 1 });
+		} finally {
+			db.close();
+		}
+		await changeClassification(fixture, "remove", successor, carol.agentId);
+		for (const viewer of [alice, carol])
+			expect(await supersededBy(daemon.origin, viewer.session, predecessor)).toBe(successor);
+		expect(await supersedeRecords(daemon.origin, carol.session, successor)).toEqual([
+			{ event: "supersede_detached", reason: "classification", supersedes: predecessor },
+			{ event: "supersede_restored", reason: "classification", supersedes: predecessor },
+		]);
+		const restored = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			expect(restored.query("SELECT superseded_reason FROM memories WHERE id=?").get(predecessor)).toEqual({
+				superseded_reason: "newer evidence",
+			});
+		} finally {
+			restored.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
 
 interface SupersedeWorld {
 	readonly refusals: readonly unknown[];
@@ -361,7 +435,7 @@ async function supersedeWorld(withHidden: boolean): Promise<SupersedeWorld> {
 			[targetId, "<target>"],
 		]);
 		const refusals: unknown[] = [];
-		const carolRecords: unknown[] = [];
+		let carolRecords: unknown[] = [];
 		const hiddenId = withHidden ? await fixture.remember(carol, "HR replacement", true) : null;
 		if (hiddenId) {
 			names.set(hiddenId, "<hidden>");
@@ -396,6 +470,11 @@ async function supersedeWorld(withHidden: boolean): Promise<SupersedeWorld> {
 		};
 		const created = record(JSON.parse(probes.remember.raw)).id;
 		if (typeof created === "string") names.set(created, "<created>");
+		if (hiddenId)
+			carolRecords = (await supersedeRecords(daemon.origin, carol.session, hiddenId)).map((row) => ({
+				...row,
+				supersedes: names.get(String(row.supersedes)),
+			}));
 		const normalize = (raw: string) => [...names].reduce((value, [id, name]) => value.replaceAll(id, name), raw);
 		return {
 			refusals,
