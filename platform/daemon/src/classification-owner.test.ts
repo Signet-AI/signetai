@@ -474,6 +474,17 @@ test("child relabel closure retains independent pass provenance through classify
 	}
 });
 
+function withFrozenClock<T>(work: () => T): T {
+	const now = performance.now;
+	const frozen = now.call(performance);
+	performance.now = () => frozen;
+	try {
+		return work();
+	} finally {
+		performance.now = now;
+	}
+}
+
 test("hidden-agent vectors cannot delay another agent's classification publication", () => {
 	const run = (hidden: number) => {
 		const db = classificationFixture();
@@ -526,7 +537,7 @@ test("hidden-agent vectors cannot delay another agent's classification publicati
 			db.close();
 		}
 	};
-	expect(run(401)).toBe(run(0));
+	expect(withFrozenClock(() => run(401))).toBe(withFrozenClock(() => run(0)));
 });
 
 test("a hidden agent's keyword backlog cannot delay another agent's classification publication", () => {
@@ -585,7 +596,7 @@ test("a hidden agent's keyword backlog cannot delay another agent's classificati
 		}
 	};
 
-	expect(run(401)).toBe(run(0));
+	expect(withFrozenClock(() => run(401))).toBe(withFrozenClock(() => run(0)));
 });
 
 describe("classification cancellation durability", () => {
