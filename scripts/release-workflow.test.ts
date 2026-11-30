@@ -151,10 +151,23 @@ test("Docker publishes from the finalized tag through Release, not a tag push", 
 	expect(release.jobs.docker.uses).toBe("./.github/workflows/docker-image.yml");
 	expect(release.jobs.docker.with.version).toBe("${{ needs.plan.outputs.version }}");
 	expect(release.jobs.docker.permissions).toEqual({ contents: "read", packages: "write" });
-	expect(docker.jobs.publish.concurrency).toEqual({ group: "docker-image-publish", "cancel-in-progress": false });
+	expect(docker.jobs.publish.concurrency).toEqual({
+		group: "docker-image-publish",
+		"cancel-in-progress": false,
+		queue: "max",
+	});
 	const meta = docker.jobs.publish.steps.find((step: { id?: string }) => step.id === "meta").with;
 	expect(meta.tags).toContain("type=raw,value=next,enable=${{ steps.floating.outputs.next }}");
 	expect(meta.labels.trim()).toBe("org.opencontainers.image.version=${{ inputs.version }}");
+	const dockerSteps = docker.jobs.publish.steps.map((step: { name?: string }) => step.name);
+	const stamp = docker.jobs.publish.steps.find((step: { name?: string }) => step.name === "Stamp release version");
+	const nativeStamp = release.jobs["build-native"].steps.find(
+		(step: { name?: string }) => step.name === "Stamp release version",
+	);
+	expect(stamp.run).toBe(nativeStamp.run);
+	expect(stamp.env.RELEASE_VERSION).toBe("${{ inputs.version }}");
+	expect(dockerSteps.indexOf("Stamp release version")).toBeGreaterThan(0);
+	expect(dockerSteps.indexOf("Stamp release version")).toBeLessThan(dockerSteps.indexOf("Build and push"));
 });
 
 const curlStub = `#!/usr/bin/env bash
