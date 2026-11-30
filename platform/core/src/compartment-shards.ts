@@ -2104,29 +2104,37 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 		/\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE\b[\s\S]*?\bSET|DELETE\s+FROM)\b/i.test(sql);
 	const proxy = new Proxy(db, {
 		get(target, key) {
-			if (key === "exec")
-				return (sql: string) => {
-					if (!writes(sql)) return target.exec(sql);
+			const value = Reflect.get(target, key);
+			if (typeof value !== "function") return value;
+			if (key === "exec" || key === "run")
+				return (sql: string, ...args: unknown[]) => {
+					if (!writes(sql)) return Reflect.apply(value, target, [sql, ...args]);
 					loadCurrentSchema(target);
-					return synchronized(() => target.exec(sql));
+					return synchronized(() => Reflect.apply(value, target, [sql, ...args]));
 				};
 			if (key === "prepare" || key === "query")
 				return (sql: string) => {
 					if (!writes(sql)) return target.prepare(sql);
 					loadCurrentSchema(target);
 					const statement = target.prepare(sql);
-					return new Proxy(statement, {
+					const wrapped: typeof statement = new Proxy(statement, {
 						get(statement, method) {
 							const value = Reflect.get(statement, method);
 							if (typeof value !== "function") return value;
-							if (method === "run" || method === "get" || method === "all")
+							if (method === "run" || method === "get" || method === "all" || method === "values")
 								return (...args: unknown[]) => synchronized(() => Reflect.apply(value, statement, args));
-							return value.bind(statement);
+							if (method === "iterate")
+								return (...args: unknown[]) =>
+									synchronized(() => Array.from<unknown>(Reflect.apply(value, statement, args)))[Symbol.iterator]();
+							return (...args: unknown[]) => {
+								const result = Reflect.apply(value, statement, args);
+								return result === statement ? wrapped : result;
+							};
 						},
 					});
+					return wrapped;
 				};
-			const value = Reflect.get(target, key);
-			return typeof value === "function" ? value.bind(target) : value;
+			return value.bind(target);
 		},
 	});
 	ftsSynchronizedConnections.add(proxy);

@@ -56,9 +56,23 @@ and the prepare fails with `no such table: <target>` instead of retrying. An
 migrating connection, and FTS shard creation changes the schema at runtime, so
 any daemon writer can hit this after an upgrade or after another connection
 admits a shard. `withFtsAdmissionWrites` therefore runs a schema-cookie read
-before it compiles any write. Inside `BEGIN IMMEDIATE` that read cannot race
-another writer; an autocommit write keeps a window between the read and the
-compile. SQLite 3.54.1 does not reproduce the failure.
+before it compiles any write, on every compile entry point the driver exposes
+(`exec`, `run`, `prepare`, `query`), and synchronizes every statement execution
+method, including statements returned by chained methods such as `as()`. A new
+entry point the proxy does not intercept bypasses both. Inside `BEGIN
+IMMEDIATE` that read cannot race another writer; an autocommit write keeps a
+window between the read and the compile. SQLite 3.54.1 does not reproduce the
+failure.
+
+The migration runner and the CLI's offline writers use raw connections. That
+is safe only because no other connection changes the schema while they run.
+The daemon migrates on a fresh connection inside the DB owner's `initialize`
+job. The owner's own connection is idle behind that serialized job and is
+rewrapped afterwards. The CLI's offline writers refuse to run while a daemon
+owns the workspace (`vector`, `import`), stop it first (`migrate`), or create
+the database before the daemon starts (`setup`). Setup does not itself check
+for a daemon that is already running against an existing workspace. A path
+that lets a raw writer overlap another schema-changing connection must wrap it.
 
 Each `fts_shard_keys` row owns a virtual table named `<base>__admission_<id>`,
 and key ids are reused once the highest key is gone. Removing keys outside

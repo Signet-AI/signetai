@@ -834,3 +834,47 @@ test("a writer compiles keyword triggers after another connection adds a column"
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+class ReturnedRow {}
+const writeEntryPoints: Record<string, (db: Database, sql: string, id: string) => unknown> = {
+	"database run": (db, sql, id) => db.run(sql, [id]),
+	"database exec": (db, sql, id) => db.exec(sql, [id]),
+	"statement values": (db, sql, id) => db.prepare(sql).values(id),
+	"statement iterate": (db, sql, id) => Array.from(db.prepare(sql).iterate(id)),
+	"cached query values": (db, sql, id) => db.query(sql).values(id),
+	"statement as all": (db, sql, id) => db.prepare(sql).as(ReturnedRow).all(id),
+};
+for (const [entryPoint, write] of Object.entries(writeEntryPoints))
+	test(`${entryPoint} compiles after another connection adds a column and admits its rows`, () => {
+		const dir = mkdtempSync(join(tmpdir(), "fts-entry-point-"));
+		const path = join(dir, "index.db");
+		const { raw } = fixture(path);
+		raw.exec(
+			"CREATE TABLE transcript_owners(session_key TEXT PRIMARY KEY);CREATE TABLE entity_deletions(n INTEGER);INSERT INTO entity_deletions VALUES(0);CREATE TRIGGER entities_deletion_count AFTER DELETE ON entities BEGIN UPDATE entity_deletions SET n=n+1; END;CREATE VIRTUAL TABLE deleted_entity_names USING fts5(name);CREATE TRIGGER entities_keyword_delete AFTER DELETE ON entities BEGIN INSERT INTO deleted_entity_names(name) VALUES(old.name); END;CREATE TRIGGER transcript_owner_purge AFTER DELETE ON transcript_owners BEGIN DELETE FROM entities WHERE agent_id=old.session_key; END",
+		);
+		raw.close();
+		const writer = new Database(path);
+		const migrator = new Database(path);
+		try {
+			const db = withFtsAdmissionWrites(writer);
+			db.prepare("INSERT INTO transcript_owners VALUES('alice')").run();
+			db.prepare("INSERT INTO entities VALUES('owned','alice','alpha owned','alpha owned',NULL)").run();
+			migrator.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER");
+			write(db, "DELETE FROM transcript_owners WHERE session_key=? RETURNING session_key", "alice");
+			expect(writer.query("SELECT count(*) n FROM transcript_owners").get()).toEqual({ n: 0 });
+			expect(writer.query("SELECT n FROM entity_deletions").get()).toEqual({ n: 1 });
+			expect(
+				writer.query("SELECT name FROM deleted_entity_names WHERE deleted_entity_names MATCH 'owned'").all(),
+			).toEqual([{ name: "alpha owned" }]);
+			write(
+				db,
+				"INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,'alpha entry','alice','global') RETURNING id",
+				"entry",
+			);
+			expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(writer, base, "alice"))).toEqual([]);
+			expect(keywordSearch(writer, "alpha", 20, scope).map((row) => row.id)).toEqual(["entry"]);
+		} finally {
+			migrator.close();
+			writer.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
