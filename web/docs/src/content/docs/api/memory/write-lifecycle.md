@@ -210,7 +210,9 @@ that the planned event occurred.
 `superseded_by` = the new id in the same transaction (atomic lineage, no
 orphans). The new row becomes the head of a drillable chain; `reason` is
 recorded on the superseded row. A missing or cross-scope supersedes target
-fails the whole write. Chain history is readable from any row via
+fails the whole write. In organization mode, a new memory that some reader of
+the target cannot read fails with HTTP 409 `supersede_narrows_audience` (see
+[Supersede audiences](/api/#supersede-audiences)). Chain history is readable from any row via
 `GET /api/memory/:id/lineage`, which walks `superseded_by` links newest-first.
 
 Row-level provenance fields are optional: `sourcePath`/`source_path` stores the
