@@ -368,9 +368,12 @@ const snapshotComparisons = new Map<string, Promise<SnapshotComparison>>();
 const comparisonControllers = new Set<AbortController>();
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 const comparisonDeadline = () => new TranscriptCapturePressureError("transcript_capture_queue_deadline");
-let comparisonsClosed = false;
-export function abortHookSnapshotComparisons(): void {
-	comparisonsClosed = true;
+const uploadWorkShutdown = new AbortController();
+export function hookUploadWorkSignal(timeoutMs: number): AbortSignal {
+	return AbortSignal.any([AbortSignal.timeout(timeoutMs), uploadWorkShutdown.signal]);
+}
+export function abortHookUploadWork(): void {
+	if (!uploadWorkShutdown.signal.aborted) uploadWorkShutdown.abort(comparisonDeadline());
 	for (const controller of comparisonControllers) controller.abort(comparisonDeadline());
 }
 function waitForComparison(pending: Promise<SnapshotComparison>, signal: AbortSignal): Promise<SnapshotComparison> {
@@ -439,7 +442,7 @@ async function compareHookSnapshot(
 		COMPARISON_BASE_DEADLINE_MS + Math.ceil(uploadSize / (1024 * 1024)) * COMPARISON_DEADLINE_MS_PER_MIB,
 	);
 	comparisonControllers.add(controller);
-	if (comparisonsClosed) controller.abort(comparisonDeadline());
+	if (uploadWorkShutdown.signal.aborted) controller.abort(comparisonDeadline());
 	try {
 		signal.throwIfAborted();
 		const evidence = await storedEvidence(scope, signal);
@@ -845,7 +848,7 @@ export async function readHookUploadTranscript(
 	if (size === null || size > HOOK_TRANSCRIPT_BYTES) throw new HookUploadMissing();
 	const parts: Buffer[] = [];
 	const hash = createHash("sha256");
-	const signal = AbortSignal.timeout(60_000);
+	const signal = hookUploadWorkSignal(60_000);
 	let sizeBytes = 0;
 	const append = (bytes: Buffer) => {
 		sizeBytes += bytes.length;
