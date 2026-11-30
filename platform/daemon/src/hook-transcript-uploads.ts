@@ -35,21 +35,43 @@ import {
 
 export const HOOK_TRANSCRIPT_BYTES = 256 * 1024 * 1024;
 export const HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES = 4096;
-const UNSTARTED_IDLE_SECONDS = 120;
-const UNSTARTED_RESERVATION_BYTES =
+const UNSEALED_IDLE_SECONDS = 120;
+const UNSEALED_RESERVATION_BYTES =
 	HOOK_TRANSCRIPT_BYTES +
 	Math.ceil(HOOK_TRANSCRIPT_BYTES / TRANSCRIPT_CHUNK_BYTES) * HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES;
-async function expireUnstartedUploads(): Promise<void> {
+const IDLE_UPLOAD_SQL = `(updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND updated_at <= datetime('now','-${UNSEALED_IDLE_SECONDS} seconds')))`;
+const RELEASE_UNRECEIVED_SQL = `reserved_bytes = MIN(reserved_bytes, upload_offset + ((upload_offset + ${TRANSCRIPT_CHUNK_BYTES} - 1) / ${TRANSCRIPT_CHUNK_BYTES}) * ${HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES})`;
+async function expireIdleUploads(principal?: string): Promise<void> {
 	await dbOwnerTransaction(
 		[
 			{
 				sql: "DELETE FROM hook_transcript_uploads WHERE id IN (SELECT id FROM hook_transcript_uploads WHERE storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now',?) ORDER BY updated_at,id LIMIT 256)",
-				params: [`-${UNSTARTED_IDLE_SECONDS} seconds`],
+				params: [`-${UNSEALED_IDLE_SECONDS} seconds`],
+				result: "run",
+			},
+			{
+				sql: `UPDATE hook_transcript_uploads SET storage_state = 'purging', upload_generation = upload_generation + 1, ${RELEASE_UNRECEIVED_SQL} WHERE id IN (SELECT id FROM hook_transcript_uploads WHERE storage_state = 'uploading' AND upload_offset > 0 AND updated_at <= datetime('now',?) ORDER BY updated_at,id LIMIT 256)`,
+				params: [`-${UNSEALED_IDLE_SECONDS} seconds`],
 				result: "run",
 			},
 		],
 		write,
 	);
+	if (principal === undefined) return;
+	const rows = await dbOwnerQuery<HookUploadRow[]>(
+		{
+			sql: "SELECT *, 1 AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND storage_state = 'purging' ORDER BY updated_at,id LIMIT 8",
+			params: [principal],
+			result: "all",
+			readonly: true,
+		},
+		read,
+	);
+	const deadline = Date.now() + 5000;
+	for (const row of rows) {
+		if (Date.now() >= deadline) return;
+		await purge(row, () => Date.now() < deadline);
+	}
 }
 export class HookUploadMissing extends Error {}
 export class HookUploadChecksumMismatch extends Error {}
@@ -130,7 +152,7 @@ async function metadata(scope: HookUploadScope): Promise<HookUploadRow> {
 	const filter = stagedScopeFilter(scope, "");
 	const row = await dbOwnerQuery<HookUploadRow>(
 		{
-			sql: `SELECT *, (updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now','-120 seconds'))) AS expired FROM hook_transcript_uploads WHERE ${filter.sql}`,
+			sql: `SELECT *, ${IDLE_UPLOAD_SQL} AS expired FROM hook_transcript_uploads WHERE ${filter.sql}`,
 			params: filter.params,
 			result: "get",
 			readonly: true,
@@ -226,7 +248,7 @@ async function beginPurge(scope: HookUploadScope): Promise<void> {
 	await dbOwnerTransaction(
 		[
 			{
-				sql: `UPDATE hook_transcript_uploads SET storage_state = 'purging', upload_generation = upload_generation + 1 WHERE ${filter.sql} AND storage_state NOT IN ('purging','purged') AND (updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now','-120 seconds')))`,
+				sql: `UPDATE hook_transcript_uploads SET storage_state = 'purging', upload_generation = upload_generation + 1, ${RELEASE_UNRECEIVED_SQL} WHERE ${filter.sql} AND storage_state NOT IN ('purging','purged') AND ${IDLE_UPLOAD_SQL}`,
 				params: filter.params,
 				result: "run",
 			},
@@ -314,7 +336,7 @@ async function purge(row: HookUploadRow, active: () => boolean): Promise<void> {
 }
 export async function purgeExpiredHookUploads(options: { readonly idleTtlMs?: number } = {}): Promise<void> {
 	const deadline = Date.now() + 5000;
-	await expireUnstartedUploads();
+	await expireIdleUploads();
 	await dbOwnerCaptureTransition(
 		await getDbOwner(),
 		{
@@ -545,7 +567,7 @@ export async function getHookUploadForSessionEnd(principal: Principal, id: strin
  COALESCE(r.credential_kind,u.credential_kind) AS credential_kind,COALESCE(r.credential_id,u.credential_id) AS credential_id,
  COALESCE(r.harness,u.harness) AS harness,COALESCE(r.session_key,u.session_key) AS session_key,COALESCE(r.sha256,u.sha256) AS sha256,
  COALESCE(r.result_json,u.result_json) AS result_json,u.upload_generation,u.upload_offset,u.upload_size,u.upload_digest,u.storage_state,u.content_hash,u.updated_at,u.boundary,u.base_offset,u.base_sha256,u.snapshot_generation,u.snapshot_size,u.snapshot_sha256,
- CASE WHEN r.id IS NOT NULL THEN r.consumed_at <= datetime('now','-7 days') ELSE (u.updated_at <= datetime('now','-24 hours') OR (u.storage_state = 'uploading' AND u.upload_offset = 0 AND u.updated_at <= datetime('now','-120 seconds'))) END AS expired
+ CASE WHEN r.id IS NOT NULL THEN r.consumed_at <= datetime('now','-7 days') ELSE (u.updated_at <= datetime('now','-24 hours') OR (u.storage_state = 'uploading' AND u.updated_at <= datetime('now','-${UNSEALED_IDLE_SECONDS} seconds'))) END AS expired
  FROM (SELECT ? AS id) target LEFT JOIN hook_transcript_receipts r ON r.id = target.id LEFT JOIN hook_transcript_uploads u ON u.id = target.id
  WHERE (r.id IS NOT NULL OR u.id IS NOT NULL) AND COALESCE(r.principal_id,u.principal_id) = ? AND COALESCE(r.credential_kind,u.credential_kind) = ? AND COALESCE(r.credential_id,u.credential_id) = ?`,
 			params: [id, principalId(principal), principal.credential.kind, principal.credential.id],
@@ -569,7 +591,7 @@ export async function getHookUploadForSessionEnd(principal: Principal, id: strin
 export async function getHookUpload(principal: Principal, id: string): Promise<HookUploadRow> {
 	const row = await dbOwnerQuery<HookUploadRow>(
 		{
-			sql: "SELECT *, (updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now','-120 seconds'))) AS expired FROM hook_transcript_uploads WHERE id = ? AND principal_id = ? AND credential_kind = ? AND credential_id = ?",
+			sql: `SELECT *, ${IDLE_UPLOAD_SQL} AS expired FROM hook_transcript_uploads WHERE id = ? AND principal_id = ? AND credential_kind = ? AND credential_id = ?`,
 			params: [id, principalId(principal), principal.credential.kind, principal.credential.id],
 			result: "get",
 			readonly: true,
@@ -688,7 +710,7 @@ export async function createHookUpload(
 	);
 	const existing = await dbOwnerQuery<HookUploadRow>(
 		{
-			sql: "SELECT *, (updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now','-120 seconds'))) AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND agent_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND (storage_state <> 'consumed' OR EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id))",
+			sql: `SELECT *, ${IDLE_UPLOAD_SQL} AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND agent_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND (storage_state <> 'consumed' OR EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id))`,
 			params: [
 				principalId(principal),
 				agentId,
@@ -714,12 +736,12 @@ export async function createHookUpload(
 			await hookUploadStaging.begin({ ...hookUploadScope(row), generation: row.upload_generation }, input.totalBytes);
 		return getHookUpload(principal, row.id);
 	}
-	await expireUnstartedUploads();
+	await expireIdleUploads(principalId(principal));
 	const id = crypto.randomUUID();
 	await dbOwnerTransaction(
 		[
 			{
-				sql: "INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,boundary,base_offset,base_sha256) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND (storage_state IN ('uploading','sealed','purging') OR (storage_state = 'consumed' AND reserved_bytes > 0)) LIMIT 8)) < 8 AND (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE (storage_state IN ('uploading','sealed','purging') OR (storage_state = 'consumed' AND reserved_bytes > 0)) LIMIT 256)) < 256 AND (SELECT COALESCE(SUM(CASE WHEN upload_size IS NULL THEN ? ELSE reserved_bytes END),0) FROM hook_transcript_uploads WHERE principal_id = ? AND storage_state = 'uploading' AND upload_offset = 0) + ? <= ? ON CONFLICT DO NOTHING",
+				sql: "INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,boundary,base_offset,base_sha256) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND (storage_state IN ('uploading','sealed','purging') OR (storage_state = 'consumed' AND reserved_bytes > 0)) LIMIT 8)) < 8 AND (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE (storage_state IN ('uploading','sealed','purging') OR (storage_state = 'consumed' AND reserved_bytes > 0)) LIMIT 256)) < 256 AND (SELECT COALESCE(SUM(CASE WHEN upload_size IS NULL THEN ? ELSE reserved_bytes END),0) FROM hook_transcript_uploads WHERE principal_id = ? AND storage_state IN ('uploading','purging')) + ? <= ? ON CONFLICT DO NOTHING",
 				params: [
 					id,
 					agentId,
@@ -733,11 +755,11 @@ export async function createHookUpload(
 					baseOffset,
 					baseSha256,
 					principalId(principal),
-					UNSTARTED_RESERVATION_BYTES,
+					UNSEALED_RESERVATION_BYTES,
 					principalId(principal),
 					input.totalBytes +
 						Math.ceil(input.totalBytes / TRANSCRIPT_CHUNK_BYTES) * HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES,
-					UNSTARTED_RESERVATION_BYTES,
+					UNSEALED_RESERVATION_BYTES,
 				],
 				result: "run",
 			},
