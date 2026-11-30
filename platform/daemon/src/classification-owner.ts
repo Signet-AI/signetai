@@ -631,6 +631,7 @@ const SUPERSEDE_DETACHED = "supersede_detached";
 const SUPERSEDE_RESTORED = "supersede_restored";
 const SUPERSEDE_REPAIR_JOB = "job_supersede_audience_repair";
 const SUPERSEDE_REPAIR_WINDOW = 1024;
+const SUPERSEDE_SEQUENCE_DIGITS = 12;
 interface SupersedeLink {
 	readonly id: string;
 	readonly superseded_by: string | null;
@@ -676,14 +677,21 @@ function insertSupersedeRecordInTx(
 		.get(id, event, cause, JSON.stringify(metadata), new Date().toISOString(), supersederId);
 	if (inserted?.id !== id) throw new Error("supersede_record_scope_missing");
 }
+function supersedeRecordRange(predecessorId: string): readonly [string, string] {
+	const prefix = supersedeRecordPrefix(SUPERSEDE_DETACHED, predecessorId);
+	return [prefix, `${prefix.slice(0, -1)};`];
+}
 function detachSupersedeLinkInTx(db: MigrationDb, link: SupersedeLink, cause: string): void {
 	if (link.superseded_by === null) return;
 	db.prepare(
 		"UPDATE memories SET superseded_by=NULL,superseded_at=NULL,superseded_reason=NULL WHERE id=? AND superseded_by=?",
 	).run(link.id, link.superseded_by);
+	const [prefix, end] = supersedeRecordRange(link.id);
+	const earlier = db.prepare("SELECT COUNT(*) AS n FROM memory_history WHERE id>=? AND id<?").get(prefix, end);
+	const sequence = (typeof earlier?.n === "number" ? earlier.n : 0) + 1;
 	insertSupersedeRecordInTx(
 		db,
-		`${supersedeRecordPrefix(SUPERSEDE_DETACHED, link.id)}${crypto.randomUUID()}`,
+		`${prefix}${String(sequence).padStart(SUPERSEDE_SEQUENCE_DIGITS, "0")}`,
 		link.superseded_by,
 		SUPERSEDE_DETACHED,
 		cause,
@@ -691,12 +699,12 @@ function detachSupersedeLinkInTx(db: MigrationDb, link: SupersedeLink, cause: st
 	);
 }
 function restoreSupersedeLinkInTx(db: MigrationDb, predecessorId: string, cause: string): void {
-	const prefix = supersedeRecordPrefix(SUPERSEDE_DETACHED, predecessorId);
+	const [prefix, end] = supersedeRecordRange(predecessorId);
 	const record = db
 		.prepare(
-			"SELECT id,memory_id,metadata FROM memory_history WHERE id>=? AND id<? AND event=? ORDER BY created_at DESC,id DESC LIMIT 1",
+			"SELECT id,memory_id,metadata FROM memory_history WHERE id>=? AND id<? AND event=? ORDER BY id DESC LIMIT 1",
 		)
-		.get(prefix, `${prefix.slice(0, -1)};`, SUPERSEDE_DETACHED);
+		.get(prefix, end, SUPERSEDE_DETACHED);
 	const recordId = text(record?.id);
 	const supersederId = text(record?.memory_id);
 	if (recordId === null || supersederId === null) return;
