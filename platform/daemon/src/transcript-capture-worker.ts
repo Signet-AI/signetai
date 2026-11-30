@@ -276,12 +276,13 @@ export async function enqueueTranscriptCaptureJob(
 				},
 				{
 					operation: "transcript-capture.enqueue",
-					signal: comparison?.result === "limit" ? undefined : signal,
+					signal,
 					deadlineMs: input.liveCaptureId ? 2_000 : undefined,
 				},
 			);
-		} finally {
-			if (input.upload && comparison?.result === "limit") await cleanupRejectedHookSnapshot(input.upload);
+		} catch (error) {
+			if (input.upload) await cleanupRejectedHookSnapshot(input.upload);
+			throw error;
 		}
 	};
 	const result = await (input.upload || input.liveCaptureId ? submit() : withTranscriptFileLock(lockPath, submit));

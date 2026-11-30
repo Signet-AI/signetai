@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { OrgDaemon } from "./daemon";
 import { transitionTranscriptCaptureInTx } from "../../../platform/daemon/src/transcript-capture-owner";
 import { initDbAccessor, getDbAccessor, closeDbAccessor } from "../../../platform/daemon/src/db-accessor";
-import { Fixture } from "./fixture";
+import { Fixture, connector } from "./fixture";
 import { record, request, success, text, until, type Credential } from "./http";
 
 const hash = (bytes: string): string => createHash("sha256").update(bytes).digest("hex");
@@ -18,11 +18,12 @@ async function snapshot(
 	boundary: "turn" | "final",
 	base: string,
 	delta: string,
+	harness = "codex",
 ) {
 	const declared = await request(daemon.origin, "/api/hooks/session-end/uploads", credential, "POST", {
 		agentId,
 		sessionKey,
-		harness: "codex",
+		harness,
 		boundary,
 		baseOffset: Buffer.byteLength(base),
 		baseSha256: hash(base),
@@ -48,7 +49,7 @@ async function snapshot(
 		request(daemon.origin, "/api/hooks/session-end", credential, "POST", {
 			agentId,
 			sessionKey,
-			harness: "codex",
+			harness,
 			reason: boundary === "turn" ? "turn_snapshot" : "session_shutdown",
 			transcriptUpload: { uploadId: id },
 		});
@@ -575,7 +576,234 @@ test("A21 resumed hidden-context sessions recover through a canonical full snaps
 	}
 }, 240_000);
 
-test("A21 250 MiB closed snapshots fail cleanly without blocking owner reads", async () => {
+function claudeRecord(role: "user" | "assistant", content: string, turn = 0): string {
+	const meta = {
+		parentUuid: `parent-${turn}`,
+		isSidechain: false,
+		userType: "external",
+		cwd: "/home/user/project",
+		sessionId: "large-resumed-hidden",
+		version: "2.1.0",
+		gitBranch: "main",
+		uuid: `uuid-${turn}-${role}`,
+		timestamp: new Date(1_800_000_000_000 + turn * 1000).toISOString(),
+	};
+	if (role === "user") return `${JSON.stringify({ ...meta, type: "user", message: { role, content } })}\n`;
+	const payload = `${turn} ${"p".repeat(1500)}`;
+	return [
+		{
+			...meta,
+			type: "assistant",
+			requestId: `req-${turn}`,
+			message: {
+				id: `msg-${turn}`,
+				type: "message",
+				role,
+				model: "claude-opus",
+				content: [
+					{ type: "text", text: content },
+					{ type: "tool_use", id: `toolu-${turn}`, name: "Read", input: { file_path: "/x", content: payload } },
+				],
+				stop_reason: "tool_use",
+				usage: { input_tokens: 1200, output_tokens: 300, cache_read_input_tokens: 90000 },
+			},
+		},
+		{
+			...meta,
+			uuid: `uuid-${turn}-result`,
+			type: "user",
+			message: {
+				role: "user",
+				content: [{ tool_use_id: `toolu-${turn}`, type: "tool_result", content: [{ type: "text", text: payload }] }],
+			},
+			toolUseResult: { stdout: payload, stderr: "", interrupted: false },
+		},
+	]
+		.map((record) => `${JSON.stringify(record)}\n`)
+		.join("");
+}
+
+async function uploadLarge(
+	daemon: OrgDaemon,
+	credential: Credential,
+	agentId: string,
+	sessionKey: string,
+	harness: string,
+	bytes: Buffer,
+): Promise<string> {
+	const id = text(
+		success(
+			await request(daemon.origin, "/api/hooks/session-end/uploads", credential, "POST", {
+				agentId,
+				harness,
+				sessionKey,
+				boundary: "turn",
+				baseOffset: 0,
+				baseSha256: hash(""),
+				totalBytes: bytes.length,
+				sha256: createHash("sha256").update(bytes).digest("hex"),
+			}),
+			"large declaration",
+		).uploadId,
+	);
+	for (let offset = 0; offset < bytes.length; offset += 1024 * 1024) {
+		const chunk = bytes.subarray(offset, offset + 1024 * 1024);
+		const response = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
+			method: "PATCH",
+			headers: {
+				authorization: `Bearer ${credential.bearer}`,
+				"content-type": "application/octet-stream",
+				"upload-offset": String(offset),
+				"upload-checksum": createHash("sha256").update(chunk).digest("hex"),
+			},
+			body: chunk,
+		});
+		assert.equal(response.status, 200, await response.text());
+	}
+	return id;
+}
+
+function deliverUpload(
+	daemon: OrgDaemon,
+	credential: Credential,
+	agentId: string,
+	sessionKey: string,
+	harness: string,
+	uploadId: string,
+) {
+	return request(daemon.origin, "/api/hooks/session-end", credential, "POST", {
+		agentId,
+		harness,
+		sessionKey,
+		reason: "turn_snapshot",
+		transcriptUpload: { uploadId },
+	});
+}
+
+function probeReads(daemon: OrgDaemon, credential: Credential, agentId: string, sessionKey: string) {
+	const latencies: number[] = [];
+	let stop = false;
+	const probe = (async () => {
+		while (!stop) {
+			const started = performance.now();
+			const response = await request(
+				daemon.origin,
+				`/api/sessions/${sessionKey}/transcript?agent_id=${agentId}`,
+				credential,
+			);
+			latencies.push(performance.now() - started);
+			assert.equal(response.status, 200);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+	})();
+	return async (): Promise<number> => {
+		stop = true;
+		await probe;
+		assert(latencies.length >= 20, `only ${latencies.length} concurrent reads`);
+		latencies.sort((a, b) => a - b);
+		const p95 = latencies[Math.floor(latencies.length * 0.95)];
+		assert(p95 !== undefined);
+		return p95;
+	};
+}
+
+function assertStagingReleased(daemon: OrgDaemon, agentId: string, sessionKey: string): void {
+	const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+	try {
+		assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
+		assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get(), { count: 0 });
+		assert.deepEqual(
+			db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE storage_state <> 'consumed'").get(),
+			{ count: 0 },
+		);
+		assert.deepEqual(
+			db
+				.prepare(
+					"SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE agent_id = ? AND session_key = ? AND status <> 'completed'",
+				)
+				.get(agentId, sessionKey),
+			{ count: 0 },
+		);
+	} finally {
+		db.close();
+	}
+}
+
+test("A21 50 MiB resumed hidden-context sessions extend finalized evidence", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const session = "large-resumed-hidden",
+			harness = "claude-code";
+		const claude = (await connector(daemon, user.session, user.deviceId, user.agentId, harness)).credential;
+		const original =
+			claudeRecord("user", 'visible question <signet-memory source="x">RESUMECANARY412 recall</signet-memory>') +
+			claudeRecord("assistant", "visible answer");
+		const final = success(
+			await snapshot(daemon, claude, user.agentId, session, "final", "", original, harness),
+			"hidden final",
+		);
+		await committed(daemon, claude, user.agentId, final.transcriptCaptureJobId, "hidden final committed");
+		const canonical = text(
+			record(
+				success(
+					await request(daemon.origin, `/api/sessions/${session}/transcript?agent_id=${user.agentId}`, user.session),
+					"finalized evidence",
+				),
+			).content,
+		);
+		assert.doesNotMatch(canonical, /RESUMECANARY/);
+		const parts = [original];
+		let size = Buffer.byteLength(original);
+		for (let turn = 0; size < 50 * 1024 * 1024; turn++) {
+			const line =
+				claudeRecord(
+					"user",
+					`resumed ${turn}${turn % 97 ? "" : ' <signet-memory source="r">RESUMECANARY413</signet-memory>'}`,
+					turn,
+				) + claudeRecord("assistant", `answer ${turn}`, turn);
+			parts.push(line);
+			size += Buffer.byteLength(line);
+		}
+		parts.push(claudeRecord("user", "LASTRESUMEDTURN"));
+		const bytes = Buffer.from(parts.join(""));
+		const id = await uploadLarge(daemon, claude, user.agentId, session, harness, bytes);
+		const stopProbe = probeReads(daemon, user.session, user.agentId, session);
+		let delivered: Awaited<ReturnType<typeof deliverUpload>>[] = [];
+		try {
+			delivered = await Promise.all([
+				deliverUpload(daemon, claude, user.agentId, session, harness, id),
+				deliverUpload(daemon, claude, user.agentId, session, harness, id),
+			]);
+		} finally {
+			const p95 = await stopProbe();
+			assert(p95 < 50, `owner read p95 ${p95} ms`);
+		}
+		const [first, duplicate] = delivered;
+		assert(first && duplicate);
+		const accepted = success(first, "50 MiB resumed snapshot");
+		assert.deepEqual(duplicate.body, first.body);
+		assert.equal(accepted.transcriptSha256, createHash("sha256").update(bytes).digest("hex"));
+		await committed(daemon, claude, user.agentId, accepted.transcriptCaptureJobId, "50 MiB resumed committed");
+		const content = text(
+			record(
+				success(
+					await request(daemon.origin, `/api/sessions/${session}/transcript?agent_id=${user.agentId}`, user.session),
+					"appended evidence",
+				),
+			).content,
+		);
+		assert(content.startsWith(canonical), "finalized evidence stays the prefix");
+		assert.match(content, /LASTRESUMEDTURN$/);
+		assert.doesNotMatch(content, /RESUMECANARY/);
+		assertStagingReleased(daemon, user.agentId, session);
+	} finally {
+		await daemon.dispose();
+	}
+}, 600_000);
+
+test("A21 250 MiB rewrites of finalized evidence are refused without blocking owner reads", async () => {
 	const daemon = await OrgDaemon.create();
 	try {
 		const fixture = await Fixture.createIdentity(daemon),
@@ -587,93 +815,89 @@ test("A21 250 MiB closed snapshots fail cleanly without blocking owner reads", a
 			"final",
 		);
 		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "final committed");
+		const rewritten = "User: original q\nAssistant: REWRITTEN a\n";
 		const bytes = Buffer.alloc(250 * 1024 * 1024);
-		bytes.write(original);
-		bytes.fill(Buffer.from(`User: ${"q".repeat(60)}\nAssistant: ${"a".repeat(60)}\n`), Buffer.byteLength(original));
-		const id = text(
-			success(
-				await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", {
-					agentId: user.agentId,
-					harness: "codex",
-					sessionKey: session,
-					boundary: "turn",
-					baseOffset: 0,
-					baseSha256: hash(""),
-					totalBytes: bytes.length,
-					sha256: createHash("sha256").update(bytes).digest("hex"),
-				}),
-				"large declaration",
-			).uploadId,
-		);
-		for (let offset = 0; offset < bytes.length; offset += 1024 * 1024) {
-			const chunk = bytes.subarray(offset, offset + 1024 * 1024);
-			const response = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
-				method: "PATCH",
-				headers: {
-					authorization: `Bearer ${user.connector.bearer}`,
-					"content-type": "application/octet-stream",
-					"upload-offset": String(offset),
-					"upload-checksum": createHash("sha256").update(chunk).digest("hex"),
-				},
-				body: chunk,
-			});
-			assert.equal(response.status, 200, await response.text());
-		}
-		const latencies: number[] = [];
-		let stop = false;
-		const probe = (async () => {
-			while (!stop) {
-				const started = performance.now();
-				const response = await request(
-					daemon.origin,
-					`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
-					user.session,
-				);
-				latencies.push(performance.now() - started);
-				assert.equal(response.status, 200);
-				await new Promise((resolve) => setTimeout(resolve, 10));
-			}
-		})();
+		bytes.write(rewritten);
+		bytes.fill(Buffer.from(`User: ${"q".repeat(60)}\nAssistant: ${"a".repeat(60)}\n`), Buffer.byteLength(rewritten));
+		const id = await uploadLarge(daemon, user.connector, user.agentId, session, "codex", bytes);
+		const stopProbe = probeReads(daemon, user.session, user.agentId, session);
 		try {
-			const deliver = () =>
-				request(daemon.origin, "/api/hooks/session-end", user.connector, "POST", {
-					agentId: user.agentId,
-					harness: "codex",
-					sessionKey: session,
-					reason: "turn_snapshot",
-					transcriptUpload: { uploadId: id },
-				});
-			const result = await deliver();
-			assert.equal(result.status, 413);
-			assert.equal(record(result.body).reason, "transcript_comparison_limit");
+			const result = await deliverUpload(daemon, user.connector, user.agentId, session, "codex", id);
+			assert.equal(result.status, 409, JSON.stringify(result.body));
+			assert.equal(record(result.body).reason, "transcript_rewrite_on_closed_session");
 			assert.equal(record(result.body).retryable, false);
-			const replay = await deliver();
-			assert.equal(replay.status, 413);
+			const replay = await deliverUpload(daemon, user.connector, user.agentId, session, "codex", id);
+			assert.equal(replay.status, 409);
 			assert.deepEqual(replay.body, result.body);
 			await new Promise((resolve) => setTimeout(resolve, 250));
 		} finally {
-			stop = true;
-			await probe;
+			const p95 = await stopProbe();
+			assert(p95 < 50, `owner read p95 ${p95} ms`);
 		}
-		assert(latencies.length >= 20);
-		latencies.sort((a, b) => a - b);
-		const p95 = latencies[Math.floor(latencies.length * 0.95)];
-		assert(p95 !== undefined && p95 < 50, `owner read p95 ${p95} ms`);
+		assert.equal(
+			text(
+				record(
+					success(
+						await request(daemon.origin, `/api/sessions/${session}/transcript?agent_id=${user.agentId}`, user.session),
+						"retained evidence",
+					),
+				).content,
+			),
+			original.trim(),
+		);
+		assertStagingReleased(daemon, user.agentId, session);
+	} finally {
+		await daemon.dispose();
+	}
+}, 600_000);
+
+test("A21 a restart during a large comparison neither stalls nor leaks staging", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const session = "large-restart",
+			original = "User: original q\nAssistant: original a\n";
+		const final = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "final", "", original),
+			"final",
+		);
+		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "final committed");
+		const rewritten = "User: original q\nAssistant: REWRITTEN a\n";
+		const bytes = Buffer.alloc(250 * 1024 * 1024);
+		bytes.write(rewritten);
+		bytes.fill(Buffer.from(`User: ${"q".repeat(60)}\nAssistant: ${"a".repeat(60)}\n`), Buffer.byteLength(rewritten));
+		const id = await uploadLarge(daemon, user.connector, user.agentId, session, "codex", bytes);
+		const interrupted = deliverUpload(daemon, user.connector, user.agentId, session, "codex", id).then(
+			(response) => response.status,
+			() => "aborted",
+		);
+		await new Promise((resolve) => setTimeout(resolve, 1500));
+		const started = performance.now();
+		await daemon.restart();
+		assert(performance.now() - started < 20_000, "restart stalled behind the comparison");
+		assert.notEqual(await interrupted, 200);
 		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
 		try {
-			assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
-			assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get(), { count: 0 });
 			assert.deepEqual(
-				db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE storage_state <> 'consumed'").get(),
+				db
+					.prepare(
+						"SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE agent_id = ? AND session_key = ? AND status <> 'completed'",
+					)
+					.get(user.agentId, session),
 				{ count: 0 },
 			);
 		} finally {
 			db.close();
 		}
+		const refused = await deliverUpload(daemon, user.connector, user.agentId, session, "codex", id);
+		assert.equal(refused.status, 409, JSON.stringify(refused.body));
+		assert.equal(record(refused.body).reason, "transcript_rewrite_on_closed_session");
+		assertStagingReleased(daemon, user.agentId, session);
 	} finally {
 		await daemon.dispose();
 	}
-}, 180_000);
+}, 600_000);
 
 test("A21 finalized history stays append-only after resume and restart", async () => {
 	const daemon = await OrgDaemon.create();

@@ -1,7 +1,6 @@
 import { logger } from "../logger";
 import {
 	TranscriptBaseMismatchError,
-	TranscriptComparisonLimitError,
 	TranscriptRewriteOnClosedSessionError,
 	TranscriptSessionClosedError,
 } from "../transcript-capture-owner";
@@ -31,11 +30,9 @@ import { UploadOffsetConflict, UploadIncomplete, TRANSCRIPT_UPLOAD_BYTES } from 
 export function isHookUploadCallerError(error: unknown): boolean {
 	return (
 		(error instanceof DbOwnerError &&
-			(error.code === "transcript_comparison_limit" ||
-				error.code === "transcript_base_mismatch" ||
+			(error.code === "transcript_base_mismatch" ||
 				error.code === "session_closed" ||
 				error.code === "transcript_rewrite_on_closed_session")) ||
-		error instanceof TranscriptComparisonLimitError ||
 		error instanceof TranscriptBaseMismatchError ||
 		error instanceof TranscriptSessionClosedError ||
 		error instanceof TranscriptRewriteOnClosedSessionError ||
@@ -54,14 +51,6 @@ export function captureUnavailableResponse(
 	return c.json({ ...body, retryable: true }, 503);
 }
 export function hookUploadErrorResponse(c: Context, error: unknown): Response {
-	if (
-		error instanceof TranscriptComparisonLimitError ||
-		(error instanceof DbOwnerError && error.code === "transcript_comparison_limit")
-	)
-		return c.json(
-			{ error: "Transcript comparison budget exceeded", reason: "transcript_comparison_limit", retryable: false },
-			413,
-		);
 	if (
 		error instanceof TranscriptSessionClosedError ||
 		(error instanceof DbOwnerError && error.code === "session_closed")

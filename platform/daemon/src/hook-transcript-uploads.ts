@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
-import { attemptAsync, stripInternalMemoryContext } from "@signet/core";
-import { normalizeSessionTranscript } from "./transcript-normalization";
-import { canonicalTranscriptExtends } from "./transcript-jsonl";
+import {
+	CanonicalTranscriptFingerprinter,
+	SnapshotCanonicalComparison,
+	type CanonicalTranscriptFingerprint,
+} from "./canonical-transcript-stream";
+import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import type { CaptureEnqueueInput } from "./transcript-capture-owner";
 import {
 	extendsHookHead,
@@ -22,6 +25,7 @@ import {
 	readStagedChunks,
 	purgeStagedChunkBatch,
 	TRANSCRIPT_CHUNK_BYTES,
+	TRANSCRIPT_READ_BYTES,
 	UploadOffsetConflict,
 	type TranscriptUpload,
 	type StagedChunk,
@@ -343,21 +347,139 @@ export async function purgeExpiredHookUploads(options: { readonly idleTtlMs?: nu
 		await purge(row, () => Date.now() < deadline);
 	}
 }
-const COMPARISON_BYTES = 4 * 1024 * 1024;
+type SnapshotComparison = NonNullable<CaptureEnqueueInput["comparison"]>;
+interface ComparisonHead {
+	readonly upload_id: string;
+	readonly generation: number;
+	readonly ever_finalized: number;
+	readonly closed: number;
+	readonly principal_id: string;
+	readonly harness: string;
+}
+interface StoredEvidence {
+	readonly content_hash: string | null;
+	readonly bytes: number;
+}
+const COMPARISON_SLICE_BYTES = 64 * 1024;
+const STORED_PAGE_BYTES = 384 * 1024;
+const COMPARISON_BASE_DEADLINE_MS = 30_000;
+const COMPARISON_DEADLINE_MS_PER_MIB = 250;
+const snapshotComparisons = new Map<string, Promise<SnapshotComparison>>();
+const comparisonControllers = new Set<AbortController>();
+const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+const comparisonDeadline = () => new TranscriptCapturePressureError("transcript_capture_queue_deadline");
+export function abortHookSnapshotComparisons(): void {
+	for (const controller of comparisonControllers) controller.abort(comparisonDeadline());
+}
+function waitForComparison(pending: Promise<SnapshotComparison>, signal: AbortSignal): Promise<SnapshotComparison> {
+	signal.throwIfAborted();
+	return new Promise((resolve, reject) => {
+		const abort = () => reject(signal.reason);
+		signal.addEventListener("abort", abort, { once: true });
+		pending.then(
+			(value) => {
+				signal.removeEventListener("abort", abort);
+				resolve(value);
+			},
+			(error: unknown) => {
+				signal.removeEventListener("abort", abort);
+				reject(error);
+			},
+		);
+	});
+}
+async function storedEvidence(scope: HookUploadScope): Promise<StoredEvidence | null> {
+	return (
+		(await dbOwnerQuery<StoredEvidence | undefined>(
+			{
+				sql: "SELECT content_hash,length(CAST(content AS BLOB)) AS bytes FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+				params: [scope.agentId, scope.sessionKey],
+				result: "get",
+				readonly: true,
+			},
+			read,
+		)) ?? null
+	);
+}
+async function storedFingerprint(
+	scope: HookUploadScope,
+	evidence: StoredEvidence | null,
+	signal: AbortSignal,
+): Promise<CanonicalTranscriptFingerprint> {
+	const fingerprint = new CanonicalTranscriptFingerprinter();
+	for (let offset = 0; evidence && offset < evidence.bytes; offset += STORED_PAGE_BYTES) {
+		signal.throwIfAborted();
+		const page = await dbOwnerQuery<{ page: string; content_hash: string | null } | undefined>(
+			{
+				sql: "SELECT hex(substr(CAST(content AS BLOB),?,?)) AS page,content_hash FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+				params: [offset + 1, STORED_PAGE_BYTES, scope.agentId, scope.sessionKey],
+				result: "get",
+				readonly: true,
+			},
+			read,
+		);
+		if (!page || page.content_hash !== evidence.content_hash) throw comparisonDeadline();
+		fingerprint.write(Buffer.from(page.page, "hex"));
+		await yieldToEventLoop();
+	}
+	return fingerprint.end();
+}
+async function compareHookSnapshot(
+	scope: HookUploadScope,
+	row: HookUploadRow,
+	head: ComparisonHead,
+): Promise<SnapshotComparison> {
+	const uploadSize = row.upload_size ?? 0;
+	const controller = new AbortController();
+	const signal = controller.signal;
+	const timer = setTimeout(
+		() => controller.abort(comparisonDeadline()),
+		COMPARISON_BASE_DEADLINE_MS + Math.ceil(uploadSize / (1024 * 1024)) * COMPARISON_DEADLINE_MS_PER_MIB,
+	);
+	comparisonControllers.add(controller);
+	try {
+		const evidence = await storedEvidence(scope);
+		const comparison = new SnapshotCanonicalComparison(scope.harness, await storedFingerprint(scope, evidence, signal));
+		for (let offset = 0; offset < uploadSize; ) {
+			signal.throwIfAborted();
+			const bytes = await hookUploadStaging.read(
+				{ ...scope, generation: row.upload_generation, signal },
+				offset,
+				Math.min(TRANSCRIPT_READ_BYTES, uploadSize - offset),
+			);
+			if (!bytes.length) throw new Error("source evidence truncated");
+			for (let slice = 0; slice < bytes.length; slice += COMPARISON_SLICE_BYTES) {
+				comparison.write(bytes.subarray(slice, slice + COMPARISON_SLICE_BYTES));
+				await yieldToEventLoop();
+				signal.throwIfAborted();
+			}
+			offset += bytes.length;
+		}
+		const extendsEvidence = comparison.end();
+		const after = await storedEvidence(scope);
+		if (after?.content_hash !== evidence?.content_hash || after?.bytes !== evidence?.bytes) throw comparisonDeadline();
+		return {
+			headUploadId: head.upload_id,
+			headGeneration: head.generation,
+			prefixSha256: evidence?.content_hash ?? null,
+			prefixBytes: evidence?.bytes ?? 0,
+			result: extendsEvidence ? "extends" : "rewrite",
+		};
+	} catch (error) {
+		if (signal.aborted) throw signal.reason;
+		throw error;
+	} finally {
+		clearTimeout(timer);
+		comparisonControllers.delete(controller);
+	}
+}
 export async function prepareHookSnapshotComparison(
 	scope: HookUploadScope,
 	signal?: AbortSignal,
 ): Promise<CaptureEnqueueInput["comparison"]> {
 	const row = await metadata(scope);
 	if (row.storage_state !== "sealed" || row.base_offset > 0) return null;
-	const head = await dbOwnerQuery<{
-		upload_id: string;
-		generation: number;
-		ever_finalized: number;
-		closed: number;
-		principal_id: string;
-		harness: string;
-	}>(
+	const head = await dbOwnerQuery<ComparisonHead | undefined>(
 		{
 			sql: "SELECT upload_id,generation,ever_finalized,closed,principal_id,harness FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
 			params: [scope.agentId, scope.sessionKey],
@@ -373,58 +495,27 @@ export async function prepareHookSnapshotComparison(
 		head.harness !== scope.harness
 	)
 		return null;
-	const proof = {
-		headUploadId: head.upload_id,
-		headGeneration: head.generation,
-		prefixSha256: null,
-		prefixBytes: 0,
-		result: "limit",
-	} as const;
-	if (row.upload_size === null || row.upload_size > COMPARISON_BYTES) return proof;
-	const uploadSize = row.upload_size;
-	const compared = await attemptAsync(async (): Promise<NonNullable<CaptureEnqueueInput["comparison"]>> => {
-		const deadline = performance.now() + 5_000;
-		const evidence = await dbOwnerQuery<{ content: string; content_hash: string | null }>(
-			{
-				sql: "SELECT CAST(substr(CAST(content AS BLOB),1,?) AS TEXT) AS content,content_hash FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-				params: [COMPARISON_BYTES + 1, scope.agentId, scope.sessionKey],
-				result: "get",
-				readonly: true,
-			},
-			read,
-		);
-		if (Buffer.byteLength(evidence?.content ?? "") > COMPARISON_BYTES) return proof;
-		const parts: Buffer[] = [];
-		for (let offset = 0; offset < uploadSize; ) {
-			if (signal?.aborted || performance.now() >= deadline) return proof;
-			const bytes = await hookUploadStaging.read(
-				{ ...scope, generation: row.upload_generation, signal },
-				offset,
-				Math.min(65536, uploadSize - offset),
-			);
-			if (!bytes.length) return proof;
-			parts.push(bytes);
-			offset += bytes.length;
-		}
-		if (signal?.aborted || performance.now() >= deadline) return proof;
-		const incoming = stripInternalMemoryContext(
-			normalizeSessionTranscript(scope.harness, Buffer.concat(parts).toString("utf8")),
-		);
-		const extendsEvidence = canonicalTranscriptExtends(evidence?.content ?? "", incoming);
-		if (signal?.aborted || performance.now() >= deadline) return proof;
-		return {
-			...proof,
-			prefixSha256: evidence?.content_hash ?? null,
-			prefixBytes: Buffer.byteLength(evidence?.content ?? ""),
-			result: extendsEvidence ? "extends" : "rewrite",
-		};
-	});
-	return compared ?? proof;
+	const key = JSON.stringify([scope.agentId, scope.fileId, row.upload_generation, head.upload_id, head.generation]);
+	let pending = snapshotComparisons.get(key);
+	if (!pending) {
+		const started = compareHookSnapshot(scope, row, head);
+		pending = started.finally(() => snapshotComparisons.delete(key));
+		snapshotComparisons.set(key, pending);
+	}
+	return signal ? await waitForComparison(pending, signal) : await pending;
 }
 export async function cleanupRejectedHookSnapshot(scope: HookUploadScope): Promise<void> {
-	const row = await metadata(scope);
-	if (row.storage_state !== "purging") return;
-	await purge(row, () => true);
+	const filter = stagedScopeFilter(scope, "");
+	const row = await dbOwnerQuery<HookUploadRow | undefined>(
+		{
+			sql: `SELECT *, 1 AS expired FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'purging'`,
+			params: filter.params,
+			result: "get",
+			readonly: true,
+		},
+		read,
+	);
+	if (row) await purge(row, () => true);
 }
 
 export type HookUploadEndState =
