@@ -30,7 +30,7 @@ import {
 	shouldEnforceScope,
 } from "../request-scope";
 import { getActiveSessions, hasSession, normalizeSessionKey } from "../session-tracker";
-import { getStoredSessionTranscriptInfoAsync } from "../session-transcripts";
+import { getStoredSessionTranscriptInfoStrictAsync } from "../session-transcripts";
 import { authConfig } from "./state";
 
 export interface EmbeddingStatus {
@@ -278,7 +278,10 @@ export function parsePrefixes(raw: string): ParsedMemory {
 }
 
 export function shouldEnforceAuthScope(c: Context): boolean {
-	return shouldEnforceScope(authConfig.mode, c.get("auth")?.claims ?? null);
+	return (
+		Boolean(c.get("organization") && c.get("principal")) ||
+		shouldEnforceScope(authConfig.mode, c.get("auth")?.claims ?? null)
+	);
 }
 
 export function resolveScopedAgentId(
@@ -353,11 +356,13 @@ export async function validateSessionControl(
 	const bindingError = validateSessionAgentBinding(c, sessionKey, agentId, { ...options, requireExisting: false });
 	if (bindingError) return bindingError;
 	const key = parseOptionalString(sessionKey);
-	if (!key || !shouldEnforceAuthScope(c) || !c.get("auth")?.claims?.scope.project) return undefined;
-	if (getAgentPresenceForSession(key)) return undefined;
-	const stored = await getStoredSessionTranscriptInfoAsync(key, agentId);
-	if (!stored) return hasSession(key, agentId) ? `${options.context} project cannot be verified` : undefined;
-	return stored.project ? resolveScopedProject(c, stored.project).error : undefined;
+	const projectLimited =
+		c.get("auth")?.claims?.scope.project || (c.get("organization") && c.get("principal")?.allowedProjects !== null);
+	if (!key || !shouldEnforceAuthScope(c) || !projectLimited) return undefined;
+	const stored = await getStoredSessionTranscriptInfoStrictAsync(key, agentId);
+	if (stored) return stored.project ? resolveScopedProject(c, stored.project).error : undefined;
+	if (getAgentPresenceForSession(key) || !hasSession(key, agentId)) return undefined;
+	return `${options.context} project cannot be verified`;
 }
 
 export function parseTagsMutation(value: unknown): string | null | undefined {

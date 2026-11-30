@@ -5,7 +5,7 @@ import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { OrgDaemon } from "./daemon";
-import { Fixture } from "./fixture";
+import { captureThread, Fixture } from "./fixture";
 import { record, request, success, text, until } from "./http";
 
 const digest = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
@@ -51,6 +51,66 @@ async function stage(
 	}
 	return uploadId;
 }
+
+test("organization session-end enforces project scope for inline and uploaded evidence", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon);
+		const user = fixture.user("alice");
+		const issued = success(
+			await request(daemon.origin, "/api/auth/connector-keys", user.session, "POST", {
+				harness: "codex",
+				deviceId: user.deviceId,
+				agentId: user.agentId,
+				allowedProjects: ["allowed"],
+			}),
+			"issue project-bound connector",
+		);
+		const scoped = { ...user, connector: { bearer: text(issued.secret) } };
+		for (const uploaded of [false, true]) {
+			const sessionKey = `project-fence-${uploaded}`;
+			const bytes = Buffer.from("User: unchecked replacement\n");
+			const uploadId = uploaded ? await stage(daemon, scoped, sessionKey, bytes) : undefined;
+			await captureThread(daemon, user, sessionKey, "original atlas evidence");
+			const evidence = uploadId ? { transcriptUpload: { uploadId } } : { transcript: bytes.toString() };
+			for (const cwd of ["atlas", "allowed"]) {
+				const reply = await request(daemon.origin, "/api/hooks/session-end", scoped.connector, "POST", {
+					harness: "codex",
+					sessionKey,
+					cwd,
+					reason: "session_shutdown",
+					...evidence,
+				});
+				assert.equal(
+					reply.status,
+					403,
+					`project mismatch must reject ${uploaded ? "upload" : "inline"} with cwd ${cwd}`,
+				);
+			}
+			const retained = success(
+				await request(daemon.origin, `/api/sessions/${sessionKey}/transcript?agent_id=${user.agentId}`, user.session),
+				"retained original evidence",
+			);
+			assert(text(retained.content).includes("original atlas evidence"));
+			assert(!text(retained.content).includes("unchecked replacement"));
+		}
+		const allowedKey = "project-fence-allowed";
+		const uploadId = await stage(daemon, scoped, allowedKey, Buffer.from("User: allowed evidence\n"));
+		assert.equal(
+			(
+				await request(daemon.origin, "/api/hooks/session-end", scoped.connector, "POST", {
+					harness: "codex",
+					sessionKey: allowedKey,
+					cwd: "allowed",
+					transcriptUpload: { uploadId },
+				})
+			).status,
+			200,
+		);
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
 
 test("A21 delivers a 10 MiB staged session-end with byte-exact evidence", async () => {
 	const daemon = await OrgDaemon.create();

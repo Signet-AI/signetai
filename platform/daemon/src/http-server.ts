@@ -2,6 +2,8 @@ import type { ServerResponse } from "node:http";
 import type { Server } from "node:net";
 import { createAdaptorServer } from "@hono/node-server";
 
+const FORBIDDEN_FETCH_METHODS = new Set(["TRACE", "TRACK", "CONNECT"]);
+
 type AdaptorServerOptions = Parameters<typeof createAdaptorServer>[0];
 export type SignetHttpServerOptions = AdaptorServerOptions;
 interface HttpLifecycle {
@@ -49,13 +51,20 @@ export function createSignetHttpServer(opts: SignetHttpServerOptions): ReturnTyp
 				"x-signet-os-user",
 			])
 				request.headers.delete(header);
+			if (FORBIDDEN_FETCH_METHODS.has(request.method.toUpperCase())) return opts.fetch(request, env);
 			const bodyless = request.method === "GET" || request.method === "HEAD";
-			const native = new Request(request.url, {
-				method: request.method,
-				headers: request.headers,
-				signal: request.signal,
-				...(bodyless ? {} : { body: request.body, duplex: "half" }),
-			});
+			let native: Request;
+			try {
+				native = new Request(request.url, {
+					method: request.method,
+					headers: request.headers,
+					signal: request.signal,
+					...(bodyless ? {} : { body: request.body, duplex: "half" }),
+				});
+			} catch (error) {
+				if (error instanceof TypeError) return opts.fetch(request, env);
+				throw error;
+			}
 			return opts.fetch(native, env);
 		},
 	});

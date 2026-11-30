@@ -1040,6 +1040,9 @@ function registerSessionEnd(app: Hono): void {
 				)
 					throw new HookUploadMissing();
 			}
+			const project = resolveScopedProject(c, parseOptionalString(body.cwd));
+			if (project.error) return c.json({ error: project.error }, 403);
+			body.cwd = project.project;
 			const bindingError = await validateSessionControl(c, sessionKey, agentId, {
 				context: "sessionKey",
 			});
