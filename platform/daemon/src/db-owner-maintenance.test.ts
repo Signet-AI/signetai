@@ -104,6 +104,17 @@ describe("DB owner FTS maintenance", () => {
 		directory = null;
 	});
 
+	async function writeWithOwnerStopped(path: string, work: (db: Database) => void): Promise<void> {
+		await maintenance?.close();
+		const db = new Database(path);
+		try {
+			work(db);
+		} finally {
+			db.close();
+		}
+		maintenance = createDbOwnerMaintenance({ dbPath: path });
+	}
+
 	test("recomputes the remaining run budget after an owner retry", async () => {
 		const deadlines: number[] = [];
 		let attempt = 0;
@@ -339,9 +350,9 @@ describe("DB owner FTS maintenance", () => {
 		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
 
 		await maintenance.backfillFts({ checkpointKey: "fts.delete-unindexed", chunkSize: 2, maxChunks: 1 });
-		const db = new Database(database.path);
-		db.prepare("DELETE FROM memories WHERE rowid = ?").run(7);
-		db.close();
+		await writeWithOwnerStopped(database.path, (db) => {
+			db.prepare("DELETE FROM memories WHERE rowid = ?").run(7);
+		});
 
 		const result = await maintenance.backfillFts({ checkpointKey: "fts.delete-unindexed", chunkSize: 2 });
 
@@ -355,9 +366,9 @@ describe("DB owner FTS maintenance", () => {
 		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
 
 		await maintenance.backfillFts({ checkpointKey: "fts.update-unindexed", chunkSize: 2, maxChunks: 1 });
-		const db = new Database(database.path);
-		db.prepare("UPDATE memories SET content = ? WHERE rowid = ?").run("updated unindexed content", 7);
-		db.close();
+		await writeWithOwnerStopped(database.path, (db) => {
+			db.prepare("UPDATE memories SET content = ? WHERE rowid = ?").run("updated unindexed content", 7);
+		});
 
 		const result = await maintenance.backfillFts({ checkpointKey: "fts.update-unindexed", chunkSize: 2 });
 
@@ -373,12 +384,12 @@ describe("DB owner FTS maintenance", () => {
 		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
 
 		await maintenance.backfillFts({ checkpointKey: "fts.checkpoint-poisoning", chunkSize: 2 });
-		const db = new Database(database.path);
-		db.exec("DROP TABLE memories_fts");
-		db.exec(
-			"CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='porter unicode61')",
-		);
-		db.close();
+		await writeWithOwnerStopped(database.path, (db) => {
+			db.exec("DROP TABLE memories_fts");
+			db.exec(
+				"CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='porter unicode61')",
+			);
+		});
 
 		const recovered = await maintenance.backfillFts({ checkpointKey: "fts.checkpoint-poisoning", chunkSize: 2 });
 
@@ -395,12 +406,12 @@ describe("DB owner FTS maintenance", () => {
 			maintenance.backfillFts({ checkpointKey: "fts.running-reset", chunkSize: 2, maxChunks: 1 }),
 		).resolves.toMatchObject({ status: "running", cursor: 2, processed: 2 });
 
-		const db = new Database(database.path);
-		db.exec("DROP TABLE memories_fts");
-		db.exec(
-			"CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='porter unicode61')",
-		);
-		db.close();
+		await writeWithOwnerStopped(database.path, (db) => {
+			db.exec("DROP TABLE memories_fts");
+			db.exec(
+				"CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='porter unicode61')",
+			);
+		});
 
 		const recovered = await maintenance.backfillFts({ checkpointKey: "fts.running-reset", chunkSize: 2 });
 
