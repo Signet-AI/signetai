@@ -1866,6 +1866,73 @@ export async function getStoredSessionTranscriptInfoStrictAsync(
 	);
 }
 
+export interface StoredSessionRef {
+	readonly sessionKey: string;
+	readonly agentId: string;
+}
+
+export interface StoredSessionScope {
+	readonly project: string | null;
+	readonly hasEvidence: boolean;
+}
+
+export function storedSessionScopeKey(ref: StoredSessionRef): string {
+	return `${ref.agentId}\n${ref.sessionKey}`;
+}
+
+const STORED_SESSION_SCOPE_BATCH = 200;
+
+export async function readStoredSessionScopesAsync(
+	refs: readonly StoredSessionRef[],
+	accessor: DbAccessor = getDbAccessor(),
+	signal?: AbortSignal,
+): Promise<ReadonlyMap<string, StoredSessionScope>> {
+	const wanted = refs.filter((ref) => ref.sessionKey.trim().length > 0 && ref.agentId.trim().length > 0);
+	if (wanted.length === 0) return new Map();
+	return await accessor.withReadDbAsync(
+		(db) => {
+			const scopes = new Map<string, StoredSessionScope>();
+			if (!tableExistsInDatabase(db, "session_transcripts")) return scopes;
+			const cols = db.prepare("PRAGMA table_info(session_transcripts)").all<Record<string, unknown>>();
+			const seenExpr = cols.some((col) => col.name === "updated_at")
+				? "COALESCE(updated_at, created_at)"
+				: "created_at";
+			for (let start = 0; start < wanted.length; start += STORED_SESSION_SCOPE_BATCH) {
+				const batch = wanted.slice(start, start + STORED_SESSION_SCOPE_BATCH);
+				const lookups = batch.flatMap((ref) =>
+					[...new Set([ref.sessionKey, canonicalizeTranscriptLookup(ref.sessionKey)])].map((alias) => [
+						ref.agentId,
+						alias,
+					]),
+				);
+				const rows = prepareTypedStatement<{
+					agent_id: string;
+					session_key: string;
+					project: string | null;
+					has_evidence: number;
+					seen: string;
+				}>(
+					db,
+					`SELECT agent_id, session_key, project, length(trim(content)) > 0 AS has_evidence, ${seenExpr} AS seen
+					 FROM session_transcripts
+					 WHERE ${lookups.map(() => "(agent_id = ? AND session_key = ?)").join(" OR ")}`,
+				).all(...lookups.flat());
+				for (const ref of batch) {
+					const aliases = new Set([ref.sessionKey, canonicalizeTranscriptLookup(ref.sessionKey)]);
+					const exact = (key: string): number => (key === ref.sessionKey ? 0 : 1);
+					const row = rows
+						.filter((candidate) => candidate.agent_id === ref.agentId && aliases.has(candidate.session_key))
+						.sort((a, b) => exact(a.session_key) - exact(b.session_key) || b.seen.localeCompare(a.seen))[0];
+					if (row)
+						scopes.set(storedSessionScopeKey(ref), { project: row.project, hasEvidence: row.has_evidence === 1 });
+				}
+			}
+			return scopes;
+		},
+		{ siteToken: "db:transcript.scope.read-async", operation: "transcripts.scope", signal },
+	);
+}
+
 export async function getStoredSessionTranscriptInfoAsync(
 	sessionKey: string,
 	agentId: string,

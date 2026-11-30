@@ -1354,7 +1354,7 @@ describe("session control permissions in team mode", () => {
 
 	it("rejects a project-scoped session end when the stored transcript cannot be read", async () => {
 		await seed("sess-a", "User: scoped evidence");
-		const failedRead = spyOn(transcripts, "getStoredSessionTranscriptInfoStrictAsync").mockRejectedValueOnce(
+		const failedRead = spyOn(transcripts, "readStoredSessionScopesAsync").mockRejectedValueOnce(
 			new Error("transcript read failed"),
 		);
 		try {

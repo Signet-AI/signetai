@@ -300,7 +300,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		const bindingError = await validateSessionControl(c, key, scopedAgent.agentId, {
 			context: "session",
 		});
-		if (bindingError) return c.json({ error: bindingError }, 403);
+		if (!bindingError.ok) return c.json({ error: bindingError.error }, 403);
 
 		const body = await readOptionalJsonObject(c);
 		if (!body || typeof body.enabled !== "boolean") {
@@ -332,7 +332,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		const bindingError = await validateSessionControl(c, key, scopedAgent.agentId, {
 			context: "session",
 		});
-		if (bindingError) return c.json({ error: bindingError }, 403);
+		if (!bindingError.ok) return c.json({ error: bindingError.error }, 403);
 		if (session.expiresAt === null) {
 			touchAgentPresence(key, scopedAgent.agentId);
 			return c.json({ key, renewed: true });
