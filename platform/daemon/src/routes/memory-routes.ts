@@ -47,7 +47,7 @@ import type { EmbeddingRole } from "../embedding-profile";
 import { getInferenceRouterOrNull } from "../inference-router";
 import { logger } from "../logger";
 import { type EmbeddingConfig, loadMemoryConfig, type ResolvedMemoryConfig } from "../memory-config";
-import { currentMemorySql, hybridRecall, type RecallParams, type RecallResponse } from "../memory-search";
+import { activeMemoryStateSql, hybridRecall, type RecallParams, type RecallResponse } from "../memory-search";
 import { recordMemorySearchTelemetry } from "../memory-search-telemetry";
 import { publicRecallResponse } from "../recall-public-response";
 import { resolveMemorySearchTelemetryProject } from "../memory-search-telemetry-project";
@@ -3474,7 +3474,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const k = parseBoundedInt(c.req.query("k"), 10, 1, 50);
 		const type = c.req.query("type");
-		const scope = await resolveMemoryReadScope(c);
+		const scope = await resolveMemoryReadScope(c, { current: true });
 		if (scope instanceof Response) return scope;
 
 		try {
@@ -3484,7 +3484,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					 FROM embeddings e
 					 INNER JOIN memories m ON m.id = e.source_id
 					 WHERE e.source_type = 'memory' AND e.source_id = ?
-					   AND COALESCE(m.source_type, '') != 'aggregate-recall'${currentMemorySql("m")}${scope.sql}
+					   AND COALESCE(m.source_type, '') != 'aggregate-recall'${activeMemoryStateSql("m")}${scope.sql}
 					 LIMIT 1`,
 					params: [id, ...scope.args],
 					result: "get",
@@ -3535,7 +3535,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				{
 					sql: `SELECT m.id, m.content, m.author_user_id AS authorUserId, m.type, m.tags, m.confidence, m.created_at
 					 FROM memories m
-					 WHERE m.id IN (${ids.map(() => "?").join(", ")})${currentMemorySql("m")}${scope.sql}`,
+					 WHERE m.id IN (${ids.map(() => "?").join(", ")})${activeMemoryStateSql("m")}${scope.sql}`,
 					params: [...ids, ...scope.args],
 					result: "all",
 				},

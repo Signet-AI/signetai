@@ -62,7 +62,7 @@ import { type ScoredMemory, buildActiveConstraintsSection } from "./memory-candi
 import { effectiveScore, inferType, isDuplicate } from "./memory-classification";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "./memory-config";
 
-import { type RecallResponse, type RecallResult, currentMemorySql, hybridRecall } from "./memory-search";
+import { type RecallResponse, type RecallResult, activeMemoryStateSql, hybridRecall } from "./memory-search";
 import { recordMemorySearchTelemetry } from "./memory-search-telemetry";
 import {
 	type SynthesisRequest,
@@ -581,13 +581,13 @@ async function getRecentMemories(
 
 	try {
 		const owner = await getDbOwner(getMemoryDbPath());
-		const scope = readScopeSql("m", readScope);
+		const scope = readScopeSql("m", readScope, { current: true });
 		const query = `
         SELECT
           m.id, m.content, m.type, m.importance, m.created_at,
           (julianday('now') - julianday(m.created_at)) as age_days
         FROM memories m
-        WHERE 1 = 1${currentMemorySql("m")}${scope.sql}
+        WHERE 1 = 1${activeMemoryStateSql("m")}${scope.sql}
         ORDER BY
           (m.importance * ${1 - recencyBias}) +
           (1.0 / (1.0 + (julianday('now') - julianday(m.created_at)))) * ${recencyBias}

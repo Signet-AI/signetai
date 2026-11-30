@@ -19,7 +19,7 @@ import type { ReadDb } from "./db-accessor";
 import { gatherProjectionRows } from "./umap-projection";
 import type { ContentReadRequest, SourceVectorCandidateOutcome, SourceVectorCandidateRow } from "./content-read";
 import { attempt } from "@signet/core";
-import { buildMemorySearchFilterClause, currentMemorySql } from "./memory-search-filters";
+import { buildMemorySearchFilterClause, activeMemoryStateSql } from "./memory-search-filters";
 import { DB_OWNER_MAX_RESULT_BYTES } from "./db-owner-protocol";
 import { inFlightClassificationSql, readScopeSql, type ReadScope } from "./read-scope";
 import { exportSourceSnapshotInDb } from "./source-snapshots";
@@ -942,8 +942,8 @@ export function executeContentRead(
 			);
 			const statement = (table: string) =>
 				request.family === "memory"
-					? `SELECT m.id, bm25(${table}) AS raw_score FROM ${table} CROSS JOIN memories m ON ${table}.rowid=m.rowid WHERE ${table} MATCH ? ${currentMemorySql("m")} ${filter.sql} ORDER BY raw_score LIMIT ?`
-					: `SELECT h.memory_id AS id,h.hint AS hint,bm25(${table}) AS raw_score FROM ${table} CROSS JOIN memory_hints h ON ${table}.rowid=h.rowid CROSS JOIN memories m ON m.id=h.memory_id WHERE ${table} MATCH ? AND h.agent_id=m.agent_id ${child.sql} ${currentMemorySql("m")} ${filter.sql} ORDER BY raw_score LIMIT ?`;
+					? `SELECT m.id, bm25(${table}) AS raw_score FROM ${table} CROSS JOIN memories m ON ${table}.rowid=m.rowid WHERE ${table} MATCH ? ${activeMemoryStateSql("m")} ${filter.sql} ORDER BY raw_score LIMIT ?`
+					: `SELECT h.memory_id AS id,h.hint AS hint,bm25(${table}) AS raw_score FROM ${table} CROSS JOIN memory_hints h ON ${table}.rowid=h.rowid CROSS JOIN memories m ON m.id=h.memory_id WHERE ${table} MATCH ? AND h.agent_id=m.agent_id ${child.sql} ${activeMemoryStateSql("m")} ${filter.sql} ORDER BY raw_score LIMIT ?`;
 			const parameters = [
 				request.match,
 				...(request.family === "hint" ? child.args : []),

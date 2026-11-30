@@ -3916,20 +3916,20 @@ describe("local agent fallback scope regression tests", () => {
 	it("falls back to isolated scope when policy is 'group' but policyGroup is null", () => {
 		const result = localScope("group", null);
 		expect(result.sql).toBe(
-			" AND m.scope IS NULL AND m.agent_id = ? AND COALESCE(m.visibility,'global') != 'archived'",
+			" AND m.scope IS NULL AND m.agent_id = ? AND COALESCE(m.visibility,'global') != 'archived' AND (m.superseded_by IS NULL OR NOT EXISTS(SELECT 1 FROM memories _readable_superseder WHERE _readable_superseder.id=m.superseded_by AND _readable_superseder.agent_id = ? AND COALESCE(_readable_superseder.visibility,'global') != 'archived'))",
 		);
-		expect(result.args).toEqual(["agent-x"]);
+		expect(result.args).toEqual(["agent-x", "agent-x"]);
 	});
 
 	it("uses group scope when both readPolicy and policyGroup are provided", () => {
 		const result = localScope("group", "team-a");
 		expect(result.sql).toContain("policy_group = ?");
-		expect(result.args).toEqual(["team-a", "agent-x"]);
+		expect(result.args).toEqual(["team-a", "agent-x", "team-a", "agent-x"]);
 	});
 
 	it("uses shared scope for readPolicy 'shared'", () => {
 		const result = localScope("shared", null);
 		expect(result.sql).toContain("m.visibility = 'global'");
-		expect(result.args).toEqual(["agent-x"]);
+		expect(result.args).toEqual(["agent-x", "agent-x"]);
 	});
 });

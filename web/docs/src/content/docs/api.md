@@ -181,6 +181,9 @@ agent reads cover non-archived agents, while personal and team agent reads stay
 within the selected agent. Classification audiences and credential project
 bindings apply before candidate ranking and result limits. Unreadable
 compartments do not contribute to the reader's full-text or vector ranking.
+A readable memory stays current for a reader who cannot read its successor.
+Recall and prompt context follow the same rule as memory detail, history, and
+lineage reads; a hidden successor does not suppress its predecessor.
 
 Session-start and prompt-submit context use that same read access, independently
 of a redirected personal write agent. Generated `MEMORY.md` context is rendered

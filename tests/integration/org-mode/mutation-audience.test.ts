@@ -232,6 +232,103 @@ test.each([false, true])(
 	120_000,
 );
 
+test("explicit forget ids select visible scoped evidence without exposing hidden peers", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.create(daemon, "single", false);
+		const scoped = success(
+			await request(daemon.origin, "/api/memory/remember", fixture.user("alice").connector, "POST", {
+				content: "Scoped forget selection",
+				project: "atlas",
+				scope: "project:atlas",
+			}),
+			"remember scoped evidence",
+		);
+		const memoryId = text(scoped.id);
+		const hiddenId = await fixture.remember(fixture.user("carol"), "Hidden scoped forget peer", true);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			expect(record(db.query("SELECT scope FROM memories WHERE id=?").get(memoryId)).scope).toBe("project:atlas");
+			for (const mode of ["preview", "execute"]) {
+				const result = success(
+					await request(daemon.origin, "/api/memory/forget", fixture.user("alice").session, "POST", {
+						mode,
+						ids: [memoryId, hiddenId, "absent-forget-peer"],
+						reason: "scoped cleanup",
+					}),
+					`forget scoped evidence ${mode}`,
+				);
+				expect(result.results).toEqual([
+					{ id: hiddenId, status: "not_found" },
+					{ id: "absent-forget-peer", status: "not_found" },
+					...(mode === "execute" ? [{ id: memoryId, status: "deleted", currentVersion: 1, newVersion: 2 }] : []),
+				]);
+				if (mode === "preview") {
+					expect(result.count).toBe(1);
+					expect(result.candidates).toEqual([{ id: memoryId, score: 0, pinned: false, version: 1 }]);
+				} else expect(result.deleted).toBe(1);
+			}
+			expect(db.query("SELECT is_deleted FROM memories WHERE id=?").get(memoryId)).toEqual({ is_deleted: 1 });
+			expect(db.query("SELECT is_deleted FROM memories WHERE id=?").get(hiddenId)).toEqual({ is_deleted: 0 });
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 120_000);
+
+test("recall keeps a visible predecessor live only for viewers whose superseder is hidden", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.create(daemon, "single", false);
+		const alice = fixture.user("alice");
+		const carol = fixture.user("carol");
+		const query = "supersederquokka";
+		const memoryId = await fixture.remember(alice, `${query} original public evidence`);
+		const replacementId = await fixture.remember(carol, `${query} replacement HR evidence`, true);
+		const control = success(
+			await request(daemon.origin, "/api/memory/recall", alice.session, "POST", {
+				query,
+				agentId: "default",
+				project: "atlas",
+				limit: 50,
+				saveAggregate: false,
+			}),
+			"recall live control",
+		);
+		expect(control.results, JSON.stringify(control)).toContainEqual(expect.objectContaining({ id: memoryId }));
+		success(
+			await request(daemon.origin, `/api/memories/${memoryId}/supersede`, carol.session, "POST", {
+				superseded_by: replacementId,
+				reason: "HR replacement",
+			}),
+			"supersede public evidence with HR evidence",
+		);
+		for (const [viewer, expected, excluded] of [
+			[alice, memoryId, replacementId],
+			[carol, replacementId, memoryId],
+		] as const) {
+			const result = success(
+				await request(daemon.origin, "/api/memory/recall", viewer.session, "POST", {
+					query,
+					agentId: "default",
+					project: "atlas",
+					limit: 50,
+					saveAggregate: false,
+				}),
+				`recall for ${viewer.name}`,
+			);
+			expect(Array.isArray(result.results)).toBe(true);
+			const rows = Array.isArray(result.results) ? result.results.map(record) : [];
+			expect(rows.map((row) => row.id)).toContain(expected);
+			expect(rows.map((row) => row.id)).not.toContain(excluded);
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 120_000);
+
 test("HR audience writes preserve the original author and classification", async () => {
 	const daemon = await OrgDaemon.create();
 	try {
