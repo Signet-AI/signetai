@@ -265,6 +265,10 @@ export async function executeClassificationJob(
 				continue;
 			}
 			logger.error("startup-recovery", `Classification job ${jobId} execution failed (${recorded.status})`, failure);
+			if (recorded.followUp && recorded.followUp !== jobId) {
+				const followUp = recorded.followUp;
+				await attemptAsync(() => executeClassificationJob(followUp, request));
+			}
 			throw error;
 		}
 		const result = jobResult.parse(value);
@@ -284,6 +288,7 @@ export async function executeClassificationJob(
 const errorResult = z.object({
 	status: z.enum(["pending", "running", "complete", "failed", "cancelled"]),
 	failures: z.number().int().nonnegative(),
+	followUp: z.string().nullable().optional(),
 });
 const jobResult = z.object({ status: z.enum(["pending", "running", "complete", "cancelled"]) });
 const recoveryResult = z.object({ jobs: z.array(z.string()), nextCursor: z.string().nullable() });

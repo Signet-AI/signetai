@@ -845,3 +845,42 @@ test("supersede audience records carry opaque ids that reveal no other successor
 		db.close();
 	}
 });
+
+test("a classification that fails while fencing its target re-arms the narrowing supersede repair", async () => {
+	const db = supersedeFixture();
+	try {
+		insertMemory(db, "fenced-successor");
+		insertMemory(db, "fenced-predecessor");
+		const run = async (jobId: string) =>
+			executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+		expect(executeClassification(db, { op: "recover" })).toEqual({
+			jobs: ["job_supersede_audience_repair"],
+			nextCursor: null,
+		});
+		await run("job_supersede_audience_repair");
+		const jobId = enqueueClassification(db, "fenced-successor", "cls_flight");
+		db.exec(
+			"INSERT INTO classification_assignments VALUES('memory','fenced-successor','default','cls_flight','carol','now')",
+		);
+		db.prepare(
+			"UPDATE org_jobs SET status='running',started_at='now',progress_json=?,params_json=json_set(params_json,'$.previousAssignment',json('false')) WHERE id=?",
+		).run(JSON.stringify({ table: 0, rowid: 0, updated: 0 }), jobId);
+		db.prepare(
+			"UPDATE memories SET superseded_by='fenced-successor',superseded_reason='at rest' WHERE id='fenced-predecessor'",
+		).run();
+		for (let failure = 0; failure < 5; failure++)
+			executeClassification(db, { op: "record-error", jobId, error: "publish_failed" });
+		expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)).toEqual({ status: "failed" });
+		expect(executeClassification(db, { op: "recover" })).toEqual({
+			jobs: ["job_supersede_audience_repair"],
+			nextCursor: null,
+		});
+		await run("job_supersede_audience_repair");
+		expect(link(db, "fenced-predecessor")).toEqual({ superseded_by: null, superseded_reason: null });
+		expect(supersedeEvents(db, "fenced-successor")).toEqual([
+			{ event: "supersede_detached", reason: "repair", supersedes: "fenced-predecessor" },
+		]);
+	} finally {
+		db.close();
+	}
+});

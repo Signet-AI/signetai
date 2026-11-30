@@ -779,6 +779,13 @@ function ensureSupersedeAudienceRepair(db: MigrationDb): void {
 		"INSERT OR IGNORE INTO org_jobs(id,kind,status,params_json,progress_json,created_at) VALUES(?,'supersede-audience-repair','pending','{}',?,?)",
 	).run(SUPERSEDE_REPAIR_JOB, JSON.stringify({ table: 0, rowid: 0, updated: 0 }), new Date().toISOString());
 }
+function rearmSupersedeAudienceRepair(db: MigrationDb): string | null {
+	if (!organizationClaimed(db)) return null;
+	db.prepare(
+		"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at) VALUES(?,'supersede-audience-repair','pending','{}',?,?) ON CONFLICT(id) DO UPDATE SET status='pending',progress_json=excluded.progress_json,error=NULL,finished_at=NULL",
+	).run(SUPERSEDE_REPAIR_JOB, JSON.stringify({ table: 0, rowid: 0, updated: 0 }), new Date().toISOString());
+	return SUPERSEDE_REPAIR_JOB;
+}
 function repairSupersedeAudience(db: MigrationDb, jobId: string, deadline: number): { status: "complete" | "running" } {
 	return transaction(db, () => {
 		const job = db
@@ -1806,6 +1813,7 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 				failed ? new Date().toISOString() : null,
 				request.jobId,
 			);
+			const followUp = failed && job.kind === "classify" ? rearmSupersedeAudienceRepair(db) : null;
 			if (failed && job.kind !== "recompute" && job.kind !== "supersede-audience-repair") {
 				const params = enqueuedSchema.parse(JSON.parse(String(job.params_json)));
 				audit(
@@ -1818,7 +1826,7 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 					"failed",
 				);
 			}
-			return { status: failed ? "failed" : "running", failures: progress.failures };
+			return { status: failed ? "failed" : "running", failures: progress.failures, followUp };
 		});
 	if (request.op === "recover") {
 		if (request.cursor === undefined) ensureSupersedeAudienceRepair(db);
