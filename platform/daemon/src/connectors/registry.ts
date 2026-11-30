@@ -67,12 +67,12 @@ export function listConnectors(accessor: DbAccessor): readonly ConnectorRow[] {
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 	return accessor.withReadDb((db: import("../db-accessor").ReadDb) => {
 		return db.prepare("SELECT * FROM connectors ORDER BY created_at DESC").all() as ConnectorRow[];
-	}, "connectors/registry.ts:67");
+	}, "connectors/registry.ts:68");
 }
 export async function listConnectorsAsync(accessor: DbAccessor): Promise<readonly ConnectorRow[]> {
 	return await accessor.withReadDbAsync(
 		(db) => db.prepare("SELECT * FROM connectors ORDER BY created_at DESC").all() as ConnectorRow[],
-		{ siteToken: "connectors/registry.ts:72", operation: "heartbeat.list-connectors" },
+		{ siteToken: "connectors/registry.ts:73", operation: "heartbeat.list-connectors" },
 	);
 }
 export function getConnectorDocumentCount(accessor: DbAccessor, connectorId: string): number {
