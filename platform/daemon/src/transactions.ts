@@ -2,7 +2,7 @@ import { auditAuthoredWriteInTx, requireWriteAuthor, type WriteAuthor } from "./
 import { prepareTypedStatement, type WriteDb } from "./db-accessor";
 import { dreamingPassPartitionInDb, assertDreamingMutationLabelInDb } from "./classification-owner";
 import { compartmentForWrite, readScopeSql, type ReadScope } from "@signet/core";
-import { classificationVisibilityInDb } from "./classification-owner";
+import { classificationVisibilityInDb, supersedeAudienceCoversInDb } from "./classification-owner";
 import {
 	evidenceCompartmentInTx,
 	memoryWriteDedupeSql,
@@ -177,7 +177,8 @@ export type SupersedeMemoryTxStatus =
 	| "self_supersede"
 	| "scope_mismatch"
 	| "already_superseded"
-	| "already_superseded_by_other";
+	| "already_superseded_by_other"
+	| "supersede_narrows_audience";
 
 export interface SupersedeMemoryTxResult {
 	status: SupersedeMemoryTxStatus;
@@ -817,6 +818,8 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 	) {
 		return { status: "scope_mismatch", memoryId: input.memoryId, supersededBy: input.supersededBy };
 	}
+	if (!supersedeAudienceCoversInDb(db, input.memoryId, input.supersededBy))
+		return { status: "supersede_narrows_audience", memoryId: input.memoryId, supersededBy: input.supersededBy };
 
 	db.prepare(
 		`UPDATE memories

@@ -368,6 +368,7 @@ export type {
 export * from "./constants";
 export {
 	readScopeSql,
+	readAudienceCoversSql,
 	inFlightClassificationSql,
 	isReadScope,
 	localAllReadScope,

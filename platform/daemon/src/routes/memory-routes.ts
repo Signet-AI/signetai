@@ -2003,6 +2003,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				return c.json({ error: "this session's transcript belongs to another project" }, 409);
 			}
 			logger.error("memory", "Failed to save memory", e as Error);
+			if (e instanceof Error && e.message === "supersedes target rejected: supersede_narrows_audience") {
+				return c.json({ error: e.message, status: "supersede_narrows_audience" }, 409);
+			}
 			if (e instanceof Error && e.message.startsWith("supersedes target rejected:")) {
 				return c.json({ error: e.message }, 400);
 			}
@@ -2943,6 +2946,16 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (txResult.status === "scope_mismatch") {
 			return c.json(
 				{ id: txResult.memoryId, status: txResult.status, error: "superseded_by must share memory scope" },
+				409,
+			);
+		}
+		if (txResult.status === "supersede_narrows_audience") {
+			return c.json(
+				{
+					id: txResult.memoryId,
+					status: txResult.status,
+					error: "superseded_by must be readable by every reader of the memory",
+				},
 				409,
 			);
 		}

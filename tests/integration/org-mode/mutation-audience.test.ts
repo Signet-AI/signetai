@@ -278,6 +278,20 @@ test("explicit forget ids select visible scoped evidence without exposing hidden
 	}
 }, 120_000);
 
+async function changeClassification(fixture: Fixture, op: "apply" | "remove", memoryId: string, agentId: string) {
+	const result = success(
+		await request(
+			fixture.daemon.origin,
+			`/api/classifications/${fixture.hrId}/${op}?wait=1`,
+			fixture.user("cora").session,
+			"POST",
+			{ target: { kind: "memory", id: memoryId, agentId } },
+		),
+		`classification ${op}`,
+	);
+	if (result.jobId) await fixture.waitJob(text(result.jobId));
+}
+
 test("recall keeps a visible predecessor live only for viewers whose superseder is hidden", async () => {
 	const daemon = await OrgDaemon.create();
 	try {
@@ -286,29 +300,8 @@ test("recall keeps a visible predecessor live only for viewers whose superseder 
 		const carol = fixture.user("carol");
 		const query = "supersederquokka";
 		const memoryId = await fixture.remember(alice, `${query} original public evidence`);
-		const replacementId = await fixture.remember(carol, `${query} replacement HR evidence`, true);
-		const control = success(
-			await request(daemon.origin, "/api/memory/recall", alice.session, "POST", {
-				query,
-				agentId: "default",
-				project: "atlas",
-				limit: 50,
-				saveAggregate: false,
-			}),
-			"recall live control",
-		);
-		expect(control.results, JSON.stringify(control)).toContainEqual(expect.objectContaining({ id: memoryId }));
-		success(
-			await request(daemon.origin, `/api/memories/${memoryId}/supersede`, carol.session, "POST", {
-				superseded_by: replacementId,
-				reason: "HR replacement",
-			}),
-			"supersede public evidence with HR evidence",
-		);
-		for (const [viewer, expected, excluded] of [
-			[alice, memoryId, replacementId],
-			[carol, replacementId, memoryId],
-		] as const) {
+		const replacementId = await fixture.remember(carol, `${query} replacement evidence`);
+		const recall = async (viewer: typeof alice) => {
 			const result = success(
 				await request(daemon.origin, "/api/memory/recall", viewer.session, "POST", {
 					query,
@@ -320,14 +313,164 @@ test("recall keeps a visible predecessor live only for viewers whose superseder 
 				`recall for ${viewer.name}`,
 			);
 			expect(Array.isArray(result.results)).toBe(true);
-			const rows = Array.isArray(result.results) ? result.results.map(record) : [];
-			expect(rows.map((row) => row.id)).toContain(expected);
-			expect(rows.map((row) => row.id)).not.toContain(excluded);
+			return (Array.isArray(result.results) ? result.results.map(record) : []).map((row) => row.id);
+		};
+		success(
+			await request(daemon.origin, `/api/memories/${memoryId}/supersede`, carol.session, "POST", {
+				superseded_by: replacementId,
+				reason: "replacement",
+			}),
+			"supersede public evidence with public evidence",
+		);
+		for (const viewer of [alice, carol]) {
+			const ids = await recall(viewer);
+			expect(ids).toContain(replacementId);
+			expect(ids).not.toContain(memoryId);
 		}
+		await changeClassification(fixture, "apply", replacementId, carol.agentId);
+		const aliceIds = await recall(alice);
+		expect(aliceIds).toContain(memoryId);
+		expect(aliceIds).not.toContain(replacementId);
+		const carolIds = await recall(carol);
+		expect(carolIds).toContain(replacementId);
+		expect(carolIds).not.toContain(memoryId);
 	} finally {
 		await daemon.dispose();
 	}
 }, 120_000);
+
+interface SupersedeWorld {
+	readonly refusals: readonly unknown[];
+	readonly probes: Record<string, { status: number; raw: string }>;
+	readonly carolRecords: readonly unknown[];
+}
+async function supersedeWorld(withHidden: boolean): Promise<SupersedeWorld> {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.create(daemon, "single", false);
+		const alice = fixture.user("alice");
+		const carol = fixture.user("carol");
+		const routeId = await fixture.remember(alice, "Public route predecessor");
+		const rememberId = await fixture.remember(alice, "Public remember predecessor");
+		const repairId = await fixture.remember(alice, "Public repair predecessor");
+		const targetId = await fixture.remember(alice, "Public replacement");
+		const names = new Map([
+			[routeId, "<route>"],
+			[rememberId, "<remember>"],
+			[repairId, "<repair>"],
+			[targetId, "<target>"],
+		]);
+		const refusals: unknown[] = [];
+		const carolRecords: unknown[] = [];
+		const hiddenId = withHidden ? await fixture.remember(carol, "HR replacement", true) : null;
+		if (hiddenId) {
+			names.set(hiddenId, "<hidden>");
+			for (const id of [routeId, rememberId, repairId]) {
+				const refused = await rawProbe(daemon.origin, carol.session, {
+					name: "narrowing supersede",
+					path: `/api/memories/${id}/supersede`,
+					method: "POST",
+					body: { superseded_by: hiddenId },
+				});
+				refusals.push({ status: refused.status, body: JSON.parse(refused.raw) });
+			}
+		}
+		const probes = {
+			route: await rawProbe(daemon.origin, alice.session, {
+				name: "route supersede",
+				path: `/api/memories/${routeId}/supersede`,
+				method: "POST",
+				body: { superseded_by: targetId },
+			}),
+			remember: await rawProbe(daemon.origin, alice.session, {
+				name: "remember supersedes",
+				path: "/api/memory/remember",
+				method: "POST",
+				body: {
+					content: "Same-scope replacement via remember",
+					project: "atlas",
+					visibility: "private",
+					supersedes: rememberId,
+				},
+			}),
+		};
+		const created = record(JSON.parse(probes.remember.raw)).id;
+		if (typeof created === "string") names.set(created, "<created>");
+		const normalize = (raw: string) => [...names].reduce((value, [id, name]) => value.replaceAll(id, name), raw);
+		return {
+			refusals,
+			carolRecords,
+			probes: Object.fromEntries(
+				Object.entries(probes).map(([name, probe]) => [name, { status: probe.status, raw: normalize(probe.raw) }]),
+			),
+		};
+	} finally {
+		await daemon.dispose();
+	}
+}
+
+test("supersede responses are byte-identical with and without a formerly hidden superseder", async () => {
+	const hidden = await supersedeWorld(true);
+	const control = await supersedeWorld(false);
+	expect(hidden.refusals).toEqual(
+		[0, 1, 2].map(() => ({
+			status: 409,
+			body: expect.objectContaining({
+				status: "supersede_narrows_audience",
+				error: "superseded_by must be readable by every reader of the memory",
+			}),
+		})),
+	);
+	expect(control.probes.route?.status).toBe(200);
+	expect(control.probes.remember?.status).toBe(200);
+	expect(hidden.probes).toEqual(control.probes);
+	expect(hidden.carolRecords).toEqual([]);
+}, 360_000);
+
+test("remember refuses a superseder that is narrower than its predecessor", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.create(daemon, "single", false);
+		const alice = fixture.user("alice");
+		const carol = fixture.user("carol");
+		const predecessor = await fixture.remember(alice, "Public predecessor for classified remember");
+		const sessionKey = `hr-supersede-${crypto.randomUUID()}`;
+		await fixture.thread(carol, sessionKey, "HR session evidence for a narrowing remember");
+		await fixture.classify("session", sessionKey, carol.agentId);
+		const before = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		const count = () => before.query("SELECT COUNT(*) AS n FROM memories").get();
+		const initial = count();
+		try {
+			const refused = await request(
+				daemon.origin,
+				"/api/memory/remember",
+				carol.connector,
+				"POST",
+				{
+					content: "HR replacement through remember",
+					project: "atlas",
+					agentId: carol.agentId,
+					visibility: "private",
+					supersedes: predecessor,
+				},
+				{ "x-signet-session-key": sessionKey },
+			);
+			expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+			expect(refused.body).toEqual({
+				error: "supersedes target rejected: supersede_narrows_audience",
+				status: "supersede_narrows_audience",
+			});
+			expect(count()).toEqual(initial);
+			expect(before.query("SELECT superseded_by FROM memories WHERE id=?").get(predecessor)).toEqual({
+				superseded_by: null,
+			});
+		} finally {
+			before.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
 
 test("HR audience writes preserve the original author and classification", async () => {
 	const daemon = await OrgDaemon.create();

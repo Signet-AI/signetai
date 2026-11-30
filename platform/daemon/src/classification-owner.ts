@@ -1,6 +1,7 @@
 import {
 	compartmentFor,
 	classificationsForWrite,
+	readAudienceCoversSql,
 	attempt,
 	syncEmbeddingCompartment,
 	beginVectorAdmissionRepairInTx,
@@ -621,6 +622,14 @@ function publishCompartment(db: MigrationDb, item: ContentRow, compartment: numb
 		);
 	if (item.table === "embeddings" || item.table === "embeddings_staging")
 		syncEmbeddingCompartment(db, item.table, item.key);
+}
+export function supersedeAudienceCoversInDb(db: MigrationDb, predecessorId: string, supersederId: string): boolean {
+	const row = db
+		.prepare(
+			`SELECT ${readAudienceCoversSql("p", "s")} AS covers FROM memories p JOIN memories s ON s.id=? WHERE p.id=?`,
+		)
+		.get(supersederId, predecessorId);
+	return row?.covers === 1;
 }
 const CLASSIFICATION_TURN_ROWS = 1024;
 const CLASSIFICATION_TURN_MS = 20;
