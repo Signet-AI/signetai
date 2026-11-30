@@ -260,6 +260,7 @@ sys.exit(78)
         self.path_failures = {}
         self.harness = "hermes-agent"
         self.deleted_uploads = []
+        self.cleanup_conflict = False
         self.authorized = False
         self.refresh_response = None
         self.refresh_status = 200
@@ -315,8 +316,8 @@ sys.exit(78)
                 upload_id=self.path.rsplit("/",1)[-1]
                 owner.deleted_uploads.append(upload_id)
                 owner.staged.pop(upload_id,None)
-                encoded=b'{"deleted":true}'
-                self.send_response(200)
+                encoded=json.dumps({"reason":"upload_consumed"} if owner.cleanup_conflict else {"deleted":True}).encode()
+                self.send_response(409 if owner.cleanup_conflict else 200)
                 self.send_header("Content-Type","application/json")
                 self.send_header("Content-Length",str(len(encoded)))
                 self.end_headers()
@@ -354,6 +355,7 @@ sys.exit(78)
         self.assertEqual(len(self.staged),1)
 
     def test_closed_session_abandons_upload_without_retry(self):
+        self.cleanup_conflict = True
         for reason in ("session_closed","transcript_rewrite_on_closed_session"):
             with self.subTest(reason=reason):
                 self.authorized=True

@@ -1,3 +1,4 @@
+import { attemptAsync } from "@signet/core/attempt";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import { randomUUID, createHash } from "node:crypto";
 import { join } from "node:path";
@@ -83,16 +84,15 @@ export class NodeTransport extends SignetTransport {
 					![401, 408, 429].includes(error.status) &&
 					current?.uploadId
 				) {
-					try {
-						await this.sendAttempt(
+					const uploadId = current.uploadId;
+					await attemptAsync(() =>
+						this.sendAttempt(
 							"DELETE",
-							`/api/hooks/session-end/uploads/${current.uploadId}`,
+							`/api/hooks/session-end/uploads/${uploadId}`,
 							{ ...opts, body: undefined, rawBody: undefined },
 							capturedHeaders,
-						);
-					} catch (cleanupError) {
-						if (!(cleanupError instanceof SignetApiError) || cleanupError.status !== 404) throw cleanupError;
-					}
+						),
+					);
 				}
 				if (
 					!(error instanceof SignetApiError) ||
