@@ -363,7 +363,11 @@ export async function validateSessionControl(
 	if (stored) {
 		const projectError = resolveScopedProject(c, stored.project ?? undefined).error;
 		if (projectError) return projectError;
-		if (stored.project !== null && options.project !== undefined && stored.project !== options.project)
+		if (
+			options.project !== undefined &&
+			stored.project !== options.project &&
+			(stored.project !== null || stored.content.trim().length > 0)
+		)
 			return `${options.context} project does not match the stored session`;
 		return undefined;
 	}
