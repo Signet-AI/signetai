@@ -219,7 +219,7 @@ export function runDbOwnerWorker(): void {
 				scopedHeads.invalidate(row.cache_key);
 			db.exec("DELETE FROM temp.signet_head_dirty");
 		}
-		let frames: readonly string[];
+		let frames: Iterable<string>;
 		try {
 			frames = encodeDbOwnerMessage(
 				JSON.stringify({ ...event, authorityVersion: `${authorityInstance}:${authorityEpoch}` }),

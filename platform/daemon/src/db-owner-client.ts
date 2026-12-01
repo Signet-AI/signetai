@@ -1,6 +1,11 @@
 import { observeRequestOwnerJob } from "./db-request-profile";
 import { randomUUID } from "node:crypto";
-import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./db-owner-line-buffer";
+import {
+	DB_OWNER_FRAME_PART_CHARS,
+	DbOwnerFrameTooLargeError,
+	DbOwnerLineBuffer,
+	encodeDbOwnerMessage,
+} from "./db-owner-line-buffer";
 import {
 	spawnHidden as spawn,
 	type ChildProcess,
@@ -226,6 +231,8 @@ interface PendingJob<Result> {
 	settled: boolean;
 	dispatched: boolean;
 	dispatching: boolean;
+	largeMessageChars: number;
+	readonly deadlineMs: number;
 }
 
 export interface DbOwnerClientOptions {
@@ -238,6 +245,7 @@ export interface DbOwnerClientOptions {
 }
 
 const DEFAULT_DB_OWNER_START_TIMEOUT_MS = 15_000;
+export const DB_OWNER_LARGE_MESSAGE_BUDGET_CHARS = 128 * 1024 * 1024;
 export const DB_OWNER_CANCEL_REGISTRY_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 const CANCEL_REGISTRY_PREFIX = ".db-owner-cancel-";
 
@@ -320,6 +328,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	const hardDeadlineTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	let sequence = 0;
 	const input = new DbOwnerLineBuffer();
+	let largeMessageChars = 0;
+	const largeMessageQueue: { readonly jobId: string; readonly chars: number }[] = [];
 	let stderr = "";
 	let writeBlocked = false;
 	const migrationControl =
@@ -382,7 +392,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		};
 	}
 
-	function write(owner: ChildProcess, command: DbOwnerCommand): Promise<void> {
+	function write(owner: ChildProcess, command: DbOwnerCommand | string): Promise<void> {
 		const stdin = owner.stdin;
 		if (
 			child !== owner ||
@@ -394,17 +404,20 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		) {
 			return Promise.reject(new DbOwnerDiedError());
 		}
-		let frames: readonly string[];
+		let frames: Iterable<string>;
 		try {
-			frames = encodeDbOwnerMessage(JSON.stringify(command));
+			frames = encodeDbOwnerMessage(typeof command === "string" ? command : JSON.stringify(command));
 		} catch (error) {
 			return Promise.reject(error);
 		}
 		return new Promise<void>((resolve, reject) => {
 			try {
-				const last = frames.length - 1;
-				for (let index = 0; index < last; index++) stdin.write(frames[index] ?? "");
-				stdin.write(frames[last] ?? "", (error?: Error | null) => {
+				let previous: string | null = null;
+				for (const frame of frames) {
+					if (previous !== null) stdin.write(previous);
+					previous = frame;
+				}
+				stdin.write(previous ?? "", (error?: Error | null) => {
 					if (error === undefined || error === null) resolve();
 					else reject(error);
 				});
@@ -421,6 +434,35 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		clearTimeout(job.timer);
 		if (activeJobId === jobId) activeJobId = null;
 		callback(job);
+		releaseLargeMessage(job);
+	}
+
+	function admitLargeMessage(jobId: string, entry: PendingJob<unknown>, chars: number): boolean {
+		if (entry.largeMessageChars > 0 || chars <= DB_OWNER_FRAME_PART_CHARS) return true;
+		if (largeMessageChars > 0 && largeMessageChars + chars > DB_OWNER_LARGE_MESSAGE_BUDGET_CHARS) {
+			clearTimeout(entry.timer);
+			largeMessageQueue.push({ jobId, chars });
+			return false;
+		}
+		largeMessageChars += chars;
+		entry.largeMessageChars = chars;
+		return true;
+	}
+
+	function releaseLargeMessage(entry: PendingJob<unknown>): void {
+		if (entry.largeMessageChars === 0) return;
+		largeMessageChars -= entry.largeMessageChars;
+		entry.largeMessageChars = 0;
+		for (let next = largeMessageQueue[0]; next !== undefined; next = largeMessageQueue[0]) {
+			if (largeMessageChars > 0 && largeMessageChars + next.chars > DB_OWNER_LARGE_MESSAGE_BUDGET_CHARS) return;
+			largeMessageQueue.shift();
+			const queued = pending.get(next.jobId);
+			if (queued === undefined || queued.settled) continue;
+			largeMessageChars += next.chars;
+			queued.largeMessageChars = next.chars;
+			queued.timer = setTimeout(queued.expire, queued.deadlineMs);
+			dispatch(next.jobId);
+		}
 	}
 
 	function rejectAll(error: Error, dispatchedOnly = false): void {
@@ -825,8 +867,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 					dispatch(jobId);
 					return;
 				}
+				const submission = JSON.stringify({ type: "submit", job: entry.job });
+				if (!admitLargeMessage(jobId, entry, submission.length)) return;
 				entry.dispatching = true;
-				void write(owner, { type: "submit", job: entry.job }).then(
+				void write(owner, submission).then(
 					() => {
 						const current = pending.get(jobId);
 						if (current === undefined || current.settled) return;
@@ -992,6 +1036,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				settled: false,
 				dispatched: false,
 				dispatching: false,
+				largeMessageChars: 0,
+				deadlineMs: submitOptions.deadlineMs,
 			};
 			pending.set(job.id, pendingJob as PendingJob<unknown>);
 			void metrics.then(release, release);

@@ -16,20 +16,25 @@ export class DbOwnerFrameTooLargeError extends Error {
 	}
 }
 
-export function encodeDbOwnerMessage(serialized: string, maxMessageBytes = DB_OWNER_MAX_MESSAGE_BYTES): string[] {
+export function encodeDbOwnerMessage(
+	serialized: string,
+	maxMessageBytes = DB_OWNER_MAX_MESSAGE_BYTES,
+): Iterable<string> {
 	if (serialized.length * 3 > maxMessageBytes && Buffer.byteLength(serialized) > maxMessageBytes)
 		throw new DbOwnerFrameTooLargeError(`DB owner protocol message exceeds its ${maxMessageBytes}-byte limit`);
 	if (serialized.length <= DB_OWNER_FRAME_PART_CHARS) return [`${serialized}\n`];
-	const frames: string[] = [];
+	return partFrames(serialized);
+}
+
+function* partFrames(serialized: string): Generator<string> {
 	for (let start = 0; start < serialized.length; ) {
 		let end = Math.min(serialized.length, start + DB_OWNER_FRAME_PART_CHARS);
 		const last = serialized.charCodeAt(end - 1);
 		if (end < serialized.length && last >= 0xd800 && last <= 0xdbff) end--;
-		frames.push(`${PART_MARK}${serialized.slice(start, end)}\n`);
+		yield `${PART_MARK}${serialized.slice(start, end)}\n`;
 		start = end;
 	}
-	frames.push(`${END_MARK}\n`);
-	return frames;
+	yield `${END_MARK}\n`;
 }
 
 export class DbOwnerLineBuffer {
