@@ -390,7 +390,8 @@ const COMPARISON_STALL_MS = 30_000;
 const COMPARISON_RUNNING_LIMIT = 2;
 const COMPARISON_QUEUE_LIMIT = 8;
 const COMPARISON_PRINCIPAL_LIMIT = 4;
-const SEALED_COMPARISON_TTL_MS = 15 * 60_000;
+const COMPARISON_FAILURE_LIMIT = 3;
+const COMPARISON_FAILURE_ENTRIES = 1024;
 interface ComparisonTicket {
 	readonly start: () => void;
 	readonly reject: (error: unknown) => void;
@@ -399,6 +400,7 @@ const snapshotComparisons = new Map<string, Promise<SnapshotComparison>>();
 const comparisonControllers = new Set<AbortController>();
 const comparisonQueue: ComparisonTicket[] = [];
 const comparisonPrincipals = new Map<string, number>();
+const comparisonFailures = new Map<string, number>();
 let comparisonsRunning = 0;
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 const comparisonDeadline = () => new TranscriptCapturePressureError("transcript_capture_queue_deadline");
@@ -453,6 +455,18 @@ function admitComparison(principal: string): Promise<() => void> {
 		});
 		startQueuedComparisons();
 	});
+}
+function comparisonFailureKey(scope: HookUploadScope, row: HookUploadRow): string {
+	return JSON.stringify([scope.agentId, scope.fileId, row.upload_generation]);
+}
+function recordComparisonFailure(key: string): void {
+	const failures = (comparisonFailures.get(key) ?? 0) + 1;
+	comparisonFailures.delete(key);
+	comparisonFailures.set(key, failures);
+	for (const oldest of comparisonFailures.keys()) {
+		if (comparisonFailures.size <= COMPARISON_FAILURE_ENTRIES) break;
+		comparisonFailures.delete(oldest);
+	}
 }
 function waitForComparison(pending: Promise<SnapshotComparison>, signal: AbortSignal): Promise<SnapshotComparison> {
 	signal.throwIfAborted();
@@ -518,6 +532,7 @@ async function compareHookSnapshot(
 	head: ComparisonHead,
 ): Promise<SnapshotComparison> {
 	const release = await admitComparison(scope.principalId);
+	const failureKey = comparisonFailureKey(scope, row);
 	const uploadSize = row.upload_size ?? 0;
 	const controller = new AbortController();
 	const signal = controller.signal;
@@ -557,6 +572,7 @@ async function compareHookSnapshot(
 		const extendsEvidence = comparison.end();
 		const after = await storedEvidence(scope, signal);
 		if (after?.content_hash !== evidence?.content_hash || after?.bytes !== evidence?.bytes) throw comparisonDeadline();
+		comparisonFailures.delete(failureKey);
 		return {
 			headUploadId: head.upload_id ?? "",
 			headGeneration: head.generation ?? 0,
@@ -565,6 +581,9 @@ async function compareHookSnapshot(
 			result: extendsEvidence ? "extends" : "rewrite",
 		};
 	} catch (error) {
+		const failure: unknown = signal.aborted ? signal.reason : error;
+		if (failure instanceof TranscriptCapturePressureError && !uploadWorkShutdown.signal.aborted)
+			recordComparisonFailure(failureKey);
 		if (signal.aborted) throw signal.reason;
 		if (error instanceof TranscriptRecordTooLargeError)
 			return {
@@ -580,10 +599,6 @@ async function compareHookSnapshot(
 		comparisonControllers.delete(controller);
 		release();
 	}
-}
-function sealedComparisonExpired(row: HookUploadRow): boolean {
-	const updated = Date.parse(`${row.updated_at.replace(" ", "T")}Z`);
-	return Number.isFinite(updated) && Date.now() - updated > SEALED_COMPARISON_TTL_MS;
 }
 export async function prepareHookSnapshotComparison(
 	scope: HookUploadScope,
@@ -620,7 +635,7 @@ export async function prepareHookSnapshotComparison(
 			!(error instanceof TranscriptCapturePressureError) ||
 			uploadWorkShutdown.signal.aborted ||
 			signal?.aborted ||
-			!sealedComparisonExpired(row)
+			(comparisonFailures.get(comparisonFailureKey(scope, row)) ?? 0) < COMPARISON_FAILURE_LIMIT
 		)
 			throw error;
 		return {

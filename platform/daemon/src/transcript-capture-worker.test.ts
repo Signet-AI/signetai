@@ -914,7 +914,7 @@ describe("transcript capture worker", () => {
 			),
 		).toEqual(beforeRecovery);
 	});
-	it("bounds concurrent snapshot comparisons and ends an aged refused delivery with a durable receipt", async () => {
+	it("bounds concurrent snapshot comparisons and keeps an aged refused delivery retryable", async () => {
 		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 		const principalId = JSON.stringify(["local", "comparison-owner"]);
 		const original = "User: original question\nAssistant: original answer\n";
@@ -1023,26 +1023,137 @@ describe("transcript capture worker", () => {
 				);
 		});
 		const second = await saturate(retry);
-		expect(second.reason).toMatchObject({ code: "transcript_comparison_unavailable" });
+		expect(second.reason).toMatchObject({ code: "transcript_capture_queue_full", retryable: true });
 		const late = second.upload;
-		await expect(deliver(late)).rejects.toMatchObject({ code: "transcript_comparison_unavailable" });
-		const state = await getDbAccessor().withReadDbAsync((db) => ({
-			upload: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE id = ?").get(late.fileId),
+		const retained = await getDbAccessor().withReadDbAsync((db) => ({
+			upload: db.prepare("SELECT storage_state FROM hook_transcript_uploads WHERE id = ?").get(late.fileId),
 			chunks: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id = ?").get(late.fileId),
+			receipt: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_receipts WHERE id = ?").get(late.fileId),
+		}));
+		expect(retained).toEqual({
+			upload: { storage_state: "sealed" },
+			chunks: { count: Math.ceil(body.length / 65536) },
+			receipt: { count: 0 },
+		});
+		expect(await deliver(late)).toStartWith("tcj_");
+	}, 300_000);
+
+	it("ends a delivery only after repeated admitted comparison failures, with a durable receipt", async () => {
+		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+		const principalId = JSON.stringify(["local", "failing-comparison"]);
+		const original = "User: original question\nAssistant: original answer\n";
+		const body = Buffer.concat([Buffer.from(`${original}User: next\n`), Buffer.alloc(32 * 1024 * 1024, "<\n")]);
+		const upload = {
+			kind: "hook" as const,
+			agentId: "agent-a",
+			fileId: crypto.randomUUID(),
+			principalId,
+			credentialKind: "local",
+			credentialId: "failing-comparison",
+			harness: "codex",
+			sessionKey: "failing-comparison",
+		};
+		const head = crypto.randomUUID();
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO session_transcripts (session_key,content,harness,agent_id,created_at,content_hash,completed_at) VALUES (?,?,?,?,datetime('now'),?,datetime('now'))",
+			).run(upload.sessionKey, original.trim(), "codex", upload.agentId, digest(original.trim()));
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,storage_state,result_json) VALUES (?,?,?,?,?,?,?,?,?,?,'consumed',json_object('memoriesSaved',0,'queued',json('false')))",
+			).run(
+				head,
+				upload.agentId,
+				principalId,
+				upload.credentialKind,
+				upload.credentialId,
+				upload.harness,
+				upload.sessionKey,
+				digest(original),
+				Buffer.byteLength(original),
+				Buffer.byteLength(original),
+			);
+			db.prepare(
+				"INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed,ever_finalized) VALUES (?,?,?,?,?,?,?,1,1,1)",
+			).run(
+				upload.agentId,
+				upload.sessionKey,
+				principalId,
+				upload.harness,
+				head,
+				Buffer.byteLength(original),
+				digest(original),
+			);
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,size_bytes,content_hash,storage_state,reserved_bytes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'sealed',?)",
+			).run(
+				upload.fileId,
+				upload.agentId,
+				principalId,
+				upload.credentialKind,
+				upload.credentialId,
+				upload.harness,
+				upload.sessionKey,
+				digest(body),
+				body.length,
+				body.length,
+				body.length,
+				digest(body),
+				body.length,
+			);
+			db.prepare("UPDATE source_import_capacity SET reserved_bytes = reserved_bytes + ? WHERE id = 1").run(body.length);
+			for (let offset = 0; offset < body.length; offset += 65536) {
+				const chunk = body.subarray(offset, offset + 65536);
+				db.prepare(
+					"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,0,?,?,?)",
+				).run(upload.agentId, upload.fileId, offset, digest(chunk), chunk);
+			}
+		});
+		const deliver = () =>
+			enqueueTranscriptCaptureJob(getDbAccessor(), {
+				agentId: upload.agentId,
+				harness: upload.harness,
+				sessionKey: upload.sessionKey,
+				sessionId: upload.sessionKey,
+				project: null,
+				transcript: "",
+				capturedAt: new Date().toISOString(),
+				endedAt: new Date().toISOString(),
+				upload,
+				uploadBytes: body.length,
+				expectedSourceSha256: digest(body),
+			});
+		const failWhileComparing = async (attempt: number) => {
+			const delivery = deliver();
+			void delivery.catch(() => undefined);
+			await new Promise((resolve) => setTimeout(resolve, 1_500));
+			await getDbAccessor().withWriteTxAsync((db) => {
+				const content = `${original.trim()}\nUser: concurrent edit ${attempt}`;
+				db.prepare("UPDATE session_transcripts SET content = ?, content_hash = ? WHERE session_key = ?").run(
+					content,
+					digest(content),
+					upload.sessionKey,
+				);
+			});
+			return await delivery.then(
+				() => null,
+				(error: unknown) => error,
+			);
+		};
+		expect(await failWhileComparing(1)).toMatchObject({ code: "transcript_capture_queue_deadline", retryable: true });
+		expect(await failWhileComparing(2)).toMatchObject({ code: "transcript_capture_queue_deadline", retryable: true });
+		expect(await failWhileComparing(3)).toMatchObject({ code: "transcript_comparison_unavailable" });
+		await expect(deliver()).rejects.toMatchObject({ code: "transcript_comparison_unavailable" });
+		const state = await getDbAccessor().withReadDbAsync((db) => ({
+			upload: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE id = ?").get(upload.fileId),
+			chunks: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id = ?").get(upload.fileId),
 			receipt: db
 				.prepare("SELECT json_extract(result_json,'$.reason') AS reason FROM hook_transcript_receipts WHERE id = ?")
-				.get(late.fileId),
-			reserved: db
-				.prepare(
-					"SELECT COALESCE(SUM(reserved_bytes),0) AS bytes FROM hook_transcript_uploads WHERE storage_state = 'sealed'",
-				)
-				.get(),
+				.get(upload.fileId),
 		}));
 		expect(state).toEqual({
 			upload: { count: 0 },
 			chunks: { count: 0 },
 			receipt: { reason: "transcript_comparison_unavailable" },
-			reserved: { bytes: 0 },
 		});
 	}, 300_000);
 
