@@ -3464,9 +3464,9 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 		expect(offsets[0]).toBe(0);
 		expect(offsets[2]).toBeGreaterThan(offsets[1] ?? 0);
 		expect(
-			db.prepare("SELECT delivered_offset AS offset FROM dreaming_evidence_consumption WHERE source_id = ?").get(
-				"long-deferred",
-			),
+			db
+				.prepare("SELECT delivered_offset AS offset FROM dreaming_evidence_consumption WHERE source_id = ?")
+				.get("long-deferred"),
 		).toEqual({ offset: offsets[2] });
 	});
 
