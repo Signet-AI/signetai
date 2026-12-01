@@ -324,6 +324,9 @@ describe("advisory audit", () => {
 		expect(affects("1.5.0-beta.1", "<1.0.0 || >=3.0.0")).toBe(false);
 		expect(affects("1.5.0", "<2.0.0")).toBe(true);
 		expect(affects("2.0.0", "<2.0.0")).toBe(false);
+		expect(affects("1.2.0-beta.1", "1.2.0 - 2.0.0")).toBe(true);
+		expect(affects("0.0.0-dev", "*")).toBe(true);
+		expect(affects("2.0.0-rc.1", "^1.2.0")).toBe(false);
 	});
 
 	test("flags the bundled fast-uri from #2294 and clears the fixed release", () => {
