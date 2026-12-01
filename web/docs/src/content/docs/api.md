@@ -530,16 +530,16 @@ without hiding setup affordances).
 
 ### Organization setup and operations
 
-Organization log snapshots (`GET /api/logs`) and SSE streams (`GET /api/logs/stream`) require unrestricted `admin` and `diagnostics`. Unreadable item metadata and unattributed content-pipeline events are omitted, not replaced by placeholders. Snapshot history is organization-visible only; attributed stream events follow the caller's compartment audience. Opens coalesce to one audit event per principal per minute. Streams recheck credential authority every two seconds and terminate with `scope_changed` on revocation or changed access; verification has a one-second owner deadline.
+Organization log snapshots (`GET /api/logs`) and SSE streams (`GET /api/logs/stream`) require an unrestricted administrator device or SSO session with `admin` and `diagnostics`; API keys and key-derived sessions receive `403`. Unreadable item metadata and unattributed content-pipeline events are omitted, not replaced by placeholders. Snapshot history is organization-visible only; attributed stream events follow the caller's compartment audience. Opens coalesce to one audit event per principal per minute. Streams recheck credential authority every two seconds and terminate with `scope_changed` on revocation or changed access; verification has a one-second owner deadline.
 
 `POST /api/pipeline/pause` and `/api/pipeline/resume` persist their setting through a serialized, durable atomic write. Symlinked configuration returns `409 config_symlink` without reading or replacing the symlink target.
 
 | Method | Path | Behavior |
 |---|---|---|
 | POST | `/api/org/bootstrap` | Unclaimed team instance only; setup nonce and checked public URL. |
-| POST | `/api/org/sso` | Unrestricted admin; issuer/client ID and exactly one `clientSecretRef` or write-only `clientSecret`. Verifies Signet Secrets storage, then publishes settings and audit through the DB owner. Never returns secret values. MCP `signet_org_sso_set` accepts references only. |
+| POST | `/api/org/sso` | Unrestricted admin device or SSO session (API keys and key-derived sessions receive 403); issuer/client ID and exactly one `clientSecretRef` or write-only `clientSecret`. Verifies Signet Secrets storage, then publishes settings and audit through the DB owner. Never returns secret values. MCP `signet_org_sso_set` accepts references only. |
 | POST | `/api/org/agents/:id/purge` | Unrestricted admin; empty body and archived non-organization agent; `202 {jobId}`. Poll the job for durable evidence and file cleanup. MCP `signet_agent_purge` requires `confirm: true`. |
 | GET | `/api/org/operator/doctor` | Audited identity, clock, and DB-owner diagnostics. |
 | GET | `/api/org/operator/capabilities` | Admin; verified supervisor availability. |
-| POST | `/api/org/operator/restart` | Unrestricted admin; empty JSON body; `202 {accepted, jobId, status, supervisor}`. Poll the job for actual readiness, not just acceptance. |
+| POST | `/api/org/operator/restart` | Unrestricted admin device or SSO session (API keys and key-derived sessions receive 403); empty JSON body; `202 {accepted, jobId, status, supervisor}`. Poll the job for actual readiness, not just acceptance. |
 | POST | `/api/org/operator/jobs` | Scoped queue repair, embedding audit, and embedding backfill; `202 {jobId}`. Admission overflow is `503 busy` or `429 capacity` with `Retry-After`. See Organizations for action schemas, admission limits, retention, and incomplete-job semantics. |

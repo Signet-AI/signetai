@@ -329,6 +329,12 @@ persistence scope. Harness-native sub-agent identifiers should be sent as
 session has a `sessionKey`, `project` identifies its durable recall namespace;
 `cwd` is used as the fallback when `project` is omitted.
 
+In organization mode the first hook fixes a session's project. Later hooks for
+the same session may send that project or a path inside it, for example a
+subdirectory after resuming; the stored project is kept. A different project
+returns `403`. Every session-addressed hook, including `skill-invocation` and
+`pre-compaction`, applies the same check. Local mode does not.
+
 When a daemon restart is detected during an already-running session, a harness
 may send `claimOnly: true` with the same `sessionKey` and a `plugin` or `legacy`
 runtime path in `x-signet-runtime-path` or `runtimePath`. Signet renews the
