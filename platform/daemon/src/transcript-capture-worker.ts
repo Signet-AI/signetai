@@ -708,27 +708,37 @@ async function runTranscriptCaptureOnceInternal(
 		deferContendedJob(dbAccessor, job.id);
 		return true;
 	};
+	let locked = false;
 	try {
-		return await withTranscriptFileLock(sourceLockPath(basePath, job.agentId, identity), async () => {
-			if (!(await currentJobMatches(dbAccessor, job))) return true;
-			try {
-				const result = await processTranscriptCaptureJob(dbAccessor, basePath, job, signal);
-				contendedJobs.get(dbAccessor)?.delete(job.id);
-				await markDone(dbAccessor, job, result);
-			} catch (error) {
-				if (interruptedBy(signal, error)) {
-					await releaseLease(dbAccessor, job);
-					return false;
+		return await withTranscriptFileLock(
+			sourceLockPath(basePath, job.agentId, identity),
+			async () => {
+				locked = true;
+				if (!(await currentJobMatches(dbAccessor, job))) return true;
+				try {
+					const result = await processTranscriptCaptureJob(dbAccessor, basePath, job, signal);
+					contendedJobs.get(dbAccessor)?.delete(job.id);
+					await markDone(dbAccessor, job, result);
+				} catch (error) {
+					if (interruptedBy(signal, error)) {
+						await releaseLease(dbAccessor, job);
+						return false;
+					}
+					if (lockContended(error)) return await contended();
+					contendedJobs.get(dbAccessor)?.delete(job.id);
+					await markFailed(dbAccessor, job, error);
+					if (error instanceof CanonicalTranscriptMismatchError) return true;
+					throw error;
 				}
-				if (lockContended(error)) return await contended();
-				contendedJobs.get(dbAccessor)?.delete(job.id);
-				await markFailed(dbAccessor, job, error);
-				if (error instanceof CanonicalTranscriptMismatchError) return true;
-				throw error;
-			}
-			return true;
-		});
+				return true;
+			},
+			{ signal },
+		);
 	} catch (error) {
+		if (!locked && interruptedBy(signal, error)) {
+			await releaseLease(dbAccessor, job);
+			return false;
+		}
 		if (error instanceof TranscriptLockTimeoutError) return await contended();
 		throw error;
 	}

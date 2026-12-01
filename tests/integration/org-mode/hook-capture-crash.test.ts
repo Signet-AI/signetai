@@ -219,3 +219,78 @@ test("a capture that keeps killing the daemon is quarantined with its evidence a
 		await daemon.dispose();
 	}
 }, 600_000);
+
+test("stopping the daemon while a capture waits for its source lock is prompt and consumes no attempt", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("audra");
+		const snapshot = "User: waits for the source lock\nAssistant: then completes\n";
+		const releaseSourceLock = await holdSourceLock(daemon.workspace, user.agentId, "locked-session");
+		const declaration = success(
+			await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", {
+				agentId: user.agentId,
+				sessionKey: "locked-session",
+				harness: "codex",
+				totalBytes: Buffer.byteLength(snapshot),
+				sha256: hash(snapshot),
+			}),
+			"locked declaration",
+		);
+		const uploadId = text(declaration.uploadId);
+		const patched = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${uploadId}`, {
+			method: "PATCH",
+			headers: {
+				authorization: `Bearer ${user.connector.bearer}`,
+				"content-type": "application/octet-stream",
+				"upload-offset": "0",
+				"upload-checksum": hash(snapshot),
+			},
+			body: snapshot,
+		});
+		assert.equal(patched.status, 200, await patched.text());
+		const jobId = text(
+			success(
+				await request(daemon.origin, "/api/hooks/session-end", user.connector, "POST", {
+					agentId: user.agentId,
+					sessionKey: "locked-session",
+					harness: "codex",
+					transcriptUpload: { uploadId },
+				}),
+				"locked session end",
+			).transcriptCaptureJobId,
+		);
+		const job = async () =>
+			success(
+				await request(daemon.origin, `/api/hooks/transcript-capture/${jobId}?agentId=${user.agentId}`, user.connector),
+				"capture status",
+			);
+		const stored = () => {
+			const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+			try {
+				return db
+					.query<{ status: string; attempts: number; error: string | null }, [string]>(
+						"SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?",
+					)
+					.get(jobId);
+			} finally {
+				db.close();
+			}
+		};
+		for (let cycle = 0; cycle < 3; cycle++) {
+			if (cycle > 0) await daemon.start();
+			await until(async () => (await job()).status === "processing", "capture waiting on the source lock", 30_000);
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			const started = performance.now();
+			await daemon.stop();
+			expect(performance.now() - started).toBeLessThan(5_000);
+			expect(stored()).toEqual({ status: "pending", attempts: 0, error: null });
+		}
+		await releaseSourceLock();
+		await daemon.start();
+		await until(async () => (await job()).status === "completed", "capture after the lock is released", 60_000);
+		expect(stored()).toEqual({ status: "completed", attempts: 1, error: null });
+	} finally {
+		await daemon.dispose();
+	}
+}, 300_000);

@@ -20,6 +20,7 @@ import {
 	readCanonicalTranscriptSessionKeys,
 	rewriteReplacingLiveOnlySessions,
 	sessionSeqCacheKey,
+	withTranscriptFileLock,
 	writeCanonicalTranscriptSnapshot,
 } from "./transcript-jsonl";
 
@@ -240,6 +241,29 @@ await appendCanonicalTranscriptTurns({
 		expect(performance.now() - startedAt).toBeLessThan(500);
 		expect(readFileSync(path, "utf8")).toContain("recovered after dead owner");
 	});
+
+	test("stops waiting for a held transcript lock as soon as its signal aborts", async () => {
+		const root = makeRoot("lock-abort");
+		const path = canonicalTranscriptPath(root, "pi");
+		const lock = `${path}.lock`;
+		mkdirSync(lock, { recursive: true });
+		writeFileSync(join(lock, "owner.json"), JSON.stringify({ pid: process.pid, token: "held-for-abort" }));
+		const stopping = new AbortController();
+		const started = performance.now();
+		setTimeout(() => stopping.abort(), 100);
+		let wrote = false;
+		const outcome = await withTranscriptFileLock(
+			path,
+			() => {
+				wrote = true;
+			},
+			{ timeoutMs: 10_000, signal: stopping.signal },
+		).catch((error: unknown) => error);
+		expect(performance.now() - started).toBeLessThan(2_000);
+		expect(outcome).toBe(stopping.signal.reason);
+		expect(wrote).toBe(false);
+		expect(JSON.parse(readFileSync(join(lock, "owner.json"), "utf8"))).toMatchObject({ token: "held-for-abort" });
+	}, 20_000);
 
 	test("does not reap a live owner merely because the lock is old", async () => {
 		const root = makeRoot("live-owner");

@@ -13,6 +13,7 @@ import {
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveWorkspaceLayout } from "@signet/core";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "./memory-lineage";
 import { requeueDeadJobsInTx } from "./repair-actions";
@@ -958,6 +959,47 @@ describe("transcript capture worker", () => {
 		expect(row()).toMatchObject({ status: "failed", attempts: 1 });
 		expect(row().error).toStartWith("crashed_daemon (1/2)");
 	});
+
+	it("stops promptly while a capture waits for its source lock and consumes no attempt", async () => {
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: "source-locked",
+			sessionId: "source-locked",
+			project: "/repo",
+			transcript: "User: waits for the source lock",
+			rawTranscript: "waits for the source lock",
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			endedAt: "2026-06-20T10:00:00.000Z",
+		});
+		if (!id) throw new Error("expected source-locked capture job");
+		const token = createHash("sha256").update("agent-a\0session:source-locked").digest("hex").slice(0, 32);
+		const lock = join(resolveWorkspaceLayout(dir).runtime, "locks", `transcript-capture-${token}.lock`);
+		mkdirSync(lock, { recursive: true });
+		writeFileSync(join(lock, "owner.json"), JSON.stringify({ pid: process.pid, token: "held-by-test" }));
+		const row = () =>
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
+			) as { status: string; attempts: number; error: string | null };
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		let stopped = false;
+		try {
+			const deadline = Date.now() + 10_000;
+			while (row().status !== "processing") {
+				if (Date.now() > deadline) throw new Error(`capture never leased: ${JSON.stringify(row())}`);
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			const stopping = performance.now();
+			await worker.stop();
+			stopped = true;
+			expect(performance.now() - stopping).toBeLessThan(2_000);
+		} finally {
+			if (!stopped) await worker.stop();
+			rmSync(lock, { recursive: true, force: true });
+		}
+		expect(row()).toEqual({ status: "pending", attempts: 0, error: null });
+	}, 60_000);
 
 	it("records a real failure that coincides with shutdown instead of swallowing it", async () => {
 		const id = "tcj_failure_during_shutdown";

@@ -487,8 +487,22 @@ async function syncPath(path: string): Promise<void> {
 	}
 }
 
-function sleep(ms: number): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(signal.reason);
+			return;
+		}
+		const abort = () => {
+			clearTimeout(timer);
+			reject(signal?.reason);
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", abort);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", abort, { once: true });
+	});
 }
 
 function lockOwnerPid(path: string): number | null {
@@ -538,6 +552,7 @@ export class TranscriptLockTimeoutError extends Error {
 async function acquireTranscriptFileLock(
 	path: string,
 	timeoutMs: number,
+	signal?: AbortSignal,
 ): Promise<{ readonly lockPath: string; readonly token: string }> {
 	const lockPath = `${path}.lock`;
 	const deadline = performance.now() + timeoutMs;
@@ -562,7 +577,7 @@ async function acquireTranscriptFileLock(
 				rmSync(lockPath, { recursive: true, force: true });
 				continue;
 			}
-			await sleep(LOCK_POLL_MS);
+			await sleep(LOCK_POLL_MS, signal);
 		}
 	}
 }
@@ -580,11 +595,11 @@ function releaseTranscriptFileLock(lockPath: string, token: string): void {
 export async function withTranscriptFileLock<T>(
 	path: string,
 	write: () => T | Promise<T>,
-	options?: { readonly timeoutMs?: number; readonly lockHeld?: boolean },
+	options?: { readonly timeoutMs?: number; readonly lockHeld?: boolean; readonly signal?: AbortSignal },
 ): Promise<T> {
 	if (options?.lockHeld) return await write();
 	mkdirSync(dirname(path), { recursive: true });
-	const lock = await acquireTranscriptFileLock(path, options?.timeoutMs ?? 30_000);
+	const lock = await acquireTranscriptFileLock(path, options?.timeoutMs ?? 30_000, options?.signal);
 
 	try {
 		return await write();
