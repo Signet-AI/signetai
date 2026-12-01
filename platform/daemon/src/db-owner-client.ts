@@ -4,6 +4,7 @@ import {
 	DB_OWNER_FRAME_PART_CHARS,
 	DbOwnerFrameTooLargeError,
 	DbOwnerLineBuffer,
+	encodeDbOwnerBytes,
 	encodeDbOwnerMessage,
 } from "./db-owner-line-buffer";
 import {
@@ -16,6 +17,8 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, unlink
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveEmbeddedWorkerPath } from "./native-runtime-assets";
+import { plainValueChars } from "./content-compute";
+import { computeContent } from "./content-compute-client";
 import { MigrationControlBoundary } from "./workspace-writer-barrier";
 import type {
 	DbOwnerCommand,
@@ -37,6 +40,13 @@ import {
 } from "./db-owner-protocol";
 
 export type { DbOwnerLane, DbOwnerRequest, DbOwnerWorkloadClass } from "./db-owner-protocol";
+
+function serializeSubmission(job: DbOwnerJob): string | Promise<Uint8Array> {
+	const submission = { type: "submit", job };
+	const chars = plainValueChars(submission, DB_OWNER_FRAME_PART_CHARS);
+	if (chars === null || chars <= DB_OWNER_FRAME_PART_CHARS) return JSON.stringify(submission);
+	return computeContent({ op: "json", value: submission });
+}
 
 export type DbOwnerHealthState = "starting" | "ready" | "dead" | "failed" | "closed";
 export type DbOwnerInitializationState = "not_started" | "running" | "migrating" | "ready" | "failed";
@@ -392,7 +402,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		};
 	}
 
-	function write(owner: ChildProcess, command: DbOwnerCommand | string): Promise<void> {
+	let frameTail: Promise<void> = Promise.resolve();
+	let framedWrites = 0;
+
+	function writableStdin(owner: ChildProcess) {
 		const stdin = owner.stdin;
 		if (
 			child !== owner ||
@@ -402,17 +415,65 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			stdin.destroyed ||
 			stdin.writableEnded
 		) {
-			return Promise.reject(new DbOwnerDiedError());
+			return null;
 		}
-		let frames: Iterable<string>;
+		return stdin;
+	}
+
+	async function writeFrames(owner: ChildProcess, frames: Iterable<string | Uint8Array>): Promise<void> {
+		let previous: string | Uint8Array | null = null;
+		let started = false;
+		const interrupted = () =>
+			started ? new Error("DB owner input closed during a multi-part message") : new DbOwnerDiedError();
+		for (const frame of frames) {
+			if (previous !== null) {
+				const stdin = writableStdin(owner);
+				if (stdin === null) throw interrupted();
+				stdin.write(previous);
+				started = true;
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			}
+			previous = frame;
+		}
+		const stdin = writableStdin(owner);
+		if (stdin === null) throw interrupted();
+		await new Promise<void>((resolve, reject) => {
+			stdin.write(previous ?? "", (error?: Error | null) => {
+				if (error === undefined || error === null) resolve();
+				else reject(error);
+			});
+		});
+	}
+
+	function write(owner: ChildProcess, command: DbOwnerCommand | string | Uint8Array): Promise<void> {
+		const stdin = writableStdin(owner);
+		if (stdin === null) return Promise.reject(new DbOwnerDiedError());
+		let frames: Iterable<string | Uint8Array>;
 		try {
-			frames = encodeDbOwnerMessage(typeof command === "string" ? command : JSON.stringify(command));
+			frames =
+				command instanceof Uint8Array
+					? encodeDbOwnerBytes(command)
+					: encodeDbOwnerMessage(typeof command === "string" ? command : JSON.stringify(command));
 		} catch (error) {
 			return Promise.reject(error);
 		}
+		if (framedWrites > 0 || !Array.isArray(frames)) {
+			const previous = frameTail;
+			framedWrites++;
+			const queued = (async () => {
+				try {
+					await Promise.allSettled([previous]);
+					await writeFrames(owner, frames);
+				} finally {
+					framedWrites--;
+				}
+			})();
+			frameTail = queued;
+			return queued;
+		}
 		return new Promise<void>((resolve, reject) => {
 			try {
-				let previous: string | null = null;
+				let previous: string | Uint8Array | null = null;
 				for (const frame of frames) {
 					if (previous !== null) stdin.write(previous);
 					previous = frame;
@@ -859,7 +920,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		const prepared =
 			recovery !== null && pending.get(jobId)?.job.request.kind !== "initialize" ? recovery.then(start) : start();
 		void prepared.then(
-			() => {
+			async () => {
 				const entry = pending.get(jobId);
 				if (entry === undefined || entry.settled) return;
 				const owner = child;
@@ -867,7 +928,29 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 					dispatch(jobId);
 					return;
 				}
-				const submission = JSON.stringify({ type: "submit", job: entry.job });
+				const serialized = serializeSubmission(entry.job);
+				let submission: string | Uint8Array;
+				if (typeof serialized === "string") submission = serialized;
+				else {
+					try {
+						submission = await serialized;
+					} catch (error) {
+						settle(jobId, (job) => {
+							job.resolveMetrics(undefined);
+							if (!job.settled) {
+								job.settled = true;
+								job.reject(error);
+							}
+						});
+						return;
+					}
+					const current = pending.get(jobId);
+					if (current === undefined || current.settled) return;
+					if (child !== owner || state !== "ready") {
+						dispatch(jobId);
+						return;
+					}
+				}
 				if (!admitLargeMessage(jobId, entry, submission.length)) return;
 				entry.dispatching = true;
 				void write(owner, submission).then(

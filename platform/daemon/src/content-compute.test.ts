@@ -103,6 +103,7 @@ test("content compute returns the inline result from the worker for every captur
 			{ op: "snapshot", raw, transcript: normalized.snapshot },
 			{ op: "source", path, harness, expectedBytes: null },
 			{ op: "artifact", transcript: text, project: null, harness },
+			{ op: "json", value: { type: "submit", job: { request: { transcript: text, list: [raw, { raw }], n: seed } } } },
 		];
 		for (const request of requests) {
 			const inline = await runContentCompute(request);

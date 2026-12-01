@@ -74,5 +74,7 @@ export async function runContentOperation(
 				memorySentence: fallbackSentence(content, request.project, request.harness, "transcript"),
 			};
 		}
+		case "json":
+			return new TextEncoder().encode(JSON.stringify(request.value));
 	}
 }

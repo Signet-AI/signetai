@@ -26,6 +26,35 @@ export function encodeDbOwnerMessage(
 	return partFrames(serialized);
 }
 
+export function encodeDbOwnerBytes(
+	serialized: Uint8Array,
+	maxMessageBytes = DB_OWNER_MAX_MESSAGE_BYTES,
+): Iterable<Uint8Array> {
+	if (serialized.byteLength > maxMessageBytes)
+		throw new DbOwnerFrameTooLargeError(`DB owner protocol message exceeds its ${maxMessageBytes}-byte limit`);
+	if (serialized.byteLength <= DB_OWNER_FRAME_PART_CHARS) return [frameBytes(null, serialized)];
+	return partByteFrames(serialized);
+}
+
+function frameBytes(mark: number | null, content: Uint8Array): Uint8Array {
+	const offset = mark === null ? 0 : 1;
+	const frame = new Uint8Array(content.byteLength + offset + 1);
+	if (mark !== null) frame[0] = mark;
+	frame.set(content, offset);
+	frame[frame.length - 1] = 0x0a;
+	return frame;
+}
+
+function* partByteFrames(serialized: Uint8Array): Generator<Uint8Array> {
+	for (let start = 0; start < serialized.byteLength; ) {
+		let end = Math.min(serialized.byteLength, start + DB_OWNER_FRAME_PART_CHARS);
+		while (end < serialized.byteLength && ((serialized[end] ?? 0) & 0xc0) === 0x80) end--;
+		yield frameBytes(PART_MARK.charCodeAt(0), serialized.subarray(start, end));
+		start = end;
+	}
+	yield frameBytes(END_MARK.charCodeAt(0), new Uint8Array());
+}
+
 function* partFrames(serialized: string): Generator<string> {
 	for (let start = 0; start < serialized.length; ) {
 		let end = Math.min(serialized.length, start + DB_OWNER_FRAME_PART_CHARS);

@@ -36,7 +36,8 @@ export type ContentComputeRequest =
 			readonly transcript: string;
 			readonly project: string | null;
 			readonly harness: string;
-	  };
+	  }
+	| { readonly op: "json"; readonly value: unknown };
 
 export interface ContentComputeResults {
 	readonly source: TranscriptSourceRead;
@@ -44,6 +45,7 @@ export interface ContentComputeResults {
 	readonly snapshot: { readonly snapshot: string; readonly sourceFormat: TranscriptSourceFormat };
 	readonly "write-snapshot": { readonly text: string | null };
 	readonly artifact: { readonly content: string; readonly contentSha256: string; readonly memorySentence: string };
+	readonly json: Uint8Array;
 }
 
 export type ContentComputeResult<Request extends ContentComputeRequest> = ContentComputeResults[Request["op"]];
@@ -54,6 +56,7 @@ export async function runContentCompute<Request extends ContentComputeRequest>(
 export async function runContentCompute(
 	request: ContentComputeRequest,
 ): Promise<ContentComputeResults[ContentComputeRequest["op"]]> {
+	if (request.op === "json") return new TextEncoder().encode(JSON.stringify(request.value));
 	const { runContentOperation } = await import("./content-compute-ops");
 	return runContentOperation(request);
 }
@@ -95,6 +98,8 @@ export function contentComputeChars(request: ContentComputeRequest): number {
 			return request.input.transcript.length;
 		case "artifact":
 			return request.transcript.length;
+		case "json":
+			return plainValueChars(request.value, CONTENT_COMPUTE_INLINE_CHARS) ?? 0;
 	}
 }
 
