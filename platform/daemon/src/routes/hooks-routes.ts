@@ -41,6 +41,7 @@ import {
 	claimAcpMessageDelivery,
 	completeAcpMessageDelivery,
 	createAgentMessageAsync,
+	INACTIVE_TARGET_SESSION,
 	listAgentPresenceForSession,
 	getAgentPresenceForSessionAgent,
 	listAgentMessagePage,
@@ -1844,7 +1845,9 @@ function registerCrossAgentPresence(app: Hono): void {
 			return c.json({ error: "scope=all requires local mode or an admin token" }, 403);
 		}
 
-		const targetAgentId = parseOptionalString(c.req.query("target_agent_id"));
+		const targetAgentId =
+			parseOptionalString(c.req.query("target_agent_id")) ??
+			(shouldEnforceAuthScope(c) && !operator ? scopedAgent.agentId : undefined);
 		try {
 			const candidates =
 				targetAgentId === undefined
@@ -1907,7 +1910,8 @@ function registerCrossAgentPresence(app: Hono): void {
 		}
 		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, { context: "sessionKey" });
 		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
-		const removed = removeAgentPresence(sessionKey, scopedAgent.agentId);
+		const anyAgent = requestedAgent === undefined && !shouldEnforceAuthScope(c);
+		const removed = removeAgentPresence(sessionKey, anyAgent ? undefined : scopedAgent.agentId);
 		return c.json({ removed });
 	});
 }
@@ -2084,6 +2088,16 @@ function registerCrossAgentMessages(app: Hono): void {
 			return c.json({ error: "local target required (toAgentId, toSessionKey, or broadcast=true)" }, 400);
 		}
 
+		if (deliveryPath === "local" && toSessionKey && shouldEnforceAuthScope(c)) {
+			const targetAgent = toAgentId ?? scopedSender.agentId;
+			const target = getAgentPresenceForSessionAgent(toSessionKey, targetAgent);
+			const visible =
+				target !== null &&
+				(await readableSessionPresence(c, [target])).length === 1 &&
+				(targetAgent === scopedSender.agentId || (await canViewSessionOf(scopedSender.agentId, targetAgent)));
+			if (!visible) return c.json({ error: INACTIVE_TARGET_SESSION }, 400);
+		}
+
 		let acpRequest:
 			| {
 					readonly baseUrl: string;
@@ -2116,6 +2130,7 @@ function registerCrossAgentMessages(app: Hono): void {
 				fromSessionKey,
 				toAgentId,
 				toSessionKey,
+				sessionTargets: shouldEnforceAuthScope(c) ? "sender" : "any",
 				content,
 				type,
 				broadcast,

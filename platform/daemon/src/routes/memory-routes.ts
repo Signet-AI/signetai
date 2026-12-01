@@ -113,7 +113,7 @@ import {
 	readOptionalJsonObject,
 	resolveMutationActor,
 	resolveScopedAgentId,
-	resolveScopedProject,
+	resolveWriteProject,
 	shouldEnforceAuthScope,
 	toRecord,
 	validateSessionControl,
@@ -1506,15 +1506,10 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				return c.json({ error: scopeDecision.reason ?? "scope violation" }, 403);
 			}
 		}
-		const boundProjects = c.get("organization") ? (c.get("principal")?.allowedProjects ?? null) : null;
-		if (boundProjects !== null) {
-			const requestedProject = parseOptionalString(body.project);
-			if (requestedProject === undefined) {
-				if (boundProjects.length !== 1) return c.json({ error: "project is required for this credential" }, 403);
-				body = { ...body, project: boundProjects[0] };
-			} else if (!boundProjects.includes(requestedProject)) {
-				return c.json({ error: "project_not_permitted" }, 403);
-			}
+		if (c.get("organization")) {
+			const writeProject = resolveWriteProject(c, parseOptionalString(body.project));
+			if (writeProject.error) return c.json({ error: writeProject.error }, 403);
+			body = { ...body, project: writeProject.project };
 		}
 		const enforcedProject =
 			auth?.claims && auth.claims.role !== "admin" ? parseOptionalString(auth.claims.scope?.project) : undefined;
@@ -3824,7 +3819,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		});
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const metadataRecord = toRecord(body.metadata);
-		const scopedProject = resolveScopedProject(
+		const scopedProject = resolveWriteProject(
 			c,
 			parseOptionalString(body.project) ?? parseOptionalString(metadataRecord?.project),
 		);

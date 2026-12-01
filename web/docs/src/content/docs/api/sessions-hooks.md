@@ -1130,7 +1130,8 @@ Policy lookup failures fail closed to the caller's own sessions.
 
 Bounded drilldown into one active session. URL-encode the session key.
 
-**Query parameters:** `target_agent_id` (owner; `404` on mismatch), `agent_id`
+**Query parameters:** `target_agent_id` (owner; `404` on mismatch; required for
+another agent's session when auth scope is enforced), `agent_id`
 and `caller_session_key` (the caller, resolved against the authenticated
 scope), `max_messages` (1 to 5, default 3), and `scope=all` (local mode or an
 admin token only).
@@ -1172,11 +1173,10 @@ plain-text tail starts inside a block longer than 32 KiB and no delimiters occur
 in the returned tail, its prior hidden state cannot be reconstructed; this
 best-effort preview is not a complete hidden-content filtering guarantee.
 The query still reads the stored value server-side (the 32 KiB bound applies to
-returned content, not database I/O). Presence keys are global per session key:
-when another agent registers a key, the old owner's presence and context are
-discarded, a removal event is emitted for the old audience, and a fresh presence
-is created. The lookup is the exact `(sessionKey, owner)` tuple;
-`target_agent_id` never falls back to another agent's session.
+returned content, not database I/O). Presence is keyed by agent and session
+key, so two agents using the same key never evict each other. The lookup is the
+exact `(sessionKey, owner)` tuple; `target_agent_id` never falls back to another
+agent's session.
 
 Hermes retains explicit task/resource metadata for same-id refreshes and verified
 compression continuations (`reason=compression`, parent equal to the active key,
@@ -1185,7 +1185,9 @@ clears it; a parent id alone is not evidence of continuity.
 
 **Access.** The caller can inspect sessions of its own agent. Otherwise its
 read policy applies: `shared` may inspect any agent, `group` only agents in the
-same policy group, `isolated` only itself, and denial returns `403`. A missing
-session, or a `target_agent_id` that does not own the key, returns `404`. A
+same policy group, `isolated` only itself. A denied session, a missing
+session, or a `target_agent_id` that does not own the key returns the same
+`404`. When auth scope is enforced (organization mode or a scoped token), a key
+without `target_agent_id` names only the caller's own agent's sessions. A
 scoped token cannot name another agent as the caller. `scope=all` bypasses the
 read policy and is limited to local mode or an admin token.

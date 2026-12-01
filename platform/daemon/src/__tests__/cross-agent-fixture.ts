@@ -7,7 +7,7 @@ export async function closeCrossAgentFixture() {
 	await closeDbAccessor();
 }
 export async function createAgentMessage(input: CreateAgentMessageInput) {
-	const row = buildAgentMessageRow(input);
+	const row = buildAgentMessageRow({ sessionTargets: "any", ...input });
 	const agents = [row.from_agent_id, row.to_agent_id, row.to_session_agent_id].flatMap((agentId) =>
 		agentId
 			? [

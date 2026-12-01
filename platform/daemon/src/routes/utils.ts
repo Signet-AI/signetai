@@ -317,6 +317,17 @@ export function resolveScopedProject(
 	return resolveScopedProjectForClaims(c.get("auth")?.claims ?? null, authConfig.mode, requestedProject);
 }
 
+export function resolveWriteProject(
+	c: Context,
+	requestedProject: string | undefined,
+): { project: string | undefined; error?: string } {
+	const bound = c.get("organization") ? (c.get("principal")?.allowedProjects ?? null) : null;
+	if (bound === null || requestedProject !== undefined) return resolveScopedProject(c, requestedProject);
+	const only = bound.length === 1 ? bound[0] : undefined;
+	if (only === undefined) return { project: undefined, error: "project is required for this credential" };
+	return resolveScopedProject(c, only);
+}
+
 export type SessionAuthorization =
 	| { readonly ok: true; readonly project: string | undefined }
 	| { readonly ok: false; readonly error: string };
@@ -348,7 +359,9 @@ function sessionAccess(
 		const error = project ? resolveScopedProject(c, project).error : undefined;
 		if (error) return { ok: false, error };
 	}
-	return { ok: true, bound: stored?.project || live?.project || null };
+	const bound = stored?.project || live?.project || null;
+	if (limited && live && bound === null) return { ok: false, error: "project_not_permitted" };
+	return { ok: true, bound };
 }
 
 export async function validateSessionControl(
@@ -370,10 +383,12 @@ export async function validateSessionControl(
 	const mismatch = { ok: false, error: `${options.context} project does not match the stored session` } as const;
 	if (access.bound === null) {
 		if (stored?.hasEvidence) return options.project === undefined ? { ok: true, project: undefined } : mismatch;
-		if (limited && stored && options.project === undefined) return { ok: false, error: "project_not_permitted" };
 		if (limited && !stored && !live && hasSession(key, agentId))
 			return { ok: false, error: `${options.context} project cannot be verified` };
-		return requestedSessionProject(c, options.project);
+		const assigned = live ? resolveScopedProject(c, options.project) : resolveWriteProject(c, options.project);
+		if (assigned.error) return { ok: false, error: assigned.error };
+		if (limited && assigned.project === undefined) return { ok: false, error: "project_not_permitted" };
+		return { ok: true, project: assigned.project };
 	}
 	if (options.project !== undefined && !sessionProjectContains(access.bound, options.project)) return mismatch;
 	return { ok: true, project: access.bound };
@@ -410,8 +425,7 @@ export async function readableSessionPresence<T extends AgentPresence>(
 		const scope = entry.sessionKey
 			? stored.get(storedSessionScopeKey({ sessionKey: entry.sessionKey, agentId: entry.agentId }))
 			: undefined;
-		const access = sessionAccess(c, limited, scope, entry);
-		return access.ok && (!limited || access.bound !== null);
+		return sessionAccess(c, limited, scope, entry).ok;
 	});
 }
 

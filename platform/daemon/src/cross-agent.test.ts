@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { closeCrossAgentFixture, createAgentMessage } from "./__tests__/cross-agent-fixture";
 import {
 	acknowledgeAgentMessage,
+	buildAgentMessageRow,
 	claimAcpMessageDelivery,
 	completeAcpMessageDelivery,
 	isMessageVisibleToAgent,
@@ -314,6 +315,22 @@ describe("cross-agent messages", () => {
 
 		unsubscribe();
 		expect(seen).toEqual(["presence", "message"]);
+	});
+
+	it("resolves a bare target session key only in the sender's agent unless any agent is allowed", () => {
+		upsertAgentPresence({ sessionKey: "k-bare", agentId: "beta", harness: "pi" });
+		const bare = { fromAgentId: "alpha", toSessionKey: "k-bare", content: "x" } as const;
+		expect(() => buildAgentMessageRow(bare)).toThrow("target session is not active");
+		expect(buildAgentMessageRow({ ...bare, sessionTargets: "any" }).to_session_agent_id).toBe("beta");
+		upsertAgentPresence({ sessionKey: "k-bare", agentId: "alpha", harness: "pi" });
+		expect(buildAgentMessageRow(bare).to_session_agent_id).toBe("alpha");
+		expect(() => buildAgentMessageRow({ ...bare, sessionTargets: "any" })).toThrow("target session is not active");
+		const explicit = buildAgentMessageRow({ ...bare, toAgentId: "beta" });
+		expect({ agent: explicit.to_agent_id, session: explicit.to_session_agent_id }).toEqual({
+			agent: null,
+			session: "beta",
+		});
+		expect(() => buildAgentMessageRow({ ...bare, toAgentId: "gamma" })).toThrow("target session is not active");
 	});
 
 	it("keeps session-targeted routing stable if session key is later reused", async () => {

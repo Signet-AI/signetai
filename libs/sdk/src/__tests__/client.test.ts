@@ -722,5 +722,9 @@ describe("SignetClient", () => {
 			path: "/api/cross-agent/presence/sess%2F1",
 			query: { agent_id: "a1" },
 		});
+
+		await client.removeAgentPresence("sess/2");
+		expect(lastRequest()).toMatchObject({ method: "DELETE", path: "/api/cross-agent/presence/sess%2F2" });
+		expect(lastRequest().query).toEqual({});
 	});
 });

@@ -486,7 +486,7 @@ route.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `session_key` | string | yes | Peer session key from `agent_peers` |
-| `session_agent_id` | string | no | Owning agent id; `404` if it does not match |
+| `session_agent_id` | string | no | Owning agent id; `404` if it does not match. Required for another agent's session when credentials are scoped |
 | `agent_id` | string | no | Your agent id (defaults to the authenticated scope) |
 | `caller_session_key` | string | no | Your own session key |
 | `max_messages` | number | no | 1 to 5 (default 3) |
@@ -515,7 +515,7 @@ Use `board_post` for discussion that does not need an immediate answer.
 | `from_agent_id` | string | no | Sender agent id |
 | `from_session_key` | string | no | Sender session key |
 | `to_agent_id` | string | no | Target agent id |
-| `to_session_key` | string | no | Active target session key; use `to_agent_id` for durable delivery when the session is offline |
+| `to_session_key` | string | no | Active target session key; use `to_agent_id` alone for durable delivery when the session is offline. With scoped credentials a key alone names only your own agent's sessions; add `to_agent_id` for another agent's session |
 | `broadcast` | boolean | no | Broadcast to all sessions |
 | `type` | enum | no | `assist_request`, `decision_update`, `info`, `question` |
 | `via` | enum | no | `local` (default) or `acp` |

@@ -549,6 +549,43 @@ describe("session inspection", () => {
 	);
 
 	it(
+		"resolves a bare session key only in the caller's agent when scope is enforced",
+		withClaims({ role: "agent", scope: { agent: "alpha" } }, async (scoped) => {
+			await registerAgent("alpha", "shared");
+			await registerAgent("beta", "shared");
+			upsertAgentPresence({ agentId: "beta", harness: "pi", sessionKey: "beta-1" });
+			await storeTranscript("beta", "beta-1", "User: BETA-BARE-KEY");
+			const bare = await request(scoped, "GET", inspectPath("beta-1"));
+			const missing = await request(scoped, "GET", inspectPath("never-existed"));
+			expect(bare.status).toBe(404);
+			expect(await bare.text()).toBe(await missing.text());
+			const explicit = await request(scoped, "GET", inspectPath("beta-1", { target_agent_id: "beta" }));
+			expect(explicit.status).toBe(200);
+			expect(JSON.stringify(await explicit.json())).toContain("BETA-BARE-KEY");
+			const send = (body: Readonly<Record<string, unknown>>) =>
+				request(scoped, "POST", "/api/cross-agent/messages", { content: "peer", ...body });
+			const bareSend = await send({ toSessionKey: "beta-1" });
+			const unusedSend = await send({ toSessionKey: "never-existed" });
+			expect(bareSend.status).toBe(400);
+			expect(await bareSend.text()).toBe(await unusedSend.text());
+			const targeted = await send({ toAgentId: "beta", toSessionKey: "beta-1" });
+			expect(targeted.status).toBe(200);
+			const message = ((await targeted.json()) as { message: { toAgentId?: string; toSessionAgentId?: string } })
+				.message;
+			expect({ agent: message.toAgentId, session: message.toSessionAgentId }).toEqual({
+				agent: undefined,
+				session: "beta",
+			});
+			await registerAgent("beta", "isolated");
+			await registerAgent("alpha", "isolated");
+			const hidden = await send({ toAgentId: "beta", toSessionKey: "beta-1" });
+			const hiddenUnused = await send({ toAgentId: "beta", toSessionKey: "never-existed" });
+			expect(hidden.status).toBe(400);
+			expect(await hidden.text()).toBe(await hiddenUnused.text());
+		}),
+	);
+
+	it(
 		"lets an admin token inspect any visible session only with explicit scope=all",
 		withClaims({ role: "admin", scope: {} }, async (admin) => {
 			await registerAgent("beta", "isolated");
@@ -707,6 +744,28 @@ describe("session identity and request handling", () => {
 		);
 		const removed = await request(app, "DELETE", `/api/cross-agent/presence/${encodeURIComponent(key)}?agent_id=beta`);
 		expect(((await removed.json()) as { removed: boolean }).removed).toBe(true);
+	});
+
+	it("keeps local-mode message routing by another agent's session key", async () => {
+		upsertAgentPresence({ agentId: "beta", harness: "pi", sessionKey: "beta-local" });
+		const res = await request(app, "POST", "/api/cross-agent/messages", {
+			fromAgentId: "alpha",
+			toSessionKey: "beta-local",
+			content: "local peer",
+		});
+		expect(res.status).toBe(200);
+		expect(((await res.json()) as { message: { toSessionAgentId?: string } }).message.toSessionAgentId).toBe("beta");
+	});
+
+	it("keeps local presence removal without an agent byte-for-byte", async () => {
+		upsertAgentPresence({ agentId: "registered-elsewhere", harness: "pi", sessionKey: "local-remove" });
+		const removed = await request(app, "DELETE", "/api/cross-agent/presence/local-remove");
+		expect(removed.status).toBe(200);
+		expect(await removed.text()).toBe('{"removed":true}');
+		expect(getAgentPresenceForSessionAgent("local-remove", "registered-elsewhere")).toBeNull();
+		const again = await request(app, "DELETE", "/api/cross-agent/presence/local-remove");
+		expect(again.status).toBe(200);
+		expect(await again.text()).toBe('{"removed":false}');
 	});
 
 	it("exposes exact agent+key tuple lookup that never falls back to another agent", () => {
