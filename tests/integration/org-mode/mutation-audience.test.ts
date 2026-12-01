@@ -538,6 +538,55 @@ test("a detach record redacts every field derived from a predecessor its reader 
 	}
 }, 240_000);
 
+test("an idempotent retry returns its author's original write after classification and never another author's", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.create(daemon, "single", false);
+		const alice = fixture.user("alice");
+		const bob = fixture.user("bob");
+		const body = {
+			content: "Idempotent retry evidence",
+			project: "atlas",
+			agentId: alice.agentId,
+			type: "fact",
+			visibility: "private",
+			idempotencyKey: "retry-key-1",
+		};
+		const remember = async (user: typeof alice) =>
+			record(success(await request(daemon.origin, "/api/memory/remember", user.connector, "POST", body), "remember"));
+		const first = await remember(alice);
+		const retried = await remember(alice);
+		expect(retried.id).toBe(first.id);
+		await changeClassification(fixture, "apply", text(first.id), alice.agentId);
+		expect((await request(daemon.origin, `/api/memory/${text(first.id)}`, alice.session)).status).toBe(404);
+		success(
+			await request(daemon.origin, `/api/memory/${text(first.id)}`, fixture.user("carol").session, "PATCH", {
+				tags: "hr-only-tag",
+				reason: "hr edit",
+			}),
+			"HR edit",
+		);
+		const afterClassification = await remember(alice);
+		expect(afterClassification).toEqual(retried);
+		expect(JSON.stringify(afterClassification)).not.toContain("hr-only-tag");
+		const other = await remember(bob);
+		expect(other.id).not.toBe(first.id);
+		expect(other.deduped).toBeUndefined();
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			expect(
+				db
+					.query("SELECT author_user_id AS author FROM memories WHERE idempotency_key='retry-key-1' ORDER BY rowid")
+					.all(),
+			).toEqual([{ author: alice.id }, { author: bob.id }]);
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
 interface SupersedeWorld {
 	readonly refusals: readonly unknown[];
 	readonly probes: Record<string, { status: number; raw: string }>;

@@ -288,7 +288,7 @@ describe("organization credential boundary", () => {
 		expect((await revoked.json()).reason).toBe("classified_destination");
 		expect(await organizationQuery(statement("SELECT count(*) n FROM memories", [], "get"))).toEqual({ n: 1 });
 	});
-	test("A14 hidden hash and idempotency duplicates produce ordinary fresh writes", async () => {
+	test("A14 hidden hash duplicates write fresh rows and an author's idempotent retry returns its write", async () => {
 		const { registerMemoryRoutes } = await import("../routes/memory-routes");
 		registerMemoryRoutes(app, { fetchEmbedding: async () => null });
 		const agentId = `personal-${userId.slice(4)}`;
@@ -324,6 +324,15 @@ describe("organization credential boundary", () => {
 			const fresh = await post();
 			expect(fresh.status).toBe(200);
 			const result = await fresh.json();
+			if (idempotencyKey) {
+				expect(result).toMatchObject({ id: hidden.id, content, deduped: true });
+				expect(
+					await organizationQuery(
+						statement("SELECT count(*) AS n FROM memories WHERE content=? AND agent_id=?", [content, agentId], "get"),
+					),
+				).toEqual({ n: 1 });
+				continue;
+			}
 			expect(result.id).toEqual(expect.any(String));
 			expect(result.id).not.toBe(hidden.id);
 			expect(result.deduped).not.toBe(true);

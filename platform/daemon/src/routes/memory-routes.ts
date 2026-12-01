@@ -357,6 +357,16 @@ function scopedMemoryPredicate(
 		params: [input.project ?? "", input.visibility, input.scope ?? "__NULL__", ...boundary.params, ...readable.args],
 	};
 }
+function idempotencyPredicate(
+	db: ReadDb,
+	input: RememberDedupeScope,
+): { readonly sql: string; readonly params: readonly unknown[] } {
+	if (input.author.userId === null) return scopedMemoryPredicate(db, input);
+	return {
+		sql: "COALESCE(project,'')=? AND COALESCE(visibility,'global')=? AND COALESCE(scope,'__NULL__')=? AND agent_id=? AND author_user_id=?",
+		params: [input.project ?? "", input.visibility, input.scope ?? "__NULL__", input.agentId, input.author.userId],
+	};
+}
 function scopedContentHashPredicate(
 	db: ReadDb,
 	input: RememberDedupeScope,
@@ -370,7 +380,7 @@ function getScopedIdempotencyMemoryId(
 	input: RememberDedupeScope,
 ): RememberDedupeIdRow | undefined {
 	if (!key) return undefined;
-	const scoped = scopedMemoryPredicate(db, input);
+	const scoped = idempotencyPredicate(db, input);
 	return db
 		.prepare(
 			`SELECT id, source_id AS sourceId
@@ -387,7 +397,7 @@ function getScopedIdempotencyDedupeRow(
 	input: RememberDedupeScope,
 ): RememberDedupeRow | undefined {
 	if (!key) return undefined;
-	const scoped = scopedMemoryPredicate(db, input);
+	const scoped = idempotencyPredicate(db, input);
 	return db
 		.prepare(
 			`SELECT id, COALESCE(NULLIF(agent_id, ''), 'default') AS agentId, type, tags, pinned, importance, content
@@ -477,7 +487,7 @@ function getScopedChunkIdempotencyRows(
 	input: RememberDedupeScope,
 ): readonly RememberChunkDedupeRow[] {
 	if (!baseKey) return [];
-	const scoped = scopedMemoryPredicate(db, input);
+	const scoped = idempotencyPredicate(db, input);
 	return prepareTypedStatement<RememberChunkDedupeRow>(
 		db,
 		`SELECT id, source_id AS sourceId, content_hash AS contentHash, idempotency_key AS idempotencyKey
@@ -1910,6 +1920,18 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				}
 
 				const byIdempotencyKey = getScopedIdempotencyDedupeRow(db, rowProvenance.idempotencyKey, dedupeScope);
+				if (byIdempotencyKey && dedupeScope.author.userId !== null)
+					return {
+						deduped: true as const,
+						row: {
+							...byIdempotencyKey,
+							type: memType,
+							tags: tags ?? null,
+							pinned,
+							importance,
+							content: normalizedContent.storageContent,
+						},
+					};
 				if (byIdempotencyKey) return { deduped: true as const, row: byIdempotencyKey };
 				const byHash = getScopedContentHashDedupeRow(db, contentHash, dedupeScope);
 				if (byHash) return { deduped: true as const, row: byHash };
