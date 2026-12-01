@@ -217,7 +217,7 @@ On a workspace that already has a database, `signet setup --non-interactive` app
 - `--create-local-backup` and `--allow-unprotected-workspace`
 - `--open-dashboard`
 
-Change other settings in the dashboard or in [`agent.yaml`](/configuration/).
+Any other flag, including `--dry-run`, exits with an error that names it, and nothing changes. Change other settings in the dashboard or in [`agent.yaml`](/configuration/).
 
 On a directory that has identity files or `agent.yaml` but no database, setup works in place. It creates or updates `agent.yaml`, adds missing workspace files, and can connect harnesses it finds on this machine.
 
