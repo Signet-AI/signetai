@@ -492,24 +492,29 @@ export function touchAgentPresence(
 	return clonePresence(presence);
 }
 
-export function removeAgentPresence(sessionKey: string, agentId: string): boolean {
+export function removeAgentPresence(sessionKey: string, agentId?: string): boolean {
 	const normalized = normalizeText(sessionKey);
 	if (!normalized) return false;
 	prunePresence();
-	const key = sessionPresenceKey(agentId, normalized);
-	const existing = presenceByKey.get(key);
-	if (!existing) return false;
-
-	presenceByKey.delete(key);
-	const now = new Date().toISOString();
-	emit({
-		type: "presence",
-		action: "remove",
-		presence: clonePresence(existing),
-		activeCount: presenceByKey.size,
-		timestamp: now,
-	});
-	return true;
+	const keys =
+		agentId === undefined
+			? [...presenceByKey.entries()].filter(([, presence]) => presence.sessionKey === normalized).map(([key]) => key)
+			: [sessionPresenceKey(agentId, normalized)];
+	let removed = false;
+	for (const key of keys) {
+		const existing = presenceByKey.get(key);
+		if (!existing) continue;
+		presenceByKey.delete(key);
+		removed = true;
+		emit({
+			type: "presence",
+			action: "remove",
+			presence: clonePresence(existing),
+			activeCount: presenceByKey.size,
+			timestamp: new Date().toISOString(),
+		});
+	}
+	return removed;
 }
 
 export function listAgentPresence(options: ListAgentPresenceOptions = {}): AgentPresence[] {

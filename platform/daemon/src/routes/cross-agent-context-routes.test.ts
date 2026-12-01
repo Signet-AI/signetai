@@ -757,6 +757,17 @@ describe("session identity and request handling", () => {
 		expect(((await res.json()) as { message: { toSessionAgentId?: string } }).message.toSessionAgentId).toBe("beta");
 	});
 
+	it("keeps local presence removal without an agent byte-for-byte", async () => {
+		upsertAgentPresence({ agentId: "registered-elsewhere", harness: "pi", sessionKey: "local-remove" });
+		const removed = await request(app, "DELETE", "/api/cross-agent/presence/local-remove");
+		expect(removed.status).toBe(200);
+		expect(await removed.text()).toBe('{"removed":true}');
+		expect(getAgentPresenceForSessionAgent("local-remove", "registered-elsewhere")).toBeNull();
+		const again = await request(app, "DELETE", "/api/cross-agent/presence/local-remove");
+		expect(again.status).toBe(200);
+		expect(await again.text()).toBe('{"removed":false}');
+	});
+
 	it("exposes exact agent+key tuple lookup that never falls back to another agent", () => {
 		upsertAgentPresence({ agentId: "beta", harness: "pi", sessionKey: "k1" });
 		expect(getAgentPresenceForSessionAgent("k1", "beta")?.agentId).toBe("beta");

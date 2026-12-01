@@ -522,12 +522,12 @@ export class SignetClientP2 {
 	}
 	async removeAgentPresence(
 		sessionKey: string,
-		opts: { readonly agentId: string },
+		opts?: { readonly agentId?: string },
 		control?: RequestControl,
 	): Promise<{ readonly removed: boolean }> {
 		return this.transport.del<{ readonly removed: boolean }>(
 			`/api/cross-agent/presence/${encodeURIComponent(sessionKey)}`,
-			{ agent_id: opts.agentId },
+			{ agent_id: opts?.agentId },
 			control,
 		);
 	}

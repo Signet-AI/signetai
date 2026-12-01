@@ -1910,7 +1910,8 @@ function registerCrossAgentPresence(app: Hono): void {
 		}
 		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, { context: "sessionKey" });
 		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
-		const removed = removeAgentPresence(sessionKey, scopedAgent.agentId);
+		const anyAgent = requestedAgent === undefined && !shouldEnforceAuthScope(c);
+		const removed = removeAgentPresence(sessionKey, anyAgent ? undefined : scopedAgent.agentId);
 		return c.json({ removed });
 	});
 }
