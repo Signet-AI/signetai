@@ -80,9 +80,18 @@ own statements per connection the same way. A reused statement still runs
 the schema-cookie read first, and SQLite recompiles it from the reloaded schema
 when another connection changed it. Bun keeps the previous bindings when a
 statement runs with no arguments and `as()` changes the row class of the
-statement itself, so such a call uses a statement of its own. The accessor
-still finalizes these statements when the borrowing callback ends; the owner's
-connection keeps them until close.
+statement itself, so such a call uses a statement of its own.
+
+On the accessor's write connection the wrapper compiles its statements outside
+the accessor's borrow tracking, so they survive the end of a write callback.
+What the caller received is a handle the accessor still ends with the callback;
+a retained handle throws afterwards. The cache holds at most 128 statements per
+kind, finalizes what it evicts, and finalizes the rest when the connection
+closes. Bun resets a statement after `run`, `get`, `all` and `values`, and the
+wrapper drains `iterate`, so a kept statement holds no cursor or lock between
+callbacks. Bun has no way to clear bindings, so a kept statement retains its
+last arguments until its next call; they are unreachable because a call with
+no arguments uses a fresh statement.
 
 The migration runner and the CLI's offline writers use raw connections. That
 is safe only because no other connection changes the schema while they run.
