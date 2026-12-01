@@ -2134,6 +2134,9 @@ async function cleanup() {
 	if (authConfig.mode === "team") pauseOrganizationRuntime();
 	bindAbort.abort();
 	abortHookUploadWork();
+	const captureWorker = transcriptCaptureWorkerHandle;
+	transcriptCaptureWorkerHandle = null;
+	const captureWorkerStop = captureWorker?.stop() ?? Promise.resolve();
 	await stopHarnessInstall();
 	await stopHarnessHealth();
 	logger.info("daemon", "Shutting down");
@@ -2222,10 +2225,7 @@ async function cleanup() {
 		} catch {}
 		transcriptRecoveryWorkerHandle = null;
 	}
-	if (transcriptCaptureWorkerHandle) {
-		await transcriptCaptureWorkerHandle.stop();
-		transcriptCaptureWorkerHandle = null;
-	}
+	await captureWorkerStop;
 	await stopContentCompute();
 	await stopPipelineRuntime();
 

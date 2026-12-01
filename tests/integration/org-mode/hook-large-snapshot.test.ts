@@ -4,6 +4,7 @@ import { open, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import { OrgDaemon } from "./daemon";
 import { Fixture } from "./fixture";
 import { record, request, success, text, until } from "./http";
@@ -172,6 +173,125 @@ test("A21 captures a 100 MiB local transcript path without replacing the DB owne
 		const diagnostic = `${daemon.stdout}\n${daemon.stderr}`
 			.split("\n")
 			.filter((line) => /Error|Transcript|Session end|DB owner|frame/.test(line))
+			.slice(-40)
+			.join("\n");
+		throw new Error(`${error instanceof Error ? error.message : String(error)}\n${diagnostic}`, { cause: error });
+	} finally {
+		await daemon.dispose();
+	}
+}, 600_000);
+
+test("A21 a short-line local capture keeps the event loop responsive and stops without SIGKILL", async () => {
+	const daemon = await OrgDaemon.create(async (created) => {
+		const config = join(created.workspace, "agent.yaml");
+		await writeFile(config, (await readFile(config, "utf8")).replace("auth:\n  mode: team", "auth:\n  mode: local"));
+		created.preload = join(import.meta.dir, "event-loop-probe.ts");
+		created.env.SIGNET_TEST_EVENT_LOOP_PROBE = join(created.root, "event-loop.txt");
+	});
+	try {
+		const shortLines = (name: string) =>
+			`${"<p>hello world</p>\n".repeat(Math.floor((16 * 1024 * 1024) / 19))}User: ${name}\n`;
+		const raw = shortLines("LASTSHORTLINE");
+		const transcriptPath = join(daemon.root, "short-lines.txt");
+		await writeFile(transcriptPath, raw);
+		const captureStatus = async (job: string) =>
+			success(await request(daemon.origin, `/api/hooks/transcript-capture/${job}`), "short-line capture status");
+		const failedReads: string[] = [];
+		let reads = 0,
+			probing = true;
+		const probe = (async () => {
+			while (probing) {
+				const response = await request(daemon.origin, "/api/memories?limit=1");
+				reads++;
+				if (response.status !== 200) failedReads.push(`${response.status} ${JSON.stringify(response.body)}`);
+				await Bun.sleep(10);
+			}
+		})();
+		const started = Date.now();
+		try {
+			const ended = success(
+				await request(daemon.origin, "/api/hooks/session-end", {}, "POST", {
+					harness: "codex",
+					sessionKey: "short-lines",
+					transcriptPath,
+					reason: "session_shutdown",
+				}),
+				"short-line session end",
+			);
+			const job = text(ended.transcriptCaptureJobId);
+			await until(
+				async () => {
+					const status = await captureStatus(job);
+					if (status.status === "dead" || status.status === "failed") throw new Error(String(status.error));
+					return status.status === "completed";
+				},
+				"short-line capture committed",
+				120_000,
+			);
+		} finally {
+			probing = false;
+			await probe;
+		}
+		const finished = Date.now();
+		const blocks = (await readFile(join(daemon.root, "event-loop.txt"), "utf8"))
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => line.split(" ").map(Number))
+			.filter(([at]) => at !== undefined && at >= started && at <= finished)
+			.map(([, blocked]) => blocked ?? 0);
+		assert(Math.max(0, ...blocks) < 200, `event loop blocked for ${Math.max(...blocks)} ms during capture`);
+		assert.deepEqual(failedReads, [], "concurrent reads failed during capture");
+		assert(reads >= 20, `only ${reads} concurrent reads`);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			const row = record(
+				db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get("short-lines"),
+			);
+			assert.equal(row.content, raw.slice(0, -1), "stored transcript differs from the canonical text");
+		} finally {
+			db.close();
+		}
+		const jsonl = (
+			await readFile(join(resolveWorkspaceLayout(daemon.workspace).transcripts, "codex", "transcript.jsonl"), "utf8")
+		)
+			.trim()
+			.split("\n")
+			.map((line) => record(JSON.parse(line)));
+		assert.deepEqual(
+			jsonl.map((entry) => [entry.seq, entry.role, entry.content]),
+			[
+				[1, "unknown", raw.slice(0, raw.lastIndexOf("\nUser: "))],
+				[2, "user", "LASTSHORTLINE"],
+			],
+		);
+
+		const interruptedPath = join(daemon.root, "short-lines-interrupted.txt");
+		await writeFile(interruptedPath, shortLines("INTERRUPTED"));
+		const interrupted = text(
+			success(
+				await request(daemon.origin, "/api/hooks/session-end", {}, "POST", {
+					harness: "codex",
+					sessionKey: "short-lines-interrupted",
+					transcriptPath: interruptedPath,
+					reason: "session_shutdown",
+				}),
+				"interrupted session end",
+			).transcriptCaptureJobId,
+		);
+		await until(
+			async () => (await captureStatus(interrupted)).status === "processing",
+			"interrupted capture processing",
+			60_000,
+		);
+		await Bun.sleep(300);
+		const stopping = performance.now();
+		await daemon.stop();
+		const stopMs = performance.now() - stopping;
+		assert(stopMs < 10_000, `graceful stop took ${Math.round(stopMs)} ms`);
+	} catch (error) {
+		const diagnostic = `${daemon.stdout}\n${daemon.stderr}`
+			.split("\n")
+			.filter((line) => /Error|Transcript|transcript|DB owner|Shutting/.test(line))
 			.slice(-40)
 			.join("\n");
 		throw new Error(`${error instanceof Error ? error.message : String(error)}\n${diagnostic}`, { cause: error });

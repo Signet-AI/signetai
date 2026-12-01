@@ -653,6 +653,7 @@ async function runTranscriptCaptureOnceInternal(
 			const result = await processTranscriptCaptureJob(dbAccessor, basePath, job, signal);
 			await markDone(dbAccessor, job, result);
 		} catch (error) {
+			if (signal?.aborted) return false;
 			await markFailed(dbAccessor, job, error);
 			if (error instanceof CanonicalTranscriptMismatchError) return true;
 			throw error;
@@ -738,7 +739,7 @@ export async function startTranscriptCaptureWorker(
 			do {
 				if (isSystemPressureHigh()) await awaitPressureClear(undefined, stopping.signal);
 				if (stopped) break;
-				processed = await runTranscriptCaptureOnce(dbAccessor, basePath);
+				processed = await runTranscriptCaptureOnce(dbAccessor, basePath, stopping.signal);
 				if (processed && !stopped) {
 					processedThisTick++;
 					await yieldToEventLoop();

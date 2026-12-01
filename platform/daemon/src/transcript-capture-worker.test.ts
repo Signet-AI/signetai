@@ -713,6 +713,45 @@ describe("transcript capture worker", () => {
 		expect(stored.content).toBe(raw.slice(0, -1));
 	}, 60_000);
 
+	it("stops promptly during a large source capture and leaves the attempt for recovery", async () => {
+		const sourcePath = join(dir, "large-source.txt");
+		writeFileSync(sourcePath, `${"{x}\n".repeat(16 * 1024 * 1024)}User: tail\n`);
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: "large-stop",
+			sessionId: "large-stop",
+			project: null,
+			transcript: "",
+			transcriptPath: sourcePath,
+			basePath: dir,
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			endedAt: "2026-06-20T10:00:00.000Z",
+		});
+		if (!id) throw new Error("expected large source capture job");
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		let stopped = false;
+		try {
+			const deadline = Date.now() + 10_000;
+			while ((await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id))?.status !== "processing") {
+				if (Date.now() > deadline) throw new Error("large capture never started");
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+			await new Promise((resolve) => setTimeout(resolve, 200));
+			const stopping = performance.now();
+			await worker.stop();
+			stopped = true;
+			expect(performance.now() - stopping).toBeLessThan(2_000);
+		} finally {
+			if (!stopped) await worker.stop();
+		}
+		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toEqual({
+			id,
+			status: "processing",
+			error: null,
+		});
+	}, 60_000);
+
 	it("recovery preserves durable outputs and provenance after a lease crashes before completion", async () => {
 		const capture = {
 			agentId: "agent-a",
