@@ -10,7 +10,7 @@ import * as openUrl from "../lib/open-url.js";
 import { detectedHarnessesForExistingSetup, runExistingSetupWizard } from "./setup-migrate.js";
 import { readSetupCorePluginEnabled } from "./setup-plugins.js";
 import { runDashboardSetupBootstrap } from "./setup-fresh.js";
-import type { SetupDeps } from "./setup-types.js";
+import type { SetupDeps, SetupWizardOptions } from "./setup-types.js";
 import { setupWizard } from "./setup.js";
 
 const NO_HARNESSES = {
@@ -939,6 +939,107 @@ memory:
 			exitSpy.mockRestore();
 			errorSpy.mockRestore();
 		}
+	});
+
+	it.each<{ label: string; flags: SetupWizardOptions; names: string }>([
+		{
+			label: "name, provider, and remote",
+			flags: {
+				name: "Changed",
+				embeddingProvider: "openai",
+				extractionProvider: "ollama",
+				remoteUrl: "http://127.0.0.1:9999",
+			},
+			names: "--name, --embedding-provider, --extraction-provider, --remote-url",
+		},
+		{
+			label: "repeatable and boolean",
+			flags: {
+				agent: ["researcher:isolated"],
+				obsidianSource: ["/vault"],
+				configureOpenclawWorkspace: true,
+				dryRun: true,
+			},
+			names: "--agent, --obsidian-source, --configure-openclaw-workspace, --dry-run",
+		},
+	])("refuses $label flags on an existing installation without changing it", async ({ flags, names }) => {
+		root = mkdtempSync(join(tmpdir(), "setup-ni-existing-flags-"));
+		const basePath = join(root, "agents");
+		mkdirSync(join(basePath, "memory"), { recursive: true });
+		writeFileSync(join(basePath, "memory", "memories.db"), "");
+		const manifest =
+			"name: Original\nembedding:\n  provider: native\nmemory:\n  pipelineV2:\n    extractionProvider: none\n";
+		writeFileSync(join(basePath, "agent.yaml"), manifest);
+		const before = readdirSync(basePath, { recursive: true }).sort();
+		const configureHarnessHooks = mock(async () => {});
+		const startDaemon = mock(async () => true);
+		const deps = stubDeps({
+			AGENTS_DIR: basePath,
+			configureHarnessHooks,
+			detectExistingSetup,
+			isDaemonRunning: mock(async () => false),
+			startDaemon,
+		});
+		const exitSpy = spyOn(process, "exit").mockImplementation((code) => {
+			throw new Error(`process.exit:${code ?? ""}`);
+		});
+		const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+
+		try {
+			await expect(
+				setupWizard({ nonInteractive: true, skipGit: true, harness: ["pi"], ...flags }, deps),
+			).rejects.toThrow("process.exit:1");
+			expect(errorSpy.mock.calls.map((call) => String(call[0] ?? "")).join("\n")).toContain(
+				`not supported on an existing installation: ${names}.`,
+			);
+		} finally {
+			errorSpy.mockRestore();
+			exitSpy.mockRestore();
+		}
+
+		expect(readFileSync(join(basePath, "agent.yaml"), "utf-8")).toBe(manifest);
+		expect(readdirSync(basePath, { recursive: true }).sort()).toEqual(before);
+		expect(configureHarnessHooks).not.toHaveBeenCalled();
+		expect(startDaemon).not.toHaveBeenCalled();
+	});
+
+	it("accepts supported flags on an existing installation", async () => {
+		root = mkdtempSync(join(tmpdir(), "setup-ni-existing-supported-"));
+		const basePath = join(root, "agents");
+		mkdirSync(basePath, { recursive: true });
+		writeFileSync(join(basePath, "agent.yaml"), "name: Original\n");
+		const configureHarnessHooks = mock(async () => {});
+		const deps = stubDeps({
+			AGENTS_DIR: basePath,
+			configureHarnessHooks,
+			detectExistingSetup: mock(() => ({ ...fakeDetection(basePath), agentYaml: true })),
+		});
+
+		await setupWizard(
+			{
+				path: basePath,
+				nonInteractive: true,
+				deploymentType: "vps",
+				harness: ["pi"],
+				agent: [],
+				obsidianSource: [],
+				identityMode: "off",
+				skipGit: true,
+				openDashboard: false,
+				allowUnprotectedWorkspace: true,
+				createLocalBackup: true,
+				disableSignetSecrets: true,
+				disableGraphiq: true,
+				enableDreaming: true,
+			},
+			deps,
+		);
+
+		expect(configureHarnessHooks).toHaveBeenCalledWith("pi", basePath);
+		const agentYaml = readFileSync(join(basePath, "agent.yaml"), "utf-8");
+		expect(agentYaml).toContain("name: Original");
+		expect(agentYaml).toContain("mode: off");
+		expect(readSetupCorePluginEnabled(basePath)).toBe(false);
 	});
 
 	it("scaffolds identity files when switching from off to managed", async () => {
