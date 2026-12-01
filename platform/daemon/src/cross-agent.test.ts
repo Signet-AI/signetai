@@ -109,10 +109,10 @@ describe("cross-agent presence", () => {
 });
 
 describe("cross-agent messages", () => {
-	it("pages all agents' direct and broadcast messages without changing the default inbox", () => {
-		createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "first" });
-		createAgentMessage({ fromAgentId: "beta", toAgentId: "alpha", content: "second" });
-		createAgentMessage({ fromAgentId: "gamma", broadcast: true, content: "broadcast" });
+	it("pages all agents' direct and broadcast messages without changing the default inbox", async () => {
+		await createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "first" });
+		await createAgentMessage({ fromAgentId: "beta", toAgentId: "alpha", content: "second" });
+		await createAgentMessage({ fromAgentId: "gamma", broadcast: true, content: "broadcast" });
 		expect(
 			listAgentMessagePage({
 				readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
@@ -139,7 +139,7 @@ describe("cross-agent messages", () => {
 		expect(first.hasMore).toBe(true);
 		expect([...first.items, ...second.items].map((item) => item.content)).toEqual(["first", "second", "broadcast"]);
 	});
-	it("stores direct messages and lists inbox for recipient", () => {
+	it("stores direct messages and lists inbox for recipient", async () => {
 		upsertAgentPresence({
 			sessionKey: "sess-a",
 			agentId: "alpha",
@@ -151,7 +151,7 @@ describe("cross-agent messages", () => {
 			harness: "opencode",
 		});
 
-		createAgentMessage({
+		await createAgentMessage({
 			fromAgentId: "alpha",
 			fromSessionKey: "sess-a",
 			toAgentId: "beta",
@@ -168,8 +168,8 @@ describe("cross-agent messages", () => {
 		expect(inbox[0]?.content).toContain("migration rollout");
 	});
 
-	it("does not count outbound-only messages as unread when sent items are included", () => {
-		createAgentMessage({
+	it("does not count outbound-only messages as unread when sent items are included", async () => {
+		await createAgentMessage({
 			fromAgentId: "alpha",
 			toAgentId: "beta",
 			content: "outbound",
@@ -182,7 +182,7 @@ describe("cross-agent messages", () => {
 		expect(outboundPage.items).toHaveLength(1);
 		expect(outboundPage.unreadCount).toBe(0);
 
-		createAgentMessage({
+		await createAgentMessage({
 			fromAgentId: "alpha",
 			toAgentId: "alpha",
 			content: "self-addressed",
@@ -196,8 +196,8 @@ describe("cross-agent messages", () => {
 		).toBe(1);
 	});
 
-	it("includes broadcast messages in recipient inbox", () => {
-		createAgentMessage({
+	it("includes broadcast messages in recipient inbox", async () => {
+		await createAgentMessage({
 			fromAgentId: "alpha",
 			content: "CI is currently red on main.",
 			broadcast: true,
@@ -212,8 +212,8 @@ describe("cross-agent messages", () => {
 		expect(inbox[0]?.broadcast).toBe(true);
 	});
 
-	it("allows ACP messages without local target identifiers", () => {
-		const message = createAgentMessage({
+	it("allows ACP messages without local target identifiers", async () => {
+		const message = await createAgentMessage({
 			fromAgentId: "alpha",
 			content: "Escalating to external ACP helper.",
 			deliveryPath: "acp",
@@ -225,18 +225,18 @@ describe("cross-agent messages", () => {
 		expect(message.toSessionKey).toBeUndefined();
 	});
 
-	it("still requires target for local delivery", () => {
-		expect(() =>
+	it("still requires target for local delivery", async () => {
+		await expect(
 			createAgentMessage({
 				fromAgentId: "alpha",
 				content: "No recipient should fail.",
 				deliveryPath: "local",
 			}),
-		).toThrow("target required for local delivery");
+		).rejects.toThrow("target required for local delivery");
 	});
 
-	it("persists ACP messages before relay and updates their delivery result", () => {
-		const queued = createAgentMessage({
+	it("persists ACP messages before relay and updates their delivery result", async () => {
+		const queued = await createAgentMessage({
 			fromAgentId: "alpha",
 			content: "relay me",
 			deliveryPath: "acp",
@@ -259,18 +259,18 @@ describe("cross-agent messages", () => {
 		).toBe("delivered");
 	});
 
-	it("rejects unresolved local session targets instead of allowing session-key reassignment leaks", () => {
-		expect(() =>
+	it("rejects unresolved local session targets instead of allowing session-key reassignment leaks", async () => {
+		await expect(
 			createAgentMessage({
 				fromAgentId: "alpha",
 				toSessionKey: "absent-session",
 				content: "private",
 			}),
-		).toThrow("target session is not active");
+		).rejects.toThrow("target session is not active");
 	});
 
-	it("deep-clones delivery receipts to avoid external mutation", () => {
-		const message = createAgentMessage({
+	it("deep-clones delivery receipts to avoid external mutation", async () => {
+		const message = await createAgentMessage({
 			fromAgentId: "alpha",
 			toAgentId: "beta",
 			content: "Receipt immutability check.",
@@ -295,7 +295,7 @@ describe("cross-agent messages", () => {
 		});
 	});
 
-	it("emits events for presence and messages", () => {
+	it("emits events for presence and messages", async () => {
 		const seen: string[] = [];
 		const unsubscribe = subscribeCrossAgentEvents((event) => {
 			seen.push(event.type);
@@ -306,7 +306,7 @@ describe("cross-agent messages", () => {
 			agentId: "alpha",
 			harness: "openclaw",
 		});
-		createAgentMessage({
+		await createAgentMessage({
 			fromAgentId: "alpha",
 			toAgentId: "beta",
 			content: "status?",
@@ -316,13 +316,13 @@ describe("cross-agent messages", () => {
 		expect(seen).toEqual(["presence", "message"]);
 	});
 
-	it("keeps session-targeted routing stable if session key is later reused", () => {
+	it("keeps session-targeted routing stable if session key is later reused", async () => {
 		upsertAgentPresence({
 			sessionKey: "sess-reused",
 			agentId: "beta",
 			harness: "openclaw",
 		});
-		const message = createAgentMessage({
+		const message = await createAgentMessage({
 			fromAgentId: "alpha",
 			toSessionKey: "sess-reused",
 			content: "This message should stay with beta.",
@@ -385,8 +385,8 @@ describe("cross-agent messages", () => {
 		expect(inbox.items[0]?.content).toBe("Durable restart delivery.");
 	});
 
-	it("acknowledges only visible recipient messages and suppresses unread delivery", () => {
-		const message = createAgentMessage({
+	it("acknowledges only visible recipient messages and suppresses unread delivery", async () => {
+		const message = await createAgentMessage({
 			fromAgentId: "alpha",
 			toAgentId: "beta",
 			content: "Acknowledge after processing.",
@@ -430,7 +430,7 @@ describe("cross-agent messages", () => {
 
 describe("ACP delivery reconciliation", () => {
 	it("marks a committed ACP row indeterminate if the process dies before claiming it", async () => {
-		const message = createAgentMessage({
+		const message = await createAgentMessage({
 			fromAgentId: "alpha",
 			content: "queued before crash",
 			deliveryPath: "acp",
@@ -450,7 +450,7 @@ describe("ACP delivery reconciliation", () => {
 	});
 
 	it("uses a lease so a second daemon cannot reconcile an active relay", async () => {
-		const message = createAgentMessage({
+		const message = await createAgentMessage({
 			fromAgentId: "alpha",
 			content: "lease me",
 			deliveryPath: "acp",
@@ -480,7 +480,7 @@ describe("ACP delivery reconciliation", () => {
 	});
 
 	it("marks a fetch-complete but locally-uncommitted relay indeterminate and retries with the same idempotency key", async () => {
-		const message = createAgentMessage({
+		const message = await createAgentMessage({
 			fromAgentId: "alpha",
 			content: "recover me",
 			deliveryPath: "acp",

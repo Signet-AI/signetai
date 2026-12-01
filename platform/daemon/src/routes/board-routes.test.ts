@@ -69,7 +69,7 @@ describe("direct message wake route", () => {
 		);
 
 		upsertAgentPresence({ agentId: "beta", harness: "pi", sessionKey: "beta-1" });
-		const message = createAgentMessage({ fromAgentId: "alpha", toSessionKey: "beta-1", content: "wake up" });
+		const message = await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "beta-1", content: "wake up" });
 		const response = await send("POST", "/api/cross-agent/wake", {
 			harness: "pi",
 			sessionKey: "beta-1",
@@ -164,7 +164,7 @@ describe("cross-agent wake routes under a scoped token", () => {
 		await withAlphaToken(async (scoped) => {
 			const presence = await post(scoped, "/api/cross-agent/presence", { harness: "pi", sessionKey: "alpha-1" });
 			expect(presence.status).toBe(200);
-			const message = createAgentMessage({ fromAgentId: "beta", toSessionKey: "alpha-1", content: "wake alpha" });
+			const message = await createAgentMessage({ fromAgentId: "beta", toSessionKey: "alpha-1", content: "wake alpha" });
 			const woke = await post(scoped, "/api/cross-agent/wake", { harness: "pi", sessionKey: "alpha-1", waitMs: 0 });
 			expect(woke.status).toBe(200);
 			expect(((await woke.json()) as { messageIds: string[] }).messageIds).toEqual([message.id]);
@@ -180,7 +180,7 @@ describe("cross-agent wake routes under a scoped token", () => {
 
 	it("does not let a token for one agent consume another agent's session-end wake", async () => {
 		upsertAgentPresence({ agentId: "beta", harness: "codex", sessionKey: "codex-beta" });
-		createAgentMessage({ fromAgentId: "alpha", toSessionKey: "codex-beta", content: "continue" });
+		await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "codex-beta", content: "continue" });
 		const woke = await send("POST", "/api/cross-agent/wake", {
 			harness: "codex",
 			sessionKey: "codex-beta",
@@ -215,7 +215,7 @@ describe("cross-agent wake routes under a scoped token", () => {
 describe("wake and session-end ordering", () => {
 	it("still ends a session that was woken well before its session-end", async () => {
 		upsertAgentPresence({ agentId: "beta", harness: "claude-code", sessionKey: "cc-1" });
-		createAgentMessage({ fromAgentId: "alpha", toSessionKey: "cc-1", content: "earlier" });
+		await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "cc-1", content: "earlier" });
 		const woke = await send("POST", "/api/cross-agent/wake", {
 			harness: "claude-code",
 			sessionKey: "cc-1",
@@ -248,7 +248,7 @@ describe("wake and session-end ordering", () => {
 		expect((await end()).status).toBe(200);
 		expect(getEndedSession("codex-2", "beta")).toBeDefined();
 		upsertAgentPresence({ agentId: "beta", harness: "codex", sessionKey: "codex-2" });
-		createAgentMessage({ fromAgentId: "alpha", toSessionKey: "codex-2", content: "continue" });
+		await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "codex-2", content: "continue" });
 		const woke = await send("POST", "/api/cross-agent/wake", {
 			harness: "codex",
 			sessionKey: "codex-2",
@@ -267,7 +267,7 @@ describe("wake and session-end ordering", () => {
 		const clock = spyOn(Date, "now").mockReturnValue(Date.now());
 		try {
 			upsertAgentPresence({ agentId: "beta", harness: "codex", sessionKey: "codex-same-ms" });
-			createAgentMessage({ fromAgentId: "alpha", toSessionKey: "codex-same-ms", content: "continue" });
+			await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "codex-same-ms", content: "continue" });
 			const woke = await send("POST", "/api/cross-agent/wake", {
 				harness: "codex",
 				sessionKey: "codex-same-ms",
@@ -296,7 +296,7 @@ describe("wake and session-end ordering", () => {
 		upsertAgentPresence({ agentId: "beta", harness: "codex", sessionKey: "codex-1" });
 		markSessionEnded("codex-1", "legacy", "beta");
 		expect(getEndedSession("codex-1", "beta")).toBeDefined();
-		createAgentMessage({ fromAgentId: "alpha", toSessionKey: "codex-1", content: "continue please" });
+		await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "codex-1", content: "continue please" });
 		const woke = await send("POST", "/api/cross-agent/wake", {
 			harness: "codex",
 			sessionKey: "codex-1",

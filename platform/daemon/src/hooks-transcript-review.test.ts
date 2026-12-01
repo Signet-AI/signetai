@@ -114,7 +114,7 @@ describe("I: a wake that lands during session end keeps the session open", () =>
 		resetCrossAgentStateForTest();
 		const spy = spyOn(lifecycle, "updateTranscriptLifecycle").mockImplementation(async (input) => {
 			if (input.action === "end") {
-				createAgentMessage({ fromAgentId: "sender", toAgentId: "default", content: "wake up" });
+				await createAgentMessage({ fromAgentId: "sender", toAgentId: "default", content: "wake up" });
 				const woke = await waitForDirectMessageWake({
 					readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
 					agentId: "default",

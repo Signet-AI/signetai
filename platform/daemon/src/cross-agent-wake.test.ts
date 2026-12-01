@@ -50,7 +50,7 @@ describe("direct message wake", () => {
 			waitMs: 5_000,
 		});
 		await Bun.sleep(50);
-		const message = createAgentMessage({
+		const message = await createAgentMessage({
 			fromAgentId: "alpha",
 			fromSessionKey: "alpha-1",
 			toAgentId: "beta",
@@ -71,7 +71,7 @@ describe("direct message wake", () => {
 	});
 
 	it("claims backlog immediately and never wakes for the same message twice", async () => {
-		const message = createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "queued while idle" });
+		const message = await createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "queued while idle" });
 
 		const first = await waitForDirectMessageWake({
 			readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
@@ -94,14 +94,14 @@ describe("direct message wake", () => {
 	});
 
 	it("does not wake for broadcasts, acknowledged messages, or the sender's own session", async () => {
-		createAgentMessage({ fromAgentId: "alpha", broadcast: true, content: "broadcast" });
-		const acked = createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "already handled" });
+		await createAgentMessage({ fromAgentId: "alpha", broadcast: true, content: "broadcast" });
+		const acked = await createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "already handled" });
 		acknowledgeAgentMessage({
 			readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
 			messageId: acked.id,
 			agentId: "beta",
 		});
-		createAgentMessage({ fromAgentId: "beta", fromSessionKey: "b1", toAgentId: "beta", content: "note to self" });
+		await createAgentMessage({ fromAgentId: "beta", fromSessionKey: "b1", toAgentId: "beta", content: "note to self" });
 
 		const result = await waitForDirectMessageWake({
 			readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
@@ -139,7 +139,7 @@ describe("direct message wake", () => {
 			waitMs: 1_500,
 		});
 		await Bun.sleep(30);
-		const message = createAgentMessage({
+		const message = await createAgentMessage({
 			fromAgentId: "gamma",
 			toSessionKey: "shared",
 			toSessionAgentId: "beta",
@@ -154,7 +154,7 @@ describe("direct message wake", () => {
 	it("routes session-addressed messages only to that session", async () => {
 		upsertAgentPresence({ sessionKey: "b1", agentId: "beta", harness: "hermes-agent" });
 		upsertAgentPresence({ sessionKey: "b2", agentId: "beta", harness: "hermes-agent" });
-		const message = createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b2", content: "for b2 only" });
+		const message = await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b2", content: "for b2 only" });
 
 		expect(
 			await claimDirectMessageWakes({
@@ -198,7 +198,7 @@ describe("direct message wake", () => {
 			waitMs: 1_500,
 		});
 		await Bun.sleep(300);
-		createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "pick one" });
+		await createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "pick one" });
 
 		const [olderResult, newerResult] = await Promise.all([older, newer]);
 		expect(newerResult.wake).toBe(true);
@@ -207,8 +207,8 @@ describe("direct message wake", () => {
 
 	it("can skip agent-addressed backlog so a more recent waiter keeps it", async () => {
 		upsertAgentPresence({ sessionKey: "b1", agentId: "beta", harness: "pi" });
-		createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "for any beta session" });
-		const direct = createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: "for b1" });
+		await createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "for any beta session" });
+		const direct = await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: "for b1" });
 		const claimed = await claimDirectMessageWakes({
 			readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
 			agentId: "beta",
@@ -220,7 +220,7 @@ describe("direct message wake", () => {
 	});
 
 	it("releases a claim when the waiter finished before the claim committed", async () => {
-		createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "racing" });
+		await createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "racing" });
 		const first = waitForDirectMessageWake({
 			readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
 			agentId: "beta",
@@ -244,13 +244,13 @@ describe("direct message wake", () => {
 
 	it("lets an older waiter take agent-addressed messages sent by the only more recent waiter", async () => {
 		upsertAgentPresence({ sessionKey: "b-old", agentId: "beta", harness: "pi" });
-		const fromSender = createAgentMessage({
+		const fromSender = await createAgentMessage({
 			fromAgentId: "beta",
 			fromSessionKey: "b-new",
 			toAgentId: "beta",
 			content: "from the newer session",
 		});
-		createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "from someone else" });
+		await createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "from someone else" });
 		const claimed = await claimDirectMessageWakes({
 			readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
 			agentId: "beta",
@@ -285,10 +285,9 @@ describe("direct message wake", () => {
 
 	it("releases every submitted claim, beyond one batch", async () => {
 		upsertAgentPresence({ sessionKey: "b1", agentId: "beta", harness: "pi" });
-		const ids = Array.from(
-			{ length: 12 },
-			(_, index) => createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: `m${index}` }).id,
-		);
+		const ids: string[] = [];
+		for (let index = 0; index < 12; index++)
+			ids.push((await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: `m${index}` })).id);
 		await claimDirectMessageWakes({
 			readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
 			agentId: "beta",
@@ -345,7 +344,7 @@ describe("direct message wake", () => {
 	it("rate limits wakes per session so peers cannot wake each other forever", async () => {
 		upsertAgentPresence({ sessionKey: "b1", agentId: "beta", harness: "pi" });
 		for (let index = 0; index < WAKE_RATE_LIMIT_PER_HOUR; index++) {
-			createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: `ping ${index}` });
+			await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: `ping ${index}` });
 			const result = await waitForDirectMessageWake({
 				readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
 				agentId: "beta",
@@ -355,7 +354,7 @@ describe("direct message wake", () => {
 			});
 			expect(result.wake).toBe(true);
 		}
-		createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: "one too many" });
+		await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: "one too many" });
 		const limited = await waitForDirectMessageWake({
 			readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
 			agentId: "beta",
@@ -382,7 +381,7 @@ describe("direct message wake", () => {
 		const batches: string[][] = [];
 		for (let index = 0; index < WAKE_RATE_LIMIT_PER_HOUR; index++) {
 			for (let part = 0; part < 2; part++) {
-				createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: `batch ${index}/${part}` });
+				await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: `batch ${index}/${part}` });
 			}
 			const result = await waitForDirectMessageWake(input);
 			if (!result.wake) throw new Error("expected wake");
@@ -424,12 +423,12 @@ describe("direct message wake", () => {
 			waitMs: 0,
 		};
 		for (let index = 0; index < WAKE_RATE_LIMIT_PER_HOUR; index++) {
-			createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: `ping ${index}` });
+			await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: `ping ${index}` });
 			expect((await waitForDirectMessageWake(limitedInput)).wake).toBe(true);
 		}
 		for (const sessionKey of ["b2", "b3"]) {
 			upsertAgentPresence({ sessionKey, agentId: "beta", harness: "pi" });
-			createAgentMessage({ fromAgentId: "alpha", toSessionKey: sessionKey, content: `for ${sessionKey}` });
+			await createAgentMessage({ fromAgentId: "alpha", toSessionKey: sessionKey, content: `for ${sessionKey}` });
 		}
 		expect(
 			(
@@ -449,7 +448,7 @@ describe("direct message wake", () => {
 		if (full.wake) throw new Error("expected tracked-session capacity refusal");
 		expect(full.reason).toBe("rate_limited");
 		expect(full.retryAfterMs).toBeGreaterThan(0);
-		createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: "one too many" });
+		await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: "one too many" });
 		expect((await waitForDirectMessageWake(limitedInput)).reason).toBe("rate_limited");
 		expect(await wakeRows()).toHaveLength(WAKE_RATE_LIMIT_PER_HOUR + 1);
 	});
@@ -457,7 +456,7 @@ describe("direct message wake", () => {
 	it("does not report a consumed session-end wake again after other sessions end", async () => {
 		setWakeHistoryCapForTest(2);
 		upsertAgentPresence({ sessionKey: "b1", agentId: "beta", harness: "codex" });
-		createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: "ping" });
+		await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "b1", content: "ping" });
 		const input = {
 			readScope: { reach: { kind: "all" as const }, compartments: "all" as const, projects: null },
 			agentId: "beta",
@@ -486,10 +485,10 @@ describe("direct message wake", () => {
 				waitMs: 0,
 			};
 			for (let i = 0; i < WAKE_RATE_LIMIT_PER_HOUR; i++) {
-				createAgentMessage({ fromAgentId: "alpha", toSessionKey: "clock-beta", content: `ping ${i}` });
+				await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "clock-beta", content: `ping ${i}` });
 				expect((await waitForDirectMessageWake(input)).wake).toBe(true);
 			}
-			createAgentMessage({ fromAgentId: "alpha", toSessionKey: "clock-beta", content: "after the hour" });
+			await createAgentMessage({ fromAgentId: "alpha", toSessionKey: "clock-beta", content: "after the hour" });
 			wall.mockReturnValue(Date.now() - 2 * 60 * 60 * 1000);
 			expect(await waitForDirectMessageWake(input)).toMatchObject({ wake: false, reason: "rate_limited" });
 			monotonic.mockReturnValue(start + 60 * 60 * 1000 + 1);
@@ -502,17 +501,18 @@ describe("direct message wake", () => {
 
 	it("reserves history capacity before concurrent claims complete", async () => {
 		setWakeHistoryCapForTest(2);
-		const inputs = ["one", "two", "three"].map((sessionKey) => {
+		const inputs = [];
+		for (const sessionKey of ["one", "two", "three"]) {
 			upsertAgentPresence({ sessionKey, agentId: "beta", harness: "pi" });
-			createAgentMessage({ fromAgentId: "alpha", toSessionKey: sessionKey, content: "ping" });
-			return {
+			await createAgentMessage({ fromAgentId: "alpha", toSessionKey: sessionKey, content: "ping" });
+			inputs.push({
 				readScope: { reach: { kind: "all" as const }, compartments: "all" as const, projects: null },
 				agentId: "beta",
 				sessionKey,
 				harness: "pi",
 				waitMs: 0,
-			};
-		});
+			});
+		}
 		const results = await Promise.all(inputs.map(waitForDirectMessageWake));
 		expect(results.filter((result) => result.wake)).toHaveLength(2);
 		expect(results.filter((result) => !result.wake)).toEqual([
@@ -522,7 +522,7 @@ describe("direct message wake", () => {
 	});
 
 	it("keeps wake claims across a daemon restart", async () => {
-		createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "before restart" });
+		await createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "before restart" });
 		expect(
 			(
 				await waitForDirectMessageWake({

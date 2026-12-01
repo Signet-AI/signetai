@@ -276,7 +276,7 @@ describe("message board", () => {
 	});
 
 	it("promotes a visible direct message, attributing the first post to the original sender", async () => {
-		const message = createAgentMessage({
+		const message = await createAgentMessage({
 			fromAgentId: "alpha",
 			fromSessionKey: "a1",
 			toAgentId: "beta",
