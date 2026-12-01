@@ -88,8 +88,10 @@ the database. Admission is not proof of successful conversion or indexing.
 The document importer compares normalized content hashes within the owning
 agent's imported sources:
 
-- **Skip duplicate** (`skip`, the default): reuse an indexed import when its
-  stored outcome is available.
+- **Skip duplicate** (`skip`, the default): when the matching import has been
+  indexed before and its stored outcome is available, reuse that source record
+  and report the file as a duplicate without indexing it again. Check that
+  source's index status if an earlier import did not finish cleanly.
 - **Replace and re-index** (`replace`): index a new source, then mark the
   matching old import unsupported and remove its configuration.
 - **Import as a new source** (`reimport`): create a separate imported source.

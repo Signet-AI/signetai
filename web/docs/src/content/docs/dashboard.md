@@ -156,8 +156,8 @@ shows a status label when the view is limited. Open the graph key for node
 categories, counts, and gesture hints.
 
 Local sessions and credentials with `admin` permission open the graph on all
-agents and get an agent picker. Other credentials see their own agent scope
-without the picker.
+agents and get an agent picker. Other credentials see their own agent scope,
+plus agents whose `read_policy` is `shared`, without the picker.
 
 ## Sources and imports
 
