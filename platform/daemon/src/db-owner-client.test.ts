@@ -1046,6 +1046,76 @@ describe("DB owner client", () => {
 		expect(results).toEqual([{ peak: 1 }, { peak: 1 }]);
 	}, 60_000);
 
+	test("dispatches a waiting large request ahead of later large requests and alone when over budget", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		const workerPath = join(database.directory, "large-fifo-worker.js");
+		await Bun.write(
+			workerPath,
+			[
+				'process.stdout.write(JSON.stringify({ type: "ready", pid: process.pid }) + "\\n");',
+				"let partial = [], inMessage = false, head = '', receiving = 0, held = 0, arrivals = 0, peak = 0;",
+				"const reply = (jobId, result) => process.stdout.write(JSON.stringify({ type: 'result', jobId, outcome: 'completed', result }) + '\\n');",
+				"function handle(line) {",
+				"  if (line.startsWith('\\u001e')) {",
+				"    if (!inMessage) { inMessage = true; receiving++; peak = held + receiving; head = line.slice(1, 512); }",
+				"    return;",
+				"  }",
+				"  if (line === '\\u001d') {",
+				"    inMessage = false; receiving--; held++;",
+				'    const jobId = /"id":"([^"]+)"/.exec(head)[1];',
+				"    const result = { arrival: arrivals++, peak };",
+				"    setTimeout(() => { held--; reply(jobId, result); }, 300);",
+				"    return;",
+				"  }",
+				"  if (!line) return;",
+				"  const command = JSON.parse(line);",
+				"  if (command.type === 'submit') reply(command.job.id, { arrival: -1, peak: 0 });",
+				"  if (command.type === 'shutdown') process.exit(0);",
+				"}",
+				"process.stdin.setEncoding('utf8');",
+				"process.stdin.on('data', (chunk) => {",
+				"  for (let start = 0; ; ) {",
+				"    const end = chunk.indexOf('\\n', start);",
+				"    if (end < 0) { partial.push(chunk.slice(start)); return; }",
+				"    const line = partial.join('') + chunk.slice(start, end);",
+				"    partial = [];",
+				"    handle(line);",
+				"    start = end + 1;",
+				"  }",
+				"});",
+			].join("\n"),
+		);
+		client = createDbOwnerClient({ dbPath: database.path, workerPath });
+		await client.start();
+		const large = (marker: string, mebi: number) => {
+			const handle = client?.submit<{ readonly arrival: number; readonly peak: number }>(
+				{
+					kind: "query",
+					statement: {
+						sql: "SELECT ? AS value",
+						params: [`${marker}${"x".repeat(mebi * 1024 * 1024)}`],
+						result: "get",
+					},
+				},
+				{ operation: "large-fifo", lane: "read", deadlineMs: 60_000 },
+			);
+			if (!handle) throw new Error("client not started");
+			return handle.result;
+		};
+		const first = large("first", 40);
+		await Bun.sleep(100);
+		const huge = large("huge", 140);
+		const stream: Promise<{ readonly arrival: number; readonly peak: number }>[] = [];
+		for (let index = 0; index < 6; index++) {
+			await Bun.sleep(150);
+			stream.push(large(`stream-${index}`, 40));
+		}
+		expect(await first).toMatchObject({ arrival: 0 });
+		expect(await huge).toEqual({ arrival: 1, peak: 1 });
+		for (const result of await Promise.all(stream)) expect(result.arrival).toBeGreaterThan(1);
+	}, 120_000);
+
 	test("reaps oversized protocol frames with a typed failure before replacement startup", async () => {
 		const database = makeDb();
 		directory = database.directory;
