@@ -359,7 +359,9 @@ function sessionAccess(
 		const error = project ? resolveScopedProject(c, project).error : undefined;
 		if (error) return { ok: false, error };
 	}
-	return { ok: true, bound: stored?.project || live?.project || null };
+	const bound = stored?.project || live?.project || null;
+	if (limited && live && bound === null) return { ok: false, error: "project_not_permitted" };
+	return { ok: true, bound };
 }
 
 export async function validateSessionControl(
@@ -423,8 +425,7 @@ export async function readableSessionPresence<T extends AgentPresence>(
 		const scope = entry.sessionKey
 			? stored.get(storedSessionScopeKey({ sessionKey: entry.sessionKey, agentId: entry.agentId }))
 			: undefined;
-		const access = sessionAccess(c, limited, scope, entry);
-		return access.ok && (!limited || access.bound !== null);
+		return sessionAccess(c, limited, scope, entry).ok;
 	});
 }
 
