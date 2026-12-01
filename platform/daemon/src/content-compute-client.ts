@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { totalmem } from "node:os";
 import { Worker } from "node:worker_threads";
 import {
 	CONTENT_COMPUTE_INLINE_CHARS,
@@ -14,6 +15,9 @@ import {
 import { resolveEmbeddedWorkerPath } from "./native-runtime-assets";
 
 const IDLE_TERMINATE_MS = 5_000;
+const MEMORY_SAMPLE_MS = 25;
+const MEBIBYTE = 1024 * 1024;
+const DEFAULT_MEMORY_LIMIT_BYTES = Math.min(8 * 1024 * MEBIBYTE, Math.floor(totalmem() / 2));
 
 type Reply<Value> =
 	| ({ readonly id: number; readonly kind: "strings"; readonly count: number } & Readonly<Record<string, unknown>>)
@@ -29,11 +33,21 @@ interface ComputeJob {
 	attached: Worker | null;
 }
 
-let worker: Worker | null = null;
-let active: ComputeJob | null = null;
-let nextId = 0;
-let idleTimer: ReturnType<typeof setTimeout> | null = null;
-const queue: ComputeJob[] = [];
+export class ContentComputeMemoryError extends Error {
+	readonly code = "content_compute_memory_limit";
+	constructor(limitBytes: number) {
+		super(`Content compute worker exceeded its ${Math.round(limitBytes / MEBIBYTE)} MiB memory limit`);
+		this.name = "ContentComputeMemoryError";
+	}
+}
+
+export interface ContentComputeClient {
+	compute<Request extends ContentComputeRequest>(
+		request: Request,
+		signal?: AbortSignal,
+	): Promise<ContentComputeResult<Request>>;
+	stop(): Promise<void>;
+}
 
 function workerUrl(): string | URL {
 	return (
@@ -42,143 +56,189 @@ function workerUrl(): string | URL {
 	);
 }
 
-function clearIdle(): void {
-	if (idleTimer) clearTimeout(idleTimer);
-	idleTimer = null;
-}
+export function createContentComputeClient(options: { readonly memoryLimitBytes: number }): ContentComputeClient {
+	const memoryLimitBytes = options.memoryLimitBytes;
+	let worker: Worker | null = null;
+	let active: ComputeJob | null = null;
+	let nextId = 0;
+	let idleTimer: ReturnType<typeof setTimeout> | null = null;
+	let memoryWatch: ReturnType<typeof setInterval> | null = null;
+	const queue: ComputeJob[] = [];
 
-function discardWorker(target: Worker): void {
-	if (worker !== target) return;
-	worker = null;
-	clearIdle();
-	void target.terminate();
-}
-
-function finish(job: ComputeJob): void {
-	job.attached?.off("message", job.onMessage);
-	job.attached = null;
-	job.detach();
-	if (active === job) active = null;
-}
-
-function workerFailed(target: Worker, error: unknown): void {
-	if (worker !== target) return;
-	discardWorker(target);
-	const failed = active;
-	if (failed) {
-		finish(failed);
-		failed.reject(error);
-	}
-	pump();
-}
-
-function activeWorker(): Worker {
-	clearIdle();
-	if (worker) return worker;
-	const created = new Worker(workerUrl());
-	created.unref();
-	created.on("error", (error: Error) => workerFailed(created, error));
-	created.on("exit", (code: number) =>
-		workerFailed(created, new Error(`Content compute worker exited with code ${code}`)),
-	);
-	worker = created;
-	return created;
-}
-
-function scheduleIdle(): void {
-	const target = worker;
-	if (!target || active || queue.length > 0 || idleTimer) return;
-	idleTimer = setTimeout(() => {
+	const clearIdle = (): void => {
+		if (idleTimer) clearTimeout(idleTimer);
 		idleTimer = null;
-		if (!active && queue.length === 0) discardWorker(target);
-	}, IDLE_TERMINATE_MS);
-	idleTimer.unref();
-}
+	};
 
-function pump(): void {
-	if (active) return;
-	const job = queue.shift();
-	if (!job) {
-		scheduleIdle();
-		return;
-	}
-	active = job;
-	const target = activeWorker();
-	job.attached = target;
-	target.on("message", job.onMessage);
-	const token = `\u0000content-compute:${randomUUID()}:`;
-	const outgoing: string[] = [];
-	const holder = detachLargeStrings({ request: job.request }, token, outgoing);
-	if (outgoing.length > 0) target.postMessage(stringFrame(job.id, outgoing));
-	target.postMessage({ id: job.id, kind: "request", token, holder });
-}
+	const stopMemoryWatch = (): void => {
+		if (memoryWatch) clearInterval(memoryWatch);
+		memoryWatch = null;
+	};
 
-function cancel(job: ComputeJob, reason: unknown): void {
-	if (active === job) {
-		const target = job.attached;
-		finish(job);
-		if (target) discardWorker(target);
-		job.reject(reason);
+	const discardWorker = (target: Worker): void => {
+		if (worker !== target) return;
+		worker = null;
+		clearIdle();
+		stopMemoryWatch();
+		void target.terminate();
+	};
+
+	const finish = (job: ComputeJob): void => {
+		job.attached?.off("message", job.onMessage);
+		job.attached = null;
+		job.detach();
+		if (active === job) {
+			active = null;
+			stopMemoryWatch();
+		}
+	};
+
+	const workerFailed = (target: Worker, error: unknown): void => {
+		if (worker !== target) return;
+		discardWorker(target);
+		const failed = active;
+		if (failed) {
+			finish(failed);
+			failed.reject(error);
+		}
 		pump();
-		return;
-	}
-	const index = queue.indexOf(job);
-	if (index < 0) return;
-	queue.splice(index, 1);
-	job.detach();
-	job.reject(reason);
+	};
+
+	const activeWorker = (): Worker => {
+		clearIdle();
+		if (worker) return worker;
+		const created = new Worker(workerUrl(), {
+			resourceLimits: { maxOldGenerationSizeMb: Math.max(16, Math.floor(memoryLimitBytes / MEBIBYTE)) },
+		});
+		created.unref();
+		created.on("error", (error: Error) => workerFailed(created, error));
+		created.on("exit", (code: number) =>
+			workerFailed(created, new Error(`Content compute worker exited with code ${code}`)),
+		);
+		worker = created;
+		return created;
+	};
+
+	const watchMemory = (target: Worker): void => {
+		stopMemoryWatch();
+		const baseline = process.memoryUsage.rss();
+		memoryWatch = setInterval(() => {
+			if (process.memoryUsage.rss() - baseline > memoryLimitBytes)
+				workerFailed(target, new ContentComputeMemoryError(memoryLimitBytes));
+		}, MEMORY_SAMPLE_MS);
+		memoryWatch.unref();
+	};
+
+	const scheduleIdle = (): void => {
+		const target = worker;
+		if (!target || active || queue.length > 0 || idleTimer) return;
+		idleTimer = setTimeout(() => {
+			idleTimer = null;
+			if (!active && queue.length === 0) discardWorker(target);
+		}, IDLE_TERMINATE_MS);
+		idleTimer.unref();
+	};
+
+	const pump = (): void => {
+		if (active) return;
+		const job = queue.shift();
+		if (!job) {
+			scheduleIdle();
+			return;
+		}
+		active = job;
+		const target = activeWorker();
+		job.attached = target;
+		target.on("message", job.onMessage);
+		watchMemory(target);
+		const token = `\u0000content-compute:${randomUUID()}:`;
+		const outgoing: string[] = [];
+		const holder = detachLargeStrings({ request: job.request }, token, outgoing);
+		if (outgoing.length > 0) target.postMessage(stringFrame(job.id, outgoing));
+		target.postMessage({ id: job.id, kind: "request", token, holder });
+	};
+
+	const cancel = (job: ComputeJob, reason: unknown): void => {
+		if (active === job) {
+			const target = job.attached;
+			finish(job);
+			if (target) discardWorker(target);
+			job.reject(reason);
+			pump();
+			return;
+		}
+		const index = queue.indexOf(job);
+		if (index < 0) return;
+		queue.splice(index, 1);
+		job.detach();
+		job.reject(reason);
+	};
+
+	return {
+		compute<Request extends ContentComputeRequest>(
+			request: Request,
+			signal?: AbortSignal,
+		): Promise<ContentComputeResult<Request>> {
+			if (signal?.aborted) return Promise.reject(signal.reason);
+			if (contentComputeChars(request) <= CONTENT_COMPUTE_INLINE_CHARS) return runContentCompute(request);
+			return new Promise<ContentComputeResult<Request>>((resolve, reject) => {
+				const id = ++nextId;
+				let strings: string[] = [];
+				const onMessage = (reply: Reply<ContentComputeResult<Request>>) => {
+					if (reply.id !== id || active !== job) return;
+					if (reply.kind === "strings") {
+						strings = stringFields(reply, reply.count);
+						return;
+					}
+					finish(job);
+					if (reply.kind === "error") reject(new Error(reply.error));
+					else {
+						try {
+							attachLargeStrings(reply.holder, reply.token, strings);
+							resolve(reply.holder.result);
+						} catch (error) {
+							reject(error);
+						}
+					}
+					pump();
+				};
+				const abort = () => cancel(job, signal?.reason ?? new DOMException("Content compute aborted", "AbortError"));
+				const job: ComputeJob = {
+					id,
+					request,
+					onMessage,
+					reject,
+					detach: () => signal?.removeEventListener("abort", abort),
+					attached: null,
+				};
+				signal?.addEventListener("abort", abort, { once: true });
+				queue.push(job);
+				pump();
+			});
+		},
+		async stop(): Promise<void> {
+			const stopping = new DOMException("Content compute stopping", "AbortError");
+			for (const job of [...(active ? [active] : []), ...queue.splice(0)]) {
+				finish(job);
+				job.reject(stopping);
+			}
+			const target = worker;
+			if (!target) return;
+			discardWorker(target);
+			await target.terminate();
+		},
+	};
 }
+
+const shared = createContentComputeClient({ memoryLimitBytes: DEFAULT_MEMORY_LIMIT_BYTES });
 
 export function computeContent<Request extends ContentComputeRequest>(
 	request: Request,
 	signal?: AbortSignal,
 ): Promise<ContentComputeResult<Request>> {
-	if (signal?.aborted) return Promise.reject(signal.reason);
-	if (contentComputeChars(request) <= CONTENT_COMPUTE_INLINE_CHARS) return runContentCompute(request);
-	return new Promise<ContentComputeResult<Request>>((resolve, reject) => {
-		const id = ++nextId;
-		let strings: string[] = [];
-		const onMessage = (reply: Reply<ContentComputeResult<Request>>) => {
-			if (reply.id !== id || active !== job) return;
-			if (reply.kind === "strings") {
-				strings = stringFields(reply, reply.count);
-				return;
-			}
-			finish(job);
-			if (reply.kind === "error") reject(new Error(reply.error));
-			else {
-				try {
-					attachLargeStrings(reply.holder, reply.token, strings);
-					resolve(reply.holder.result);
-				} catch (error) {
-					reject(error);
-				}
-			}
-			pump();
-		};
-		const abort = () => cancel(job, signal?.reason ?? new DOMException("Content compute aborted", "AbortError"));
-		const job: ComputeJob = {
-			id,
-			request,
-			onMessage,
-			reject,
-			detach: () => signal?.removeEventListener("abort", abort),
-			attached: null,
-		};
-		signal?.addEventListener("abort", abort, { once: true });
-		queue.push(job);
-		pump();
-	});
+	return shared.compute(request, signal);
 }
 
-export async function stopContentCompute(): Promise<void> {
-	const stopping = new DOMException("Content compute stopping", "AbortError");
-	for (const job of [...(active ? [active] : []), ...queue.splice(0)]) {
-		finish(job);
-		job.reject(stopping);
-	}
-	const target = worker;
-	if (!target) return;
-	discardWorker(target);
-	await target.terminate();
+export function stopContentCompute(): Promise<void> {
+	return shared.stop();
 }

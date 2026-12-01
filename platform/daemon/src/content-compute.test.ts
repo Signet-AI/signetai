@@ -162,3 +162,19 @@ test("cancelling one content compute request leaves unrelated requests to comple
 	expect(Buffer.from(await unrelated).toString("base64")).toBe(expected);
 	expect((await later).sourceFormat).toBe("markdown");
 }, 120_000);
+
+test("a content compute worker that exceeds its memory limit fails only its request and is replaced", async () => {
+	const { ContentComputeMemoryError, createContentComputeClient } = await import("./content-compute-client");
+	const client = createContentComputeClient({ memoryLimitBytes: 256 * 1024 * 1024 });
+	try {
+		const raw = "{x}\n".repeat(32 * 1024 * 1024);
+		const runaway = client.compute({ op: "normalize", harness: "codex", raw });
+		const queued = client.compute({ op: "normalize", harness: "codex", raw: "{x}\n".repeat(400_000) });
+		await expect(runaway).rejects.toBeInstanceOf(ContentComputeMemoryError);
+		expect((await queued).sourceFormat).toBe("markdown");
+		const after = await client.compute({ op: "normalize", harness: "claude-code", raw: "{x}\n".repeat(400_000) });
+		expect(after.sourceFormat).toBe("markdown");
+	} finally {
+		await client.stop();
+	}
+}, 120_000);
