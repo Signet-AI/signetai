@@ -11,7 +11,7 @@ import { DbOwnerCancelledError, DbOwnerDeadlineError } from "./db-owner-client";
 import { dbOwnerEnqueueTranscriptCapture, dbOwnerCaptureTransition, getDbOwnerForAccessor } from "./db-owner-runtime";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-transcript-uploads";
 export { TranscriptCaptureBacklogFullError } from "./transcript-capture-owner";
-import { CRASH_MARKER_SQL } from "./transcript-capture-owner";
+import { CRASH_MARKER_SQL, LIVE_INDEX_IDENTITY_PREFIX, LIVE_INDEX_RANGE_SQL } from "./transcript-capture-owner";
 import { logger } from "./logger";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import { isNoiseSession } from "./session-noise";
@@ -69,7 +69,6 @@ interface TranscriptCaptureJobRow {
 	readonly attempts: number;
 	readonly maxAttempts: number;
 	readonly previouslyCompleted: boolean;
-	readonly turnCommitted: boolean;
 }
 
 interface ResolvedTranscript {
@@ -89,6 +88,7 @@ interface TranscriptCaptureResult {
 	readonly sourceSha256: string;
 	readonly sourceSizeBytes: number | null;
 	readonly sourceMtimeMs: number | null;
+	readonly supersedesLiveIndex?: boolean;
 }
 
 class CanonicalTranscriptMismatchError extends Error {
@@ -98,6 +98,7 @@ class CanonicalTranscriptMismatchError extends Error {
 export interface TranscriptCaptureWorkerHandle {
 	stop(): Promise<void>;
 	nudge(): void;
+	wakeIn(delayMs: number): void;
 	readonly running: boolean;
 }
 
@@ -134,6 +135,9 @@ const CONTENTION_RETRY_MIN_MS = 250;
 const CONTENTION_RETRY_MAX_MS = 30_000;
 const SESSION_BARRIER_MS = 2_000;
 const SESSION_BARRIER_FINAL_CHECK_MS = 250;
+export const LIVE_INDEX_IDLE_MS = 2_000;
+export const LIVE_INDEX_UNANSWERED_MS = 30_000;
+export const LIVE_INDEX_MAX_WAIT_MS = 60_000;
 const SOURCE_GENERATION_MATCH = `
 	   AND (source_sha256 = ? OR (source_sha256 IS NULL AND ? IS NULL))
 	   AND (source_size_bytes = ? OR (source_size_bytes IS NULL AND ? IS NULL))
@@ -317,19 +321,37 @@ function lockContended(error: unknown): boolean {
 	return error instanceof TranscriptCapturePendingError || error instanceof TranscriptLockTimeoutError;
 }
 
+const deferredLiveIndexes = new WeakMap<DbAccessor, number>();
+function nextLiveIndexMs(dbAccessor: DbAccessor): number | null {
+	const due = deferredLiveIndexes.get(dbAccessor);
+	return due === undefined ? null : Math.max(0, due - Date.now());
+}
+
 async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): Promise<TranscriptCaptureJobRow | null> {
 	let leased: TranscriptCaptureJobRow | null = null;
+	deferredLiveIndexes.delete(dbAccessor);
 	await runWriteTxAsync(dbAccessor, (db) => {
+		const now = Date.now();
 		const row = db
 			.prepare(
-				`SELECT * FROM transcript_capture_jobs
+				`SELECT *, CASE WHEN ${LIVE_INDEX_RANGE_SQL} THEN MAX(0, MIN(
+					(julianday(updated_at) - 2440587.5) * 86400000.0 + CASE WHEN ended_at IS NULL THEN ? ELSE ? END,
+					(julianday(created_at) - 2440587.5) * 86400000.0 + ?) - ?) ELSE 0 END AS defer_ms
+				 FROM transcript_capture_jobs
 				 WHERE status IN ('pending', 'failed') AND attempts < max_attempts
 				   AND id NOT IN (SELECT value FROM json_each(?))
-				 ORDER BY created_at ASC
+				 ORDER BY defer_ms ASC, created_at ASC
 				 LIMIT 1`,
 			)
-			.get(JSON.stringify(backedOff)) as Record<string, unknown> | undefined;
+			.get(LIVE_INDEX_UNANSWERED_MS, LIVE_INDEX_IDLE_MS, LIVE_INDEX_MAX_WAIT_MS, now, JSON.stringify(backedOff)) as
+			| Record<string, unknown>
+			| undefined;
 		if (!row) return;
+		const deferMs = scalarNumber(row.defer_ms);
+		if (deferMs > 0) {
+			deferredLiveIndexes.set(dbAccessor, now + Math.ceil(deferMs));
+			return;
+		}
 		const id = scalarString(row.id);
 		if (!id) return;
 		db.prepare(
@@ -357,7 +379,6 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 			attempts: scalarNumber(row.attempts) + 1,
 			maxAttempts: scalarNumber(row.max_attempts),
 			previouslyCompleted: scalarString(row.completed_at) !== null,
-			turnCommitted: row.source_format === "live",
 		};
 	});
 	return leased;
@@ -520,35 +541,38 @@ async function processTranscriptCaptureJob(
 	basePath: string,
 	job: TranscriptCaptureJobRow,
 	signal?: AbortSignal,
-): Promise<TranscriptCaptureResult> {
-	if (job.sourceIdentity?.startsWith("live-turns:")) {
-		if (!job.turnCommitted) {
-			const capture = liveCapture.parse(JSON.parse(job.rawTranscript));
-			await captureTranscriptOwned({
-				kind: "turns",
-				input: {
-					basePath,
-					agentId: job.agentId,
-					harness: job.harness,
-					sessionKey: job.sessionKey,
-					sessionId: job.sessionId,
-					project: job.project,
-					capturedAt: job.capturedAt,
-					sourceFormat: "live",
-					turns: capture.turns,
-					projection: { author: capture.author, transcript: job.transcript, commit: captureGeneration(job) },
-				},
-			});
-			wakeCaptureWaiters(dbAccessor);
-		}
+): Promise<TranscriptCaptureResult | null> {
+	const liveResult = {
+		auditPath: null,
+		sourceFormat: "live",
+		sourceSha256: sha256(job.transcript),
+		sourceSizeBytes: null,
+		sourceMtimeMs: null,
+	};
+	if (job.sourceIdentity?.startsWith(LIVE_INDEX_IDENTITY_PREFIX)) {
 		await indexLiveSession(dbAccessor, job, signal);
-		return {
-			auditPath: null,
-			sourceFormat: "live",
-			sourceSha256: sha256(job.transcript),
-			sourceSizeBytes: null,
-			sourceMtimeMs: null,
-		};
+		return liveResult;
+	}
+	if (job.sourceIdentity?.startsWith("live-turns:")) {
+		if (!job.sessionKey) throw new Error("Live capture projection requires a session");
+		const capture = liveCapture.parse(JSON.parse(job.rawTranscript));
+		const committed = await captureTranscriptOwned({
+			kind: "turns",
+			input: {
+				basePath,
+				agentId: job.agentId,
+				harness: job.harness,
+				sessionKey: job.sessionKey,
+				sessionId: job.sessionId,
+				project: job.project,
+				capturedAt: job.capturedAt,
+				sourceFormat: "live",
+				turns: capture.turns,
+				projection: { author: capture.author, transcript: job.transcript, commit: captureGeneration(job) },
+			},
+		});
+		wakeCaptureWaiters(dbAccessor);
+		return committed ? null : liveResult;
 	}
 	const resolved = await resolveJobTranscript(dbAccessor, job, signal);
 	signal?.throwIfAborted();
@@ -616,7 +640,7 @@ async function processTranscriptCaptureJob(
 		path: canonicalTranscriptRelativePath(job.harness),
 		transcriptPath: canonicalTranscriptRelativePath(job.harness),
 	});
-	return captureResult(auditPath, resolved);
+	return { ...captureResult(auditPath, resolved), supersedesLiveIndex: true };
 }
 
 function captureGeneration(job: TranscriptCaptureJobRow) {
@@ -633,9 +657,10 @@ async function markDone(
 	job: TranscriptCaptureJobRow,
 	result: TranscriptCaptureResult,
 ): Promise<void> {
+	const { supersedesLiveIndex, ...settled } = result;
 	await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
-		{ action: "complete", job: captureGeneration(job), result, at: nowIso() },
+		{ action: "complete", job: captureGeneration(job), result: settled, at: nowIso(), supersedesLiveIndex },
 		{ operation: "transcript-capture.complete" },
 	);
 }
@@ -749,7 +774,7 @@ async function runTranscriptCaptureOnceInternal(
 				try {
 					const result = await processTranscriptCaptureJob(dbAccessor, basePath, job, signal);
 					contendedJobs.get(dbAccessor)?.delete(job.id);
-					await markDone(dbAccessor, job, result);
+					if (result) await markDone(dbAccessor, job, result);
 				} catch (error) {
 					if (interruptedBy(signal, error)) {
 						await releaseLease(dbAccessor, job);
@@ -855,6 +880,10 @@ export function nudgeTranscriptCaptureWorker(dbAccessor: DbAccessor): void {
 	activeCaptureWorkers.get(dbAccessor)?.nudge();
 }
 
+export function scheduleLiveSessionIndex(dbAccessor: DbAccessor): void {
+	activeCaptureWorkers.get(dbAccessor)?.wakeIn(LIVE_INDEX_IDLE_MS);
+}
+
 export async function runTranscriptCaptureOnce(
 	dbAccessor: DbAccessor,
 	basePath: string,
@@ -874,9 +903,11 @@ export async function startTranscriptCaptureWorker(
 	let stopped = false;
 	const stopping = new AbortController();
 	let running = false;
+	let rerun = false;
 	let drainFinished = Promise.resolve();
 	const runInOwner = AsyncLocalStorage.snapshot();
 	let timer: ReturnType<typeof setTimeout> | null = null;
+	let timerDue = 0;
 
 	await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
@@ -895,9 +926,14 @@ export async function startTranscriptCaptureWorker(
 	}
 
 	const schedule = (delayMs: number): void => {
-		if (stopped || timer) return;
+		if (stopped) return;
+		const due = Date.now() + delayMs;
+		if (timer && timerDue <= due) return;
+		if (timer) clearTimeout(timer);
+		timerDue = due;
 		timer = setTimeout(() => {
 			timer = null;
+			if (running) rerun = true;
 			launch();
 		}, delayMs);
 	};
@@ -921,8 +957,16 @@ export async function startTranscriptCaptureWorker(
 			} while (processed && !stopped && processedThisTick < MAX_JOBS_PER_DRAIN_TICK);
 		} finally {
 			running = false;
+			if (rerun) nextDelayMs = 0;
+			rerun = false;
 			const settleDelayMs = unsettledFailures.get(dbAccessor)?.size ? FAILURE_SETTLE_RETRY_MS : nextDelayMs;
-			schedule(Math.min(settleDelayMs, nextContentionRetryMs(dbAccessor) ?? settleDelayMs));
+			schedule(
+				Math.min(
+					settleDelayMs,
+					nextContentionRetryMs(dbAccessor) ?? settleDelayMs,
+					nextLiveIndexMs(dbAccessor) ?? settleDelayMs,
+				),
+			);
 			wakeCaptureWaiters(dbAccessor);
 		}
 	};
@@ -951,6 +995,9 @@ export async function startTranscriptCaptureWorker(
 				timer = null;
 			}
 			runInOwner(launch);
+		},
+		wakeIn(delayMs: number): void {
+			runInOwner(() => schedule(delayMs));
 		},
 		get running(): boolean {
 			return running;

@@ -127,10 +127,14 @@ A row still `processing` at boot had no clean release, so the daemon was killed 
 
 Owner: `platform/daemon/src/transcript-capture-owner.ts` (recovery, quarantine, requeue), `platform/daemon/src/transcript-capture-worker.ts` (lease and release).
 
-## Stop waits for the prompt turn, not the whole prompt capture
+## Live sessions are indexed when they go idle, not per prompt
 
-A Stop hook, a session-end assistant append and a clear boundary wait until every admitted prompt turn of the session is committed, not until its capture job completes. A live prompt job commits its turn in one owner transaction: the session transcript append and `source_format = 'live'` on the job row. The session barrier counts only live jobs without that marker. The job then indexes the stored transcript and completes.
+A live prompt job commits its turn in one owner transaction (`commit-turn`): the session transcript append, the deletion of the job row, and an upsert of the session's live-index row. A Stop's assistant append (`append-turn`) upserts the same row in its transaction. The session barrier counts only unfinished `live-turns:` rows, so a Stop, a session-end assistant append and a clear boundary wait for the prompt turn's commit and never for an index.
 
-Trap: once a turn is committed, the Stop's assistant turn can follow it, so a retried job can no longer detect its own turn by looking at the session's last turns. A job that finds the marker therefore skips the canonical append and the projection and only reindexes. Without the marker, nothing can have been appended after its turn, because the barrier still holds, so the trailing-turn check stays exact. Clean releases, crash recovery, quarantine and operator requeue all keep the marker; a crash after the commit counts toward quarantine like any other crash, and a quarantined job with a committed turn does not block the barrier.
+The live-index row (`source_identity = 'live-index:<sessionKey>'`, one per agent and session) is the durable record that the stored transcript has turns the search index does not. The capture worker leases it only after the session has been quiet for `LIVE_INDEX_IDLE_MS` after an assistant reply, `LIVE_INDEX_UNANSWERED_MS` after a prompt without one, or `LIVE_INDEX_MAX_WAIT_MS` after its first unindexed turn, and then indexes the stored transcript once for all the turns it covers. Because the row is durable, a restart or crash re-leases it; leases, crash counting, quarantine and operator requeue are the capture jobs' own.
 
-Owner: `platform/daemon/src/transcript-capture-owner.ts` (`commit-turn`, `session-pending`), `platform/daemon/src/transcript-capture-worker.ts`.
+Trap: a turn can commit while the row is being indexed, after the index read the transcript. The upsert therefore moves a `processing` row back to `pending`, so the running pass's completion no longer matches it and a second pass indexes the newer turn. The worker drains serially, so the two passes never overlap.
+
+Trap: a session-end capture indexes the session from its own snapshot. A live-index pass that ran after it would replace that artifact with the stored live transcript and drop its end time, which per-prompt indexing never did because prompt jobs were always older. Completing a capture that indexed the session deletes the live-index row when its last turn predates that capture's lease.
+
+Owner: `platform/daemon/src/transcript-capture-owner.ts` (`commit-turn`, `append-turn`, `session-pending`, `complete`), `platform/daemon/src/transcript-capture-worker.ts` (lease eligibility and wake-up).

@@ -271,8 +271,8 @@ async function performCanonicalCapture(
 				const capture = admitted.capture;
 				if (capture.kind === "turns") {
 					const appended = await appendCanonicalTranscriptTurns(capture.input, { lockHeld: true });
-					await projectCanonicalCapture(capture, null, accessor, appended);
-					return appended;
+					const committed = await projectCanonicalCapture(capture, null, accessor, appended);
+					return appended || committed;
 				}
 				if (capture.kind === "snapshot") {
 					const { text } = await computeContent({ op: "write-snapshot", input: capture.input }, signal);
@@ -306,10 +306,10 @@ async function projectCanonicalCapture(
 	accessor: DbAccessor,
 	changed = true,
 	signal?: AbortSignal,
-): Promise<void> {
+): Promise<boolean> {
 	if (capture.kind === "turns") {
 		const projection = capture.input.projection;
-		if (!projection) return;
+		if (!projection) return false;
 		if (!capture.input.sessionKey) throw new Error("Live capture projection requires a session");
 		const present =
 			!changed &&
@@ -326,24 +326,31 @@ async function projectCanonicalCapture(
 		};
 		if (projection.commit) {
 			requireWriteAuthor(projection.author);
+			const at = new Date().toISOString();
 			await dbOwnerCaptureTransition(
 				await getDbOwnerForAccessor(accessor),
 				{
 					action: "commit-turn",
 					job: projection.commit,
-					at: new Date().toISOString(),
-					projection: present ? null : { ...append, capturedAt: new Date().toISOString() },
+					at,
+					index: {
+						agentId: append.agentId,
+						sessionKey: append.sessionKey,
+						harness: append.harness,
+						project: append.project,
+					},
+					projection: present ? null : { ...append, capturedAt: at },
 				},
 				{ operation: "transcript-capture.commit-turn" },
 			);
-			return;
+			return true;
 		}
 		if (!present) await appendSessionTranscriptAsync(append, accessor);
-		return;
+		return false;
 	}
 	{
 		const projection = capture.input.projection;
-		if (!projection || transcript === null) return;
+		if (!projection || transcript === null) return false;
 		if (capture.input.sessionKey && projection.writeSession) {
 			const written = await upsertSessionTranscriptAsync(
 				capture.input.sessionKey,
@@ -361,7 +368,7 @@ async function projectCanonicalCapture(
 			);
 			if (!written) throw new Error("Snapshot capture projection was not committed");
 		}
-		if (!projection.index) return;
+		if (!projection.index) return false;
 	}
 	const sessionId = capture.input.sessionId ?? capture.input.sessionKey;
 	if (!sessionId || transcript === null) throw new Error("Indexed capture requires a session identity and transcript");
@@ -377,6 +384,7 @@ async function projectCanonicalCapture(
 		transcript,
 		signal,
 	});
+	return false;
 }
 
 export interface TranscriptDeleteInput {
