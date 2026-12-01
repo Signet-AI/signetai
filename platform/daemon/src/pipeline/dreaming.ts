@@ -2108,13 +2108,13 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 		}
 		const runbookDeferred = parsedRunbook === null ? null : deferredEvidenceKeys(parsedRunbook, input.agentId);
 		const failedEvidence = failedOperationEvidence(db, input.passId, input.agentId, input.scopes);
-		const deferredEvidence = runbookDeferred === null ? null : new Set([...runbookDeferred, ...failedEvidence.sources]);
 		const reviewedExcludedEvidence =
 			parsedRunbook === null ? null : parseDreamingReviewedExcludedEvidence(parsedRunbook);
-		if (deferredEvidence !== null && reviewedExcludedEvidence !== null) {
+		if (runbookDeferred !== null && reviewedExcludedEvidence !== null) {
 			recordDreamingEvidenceConsumptionInTx(db, {
 				passId: input.passId,
-				deferredEvidence,
+				deferredEvidence: runbookDeferred,
+				failedSources: failedEvidence.sources,
 				withheldScopes: failedEvidence.scopes,
 				filedSources: failedEvidence.filedSources,
 				filedCitations: failedEvidence.filedCitations,
@@ -2123,7 +2123,7 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 				passId: input.passId,
 				scopeIds: new Set(input.scopes),
 				entries: reviewedExcludedEvidence,
-				deferredEvidence,
+				deferredEvidence: new Set([...runbookDeferred, ...failedEvidence.sources]),
 			});
 		}
 		resolveImportedSourceAttentionInTx(db, input.passId, input.scopes);

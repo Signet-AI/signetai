@@ -110,7 +110,10 @@ registry defines the operations available to the agent, including:
   advances only by text acknowledged this way or cited by a successful
   `apply_ontology_ops` operation, extended contiguously from the stored cursor
   when the pass finalizes. If only whitespace remains after that point, the
-  source counts as fully reviewed, unless the pass deferred it. Delivered text
+  source counts as fully reviewed, unless the pass deferred it. A deferred
+  source keeps its acknowledged text up to the start of the last page it read
+  in that pass, so the next pass rereads that page and continues from there; a
+  source read in one page is delivered again whole. Delivered text
   that is never acknowledged stays queued. A source revision delivered in three successful passes without
   progress gets a visible `evidence_requeue` attention record and leaves the
   continuation queue, so fresh sources are served before it. A pass that

@@ -520,6 +520,7 @@ export function recordDreamingEvidenceConsumptionInTx(
 	params: {
 		readonly passId: string;
 		readonly deferredEvidence: ReadonlySet<string>;
+		readonly failedSources?: ReadonlySet<string>;
 		readonly withheldScopes?: ReadonlySet<string>;
 		readonly filedSources?: ReadonlySet<string>;
 		readonly filedCitations?: readonly FiledEvidenceCitation[];
@@ -541,13 +542,15 @@ export function recordDreamingEvidenceConsumptionInTx(
 		...persistedEvidenceReviews(db, params.passId, deliveries),
 		...citationFloors(db, deliveries, params.filedCitations ?? []),
 	];
-	const progressSuppressed = (delivery: DreamingEvidenceDelivery): boolean => {
-		const sourceKey = `${delivery.agentId}\u0000${delivery.kind}:${delivery.id}`;
-		if (params.deferredEvidence.has(sourceKey)) return true;
-		return params.withheldScopes?.has(delivery.agentId) === true && params.filedSources?.has(sourceKey) !== true;
-	};
+	const sourceKey = (delivery: DreamingEvidenceDelivery): string =>
+		`${delivery.agentId}\u0000${delivery.kind}:${delivery.id}`;
+	const deferred = (delivery: DreamingEvidenceDelivery): boolean => params.deferredEvidence.has(sourceKey(delivery));
+	const withheld = (delivery: DreamingEvidenceDelivery): boolean =>
+		params.failedSources?.has(sourceKey(delivery)) === true ||
+		(params.withheldScopes?.has(delivery.agentId) === true && params.filedSources?.has(sourceKey(delivery)) !== true);
+	const progressSuppressed = (delivery: DreamingEvidenceDelivery): boolean => deferred(delivery) || withheld(delivery);
 	for (const { delivery, end } of reviewed) {
-		if (progressSuppressed(delivery)) continue;
+		if (withheld(delivery)) continue;
 		if (verifiedDreamingEvidenceDelivery(db, delivery) === null) continue;
 		revisions.get(revisionKey(delivery))?.ranges.push([delivery.start, end] as const);
 	}
@@ -607,7 +610,12 @@ export function recordDreamingEvidenceConsumptionInTx(
 		] as const;
 		const row = select.get(...identity) as { deliveredOffset: number; stalledPasses: number } | null;
 		const current = Math.max(0, row?.deliveredOffset ?? 0);
-		const reviewedEnd = Math.min(extendDeliveredOffset(current, ranges), delivery.length);
+		const lastPage = ranges.reduce((last, [start]) => Math.max(last, start), current);
+		const reviewedEnd = Math.min(
+			extendDeliveredOffset(current, ranges),
+			deferred(delivery) ? lastPage : delivery.length,
+			delivery.length,
+		);
 		const next =
 			reviewedEnd < delivery.length &&
 			!progressSuppressed(delivery) &&
