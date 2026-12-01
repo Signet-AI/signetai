@@ -977,6 +977,22 @@ test("B3 history redacts every field derived from an unreadable referenced memor
 	expect(control.status).toBe(200);
 	expect(control.body).toContain("b3d-secret");
 });
+test("B3 same-millisecond history events keep their recorded order", async () => {
+	seed("b3o-memory", null);
+	const now = new Date().toISOString();
+	getDbAccessor().withWriteTx((db) => {
+		for (const id of ["b3o-z-first", "b3o-a-second"])
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,changed_by,reason,created_at) VALUES (?,'b3o-memory','DEDUP','fixture','b3o',?)",
+			).run(id, now);
+	});
+	const history = JSON.parse((await request("/api/memory/b3o-memory/history")).body).history;
+	expect(history.map((row: { id: string }) => row.id)).toEqual(["b3o-z-first", "b3o-a-second"]);
+	const queue = JSON.parse((await request("/api/memory/review-queue?agent_id=beta")).body).items;
+	expect(
+		queue.filter((row: { memory_id: string }) => row.memory_id === "b3o-memory").map((row: { id: string }) => row.id),
+	).toEqual(["b3o-a-second", "b3o-z-first"]);
+});
 test("B6 readable deleted superseders remain superseding in every mode", async () => {
 	seed("b6-old", null);
 	seed("b6-new", null);

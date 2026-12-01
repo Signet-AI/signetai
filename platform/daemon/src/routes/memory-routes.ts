@@ -1255,7 +1255,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					 JOIN memories m ON m.id = h.memory_id
 					 WHERE h.event IN ('DEDUP', 'REVIEW_NEEDED', 'BLOCKED_DESTRUCTIVE')
 					   AND h.created_at > datetime('now', '-30 days')${scope.sql}
-					 ORDER BY h.created_at DESC,h.id
+					 ORDER BY h.created_at DESC,h.rowid DESC
 					 LIMIT 200`,
 					params: scope.args,
 					result: "all",
@@ -2313,7 +2313,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					        metadata, created_at, actor_type, session_id, request_id
 					 FROM memory_history
 					 WHERE memory_id = ? AND EXISTS(SELECT 1 FROM memories m WHERE m.id=memory_history.memory_id${scope.sql})
-					 ORDER BY created_at ASC,id
+					 ORDER BY created_at ASC,rowid
 					 LIMIT ?`,
 				params: [memoryId, ...scope.args, limit],
 				result: "all",
