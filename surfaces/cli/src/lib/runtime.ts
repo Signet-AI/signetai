@@ -179,6 +179,7 @@ interface DaemonInstance {
 		readonly pending: number;
 		readonly failed: number;
 		readonly dead: number;
+		readonly quarantined: number;
 	} | null;
 	readonly health: {
 		readonly score: number | null;
@@ -754,6 +755,7 @@ async function getDaemonInstances(): Promise<DaemonInstance[]> {
 								pending?: number;
 								failed?: number;
 								dead?: number;
+								quarantined?: number;
 							};
 						};
 					};
@@ -844,6 +846,7 @@ async function getDaemonInstances(): Promise<DaemonInstance[]> {
 									pending: typeof transcripts.pending === "number" ? transcripts.pending : 0,
 									failed: typeof transcripts.failed === "number" ? transcripts.failed : 0,
 									dead: typeof transcripts.dead === "number" ? transcripts.dead : 0,
+									quarantined: typeof transcripts.quarantined === "number" ? transcripts.quarantined : 0,
 								}
 							: null,
 						health,

@@ -84,6 +84,7 @@ interface DaemonStatus {
 		readonly pending: number;
 		readonly failed: number;
 		readonly dead: number;
+		readonly quarantined?: number;
 	} | null;
 	readonly health?: {
 		readonly score: number | null;
@@ -338,7 +339,8 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 		}
 		const transcripts = report.daemon.transcripts;
 		if (transcripts) {
-			const unhealthy = transcripts.failed > 0 || transcripts.dead > 0;
+			const quarantined = transcripts.quarantined ?? 0;
+			const unhealthy = transcripts.failed > 0 || transcripts.dead > 0 || quarantined > 0;
 			const pending = transcripts.pending > 0;
 			const icon = unhealthy ? chalk.red("✗") : pending ? chalk.yellow("◐") : chalk.green("✓");
 			const label = unhealthy
@@ -347,8 +349,14 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 					? chalk.yellow("pending")
 					: chalk.green("healthy");
 			console.log(
-				`    ${icon} Transcript capture ${label}${transcripts.pending > 0 ? chalk.dim(` (${transcripts.pending} pending)`) : ""}${transcripts.failed + transcripts.dead > 0 ? chalk.dim(` (${transcripts.failed + transcripts.dead} failed/dead)`) : ""}`,
+				`    ${icon} Transcript capture ${label}${transcripts.pending > 0 ? chalk.dim(` (${transcripts.pending} pending)`) : ""}${transcripts.failed + transcripts.dead > 0 ? chalk.dim(` (${transcripts.failed + transcripts.dead} failed/dead)`) : ""}${quarantined > 0 ? chalk.dim(` (${quarantined} quarantined)`) : ""}`,
 			);
+			if (quarantined > 0)
+				console.log(
+					chalk.dim(
+						"      Quarantined captures crashed the daemon twice and are kept, not retried. After fixing the cause, run `signet repair queue requeue --tables capture --apply`.",
+					),
+				);
 		}
 		const extractionNotice = getExtractionStatusNotice(report.daemon);
 		if (extractionNotice) {

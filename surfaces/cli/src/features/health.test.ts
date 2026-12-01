@@ -1044,6 +1044,33 @@ describe("showStatus readiness labeling", () => {
 		}
 	});
 
+	it("flags quarantined transcript captures and names the operator retry", async () => {
+		const root = mkdtempSync(join(tmpdir(), "health-status-quarantine-"));
+		try {
+			const base = runningDaemonDeps(root, {
+				status: "healthy",
+				detail: "/health responded",
+				url: "http://127.0.0.1:3850",
+				listenerPresent: true,
+				processPid: 42,
+				stalePid: null,
+			});
+			const daemon = await base.getDaemonStatus();
+			const output = await captureStatus({
+				...base,
+				getDaemonStatus: async () => ({
+					...daemon,
+					transcripts: { pending: 0, failed: 0, dead: 0, quarantined: 1 },
+				}),
+			});
+			expect(output).toContain("Transcript capture needs attention");
+			expect(output).toContain("(1 quarantined)");
+			expect(output).toContain("signet repair queue requeue --tables capture --apply");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("labels a missing captured-session count as unavailable", async () => {
 		const root = mkdtempSync(join(tmpdir(), "health-status-sessions-"));
 		try {
