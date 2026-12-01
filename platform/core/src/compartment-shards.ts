@@ -1249,6 +1249,7 @@ export function repairVectorAdmissionStepInTx(
 	return stepVectorAdmissionRepairInTx(db, base);
 }
 
+const FTS_STATEMENT_CACHE = 128;
 function ftsPartitionTable(base: FtsBase, id: number): string {
 	if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid_fts_admission_key");
 	return `${base}__admission_${id}`;
@@ -1340,33 +1341,59 @@ export function admittedFtsShardTables(db: ShardCatalogueDb, base: FtsBase, requ
 		return ftsPartitionTable(base, row.id);
 	});
 }
+const ftsStatements = new WeakMap<MigrationDb, Map<string, ReturnType<MigrationDb["prepare"]>>>();
+function ftsStatement(db: MigrationDb, sql: string): ReturnType<MigrationDb["prepare"]> {
+	let statements = ftsStatements.get(db);
+	if (!statements) {
+		statements = new Map();
+		ftsStatements.set(db, statements);
+	}
+	const cached = statements.get(sql);
+	statements.delete(sql);
+	if (cached && !("isFinalized" in cached && cached.isFinalized === true)) {
+		statements.set(sql, cached);
+		return cached;
+	}
+	const statement = db.prepare(sql);
+	statements.set(sql, statement);
+	for (const stale of statements.keys()) {
+		if (statements.size <= FTS_STATEMENT_CACHE) break;
+		statements.delete(stale);
+	}
+	return statement;
+}
 function removeFtsMember(db: MigrationDb, base: FtsBase, generation: number, rowid: number): void {
-	const old = db
-		.prepare("SELECT partition_id FROM fts_shard_members WHERE base=? AND generation=? AND rowid=?")
-		.get(base, generation, rowid);
+	const old = ftsStatement(
+		db,
+		"SELECT partition_id FROM fts_shard_members WHERE base=? AND generation=? AND rowid=?",
+	).get(base, generation, rowid);
 	if (typeof old?.partition_id !== "number") return;
-	db.prepare(`DELETE FROM ${ftsPartitionTable(base, old.partition_id)} WHERE rowid=?`).run(rowid);
-	db.prepare("DELETE FROM fts_shard_members WHERE base=? AND generation=? AND rowid=?").run(base, generation, rowid);
-	db.prepare("UPDATE fts_shard_keys SET row_count=row_count-1 WHERE id=?").run(old.partition_id);
+	ftsStatement(db, `DELETE FROM ${ftsPartitionTable(base, old.partition_id)} WHERE rowid=?`).run(rowid);
+	ftsStatement(db, "DELETE FROM fts_shard_members WHERE base=? AND generation=? AND rowid=?").run(
+		base,
+		generation,
+		rowid,
+	);
+	ftsStatement(db, "UPDATE fts_shard_keys SET row_count=row_count-1 WHERE id=?").run(old.partition_id);
 }
 function moveFtsMember(db: MigrationDb, base: FtsBase, generation: number, rowid: number, preparing: boolean): void {
 	removeFtsMember(db, base, generation, rowid);
 	const jobsIdle =
 		ftsColumns(db, "org_jobs").has("kind") &&
-		!db.prepare("SELECT 1 FROM org_jobs WHERE kind IN ('classify','classify-preparing') LIMIT 1").get();
+		!ftsStatement(db, "SELECT 1 FROM org_jobs WHERE kind IN ('classify','classify-preparing') LIMIT 1").get();
 	const sql = ftsAdmissionRowsSql(db, base, "r.rowid=?", preparing ? "_fts_build.job_id" : "NULL", jobsIdle);
-	const row = db.prepare(`SELECT r.*,${vectorAdmissionFingerprint("r")} fingerprint FROM (${sql}) r`).get(rowid);
+	const row = ftsStatement(db, `SELECT r.*,${vectorAdmissionFingerprint("r")} fingerprint FROM (${sql}) r`).get(rowid);
 	if (!row) return;
 	if (typeof row.fingerprint !== "string") throw new Error("invalid_fts_admission_key");
-	let key = db
-		.prepare(
-			preparing
-				? "SELECT id,generation FROM fts_shard_keys WHERE base=? AND generation=? AND fingerprint=?"
-				: "SELECT id,generation FROM fts_shard_keys WHERE base=? AND generation<=? AND fingerprint=? AND retired_generation IS NULL ORDER BY generation LIMIT 1",
-		)
-		.get(base, generation, row.fingerprint);
+	let key = ftsStatement(
+		db,
+		preparing
+			? "SELECT id,generation FROM fts_shard_keys WHERE base=? AND generation=? AND fingerprint=?"
+			: "SELECT id,generation FROM fts_shard_keys WHERE base=? AND generation<=? AND fingerprint=? AND retired_generation IS NULL ORDER BY generation LIMIT 1",
+	).get(base, generation, row.fingerprint);
 	if (!key) {
-		db.prepare(
+		ftsStatement(
+			db,
 			"INSERT INTO fts_shard_keys(base,generation,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs) VALUES(?,?,?,?,?,?,?,?,?)",
 		).run(
 			base,
@@ -1379,11 +1406,12 @@ function moveFtsMember(db: MigrationDb, base: FtsBase, generation: number, rowid
 			row.embedding_compartment_id,
 			row.in_flight_jobs,
 		);
-		key = db
-			.prepare("SELECT id,generation FROM fts_shard_keys WHERE base=? AND generation=? AND fingerprint=?")
-			.get(base, generation, row.fingerprint);
+		key = ftsStatement(
+			db,
+			"SELECT id,generation FROM fts_shard_keys WHERE base=? AND generation=? AND fingerprint=?",
+		).get(base, generation, row.fingerprint);
 		if (typeof key?.id !== "number") throw new Error("invalid_fts_admission_key");
-		const schema = db.prepare("SELECT sql FROM sqlite_master WHERE name=?").get(base)?.sql;
+		const schema = ftsStatement(db, "SELECT sql FROM sqlite_master WHERE name=?").get(base)?.sql;
 		if (typeof schema !== "string") throw new Error("fts_schema_missing");
 		db.exec(
 			schema
@@ -1396,16 +1424,17 @@ function moveFtsMember(db: MigrationDb, base: FtsBase, generation: number, rowid
 	}
 	if (typeof key.id !== "number") throw new Error("invalid_fts_admission_key");
 	const columns = SOURCES[base].columns;
-	db.prepare(
+	ftsStatement(
+		db,
 		`INSERT INTO ${ftsPartitionTable(base, key.id)}(rowid,${columns.join(",")}) VALUES(?,${columns.map(() => "?").join(",")})`,
 	).run(rowid, ...columns.map((column) => row[column]));
-	db.prepare("INSERT INTO fts_shard_members(base,generation,rowid,partition_id) VALUES(?,?,?,?)").run(
+	ftsStatement(db, "INSERT INTO fts_shard_members(base,generation,rowid,partition_id) VALUES(?,?,?,?)").run(
 		base,
 		key.generation,
 		rowid,
 		key.id,
 	);
-	db.prepare("UPDATE fts_shard_keys SET row_count=row_count+1 WHERE id=?").run(key.id);
+	ftsStatement(db, "UPDATE fts_shard_keys SET row_count=row_count+1 WHERE id=?").run(key.id);
 }
 function ftsPendingRowsSql(db: MigrationDb, base: FtsBase, condition: string): string {
 	const fields = "fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs";
@@ -1598,16 +1627,16 @@ export function synchronizeFtsAdmissionWritesInTx(
 ): number {
 	const rows =
 		repairBase === undefined
-			? db.prepare("SELECT base,rowid FROM fts_admission_turn_dirty LIMIT 101").all()
+			? ftsStatement(db, "SELECT base,rowid FROM fts_admission_turn_dirty LIMIT 101").all()
 			: agentId === undefined
-				? db
-						.prepare("SELECT base,rowid FROM fts_shard_dirty WHERE base=? ORDER BY rowid LIMIT ?")
-						.all(repairBase, limit)
-				: db
-						.prepare(
-							"SELECT DISTINCT base,rowid FROM fts_shard_pending_rows WHERE base=? AND agent_id=? ORDER BY rowid LIMIT ?",
-						)
-						.all(repairBase, agentId, limit);
+				? ftsStatement(db, "SELECT base,rowid FROM fts_shard_dirty WHERE base=? ORDER BY rowid LIMIT ?").all(
+						repairBase,
+						limit,
+					)
+				: ftsStatement(
+						db,
+						"SELECT DISTINCT base,rowid FROM fts_shard_pending_rows WHERE base=? AND agent_id=? ORDER BY rowid LIMIT ?",
+					).all(repairBase, agentId, limit);
 	if (rows.length === 0) return 0;
 	if (repairBase === undefined) db.exec("DELETE FROM fts_admission_turn_dirty");
 	if (rows.length > 100) return 0;
@@ -1616,18 +1645,18 @@ export function synchronizeFtsAdmissionWritesInTx(
 		if (performance.now() >= deadline) break;
 		const base = FTS_BASES.find((base) => base === row.base);
 		if (!base || typeof row.rowid !== "number") throw new Error("invalid_fts_dirty_row");
-		const state = db.prepare("SELECT * FROM fts_shard_repairs WHERE base=?").get(base);
+		const state = ftsStatement(db, "SELECT * FROM fts_shard_repairs WHERE base=?").get(base);
 		if (!state || typeof state.active_generation !== "number") throw new Error("fts_repair_marker_missing");
-		const live = db
-			.prepare(
-				"SELECT m.generation,m.partition_id,k.retired_generation FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base=? AND m.rowid=?",
-			)
-			.all(base, row.rowid);
+		const live = ftsStatement(
+			db,
+			"SELECT m.generation,m.partition_id,k.retired_generation FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base=? AND m.rowid=?",
+		).all(base, row.rowid);
 		const cohort = (partition: unknown) =>
 			Boolean(
-				db
-					.prepare("SELECT 1 FROM fts_shard_repair_partitions WHERE base=? AND generation=? AND partition_id=?")
-					.get(base, state.building_generation, partition),
+				ftsStatement(
+					db,
+					"SELECT 1 FROM fts_shard_repair_partitions WHERE base=? AND generation=? AND partition_id=?",
+				).get(base, state.building_generation, partition),
 			);
 		const affected =
 			state.job_id !== null &&
@@ -1645,29 +1674,30 @@ export function synchronizeFtsAdmissionWritesInTx(
 		if (typeof state.building_generation === "number") {
 			if (state.job_id === null) moveFtsMember(db, base, state.building_generation, row.rowid, true);
 			else {
-				const current = db
-					.prepare(
-						"SELECT m.partition_id FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base=? AND m.rowid=? AND k.retired_generation IS NULL AND k.generation<=?",
-					)
-					.get(base, row.rowid, state.active_generation);
-				const candidate = db
-					.prepare(
-						`SELECT r.in_flight_jobs FROM (${ftsAdmissionRowsSql(db, base, "r.rowid=?", "_fts_build.job_id")}) r`,
-					)
-					.get(row.rowid)?.in_flight_jobs;
+				const current = ftsStatement(
+					db,
+					"SELECT m.partition_id FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base=? AND m.rowid=? AND k.retired_generation IS NULL AND k.generation<=?",
+				).get(base, row.rowid, state.active_generation);
+				const candidate = ftsStatement(
+					db,
+					`SELECT r.in_flight_jobs FROM (${ftsAdmissionRowsSql(db, base, "r.rowid=?", "_fts_build.job_id")}) r`,
+				).get(row.rowid)?.in_flight_jobs;
 				const jobs: unknown = typeof candidate === "string" ? JSON.parse(candidate) : [];
 				const targeted = Array.isArray(jobs) && jobs.includes(state.job_id);
 				if (current && (affected || targeted) && !cohort(current.partition_id)) {
-					db.prepare(
+					ftsStatement(
+						db,
 						"INSERT OR IGNORE INTO fts_shard_repair_partitions(base,generation,partition_id) VALUES(?,?,?)",
 					).run(base, state.building_generation, current.partition_id);
-					db.prepare("UPDATE fts_shard_repairs SET phase='enroll',cursor=0,partition_cursor=0 WHERE base=?").run(base);
+					ftsStatement(db, "UPDATE fts_shard_repairs SET phase='enroll',cursor=0,partition_cursor=0 WHERE base=?").run(
+						base,
+					);
 				}
 				if (affected || targeted || (current && cohort(current.partition_id)))
 					moveFtsMember(db, base, state.building_generation, row.rowid, true);
 			}
 		}
-		db.prepare("DELETE FROM fts_shard_dirty WHERE base=? AND rowid=?").run(base, row.rowid);
+		ftsStatement(db, "DELETE FROM fts_shard_dirty WHERE base=? AND rowid=?").run(base, row.rowid);
 		updated++;
 	}
 	return updated;
@@ -2100,6 +2130,66 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 	};
 	const writes = (sql: string) =>
 		/\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE\b[\s\S]*?\bSET|DELETE\s+FROM)\b/i.test(sql);
+	type Statement = ReturnType<MigrationDb["prepare"]>;
+	const compiled = new Map<string, Statement>();
+	const finalized = (statement: Statement) => "isFinalized" in statement && statement.isFinalized === true;
+	const unbound = (statement: Statement, args: readonly unknown[]) =>
+		args.length === 0 && "paramsCount" in statement && typeof statement.paramsCount === "number"
+			? statement.paramsCount > 0
+			: false;
+	const compile = (sql: string): Statement => {
+		loadCurrentSchema(db);
+		const cached = compiled.get(sql);
+		compiled.delete(sql);
+		if (cached && !finalized(cached)) {
+			compiled.set(sql, cached);
+			return cached;
+		}
+		const statement = db.prepare(sql);
+		compiled.set(sql, statement);
+		for (const stale of compiled.keys()) {
+			if (compiled.size <= FTS_STATEMENT_CACHE) break;
+			compiled.delete(stale);
+		}
+		return statement;
+	};
+	const synchronizedStatement = (sql: string, statement: Statement, shared: boolean): Statement => {
+		const wrapped: Statement = new Proxy(statement, {
+			get(statement, method) {
+				const value = Reflect.get(statement, method);
+				if (typeof value !== "function") return value;
+				if (method === "run" || method === "get" || method === "all" || method === "values" || method === "iterate")
+					return (...args: unknown[]) => {
+						const fresh = shared && unbound(statement, args) ? db.prepare(sql) : undefined;
+						const target = fresh ?? statement;
+						try {
+							const call = Reflect.get(target, method);
+							if (method !== "iterate") return synchronized(() => Reflect.apply(call, target, args));
+							return synchronized(() => Array.from<unknown>(Reflect.apply(call, target, args)))[Symbol.iterator]();
+						} finally {
+							fresh?.finalize?.();
+						}
+					};
+				if (shared && method === "as")
+					return (...args: unknown[]) => {
+						const dedicated = synchronizedStatement(sql, db.prepare(sql), false);
+						const as: unknown = Reflect.get(dedicated, method);
+						if (typeof as !== "function") throw new Error("statement_as_unavailable");
+						return Reflect.apply(as, dedicated, args);
+					};
+				if (shared && method === "finalize")
+					return () => {
+						if (compiled.get(sql) === statement) compiled.delete(sql);
+						Reflect.apply(value, statement, []);
+					};
+				return (...args: unknown[]) => {
+					const result = Reflect.apply(value, statement, args);
+					return result === statement ? wrapped : result;
+				};
+			},
+		});
+		return wrapped;
+	};
 	const proxy = new Proxy(db, {
 		get(target, key) {
 			const value = Reflect.get(target, key);
@@ -2111,26 +2201,12 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 					return synchronized(() => Reflect.apply(value, target, [sql, ...args]));
 				};
 			if (key === "prepare" || key === "query")
-				return (sql: string) => {
-					if (!writes(sql)) return target.prepare(sql);
-					loadCurrentSchema(target);
-					const statement = target.prepare(sql);
-					const wrapped: typeof statement = new Proxy(statement, {
-						get(statement, method) {
-							const value = Reflect.get(statement, method);
-							if (typeof value !== "function") return value;
-							if (method === "run" || method === "get" || method === "all" || method === "values")
-								return (...args: unknown[]) => synchronized(() => Reflect.apply(value, statement, args));
-							if (method === "iterate")
-								return (...args: unknown[]) =>
-									synchronized(() => Array.from<unknown>(Reflect.apply(value, statement, args)))[Symbol.iterator]();
-							return (...args: unknown[]) => {
-								const result = Reflect.apply(value, statement, args);
-								return result === statement ? wrapped : result;
-							};
-						},
-					});
-					return wrapped;
+				return (sql: string) => (writes(sql) ? synchronizedStatement(sql, compile(sql), true) : target.prepare(sql));
+			if (key === "close")
+				return (...args: unknown[]) => {
+					for (const statement of compiled.values()) statement.finalize?.();
+					compiled.clear();
+					return Reflect.apply(value, target, args);
 				};
 			return value.bind(target);
 		},

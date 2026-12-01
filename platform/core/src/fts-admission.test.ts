@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -881,6 +881,123 @@ for (const [entryPoint, write] of Object.entries(writeEntryPoints))
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+class CountingDatabase extends Database {
+	readonly compiled: string[] = [];
+	override prepare<Row, Params extends SQLQueryBindings | SQLQueryBindings[]>(sql: string, params?: Params) {
+		this.compiled.push(sql);
+		return super.prepare<Row, Params>(sql, params);
+	}
+}
+function countingWriter(prefix: string) {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	const path = join(dir, "index.db");
+	fixture(path).raw.close();
+	const writer = new CountingDatabase(path);
+	return { dir, path, writer, db: withFtsAdmissionWrites(writer) };
+}
+test("a repeated keyword write compiles once per connection and admits every row", () => {
+	const { dir, writer, db } = countingWriter("fts-write-cache-");
+	const insert = "INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,?,'alice','global')";
+	try {
+		for (const id of ["one", "two", "three"]) db.prepare(insert).run(id, `alpha ${id}`);
+		db.query(insert).run("four", "alpha four");
+		expect(writer.compiled.filter((sql) => sql === insert)).toHaveLength(1);
+		expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(writer, base, "alice"))).toEqual([]);
+		expect(
+			keywordSearch(writer, "alpha", 20, scope)
+				.map((row) => row.id)
+				.sort(),
+		).toEqual(["four", "one", "three", "two"]);
+	} finally {
+		writer.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+test("a reused keyword write runs against the schema another connection changed", () => {
+	const { dir, path, writer, db } = countingWriter("fts-write-cache-schema-");
+	const setup = new Database(path);
+	setup.exec(
+		"CREATE TABLE transcript_owners(session_key TEXT PRIMARY KEY);CREATE TABLE entity_deletions(n INTEGER);INSERT INTO entity_deletions VALUES(0);CREATE TRIGGER entities_deletion_count AFTER DELETE ON entities BEGIN UPDATE entity_deletions SET n=n+1; END;CREATE VIRTUAL TABLE deleted_entity_names USING fts5(name);CREATE TRIGGER entities_keyword_delete AFTER DELETE ON entities BEGIN INSERT INTO deleted_entity_names(name) VALUES(old.name); END;CREATE TRIGGER transcript_owner_purge AFTER DELETE ON transcript_owners BEGIN DELETE FROM entities WHERE agent_id=old.session_key; END",
+	);
+	setup.close();
+	const migrator = new Database(path);
+	const purge = "DELETE FROM transcript_owners WHERE session_key=?";
+	const insert = "INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,'alpha cached','alice','global')";
+	try {
+		db.prepare(purge).run("nobody");
+		db.prepare(insert).run("before");
+		db.prepare("INSERT INTO transcript_owners VALUES('alice')").run();
+		db.prepare("INSERT INTO entities VALUES('owned','alice','alpha owned','alpha owned',NULL)").run();
+		migrator.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER");
+		db.prepare(purge).run("alice");
+		db.prepare(insert).run("after");
+		expect(writer.compiled.filter((sql) => sql === purge || sql === insert)).toHaveLength(2);
+		expect(writer.query("SELECT n FROM entity_deletions").get()).toEqual({ n: 1 });
+		expect(
+			writer.query("SELECT name FROM deleted_entity_names WHERE deleted_entity_names MATCH 'owned'").all(),
+		).toEqual([{ name: "alpha owned" }]);
+		expect(writer.query("SELECT fixture_added FROM memories WHERE id='after'").get()).toEqual({ fixture_added: null });
+		expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(writer, base, "alice"))).toEqual([]);
+		expect(
+			keywordSearch(writer, "cached", 20, scope)
+				.map((row) => row.id)
+				.sort(),
+		).toEqual(["after", "before"]);
+	} finally {
+		migrator.close();
+		writer.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+test("admitting rows reuses the admission statements its connection compiled", () => {
+	const { dir, writer, db } = countingWriter("fts-admission-statements-");
+	const member = "INSERT INTO fts_shard_members(base,generation,rowid,partition_id) VALUES(?,?,?,?)";
+	try {
+		for (const id of ["one", "two", "three"])
+			db.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,?,'alice','global')").run(
+				id,
+				`alpha ${id}`,
+			);
+		expect(writer.compiled.filter((sql) => sql === member)).toHaveLength(1);
+		expect(writer.query("SELECT count(*) n FROM fts_shard_members WHERE base='memories_fts'").get()).toEqual({ n: 3 });
+		expect(
+			keywordSearch(writer, "alpha", 20, scope)
+				.map((row) => row.id)
+				.sort(),
+		).toEqual(["one", "three", "two"]);
+	} finally {
+		writer.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+test("a reused write statement keeps per-call bindings and row shape", () => {
+	const { dir, writer, db } = countingWriter("fts-write-cache-bindings-");
+	try {
+		writer.exec("CREATE TABLE notes(id INTEGER PRIMARY KEY,v TEXT)");
+		const insert = "INSERT INTO notes(v) VALUES(?) RETURNING v";
+		expect(db.prepare(insert).get("first")).toEqual({ v: "first" });
+		expect(db.prepare(insert).get()).toEqual({ v: null });
+		expect(db.prepare(insert).as(ReturnedRow).get("typed")).toBeInstanceOf(ReturnedRow);
+		const plain = db.prepare(insert).get("plain");
+		expect(plain).toEqual({ v: "plain" });
+		expect(plain).not.toBeInstanceOf(ReturnedRow);
+		const finalized = db.prepare(insert);
+		finalized.finalize();
+		expect(() => finalized.get("gone")).toThrow();
+		expect(db.prepare(insert).get("again")).toEqual({ v: "again" });
+		expect(writer.query("SELECT v FROM notes ORDER BY id").values()).toEqual([
+			["first"],
+			[null],
+			["typed"],
+			["plain"],
+			["again"],
+		]);
+	} finally {
+		writer.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
 
 const duplicateMembers =
 	"SELECT m.rowid FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE k.retired_generation IS NULL GROUP BY m.base,m.rowid HAVING count(*)>1";
