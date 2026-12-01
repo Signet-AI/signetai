@@ -1,4 +1,4 @@
-import { localAllReadScope } from "@signet/core";
+import { FTS_BASES, hasPendingFtsAdmissionRepair, localAllReadScope, type MigrationDb } from "@signet/core";
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -16,6 +16,32 @@ import type { DbOwnerJob, DbOwnerRequest } from "./db-owner-protocol";
 import { ownerReadOne, ownerRun } from "./db-owner-sql";
 import { withContentPassWrites } from "./memory-head-owner";
 import { readCuratedMemoryHead, requestMemoryHead, writeMemoryHead, type MemoryHeadRequest } from "./memory-head";
+
+async function settleOwnerMaintenance(path: string): Promise<void> {
+	const db = new Database(path, { readonly: true });
+	const reader: MigrationDb = {
+		exec(sql: string) {
+			db.exec(sql);
+		},
+		prepare(sql: string) {
+			const statement = db.prepare<Record<string, unknown>, unknown[]>(sql);
+			return {
+				get: (...params: unknown[]) => statement.get(...params) ?? undefined,
+				all: (...params: unknown[]) => statement.all(...params),
+				run: (...params: unknown[]) => statement.run(...params),
+			};
+		},
+	};
+	try {
+		const deadline = Date.now() + 10_000;
+		while (FTS_BASES.some((base) => hasPendingFtsAdmissionRepair(reader, base))) {
+			if (Date.now() > deadline) throw new Error("owner FTS maintenance did not settle");
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		}
+	} finally {
+		db.close();
+	}
+}
 
 describe("memory head owner runtime", () => {
 	let root: string;
@@ -118,6 +144,7 @@ describe("memory head owner runtime", () => {
 		rmSync(target);
 		const dbPath = join(root, "memory", "memories.db");
 		const jobs = observeHeadRequests();
+		await settleOwnerMaintenance(dbPath);
 		const writer = new Database(dbPath);
 		const version = writer.query("PRAGMA data_version").get();
 		writer.exec("BEGIN IMMEDIATE");
@@ -164,6 +191,7 @@ describe("memory head owner runtime", () => {
 		mkdirSync(target);
 		expect(await commit("pending-read")).toMatchObject({ code: "PUBLICATION_PENDING" });
 		rmSync(target, { recursive: true });
+		await settleOwnerMaintenance(join(root, "memory", "memories.db"));
 		const db = new Database(join(root, "memory", "memories.db"));
 		const version = db.query("PRAGMA data_version").get();
 		try {
