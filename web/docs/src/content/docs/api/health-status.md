@@ -425,7 +425,7 @@ silent fallback or hard-blocked extraction after boot.
   "bypassedSessions": 1,
   "agentCreatedAt": "2026-02-21T10:00:00.000Z",
   "transcripts": {
-    "capture": { "pending": 0, "processing": 0, "failed": 0, "dead": 0 }
+    "capture": { "pending": 0, "processing": 0, "failed": 0, "dead": 0, "quarantined": 0 }
   },
   "health": { "score": 0.97, "status": "healthy" },
   "update": {
@@ -506,6 +506,8 @@ a provider is connected.
 The retired worker's load/overload telemetry is no longer reported.
 `transcripts.capture` exposes compact durable transcript-capture queue counts;
 use `GET /api/diagnostics/transcripts` for detailed artifact/audit diagnostics.
+`quarantined` counts captures that were running during two consecutive daemon
+crashes. They are not retried until an administrator requeues them.
 Use `GET /api/inference/status` for the shared inference control plane status.
 
 ### GET /api/status/workspace
@@ -649,8 +651,12 @@ shape covers `requeue` (extending `requeueDeadJobs`), `cancel`
 - `action` — one of `requeue`, `cancel`, `prune`.
 - `dryRun` — boolean; defaults to `true` (safe preview).
 - `ids` — optional array of row ids; bypasses filter for max precision.
-- `tables` — optional array containing `memory` (default: `memory`). The
-  historical `summary` target is retired and returns HTTP `410`.
+- `tables` — optional array containing `memory` and/or `capture` (default:
+  `memory`). `capture` applies to `requeue` only: it returns `quarantined`
+  transcript captures to `pending` with a fresh attempt budget and wakes the
+  capture worker. For captures, `olderThanMs` compares the time the capture
+  was quarantined. The historical `summary` target is retired and returns HTTP
+  `410`.
 - `olderThanMs` — only match rows whose `created_at` is older than `now - olderThanMs`.
 - `errorPattern` — optional `LIKE %pattern%` over the `error` column.
 - `retentionMs` — optional override for `prune`'s default 90-day window.

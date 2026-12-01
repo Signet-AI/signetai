@@ -8,6 +8,7 @@ import {
 import { readMemoriesFtsCanonicalRowCount, inheritEmbeddingCompartment } from "@signet/core";
 import type { ReadScope } from "./read-scope";
 import { readableJobPredicate } from "./diagnostics-queue";
+import { type QuarantinedCaptureFilter, requeueQuarantinedCapturesInTx } from "./transcript-capture-owner";
 import { normalizeAndHashContent } from "./content-normalization";
 import type { IntegrityCheckStatus } from "./database-integrity";
 import type { DbAccessor, ReadDb, SyncDbCallSiteToken, WriteDb } from "./db-accessor";
@@ -86,7 +87,7 @@ export interface JobFilterOptions {
 	readonly readScope?: ReadScope;
 	readonly dryRun?: boolean;
 	readonly ids?: readonly string[];
-	readonly tables?: readonly ("memory" | "summary")[];
+	readonly tables?: readonly ("memory" | "summary" | "capture")[];
 	readonly olderThanMs?: number;
 	readonly errorPattern?: string;
 	readonly retentionMs?: number;
@@ -228,7 +229,7 @@ const RETIRED_SUMMARY_REPAIR_MESSAGE =
 
 function rejectRetiredSummaryRepair(
 	action: string,
-	options: { readonly tables?: readonly ("memory" | "summary")[] },
+	options: { readonly tables?: readonly ("memory" | "summary" | "capture")[] },
 ): RepairResult | null {
 	if (!options.tables?.includes("summary")) return null;
 	return { action, success: false, affected: 0, message: RETIRED_SUMMARY_REPAIR_MESSAGE };
@@ -259,6 +260,7 @@ export async function requeueDeadJobs(
 	);
 
 	if (!dryRun) limiter.record(action);
+	const capturesAffected = "capturesAffected" in result ? result.capturesAffected : undefined;
 	logger.info("pipeline", "repair: requeued dead memory jobs", {
 		affected: result.affected,
 		dryRun,
@@ -271,9 +273,14 @@ export async function requeueDeadJobs(
 		action,
 		success: true,
 		affected: dryRun ? 0 : result.affected,
-		message: dryRun
-			? `dry-run: ${result.totalMatching} memory job(s) match requeue filter; preview shows ${result.preview.length}`
-			: `requeued ${result.affected} dead memory job(s) to pending`,
+		message:
+			capturesAffected === undefined
+				? dryRun
+					? `dry-run: ${result.totalMatching} memory job(s) match requeue filter; preview shows ${result.preview.length}`
+					: `requeued ${result.affected} dead memory job(s) to pending`
+				: dryRun
+					? `dry-run: ${result.totalMatching} dead memory job(s) or quarantined transcript capture(s) match requeue filter; preview shows ${result.preview.length}`
+					: `requeued ${result.affected - capturesAffected} dead memory job(s) and ${capturesAffected} quarantined transcript capture(s) to pending`,
 		preview: dryRun ? result.preview : undefined,
 		totalMatching: dryRun ? result.totalMatching : undefined,
 	};
@@ -2934,22 +2941,76 @@ export function requeueDeadJobsInTx(db: WriteDb, ctx: RepairContext, options: Jo
 		? buildDeadRequeueSql(db, "memory_jobs", maxBatch, options)
 		: { sql: "", params: [], ids: [], totalMatching: 0 };
 	const ids = selected.ids;
+	const wantsCapture = options.tables?.includes("capture") === true;
+	const captures = wantsCapture
+		? requeueQuarantinedCapturesInTx(db, quarantinedCaptureFilter(options, dryRun, maxBatch), new Date().toISOString())
+		: { affected: 0, preview: [] as readonly string[], totalMatching: 0 };
+	const totalMatching = selected.totalMatching + captures.totalMatching;
 	if (dryRun) {
 		return {
 			affected: 0,
-			preview: ids.map((row) => row.id).slice(0, PREVIEW_CAP),
-			totalMatching: selected.totalMatching,
+			preview: [...ids.map((row) => row.id), ...captures.preview].slice(0, PREVIEW_CAP),
+			totalMatching,
+			...(wantsCapture ? { capturesAffected: 0 } : {}),
 		};
 	}
-	if (ids.length === 0) return { affected: 0, preview: [] as readonly string[], totalMatching: selected.totalMatching };
+	if (ids.length === 0) {
+		if (captures.affected > 0)
+			writeRepairAudit(
+				db,
+				action,
+				ctx,
+				captures.affected,
+				`requeued ${captures.affected} quarantined transcript capture(s) to pending`,
+			);
+		return {
+			affected: captures.affected,
+			preview: [] as readonly string[],
+			totalMatching,
+			...(wantsCapture ? { capturesAffected: captures.affected } : {}),
+		};
+	}
 	const placeholders = ids.map(() => "?").join(", ");
 	const now = new Date().toISOString();
 	const changed = db
 		.prepare(`UPDATE memory_jobs SET status = 'pending', attempts = 0, updated_at = ? WHERE id IN (${placeholders})`)
 		.run(now, ...ids.map((row) => row.id));
 	const affected = countChanges(changed);
-	writeRepairAudit(db, action, ctx, affected, `requeued ${affected} dead memory job(s) to pending`);
-	return { affected, preview: [] as readonly string[], totalMatching: selected.totalMatching };
+	writeRepairAudit(
+		db,
+		action,
+		ctx,
+		affected + captures.affected,
+		captures.affected > 0
+			? `requeued ${affected} dead memory job(s) and ${captures.affected} quarantined transcript capture(s) to pending`
+			: `requeued ${affected} dead memory job(s) to pending`,
+	);
+	return {
+		affected: affected + captures.affected,
+		preview: [] as readonly string[],
+		totalMatching,
+		...(wantsCapture ? { capturesAffected: captures.affected } : {}),
+	};
+}
+
+function quarantinedCaptureFilter(
+	options: JobFilterOptions,
+	dryRun: boolean,
+	maxBatch: number,
+): QuarantinedCaptureFilter {
+	const reach = options.readScope?.reach;
+	return {
+		dryRun,
+		maxBatch,
+		ids: options.ids,
+		agentId: reach && reach.kind !== "all" ? reach.agentId : undefined,
+		projects: options.readScope?.projects ?? null,
+		olderThan:
+			options.olderThanMs !== undefined && options.olderThanMs > 0
+				? new Date(Date.now() - options.olderThanMs).toISOString()
+				: undefined,
+		errorPattern: options.errorPattern,
+	};
 }
 
 export function cancelObsoleteJobsInTx(db: WriteDb, ctx: RepairContext, options: JobFilterOptions = {}) {

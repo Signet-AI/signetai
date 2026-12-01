@@ -248,6 +248,12 @@ rewritten. There is no summary-worker job or generated session-summary artifact
 in this path. The response includes `transcriptCaptureJobId` when transcript
 capture was queued. Poll `GET /api/hooks/transcript-capture/:jobId?agentId=<agent>`
 until the status is `completed`; the receipt never exposes transcript content.
+The status is `pending`, `processing`, `completed`, `failed` (retrying), `dead`
+(attempts exhausted), or `quarantined`. A quarantined capture was running when
+the daemon was killed or crashed twice in a row. It is not retried
+automatically, its staged transcript is kept, and `error` starts with
+`crashed_daemon`. An administrator retries it with the queue `requeue` action
+and `tables: ["capture"]`.
 
 ### POST /api/hooks/session-end/uploads
 

@@ -10,7 +10,10 @@ export const operatorInputSchema = z
 			.object({
 				dryRun: z.boolean().default(true),
 				ids: z.array(z.string().min(1).max(200)).max(100).optional(),
-				tables: z.array(z.literal("memory")).max(1).optional(),
+				tables: z
+					.array(z.enum(["memory", "capture"]))
+					.max(2)
+					.optional(),
 				olderThanMs: z.number().int().min(0).max(31_536_000_000).optional(),
 				errorPattern: z.string().max(128).optional(),
 				retentionMs: z.number().int().min(0).max(31_536_000_000).optional(),

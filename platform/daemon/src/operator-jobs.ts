@@ -153,6 +153,8 @@ async function startAdmittedOperatorJob(p: Principal, raw: unknown, headerAgent?
 		embedding: cfg.embedding,
 		runtimeId,
 	});
+	if (input.action === "queue.requeue" && !input.options.dryRun)
+		(await import("./transcript-capture-worker")).nudgeTranscriptCaptureWorker(getDbAccessor());
 	if (result.rows.length) {
 		active.add(result.jobId);
 		void runBackfill(actor, result.jobId, result.rows, result.embedding).finally(() => active.delete(result.jobId));

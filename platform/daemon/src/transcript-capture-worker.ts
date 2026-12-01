@@ -11,6 +11,7 @@ import { DbOwnerCancelledError } from "./db-owner-client";
 import { dbOwnerEnqueueTranscriptCapture, dbOwnerCaptureTransition, getDbOwnerForAccessor } from "./db-owner-runtime";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-transcript-uploads";
 export { TranscriptCaptureBacklogFullError } from "./transcript-capture-owner";
+import { CRASH_MARKER_SQL } from "./transcript-capture-owner";
 import { logger } from "./logger";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import { isNoiseSession } from "./session-noise";
@@ -27,7 +28,7 @@ import {
 	type TranscriptSourceFormat,
 } from "./transcript-jsonl";
 
-export type TranscriptCaptureJobStatus = "pending" | "processing" | "completed" | "failed" | "dead";
+export type TranscriptCaptureJobStatus = "pending" | "processing" | "completed" | "failed" | "dead" | "quarantined";
 
 export interface TranscriptCaptureJobInput {
 	readonly agentId: string;
@@ -329,7 +330,8 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 		if (!id) return;
 		db.prepare(
 			`UPDATE transcript_capture_jobs
-			 SET status = 'processing', attempts = attempts + 1, updated_at = ?, error = NULL
+			 SET status = 'processing', attempts = attempts + 1, updated_at = ?,
+			     error = CASE WHEN ${CRASH_MARKER_SQL} THEN error ELSE NULL END
 			 WHERE id = ? AND status IN ('pending', 'failed')`,
 		).run(nowIso(), id);
 		leased = {
@@ -706,27 +708,37 @@ async function runTranscriptCaptureOnceInternal(
 		deferContendedJob(dbAccessor, job.id);
 		return true;
 	};
+	let locked = false;
 	try {
-		return await withTranscriptFileLock(sourceLockPath(basePath, job.agentId, identity), async () => {
-			if (!(await currentJobMatches(dbAccessor, job))) return true;
-			try {
-				const result = await processTranscriptCaptureJob(dbAccessor, basePath, job, signal);
-				contendedJobs.get(dbAccessor)?.delete(job.id);
-				await markDone(dbAccessor, job, result);
-			} catch (error) {
-				if (interruptedBy(signal, error)) {
-					await releaseLease(dbAccessor, job);
-					return false;
+		return await withTranscriptFileLock(
+			sourceLockPath(basePath, job.agentId, identity),
+			async () => {
+				locked = true;
+				if (!(await currentJobMatches(dbAccessor, job))) return true;
+				try {
+					const result = await processTranscriptCaptureJob(dbAccessor, basePath, job, signal);
+					contendedJobs.get(dbAccessor)?.delete(job.id);
+					await markDone(dbAccessor, job, result);
+				} catch (error) {
+					if (interruptedBy(signal, error)) {
+						await releaseLease(dbAccessor, job);
+						return false;
+					}
+					if (lockContended(error)) return await contended();
+					contendedJobs.get(dbAccessor)?.delete(job.id);
+					await markFailed(dbAccessor, job, error);
+					if (error instanceof CanonicalTranscriptMismatchError) return true;
+					throw error;
 				}
-				if (lockContended(error)) return await contended();
-				contendedJobs.get(dbAccessor)?.delete(job.id);
-				await markFailed(dbAccessor, job, error);
-				if (error instanceof CanonicalTranscriptMismatchError) return true;
-				throw error;
-			}
-			return true;
-		});
+				return true;
+			},
+			{ signal },
+		);
 	} catch (error) {
+		if (!locked && interruptedBy(signal, error)) {
+			await releaseLease(dbAccessor, job);
+			return false;
+		}
 		if (error instanceof TranscriptLockTimeoutError) return await contended();
 		throw error;
 	}
@@ -799,6 +811,10 @@ export async function waitForPendingPromptCaptures(
 			settle.cancel();
 		}
 	}
+}
+
+export function nudgeTranscriptCaptureWorker(dbAccessor: DbAccessor): void {
+	activeCaptureWorkers.get(dbAccessor)?.nudge();
 }
 
 export async function runTranscriptCaptureOnce(
@@ -972,6 +988,16 @@ export async function getTranscriptCaptureStatus(
 			return row == null ? EMPTY_TRANSCRIPT_STATUS : projectionRowToSummary(row);
 		},
 		{ siteToken: "db:transcript.capture.status" },
+	);
+}
+export async function countQuarantinedTranscriptCaptures(
+	dbAccessor: DbAccessor,
+	agentId?: string | null,
+): Promise<number> {
+	return await dbOwnerCaptureTransition(
+		await getDbOwnerForAccessor(dbAccessor),
+		{ action: "quarantined", agentId: agentId ?? null },
+		{ operation: "transcript-capture.quarantined", deadlineMs: 2_000 },
 	);
 }
 export async function getTranscriptCaptureJobStatus(

@@ -19,6 +19,7 @@ import {
 	requeueDeadJobs,
 } from "../repair-actions.js";
 import { jsonBody } from "../request-body";
+import { nudgeTranscriptCaptureWorker } from "../transcript-capture-worker.js";
 import { authConfig as daemonAuthConfig, repairLimiter } from "./state.js";
 import { resolveOperationalActor } from "./utils";
 
@@ -53,7 +54,7 @@ function parseRepairBody(body: unknown): {
 	dryRun: boolean;
 	options: {
 		ids?: readonly string[];
-		tables?: readonly ("memory" | "summary")[];
+		tables?: readonly ("memory" | "summary" | "capture")[];
 		olderThanMs?: number;
 		errorPattern?: string;
 		retentionMs?: number;
@@ -70,12 +71,14 @@ function parseRepairBody(body: unknown): {
 	const ids: string[] = Array.isArray(r.ids)
 		? r.ids.filter((v): v is string => typeof v === "string" && v.length > 0)
 		: [];
-	const tables: ("memory" | "summary")[] = Array.isArray(r.tables)
-		? r.tables.filter((v): v is "memory" | "summary" => v === "memory" || v === "summary")
+	const tables: ("memory" | "summary" | "capture")[] = Array.isArray(r.tables)
+		? r.tables.filter(
+				(v): v is "memory" | "summary" | "capture" => v === "memory" || v === "summary" || v === "capture",
+			)
 		: [];
 	const options: {
 		ids?: readonly string[];
-		tables?: readonly ("memory" | "summary")[];
+		tables?: readonly ("memory" | "summary" | "capture")[];
 		olderThanMs?: number;
 		errorPattern?: string;
 		retentionMs?: number;
@@ -168,6 +171,8 @@ export function registerQueueDiagnosticsRoutes(
 			};
 		}
 		if (result.success && !parsed.dryRun) invalidateQueueDiagnosticsCache();
+		if (result.success && !parsed.dryRun && parsed.action === "requeue")
+			nudgeTranscriptCaptureWorker(resolveAccessor());
 		const code = repairHttpStatus(result);
 		return c.json(result, code as 200 | 410 | 429 | 500);
 	});

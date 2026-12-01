@@ -201,7 +201,7 @@ Three repair commands cover the issue's "Suggested fix":
 
 | CLI | HTTP action | Behavior |
 | --- | --- | --- |
-| `signet repair queue requeue [--ids …] [--tables …] [--older-than …] [--error-pattern …] [--apply]` | `requeue` | Reset matching dead rows to `pending`; reuses `requeueDeadJobs` semantics (cooldown + hourly budget). |
+| `signet repair queue requeue [--ids …] [--tables …] [--older-than …] [--error-pattern …] [--apply]` | `requeue` | Reset matching dead rows to `pending`; reuses `requeueDeadJobs` semantics (cooldown + hourly budget). `--tables capture` also returns quarantined transcript captures to `pending`. |
 | `signet repair queue cancel [--tables …] [--older-than 30d] [--apply]` | `cancel` | Copy matching dead/completed rows to `job_cancellations`, flip source `status` to `cancelled`. Audit-preserving. |
 | `signet repair queue prune  [--tables …] [--older-than 90d] [--apply]` | `prune`  | Copy matching terminal rows to `job_archive`, then hard delete. Archive-preserving. 1000-row hard cap per call. |
 
