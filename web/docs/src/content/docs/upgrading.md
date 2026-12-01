@@ -3,50 +3,48 @@ title: "Upgrading"
 description: "Update Signet, preserve workspace state, and verify the running daemon."
 ---
 
-Upgrade the installed Signet distribution through the daemon-aware update commands when they are available:
+## Before updating
+
+1. Run `signet workspace status` and confirm the selected workspace.
+2. Record `signet daemon status --json` and preserve your configuration.
+3. Back up private workspace state with a consistent database snapshot and
+   your normal encrypted backup process. Do not treat Git sync as a complete
+   workspace backup. See [Protection and restore status](/workspace-v2/#protection-and-restore-status).
+
+For a remote deployment, perform installation and lifecycle work on its host.
+For Docker, follow [Self-hosting](/self-hosting/) rather than updating a
+launcher inside a disposable container.
+
+## Check and install
 
 ```bash
-signet update check
-signet update install
 signet update status
-signet update channel
+signet update check --force
+signet update install
 ```
 
-An installed update can require a daemon restart before it is active:
+`check --force` bypasses the cached check. `install` checks again and requests
+installation of the reported newer version. It can report that an update is
+already installed but still needs a restart. Read installation errors before
+retrying; do not delete workspace state to force an update through.
+
+When the CLI reports that a restart is required:
 
 ```bash
 signet daemon restart
-signet daemon status --json
-curl -fsS http://127.0.0.1:3850/health/ready
 ```
 
-## Before updating
-
-1. Record the installed version and daemon status.
-2. Back up the private workspace state using your approved encrypted backup process.
-3. Preserve `agent.yaml` before correcting a configuration migration error.
-4. Do not delete the database, auth secret, or secret store to force an upgrade through.
-
-For the first-party Docker deployment, pull the configured image and recreate the services:
-
-```bash
-cd deploy/docker
-docker compose pull
-docker compose up -d
-```
-
-See [Self-Hosting](/self-hosting/) for the persistent volume and initial auth boundary.
+Native updates validate downloaded binary and component sizes and SHA-256
+hashes against the release manifest. Those comparisons check consistency
+with the manifest, not an independent signature on it.
 
 ## Update channels
 
-Signet has two update channels:
+- `stable` is the default. Update checks try GitHub's latest stable release,
+  then fall back to npm's `latest` tag if no version was obtained.
+- `nightly` checks npm's `next` tag.
 
-- `stable` follows the npm `latest` tag and GitHub's latest release. It is the default.
-- `nightly` follows the npm `next` tag, which is a development prerelease or the newer stable release.
-
-A stable release advances both tags. A development release advances only `next`. Tags move forward in version order, so nightly follows stable when no development build is newer. Stable users never move to a development prerelease.
-
-Show or set the channel:
+Show or change the channel:
 
 ```bash
 signet update channel
@@ -54,7 +52,29 @@ signet update channel nightly
 signet update channel stable
 ```
 
-`latest` and `next` are accepted as aliases for `stable` and `nightly`. The daemon stores the choice in `agent.yaml`:
+`latest` and `next` are accepted aliases for `stable` and `nightly`. Changing
+the channel changes future checks; it does not install a release. Run the
+check and install steps afterward. The installer command only proceeds when
+the check reports a newer version, so switching to stable is not a downgrade
+command.
+
+## Unattended installation
+
+Auto-install is disabled by default. To enable it with a 21600-second check
+interval:
+
+```bash
+signet update enable --interval 21600
+signet update status
+```
+
+The accepted interval range is 300–604800 seconds. To disable auto-install:
+
+```bash
+signet update disable
+```
+
+Settings are persisted in the workspace's `agent.yaml`:
 
 ```yaml
 updates:
@@ -63,56 +83,56 @@ updates:
   channel: stable
 ```
 
-Install a channel directly:
+These are the defaults. Channel, enable, and disable commands warn if the
+settings could not be persisted. Do not assume a change will survive a
+restart when that warning appears.
 
-```bash
-npm install -g signetai
-npm install -g signetai@next
-curl -fsSL https://signetai.sh/install.sh | SIGNET_CHANNEL=nightly bash
-```
-
-On Windows, set `$env:SIGNET_CHANNEL = "nightly"` before running `iwr -useb https://signetai.sh/install.ps1 | iex`.
-
-`SIGNET_RELEASE_TAG`, `SIGNET_VERSION`, and `VERSION` pin an explicit version in the installer.
-
-Native updates check each asset's size and SHA-256 against the release manifest. These checks detect incomplete or corrupted downloads. They do not authenticate the manifest.
-
-## Configuration migration
-
-Current configuration uses the workspace `agent.yaml`, with canonical inference routing for model selection. `memory.synthesis` is retired and rejected by the loader. If an old workspace fails to start after an update:
-
-1. Preserve the exact daemon error.
-2. Make the smallest source-backed change to the named configuration key.
-3. Restart the daemon.
-4. Verify status, readiness, and the affected workflow.
-
-Do not revive removed provider or synthesis configuration just because an old guide mentions it. Use [Inference and routing](/configuration/inference-routing/) for current target and workload bindings.
-
-## After updating
+## Verify the running daemon
 
 ```bash
 signet daemon status --json
-curl -fsS http://127.0.0.1:3850/health/live
-curl -fsS http://127.0.0.1:3850/health/ready
-curl -fsS http://127.0.0.1:3850/api/diagnostics
+signet status
 ```
 
-Then test the feature you depend on: a bounded recall, a provider route, or a remote connector authentication check. A green version command does not prove the daemon's workspace, migration, inference route, or connector are healthy.
+For a local daemon on the default port, also check:
+
+```bash
+curl -fsS http://127.0.0.1:3850/health/live
+curl -fsS http://127.0.0.1:3850/health/ready
+```
+
+Use the configured address and credentials for other deployments. Then test
+a workflow you depend on, such as saving and recalling a memory or reading a
+connected source. A successful installation is not proof that those
+workflows work.
 
 ## Workspace layout upgrade
 
-The first time a v2-aware daemon starts on a v1 workspace, it upgrades the
-layout in place under the same workspace root before it opens the database. Do
-not copy, move, or delete workspace directories by hand. If the upgrade cannot
-proceed safely, the daemon leaves the workspace on v1, starts normally, and
-reports the reason in `signet status` (`workspaceLayout.upgrade`); fix the cause
-and restart to retry. A workspace whose daemon is still running under an older
-release is upgraded after that daemon stops. After the upgrade, do not run an
-older release that predates layout support against the workspace. See
-[Workspace v2](/workspace-v2/) for the paths that move.
+A v2-aware daemon attempts an in-place upgrade of an eligible v1 workspace
+before opening its database. The workspace root stays the same. See
+[Workspace v2](/workspace-v2/#upgrade-a-v1-workspace) for moved paths and path
+overrides.
+
+A safely blocked upgrade leaves the daemon on v1 and reports the reason in
+`signet status` and `GET /api/status` under `workspaceLayout.upgrade`. Fix the
+reported cause and restart to retry. An interrupted upgrade that cannot be
+verified, or a failed rollback of file moves, prevents startup instead. Do
+not delete `.workspace-layout-upgrade.json` to bypass that failure.
 
 ## Rollback and incident handling
 
-If a release fails after a verified backup, stop the daemon, preserve logs and the workspace, and follow the deployment mechanism's rollback procedure. Restore private state only from a known-good backup. File deletion is not a migration strategy.
+The CLI has no `signet update rollback` command. Switching channels does not
+restore workspace data or reverse a layout upgrade.
 
-Related: [Daemon](/daemon/), [Diagnostics](/diagnostics/), [Configuration](/configuration/).
+If an update fails, preserve logs, configuration, and the workspace. Stop the
+daemon before restoring private state from a known-good backup. Use your
+installation method to select a compatible release; do not run a binary that
+predates workspace v2 support against an upgraded workspace. Do not rename
+the database or change the layout version by hand to make an older binary
+start.
+
+For a configuration error, preserve `agent.yaml` and the exact error before
+making a change. Use [Configuration](/configuration/) and
+[Inference and routing](/configuration/inference-routing/) for current keys.
+
+Previous: [Operate your installation](/getting-started/operate/). Next: [Workspace v2](/workspace-v2/).

@@ -3,244 +3,135 @@ title: "Connect sources and import documents"
 description: "Use the Signet Dashboard to connect read-only sources or import local files."
 ---
 
-The Dashboard has two ways to bring outside knowledge into Signet:
+Connect an external corpus when it should stay in its original system. Import
+a document when you want Signet to retain an original and index its content.
 
-- Connect a source when another system remains the canonical home of the
-  knowledge. Examples include an Obsidian vault, a GitHub repository, or a
-  Discord guild.
-- Import files when you want Signet to create a durable, read-only source
-  artifact from one or more documents.
-
-Both paths preserve provenance. Signet indexes source-owned artifacts and
-searchable chunks in its own database. It does not write back to an Obsidian
-vault, GitHub, or Discord, and imported uploads are not retained as raw upload
-bytes.
-
-For the complete source model and CLI/API options, see [Sources](/sources/)
-and [Documents and sources API](/api/documents-sources/).
-
-## Open Sources in the Dashboard
-
-Start the daemon, then open the Dashboard:
+## Open the source controls
 
 ```bash
-signet daemon start
 signet dashboard
 ```
 
-You can also open `http://localhost:3850` directly while the daemon is running.
-Choose **Sources** in the left navigation. The page shows aggregate artifact,
-chunk, and indexed counts, followed by **Import files**, **Connect a source**,
-and cards for existing sources.
+On **Home**, expand **Sources**, then choose **Connect a source**. The
+**Add a source** dialog groups **Files**, **Web page**, and **Agent transcripts**
+under **Import**, and **Obsidian**, **GitHub**, **Notion**, and **Discord** under
+**Connect**.
 
-![Dark-mode Dashboard Sources page with Import files and Connect a source entry cards and read-only source cards](/screenshots/sources-page-dark.png)
+## Connect an external source
 
-The screenshots in this guide use the Dashboard's controlled demo build. The
-layout and controls are the current Dashboard UI, while the visible source
-names and paths are demo-safe values.
+1. Select a connector in **Add a source**.
+2. Fill in its required fields. **Name** is optional.
+3. Choose **Connect & index**.
+4. Expand the source's row on Home to inspect its index job and diagnostics.
 
-## Connect a read-only source
+The forms accept:
 
-1. On **Sources**, choose **Connect a source**.
-2. Select **Obsidian**, **GitHub**, or **Discord**.
-3. Fill in the fields for the selected connector.
-4. Choose **Connect & index**.
-5. Return to the source card and watch the index job and health state.
+- **Obsidian**: an absolute **Vault path** on the daemon's machine. You can
+  type the path or try **Browse folders**.
+- **GitHub**: a **Repository** in `owner/repo` or `owner/*` form, and an
+  optional **Token secret**.
+- **Notion**: a **Token secret** for an internal integration. Share the pages
+  you want indexed with that integration.
+- **Discord**: a 17–20 digit **Guild ID** and a required **Token secret**.
 
-![Dark-mode Connect a source dialog with the Obsidian, GitHub, and Discord connector choices](/screenshots/sources-connect-dialog-dark.png)
+Enter secret names, not raw tokens. Store the credential first, for example:
 
-### Obsidian
+```bash
+signet secret put GITHUB_TOKEN
+```
 
-The current Dashboard form asks for:
+The form submits only the target, optional name, and applicable secret
+reference. It does not expose connector filters or item limits. See
+[Sources](/sources/) and [Documents and sources API](/api/documents-sources/)
+for configuration beyond these forms.
 
-- **Vault path**: an absolute path to an existing directory. **Browse folders**
-  can use a native picker in the desktop app. In browser/dev mode, the daemon
-  picker is best-effort and may be unavailable.
-- **Name**: an optional display name.
-
-The Dashboard form does not currently expose exclude globs. Use the CLI or
-HTTP API reference when you need additional ignore patterns. Signet adds its
-standard exclusions for Obsidian internals, trash, Hermes metadata, and hidden
-files. The vault itself remains untouched.
-
-### GitHub
-
-The current Dashboard form asks for:
-
-- **Repository**: `owner/repo` or `owner/*`.
-- **Name**: an optional display name.
-- **Token ref**: optional for the default public REST-fetchable resources, and
-  required for discussions. Enter the name of a Signet secret or external
-  secret reference, never the token value.
-
-Without a token reference, GitHub defaults to issues, pull requests, and
-selected Markdown docs. With a token reference, discussions can be included by
-using the API or source configuration reference. The current Dashboard form
-uses the connector defaults; it does not expose resource type, state, label,
-doc-path, or item-cap fields.
-
-### Discord
-
-The current Dashboard form asks for:
-
-- **Guild ID**: a 17–20 digit Discord snowflake.
-- **Name**: an optional display name.
-- **Token ref**: required for this Dashboard path. Enter a Signet secret name,
-  such as `DISCORD_BOT_TOKEN`, or another supported secret reference. Do not
-  paste a raw bot token.
-
-The current Dashboard form submits the default Discord REST configuration. It
-does not expose channel filters, message limits, attachment options, date
-bounds, gateway tailing, or desktop-cache mode. Use the [Sources](/sources/)
-and [Documents and sources API](/api/documents-sources/) references for those
-advanced configurations.
-
-### After connecting
-
-Connectors return immediately with an index job queued in the background. A
-source card can show:
-
-- `queued…` while the job waits;
-- a percentage and the path currently being scanned while it runs;
-- `indexed N` after completion; or
-- `error` if the job failed.
-
-The card also reports `Healthy`, `Degraded`, `Unhealthy`, or `Empty`. A
-successful connection is not the same as a healthy completed index, so wait for
-the job state and inspect the card's health indicator.
+A successful connection queues indexing; it does not mean indexing has
+finished. The source row can show `queued…`, a running percentage and path,
+`indexed N`, or `error`. Check diagnostics as well as job progress.
 
 ## Import local documents
 
-1. On **Sources**, choose **Import files**.
-2. Choose **Choose one or more files** to upload through the browser, or choose
-   **Choose from desktop** to ask a local desktop daemon for native file paths.
-3. Select the duplicate policy.
+1. Open **Connect a source** and select **Files**.
+2. Choose **Choose one or more files** for a browser upload, or
+   **Choose from desktop** for local filesystem paths.
+3. Select a policy under **If a content hash already exists**.
 4. Choose **Import & index**.
-5. Read the per-file result in the dialog, then close it and refresh the Sources
-   view if needed.
+5. Read the per-file results. Use **Retry failed imports** when available.
 
-![Dark-mode Import files dialog showing browser upload, desktop picker, and duplicate handling](/screenshots/sources-import-dialog-dark.png)
+Browser uploads send bytes to `POST /api/sources/import`. Filesystem-path
+imports require an admin-authorized loopback connection; the paths refer to
+the daemon's machine. For a remote daemon, use browser uploads.
 
-The browser path sends file bytes as a multipart upload. The desktop path sends
-filesystem paths only to a loopback daemon, which reads them locally. A remote
-Dashboard must use browser uploads; it cannot ask a remote daemon to read a
-path from your computer.
+The browser file chooser lists `.txt`, `.md`, `.markdown`, `.json`, `.html`,
+`.htm`, `.csv`, `.doc`, `.docx`, `.docm`, `.odt`, `.rtf`, `.pdf`, `.ppt`, `.pptx`,
+`.ppsx`, `.odp`, `.epub`, `.xls`, `.xlsx`, `.xlsm`, and `.ods`. The document
+import API also accepts `.text`. Office, PDF, and e-book conversion can fail;
+read the per-file error rather than assuming every selected file was indexed.
 
-The importer accepts:
+### Limits and failures
 
-- text and Markdown: `.txt`, `.text`, `.md`, `.markdown`;
-- `.json`, `.html`, `.htm`, and `.csv`;
-- AnyDoc-backed documents: `.doc`, `.docx`, `.docm`, `.odt`, `.rtf`, `.pdf`,
-  `.ppt`, `.pptx`, `.ppsx`, `.odp`, `.epub`, `.xls`, `.xlsx`, `.xlsm`, and
-  `.ods`.
+- At most 25 files per request.
+- At most 25 MiB per file.
+- At most 100 MiB of file bytes per batch. Normalized representations also
+  have size limits.
 
-The safety bounds are 25 files per request, 25 MiB per file, and 100 MiB per
-batch. Empty, unsupported, malformed, or over-limit files fail individually.
-A mixed batch can therefore import some files while reporting failures for the
-rest.
+Too many files or an oversized batch rejects the request with HTTP `413`.
+Empty, unsupported, malformed, or individually oversized files can fail
+separately. A mixed result returns HTTP `207` with per-file outcomes.
 
-![Dark-mode Import files dialog with a controlled demo Markdown fixture selected](/screenshots/sources-import-selected-dark.png)
+Signet retains admitted original bytes under the workspace's managed import
+storage, normally `data/imports/`. It indexes normalized representations in
+the database. Admission is not proof of successful conversion or indexing.
 
 ### Duplicate handling
 
-The **If a content hash already exists** menu has three choices:
+The document importer compares normalized content hashes within the owning
+agent's imported sources:
 
-- **Skip duplicate**: keep the existing imported source.
-- **Replace and re-index**: index the new normalized content and retire the
-  replaced imported source.
-- **Import as a new source**: keep both imports as separate sources.
+- **Skip duplicate** (`skip`, the default): reuse an indexed import when its
+  stored outcome is available.
+- **Replace and re-index** (`replace`): index a new source, then mark the
+  matching old import unsupported and remove its configuration.
+- **Import as a new source** (`reimport`): create a separate imported source.
 
-The comparison uses normalized content hashes, not only filenames. The dialog
-reports `indexed`, `duplicate`, or a concrete failure for each file. While the
-request is active it shows `Importing N files…`; the importer does not expose a
-separate long-running progress bar. After a successful response, the Sources
-page shows the imported source as a compact card with its kind, source root,
-health, artifact/chunk/indexed counts, and last-indexed time.
+There is an earlier admission check: identical bytes with the same filename
+reuse the admission record. If that record is already imported or duplicate,
+the request returns it before applying the selected duplicate policy. Changing
+the menu alone therefore does not force a second import of that exact upload.
 
-Imported representations are source-backed:
+## Add a web page or transcript export
 
-- JSON keeps a structured canonical representation plus a searchable projection.
-- CSV remains one table artifact and also gets bounded row-range search chunks.
-- Office, presentation, spreadsheet, PDF, and e-book formats become a Markdown
-  projection through AnyDoc.
-- Each result keeps the original filename, normalized format, content hash, and
-  converter/projection metadata as provenance.
+- Select **Web page**, enter a public HTTP or HTTPS URL, and choose
+  **Add & index**. The connection queues a source index job.
+- Select **Agent transcripts**, choose Signet export JSONL files, select the
+  **Target agent**, and choose **Import & index**. The dialog creates a job,
+  uploads the files, and requests that the job start. A job ID is not a
+  completed import.
 
-Source-backed recall is available after indexing. Semantic graph refinement is
-queued asynchronously as a hygiene Dreaming attention; it does not change the
-canonical imported artifact.
+JSONL transcript files use `/api/sources/imports`, not the document-upload
+route. The document limits and duplicate behavior above describe **Files**,
+not the transcript job API.
 
 ## Inspect, refresh, and remove
 
-Use the source card as the first operational view:
+Expand a source row to see its root, artifact/chunk/indexed counts, last index
+time, and job progress. Home polls sources every 30 seconds and refreshes
+after successful source actions.
 
-- The health label and failure count show the latest source diagnostics.
-- The progress strip shows the current connector index job.
-- **Re-index** submits the source configuration again and queues a fresh job.
-- **Snapshot** downloads a source-owned JSON snapshot. Discord Desktop local
-  `@me` artifacts are excluded by default.
-- **Remove** asks for confirmation, then removes the source configuration and
-  purges Signet-owned source artifacts, graph rows, and source chunk embeddings.
+- **Re-index** resubmits an Obsidian, web, GitHub, Notion, or Discord source.
+  Imported documents are not supported by this dashboard action.
+- **Snapshot** downloads a JSON source snapshot. It is not a full workspace
+  backup.
+- **Remove** asks for confirmation and requests source removal. The daemon
+  can report pending deletion or cleanup, so a request is not always a
+  completed purge.
 
-Removing a source never deletes or modifies the original source files. For
-import replacement/removal, derived provenance remains marked unsupported and
-is queued for hygiene review rather than being silently erased.
+For endpoint-level diagnostics, use `GET /api/sources` and
+`GET /api/sources/:sourceId/health`. See the
+[API reference](/api/documents-sources/) for authentication and response details.
 
-The Dashboard refreshes the source list every 30 seconds. Use the browser
-refresh or navigate away and back when you need an immediate list refresh.
-For endpoint-level diagnostics, use `GET /api/sources/:sourceId/health` and the
-[HTTP API reference](/api/documents-sources/).
+If a native picker is unavailable, upload through the browser or type the
+vault path. If the daemon is unreachable, follow
+[Operate your installation](/getting-started/operate/).
 
-## Troubleshooting
-
-### The Dashboard says the daemon is unavailable
-
-Check the daemon and its health endpoint:
-
-```bash
-signet daemon status
-curl -fsS http://localhost:3850/health
-```
-
-Start or restart it if needed:
-
-```bash
-signet daemon start
-signet daemon restart
-```
-
-If the Dashboard was opened on a non-default port, use the URL matching your
-`SIGNET_PORT` setting.
-
-### The folder or file picker does not open
-
-Native pickers are local-only and best-effort. The directory picker can return
-`501` when no supported OS picker is installed. For imports, use browser upload
-with **Choose one or more files**. For a source path, paste an absolute path
-into the Obsidian field and confirm that the directory exists on the daemon's
-machine.
-
-### An import is already present
-
-Choose **Skip duplicate** to keep the existing source, **Replace and re-index**
-to retire it and index the new normalized content, or **Import as a new source**
-to keep both. A duplicate is based on normalized content, so renaming the same
-content does not make it new under the skip policy.
-
-### Indexing is not progressing
-
-Check the source card's progress strip and health label, then choose
-**Re-index** once the current job has settled. If the card reports an error,
-inspect the source health endpoint and daemon logs:
-
-```bash
-curl -fsS http://localhost:3850/api/sources
-curl -fsS http://localhost:3850/api/sources/<source-id>/health
-signet daemon logs -n 100
-```
-
-For Discord or GitHub, verify the referenced secret exists and that the
-connector's access is sufficient. For an imported file, read the per-file error
-in the import dialog; unsupported formats, empty content, conversion failures,
-and file-size limits are reported there instead of being hidden by successful
-files in the same batch.
+Previous: [Set up Signet](/getting-started/setup/). Next: [Connect a harness](/harnesses/).

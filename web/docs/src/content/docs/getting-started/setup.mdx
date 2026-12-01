@@ -3,296 +3,149 @@ title: "Set up Signet"
 description: "Create a workspace and walk through onboarding: identity, agents, model, sources, and search."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
-import HairlineFigure from "~/components/HairlineFigure.astro";
-import Screenshot from "~/components/Screenshot.astro";
-import Fields from "~/components/Fields.astro";
-import identityLight from "~/assets/screenshots/setup/identity-light.png";
-import identityDark from "~/assets/screenshots/setup/identity-dark.png";
-import harnessesLight from "~/assets/screenshots/setup/harnesses-light.png";
-import harnessesDark from "~/assets/screenshots/setup/harnesses-dark.png";
-import connectionLight from "~/assets/screenshots/setup/connection-light.png";
-import connectionDark from "~/assets/screenshots/setup/connection-dark.png";
-import sourcesLight from "~/assets/screenshots/setup/sources-light.png";
-import sourcesDark from "~/assets/screenshots/setup/sources-dark.png";
-import searchLight from "~/assets/screenshots/setup/search-light.png";
-import searchDark from "~/assets/screenshots/setup/search-dark.png";
-import memoryLight from "~/assets/screenshots/setup/first-memory-light.png";
-import memoryDark from "~/assets/screenshots/setup/first-memory-dark.png";
-import summaryLight from "~/assets/screenshots/setup/summary-light.png";
-import summaryDark from "~/assets/screenshots/setup/summary-dark.png";
+Use dashboard onboarding to name an agent, connect a harness, and choose model and search providers. For automation, use [Headless setup](#headless-setup).
 
-<HairlineFigure figure="exploded" label="An app window taken apart into four stacked layers.">
+## Open onboarding
 
-`signet setup` creates your workspace, starts the daemon, and opens onboarding: nine screens that name your agent, connect the tools you use, and choose how memory runs.
-
-Run it again whenever you want to change those choices. It picks up your current settings and resets nothing.
-
-</HairlineFigure>
-
-## Run setup
+After [installing the CLI](/getting-started/install/), run this in an interactive terminal:
 
 ```bash
 signet setup
 ```
 
-```text
-  Workspace: /Users/you/.agents
-  Continue setup: http://127.0.0.1:3850/#setup
-  Connect your provider, select a memory model, and test the connection.
+Without a workspace override, setup uses `~/.agents`. To choose another directory:
+
+```bash
+signet setup --path ~/signet-workspace
 ```
 
-Setup needs an interactive terminal. On a new workspace it creates:
+For a new workspace, setup writes `agent.yaml`, creates the workspace layout and database file, and starts the daemon. The new layout uses `data/signet.db` for the database, `transcripts/` for transcripts, and `runtime/` for runtime state.
 
-- `agent.yaml`, the workspace configuration
-- `data/signet.db`, the memory database
-- folders for files, transcripts, skills, and secrets, plus a `.gitignore`
+The default local address is `http://127.0.0.1:3850`. Setup prints a URL ending in `/#setup`. It tries the desktop app for the selected desktop workspace, with a browser fallback; other workspaces open in the browser. If neither opens, paste the printed URL yourself.
 
-Then it starts the daemon on `127.0.0.1:3850` and opens onboarding in the desktop app if it is installed, otherwise in your browser. If nothing opens, paste the printed URL. `signet configure` opens the same flow.
+If you have not answered the usage-data question, the CLI asks before opening onboarding. The default answer is no. `SIGNET_TELEMETRY_OPTOUT=1` suppresses that question.
 
-A new workspace starts with these defaults. Onboarding changes them.
+A fresh dashboard setup starts with identity management off, embeddings disabled, and Dreaming enabled. Dreaming still needs a working model connection and enabled memory controls before it can process evidence.
 
-| Setting | Default |
-|---|---|
-| Identity files | Off. Your harnesses keep their own instructions. |
-| Search | Keyword only. No embedding model. |
-| Dreaming | On. It waits until a model provider is connected. |
-| Telemetry | Off. |
+## Complete onboarding
 
-## Onboarding
-
-Onboarding is a full-page view in the dashboard. Three screens shape how Signet works: **Identity**, **Harnesses**, and **Connection**. The rest are optional or informational, except **First memory**, which proves the loop works.
-
-| | Screen | You |
-|---|---|---|
-| 1 | Welcome | Read and continue. |
-| 2 | How it works | Read and continue. |
-| 3 | [Identity](#identity) | Name your agent. Required. |
-| 4 | [Harnesses](#harnesses) | Pick the agents you use. |
-| 5 | [Connection](#connection) | Connect a model, or set it up later. |
-| 6 | [Sources](#sources) | Import notes or files. Optional. |
-| 7 | [Search](#search) | Choose keyword or semantic search. |
-| 8 | [First memory](#first-memory) | Save one memory and recall it. Required. |
-| 9 | [Summary](#summary) | Review and open Signet. |
+The flow is **Welcome → How it works → Identity → Harnesses → Connection → Sources → Search → First memory → Usage data → Summary**. **Usage data** is skipped if you already answered or opted out through the environment.
 
 ### Identity
 
-<Screenshot light={identityLight} dark={identityDark} alt="The Identity screen with Agent name, Your name, and Identity preset fields." />
+Enter an agent name, up to 80 characters. **Your name** is optional.
 
-<Fields>
+Leave **Keep identity in my existing tools** selected to keep Signet from managing identity files. To manage them in Signet, choose **Minimal**, **Hermes**, **OpenClaw**, or **Custom**, then review the selected files in the editor before saving.
 
-- `Agent name` **required**
-
-  Your agent's display name, up to 80 characters. It appears in the dashboard and in identity file templates.
-
-- `Your name` optional
-
-  Fills the name lines in `USER.md` and `AGENTS.md` when Signet manages identity files.
-
-- `Identity preset` default: Keep identity in my existing tools
-
-  Whether Signet writes and injects identity files, and which ones.
-
-</Fields>
-
-Keep the default if your harness already has the instructions you want. Choose a preset to let Signet manage identity files across every connected agent. Each file opens in an editor before you save.
-
-| Preset | Files Signet writes |
-|---|---|
-| Keep identity in my existing tools | None |
-| Minimal · instructions only | `AGENTS.md` |
-| Hermes · personality + instructions | `SOUL.md`, `AGENTS.md` |
-| OpenClaw · full identity | `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `HEARTBEAT.md`, `BOOTSTRAP.md` |
-| Custom · choose your files | The files you check |
-
-Identity files never change the memory database or recall.
+Minimal configures `AGENTS.md` for startup. Hermes configures `SOUL.md` and `AGENTS.md`. OpenClaw includes a larger startup set and special heartbeat and bootstrap files. Custom lets you select files. See [Workspace and identity](/configuration/workspace-identity/) for the identity configuration.
 
 ### Harnesses
 
-<Screenshot light={harnessesLight} dark={harnessesDark} alt="The Harnesses screen with Claude Code selected among eleven agents." />
+Select the tools you use, then choose **Connect agents**. Connections are installed on the machine running the daemon. Continuing with none selected skips installation. Deselecting a previously connected tool does not uninstall its integration.
 
-Select every agent you use: Claude Code, Codex, Hermes Agent, OpenCode, OpenClaw, Gemini, pi, Oh My Pi, Kimi, Muse Code, or ForgeCode. **Connect agents** installs each agent's Signet integration on the machine running the daemon. You can skip this screen and run [`signet connect`](/harnesses/) later.
+Start new harness sessions after connecting. You can also connect from the CLI:
 
-- Agents only pick up the hooks in sessions started after connecting.
-- Deselecting an agent here does not disconnect it.
-- OpenClaw needs its plugin package first. If it is missing, run `signet setup --non-interactive --harness openclaw`, then retry.
-- Hermes profiles other than the default connect from the terminal: `signet connect hermes --profile <name>`.
+```bash
+signet connect claude-code
+```
+
+For a named Hermes profile, use `signet connect hermes --profile <name>`. See [Connect a harness](/harnesses/) for harness-specific requirements.
+
+If OpenClaw reports a missing Signet plugin package, install it through the CLI on the daemon's machine, then retry:
+
+```bash
+signet setup --non-interactive --harness openclaw
+```
 
 ### Connection
 
-<Screenshot light={connectionLight} dark={connectionDark} alt="The Connection screen with ChatGPT, Anthropic, and Local model options, a provider list, and the Dreaming switch." />
+Choose a provider from the available catalog. Use sign-in where offered, or save the provider's API key. For **Local model**, enter an OpenAI-compatible endpoint and a model name. This screen accepts only loopback hosts (`127.0.0.1`, `localhost`, or `[::1]`) for that option; its initial endpoint is `http://127.0.0.1:1234/v1`.
 
-Signet uses a model to extract memories from your sessions and to run Dreaming. Choose one:
+Select **Test and enable memory**. Signet saves the model route, sends a short test prompt, enables the memory pipeline, and attempts to restart it. If paused, frozen, or shadow-mode controls prevent activation, review the reported error and the controls in Settings.
 
-- **ChatGPT / Codex** or **Anthropic (Claude)**: sign in with your subscription.
-- **Local model**: an OpenAI-compatible server on this machine, such as Ollama or LM Studio. The address must be a loopback address; the default is `http://127.0.0.1:1234/v1`.
-- **Use another provider**: any provider in the catalog. Providers that support sign-in use it; the rest take an API key, which Signet stores as a secret.
+The **Dreaming** switch saves its setting when toggled. Dreaming uses evidence to maintain structured knowledge; there is no separate per-memory extraction worker.
 
-Then pick a memory model and select **Test and enable memory**. Signet saves the configuration, sends the model a short test prompt, and starts automatic memory processing. If memory processing is frozen or in shadow mode in Settings, enabling stops and tells you to review those controls.
-
-**Dreaming** is on by default and saves as soon as you toggle it.
-
-**Set up later** skips the connection. Saving and recalling memories still work, but `signet status` and Home show **Memory is paused until you connect a provider**. Connect one later under **Settings → Inference**. Dreaming stops waiting within about 30 seconds and runs once there is enough to process.
+Choose **Set up later** to continue without a model connection. Saving memories and keyword search still work. Connect a provider later under **Settings → Inference**.
 
 ### Sources
 
-<Screenshot light={sourcesLight} dark={sourcesDark} alt="The Sources screen with Obsidian, Agent transcripts, and Files and documents options." />
-
-Bring in context you already have. Each option is optional and you can add more than one.
-
-- **Obsidian** connects a vault by its absolute path and indexes it.
-- **Agent transcripts** imports conversation exports into an agent. See [transcript imports](/sources/#agent-transcript-imports).
-- **Files and documents** imports reference material.
-
-Imports keep running after you continue. Follow their progress, errors, and retries under **Sources**.
+Optionally connect an Obsidian vault or import agent transcripts, files, or documents. Source paths refer to the daemon's machine. Continuing does not require adding a source. See [Connect sources and import documents](/getting-started/connect-sources/) for the individual workflows.
 
 ### Search
 
-<Screenshot light={searchLight} dark={searchDark} alt="The Search screen with Keyword search only selected." />
+Keep **Keyword search only** to search without embeddings, or choose **Built-in**, **Ollama**, **llama.cpp**, or **OpenAI**. Hosted embeddings send text to the selected provider.
 
-Keyword search finds memories that share words with your query. An embedding model also finds memories by meaning.
+Save the search settings to continue. The availability check can report that settings were saved while the provider or index is not yet ready. Changing the embedding model rebuilds the search index, not the original memories. You can change these settings later under **Settings → Inference**.
 
-| Option | Model | Runs |
-|---|---|---|
-| Built-in | `nomic-embed-text-v1.5` | On this machine. Recommended. The first use is slower while the model loads. |
-| Ollama | `nomic-embed-text` | Your Ollama server, `http://localhost:11434` |
-| llama.cpp | `nomic-embed-text-v1.5` | Your llama.cpp server, `http://localhost:8080` |
-| OpenAI | `text-embedding-3-small` | OpenAI, with an API key stored as a secret |
-| Keyword search only | None | Default |
-
-**Keep current settings** continues without changes. Change this later under **Settings → Inference → Embeddings**; switching models rebuilds the search index and leaves your memories intact.
+The dashboard offers llama.cpp embeddings, but the headless setup validator accepts only `native`, `ollama`, `openai`, and `none`.
 
 ### First memory
 
-<Screenshot light={memoryLight} dark={memoryDark} alt="The First memory screen after saving and recalling a memory about answer style." />
+Write a memory of up to 240 characters. **Remember this** saves it as a private memory for the active agent. **Recall it** searches for that saved memory. Continue when it is found; if indexing is not ready, retry shortly. The save request uses an idempotency key so retries can reuse the same request.
 
-Write one thing your agents should know, up to 240 characters. **Remember this** saves it as a private memory for your agent, and **Recall it** searches for it. You continue once recall finds it. Retrying never saves it twice.
+### Usage data and summary
 
-### Summary
+If **Usage data** appears, choose whether to send anonymous usage data. At **Summary**, review the result and select **Open Signet**.
 
-<Screenshot light={summaryLight} dark={summaryDark} alt="The Summary screen listing the agent, connected tools, background memory, search, sources, and first memory." />
+## Reopen setup
 
-The summary shows what onboarding configured and which checks ran. **Open Signet** goes to Home. Start a new session in a connected agent and ask what it knows about you.
+On an already configured workspace, `signet setup` starts or checks the daemon and reopens onboarding with the current configuration. Saved choices are not rolled back when you leave the flow. The browser remembers your place but restores no later than **Connection**, so the model test must run again.
 
-## Run setup again
-
-`signet setup` on an existing workspace starts the daemon and reopens onboarding with your current settings filled in. It does not reset anything.
-
-- Onboarding remembers your place in this browser, up to the Connection screen. The connection test always runs again.
-- The saved place includes your draft first memory but never credentials.
-- Leaving before the summary asks for confirmation. Settings you already saved stay saved.
-- Passing configuration flags to an existing workspace requires `--non-interactive`.
+Passing configuration flags to an existing workspace requires `--non-interactive`, but that mode does not apply every fresh-install flag to an existing installation. In particular, use the dashboard to change an existing agent's name, providers, or remote URL.
 
 ## Headless setup
 
-For servers and scripts, run setup without prompts. These flags apply to a new workspace.
+Use this on a new workspace when no interactive terminal or browser is available:
 
 ```bash
 signet setup --non-interactive \
+  --path ~/signet-workspace \
   --name "My Agent" \
+  --identity-mode off \
+  --network-mode localhost \
   --harness claude-code \
   --embedding-provider native \
   --extraction-provider none
 ```
 
-`--extraction-provider none` leaves the model connection for later under **Settings → Inference**. Headless setup also starts the daemon and, with built-in embeddings, loads the model.
+This configures the Claude Code connector, starts a local daemon, and attempts to warm the built-in embedding model. Warmup can fail independently of workspace creation; read any warnings. `--extraction-provider none` leaves the inference route unconfigured, not all background maintenance disabled. Fresh setup enables Dreaming by default, but it waits for an available model route.
 
-<Fields>
+The explicit identity and provider flags avoid relying on detected defaults. Unlike fresh dashboard onboarding, headless setup defaults to managed identity and, for a local deployment, native embeddings. It can select an inference provider from detected tools if you omit `--extraction-provider`.
 
-- `--non-interactive`
+Useful options for a fresh installation:
 
-  Apply flags without prompts. Also works without a terminal.
+- `--identity-mode managed --identity-preset minimal` configures managed identity. Presets are `minimal`, `hermes`, `openclaw`, and `custom`.
+- `--harness` is repeatable and accepts comma-separated values. Supported IDs are `claude-code`, `codex`, `forge`, `gemini`, `hermes-agent`, `kimi`, `muse-code`, `oh-my-pi`, `openclaw`, `opencode`, and `pi`.
+- `--embedding-provider` accepts `native`, `ollama`, `openai`, or `none`.
+- `--extraction-provider` accepts `acpx`, `claude-code`, `codex`, `llama-cpp`, `ollama`, `opencode`, `openrouter`, `openai-compatible`, or `none`. Despite the flag's name, it configures the inference route used by background work. Use `--extraction-model` to choose the model and `--extraction-endpoint` for the `openai-compatible` provider's HTTP(S) endpoint.
+- `--deployment-type local|vps|server` adjusts inferred provider defaults. Explicit provider flags take precedence.
+- `--create-local-backup` creates a local snapshot when setup requires protection for an OpenClaw-linked workspace without a remote origin.
+- `--open-dashboard` opens the dashboard after setup.
 
-- `-p, --path` path
-
-  Workspace directory. Defaults to `~/.agents`.
-
-- `--name`, `--description` text · default My Agent, Personal AI assistant
-
-  The agent's display name and description.
-
-- `--harness` id · repeatable
-
-  `claude-code`, `codex`, `hermes-agent`, `opencode`, `openclaw`, `gemini`, `pi`, `oh-my-pi`, `kimi`, `muse-code`, or `forge`.
-
-- `--identity-mode` managed, off · default managed
-
-  Headless setup manages identity files by default. Pass `off` to match interactive setup.
-
-- `--identity-preset` minimal, hermes, openclaw, custom · default minimal
-
-  Which identity files to write when managed.
-
-- `--embedding-provider` native, ollama, openai, none · default native
-
-  Search model. `--embedding-model` overrides the model where the provider allows it.
-
-- `--extraction-provider` provider · default detected
-
-  Model for memory extraction: `claude-code`, `codex`, `opencode`, `ollama`, `llama-cpp`, `openrouter`, `openai-compatible`, `acpx`, or `none`. `--extraction-model` and `--extraction-endpoint` refine it.
-
-- `--obsidian-source` path[::name] · repeatable
-
-  Connect an Obsidian vault.
-
-- `--agent` name:policy[:group] · repeatable
-
-  Create additional agents. Policy is `isolated`, `shared`, or `group`.
-
-- `--remote-url` origin
-
-  Use a daemon on another machine. See [Remote daemon](#remote-daemon).
-
-- `--network-mode` localhost, tailscale · default localhost
-
-  Where the daemon listens.
-
-- `--enable-dreaming`
-
-  Turn Dreaming on. New workspaces have it on already.
-
-- `--skip-git`
-
-  Skip initializing Git and committing the new workspace.
-
-- `--open-dashboard`
-
-  Open the dashboard when setup finishes.
-
-</Fields>
-
-The [CLI reference](/cli/getting-started/#signet-setup) lists every flag.
+Run `signet setup --help` for all flags, or read [Install and configure](/cli/getting-started/).
 
 ### Setup plans
 
-A plan is the full set of setup choices as JSON. It suits provisioning tools that already know every answer.
+A setup plan supplies the full configuration as JSON. Get its schema, prepare a plan that matches it, then apply it:
 
 ```bash
-signet setup --non-interactive --name "My Agent" --harness claude-code --dry-run > plan.json
-signet setup --file plan.json
+signet setup --schema > setup.schema.json
+signet setup --path ~/signet-workspace --file plan.json
 ```
 
-- `--dry-run` prints the resolved plan for a new workspace without applying it.
-- `--file` and `--json` apply a plan, and only to a new workspace.
-- `--schema` prints the plan's JSON Schema.
+`--json` accepts an inline plan instead of a file. Plans apply only to a new workspace. Do not redirect a flags-based `--dry-run` directly into `plan.json`: that path prints status text before the JSON and can initialize Git in an existing directory. It is not a clean, side-effect-free plan export.
 
 ## Remote daemon
 
-`--remote-url https://signet.example.com` points the workspace at a daemon on another machine instead of starting one locally. The value is a bare origin, with no path or credentials.
+For a new client workspace, add `--remote-url https://signet.example.com` to headless setup. The URL must be a bare HTTP(S) origin without a path, query, fragment, or credentials. Setup records it under `daemon.url` and does not start a local daemon or verify the remote connection on that fresh headless path.
 
-- Interactive setup requires the remote daemon to respond before it opens onboarding.
-- Headless setup records the URL without checking it.
-- Harnesses connected from onboarding and Obsidian paths refer to the daemon's machine. To connect an agent on your own machine, run `signet connect` there.
+This flag does not deploy or secure the remote server. Follow [Self-hosting](/self-hosting/) and [Remote connectors](/remote-connectors/) for server access and connector authentication. Dashboard connector installs and source paths act on the daemon's machine; run `signet connect` on the client machine to configure its harness.
 
-## If something goes wrong
+## Troubleshooting
 
-| Symptom | Fix |
-|---|---|
-| `signet setup is interactive and requires a TTY` | Run it in a terminal, or use [headless setup](#headless-setup). |
-| `Use --non-interactive to apply configuration flags to an existing workspace` | Add `--non-interactive`, or run `signet setup` alone and change settings in onboarding. |
-| `Another workspace is running at this address` | Stop the other daemon, or select its workspace. |
-| `Signet is not ready` | Run `signet doctor`, then retry setup. |
-| Onboarding did not open | Open `http://127.0.0.1:3850/#setup`. |
-| `Could not load the daemon or provider catalog` | Check `signet status`, then select **Retry**. |
-| `OpenClaw needs its Signet plugin package` | Run `signet setup --non-interactive --harness openclaw`, then retry. |
-| `Memory is still paused, frozen, or in shadow mode` | Review memory controls in **Settings**, then test again. |
+- **TTY required:** use an interactive terminal or [headless setup](#headless-setup).
+- **Another workspace is running at this address:** select the intended workspace before continuing. Do not initialize a second one at that address.
+- **Could not start Signet** or **Signet is not ready:** run `signet doctor`. Setup preserves the workspace so you can diagnose it.
+- **Could not load the daemon or provider catalog:** check `signet status`, then choose **Retry**.
+
+Continue with [Your first session](/getting-started/first-session/) or [Diagnostics](/diagnostics/).

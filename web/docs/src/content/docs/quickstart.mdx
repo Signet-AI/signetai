@@ -3,226 +3,70 @@ title: "Quickstart"
 description: "Install Signet, connect an agent, and see it remember something."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
-import HairlineFigure from "~/components/HairlineFigure.astro";
-import SequenceDiagram from "~/components/SequenceDiagram.astro";
+Save a memory, find it again, and connect Claude Code to Signet. This tutorial uses npm and a new local workspace. You need Node.js, npm, and Claude Code installed. For native installers or another harness, see [Install](/getting-started/install/) and [Connect a harness](/harnesses/).
 
-<HairlineFigure figure="terminal" label="A terminal window drawn in thin lines.">
-
-This guide takes you from nothing to an agent that remembers you across sessions. It takes about five minutes.
-
-You need macOS, Linux, or Windows x64, and an agent harness such as Claude Code, Codex, or OpenCode.
-
-</HairlineFigure>
-
-## 1. Install
-
-<Tabs syncKey="os">
-<TabItem label="macOS, Linux">
-
-```bash
-curl -fsSL https://signetai.sh/install.sh | bash
-```
-
-The installer downloads a native binary for your platform, checks its SHA-256, and places it at `~/.local/bin/signet`. It does not need Node or Bun.
-
-</TabItem>
-<TabItem label="Windows">
-
-```powershell
-iwr -useb https://signetai.sh/install.ps1 | iex
-```
-
-The installer places `signet.exe` in `%LOCALAPPDATA%\Programs\Signet` and adds it to your user `PATH`. Open a new PowerShell window afterward.
-
-</TabItem>
-<TabItem label="npm">
+## 1. Install the CLI
 
 ```bash
 npm install -g signetai
-```
-
-The package is a small launcher that runs the native binary for your platform.
-
-</TabItem>
-</Tabs>
-
-### Nightly builds
-
-Nightly builds come from `main` automatically. They get fixes and features first and can break. Install one instead of stable with:
-
-<Tabs syncKey="os">
-<TabItem label="macOS, Linux">
-
-```bash
-curl -fsSL https://signetai.sh/install.sh | SIGNET_CHANNEL=nightly bash
-```
-
-</TabItem>
-<TabItem label="Windows">
-
-```powershell
-$env:SIGNET_CHANNEL = "nightly"; iwr -useb https://signetai.sh/install.ps1 | iex
-```
-
-</TabItem>
-<TabItem label="npm">
-
-```bash
-npm install -g signetai@next
-```
-
-</TabItem>
-</Tabs>
-
-The installer does not change where updates come from. After [step 2](#2-create-a-workspace), keep updates on nightly with:
-
-```bash
-signet update channel nightly
-```
-
-Run `signet update channel stable` to go back.
-
-### Check the install
-
-Check that your shell can find it:
-
-```bash
 signet --version
 ```
 
-If you see `signet: command not found`, add `~/.local/bin` to your `PATH`. When the installer runs through a pipe, it cannot edit your shell profile for you, so it prints the commands for your shell instead. They look like this:
+The package launches the native Signet binary for your platform.
 
-```bash
-# zsh; use ~/.bash_profile for bash
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
-export PATH="$HOME/.local/bin:$PATH"
-```
+## 2. Open setup
 
-Your agent's hooks call `signet` from `PATH` too, so fix this now rather than later.
-
-## 2. Create a workspace
+Run this in an interactive terminal:
 
 ```bash
 signet setup
 ```
 
-```text
-  Workspace: /Users/you/.agents
-  Continue setup: http://127.0.0.1:3850/#setup
-  Connect your provider, select a memory model, and test the connection.
-```
-
-Setup creates a workspace at `~/.agents`, starts the Signet daemon on `127.0.0.1:3850`, and opens onboarding. If you installed the desktop app, onboarding opens there; otherwise it opens in your browser. If nothing opens, paste the URL yourself.
+With no workspace override, setup creates `~/.agents`, starts the local daemon, and prints the onboarding URL. If the terminal asks about usage data, accept the default no. The default onboarding URL is `http://127.0.0.1:3850/#setup`. If onboarding does not open, paste the printed URL into your browser.
 
 ## 3. Finish onboarding
 
-Onboarding is nine short screens. Three of them decide how Signet works for you.
+For this first run, use keyword search without a model connection:
 
-| Screen | What to do |
-|---|---|
-| Identity | Name your agent. This is required. |
-| Harnesses | Select the agents you use, such as Claude Code. Signet installs their hooks. |
-| Connection | Sign in to a model provider, or point at a local model, then **Test and enable memory**. |
+1. Continue through **Welcome** and **How it works**.
+2. In **Identity**, name your agent. Leave **Keep identity in my existing tools** selected.
+3. In **Harnesses**, select **Claude Code** and choose **Connect agents**.
+4. In **Connection**, choose **Set up later**.
+5. Continue past **Sources** without adding anything.
+6. In **Search**, keep **Keyword search only** and save the settings.
+7. In **First memory**, enter `Use Bun for this project`. Choose **Remember this**, then **Recall it**, then **Continue**.
+8. If **Usage data** appears, make your choice. At **Summary**, select **Open Signet**.
 
-The other screens are optional. **Sources** imports an Obsidian vault, transcripts, or files. **Search** keeps keyword search by default; pick an embedding provider for semantic recall. **First memory** saves one memory to prove the loop works.
+You have saved and found a memory without an inference or embedding provider. To enable Dreaming later, connect and test a model under **Settings → Inference**. See [Set up Signet](/getting-started/setup/) for the other choices.
 
-No provider yet? Choose **Set up later**. Saving and recalling memories still works. Memory processing pauses until you connect a provider under **Settings → Inference**, and Dreaming starts on its own once you do.
-
-## 4. Check that it is running
+## 4. Check from the terminal
 
 ```bash
 signet status
+signet recall "Bun"
 ```
 
-```text
-  Status
-  ● Daemon running v0.237.1
-    Dashboard: http://127.0.0.1:3850
-  ✓ agent.yaml
-  ✓ database
-  Memories: 1
-  Path: /Users/you/.agents
-```
+Check that status reports the daemon running and that recall includes `Use Bun for this project`. Use the word `Bun` because this workspace uses keyword search, not semantic search.
 
-A `○ Daemon stopped` line means the daemon is not running; start it with `signet daemon start`.
-
-## 5. Save and recall a memory
+You can also save memories from the CLI:
 
 ```bash
-signet remember "Use Bun for this project" --tags project,tooling
+signet remember "Use TypeScript for new scripts" --tags project,tooling
+signet recall "TypeScript"
 ```
 
-```text
-✔ Saved memory: 3f9c1e0a-6b2d-4c8e-9f71-2a5d8b0e4c13 (no embedding)
-  Tags: project,tooling
-```
+The save result may say `(no embedding)` while embeddings are disabled.
 
-`(no embedding)` is expected with keyword search. Add `--critical` to pin a memory.
+## 5. Start a Claude Code session
 
-```bash
-signet recall "which package manager should this project use"
-```
+Start a new Claude Code session after connecting it, and ask it to search Signet for the project's package manager. Claude Code can answer with the `signet_recall` MCP tool, which searches the same memory as `signet recall`.
 
-```text wrap
-Found 1 memory (keyword).
+Signet also injects memory on its own. At session start it adds your identity and working memory. On each prompt it runs recall only when the prompt names a person or project that Dreaming has already recorded, so a new keyword-only workspace gets little automatic context until Dreaming runs.
 
-Primary matches:
-- [64%] id: 3f9c1e0a-6b2d-4c8e-9f71-2a5d8b0e4c13; Use Bun for this project (fact, keyword, 2026-10-08, by user)
-```
-
-## 6. See it in your agent
-
-Start a new session in the agent you connected and ask what it knows about the project. Sessions that were already open do not have the hooks.
-
-Skipped the Harnesses screen? Connect one from the terminal:
-
-```bash
-signet connect claude-code
-```
-
-Here is what the connector does on each session:
-
-<SequenceDiagram
-	title="An agent session with Signet connected. The hooks run the signet CLI, which asks the daemon."
-	participants={[
-		{ id: "agent", label: "Agent", sub: "Claude Code" },
-		{ id: "hook", label: "signet hook", sub: "from PATH" },
-		{ id: "daemon", label: "Daemon", sub: "127.0.0.1:3850" },
-	]}
-	steps={[
-		{ from: "agent", to: "hook", label: "SessionStart" },
-		{ from: "hook", to: "daemon", label: "session-start" },
-		{ from: "daemon", to: "hook", label: "working memory", reply: true },
-		{ from: "hook", to: "agent", label: "inject context", reply: true },
-		{ frame: "each prompt", steps: [
-			{ from: "agent", to: "hook", label: "UserPromptSubmit" },
-			{ from: "hook", to: "daemon", label: "user-prompt-submit" },
-			{ from: "daemon", to: "hook", label: "related context", reply: true },
-			{ from: "hook", to: "agent", label: "inject context", reply: true },
-		] },
-		{ from: "agent", to: "hook", label: "SessionEnd" },
-		{ from: "hook", to: "daemon", label: "session-end" },
-		{ note: "store transcript · queue summary", over: ["daemon"] },
-	]}
-/>
-
-## If something goes wrong
-
-| Symptom | Fix |
-|---|---|
-| `signet: command not found` | Add `~/.local/bin` to `PATH`, as in [step 1](#1-install). |
-| Onboarding did not open | Open `http://127.0.0.1:3850/#setup`. |
-| `Daemon is not running` | Run `signet daemon start`. |
-| `Memory is paused until you connect a provider` | Connect a provider under **Settings → Inference** in the dashboard. |
-| `Another workspace is running at this address` | Stop the other daemon, or run setup against its workspace. |
-| `Could not start Signet` | Run `signet doctor`. |
-| The agent remembers nothing | Start a new session, confirm `signet status` shows the daemon running, and check that `signet` is on `PATH`. |
+If setup or recall fails, run `signet doctor` and follow [Diagnostics](/diagnostics/).
 
 ## Next steps
 
-- [Set up Signet](/getting-started/setup/): scripted setup, identity presets, and remote daemons.
-- [Your first session](/getting-started/first-session/): memory, secrets, and skills in daily use.
-- [Connect a harness](/harnesses/): every supported agent and what its connector installs.
-- [Memory and recall](/memory/): how recall ranks and what it returns.
-- [CLI reference](/cli/): every command and flag.
+- [Your first session](/getting-started/first-session/): save, tag, and recall memories from the CLI.
+- [Set up Signet](/getting-started/setup/): model connections and headless setup.
+- [Memory and recall](/memory/): search behavior and memory controls.

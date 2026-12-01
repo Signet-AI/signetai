@@ -110,7 +110,7 @@ No callback receives a database handle. No synchronous SQLite symbol is exported
 
 ## Session transcript writes
 
-Async transcript upserts and live appends submit `session_transcript_write` on the foreground write lane. The payload carries the resolved agent, exact session key, transcript text, project, and an optional `append` flag; it never carries a callback or an abort signal. The owner calls the canonical `writeSessionTranscriptRow` inside one transaction, including the existing-content read and trailing-text deduplication for appends. The result is `written`, `skipped`, or `conflict`. Cancellation stays on the client, and an unavailable owner never falls back to a daemon-side write.
+Async transcript upserts and live appends submit `session_transcript_write` on the foreground write lane. The payload carries the resolved agent, exact session key, transcript text, project, and an optional `append` flag; it never carries a callback or an abort signal. The owner calls the canonical `writeSessionTranscriptRow` inside one transaction, including the existing-content read and, for appends, concatenation of the new text. The writer does not deduplicate text; live hooks deduplicate structured records before they request an append. The result is `written`, `skipped`, or `conflict`. Cancellation stays on the client, and an unavailable owner never falls back to a daemon-side write.
 
 ## FTS and Dreaming maintenance
 

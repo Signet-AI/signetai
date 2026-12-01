@@ -14,7 +14,7 @@ Hooks are HTTP endpoints exposed by the Signet [Daemon](/daemon/). Harnesses cal
 | Hook | When | Purpose |
 |------|------|---------|
 | `session-start` | New session begins | Inject the Signet capability prefix, bounded identity/working memory, and Session Continuity previews |
-| `user-prompt-submit` | Before each user turn | Inject compact current-view context only when the prompt mentions a known entity or active entity alias, and provide a separate dynamic clock signal |
+| `user-prompt-submit` | Before each user turn | Run memory recall when the prompt names a known person or project, inject qualifying results once per session context epoch, and provide a separate dynamic clock signal |
 | `stop` | Agent finishes a turn | Append the turn's final assistant reply to the live transcript |
 | `notifications` | Any declared compatible harness hook | Inject unread cross-agent messages without running recall or transcript side effects |
 | `session-end` | Session finishes | Persist transcript lineage and queue session summary |
