@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ShippedPackage, shippedArtifacts, shippedPackagesDir } from "./shipped-packages";
+import { satisfies } from "semver";
 
 const severities = ["low", "moderate", "high", "critical"] as const;
 type Severity = (typeof severities)[number];
@@ -132,10 +133,7 @@ function parseAdvisories(body: unknown): Map<string, Advisory[]> {
 }
 
 export function affects(version: string, range: string): boolean {
-	const prerelease = /^(\d+\.\d+\.\d+)-/.exec(version);
-	if (prerelease === null) return Bun.semver.satisfies(version, range);
-	const sets = range.split("||").map((set) => `${set.trim()} >=${prerelease[1]}-0`);
-	return Bun.semver.satisfies(version, sets.join(" || "));
+	return satisfies(version, range, { includePrerelease: true, loose: true });
 }
 
 export function findingsFor(packages: readonly ShippedPackage[], advisories: Map<string, Advisory[]>): Finding[] {

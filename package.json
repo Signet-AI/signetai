@@ -89,10 +89,12 @@
 		"@opencode-ai/plugin": "^1.18.13",
 		"@signet/sdk": "workspace:*",
 		"@types/node": "^24.5.2",
+		"@types/semver": "^7.8.0",
 		"bun-types": "1.4.2",
 		"esbuild": "^0.28.1",
 		"hono": "^4.13.22",
 		"node-gyp": "^12.4.0",
+		"semver": "^7.7.4",
 		"turbo": "^2.9.14",
 		"typescript": "^5.7.0",
 		"yaml": "^2.9.0"
