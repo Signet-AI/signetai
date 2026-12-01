@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Advisory, buildSbom, fetchAdvisories, findingsFor, sbomMismatches, sbomPackages } from "./sbom";
+import { type Advisory, affects, buildSbom, fetchAdvisories, findingsFor, sbomMismatches, sbomPackages } from "./sbom";
 import {
 	packageRoot,
 	packagesFromFiles,
@@ -314,6 +314,18 @@ describe("sbom verify", () => {
 });
 
 describe("advisory audit", () => {
+	test("matches prerelease installs against advisory ranges the way npm audit does", () => {
+		expect(affects("1.5.0-beta.1", "<2.0.0")).toBe(true);
+		expect(affects("1.5.0-beta.1", ">=1.0.0 <2.0.0")).toBe(true);
+		expect(affects("1.5.0-beta.1", "<1.0.0 || >=1.4.0 <1.6.0")).toBe(true);
+		expect(affects("2.0.0-rc.1", "<2.0.0")).toBe(true);
+		expect(affects("1.5.0-beta.1", ">=1.5.0")).toBe(false);
+		expect(affects("2.1.0-rc.1", "<2.0.0")).toBe(false);
+		expect(affects("1.5.0-beta.1", "<1.0.0 || >=3.0.0")).toBe(false);
+		expect(affects("1.5.0", "<2.0.0")).toBe(true);
+		expect(affects("2.0.0", "<2.0.0")).toBe(false);
+	});
+
 	test("flags the bundled fast-uri from #2294 and clears the fixed release", () => {
 		const advisories = new Map([["fast-uri", fastUriAdvisories]]);
 		const vulnerable = findingsFor([{ name: "fast-uri", version: "3.1.5" }], advisories);
