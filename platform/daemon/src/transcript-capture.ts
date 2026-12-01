@@ -1,7 +1,7 @@
 import { stripInternalMemoryContext } from "@signet/core";
 import { randomUUID } from "node:crypto";
 import { getDbAccessor } from "./db-accessor";
-import { enqueueTranscriptCaptureJob } from "./transcript-capture-worker";
+import { enqueueTranscriptCaptureJob, scheduleLiveSessionIndex } from "./transcript-capture-worker";
 import { captureTranscriptOwned, type TranscriptCaptureInput } from "./session-transcript-lifecycle";
 import type { WriteAuthor } from "./auth/audit-owner";
 import { ensureCanonicalTranscriptHistory } from "./session-transcripts";
@@ -128,7 +128,7 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 }): Promise<boolean> {
 	const capturedAt = new Date().toISOString();
 	await ensureCanonicalTranscriptHistory(params.basePath, params.agentId);
-	return captureTranscriptOwned({
+	const appended = await captureTranscriptOwned({
 		kind: "turns",
 		input: {
 			basePath: params.basePath,
@@ -139,11 +139,13 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 			capturedAt,
 			sourceFormat: "live",
 			projection: params.author
-				? { author: params.author, transcript: formatLiveAssistantTranscript(params.message), index: false }
+				? { author: params.author, transcript: formatLiveAssistantTranscript(params.message) }
 				: undefined,
 			turns: [{ role: "assistant", content: stripInternalMemoryContext(params.message) }],
 		},
 	});
+	if (params.author) scheduleLiveSessionIndex(getDbAccessor());
+	return appended;
 }
 
 export function formatLiveAssistantTranscript(message: string): string {

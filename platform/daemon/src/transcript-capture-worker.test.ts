@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
+import { DbOwnerCancelledError, DbOwnerDeadlineError } from "./db-owner-client";
 import { getDbOwnerForAccessor } from "./db-owner-runtime";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "./memory-lineage";
 import { requeueDeadJobsInTx } from "./repair-actions";
@@ -215,6 +216,338 @@ describe("transcript capture worker", () => {
 			]);
 		} finally {
 			resetPressureState();
+			await worker.stop();
+		}
+	});
+
+	const holdTranscriptIndex = async () => {
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const original = owner.submit.bind(owner);
+		const gates: Array<{ readonly open: () => void }> = [];
+		let held = true;
+		const submit = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = original(request, options);
+			if (!held || request.kind !== "source_artifact_upsert") return handle;
+			let open = (): void => undefined;
+			let fail = (_error: unknown): void => undefined;
+			const gate = new Promise<void>((resolve, reject) => {
+				open = resolve;
+				fail = reject;
+			});
+			gates.push({ open });
+			return {
+				...handle,
+				result: gate.then(() => handle.result),
+				cancel: () => {
+					handle.cancel();
+					fail(new DbOwnerCancelledError(handle.job.id));
+				},
+			};
+		});
+		return {
+			indexing: () => gates.length > 0,
+			release: () => {
+				held = false;
+				for (const gate of gates) gate.open();
+				submit.mockRestore();
+			},
+		};
+	};
+	const liveArtifact = (sessionKey: string) =>
+		getDbAccessor().withReadDb((db) =>
+			db
+				.prepare("SELECT content FROM memory_artifacts WHERE source_kind = 'transcript' AND session_key = ?")
+				.get(sessionKey),
+		) as { content: string } | null;
+	const storedTranscript = (sessionKey: string) =>
+		getDbAccessor().withReadDb((db) =>
+			db
+				.prepare("SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+				.get("agent-a", sessionKey),
+		) as { content: string } | null;
+	const liveJob = (id: string) =>
+		getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT status, attempts, error, source_format FROM transcript_capture_jobs WHERE id = ?").get(id),
+		) as { status: string; attempts: number; error: string | null; source_format: string | null } | null;
+	const reply = (sessionKey: string) =>
+		appendCanonicalLiveAssistantTurn({
+			basePath: dir,
+			author: { userId: null, credential: "local" },
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey,
+			project: "/repo",
+			message: `Reply in ${sessionKey}.`,
+		});
+
+	const liveIndexId = (sessionKey: string) =>
+		`tcj_${createHash("sha256").update(`agent-a\0live-index:${sessionKey}`).digest("hex").slice(0, 32)}`;
+	const ownerRequests = async () => {
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = spyOn(owner, "submit");
+		const count = (kind: string) => submit.mock.calls.filter(([request]) => request.kind === kind).length;
+		const turnAdmissions = () =>
+			submit.mock.calls.filter(
+				([request]) => request.kind === "session_transcript_capture" && request.input.kind === "turns",
+			).length;
+		return { count, turnAdmissions, restore: () => submit.mockRestore() };
+	};
+	const prompt = (sessionKey: string, userMessage: string) =>
+		enqueueLivePromptCapture({
+			author: { userId: null, credential: "local" },
+			basePath: dir,
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey,
+			project: "/repo",
+			userMessage,
+		});
+	const waitFor = async (done: () => boolean, ms: number) => {
+		const until = Date.now() + ms;
+		while (!done() && Date.now() < until) await Bun.sleep(10);
+		return done();
+	};
+	const ageLiveIndex = (sessionKey: string) =>
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"UPDATE transcript_capture_jobs SET updated_at = '2020-01-01T00:00:00.000Z', created_at = '2020-01-01T00:00:00.000Z' WHERE id = ?",
+			).run(liveIndexId(sessionKey));
+		});
+
+	it("a prompt commits its turn without indexing and the session is indexed once after it goes idle", async () => {
+		const requests = await ownerRequests();
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			const id = await prompt("idle-index", "The turn is searchable after the session idles.");
+			if (!id) throw new Error("Prompt evidence was not admitted");
+			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "idle-index");
+			expect(await waitFor(() => liveJob(id) === null, 5_000)).toBe(true);
+			expect(requests.count("source_artifact_upsert")).toBe(0);
+			expect(liveJob(liveIndexId("idle-index"))).toMatchObject({ status: "pending", attempts: 0 });
+			await reply("idle-index");
+			expect(promptThenReply("idle-index")).toEqual([
+				["user", "The turn is searchable after the session idles."],
+				["assistant", "Reply in idle-index."],
+			]);
+			const expected = "User: The turn is searchable after the session idles.\nAssistant: Reply in idle-index.";
+			expect(liveArtifact("idle-index")).toBeNull();
+			expect(await waitFor(() => liveArtifact("idle-index")?.content === expected, 8_000)).toBe(true);
+			expect(await waitFor(() => liveJob(liveIndexId("idle-index")) === null, 2_000)).toBe(true);
+			expect(storedTranscript("idle-index")).toEqual({ content: expected });
+			expect(requests.count("source_artifact_upsert")).toBe(1);
+		} finally {
+			requests.restore();
+			await worker.stop();
+		}
+	}, 20_000);
+
+	it("a prompt turn and its stop each pass one transcript admission", async () => {
+		const id = await prompt("one-admission", "Admitted once under the lock.");
+		if (!id) throw new Error("Prompt evidence was not admitted");
+		const requests = await ownerRequests();
+		try {
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(requests.turnAdmissions()).toBe(1);
+			await reply("one-admission");
+			expect(requests.turnAdmissions()).toBe(2);
+		} finally {
+			requests.restore();
+		}
+		expect(promptThenReply("one-admission")).toEqual([
+			["user", "Admitted once under the lock."],
+			["assistant", "Reply in one-admission."],
+		]);
+	});
+
+	it("a pending live index survives a restart and the restarted worker indexes it", async () => {
+		const id = await prompt("restart-index", "Indexed by the next daemon.");
+		if (!id) throw new Error("Prompt evidence was not admitted");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		await reply("restart-index");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
+		expect(liveArtifact("restart-index")).toBeNull();
+		await closeDbAccessor();
+		initDbAccessor(join(dir, "memory/memories.db"));
+		expect(liveJob(liveIndexId("restart-index"))).toMatchObject({ status: "pending", attempts: 0 });
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			const expected = "User: Indexed by the next daemon.\nAssistant: Reply in restart-index.";
+			expect(await waitFor(() => liveArtifact("restart-index")?.content === expected, 8_000)).toBe(true);
+			expect(await waitFor(() => liveJob(liveIndexId("restart-index")) === null, 2_000)).toBe(true);
+		} finally {
+			await worker.stop();
+		}
+	}, 20_000);
+
+	it("a live index interrupted by shutdown and crashes is re-queued, quarantined, and completes once", async () => {
+		const id = await prompt("index-crash", "Committed before the crash.");
+		if (!id) throw new Error("Prompt evidence was not admitted");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		await reply("index-crash");
+		ageLiveIndex("index-crash");
+		const indexId = liveIndexId("index-crash");
+		const index = await holdTranscriptIndex();
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			expect(await waitFor(index.indexing, 5_000)).toBe(true);
+			expect(liveJob(indexId)?.status).toBe("processing");
+		} finally {
+			const started = performance.now();
+			await worker.stop();
+			expect(performance.now() - started).toBeLessThan(2_000);
+		}
+		expect(liveJob(indexId)).toMatchObject({ status: "pending", attempts: 0, error: null });
+		const crashAndBoot = () =>
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
+				).run(indexId);
+				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
+			});
+		crashAndBoot();
+		expect(liveJob(indexId)).toMatchObject({ status: "failed", attempts: 1 });
+		expect(liveJob(indexId)?.error).toStartWith("crashed_daemon (1/2)");
+		await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "index-crash");
+		crashAndBoot();
+		expect(liveJob(indexId)).toMatchObject({ status: "quarantined", attempts: 2 });
+		await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "index-crash");
+		index.release();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
+		const ctx = { reason: "test", actor: "operator", actorType: "operator" as const };
+		expect(getDbAccessor().withWriteTx((db) => requeueDeadJobsInTx(db, ctx, { tables: ["capture"] }))).toMatchObject({
+			affected: 1,
+		});
+		ageLiveIndex("index-crash");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(liveJob(indexId)).toBeNull();
+		expect(promptThenReply("index-crash")).toEqual([
+			["user", "Committed before the crash."],
+			["assistant", "Reply in index-crash."],
+		]);
+		const expected = "User: Committed before the crash.\nAssistant: Reply in index-crash.";
+		expect(storedTranscript("index-crash")).toEqual({ content: expected });
+		expect(liveArtifact("index-crash")).toEqual({ content: expected });
+	});
+
+	it("a turn that commits while its session is indexing is indexed by a second pass", async () => {
+		const id = await prompt("index-race", "First question.");
+		if (!id) throw new Error("Prompt evidence was not admitted");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		ageLiveIndex("index-race");
+		const index = await holdTranscriptIndex();
+		const indexing = runTranscriptCaptureOnce(getDbAccessor(), dir);
+		expect(await waitFor(index.indexing, 5_000)).toBe(true);
+		await reply("index-race");
+		index.release();
+		expect(await indexing).toBe(true);
+		expect(liveJob(liveIndexId("index-race"))).toMatchObject({ status: "pending", attempts: 0 });
+		ageLiveIndex("index-race");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(liveJob(liveIndexId("index-race"))).toBeNull();
+		expect(liveArtifact("index-race")).toEqual({ content: "User: First question.\nAssistant: Reply in index-race." });
+	});
+
+	it("live indexes of one session key under two agents stay with their own agent", async () => {
+		const target = (agentId: string) => ({
+			author: { userId: null, credential: "local" },
+			basePath: dir,
+			agentId,
+			harness: "codex",
+			sessionKey: "shared-key",
+			project: "/repo",
+		});
+		for (const agentId of ["agent-a", "agent-b"]) {
+			expect(
+				await enqueueLivePromptCapture({ ...target(agentId), userMessage: `Only ${agentId} asked this.` }),
+			).toBeString();
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			await appendCanonicalLiveAssistantTurn({ ...target(agentId), message: `Only ${agentId} heard this.` });
+		}
+		const rows = () =>
+			getDbAccessor().withReadDb((db) =>
+				db
+					.prepare(
+						"SELECT agent_id, session_key, status FROM transcript_capture_jobs WHERE source_identity = 'live-index:shared-key' ORDER BY agent_id",
+					)
+					.all(),
+			);
+		expect(rows()).toEqual([
+			{ agent_id: "agent-a", session_key: "shared-key", status: "pending" },
+			{ agent_id: "agent-b", session_key: "shared-key", status: "pending" },
+		]);
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"UPDATE transcript_capture_jobs SET updated_at = '2020-01-01T00:00:00.000Z', created_at = '2020-01-01T00:00:00.000Z' WHERE source_identity = 'live-index:shared-key'",
+			).run();
+		});
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(rows()).toEqual([]);
+		const artifacts = getDbAccessor().withReadDb((db) =>
+			db
+				.prepare(
+					"SELECT agent_id, content FROM memory_artifacts WHERE source_kind = 'transcript' AND session_key = 'shared-key' ORDER BY agent_id",
+				)
+				.all(),
+		);
+		expect(artifacts).toEqual([
+			{ agent_id: "agent-a", content: "User: Only agent-a asked this.\nAssistant: Only agent-a heard this." },
+			{ agent_id: "agent-b", content: "User: Only agent-b asked this.\nAssistant: Only agent-b heard this." },
+		]);
+	});
+
+	it("a session-end capture that indexes the session supersedes its pending live index", async () => {
+		const id = await prompt("ended-live", "Asked before the session ended.");
+		if (!id) throw new Error("Prompt evidence was not admitted");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		await reply("ended-live");
+		expect(liveJob(liveIndexId("ended-live"))?.status).toBe("pending");
+		await Bun.sleep(5);
+		const end = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: "ended-live",
+			sessionId: "ended-live",
+			project: "/repo",
+			transcript: "User: Asked before the session ended.\nAssistant: Reply in ended-live.",
+			basePath: dir,
+			capturedAt: new Date().toISOString(),
+			endedAt: new Date().toISOString(),
+		});
+		if (!end) throw new Error("expected session-end capture");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect((await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", end))?.status).toBe("completed");
+		expect(liveJob(liveIndexId("ended-live"))).toBeNull();
+		expect(liveArtifact("ended-live")?.content).toContain("Reply in ended-live.");
+	});
+
+	it("a barrier woken near its deadline keeps time for its final owner check", async () => {
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const original = owner.submit.bind(owner);
+		let checks = 0;
+		const submit = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = original(request, options);
+			if (request.kind !== "transcript_capture_transition" || request.input.action !== "session-pending") return handle;
+			void handle.result.catch(() => undefined);
+			checks++;
+			const latency = checks === 1 ? options.deadlineMs - 30 : 100;
+			return {
+				...handle,
+				result: new Promise((resolve, reject) => {
+					if (options.deadlineMs < latency)
+						setTimeout(() => reject(new DbOwnerDeadlineError(handle.job.id)), options.deadlineMs);
+					else setTimeout(() => resolve(1), latency);
+				}),
+			};
+		});
+		try {
+			await expect(waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "late-wake")).rejects.toMatchObject({
+				code: "transcript_capture_queue_deadline",
+			});
+			expect(checks).toBeGreaterThanOrEqual(2);
+		} finally {
+			submit.mockRestore();
 			await worker.stop();
 		}
 	});

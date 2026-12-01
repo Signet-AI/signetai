@@ -772,7 +772,11 @@ Claude Code uses file-based hooks in `~/.claude/settings.json`. The hooks call t
 ```
 
 The `Stop` hook records the reply that ends each turn; see
-[Claude Code](/harnesses/claude-code/).
+[Claude Code](/harnesses/claude-code/). Live turns are indexed for search once
+the session is idle: about two seconds after a recorded reply, 30 seconds after
+a prompt without one, and at most 60 seconds after the first unindexed turn of
+a busy session. Session end indexes the session too, so search can lag the
+newest turns by that interval.
 
 Claude Code reads a hook `timeout` in seconds. The session-start and
 prompt-submit daemon wait budgets are in milliseconds:

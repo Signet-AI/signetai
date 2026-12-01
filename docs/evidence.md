@@ -126,3 +126,23 @@ A capture attempt stopped by our own stop signal releases its lease back to `pen
 A row still `processing` at boot had no clean release, so the daemon was killed or crashed while it ran. Recovery charges that attempt and records the consecutive crash count in `error` as `crashed_daemon (n/2)`. The count lives in `error` rather than a column to avoid a migration. Leases, clean releases and new source generations preserve the marker; a completion or a real failure overwrites it. The second consecutive crash, or a crash on the last allowed attempt, sets `quarantined`. Never retry a quarantined row automatically: without the bound, a capture that kills the daemon crash-loops it for every harness. `quarantined` is outside every lease, upload settlement and retention path, so its staged evidence stays until an operator requeues it (`requeue` with the `capture` table) or the session is deleted. Enqueuing a new generation of the same source leaves the row quarantined. The boot path cannot tell the OOM killer from an operator `kill -9`, so both count.
 
 Owner: `platform/daemon/src/transcript-capture-owner.ts` (recovery, quarantine, requeue), `platform/daemon/src/transcript-capture-worker.ts` (lease and release).
+
+## Live sessions are indexed when they go idle, not per prompt
+
+A live prompt job commits its turn in one owner transaction (`commit-turn`): the session transcript append, the deletion of the job row, and an upsert of the session's live-index row. A Stop's assistant append (`append-turn`) upserts the same row in its transaction. The session barrier counts only unfinished `live-turns:` rows, so a Stop, a session-end assistant append and a clear boundary wait for the prompt turn's commit and never for an index.
+
+The live-index row (`source_identity = 'live-index:<sessionKey>'`, one per agent and session) is the durable record that the stored transcript has turns the search index does not. The capture worker leases it only after the session has been quiet for `LIVE_INDEX_IDLE_MS` after an assistant reply, `LIVE_INDEX_UNANSWERED_MS` after a prompt without one, or `LIVE_INDEX_MAX_WAIT_MS` after its first unindexed turn, and then indexes the stored transcript once for all the turns it covers. Because the row is durable, a restart or crash re-leases it; leases, crash counting, quarantine and operator requeue are the capture jobs' own.
+
+Trap: a turn can commit while the row is being indexed, after the index read the transcript. The upsert therefore moves a `processing` row back to `pending`, so the running pass's completion no longer matches it and a second pass indexes the newer turn. The worker drains serially, so the two passes never overlap.
+
+Trap: a session-end capture indexes the session from its own snapshot. A live-index pass that ran after it would replace that artifact with the stored live transcript and drop its end time, which per-prompt indexing never did because prompt jobs were always older. Completing a capture that indexed the session deletes the live-index row when its last turn predates that capture's lease.
+
+Owner: `platform/daemon/src/transcript-capture-owner.ts` (`commit-turn`, `append-turn`, `session-pending`, `complete`), `platform/daemon/src/transcript-capture-worker.ts` (lease eligibility and wake-up).
+
+## Live turns pass one admission, under the canonical lock
+
+A `turns` capture is admitted only inside the canonical transcript lock; snapshot, backfill and promotion captures keep their pre-queue admission. Queue key and lock path come from `resolve(basePath)`, which is the root the owner's admission binds, and the capture refuses to write if the admitted root differs.
+
+This is equivalent to the former admit-then-admit only because live admission is monotone: once a live turn with a given `capturedAt` is refused, no later lifecycle transition admits it. Every transition that clears `blocked` or `ended` sets `opened_at` to the current time, which is after any `capturedAt` stamped before the first admission. A new transition that reopens a session without moving `opened_at`, or a `capturedAt` taken after admission, breaks that and needs the earlier admission back. `session-transcript-review.test.ts` enumerates start, end and delete sequences to hold the property.
+
+Owner: `platform/daemon/src/session-transcript-lifecycle.ts` (`captureTranscriptOwned`, `performCanonicalCapture`), `platform/daemon/src/session-transcripts.ts` (`admitSessionTranscriptInDb`).

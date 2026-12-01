@@ -1,4 +1,5 @@
 import { withSessionArtifactLease, SessionArtifactLeaseTimeoutError } from "./session-artifact-lease";
+import { resolve } from "node:path";
 import { resolveDefaultBasePath } from "@signet/core";
 import {
 	rememberTranscriptLifecycleSequence,
@@ -7,14 +8,15 @@ import {
 } from "./transcript-lifecycle-intents";
 import { getDbAccessor, type DbAccessor } from "./db-accessor";
 import { TranscriptCaptureQueue } from "./transcript-capture-queue";
-import type { WriteAuthor } from "./auth/audit-owner";
+import { requireWriteAuthor, type WriteAuthor } from "./auth/audit-owner";
 import {
 	appendSessionTranscriptAsync,
 	upsertSessionTranscriptAsync,
 	getStoredSessionTranscriptInfoAsync,
 } from "./session-transcripts";
 import { indexCanonicalTranscriptJsonl } from "./memory-lineage";
-import { dbOwnerTranscriptOperation, getDbOwnerForAccessor } from "./db-owner-runtime";
+import { dbOwnerCaptureTransition, dbOwnerTranscriptOperation, getDbOwnerForAccessor } from "./db-owner-runtime";
+import type { CaptureGeneration } from "./transcript-capture-owner";
 import { computeContent } from "./content-compute-client";
 import { bypassSession, unbypassSession } from "./session-tracker";
 import type { writeTranscriptAudit } from "./transcript-audit";
@@ -54,7 +56,11 @@ export type TranscriptCaptureInput = (
 	| {
 			readonly kind: "turns";
 			readonly input: Parameters<typeof appendCanonicalTranscriptTurns>[0] & {
-				readonly projection?: { readonly author: WriteAuthor; readonly transcript: string; readonly index: boolean };
+				readonly projection?: {
+					readonly author: WriteAuthor;
+					readonly transcript: string;
+					readonly commit?: CaptureGeneration;
+				};
 			};
 	  }
 	| {
@@ -228,7 +234,13 @@ export async function captureTranscriptOwned(
 	options?: CaptureOptions,
 ): Promise<import("./transcript-audit").TranscriptAuditWrite | readonly string[] | string | boolean | null> {
 	const accessor = getDbAccessor();
-	const admitted = await admitCapture(input, accessor);
+	const admitted: TranscriptCaptureAdmission =
+		input.kind === "turns"
+			? {
+					status: "admitted",
+					capture: { ...input, input: { ...input.input, basePath: resolve(input.input.basePath) } },
+				}
+			: await admitCapture(input, accessor);
 	if (input.kind === "audit") {
 		if (admitted === null || "latestPath" in admitted) return admitted;
 		throw new Error("Invalid transcript audit admission");
@@ -264,10 +276,12 @@ async function performCanonicalCapture(
 				if (!admitted) return input.kind === "turns" ? false : input.kind === "promotion" ? [] : null;
 				if (!("capture" in admitted)) throw new Error("Invalid canonical transcript admission");
 				const capture = admitted.capture;
+				if (capture.input.basePath !== input.input.basePath)
+					throw new Error("Transcript capture workspace changed under its lock");
 				if (capture.kind === "turns") {
 					const appended = await appendCanonicalTranscriptTurns(capture.input, { lockHeld: true });
-					await projectCanonicalCapture(capture, null, accessor, appended);
-					return appended;
+					const committed = await projectCanonicalCapture(capture, null, accessor, appended);
+					return appended || committed;
 				}
 				if (capture.kind === "snapshot") {
 					const { text } = await computeContent({ op: "write-snapshot", input: capture.input }, signal);
@@ -301,37 +315,51 @@ async function projectCanonicalCapture(
 	accessor: DbAccessor,
 	changed = true,
 	signal?: AbortSignal,
-): Promise<void> {
+): Promise<boolean> {
 	if (capture.kind === "turns") {
 		const projection = capture.input.projection;
-		if (!projection) return;
+		if (!projection) return false;
 		if (!capture.input.sessionKey) throw new Error("Live capture projection requires a session");
-		if (!changed) {
-			const stored = await getStoredSessionTranscriptInfoAsync(
-				capture.input.sessionKey,
-				capture.input.agentId,
-				accessor,
+		const present =
+			!changed &&
+			(
+				await getStoredSessionTranscriptInfoAsync(capture.input.sessionKey, capture.input.agentId, accessor)
+			)?.content.endsWith(projection.transcript) === true;
+		const append = {
+			author: projection.author,
+			sessionKey: capture.input.sessionKey,
+			agentId: capture.input.agentId,
+			harness: capture.input.harness,
+			project: capture.input.project ?? null,
+			transcript: projection.transcript,
+		};
+		if (projection.commit) {
+			requireWriteAuthor(projection.author);
+			const at = new Date().toISOString();
+			await dbOwnerCaptureTransition(
+				await getDbOwnerForAccessor(accessor),
+				{
+					action: "commit-turn",
+					job: projection.commit,
+					at,
+					index: {
+						agentId: append.agentId,
+						sessionKey: append.sessionKey,
+						harness: append.harness,
+						project: append.project,
+					},
+					projection: present ? null : { ...append, capturedAt: at },
+				},
+				{ operation: "transcript-capture.commit-turn" },
 			);
-			if (stored?.content.endsWith(projection.transcript)) return;
+			return true;
 		}
-		await appendSessionTranscriptAsync(
-			{
-				author: projection.author,
-				sessionKey: capture.input.sessionKey,
-				agentId: capture.input.agentId,
-				harness: capture.input.harness,
-				project: capture.input.project ?? null,
-				transcript: projection.transcript,
-			},
-			accessor,
-		);
-		if (!projection.index) return;
-		const stored = await getStoredSessionTranscriptInfoAsync(capture.input.sessionKey, capture.input.agentId, accessor);
-		if (!stored) throw new Error("Live capture projection was not committed");
-		transcript = stored.content;
-	} else {
+		if (!present) await appendSessionTranscriptAsync(append, accessor);
+		return false;
+	}
+	{
 		const projection = capture.input.projection;
-		if (!projection || transcript === null) return;
+		if (!projection || transcript === null) return false;
 		if (capture.input.sessionKey && projection.writeSession) {
 			const written = await upsertSessionTranscriptAsync(
 				capture.input.sessionKey,
@@ -349,7 +377,7 @@ async function projectCanonicalCapture(
 			);
 			if (!written) throw new Error("Snapshot capture projection was not committed");
 		}
-		if (!projection.index) return;
+		if (!projection.index) return false;
 	}
 	const sessionId = capture.input.sessionId ?? capture.input.sessionKey;
 	if (!sessionId || transcript === null) throw new Error("Indexed capture requires a session identity and transcript");
@@ -365,6 +393,7 @@ async function projectCanonicalCapture(
 		transcript,
 		signal,
 	});
+	return false;
 }
 
 export interface TranscriptDeleteInput {

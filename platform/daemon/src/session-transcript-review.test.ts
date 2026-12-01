@@ -569,6 +569,55 @@ test("compaction summaries isolate agents sharing a key and timestamp", async ()
 	]);
 });
 
+test("a live turn refused by transcript admission is refused by every later admission", async () => {
+	const ops = ["start", "end", "delete"] as const;
+	const sequences: (typeof ops)[number][][] = [];
+	for (const first of ops) {
+		sequences.push([first]);
+		for (const second of ops) sequences.push([first, second]);
+	}
+	const apply = async (key: string, op: (typeof ops)[number]) => {
+		if (op !== "delete") return updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: op });
+		let result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+		for (let i = 0; result.status === "pending" && i < 20; i++)
+			result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+	};
+	const transitions = { refused: 0, admittedThenRefused: 0 };
+	for (const initial of ["fresh", "deleted", "reopened"] as const) {
+		for (const [index, sequence] of sequences.entries()) {
+			const key = `monotone-${initial}-${index}`;
+			if (initial === "fresh")
+				await upsertSessionTranscriptAsync(key, "User: open", "codex", null, "review", "2020-01-01T00:00:00.000Z");
+			else await deleted(key, true);
+			if (initial === "reopened") await apply(key, "start");
+			await Bun.sleep(2);
+			const capturedAt = new Date().toISOString();
+			await Bun.sleep(2);
+			const admit = () =>
+				getDbAccessor().withReadDbAsync(async (db) =>
+					admitSessionTranscriptInDb(db, { agentId: "review", sessionKey: key, live: true, capturedAt }),
+				);
+			const decisions = [await admit()];
+			for (const op of sequence) {
+				await apply(key, op);
+				await Bun.sleep(2);
+				decisions.push(await admit());
+			}
+			const refusedAt = decisions.indexOf(false);
+			if (refusedAt < 0) continue;
+			transitions.refused++;
+			if (refusedAt > 0) transitions.admittedThenRefused++;
+			expect({ initial, sequence, decisions: decisions.slice(refusedAt) }).toEqual({
+				initial,
+				sequence,
+				decisions: decisions.slice(refusedAt).map(() => false),
+			});
+		}
+	}
+	expect(transitions.refused).toBeGreaterThan(0);
+	expect(transitions.admittedThenRefused).toBeGreaterThan(0);
+});
+
 test("pending deletion remembers an explicit start until cleanup completes", async () => {
 	await getDbAccessor().withWriteTxAsync(async (db) => {
 		db.prepare(

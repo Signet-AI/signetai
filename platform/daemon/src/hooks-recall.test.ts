@@ -1073,7 +1073,10 @@ memory:
 
 	async function withFailingTranscriptWrites<T>(failure: Error, run: () => Promise<T>): Promise<T> {
 		const owner = await import("./db-owner-runtime");
-		const write = spyOn(owner, "dbOwnerWriteSessionTranscript").mockRejectedValue(failure);
+		const transition = owner.dbOwnerCaptureTransition;
+		const write = spyOn(owner, "dbOwnerCaptureTransition").mockImplementation((client, input, options) =>
+			input.action === "append-turn" ? Promise.reject(failure) : transition(client, input, options),
+		);
 		try {
 			return await run();
 		} finally {
