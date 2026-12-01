@@ -31,7 +31,7 @@ import {
 	readOptionalJsonObject,
 	resolveScopedAgentId,
 	shouldEnforceAuthScope,
-	validateSessionAgentBinding,
+	validateSessionControl,
 } from "./utils";
 
 type Resolved<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly response: Response };
@@ -89,11 +89,11 @@ async function resolveAuthor(
 		"default",
 	);
 	if (scoped.error) return { ok: false, response: c.json({ error: scoped.error }, 403) };
-	const sessionError = validateSessionAgentBinding(c, identity.sessionKey, scoped.agentId, {
-		requireExisting: true,
+	const sessionError = await validateSessionControl(c, identity.sessionKey, scoped.agentId, {
 		context: "sessionKey",
+		requireExisting: true,
 	});
-	if (sessionError) return { ok: false, response: c.json({ error: sessionError }, 403) };
+	if (!sessionError.ok) return { ok: false, response: c.json({ error: sessionError.error }, 403) };
 	return {
 		ok: true,
 		value: {

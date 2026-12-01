@@ -55,7 +55,7 @@ import {
 } from "../ontology-proposals";
 import { jsonBody } from "../request-body";
 import { AGENTS_DIR, authConfig } from "./state";
-import { parseBoundedInt, resolveMutationActor, resolveScopedAgentId, validateSessionAgentBinding } from "./utils";
+import { parseBoundedInt, resolveMutationActor, resolveScopedAgentId, validateSessionControl } from "./utils";
 
 function asRecord(value: unknown): Record<string, unknown> {
 	if (typeof value === "object" && value !== null && !Array.isArray(value)) {
@@ -517,11 +517,11 @@ export function registerOntologyRoutes(app: Hono): void {
 			return c.json({ error: "session_key conflicts with x-signet-session-key" }, 400);
 		}
 		const sessionKey = querySessionKey ?? headerSessionKey;
-		const sessionError = validateSessionAgentBinding(c, sessionKey, scoped.agentId, {
-			requireExisting: true,
+		const sessionError = await validateSessionControl(c, sessionKey, scoped.agentId, {
 			context: "session_key",
+			requireExisting: true,
 		});
-		if (sessionError) return c.json({ error: sessionError }, 403);
+		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
 		const claims = c.get("auth")?.claims;
 		const project = claims?.role === "admin" ? null : (claims?.scope?.project ?? null);
 		try {

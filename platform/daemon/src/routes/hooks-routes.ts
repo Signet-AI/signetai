@@ -153,7 +153,7 @@ import {
 	resolveScopedProject,
 	shouldEnforceAuthScope,
 	toRecord,
-	validateSessionAgentBinding,
+	readableSessionPresence,
 	validateSessionControl,
 } from "./utils";
 
@@ -340,21 +340,18 @@ type HookContextResult =
 	| { readonly ok: true; readonly patch: AgentPresenceContextPatch | undefined }
 	| { readonly ok: false; readonly response: Response };
 
-function resolveHookContext(
+async function resolveHookContext(
 	c: Context,
 	raw: unknown,
 	sessionKey: string | undefined,
 	agentId: string,
-): HookContextResult {
+): Promise<HookContextResult> {
 	if (raw === undefined || typeof raw === "string") return { ok: true, patch: undefined };
 	const parsed = parsePresenceContext(raw);
 	if (!parsed.ok) return { ok: false, response: c.json({ error: parsed.error }, 400) };
 	if (parsed.patch && sessionKey) {
-		const bindingError = validateSessionAgentBinding(c, sessionKey, agentId, {
-			requireExisting: false,
-			context: "sessionKey",
-		});
-		if (bindingError) return { ok: false, response: c.json({ error: bindingError }, 403) };
+		const binding = await validateSessionControl(c, sessionKey, agentId, { context: "sessionKey" });
+		if (!binding.ok) return { ok: false, response: c.json({ error: binding.error }, 403) };
 	}
 	return { ok: true, patch: parsed.patch };
 }
@@ -494,7 +491,7 @@ function registerSessionStart(app: Hono): void {
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 			body.agentId = scopedAgent.agentId;
 
-			const startContext = resolveHookContext(
+			const startContext = await resolveHookContext(
 				c,
 				body.context,
 				parseOptionalString(body.sessionKey),
@@ -624,7 +621,7 @@ function registerUserPromptSubmit(app: Hono): void {
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 			const agentId = scopedAgent.agentId;
 			body.agentId = agentId;
-			const promptContext = resolveHookContext(c, body.context, sessionKey, agentId);
+			const promptContext = await resolveHookContext(c, body.context, sessionKey, agentId);
 			if (!promptContext.ok) return promptContext.response;
 			const promptBinding = await validateSessionControl(c, sessionKey, agentId, {
 				context: "sessionKey",
@@ -753,7 +750,7 @@ function registerNotifications(app: Hono): void {
 				return c.json({ inject: "", bypassed: true });
 			}
 
-			const noticeContext = resolveHookContext(c, payload.context, sessionKey, scopedAgent.agentId);
+			const noticeContext = await resolveHookContext(c, payload.context, sessionKey, scopedAgent.agentId);
 			if (!noticeContext.ok) return noticeContext.response;
 			if (sessionKey) {
 				const touched = touchAgentPresence(sessionKey, scopedAgent.agentId, { context: noticeContext.patch });
@@ -800,16 +797,16 @@ function registerDirectMessageWake(app: Hono): void {
 		const waitMs = Math.min(MAX_WAKE_WAIT_MS, typeof rawWait === "number" ? rawWait : MAX_WAKE_WAIT_MS);
 		const scopedAgent = resolveCrossAgentScope(c, parseOptionalString(payload.agentId), sessionKey);
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
-		const sessionError = validateSessionAgentBinding(c, sessionKey, scopedAgent.agentId, {
-			requireExisting: false,
+		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, {
 			context: "sessionKey",
+			project: parseOptionalString(payload.project),
 		});
-		if (sessionError) return c.json({ error: sessionError }, 403);
+		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
 		if (isSessionBypassed(sessionKey, scopedAgent.agentId)) {
 			return c.json({ wake: false, reason: "bypassed", retryAfterMs: 300_000 });
 		}
 
-		const wakeContext = resolveHookContext(c, payload.context, sessionKey, scopedAgent.agentId);
+		const wakeContext = await resolveHookContext(c, payload.context, sessionKey, scopedAgent.agentId);
 		if (!wakeContext.ok) return wakeContext.response;
 		const touched = touchAgentPresence(sessionKey, scopedAgent.agentId, { context: wakeContext.patch });
 		if (!touched) {
@@ -817,10 +814,10 @@ function registerDirectMessageWake(app: Hono): void {
 				sessionKey,
 				agentId: scopedAgent.agentId,
 				harness,
-				project: parseOptionalString(payload.project),
+				project: sessionError.project,
 				provider: harness,
 				context: wakeContext.patch,
-				contextDefaults: hookContextDefaults(parseOptionalString(payload.project)),
+				contextDefaults: hookContextDefaults(sessionError.project),
 			});
 		}
 		stampHarness(harness);
@@ -867,11 +864,8 @@ function registerDirectMessageWakeRelease(app: Hono): void {
 		}
 		const scopedAgent = resolveCrossAgentScope(c, parseOptionalString(payload.agentId), sessionKey);
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
-		const sessionError = validateSessionAgentBinding(c, sessionKey, scopedAgent.agentId, {
-			requireExisting: false,
-			context: "sessionKey",
-		});
-		if (sessionError) return c.json({ error: sessionError }, 403);
+		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, { context: "sessionKey" });
+		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
 		try {
 			const released = await releaseDirectMessageWakes({ agentId: scopedAgent.agentId, sessionKey, messageIds });
 			return c.json({ released });
@@ -1727,13 +1721,11 @@ function registerCrossAgentPresence(app: Hono): void {
 		if (scopedAgent.error) {
 			return c.json({ error: scopedAgent.error }, 403);
 		}
-		const sessionError = validateSessionAgentBinding(c, sessionKey, scopedAgent.agentId, {
-			requireExisting: true,
+		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, {
 			context: "session_key",
+			requireExisting: true,
 		});
-		if (sessionError) {
-			return c.json({ error: sessionError }, 403);
-		}
+		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
 		const operator = scopeAll === "all";
 		if (operator && shouldEnforceAuthScope(c) && c.get("auth")?.claims?.role !== "admin") {
 			return c.json({ error: "scope=all requires local mode or an admin token" }, 403);
@@ -1741,14 +1733,19 @@ function registerCrossAgentPresence(app: Hono): void {
 
 		try {
 			const allowedAgentIds = operator ? null : await resolvePresenceAudience(scopedAgent.agentId);
-			const sessions = listAgentPresence({
-				agentId: scopedAgent.agentId,
-				sessionKey,
-				project,
-				includeSelf,
-				limit,
-				allowedAgentIds,
-			});
+			const sessions = (
+				await readableSessionPresence(
+					c,
+					listAgentPresence({
+						agentId: scopedAgent.agentId,
+						sessionKey,
+						project,
+						includeSelf,
+						limit: Number.MAX_SAFE_INTEGER,
+						allowedAgentIds,
+					}),
+				)
+			).slice(0, limit);
 			return c.json({ sessions, count: sessions.length });
 		} catch (error) {
 			logger.error("hooks", "Presence listing failed", error instanceof Error ? error : new Error(String(error)));
@@ -1826,11 +1823,11 @@ function registerCrossAgentPresence(app: Hono): void {
 		const callerSessionKey = parseOptionalString(c.req.query("caller_session_key"));
 		const scopedAgent = resolveCrossAgentScope(c, parseOptionalString(c.req.query("agent_id")), callerSessionKey);
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
-		const callerError = validateSessionAgentBinding(c, callerSessionKey, scopedAgent.agentId, {
-			requireExisting: true,
+		const callerError = await validateSessionControl(c, callerSessionKey, scopedAgent.agentId, {
 			context: "caller_session_key",
+			requireExisting: true,
 		});
-		if (callerError) return c.json({ error: callerError }, 403);
+		if (!callerError.ok) return c.json({ error: callerError.error }, 403);
 
 		const operator = scopeAll === "all";
 		if (operator && shouldEnforceAuthScope(c) && c.get("auth")?.claims?.role !== "admin") {
@@ -1849,8 +1846,9 @@ function registerCrossAgentPresence(app: Hono): void {
 				...candidates.filter((entry) => entry.agentId === scopedAgent.agentId),
 				...candidates.filter((entry) => entry.agentId !== scopedAgent.agentId),
 			];
+			const readable = new Set(await readableSessionPresence(c, ordered));
 			let target: AgentPresence | undefined;
-			for (const entry of ordered) {
+			for (const entry of ordered.filter((candidate) => readable.has(candidate))) {
 				if (
 					operator ||
 					entry.agentId === scopedAgent.agentId ||
@@ -1886,7 +1884,7 @@ function registerCrossAgentPresence(app: Hono): void {
 		}
 	});
 
-	app.delete("/api/cross-agent/presence/:sessionKey", (c) => {
+	app.delete("/api/cross-agent/presence/:sessionKey", async (c) => {
 		const sessionKey = c.req.param("sessionKey");
 		const scopedAgent = resolveCrossAgentScope(
 			c,
@@ -1896,13 +1894,8 @@ function registerCrossAgentPresence(app: Hono): void {
 		if (scopedAgent.error) {
 			return c.json({ error: scopedAgent.error }, 403);
 		}
-		const sessionError = validateSessionAgentBinding(c, sessionKey, scopedAgent.agentId, {
-			requireExisting: false,
-			context: "sessionKey",
-		});
-		if (sessionError) {
-			return c.json({ error: sessionError }, 403);
-		}
+		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, { context: "sessionKey" });
+		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
 		const removed = removeAgentPresence(sessionKey, scopedAgent.agentId);
 		return c.json({ removed });
 	});
@@ -1943,13 +1936,11 @@ function registerCrossAgentMessages(app: Hono): void {
 		if (scopedAgent.error) {
 			return c.json({ error: scopedAgent.error }, 403);
 		}
-		const sessionError = validateSessionAgentBinding(c, sessionKey, scopedAgent.agentId, {
-			requireExisting: true,
+		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, {
 			context: "session_key",
+			requireExisting: true,
 		});
-		if (sessionError) {
-			return c.json({ error: sessionError }, 403);
-		}
+		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
 
 		const page = listAgentMessagePage({
 			readScope: await messageReadScope(c),
@@ -1982,11 +1973,8 @@ function registerCrossAgentMessages(app: Hono): void {
 			sessionKey,
 		);
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
-		const sessionError = validateSessionAgentBinding(c, sessionKey, scopedAgent.agentId, {
-			requireExisting: false,
-			context: "sessionKey",
-		});
-		if (sessionError) return c.json({ error: sessionError }, 403);
+		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, { context: "sessionKey" });
+		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
 
 		try {
 			return c.json(
@@ -2073,13 +2061,11 @@ function registerCrossAgentMessages(app: Hono): void {
 		if (scopedSender.error) {
 			return c.json({ error: scopedSender.error }, 403);
 		}
-		const fromSessionError = validateSessionAgentBinding(c, fromSessionKey, scopedSender.agentId, {
-			requireExisting: true,
+		const fromSessionError = await validateSessionControl(c, fromSessionKey, scopedSender.agentId, {
 			context: "fromSessionKey",
+			requireExisting: true,
 		});
-		if (fromSessionError) {
-			return c.json({ error: fromSessionError }, 403);
-		}
+		if (!fromSessionError.ok) return c.json({ error: fromSessionError.error }, 403);
 		const toAgentId = parseOptionalString(payload.toAgentId);
 		const toSessionKey = parseOptionalString(payload.toSessionKey);
 		const hasLocalTarget = broadcast || !!toAgentId || !!toSessionKey;
@@ -2169,13 +2155,11 @@ function registerCrossAgentStream(app: Hono): void {
 		if (scopedAgent.error) {
 			return c.json({ error: scopedAgent.error }, 403);
 		}
-		const sessionError = validateSessionAgentBinding(c, sessionKey, scopedAgent.agentId, {
-			requireExisting: true,
+		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, {
 			context: "session_key",
+			requireExisting: true,
 		});
-		if (sessionError) {
-			return c.json({ error: sessionError }, 403);
-		}
+		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
 		const agentId = scopedAgent.agentId;
 		let snapshotAudience: ReadonlySet<string> | null;
 		let presenceVisible: (authorAgentId: string) => Promise<boolean>;
@@ -2189,6 +2173,20 @@ function registerCrossAgentStream(app: Hono): void {
 		}
 		const streamReadScope = await messageReadScope(c);
 		let presenceQueue: Promise<void> = Promise.resolve();
+		const enforced = shouldEnforceAuthScope(c);
+		const snapshotPresence = (
+			await readableSessionPresence(
+				c,
+				listAgentPresence({
+					agentId,
+					sessionKey,
+					project,
+					includeSelf,
+					limit: Number.MAX_SAFE_INTEGER,
+					allowedAgentIds: snapshotAudience,
+				}),
+			)
+		).slice(0, 50);
 
 		const sse = openBoundedSse({
 			requestSignal: c.req.raw.signal,
@@ -2214,14 +2212,7 @@ function registerCrossAgentStream(app: Hono): void {
 
 				writeEvent({
 					type: "snapshot",
-					presence: listAgentPresence({
-						agentId,
-						sessionKey,
-						project,
-						includeSelf,
-						limit: 50,
-						allowedAgentIds: snapshotAudience,
-					}),
+					presence: snapshotPresence,
 					messages: listAgentMessages({
 						readScope: streamReadScope,
 						agentId,
@@ -2275,7 +2266,17 @@ function registerCrossAgentStream(app: Hono): void {
 						presenceQueue = presenceQueue
 							.then(async () => {
 								if (producer.isClosed || !(await presenceVisible(event.presence.agentId))) return;
-								writeEvent(event);
+								if ((await readableSessionPresence(c, [event.presence])).length === 0) return;
+								writeEvent(
+									enforced
+										? {
+												type: event.type,
+												action: event.action,
+												presence: event.presence,
+												timestamp: event.timestamp,
+											}
+										: event,
+								);
 							})
 							.catch(() => {});
 						return;

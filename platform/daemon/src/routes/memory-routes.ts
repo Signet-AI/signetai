@@ -116,7 +116,7 @@ import {
 	resolveScopedProject,
 	shouldEnforceAuthScope,
 	toRecord,
-	validateSessionAgentBinding,
+	validateSessionControl,
 } from "./utils";
 
 async function withActiveEmbeddingConfig(cfg: ResolvedMemoryConfig): Promise<ResolvedMemoryConfig> {
@@ -530,20 +530,17 @@ function resolveAgentIdHint(input: { readonly agentId?: string; readonly session
 	return parts[0] === "agent" ? parseOptionalString(parts[1]) : undefined;
 }
 
-function resolveMemoryScopedAgentId(
+async function resolveMemoryScopedAgentId(
 	c: Context,
 	input: { readonly agentId?: string; readonly sessionKey?: string },
-): { agentId: string; error?: string } {
+): Promise<{ agentId: string; error?: string }> {
 	const sessionKey = parseOptionalString(input.sessionKey);
 	const requestedAgentId = resolveAgentIdHint(input);
 	const scopedAgent = resolveScopedAgentId(c, requestedAgentId, resolveDaemonAgentId());
 	if (scopedAgent.error) return scopedAgent;
 
-	const sessionError = validateSessionAgentBinding(c, sessionKey, scopedAgent.agentId, {
-		requireExisting: false,
-		context: "session",
-	});
-	if (sessionError) return { agentId: scopedAgent.agentId, error: sessionError };
+	const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, { context: "session" });
+	if (!sessionError.ok) return { agentId: scopedAgent.agentId, error: sessionError.error };
 
 	return scopedAgent;
 }
@@ -632,7 +629,7 @@ async function resolveMemoryMutationScope(c: Context): Promise<MemoryMutationSco
 	const tokenScoped = shouldEnforceAuthScope(c) && claims !== null && claims.role !== "admin";
 	let agentId = tokenScoped ? parseOptionalString(claims.scope.agent) : undefined;
 	if (resolveAgentIdHint({ agentId: requestedAgentId, sessionKey })) {
-		const scopedAgent = resolveMemoryScopedAgentId(c, { agentId: requestedAgentId, sessionKey });
+		const scopedAgent = await resolveMemoryScopedAgentId(c, { agentId: requestedAgentId, sessionKey });
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		agentId = scopedAgent.agentId;
 	}
@@ -1489,7 +1486,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 		const scope = body.scope ?? null;
 		const rowProvenance = parseRememberRowProvenance(body as Record<string, unknown>);
-		const scopedAgent = resolveMemoryScopedAgentId(c, {
+		const scopedAgent = await resolveMemoryScopedAgentId(c, {
 			agentId: body.agentId,
 			sessionKey: c.req.header("x-signet-session-key"),
 		});
@@ -2978,7 +2975,10 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ error: "Invalid feedback format — expected map of ID to number (-1 to 1)" }, 400);
 		}
 
-		const scopedAgent = resolveMemoryScopedAgentId(c, { agentId: parseOptionalString(payload.agentId), sessionKey });
+		const scopedAgent = await resolveMemoryScopedAgentId(c, {
+			agentId: parseOptionalString(payload.agentId),
+			sessionKey,
+		});
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const agentId = scopedAgent.agentId;
 		const cfg = loadMemoryConfig(AGENTS_DIR).pipelineV2.feedback;
@@ -3382,7 +3382,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		try {
 			const sessionKeyRaw = body.sessionKey ?? c.req.header("x-signet-session-key");
 			const sessionKey = sessionKeyRaw ?? null;
-			const scopedAgent = resolveMemoryScopedAgentId(c, { agentId: body.agentId, sessionKey: sessionKeyRaw });
+			const scopedAgent = await resolveMemoryScopedAgentId(c, { agentId: body.agentId, sessionKey: sessionKeyRaw });
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 			const agentId = scopedAgent.agentId;
 			const recallSurface = normalizeRecallSurface(body.recallSurface, "explicit_api");
@@ -3800,7 +3800,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					? ((body.url as string | undefined) ?? null)
 					: null;
 
-		const scopedAgent = resolveMemoryScopedAgentId(c, {
+		const scopedAgent = await resolveMemoryScopedAgentId(c, {
 			agentId:
 				parseOptionalString(body.agentId) ??
 				parseOptionalString(body.agent_id) ??
@@ -3992,7 +3992,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const now = new Date().toISOString();
 			const actor = resolveMutationActor(c, "document-api");
 
-			const delScopedAgent = resolveMemoryScopedAgentId(c, {
+			const delScopedAgent = await resolveMemoryScopedAgentId(c, {
 				agentId: c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id"),
 				sessionKey: c.req.header("x-signet-session-key"),
 			});
