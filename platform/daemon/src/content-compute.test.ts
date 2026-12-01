@@ -143,3 +143,22 @@ test("content compute keeps the caller's event loop free and cancels a running o
 		clearInterval(timer);
 	}
 });
+
+test("cancelling one content compute request leaves unrelated requests to complete", async () => {
+	const slow = "{x}\n".repeat(8 * 1024 * 1024);
+	const value = { type: "submit", job: { payload: "y".repeat(4 * 1024 * 1024) } };
+	const expected = Buffer.from(await runContentCompute({ op: "json", value })).toString("base64");
+	const running = new AbortController();
+	const queued = new AbortController();
+	const aborted = computeContent({ op: "normalize", harness: "codex", raw: slow }, running.signal);
+	await Bun.sleep(50);
+	const unrelated = computeContent({ op: "json", value });
+	const cancelledWhileQueued = computeContent({ op: "normalize", harness: "codex", raw: `${slow}y` }, queued.signal);
+	const later = computeContent({ op: "normalize", harness: "claude-code", raw: `${slow}z` });
+	queued.abort(new Error("queued request cancelled"));
+	running.abort(new Error("running request cancelled"));
+	await expect(aborted).rejects.toThrow("running request cancelled");
+	await expect(cancelledWhileQueued).rejects.toThrow("queued request cancelled");
+	expect(Buffer.from(await unrelated).toString("base64")).toBe(expected);
+	expect((await later).sourceFormat).toBe("markdown");
+}, 120_000);
