@@ -482,18 +482,24 @@ test(
 				}),
 				"register Bob session",
 			);
-			const deniedEnd = await request(daemon.origin, "/api/hooks/session-end", alice.connector, "POST", {
-				harness: "codex",
-				sessionKey,
-				reason: "session_shutdown",
-			});
+			const end = (key: string, agentId?: string) =>
+				request(daemon.origin, "/api/hooks/session-end", alice.connector, "POST", {
+					harness: "codex",
+					sessionKey: key,
+					reason: "session_shutdown",
+					...(agentId ? { agentId } : {}),
+				});
+			const upload = (key: string, agentId?: string) =>
+				request(daemon.origin, "/api/hooks/session-end/uploads", alice.connector, "POST", {
+					harness: "codex",
+					sessionKey: key,
+					totalBytes: 1,
+					sha256: digest(Buffer.from("x")),
+					...(agentId ? { agentId } : {}),
+				});
+			const deniedEnd = await end(sessionKey, bob.agentId);
 			assert.equal(deniedEnd.status, 403);
-			const creation = await request(daemon.origin, "/api/hooks/session-end/uploads", alice.connector, "POST", {
-				harness: "codex",
-				sessionKey,
-				totalBytes: 1,
-				sha256: digest(Buffer.from("x")),
-			});
+			const creation = await upload(sessionKey, bob.agentId);
 			assert.equal(creation.status, 403, "a principal unable to end the session cannot stage its evidence");
 			const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
 			try {
@@ -503,6 +509,22 @@ test(
 				});
 			} finally {
 				db.close();
+			}
+			const foreignEnd = await end(sessionKey);
+			const unknownEnd = await end("alice-unused-end-session");
+			assert.equal(foreignEnd.status, unknownEnd.status, "another agent's key ends like an unused key");
+			const foreign = await upload(sessionKey);
+			const unknown = await upload("alice-unused-upload-session");
+			assert.equal(foreign.status, unknown.status, "another agent's key stages like an unused key");
+			const after = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+			try {
+				assert.deepEqual(
+					after.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE agent_id = ?").get(bob.agentId),
+					{ count: 0 },
+					"staging never binds to the other agent's session",
+				);
+			} finally {
+				after.close();
 			}
 		}),
 	180000,
