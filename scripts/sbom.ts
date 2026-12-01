@@ -131,11 +131,18 @@ function parseAdvisories(body: unknown): Map<string, Advisory[]> {
 	return result;
 }
 
+export function affects(version: string, range: string): boolean {
+	const prerelease = /^(\d+\.\d+\.\d+)-/.exec(version);
+	if (prerelease === null) return Bun.semver.satisfies(version, range);
+	const sets = range.split("||").map((set) => `${set.trim()} >=${prerelease[1]}-0`);
+	return Bun.semver.satisfies(version, sets.join(" || "));
+}
+
 export function findingsFor(packages: readonly ShippedPackage[], advisories: Map<string, Advisory[]>): Finding[] {
 	return packages
 		.flatMap((item) =>
 			(advisories.get(item.name) ?? [])
-				.filter((advisory) => Bun.semver.satisfies(item.version, advisory.vulnerable_versions))
+				.filter((advisory) => affects(item.version, advisory.vulnerable_versions))
 				.map((advisory) => ({ ...advisory, name: item.name, version: item.version })),
 		)
 		.sort(
