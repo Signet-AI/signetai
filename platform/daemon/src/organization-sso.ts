@@ -3,7 +3,7 @@ import { attemptAsync } from "@signet/core";
 import { oidcSchema } from "./auth/organization-settings-contract";
 import { updateSettings, settings } from "./auth/organization-admin";
 import { IdentityError } from "./auth/organization-store";
-import type { Principal } from "./auth/principal";
+import { type Principal, unrestrictedAdministratorSession } from "./auth/principal";
 import { operatorActor, operatorRequest } from "./operator-jobs";
 import { putSecret, getSecret, deleteSecretFromActiveProvider } from "./secrets";
 const inputSchema = oidcSchema
@@ -13,6 +13,8 @@ const inputSchema = oidcSchema
 			context.addIssue({ code: "custom", message: "Provide a secret reference or stdin secret, not both" });
 	});
 export async function setOrganizationSso(p: Principal, input: unknown) {
+	if (!unrestrictedAdministratorSession(p))
+		throw new IdentityError(403, "permission", "Requires an unrestricted administrator session");
 	const actor = operatorActor(p);
 	await operatorRequest({ op: "authorize-global", actor });
 	const { clientSecret, ...data } = inputSchema.parse(input);
