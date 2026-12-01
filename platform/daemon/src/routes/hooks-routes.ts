@@ -1896,11 +1896,12 @@ function registerCrossAgentPresence(app: Hono): void {
 
 	app.delete("/api/cross-agent/presence/:sessionKey", async (c) => {
 		const sessionKey = c.req.param("sessionKey");
-		const scopedAgent = resolveCrossAgentScope(
-			c,
-			parseOptionalString(c.req.query("agent_id")) ?? parseOptionalString(c.req.header("x-signet-agent-id")),
-			sessionKey,
-		);
+		const requestedAgent =
+			parseOptionalString(c.req.query("agent_id")) ?? parseOptionalString(c.req.header("x-signet-agent-id"));
+		if (c.get("organization") && requestedAgent === undefined) {
+			return c.json({ error: "agent_id is required" }, 400);
+		}
+		const scopedAgent = resolveCrossAgentScope(c, requestedAgent, sessionKey);
 		if (scopedAgent.error) {
 			return c.json({ error: scopedAgent.error }, 403);
 		}
