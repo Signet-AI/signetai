@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
-import type { WriteDb } from "./db-accessor";
+import type { DbAccessor, WriteDb } from "./db-accessor";
 import { prepareTypedStatement } from "./db-accessor";
 import { markSessionTranscriptCompletedInTx, admitSessionTranscriptInDb } from "./session-transcripts";
 import type { TranscriptCaptureJobInput } from "./transcript-capture-worker";
@@ -608,4 +608,21 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 		);
 	}
 	return settleCaptureUpload(db, job.agentId, job.id);
+}
+
+export async function readTranscriptCaptureJobScopeAsync(
+	accessor: DbAccessor,
+	agentId: string,
+	id: string,
+): Promise<{ readonly sessionKey: string | null; readonly project: string | null } | null> {
+	return await accessor.withReadDbAsync(
+		(db) => {
+			const row = prepareTypedStatement<{ session_key: string | null; project: string | null }>(
+				db,
+				"SELECT session_key, project FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
+			).get(id, agentId);
+			return row ? { sessionKey: row.session_key, project: row.project } : null;
+		},
+		{ siteToken: "db:transcript.capture.scope" },
+	);
 }

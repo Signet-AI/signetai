@@ -8,7 +8,12 @@ const sourceRoot = join(import.meta.dir, "..");
 const methods = new Set(["get", "post", "put", "patch", "delete", "all"]);
 const sessionInput =
 	/\b(?:sessionKey|session_key|sessionId|session_id|caller_session_key|fromSessionKey|toSessionKey)\b|x-signet-session-(?:key|id)|\/:sessionKey\b|\/api\/sessions\/:key/;
-const validators = new Set(["validateSessionControl", "readableSessionPresence", "resolveRouteReadScope"]);
+const validators = new Set([
+	"validateSessionControl",
+	"authorizeSessionRead",
+	"readableSessionPresence",
+	"resolveRouteReadScope",
+]);
 
 const exempt: Readonly<Record<string, string>> = {
 	"POST /api/inference/oauth/login/:id": "OAuth provider login session, not a Signet session",
@@ -25,7 +30,7 @@ interface Registration {
 	readonly body: string;
 }
 
-function calledNames(node: ts.Node, source: ts.SourceFile): Set<string> {
+function calledNames(node: ts.Node): Set<string> {
 	const names = new Set<string>();
 	const visit = (child: ts.Node): void => {
 		if (ts.isCallExpression(child)) {
@@ -51,8 +56,7 @@ async function sessionRoutes(): Promise<{
 		const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
 		const helpers = new Map<string, Set<string>>();
 		const visit = (node: ts.Node): void => {
-			if (ts.isFunctionDeclaration(node) && node.name && node.body)
-				helpers.set(node.name.text, calledNames(node.body, source));
+			if (ts.isFunctionDeclaration(node) && node.name && node.body) helpers.set(node.name.text, calledNames(node.body));
 			if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
 				const arg = node.arguments[0];
 				if (
@@ -71,7 +75,7 @@ async function sessionRoutes(): Promise<{
 		visit(source);
 		for (const route of routes.filter((entry) => entry.file === file)) {
 			const handler = ts.createSourceFile("handler.ts", route.body, ts.ScriptTarget.Latest, true);
-			const names = calledNames(handler, handler);
+			const names = calledNames(handler);
 			const viaHelper = [...names].some((name) => [...(helpers.get(name) ?? [])].some((call) => validators.has(call)));
 			if ([...names].some((name) => validators.has(name)) || viaHelper) authorized.add(route.signature);
 		}

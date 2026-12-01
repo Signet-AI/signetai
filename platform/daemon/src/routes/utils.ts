@@ -379,6 +379,23 @@ export async function validateSessionControl(
 	return { ok: true, project: access.bound };
 }
 
+export async function authorizeSessionRead(
+	c: Context,
+	sessionKey: string | null,
+	agentId: string,
+	project: string | null,
+): Promise<boolean> {
+	if (!shouldEnforceAuthScope(c)) return true;
+	const limited = projectLimited(c);
+	if (project && resolveScopedProject(c, project).error) return false;
+	const key = parseOptionalString(sessionKey ?? undefined);
+	if (!key) return !limited || Boolean(project);
+	const ref = { sessionKey: key, agentId };
+	const stored = (await readStoredSessionScopesAsync([ref])).get(storedSessionScopeKey(ref));
+	const access = sessionAccess(c, limited, stored, getAgentPresenceForSessionAgent(key, agentId));
+	return access.ok && (!limited || access.bound !== null || (!stored && Boolean(project)));
+}
+
 export async function readableSessionPresence<T extends AgentPresence>(
 	c: Context,
 	entries: readonly T[],

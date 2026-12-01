@@ -133,6 +133,7 @@ import { recordSkillInvocation } from "../skill-invocations";
 import { recordSkillsFromTranscript } from "../skill-transcript-scan";
 import { openBoundedSse } from "../sse-stream.js";
 import { validateTemporalTimeOptions } from "../temporal-recall";
+import { readTranscriptCaptureJobScopeAsync } from "../transcript-capture-owner";
 import { getTranscriptCaptureJobStatus } from "../transcript-capture-worker";
 import { isRetryableWritePressure, transcriptCapturePressureReason } from "../write-pressure";
 import { autoConnectGraphiq } from "./graphiq-routes.js";
@@ -153,6 +154,7 @@ import {
 	resolveScopedProject,
 	shouldEnforceAuthScope,
 	toRecord,
+	authorizeSessionRead,
 	readableSessionPresence,
 	validateSessionControl,
 } from "./utils";
@@ -1111,8 +1113,14 @@ function registerSessionEnd(app: Hono): void {
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const jobId = c.req.param("jobId").trim();
 		if (!jobId) return c.json({ error: "jobId is required" }, 400);
-		const job = await getTranscriptCaptureJobStatus(getDbAccessor(), scopedAgent.agentId, jobId);
-		if (!job) return c.json({ error: "Transcript capture job not found" }, 404);
+		const [job, scope] = await Promise.all([
+			getTranscriptCaptureJobStatus(getDbAccessor(), scopedAgent.agentId, jobId),
+			readTranscriptCaptureJobScopeAsync(getDbAccessor(), scopedAgent.agentId, jobId),
+		]);
+		const readable = scope
+			? await authorizeSessionRead(c, scope.sessionKey, scopedAgent.agentId, scope.project)
+			: false;
+		if (!job || !readable) return c.json({ error: "Transcript capture job not found" }, 404);
 		return c.json(job);
 	});
 }
