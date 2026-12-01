@@ -63,7 +63,7 @@ import {
 	recordEventLoopHeartbeat,
 	resetDbObservability,
 } from "./db-observability";
-import { compartmentForWrite, withFtsAdmissionWrites } from "@signet/core";
+import { classificationsForWrite, compartmentForWrite, withFtsAdmissionWrites, withWritePrincipal } from "@signet/core";
 import { createDbOwnerClient } from "./db-owner-client";
 import { isFtsIndexIncomplete } from "./fts-index-state";
 
@@ -185,6 +185,157 @@ describe("DbAccessor", () => {
 			prepare.mockRestore();
 		}
 	});
+
+	test("cached classification lookups always match an uncached read across writers and transactions", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		let owner: Database | undefined;
+		try {
+			initDbAccessor(path);
+			owner = new Database(path);
+			owner.exec("PRAGMA busy_timeout = 5000");
+			const ownerDb = withFtsAdmissionWrites(owner as never);
+			let seed = 0x5eed;
+			const next = (n: number) => {
+				seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+				return seed % n;
+			};
+			const pick = <T>(values: readonly T[]): T => values[next(values.length)] as T;
+			const classes = ["cls_a", "cls_b", "cls_c"] as const;
+			const agents = ["agent-a", "agent-b"] as const;
+			getSyncDbAccessor().withWriteTx((db) => {
+				for (const id of classes)
+					db.prepare("INSERT INTO classifications(id,name,created_at) VALUES (?,?,'now')").run(id, id);
+				for (const key of ["cls_a", "cls_b", "cls_a,cls_c"])
+					db.prepare("INSERT INTO compartments(key,created_at) VALUES (?,'now')").run(key);
+				for (const agent of agents)
+					db.prepare(
+						"INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by, source_id) VALUES (?, 'parent', 'fact', ?, 'global', 'now', 'now', 'test', 'vault:notes:one')",
+					).run(`m-${agent}`, agent);
+			});
+			const scopes = agents.flatMap((agentId) => [
+				{ agentId, sessionKey: "s1" },
+				{ agentId, sourceId: "vault:notes:one" },
+				{ agentId, memoryId: `m-${agentId}` },
+				{ agentId, sessionKey: "s2", parentCompartment: 3 },
+			]);
+			const principals = [undefined, { userId: "user-1" }, { userId: "user-2" }];
+			const classify = (
+				db: { prepare: Database["prepare"] },
+				scope: (typeof scopes)[number],
+				principal?: { userId: string },
+			) => {
+				try {
+					return withWritePrincipal(principal, () => classificationsForWrite(db as never, scope).join(","));
+				} catch (error) {
+					return error instanceof Error ? error.name : String(error);
+				}
+			};
+			const uncached = (db: { prepare: Database["prepare"] }) => ({ prepare: (sql: string) => db.prepare(sql) });
+			const mutations: readonly ((db: { prepare: Database["prepare"]; exec(sql: string): void }) => void)[] = [
+				(db) =>
+					db
+						.prepare(
+							"INSERT OR IGNORE INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_at) VALUES (?,?,?,?,'now')",
+						)
+						.run(
+							...pick([
+								["agent", pick(agents)],
+								["session", "s1"],
+								["session", "session:s2"],
+								["source", "vault:notes"],
+								["memory", "m-agent-a"],
+							]),
+							pick(agents),
+							pick(classes),
+						),
+				(db) => db.prepare("DELETE FROM classification_assignments WHERE classification_id = ?").run(pick(classes)),
+				(db) =>
+					db
+						.prepare("INSERT OR IGNORE INTO compartment_members(compartment_id,classification_id) VALUES (?,?)")
+						.run(next(3) + 1, pick(classes)),
+				(db) => db.prepare("DELETE FROM compartment_members WHERE compartment_id = ?").run(next(3) + 1),
+				(db) =>
+					db
+						.prepare("UPDATE memories SET compartment_id = ? WHERE id = ?")
+						.run(pick([null, 1, 2, 3]), `m-${pick(agents)}`),
+				(db) =>
+					db
+						.prepare(
+							"INSERT OR REPLACE INTO org_jobs(id,kind,status,params_json,created_at) VALUES (?,'classify',?,?,'now')",
+						)
+						.run(
+							`job-${next(4)}`,
+							pick(["pending", "running", "complete", "cancelled", "failed"]),
+							JSON.stringify({
+								id: pick(classes),
+								target: {
+									kind: pick(["agent", "session", "source", "memory"]),
+									id: pick(["s1", "vault:notes", "m-agent-b"]),
+									agentId: pick(agents),
+								},
+							}),
+						),
+				(db) =>
+					db
+						.prepare("UPDATE org_jobs SET status = ? WHERE id = ?")
+						.run(pick(["complete", "cancelled", "running"]), `job-${next(4)}`),
+				(db) =>
+					db
+						.prepare(
+							"INSERT OR IGNORE INTO classification_audience(classification_id,principal_kind,principal_id) VALUES (?,?,?)",
+						)
+						.run(
+							pick(classes),
+							...pick([
+								["user", "user-1"],
+								["user", "user-2"],
+								["group", "group-1"],
+							]),
+						),
+				(db) =>
+					db
+						.prepare("DELETE FROM classification_audience WHERE principal_id = ?")
+						.run(pick(["user-1", "user-2", "group-1"])),
+				(db) =>
+					db
+						.prepare("INSERT OR IGNORE INTO group_members(group_id,user_id,role) VALUES ('group-1',?,'member')")
+						.run(pick(["user-1", "user-2"])),
+				(db) => db.prepare("DELETE FROM group_members WHERE user_id = ?").run(pick(["user-1", "user-2"])),
+			];
+			let schemaChanges = 0;
+			for (let step = 0; step < 400; step++) {
+				const mutate = pick(mutations);
+				const scope = pick(scopes);
+				const principal = pick(principals);
+				if (step % 97 === 50) owner.exec(`ALTER TABLE memories ADD COLUMN fixture_${schemaChanges++} INTEGER`);
+				if (next(2) === 0) {
+					const [cached, fresh] = getSyncDbAccessor().withWriteTx((db) => {
+						mutate(db as never);
+						return [classify(db, scope, principal), classify(uncached(db), scope, principal)];
+					});
+					expect(cached).toBe(fresh);
+				} else {
+					owner.exec("BEGIN IMMEDIATE");
+					mutate(ownerDb as never);
+					expect(classify(ownerDb, scope, principal)).toBe(classify(uncached(ownerDb), scope, principal));
+					owner.exec("COMMIT");
+				}
+				const reference = new Database(path, { readonly: true });
+				try {
+					const expected = classify(reference, scope, principal);
+					expect(getSyncDbAccessor().withWriteTx((db) => classify(db, scope, principal))).toBe(expected);
+					expect(classify(ownerDb, scope, principal)).toBe(expected);
+				} finally {
+					reference.close();
+				}
+			}
+			expect(schemaChanges).toBeGreaterThan(2);
+		} finally {
+			owner?.close();
+			await closeDbAccessor();
+		}
+	}, 60_000);
 
 	test("statements kept across borrows do not keep a large binding", async () => {
 		const path = tmpDbPath();
@@ -631,7 +782,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db-accessor.test.ts:626" },
+				{ siteToken: "db-accessor.test.ts:777" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -664,7 +815,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db-accessor.test.ts:661");
+			}, "db-accessor.test.ts:812");
 		} finally {
 			Date.now = realNow;
 		}
@@ -696,7 +847,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db-accessor.test.ts:691" },
+				{ siteToken: "db-accessor.test.ts:842" },
 			);
 		} finally {
 			Date.now = realNow;
