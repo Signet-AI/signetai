@@ -116,6 +116,27 @@ describe("DbAccessor", () => {
 		expect(() => borrowed.get()).toThrow();
 	});
 
+	test("a reused keyword write statement still ends with its borrowing callback", () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		initDbAccessor(path);
+		const insert =
+			"INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES (?, ?, 'fact', 'default', 'global', 'now', 'now', 'test')";
+		const borrowed = getSyncDbAccessor().withWriteTx((db) => {
+			const statement = db.prepare(insert);
+			statement.run("borrowed-one", "alpha borrowed one");
+			db.prepare(insert).run("borrowed-two", "alpha borrowed two");
+			return statement;
+		});
+		expect(() => borrowed.run("after-borrow", "alpha after borrow")).toThrow();
+		getSyncDbAccessor().withWriteTx((db) => db.prepare(insert).run("next-borrow", "alpha next borrow"));
+		expect(getSyncDbAccessor().withWriteTx((db) => db.prepare("SELECT id FROM memories ORDER BY id").all())).toEqual([
+			{ id: "borrowed-one" },
+			{ id: "borrowed-two" },
+			{ id: "next-borrow" },
+		]);
+	});
+
 	afterEach(async () => {
 		await closeDbAccessor();
 		for (const dir of cleanupDirs) {

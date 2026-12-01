@@ -72,6 +72,17 @@ IMMEDIATE` that read cannot race another writer; an autocommit write keeps a
 window between the read and the compile. SQLite 3.54.1 does not reproduce the
 failure.
 
+The journal triggers make compiling a keyword write cost more than running
+it (about 0.5 ms for a memory insert under Bun 1.4), so the wrapper keeps each
+write statement it compiles and hands the same compiled statement to later
+`prepare` and `query` calls on that connection. A reused statement still runs
+the schema-cookie read first, and SQLite recompiles it from the reloaded schema
+when another connection changed it. Bun keeps the previous bindings when a
+statement runs with no arguments and `as()` changes the row class of the
+statement itself, so such a call uses a statement of its own. The accessor
+still finalizes these statements when the borrowing callback ends; the owner's
+connection keeps them until close.
+
 The migration runner and the CLI's offline writers use raw connections. That
 is safe only because no other connection changes the schema while they run.
 The daemon migrates on a fresh connection inside the DB owner's `initialize`

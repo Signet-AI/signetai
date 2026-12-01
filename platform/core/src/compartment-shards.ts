@@ -2065,6 +2065,7 @@ export function cancelFtsAdmissionFenceInTx(db: MigrationDb, jobId: string): boo
 	return true;
 }
 const ftsSynchronizedConnections = new WeakSet<MigrationDb>();
+const FTS_WRITE_STATEMENT_CACHE = 128;
 function loadCurrentSchema(db: MigrationDb): void {
 	const statement = db.prepare("SELECT 1 FROM main.sqlite_schema LIMIT 0");
 	try {
@@ -2100,6 +2101,66 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 	};
 	const writes = (sql: string) =>
 		/\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE\b[\s\S]*?\bSET|DELETE\s+FROM)\b/i.test(sql);
+	type Statement = ReturnType<MigrationDb["prepare"]>;
+	const compiled = new Map<string, Statement>();
+	const finalized = (statement: Statement) => "isFinalized" in statement && statement.isFinalized === true;
+	const unbound = (statement: Statement, args: readonly unknown[]) =>
+		args.length === 0 && "paramsCount" in statement && typeof statement.paramsCount === "number"
+			? statement.paramsCount > 0
+			: false;
+	const compile = (sql: string): Statement => {
+		loadCurrentSchema(db);
+		const cached = compiled.get(sql);
+		compiled.delete(sql);
+		if (cached && !finalized(cached)) {
+			compiled.set(sql, cached);
+			return cached;
+		}
+		const statement = db.prepare(sql);
+		compiled.set(sql, statement);
+		for (const stale of compiled.keys()) {
+			if (compiled.size <= FTS_WRITE_STATEMENT_CACHE) break;
+			compiled.delete(stale);
+		}
+		return statement;
+	};
+	const synchronizedStatement = (sql: string, statement: Statement, shared: boolean): Statement => {
+		const wrapped: Statement = new Proxy(statement, {
+			get(statement, method) {
+				const value = Reflect.get(statement, method);
+				if (typeof value !== "function") return value;
+				if (method === "run" || method === "get" || method === "all" || method === "values" || method === "iterate")
+					return (...args: unknown[]) => {
+						const fresh = shared && unbound(statement, args) ? db.prepare(sql) : undefined;
+						const target = fresh ?? statement;
+						try {
+							const call = Reflect.get(target, method);
+							if (method !== "iterate") return synchronized(() => Reflect.apply(call, target, args));
+							return synchronized(() => Array.from<unknown>(Reflect.apply(call, target, args)))[Symbol.iterator]();
+						} finally {
+							fresh?.finalize?.();
+						}
+					};
+				if (shared && method === "as")
+					return (...args: unknown[]) => {
+						const dedicated = synchronizedStatement(sql, db.prepare(sql), false);
+						const as: unknown = Reflect.get(dedicated, method);
+						if (typeof as !== "function") throw new Error("statement_as_unavailable");
+						return Reflect.apply(as, dedicated, args);
+					};
+				if (shared && method === "finalize")
+					return () => {
+						if (compiled.get(sql) === statement) compiled.delete(sql);
+						Reflect.apply(value, statement, []);
+					};
+				return (...args: unknown[]) => {
+					const result = Reflect.apply(value, statement, args);
+					return result === statement ? wrapped : result;
+				};
+			},
+		});
+		return wrapped;
+	};
 	const proxy = new Proxy(db, {
 		get(target, key) {
 			const value = Reflect.get(target, key);
@@ -2111,26 +2172,12 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 					return synchronized(() => Reflect.apply(value, target, [sql, ...args]));
 				};
 			if (key === "prepare" || key === "query")
-				return (sql: string) => {
-					if (!writes(sql)) return target.prepare(sql);
-					loadCurrentSchema(target);
-					const statement = target.prepare(sql);
-					const wrapped: typeof statement = new Proxy(statement, {
-						get(statement, method) {
-							const value = Reflect.get(statement, method);
-							if (typeof value !== "function") return value;
-							if (method === "run" || method === "get" || method === "all" || method === "values")
-								return (...args: unknown[]) => synchronized(() => Reflect.apply(value, statement, args));
-							if (method === "iterate")
-								return (...args: unknown[]) =>
-									synchronized(() => Array.from<unknown>(Reflect.apply(value, statement, args)))[Symbol.iterator]();
-							return (...args: unknown[]) => {
-								const result = Reflect.apply(value, statement, args);
-								return result === statement ? wrapped : result;
-							};
-						},
-					});
-					return wrapped;
+				return (sql: string) => (writes(sql) ? synchronizedStatement(sql, compile(sql), true) : target.prepare(sql));
+			if (key === "close")
+				return (...args: unknown[]) => {
+					for (const statement of compiled.values()) statement.finalize?.();
+					compiled.clear();
+					return Reflect.apply(value, target, args);
 				};
 			return value.bind(target);
 		},
