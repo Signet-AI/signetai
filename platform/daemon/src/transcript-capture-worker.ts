@@ -18,9 +18,10 @@ import { awaitPressureClear, isSystemPressureHigh } from "./system-pressure";
 import { getStoredSessionTranscriptInfoAsync } from "./session-transcripts";
 import { computeContent } from "./content-compute-client";
 import { pruneTranscriptAudit } from "./transcript-audit";
-import { captureTranscriptOwned } from "./session-transcript-lifecycle";
+import { TranscriptCapturePendingError, captureTranscriptOwned } from "./session-transcript-lifecycle";
 import { writeCanonicalTranscriptFromSnapshot } from "./transcript-capture";
 import {
+	TranscriptLockTimeoutError,
 	canonicalTranscriptRelativePath,
 	withTranscriptFileLock,
 	type TranscriptSourceFormat,
@@ -126,6 +127,8 @@ const DEFAULT_MAX_ATTEMPTS = 5;
 const POLL_INTERVAL_MS = 30_000;
 const FAILURE_SETTLE_RETRY_MS = 1_000;
 const MAX_JOBS_PER_DRAIN_TICK = 5;
+const CONTENTION_RETRY_MIN_MS = 250;
+const CONTENTION_RETRY_MAX_MS = 30_000;
 const SOURCE_GENERATION_MATCH = `
 	   AND (source_sha256 = ? OR (source_sha256 IS NULL AND ? IS NULL))
 	   AND (source_size_bytes = ? OR (source_size_bytes IS NULL AND ? IS NULL))
@@ -272,17 +275,55 @@ export async function enqueueTranscriptCaptureJob(
 	return result;
 }
 
-async function leaseJob(dbAccessor: DbAccessor): Promise<TranscriptCaptureJobRow | null> {
+const contendedJobs = new WeakMap<DbAccessor, Map<string, { until: number; delayMs: number }>>();
+function contendedFor(dbAccessor: DbAccessor): Map<string, { until: number; delayMs: number }> {
+	const existing = contendedJobs.get(dbAccessor);
+	if (existing) return existing;
+	const created = new Map<string, { until: number; delayMs: number }>();
+	contendedJobs.set(dbAccessor, created);
+	return created;
+}
+function deferContendedJob(dbAccessor: DbAccessor, jobId: string): void {
+	const contended = contendedFor(dbAccessor);
+	const previous = contended.get(jobId);
+	const delayMs = previous ? Math.min(previous.delayMs * 2, CONTENTION_RETRY_MAX_MS) : CONTENTION_RETRY_MIN_MS;
+	contended.set(jobId, { until: Date.now() + delayMs, delayMs });
+}
+function backedOffJobIds(dbAccessor: DbAccessor): string[] {
+	const contended = contendedJobs.get(dbAccessor);
+	if (!contended) return [];
+	const now = Date.now();
+	const waiting: string[] = [];
+	for (const [id, entry] of contended) {
+		if (entry.until > now) waiting.push(id);
+		else if (now - entry.until > CONTENTION_RETRY_MAX_MS) contended.delete(id);
+	}
+	return waiting;
+}
+function nextContentionRetryMs(dbAccessor: DbAccessor): number | null {
+	const now = Date.now();
+	let next: number | null = null;
+	for (const entry of contendedJobs.get(dbAccessor)?.values() ?? []) {
+		if (entry.until > now) next = Math.min(next ?? Number.POSITIVE_INFINITY, entry.until - now);
+	}
+	return next;
+}
+function lockContended(error: unknown): boolean {
+	return error instanceof TranscriptCapturePendingError || error instanceof TranscriptLockTimeoutError;
+}
+
+async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): Promise<TranscriptCaptureJobRow | null> {
 	let leased: TranscriptCaptureJobRow | null = null;
 	await runWriteTxAsync(dbAccessor, (db) => {
 		const row = db
 			.prepare(
 				`SELECT * FROM transcript_capture_jobs
 				 WHERE status IN ('pending', 'failed') AND attempts < max_attempts
+				   AND id NOT IN (SELECT value FROM json_each(?))
 				 ORDER BY created_at ASC
 				 LIMIT 1`,
 			)
-			.get() as Record<string, unknown> | undefined;
+			.get(JSON.stringify(backedOff)) as Record<string, unknown> | undefined;
 		if (!row) return;
 		const id = scalarString(row.id);
 		if (!id) return;
@@ -657,25 +698,38 @@ async function runTranscriptCaptureOnceInternal(
 	signal?: AbortSignal,
 ): Promise<boolean> {
 	await settleFailures(dbAccessor);
-	const job = await leaseJob(dbAccessor);
+	const job = await leaseJob(dbAccessor, backedOffJobIds(dbAccessor));
 	if (!job) return false;
 	const identity = job.sourceIdentity ?? `legacy:${job.id}`;
-	return await withTranscriptFileLock(sourceLockPath(basePath, job.agentId, identity), async () => {
-		if (!(await currentJobMatches(dbAccessor, job))) return true;
-		try {
-			const result = await processTranscriptCaptureJob(dbAccessor, basePath, job, signal);
-			await markDone(dbAccessor, job, result);
-		} catch (error) {
-			if (interruptedBy(signal, error)) {
-				await releaseLease(dbAccessor, job);
-				return false;
-			}
-			await markFailed(dbAccessor, job, error);
-			if (error instanceof CanonicalTranscriptMismatchError) return true;
-			throw error;
-		}
+	const contended = async (): Promise<true> => {
+		await releaseLease(dbAccessor, job);
+		deferContendedJob(dbAccessor, job.id);
 		return true;
-	});
+	};
+	try {
+		return await withTranscriptFileLock(sourceLockPath(basePath, job.agentId, identity), async () => {
+			if (!(await currentJobMatches(dbAccessor, job))) return true;
+			try {
+				const result = await processTranscriptCaptureJob(dbAccessor, basePath, job, signal);
+				contendedJobs.get(dbAccessor)?.delete(job.id);
+				await markDone(dbAccessor, job, result);
+			} catch (error) {
+				if (interruptedBy(signal, error)) {
+					await releaseLease(dbAccessor, job);
+					return false;
+				}
+				if (lockContended(error)) return await contended();
+				contendedJobs.get(dbAccessor)?.delete(job.id);
+				await markFailed(dbAccessor, job, error);
+				if (error instanceof CanonicalTranscriptMismatchError) return true;
+				throw error;
+			}
+			return true;
+		});
+	} catch (error) {
+		if (error instanceof TranscriptLockTimeoutError) return await contended();
+		throw error;
+	}
 }
 
 export async function waitForPendingPromptCaptures(
@@ -764,7 +818,8 @@ export async function startTranscriptCaptureWorker(
 			} while (processed && !stopped && processedThisTick < MAX_JOBS_PER_DRAIN_TICK);
 		} finally {
 			running = false;
-			schedule(unsettledFailures.get(dbAccessor)?.size ? FAILURE_SETTLE_RETRY_MS : nextDelayMs);
+			const settleDelayMs = unsettledFailures.get(dbAccessor)?.size ? FAILURE_SETTLE_RETRY_MS : nextDelayMs;
+			schedule(Math.min(settleDelayMs, nextContentionRetryMs(dbAccessor) ?? settleDelayMs));
 		}
 	};
 

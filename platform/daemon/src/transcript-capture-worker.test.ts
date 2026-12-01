@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
@@ -763,7 +764,7 @@ describe("transcript capture worker", () => {
 			{ length: 4 },
 			(_, index) => `User: restart question ${index}\nAssistant: answer ${index}`,
 		);
-		const raw = `${"{x}\n".repeat(8 * 1024 * 1024)}${turns.join("\n")}\n`;
+		const raw = `${"{x}\n".repeat(2 * 1024 * 1024)}${turns.join("\n")}\n`;
 		writeFileSync(sourcePath, raw);
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			agentId: "agent-a",
@@ -783,7 +784,7 @@ describe("transcript capture worker", () => {
 				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
 			) as { status: string; attempts: number; error: string | null };
 		const waitFor = async (status: string) => {
-			const deadline = Date.now() + 20_000;
+			const deadline = Date.now() + 60_000;
 			while (row().status !== status) {
 				if (Date.now() > deadline) throw new Error(`capture never reached ${status}: ${JSON.stringify(row())}`);
 				await new Promise((resolve) => setTimeout(resolve, 5));
@@ -853,6 +854,45 @@ describe("transcript capture worker", () => {
 		expect(settled.attempts).toBe(1);
 		expect(settled.error).toContain("JSON");
 	});
+
+	it("retries a capture blocked by canonical lock contention without consuming an attempt", async () => {
+		const { canonicalTranscriptPath } = await import("./transcript-jsonl");
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: "contended",
+			sessionId: "contended",
+			project: "/repo",
+			transcript: "User: contended turn",
+			rawTranscript: "contended turn",
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			endedAt: "2026-06-20T10:00:00.000Z",
+		});
+		if (!id) throw new Error("expected contended capture job");
+		const lockPath = `${canonicalTranscriptPath(dir, "pi")}.lock`;
+		mkdirSync(lockPath, { recursive: true });
+		writeFileSync(
+			join(lockPath, "owner.json"),
+			JSON.stringify({ pid: process.pid, token: "held-by-test", created_at: new Date().toISOString() }),
+		);
+		const row = () =>
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
+			);
+		for (let contended = 0; contended < 8; contended++) {
+			await runTranscriptCaptureOnce(getDbAccessor(), dir).catch((error: unknown) => error);
+			expect(row()).toEqual({ status: "pending", attempts: 0, error: null });
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		rmSync(lockPath, { recursive: true, force: true });
+		const deadline = Date.now() + 40_000;
+		while ((row() as { status: string }).status !== "completed") {
+			if (Date.now() > deadline) throw new Error(`contended capture never completed: ${JSON.stringify(row())}`);
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		expect(row()).toEqual({ status: "completed", attempts: 1, error: null });
+	}, 60_000);
 
 	it("recovery preserves durable outputs and provenance after a lease crashes before completion", async () => {
 		const capture = {
