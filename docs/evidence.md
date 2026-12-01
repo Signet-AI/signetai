@@ -113,8 +113,10 @@ Trap: Bun copies a string that sits below the top level of a `postMessage` paylo
 
 Owner: `platform/daemon/src/content-compute.ts`, `platform/daemon/src/content-compute-client.ts`, `platform/daemon/src/content-compute-worker.ts`.
 
-## Interrupted capture attempts are not failures
+## Clean interruptions are free; crashes are bounded
 
-A capture attempt stopped by shutdown releases its lease back to `pending` and refunds the attempt before the capture worker stops. A row still `processing` at boot was interrupted, because a failure leaves `processing` in the same transition that records it, so recovery refunds that attempt too. Lock contention is also refunded and backed off in memory. Consequence: a capture that crashes the whole daemon is retried on every restart rather than marked `dead`; the memory limit above is what keeps an oversized transcript from doing that.
+A capture attempt stopped by our own stop signal releases its lease back to `pending` and refunds the attempt before the capture worker stops. That includes waiting for a held source lock, which observes the stop signal. Lock contention is also refunded and backed off in memory.
 
-Owner: `platform/daemon/src/transcript-capture-worker.ts`, `platform/daemon/src/transcript-capture-owner.ts`.
+A row still `processing` at boot had no clean release, so the daemon was killed or crashed while it ran. Recovery charges that attempt and records the consecutive crash count in `error` as `crashed_daemon (n/2)`. The count lives in `error` rather than a column to avoid a migration. Leases, clean releases and new source generations preserve the marker; a completion or a real failure overwrites it. The second consecutive crash, or a crash on the last allowed attempt, sets `quarantined`. Never retry a quarantined row automatically: without the bound, a capture that kills the daemon crash-loops it for every harness. `quarantined` is outside every lease, upload settlement and retention path, so its staged evidence stays until an operator requeues it (`requeue` with the `capture` table) or the session is deleted. Enqueuing a new generation of the same source leaves the row quarantined. The boot path cannot tell the OOM killer from an operator `kill -9`, so both count.
+
+Owner: `platform/daemon/src/transcript-capture-owner.ts` (recovery, quarantine, requeue), `platform/daemon/src/transcript-capture-worker.ts` (lease and release).

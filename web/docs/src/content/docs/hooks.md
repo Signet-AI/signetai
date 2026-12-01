@@ -259,10 +259,19 @@ The API reference documents chunk checksums, offsets, and expiry.
 
 A repeated finalization returns the original capture receipt. `queued: true`
 is not evidence that processing finished: poll the capture job when you need
-completion. A capture job is marked `dead` after five failed attempts. A daemon
-shutdown or crash during a capture is not a failed attempt: the job returns to
-`pending` and runs again after restart. Waiting for another writer's transcript
-lock is not a failure either; the job backs off and retries. Session-transcript
+completion. A capture job is marked `dead` after five failed attempts. Stopping
+the daemon during a capture is not a failed attempt: the job returns to
+`pending` and runs again after restart. A capture that was still running when
+the daemon was killed or crashed does count as an attempt, because the daemon
+cannot tell whether the capture caused the crash. After two such crashes in a
+row the job becomes `quarantined`. A quarantined capture is never retried
+automatically, so it cannot crash the daemon again. Its staged transcript is
+kept, and diagnostics report it. After fixing the cause, retry it with
+`signet repair queue requeue --tables capture --apply`. A completed capture
+resets the crash count. Signet does not distinguish the system out-of-memory
+killer from an operator's `kill -9`; both count as crashes. Waiting for
+another writer's transcript lock is not a failure either; the job backs off and
+retries, and stopping the daemon ends the wait at once. Session-transcript
 deletion purges consumed upload bytes too.
 
 ## Per-Session Bypass

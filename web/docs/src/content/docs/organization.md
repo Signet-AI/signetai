@@ -367,7 +367,9 @@ Existing API keys receive a migration grace period of fourteen days after claim.
 
 `POST /api/org/operator/jobs` accepts `action`, an optional `agentId`, and
 `options`. Actions are `queue.requeue`, `queue.cancel`, `queue.prune`,
-`embed.audit`, and `embed.backfill`. Queue changes require `admin`; embedding
+`embed.audit`, and `embed.backfill`. `options.tables` selects `memory`
+(default), `capture`, or both. With `queue.requeue`, `capture` retries the
+selected agent's quarantined transcript captures within the caller's projects. Queue changes require `admin`; embedding
 audits require `diagnostics`. These organization operations are available to
 administrators. A bound credential cannot select a different agent or project.
 Reads and mutations exclude classifications outside the caller's audience,

@@ -230,6 +230,7 @@ Returns `400` for unknown domains.
 ### GET /api/diagnostics/transcripts
 
 Scoped transcript capture diagnostics. Returns durable capture queue counts,
+including `capture.quarantined`, which also makes `ok` false,
 session transcript row age metadata, manifest/artifact counts, pending or failed
 summary counts, missing transcript/summary artifact counts, and transcript audit
 log metadata. Agent-scoped requests do not expose legacy flat audit log counts
