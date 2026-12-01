@@ -37,6 +37,10 @@ export function normalizeJsonConversationTranscript(raw: string): string | null 
 	const parsedLines: Array<Record<string, unknown> | null> = [];
 	let parsedCount = 0;
 	for (const line of rawLines) {
+		if (!mayBeJsonObject(line)) {
+			parsedLines.push(null);
+			continue;
+		}
 		try {
 			const parsed: unknown = JSON.parse(line);
 			if (isRecord(parsed)) {
@@ -108,6 +112,27 @@ function normalizeRoleLabel(role: string): "User" | "Assistant" | "System" | "To
 	return null;
 }
 
+export function mayBeJsonObject(trimmed: string): boolean {
+	return trimmed.charCodeAt(0) === 0x7b && trimmed.charCodeAt(trimmed.length - 1) === 0x7d;
+}
+
+const JSON_VALUE_BOUNDS: Readonly<Record<string, string>> = {
+	"{": "}",
+	"[": "]",
+	'"': '"',
+	t: "e",
+	f: "e",
+	n: "l",
+};
+
+export function mayBeJsonValue(trimmed: string): boolean {
+	const first = trimmed.charAt(0);
+	const last = trimmed.charAt(trimmed.length - 1);
+	const close = JSON_VALUE_BOUNDS[first];
+	if (close !== undefined) return last === close;
+	return (first === "-" || (first >= "0" && first <= "9")) && last >= "0" && last <= "9";
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -145,7 +170,7 @@ export function normalizeCodexTranscript(raw: string): string {
 
 	for (const row of raw.split(/\r?\n/)) {
 		const trimmed = row.trim();
-		if (!trimmed) continue;
+		if (!mayBeJsonObject(trimmed)) continue;
 
 		let parsed: unknown;
 		try {

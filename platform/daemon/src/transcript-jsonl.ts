@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { resolveDefaultBasePath, resolveWorkspaceLayout } from "@signet/core";
+import { mayBeJsonValue } from "./transcript-normalization";
 
 export type TranscriptRole = "user" | "assistant" | "unknown";
 export type TranscriptSourceFormat = "jsonl" | "markdown" | "db" | "live" | "normalized";
@@ -1112,6 +1113,7 @@ export function inferTranscriptSourceFormat(raw: string): TranscriptSourceFormat
 	if (lines.length === 0) return "normalized";
 	let parsed = 0;
 	for (const line of lines) {
+		if (!mayBeJsonValue(line)) continue;
 		try {
 			JSON.parse(line);
 			parsed++;
