@@ -61,7 +61,7 @@ The save result may say `(no embedding)` while embeddings are disabled.
 
 Start a new Claude Code session after connecting it, and ask it to search Signet for the project's package manager. Claude Code can answer with the `signet_recall` MCP tool, which searches the same memory as `signet recall`.
 
-Signet also injects memory on its own. At session start it adds your identity and working memory. On each prompt it runs recall only when the prompt names a person or project that Dreaming has already recorded, so a new keyword-only workspace gets little automatic context until Dreaming runs.
+Signet also injects memory on its own. At session start it adds its capability instructions and any working memory that is ready; with the identity choice in this tutorial, Claude Code keeps its own identity. On each prompt it runs recall only after matching a known person or project, or an active alias. Dreaming normally builds that knowledge, so a new keyword-only workspace gets little automatic prompt context at first.
 
 If setup or recall fails, run `signet doctor` and follow [Diagnostics](/diagnostics/).
 
