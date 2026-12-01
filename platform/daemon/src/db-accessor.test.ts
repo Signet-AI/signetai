@@ -186,6 +186,38 @@ describe("DbAccessor", () => {
 		}
 	});
 
+	test("statements kept across borrows do not keep a large binding", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		const prepare = spyOn(Database.prototype, "prepare");
+		const retained = () =>
+			prepare.mock.results.flatMap((result) =>
+				result.type === "return" && !result.value.isFinalized ? [result.value.toString().length] : [],
+			);
+		try {
+			initDbAccessor(path);
+			const large = `alpha large ${"transcript words ".repeat(20_000)}`;
+			getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run("large-binding", large));
+			getSyncDbAccessor().withWriteTx((db) =>
+				db.prepare("UPDATE memories SET access_count = access_count + 1 WHERE id = ?").run("large-binding"),
+			);
+			expect(Math.max(...retained())).toBeLessThan(64 * 1024);
+			getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run("small-binding", "alpha small"));
+			expect(
+				getSyncDbAccessor().withReadDb((db) =>
+					db
+						.prepare(
+							"SELECT (SELECT count(*) FROM memories WHERE id IN ('large-binding','small-binding')) AS rows, (SELECT count(*) FROM fts_shard_members WHERE base='memories_fts') AS members",
+						)
+						.get(),
+				),
+			).toEqual({ rows: 2, members: 2 });
+		} finally {
+			await closeDbAccessor();
+			prepare.mockRestore();
+		}
+	});
+
 	test("statements kept across borrows stay bounded and hold no lock or cursor", async () => {
 		const path = tmpDbPath();
 		cleanupDirs.push(join(path, ".."));
@@ -599,7 +631,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db-accessor.test.ts:594" },
+				{ siteToken: "db-accessor.test.ts:626" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -632,7 +664,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db-accessor.test.ts:629");
+			}, "db-accessor.test.ts:661");
 		} finally {
 			Date.now = realNow;
 		}
@@ -664,7 +696,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db-accessor.test.ts:659" },
+				{ siteToken: "db-accessor.test.ts:691" },
 			);
 		} finally {
 			Date.now = realNow;

@@ -1363,6 +1363,29 @@ function finalizeFtsStatements(statements: Map<string, FtsStatement> | undefined
 	for (const statement of statements.values()) if (!ftsFinalized(statement)) statement.finalize?.();
 	statements.clear();
 }
+const RETAINED_BINDING_BYTES = 64 * 1024;
+function bindingBytes(values: readonly unknown[]): number {
+	let total = 0;
+	for (const value of values) {
+		if (typeof value === "string")
+			total += value.length > RETAINED_BINDING_BYTES ? value.length : Buffer.byteLength(value);
+		else if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) total += value.byteLength;
+		else if (typeof value === "object" && value !== null) total += bindingBytes(Object.values(value));
+		else total += 8;
+		if (total > RETAINED_BINDING_BYTES) return total;
+	}
+	return total;
+}
+function releaseLargeBinding(
+	statements: Map<string, FtsStatement>,
+	sql: string,
+	statement: FtsStatement,
+	args: readonly unknown[],
+): void {
+	if (bindingBytes(args) <= RETAINED_BINDING_BYTES) return;
+	if (statements.get(sql) === statement) statements.delete(sql);
+	if (!ftsFinalized(statement)) statement.finalize?.();
+}
 function ftsStatement(db: Pick<MigrationDb, "prepare">, sql: string): FtsStatement {
 	let statements = ftsStatements.get(db);
 	if (!statements) {
@@ -1375,7 +1398,23 @@ function ftsStatement(db: Pick<MigrationDb, "prepare">, sql: string): FtsStateme
 		statements.set(sql, cached);
 		return cached;
 	}
-	const statement = ftsCompilers.get(db)?.(sql) ?? db.prepare(sql);
+	const compiled = ftsCompilers.get(db)?.(sql) ?? db.prepare(sql);
+	const cache = statements;
+	const statement: FtsStatement = new Proxy(compiled, {
+		get(target, method) {
+			const value = Reflect.get(target, method);
+			if (typeof value !== "function") return value;
+			if (method === "run" || method === "get" || method === "all" || method === "values")
+				return (...args: unknown[]) => {
+					try {
+						return Reflect.apply(value, target, args);
+					} finally {
+						releaseLargeBinding(cache, sql, statement, args);
+					}
+				};
+			return value.bind(target);
+		},
+	});
 	cacheFtsStatement(statements, sql, statement);
 	return statement;
 }
@@ -2172,6 +2211,13 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 		if (method !== "iterate") return synchronized(() => Reflect.apply(call, statement, args));
 		return synchronized(() => Array.from<unknown>(Reflect.apply(call, statement, args)))[Symbol.iterator]();
 	};
+	const executeCached = (sql: string, statement: FtsStatement, method: string, args: unknown[]): unknown => {
+		try {
+			return execute(statement, method, args);
+		} finally {
+			releaseLargeBinding(compiled, sql, statement, args);
+		}
+	};
 	const dedicatedStatement = (statement: FtsStatement): FtsStatement => {
 		const wrapped: FtsStatement = new Proxy(statement, {
 			get(statement, method) {
@@ -2207,7 +2253,7 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 				if (method === "run" || method === "get" || method === "all" || method === "values" || method === "iterate")
 					return (...args: unknown[]) => {
 						const target = live();
-						if (!unbound(target, args)) return execute(target, method, args);
+						if (!unbound(target, args)) return executeCached(sql, target, method, args);
 						const fresh = db.prepare(sql);
 						try {
 							return execute(fresh, method, args);

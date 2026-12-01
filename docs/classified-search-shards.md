@@ -90,9 +90,13 @@ a retained handle throws afterwards. The cache holds at most 128 statements per
 kind, finalizes what it evicts, and finalizes the rest when the connection
 closes. Bun resets a statement after `run`, `get`, `all` and `values`, and the
 wrapper drains `iterate`, so a kept statement holds no cursor or lock between
-callbacks. Bun has no way to clear bindings, so a kept statement retains its
-last arguments until its next call; they are unreachable because a call with
-no arguments uses a fresh statement.
+callbacks. Bun has no way to clear bindings, and SQLite keeps its own copy of
+every bound string, so a kept statement would hold its last arguments until its
+next call; a 250 MiB transcript bound by the session write and its admission
+insert stayed resident that way. A kept statement whose last call bound more
+than 64 KiB is therefore finalized and dropped from the cache after that call,
+and the next call compiles it again. Smaller bindings stay; they are
+unreachable because a call with no arguments uses a fresh statement.
 
 The migration runner and the CLI's offline writers use raw connections. That
 is safe only because no other connection changes the schema while they run.
