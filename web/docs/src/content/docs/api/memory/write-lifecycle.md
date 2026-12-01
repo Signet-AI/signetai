@@ -220,7 +220,10 @@ original source path, `runtimePath`/`runtime_path` stores the runtime-relative
 path, and `idempotencyKey`/`idempotency_key` stores a stable import key. When an
 `idempotencyKey` is supplied, remember checks it before content-hash dedupe;
 retries with the same key return the existing row instead of inserting a
-duplicate within the same `agentId`, `visibility`, and `scope` tuple. Importers
+duplicate within the same `agentId`, `visibility`, and `scope` tuple. In
+organization mode every dedupe match is limited to memories the caller can
+read; content stored outside the caller's projects or classifications is never
+returned, and the write is stored as a new memory. Importers
 may also supply the snake_case names inside a `metadata` object for
 compatibility.
 

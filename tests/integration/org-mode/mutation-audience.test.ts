@@ -417,6 +417,25 @@ interface SupersedeWorld {
 	readonly refusals: readonly unknown[];
 	readonly probes: Record<string, { status: number; raw: string }>;
 	readonly carolRecords: readonly unknown[];
+	readonly repairJob: unknown;
+}
+async function completedRepairJob(origin: string, admin: Credential): Promise<unknown> {
+	let job: Record<string, unknown> = {};
+	for (const end = Date.now() + 60_000; job.status !== "complete"; await Bun.sleep(100)) {
+		const reply = await request(origin, "/api/org/jobs/job_supersede_audience_repair", admin);
+		job = record(reply.body);
+		if (Date.now() > end) throw new Error(`repair marker incomplete: ${reply.status} ${JSON.stringify(reply.body)}`);
+	}
+	const listed = record((await request(origin, "/api/org/jobs?kind=supersede-audience-repair", admin)).body).jobs;
+	return {
+		job: { kind: job.kind, status: job.status, params_json: job.params_json, progress_json: job.progress_json },
+		listed: Array.isArray(listed)
+			? listed.map((row) => {
+					const item = record(row);
+					return { kind: item.kind, status: item.status, progress_json: item.progress_json };
+				})
+			: listed,
+	};
 }
 async function supersedeWorld(withHidden: boolean): Promise<SupersedeWorld> {
 	const daemon = await OrgDaemon.create();
@@ -436,6 +455,7 @@ async function supersedeWorld(withHidden: boolean): Promise<SupersedeWorld> {
 		]);
 		const refusals: unknown[] = [];
 		let carolRecords: unknown[] = [];
+		let repairJob: unknown = null;
 		const hiddenId = withHidden ? await fixture.remember(carol, "HR replacement", true) : null;
 		if (hiddenId) {
 			names.set(hiddenId, "<hidden>");
@@ -459,6 +479,9 @@ async function supersedeWorld(withHidden: boolean): Promise<SupersedeWorld> {
 			} finally {
 				db.close();
 			}
+			await daemon.start();
+		} else {
+			await daemon.stop();
 			await daemon.start();
 		}
 		const probes = {
@@ -489,6 +512,7 @@ async function supersedeWorld(withHidden: boolean): Promise<SupersedeWorld> {
 				"at-rest narrowing supersede repair",
 				60_000,
 			);
+			repairJob = await completedRepairJob(daemon.origin, fixture.admin);
 			carolRecords = (await supersedeRecords(daemon.origin, carol.session, hidden)).map((row) => ({
 				...row,
 				supersedes: names.get(String(row.supersedes)),
@@ -504,11 +528,12 @@ async function supersedeWorld(withHidden: boolean): Promise<SupersedeWorld> {
 			} finally {
 				db.close();
 			}
-		}
+		} else repairJob = await completedRepairJob(daemon.origin, fixture.admin);
 		const normalize = (raw: string) => [...names].reduce((value, [id, name]) => value.replaceAll(id, name), raw);
 		return {
 			refusals,
 			carolRecords,
+			repairJob,
 			probes: Object.fromEntries(
 				Object.entries(probes).map(([name, probe]) => [name, { status: probe.status, raw: normalize(probe.raw) }]),
 			),
@@ -533,6 +558,7 @@ test("supersede responses are byte-identical with and without a formerly hidden 
 	expect(control.probes.route?.status).toBe(200);
 	expect(control.probes.remember?.status).toBe(200);
 	expect(hidden.probes).toEqual(control.probes);
+	expect(hidden.repairJob).toEqual(control.repairJob);
 	expect(hidden.carolRecords).toEqual(
 		expect.arrayContaining([
 			{ event: "supersede_detached", reason: "repair", supersedes: "<repair>" },

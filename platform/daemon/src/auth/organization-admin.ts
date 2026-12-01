@@ -516,6 +516,24 @@ export async function completeSupervisedRestart(supervisor: string) {
 		]);
 }
 
+const CLASSIFICATION_JOB_KINDS: ReadonlySet<string> = new Set([
+	"classify",
+	"unclassify",
+	"classify-preparing",
+	"classify-cancelling",
+	"recompute",
+	"supersede-audience-repair",
+	"supersede-restore",
+]);
+function jobView(
+	row: import("../operator-job-contract").OperatorJobRow,
+): import("../operator-job-contract").OperatorJobRow {
+	if (!CLASSIFICATION_JOB_KINDS.has(row.kind)) return row;
+	return {
+		...row,
+		progress_json: JSON.stringify({ done: ["complete", "failed", "cancelled"].includes(row.status) }),
+	};
+}
 export async function jobs(p: Principal, kind?: string) {
 	requireAdmin(p);
 	return {
@@ -533,20 +551,22 @@ export async function jobs(p: Principal, kind?: string) {
 					actor: operatorActor(p),
 				})
 			).filter(() => !kind || kind === "operator"),
-			...(await organizationQuery<readonly import("../operator-job-contract").OperatorJobRow[]>(
-				statement(
-					"SELECT * FROM org_jobs WHERE kind NOT IN ('operator','organization_upgrade','classification_author_purge') AND (kind<>'offboard' OR created_by=?) AND (kind NOT IN ('restart','agent_purge') OR (? IS NULL AND ? IS NULL)) AND (? IS NULL OR kind = ?) ORDER BY created_at DESC LIMIT 1000",
-					[p.userId, p.boundAgentId, p.allowedProjects === null ? null : "restricted", kind ?? null, kind ?? null],
-					"all",
-				),
-			)),
+			...(
+				await organizationQuery<readonly import("../operator-job-contract").OperatorJobRow[]>(
+					statement(
+						"SELECT * FROM org_jobs WHERE kind NOT IN ('operator','organization_upgrade','classification_author_purge') AND (kind<>'offboard' OR created_by=?) AND (kind NOT IN ('restart','agent_purge') OR (? IS NULL AND ? IS NULL)) AND (? IS NULL OR kind = ?) ORDER BY created_at DESC LIMIT 1000",
+						[p.userId, p.boundAgentId, p.allowedProjects === null ? null : "restricted", kind ?? null, kind ?? null],
+						"all",
+					),
+				)
+			).map(jobView),
 		]
 			.sort((a, b) => b.created_at.localeCompare(a.created_at))
 			.slice(0, 1000),
 	};
 }
 export async function job(p: Principal, jobId: string) {
-	const result = await organizationQuery<{ created_by: string; kind: string } | null>(
+	const result = await organizationQuery<import("../operator-job-contract").OperatorJobRow | null>(
 		statement("SELECT * FROM org_jobs WHERE id = ?", [jobId], "get"),
 	);
 	if (!result || (["offboard", "classification_author_purge"].includes(result.kind) && result.created_by !== p.userId))
@@ -566,7 +586,7 @@ export async function job(p: Principal, jobId: string) {
 		return operatorRequest({ op: "agent-purge", stage: "read", actor: operatorActor(p), jobId, runtimeId: "" });
 	if (result.kind === "operator") return operatorRequest({ op: "get", actor: operatorActor(p), jobId });
 	if (result.created_by !== p.userId) requireAdmin(p);
-	return result;
+	return jobView(result);
 }
 export async function audit(p: Principal, filters: Record<string, string | undefined>) {
 	requireAudit(p);

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
 	compartmentFor,
 	classificationsForWrite,
@@ -14,6 +13,7 @@ import {
 	cancelVectorAdmissionRepairInTx,
 	COMPARTMENT_TABLES,
 	backfillEvidenceCitations,
+	SUPERSEDE_DETACHED_PREDECESSOR_SQL,
 	type MigrationDb,
 } from "@signet/core";
 import type { WriteAuthor } from "./auth/audit-owner";
@@ -631,7 +631,6 @@ const SUPERSEDE_DETACHED = "supersede_detached";
 const SUPERSEDE_RESTORED = "supersede_restored";
 const SUPERSEDE_REPAIR_JOB = "job_supersede_audience_repair";
 const SUPERSEDE_REPAIR_WINDOW = 1024;
-const SUPERSEDE_SEQUENCE_DIGITS = 12;
 const SUPERSEDE_CLASSIFICATION_CANCELLED = "classification_cancelled";
 const SUPERSEDE_CLASSIFICATION_FAILED = "classification_failed";
 interface SupersedeLink {
@@ -651,9 +650,6 @@ const detachedRecordSchema = z.object({
 	supersededAt: z.string().nullable(),
 	supersededReason: z.string().nullable(),
 });
-function supersedeRecordPrefix(event: string, predecessorId: string): string {
-	return `${event}:${createHash("sha256").update(predecessorId).digest("hex")}:`;
-}
 export function supersedeAudienceCoversInDb(db: MigrationDb, predecessorId: string, supersederId: string): boolean {
 	const row = db
 		.prepare(
@@ -664,12 +660,12 @@ export function supersedeAudienceCoversInDb(db: MigrationDb, predecessorId: stri
 }
 function insertSupersedeRecordInTx(
 	db: MigrationDb,
-	id: string,
 	supersederId: string,
 	event: string,
 	cause: string,
 	metadata: Record<string, string | null>,
 ): void {
+	const id = crypto.randomUUID();
 	const inserted = db
 		.prepare(
 			`INSERT INTO memory_history
@@ -679,41 +675,36 @@ function insertSupersedeRecordInTx(
 		.get(id, event, cause, JSON.stringify(metadata), new Date().toISOString(), supersederId);
 	if (inserted?.id !== id) throw new Error("supersede_record_scope_missing");
 }
-function supersedeRecordRange(predecessorId: string): readonly [string, string] {
-	const prefix = supersedeRecordPrefix(SUPERSEDE_DETACHED, predecessorId);
-	return [prefix, `${prefix.slice(0, -1)};`];
-}
 function detachSupersedeLinkInTx(db: MigrationDb, link: SupersedeLink, cause: string): void {
 	if (link.superseded_by === null) return;
 	db.prepare(
 		"UPDATE memories SET superseded_by=NULL,superseded_at=NULL,superseded_reason=NULL WHERE id=? AND superseded_by=?",
 	).run(link.id, link.superseded_by);
-	const [prefix, end] = supersedeRecordRange(link.id);
-	const earlier = db.prepare("SELECT COUNT(*) AS n FROM memory_history WHERE id>=? AND id<?").get(prefix, end);
-	const sequence = (typeof earlier?.n === "number" ? earlier.n : 0) + 1;
-	insertSupersedeRecordInTx(
-		db,
-		`${prefix}${String(sequence).padStart(SUPERSEDE_SEQUENCE_DIGITS, "0")}`,
-		link.superseded_by,
-		SUPERSEDE_DETACHED,
-		cause,
-		{ supersedes: link.id, supersededAt: link.superseded_at, supersededReason: link.superseded_reason },
-	);
+	insertSupersedeRecordInTx(db, link.superseded_by, SUPERSEDE_DETACHED, cause, {
+		supersedes: link.id,
+		supersededAt: link.superseded_at,
+		supersededReason: link.superseded_reason,
+	});
 }
 function restoreSupersedeLinkInTx(db: MigrationDb, predecessorId: string, cause: string): void {
-	const [prefix, end] = supersedeRecordRange(predecessorId);
 	const record = db
 		.prepare(
-			"SELECT id,memory_id,metadata FROM memory_history WHERE id>=? AND id<? AND event=? ORDER BY id DESC LIMIT 1",
+			`SELECT id,memory_id,metadata FROM memory_history WHERE event='supersede_detached' AND ${SUPERSEDE_DETACHED_PREDECESSOR_SQL}=? ORDER BY rowid DESC LIMIT 1`,
 		)
-		.get(prefix, end, SUPERSEDE_DETACHED);
+		.get(predecessorId);
 	const recordId = text(record?.id);
 	const supersederId = text(record?.memory_id);
 	if (recordId === null || supersederId === null) return;
 	const detached = detachedRecordSchema.safeParse(attempt(() => JSON.parse(String(record?.metadata))));
 	if (!detached.success || detached.data.supersedes !== predecessorId) return;
-	const restoredId = `${SUPERSEDE_RESTORED}:${recordId.slice(SUPERSEDE_DETACHED.length + 1)}`;
-	if (db.prepare("SELECT 1 FROM memory_history WHERE id=?").get(restoredId)) return;
+	if (
+		db
+			.prepare(
+				"SELECT 1 FROM memory_history WHERE memory_id=? AND event=? AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.detachedRecordId') END=?",
+			)
+			.get(supersederId, SUPERSEDE_RESTORED, recordId)
+	)
+		return;
 	const live = db
 		.prepare(
 			"SELECT 1 FROM memories p JOIN memories s ON s.id=? AND COALESCE(s.is_deleted,0)=0 WHERE p.id=? AND p.superseded_by IS NULL AND COALESCE(p.is_deleted,0)=0",
@@ -723,7 +714,7 @@ function restoreSupersedeLinkInTx(db: MigrationDb, predecessorId: string, cause:
 	db.prepare(
 		"UPDATE memories SET superseded_by=?,superseded_at=?,superseded_reason=? WHERE id=? AND superseded_by IS NULL",
 	).run(supersederId, detached.data.supersededAt, detached.data.supersededReason, predecessorId);
-	insertSupersedeRecordInTx(db, restoredId, supersederId, SUPERSEDE_RESTORED, cause, {
+	insertSupersedeRecordInTx(db, supersederId, SUPERSEDE_RESTORED, cause, {
 		supersedes: predecessorId,
 		detachedRecordId: recordId,
 	});
@@ -756,7 +747,7 @@ export function reconcileSupersedeAudienceInTx(db: MigrationDb, memoryId: string
 	for (const row of narrowing) detachSupersedeLinkInTx(db, supersedeLinkSchema.parse(row), cause);
 	restoreSupersedeLinkInTx(db, memoryId, cause);
 	const detached = db
-		.prepare("SELECT metadata FROM memory_history WHERE memory_id=? AND event=? ORDER BY created_at,id")
+		.prepare("SELECT metadata FROM memory_history WHERE memory_id=? AND event=? ORDER BY rowid")
 		.all(memoryId, SUPERSEDE_DETACHED);
 	const predecessors = new Set<string>();
 	for (const row of detached) {
@@ -765,28 +756,89 @@ export function reconcileSupersedeAudienceInTx(db: MigrationDb, memoryId: string
 	}
 	for (const predecessorId of predecessors) restoreSupersedeLinkInTx(db, predecessorId, cause);
 }
-function restoreSupersedeLinksAfterClassificationInTx(db: MigrationDb, jobId: string, cause: string): void {
-	if (!organizationClaimed(db)) return;
-	const job = db.prepare("SELECT created_at FROM org_jobs WHERE id=?").get(jobId);
-	const since = text(job?.created_at);
-	if (since === null) return;
+const SUPERSEDE_RESTORE_BATCH = 128;
+const restoreWindowSchema = z.object({ since: z.string(), until: z.string(), cause: z.string() });
+const restoreCursorSchema = z.object({
+	cursor: z.tuple([z.string(), z.number().int()]).nullable(),
+});
+type RestoreWindow = z.infer<typeof restoreWindowSchema>;
+type RestoreCursor = z.infer<typeof restoreCursorSchema>["cursor"];
+function supersedeRestoreJobId(jobId: string): string {
+	return `job_supersede_restore_${jobId}`;
+}
+function restoreSupersedeWindowBatchInTx(db: MigrationDb, window: RestoreWindow, cursor: RestoreCursor): RestoreCursor {
 	const records = db
 		.prepare(
-			"SELECT metadata FROM memory_history WHERE id>=? AND id<? AND created_at>=? AND event=? ORDER BY created_at,id",
+			"SELECT rowid AS position,created_at,metadata FROM memory_history WHERE event='supersede_detached' AND created_at>=? AND created_at<=? AND (created_at,rowid)>(?,?) ORDER BY created_at,rowid LIMIT ?",
 		)
-		.all(`${SUPERSEDE_DETACHED}:`, `${SUPERSEDE_DETACHED};`, since, SUPERSEDE_DETACHED);
+		.all(cursor?.[0] ?? window.since, window.until, cursor?.[0] ?? "", cursor?.[1] ?? 0, SUPERSEDE_RESTORE_BATCH);
 	const predecessors = new Set<string>();
 	for (const row of records) {
 		const parsed = detachedRecordSchema.safeParse(attempt(() => JSON.parse(String(row.metadata))));
 		if (parsed.success) predecessors.add(parsed.data.supersedes);
 	}
-	for (const predecessorId of predecessors) restoreSupersedeLinkInTx(db, predecessorId, cause);
+	for (const predecessorId of predecessors) restoreSupersedeLinkInTx(db, predecessorId, window.cause);
+	const last = records.at(-1);
+	if (records.length < SUPERSEDE_RESTORE_BATCH || typeof last?.position !== "number") return null;
+	return [String(last.created_at), last.position];
 }
+function restoreSupersedeLinksAfterClassificationInTx(db: MigrationDb, jobId: string, cause: string): void {
+	if (!organizationClaimed(db)) return;
+	const job = db.prepare("SELECT created_at FROM org_jobs WHERE id=?").get(jobId);
+	const since = text(job?.created_at);
+	if (since === null) return;
+	const window = { since, until: new Date().toISOString(), cause };
+	const cursor = restoreSupersedeWindowBatchInTx(db, window, null);
+	if (cursor === null) return;
+	db.prepare(
+		"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at) VALUES(?,'supersede-restore','pending',?,?,?) ON CONFLICT(id) DO UPDATE SET status='pending',params_json=excluded.params_json,progress_json=excluded.progress_json,error=NULL,finished_at=NULL",
+	).run(supersedeRestoreJobId(jobId), JSON.stringify(window), JSON.stringify({ cursor }), window.until);
+}
+function supersedeRestorePending(db: MigrationDb, jobId: string): boolean {
+	return (
+		db
+			.prepare("SELECT 1 FROM org_jobs WHERE id=? AND kind='supersede-restore' AND status IN ('pending','running')")
+			.get(supersedeRestoreJobId(jobId)) != null
+	);
+}
+function runSupersedeRestore(db: MigrationDb, jobId: string, deadline: number): { status: "complete" | "running" } {
+	return transaction(db, () => {
+		const job = db
+			.prepare("SELECT status,params_json,progress_json FROM org_jobs WHERE id=? AND kind='supersede-restore'")
+			.get(jobId);
+		if (!job) throw new Error("job_not_pending");
+		if (job.status === "complete") return { status: "complete" as const };
+		if (job.status !== "pending" && job.status !== "running") throw new Error("job_not_pending");
+		const window = restoreWindowSchema.parse(JSON.parse(String(job.params_json)));
+		let cursor = restoreCursorSchema.parse(JSON.parse(String(job.progress_json))).cursor;
+		do cursor = restoreSupersedeWindowBatchInTx(db, window, cursor);
+		while (cursor !== null && performance.now() < deadline);
+		const done = cursor === null;
+		db.prepare(
+			"UPDATE org_jobs SET status=?,progress_json=?,started_at=COALESCE(started_at,?),finished_at=? WHERE id=?",
+		).run(
+			done ? "complete" : "running",
+			JSON.stringify({ cursor }),
+			new Date().toISOString(),
+			done ? new Date().toISOString() : null,
+			jobId,
+		);
+		return { status: done ? ("complete" as const) : ("running" as const) };
+	});
+}
+const repairCursorSchema = z.object({ rowid: z.number().int().nonnegative() });
 function ensureSupersedeAudienceRepair(db: MigrationDb): void {
 	if (!organizationClaimed(db)) return;
 	db.prepare(
 		"INSERT OR IGNORE INTO org_jobs(id,kind,status,params_json,progress_json,created_at) VALUES(?,'supersede-audience-repair','pending','{}',?,?)",
-	).run(SUPERSEDE_REPAIR_JOB, JSON.stringify({ table: 0, rowid: 0, updated: 0 }), new Date().toISOString());
+	).run(SUPERSEDE_REPAIR_JOB, JSON.stringify({ rowid: 0 }), new Date().toISOString());
+}
+function rearmSupersedeAudienceRepair(db: MigrationDb): string | null {
+	if (!organizationClaimed(db)) return null;
+	db.prepare(
+		"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at) VALUES(?,'supersede-audience-repair','pending','{}',?,?) ON CONFLICT(id) DO UPDATE SET status='pending',progress_json=excluded.progress_json,error=NULL,finished_at=NULL",
+	).run(SUPERSEDE_REPAIR_JOB, JSON.stringify({ rowid: 0 }), new Date().toISOString());
+	return SUPERSEDE_REPAIR_JOB;
 }
 function repairSupersedeAudience(db: MigrationDb, jobId: string, deadline: number): { status: "complete" | "running" } {
 	return transaction(db, () => {
@@ -796,7 +848,7 @@ function repairSupersedeAudience(db: MigrationDb, jobId: string, deadline: numbe
 		if (!job) throw new Error("job_not_pending");
 		if (job.status === "complete") return { status: "complete" as const };
 		if (job.status !== "pending" && job.status !== "running") throw new Error("job_not_pending");
-		let progress = cursorSchema.parse(JSON.parse(String(job.progress_json)));
+		let progress = repairCursorSchema.parse(JSON.parse(String(job.progress_json)));
 		const last = db.prepare("SELECT COALESCE(MAX(rowid),0) AS last FROM memories").get();
 		const end = typeof last?.last === "number" ? last.last : 0;
 		do {
@@ -806,8 +858,7 @@ function repairSupersedeAudience(db: MigrationDb, jobId: string, deadline: numbe
 				)
 				.all(progress.rowid, progress.rowid + SUPERSEDE_REPAIR_WINDOW);
 			for (const row of links) detachSupersedeLinkInTx(db, supersedeLinkSchema.parse(row), "repair");
-			progress = { ...progress, updated: progress.updated + links.length };
-			progress = { ...progress, rowid: progress.rowid + SUPERSEDE_REPAIR_WINDOW };
+			progress = { rowid: progress.rowid + SUPERSEDE_REPAIR_WINDOW };
 		} while (progress.rowid < end && performance.now() < deadline);
 		const done = progress.rowid >= end;
 		db.prepare(
@@ -1303,6 +1354,12 @@ function executeCancellation(db: MigrationDb, jobId: string): unknown {
 				return { status: "running", phase: "reversing" };
 		}
 	}
+	if (
+		supersedeRestorePending(db, jobId) &&
+		runSupersedeRestore(db, supersedeRestoreJobId(jobId), performance.now() + CLASSIFICATION_TURN_MS).status !==
+			"complete"
+	)
+		return { status: "running", phase: "restoring-links" };
 	return transaction(db, () => {
 		db.prepare("UPDATE org_jobs SET status='cancelled',finished_at=?,error=NULL WHERE id=?").run(
 			new Date().toISOString(),
@@ -1794,17 +1851,21 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 		return transaction(db, () => {
 			const job = db
 				.prepare(
-					"SELECT kind,status,progress_json,params_json FROM org_jobs WHERE id=? AND kind IN ('classify','unclassify','classify-preparing','classify-cancelling','recompute','supersede-audience-repair')",
+					"SELECT kind,status,progress_json,params_json FROM org_jobs WHERE id=? AND kind IN ('classify','unclassify','classify-preparing','classify-cancelling','recompute','supersede-audience-repair','supersede-restore')",
 				)
 				.get(request.jobId);
 			if (!job) throw new Error("not_found");
 			if (job.status !== "running") {
 				if (job.status === "pending")
 					db.prepare("UPDATE org_jobs SET error=? WHERE id=?").run(request.error.slice(0, 1000), request.jobId);
-				return { status: job.status, failures: 0 };
+				return {
+					status: job.status,
+					failures: 0,
+					followUp: supersedeRestorePending(db, request.jobId) ? supersedeRestoreJobId(request.jobId) : null,
+				};
 			}
-			const progress = cursorSchema
-				.extend({ failures: z.number().int().nonnegative().default(0) })
+			const progress = z
+				.looseObject({ failures: z.number().int().nonnegative().default(0) })
 				.parse(JSON.parse(String(job.progress_json)));
 			progress.failures++;
 			const failed = progress.failures >= 5;
@@ -1815,7 +1876,13 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 				failed ? new Date().toISOString() : null,
 				request.jobId,
 			);
-			if (failed && job.kind !== "recompute" && job.kind !== "supersede-audience-repair") {
+			const followUp = failed && job.kind === "classify" ? rearmSupersedeAudienceRepair(db) : null;
+			if (
+				failed &&
+				job.kind !== "recompute" &&
+				job.kind !== "supersede-audience-repair" &&
+				job.kind !== "supersede-restore"
+			) {
 				const params = enqueuedSchema.parse(JSON.parse(String(job.params_json)));
 				audit(
 					db,
@@ -1827,13 +1894,13 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 					"failed",
 				);
 			}
-			return { status: failed ? "failed" : "running", failures: progress.failures };
+			return { status: failed ? "failed" : "running", failures: progress.failures, followUp };
 		});
 	if (request.op === "recover") {
 		if (request.cursor === undefined) ensureSupersedeAudienceRepair(db);
 		const jobs = db
 			.prepare(
-				"SELECT id FROM org_jobs WHERE kind IN ('classify','unclassify','classify-preparing','classify-cancelling','recompute','supersede-audience-repair') AND status IN ('pending','running') AND id>? ORDER BY id LIMIT 100",
+				"SELECT id FROM org_jobs WHERE kind IN ('classify','unclassify','classify-preparing','classify-cancelling','recompute','supersede-audience-repair','supersede-restore') AND status IN ('pending','running') AND id>? ORDER BY id LIMIT 100",
 			)
 			.all(request.cursor ?? "")
 			.flatMap((row) => (typeof row.id === "string" ? [row.id] : []));
@@ -1994,6 +2061,8 @@ export function executeClassification(db: MigrationDb, request: ClassificationRe
 		try {
 			if (db.prepare("SELECT 1 FROM org_jobs WHERE id=? AND kind='supersede-audience-repair'").get(request.jobId))
 				return repairSupersedeAudience(db, request.jobId, performance.now() + CLASSIFICATION_TURN_MS);
+			if (db.prepare("SELECT 1 FROM org_jobs WHERE id=? AND kind='supersede-restore'").get(request.jobId))
+				return runSupersedeRestore(db, request.jobId, performance.now() + CLASSIFICATION_TURN_MS);
 			const repair = db.prepare("SELECT * FROM org_jobs WHERE id=? AND kind='recompute'").get(request.jobId);
 			if (repair)
 				return transaction(db, () => {

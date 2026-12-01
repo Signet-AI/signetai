@@ -562,7 +562,7 @@ test("at-rest narrowing supersede repair resumes from its marker and never start
 		insert.run(9001, "covered", "Covered predecessor", compartment, "hidden", "same audience");
 		expect(recover()).toEqual({ jobs: ["job_supersede_audience_repair"], nextCursor: null });
 		db.prepare("UPDATE org_jobs SET progress_json=? WHERE id='job_supersede_audience_repair'").run(
-			JSON.stringify({ table: 0, rowid: 6000, updated: 0 }),
+			JSON.stringify({ rowid: 6000 }),
 		);
 		await executeClassificationJob("job_supersede_audience_repair", async (request) =>
 			executeClassification(db, request),
@@ -583,7 +583,7 @@ test("at-rest narrowing supersede repair resumes from its marker and never start
 			.all();
 		expect(records).toEqual([
 			{
-				id: expect.stringMatching(/^supersede_detached:[0-9a-f]{64}:/),
+				id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
 				event: "supersede_detached",
 				reason: "repair",
 				metadata: JSON.stringify({ supersedes: "late", supersededAt: null, supersededReason: "pre-upgrade" }),
@@ -599,8 +599,8 @@ test("at-rest narrowing supersede repair resumes from its marker and never start
 						)
 						.get()?.progress_json,
 				),
-			).updated,
-		).toBe(1);
+			),
+		).toEqual({ rowid: 9072 });
 		expect(recover()).toEqual({ jobs: [], nextCursor: null });
 	} finally {
 		db.close();
@@ -667,7 +667,7 @@ function link(db: ReturnType<typeof supersedeFixture>, id: string) {
 function supersedeEvents(db: ReturnType<typeof supersedeFixture>, memoryId: string) {
 	return db
 		.prepare(
-			"SELECT event,reason,json_extract(metadata,'$.supersedes') AS supersedes FROM memory_history WHERE memory_id=? AND event LIKE 'supersede_%' ORDER BY id LIKE 'supersede_restored:%',created_at,id",
+			"SELECT event,reason,json_extract(metadata,'$.supersedes') AS supersedes FROM memory_history WHERE memory_id=? AND event LIKE 'supersede_%' ORDER BY rowid",
 		)
 		.all(memoryId);
 }
@@ -791,3 +791,165 @@ test("several detached successors of one predecessor end with the newest live su
 		setSystemTime();
 	}
 });
+
+test("a purged earlier detach record does not block detaching the predecessor again", () => {
+	const db = supersedeFixture();
+	try {
+		insertMemory(db, "purge-first");
+		insertMemory(db, "purge-second");
+		insertMemory(db, "purge-third");
+		insertMemory(db, "purge-predecessor", "purge-first");
+		runClassification(db, enqueueClassification(db, "purge-first", "cls_flight"), "complete");
+		expect(attemptSupersede(db, "purge-predecessor", "purge-second")).toMatchObject({ status: "superseded" });
+		runClassification(db, enqueueClassification(db, "purge-second", "cls_later"), "complete");
+		db.prepare("DELETE FROM memory_history WHERE memory_id='purge-first'").run();
+		expect(attemptSupersede(db, "purge-predecessor", "purge-third")).toMatchObject({ status: "superseded" });
+		runClassification(db, enqueueClassification(db, "purge-third", "cls_later"), "complete");
+		expect(link(db, "purge-predecessor")).toEqual({ superseded_by: null, superseded_reason: null });
+		expect(supersedeEvents(db, "purge-third")).toEqual([
+			{ event: "supersede_detached", reason: "classification", supersedes: "purge-predecessor" },
+		]);
+		runClassification(db, enqueueClassification(db, "purge-third", "cls_later", true), "complete");
+		expect(link(db, "purge-predecessor")).toEqual({
+			superseded_by: "purge-third",
+			superseded_reason: "alice replacement",
+		});
+	} finally {
+		db.close();
+	}
+});
+
+test("supersede audience records carry opaque ids that reveal no other successor", () => {
+	const db = supersedeFixture();
+	try {
+		insertMemory(db, "opaque-first");
+		insertMemory(db, "opaque-second");
+		insertMemory(db, "opaque-predecessor", "opaque-first");
+		runClassification(db, enqueueClassification(db, "opaque-first", "cls_flight"), "complete");
+		expect(attemptSupersede(db, "opaque-predecessor", "opaque-second")).toMatchObject({ status: "superseded" });
+		runClassification(db, enqueueClassification(db, "opaque-second", "cls_later"), "complete");
+		runClassification(db, enqueueClassification(db, "opaque-second", "cls_later", true), "complete");
+		const records = db
+			.prepare(
+				"SELECT id,event,metadata FROM memory_history WHERE event IN ('supersede_detached','supersede_restored') ORDER BY rowid",
+			)
+			.all();
+		expect(records.map((row) => row.event)).toEqual(["supersede_detached", "supersede_detached", "supersede_restored"]);
+		const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+		for (const row of records) {
+			expect(String(row.id)).toMatch(uuid);
+			for (const value of Object.values(JSON.parse(String(row.metadata))))
+				if (typeof value === "string" && value !== "opaque-predecessor") expect(value).not.toMatch(/:\d+$/);
+		}
+	} finally {
+		db.close();
+	}
+});
+
+test("a classification that fails while fencing its target re-arms the narrowing supersede repair", async () => {
+	const db = supersedeFixture();
+	try {
+		insertMemory(db, "fenced-successor");
+		insertMemory(db, "fenced-predecessor");
+		const run = async (jobId: string) =>
+			executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+		expect(executeClassification(db, { op: "recover" })).toEqual({
+			jobs: ["job_supersede_audience_repair"],
+			nextCursor: null,
+		});
+		await run("job_supersede_audience_repair");
+		const jobId = enqueueClassification(db, "fenced-successor", "cls_flight");
+		db.exec(
+			"INSERT INTO classification_assignments VALUES('memory','fenced-successor','default','cls_flight','carol','now')",
+		);
+		db.prepare(
+			"UPDATE org_jobs SET status='running',started_at='now',progress_json=?,params_json=json_set(params_json,'$.previousAssignment',json('false')) WHERE id=?",
+		).run(JSON.stringify({ table: 0, rowid: 0, updated: 0 }), jobId);
+		db.prepare(
+			"UPDATE memories SET superseded_by='fenced-successor',superseded_reason='at rest' WHERE id='fenced-predecessor'",
+		).run();
+		for (let failure = 0; failure < 5; failure++)
+			executeClassification(db, { op: "record-error", jobId, error: "publish_failed" });
+		expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)).toEqual({ status: "failed" });
+		expect(executeClassification(db, { op: "recover" })).toEqual({
+			jobs: ["job_supersede_audience_repair"],
+			nextCursor: null,
+		});
+		await run("job_supersede_audience_repair");
+		expect(link(db, "fenced-predecessor")).toEqual({ superseded_by: null, superseded_reason: null });
+		expect(supersedeEvents(db, "fenced-successor")).toEqual([
+			{ event: "supersede_detached", reason: "repair", supersedes: "fenced-predecessor" },
+		]);
+	} finally {
+		db.close();
+	}
+});
+
+for (const transition of ["cancel", "failed admission"] as const)
+	test(`${transition} restores a large detach window in bounded resumable batches without skipping ties`, async () => {
+		setSystemTime(new Date("2026-11-30T12:00:00.000Z"));
+		const db = supersedeFixture();
+		try {
+			insertMemory(db, "window-target");
+			const jobId = enqueueClassification(db, "window-target", "cls_flight");
+			const total = 300;
+			const record = db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,changed_by,reason,metadata,created_at,actor_type,agent_id) VALUES(?,?,'supersede_detached','signet:supersede-audience','supersede',?,?,'system','default')",
+			);
+			for (let index = 0; index < total; index++) {
+				insertMemory(db, `window-successor-${index}`);
+				insertMemory(db, `window-predecessor-${index}`);
+				record.run(
+					crypto.randomUUID(),
+					`window-successor-${index}`,
+					JSON.stringify({
+						supersedes: `window-predecessor-${index}`,
+						supersededAt: "then",
+						supersededReason: "window",
+					}),
+					new Date().toISOString(),
+				);
+			}
+			const linked = () =>
+				db
+					.prepare(
+						"SELECT COUNT(*) AS n FROM memories WHERE id LIKE 'window-predecessor-%' AND superseded_by IS NOT NULL",
+					)
+					.get();
+			const drive = () => executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+			if (transition === "cancel")
+				expect(executeClassification(db, { op: "cancel", actor: supersedeActor, jobId })).toEqual({
+					jobId,
+					status: "running",
+				});
+			else {
+				db.exec("UPDATE classifications SET archived_at='now' WHERE id='cls_flight'");
+				expect(() => executeClassification(db, { op: "execute", jobId })).toThrow("archived_classification");
+			}
+			const first = Number(linked()?.n);
+			expect(first).toBeGreaterThan(0);
+			expect(first).toBeLessThan(total);
+			if (transition === "cancel") {
+				expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)).toEqual({ status: "running" });
+				await drive();
+			} else await expect(drive()).rejects.toThrow("job_not_pending");
+			expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)).toEqual({
+				status: transition === "cancel" ? "cancelled" : "failed",
+			});
+			expect(linked()).toEqual({ n: total });
+			expect(
+				db
+					.prepare(
+						"SELECT COUNT(*) AS n, COUNT(DISTINCT json_extract(metadata,'$.supersedes')) AS predecessors FROM memory_history WHERE event='supersede_restored'",
+					)
+					.get(),
+			).toEqual({ n: total, predecessors: total });
+			expect(executeClassification(db, { op: "recover" })).toEqual({
+				jobs: ["job_supersede_audience_repair"],
+				nextCursor: null,
+			});
+		} finally {
+			db.close();
+			setSystemTime();
+		}
+	});

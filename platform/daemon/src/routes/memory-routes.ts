@@ -264,6 +264,7 @@ interface RememberDedupeScope {
 	readonly visibility: "global" | "private" | "archived";
 	readonly project: string | null;
 	readonly scope: string | null;
+	readonly readScope: ReadScope | "internal";
 }
 
 interface RememberDedupeRow {
@@ -350,9 +351,10 @@ function scopedMemoryPredicate(
 	input: RememberDedupeScope,
 ): { readonly sql: string; readonly params: readonly unknown[] } {
 	const boundary = memoryWriteDedupeSql(db, input);
+	const readable = input.readScope === "internal" ? { sql: "", args: [] } : readScopeSql("memories", input.readScope);
 	return {
-		sql: `COALESCE(project,'')=? AND COALESCE(visibility,'global')=? AND COALESCE(scope,'__NULL__')=? ${boundary.sql}`,
-		params: [input.project ?? "", input.visibility, input.scope ?? "__NULL__", ...boundary.params],
+		sql: `COALESCE(project,'')=? AND COALESCE(visibility,'global')=? AND COALESCE(scope,'__NULL__')=? ${boundary.sql}${readable.sql}`,
+		params: [input.project ?? "", input.visibility, input.scope ?? "__NULL__", ...boundary.params, ...readable.args],
 	};
 }
 function scopedContentHashPredicate(
@@ -1536,6 +1538,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			scope,
 			author: requireWriteAuthor(c.get("author")),
 			writeScope: { agentId, sessionKey: c.req.header("x-signet-session-key") ?? null, sourceId: body.sourceId },
+			readScope: mutationScope.readScope,
 		};
 		const hasBodyTags = Object.hasOwn(body, "tags");
 		const bodyTags = hasBodyTags ? parseTagsMutation(body.tags) : undefined;

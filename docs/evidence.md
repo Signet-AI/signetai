@@ -80,13 +80,27 @@ pre-existing links. Detach and restore are recorded as `supersede_detached` and
 link while it is detached. Retention keeps those rows. Never add a second
 covering check; derive it from the read predicate so the two cannot drift.
 
-Detach records are numbered per predecessor, and restore only considers the
-newest one. A predecessor holds one `superseded_by`, so after a detach it can be
-superseded again; reviving an older successor would leave the newer one
-stranded with two heads in the chain. In-flight classification labels also
-detach links. Every transition that stops a job's labels from applying without
-publishing them (cancel, reversal admission, failed admission) re-evaluates the
-detach records written since the job was created, because no publish will
-reconcile those rows. Lineage deliberately does not render detached links: it
+Restore only considers the newest detach record for a predecessor. A
+predecessor holds one `superseded_by`, so after a detach it can be superseded
+again; reviving an older successor would leave the newer one stranded with two
+heads in the chain. Record ids are random like other history ids: a
+per-predecessor sequence collided after a purge and told one successor's readers
+how many other successors had been detached. "Newest" is insertion order
+(`rowid`), which no read route returns; migration 192 indexes the predecessor
+and the time window. In-flight classification labels also detach links. Every
+transition that stops a job's labels from applying without publishing them
+(cancel, reversal admission, failed admission) re-evaluates the detach records
+written since the job was created, because no publish will reconcile those
+rows. The transition restores one bounded batch and hands the rest of the window
+to a resumable `supersede-restore` job, so a long-pending job cannot make the
+DB owner hold one long transaction. Org job reads expose only a done flag for
+these kinds; their counts and cursors span hidden rows.
+
+Currentness reads (`readScopeSql` with `current`) treat a superseded row as
+current only when the successor's labels are outside the labels the scope
+holds. For a principal's label-closed compartment list that is the same as
+"the successor is readable"; for a Dreaming partition scope (one exact
+compartment) it keeps the predecessor superseded, as it is for every user who
+can read both. Lineage deliberately does not render detached links: it
 reports live `superseded_by` state, and showing a detached predecessor there
 would contradict the recall and mutation answers that treat it as current.

@@ -204,14 +204,26 @@ classification is removed, or the predecessor is classified to match, the link
 is restored from that event and a `supersede_restored` event is added. A
 classification job labels its targets while it is pending or running, so a
 supersede in that window can detach a link too. If the job is cancelled, is
-reversed before it publishes, or fails before it starts, the link is restored
-in the same transaction with a `supersede_restored` event whose reason is
-`classification_cancelled` or `classification_failed`. A memory has at most one
-successor: when it was superseded again after a detach, only its newest
-successor is restored, and an older detached successor stays recorded in its own
-history. Organization databases upgraded with narrowing links detach them in a
-bounded, resumable background repair. Local mode has no classifications and is
+reversed before it publishes, or fails before it starts, links detached during
+its window are restored with a `supersede_restored` event whose reason is
+`classification_cancelled` or `classification_failed`. The first bounded batch
+is restored in the same transaction; a larger window continues in a resumable
+`supersede-restore` job, and a cancelled job reports `cancelled` only after that
+restore completes. A job that fails while it still fences its target re-runs the
+narrowing-link repair. A memory has at most one successor: when it was
+superseded again after a detach, only its newest successor is restored, and an
+older detached successor stays recorded in its own history. History event ids
+for these records are opaque and say nothing about other successors.
+Organization databases upgraded with narrowing links detach them in a bounded,
+resumable background repair. Local mode has no classifications and is
 unaffected.
+
+An ontology proposal whose replacement memory would be narrower than the claim
+memory it supersedes cannot be applied. Applying it returns HTTP 409 and ends
+the proposal `rejected`, with `rejected_by: "signet:supersede-audience"` and
+`result: {"reason":"supersede_narrows_audience"}`. The proposal keeps the
+replacement's labels, so only readers of the narrower material see it, and
+nothing is recorded on the superseded memory.
 
 `GET /api/memory/:id/lineage` follows live `superseded_by` links only. While a
 link is detached the predecessor is current, so lineage does not show it; the
@@ -336,7 +348,7 @@ All organization API bodies are JSON. Error responses include `error` and `reaso
 | GET | `/api/org/audit` | Audit permission; actor/action/target/time filters, cursor, limit; `{ events, nextCursor }`. |
 | GET | `/api/org/audit/export` | Audit permission; NDJSON; narrow the time range for large exports. |
 | GET | `/api/org/jobs` | Admin; optional `kind`. Operator jobs outside the viewer’s act-as reach are omitted before limiting. Reaps orphaned operator work in bounded batches. |
-| GET | `/api/org/jobs/:id` | Issuing user or admin; durable progress and terminal status. An inaccessible operator job returns the same `404 not_found` as a nonexistent job, including through MCP. |
+| GET | `/api/org/jobs/:id` | Issuing user or admin; durable progress and terminal status. Classification, recompute and supersede repair or restore jobs report progress only as `{"done": boolean}`, because their counts and cursors span rows the viewer may not read. An inaccessible operator job returns the same `404 not_found` as a nonexistent job, including through MCP. |
 
 The upgrade API and MCP `signet_org_upgrade` require an active administrator with unbound agent/project authority. A preview admits at most 256 legacy agents and 1,000 unowned keys; omitted agents become organization-owned retained stores, and omitted keys remain unassigned until the deadline. `preview.retainedStorePolicy` explains this in plain words. Original evidence and store IDs are not merged or rewritten. Organization reach includes imported stores under existing classification gates. `/api/agents` labels them `<name> (imported)` with `kind: "organization"`; only explicitly targeted administrator writes are allowed. Non-upgrade map calls retain the default-only organization restriction. Jobs apply eight configuration steps per owner transaction, persist an audit and cursor with every batch, and report `appliedPlan` only after durable completion. Stale revisions/inventory return `409`; narrowed or non-admin credentials receive `403` without job details. Eight unconfirmed drafts and one running upgrade are admitted at a time.
 

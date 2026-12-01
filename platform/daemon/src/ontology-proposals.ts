@@ -396,6 +396,13 @@ export class OntologyProposalError extends Error {
 		this.name = "OntologyProposalError";
 	}
 }
+export class OntologyProposalRejected extends OntologyProposalError {
+	constructor(readonly reason: string) {
+		super(`Proposal rejected: ${reason}`, 409);
+		this.name = "OntologyProposalRejected";
+	}
+}
+const SUPERSEDE_AUDIENCE_REJECTER = "signet:supersede-audience";
 export interface GraphWriteCaps {
 	readonly maxAspectsPerEntity: number;
 	readonly maxAttributesPerAspect: number;
@@ -1258,6 +1265,7 @@ function supersedeAttributeMemoryInTx(
 		changedBy: input.actor,
 		changedAt: now(),
 	});
+	if (result.status === "supersede_narrows_audience") throw new OntologyProposalRejected(result.status);
 	if (result.status !== "superseded" && result.status !== "already_superseded") {
 		throw new OntologyProposalError(`Unable to supersede semantic memory: ${result.status}`, 409);
 	}
@@ -3516,6 +3524,31 @@ async function markFailed(
 	});
 }
 
+async function markRejected(
+	accessor: DbAccessor,
+	id: string,
+	agentId: string,
+	reason: string,
+	passId?: string,
+): Promise<void> {
+	await runWriteTxAsync(accessor, (db) => {
+		const proposal = getProposalInTx(db, id, agentId);
+		if (proposal === null) throw new OntologyProposalError("Proposal not found", 404);
+		assertDreamingMutationLabelInDb(
+			db,
+			"ontology_proposals",
+			id,
+			ontologyPartitionInDb(db, agentId, passId ?? proposal.dreaming_pass_id ?? proposal),
+		);
+		const ts = now();
+		db.prepare(
+			`UPDATE ontology_proposals
+			 SET status = 'rejected', rejected_by = ?, result = ?, rejected_at = ?, updated_at = ?
+			 WHERE id = ? AND agent_id = ? AND status = 'pending'`,
+		).run(SUPERSEDE_AUDIENCE_REJECTER, JSON.stringify({ reason }), ts, ts, id, agentId);
+	});
+}
+
 export async function createOntologyProposal(
 	accessor: DbAccessor,
 	input: CreateOntologyProposalInput,
@@ -4279,6 +4312,10 @@ export async function applyOntologyProposal(
 			return readBackInTx(db, params.id, params.agentId);
 		});
 	} catch (err) {
+		if (err instanceof OntologyProposalRejected) {
+			await markRejected(accessor, params.id, params.agentId, err.reason, params.passId);
+			throw err;
+		}
 		if (err instanceof OntologyProposalError && err.status !== 404 && err.status !== 409) {
 			try {
 				await markFailed(accessor, params.id, params.agentId, err, params.passId);

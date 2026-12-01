@@ -46,6 +46,21 @@ beforeAll(() => {
 });
 afterAll(() => db.close());
 
+function partitionScopes(): ReadScope[] {
+	const result: ReadScope[] = [];
+	for (const agentId of ["a1", "a2"]) {
+		const reach: AgentReach = { kind: "own", agentId };
+		for (const compartments of [[], [1], [2], [3]]) result.push({ reach, compartments, projects: null });
+		result.push({ reach, compartments: "all", projects: null });
+	}
+	for (const reach of [{ kind: "all" } as const, { kind: "shared", agentId: "a1" } as const]) {
+		result.push({ reach, compartments: "all", projects: null });
+		result.push({ reach, compartments: "all", projects: ["x"], inFlightUserId: "u0" });
+		for (const compartments of [[1], [3], [1, 2]]) result.push({ reach, compartments, projects: null });
+	}
+	return result;
+}
+
 function scopes(): ReadScope[] {
 	const reaches: AgentReach[] = [{ kind: "all" }];
 	for (const agentId of ["a1", "a2"])
@@ -91,4 +106,33 @@ test("supersede covering relation equals audience inclusion under the canonical 
 	expect(mismatches).toEqual([]);
 	expect(covering).toBeGreaterThan(ids.length);
 	expect(covering).toBeLessThan(ids.length * ids.length);
+});
+
+test("a covered predecessor is never current for any read scope shape that can read it", () => {
+	db.exec(
+		`CREATE TEMP TABLE linked AS SELECT p.id||'>'||s.id AS id,p.id AS original_id,p.agent_id,p.visibility,p.project,p.compartment_id,p.source_id,s.id AS superseded_by FROM memories p JOIN memories s ON s.id<>p.id AND ${readAudienceCoversSql("p", "s")}`,
+	);
+	try {
+		const shapes = [
+			...scopes(),
+			...scopes().map(({ inFlightUserId: _ignored, organizationMode: _mode, ...scope }) => scope),
+			...partitionScopes(),
+		];
+		const stale: string[] = [];
+		let checked = 0;
+		for (const scope of shapes) {
+			const cols = { memory: "original_id" };
+			const readable = readScopeSql("linked", scope, cols);
+			const current = readScopeSql("linked", scope, { ...cols, current: true });
+			checked += Number(
+				Object(db.query(`SELECT COUNT(*) AS n FROM linked WHERE 1${readable.sql}`).get(...readable.args)).n,
+			);
+			for (const row of db.query(`SELECT id FROM linked WHERE 1${current.sql}`).all(...current.args))
+				stale.push(`${JSON.stringify(scope)} ${String(Object(row).id)}`);
+		}
+		expect(stale.slice(0, 5)).toEqual([]);
+		expect(checked).toBeGreaterThan(0);
+	} finally {
+		db.exec("DROP TABLE linked");
+	}
 });
