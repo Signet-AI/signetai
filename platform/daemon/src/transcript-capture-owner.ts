@@ -293,10 +293,10 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 	};
 	const copyChunks = (id: string, generation: number, size: number) =>
 		readChunks(id, generation, size, (bytes) => hash.update(bytes));
-	if ((closed || head?.ever_finalized) && head && row.base_offset === 0) {
+	if ((closed || head?.ever_finalized) && row.base_offset === 0) {
 		const proof = prepared.comparison;
 		if (proof?.result === "unavailable") throw new TranscriptComparisonUnavailableError();
-		if (!proof || proof.headUploadId !== head.upload_id || proof.headGeneration !== head.generation)
+		if (!proof || proof.headUploadId !== (head?.upload_id ?? "") || proof.headGeneration !== (head?.generation ?? 0))
 			throw new TranscriptBaseMismatchError();
 		const evidence = prepareTypedStatement<{ content_hash: string | null }>(
 			db,

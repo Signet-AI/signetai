@@ -985,6 +985,67 @@ test("A21 four concurrent 100 MiB comparisons all run to a verdict", async () =>
 	}
 }, 900_000);
 
+test("A21 a full snapshot cannot silently rewrite headless completed evidence", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const session = "headless-completed",
+			original = "User: original q\nAssistant: original a\n";
+		const final = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "final", "", original),
+			"final",
+		);
+		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "final committed");
+		await daemon.stop();
+		const db = new Database(join(daemon.workspace, "data/signet.db"));
+		try {
+			db.prepare("DELETE FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?").run(user.agentId, session);
+		} finally {
+			db.close();
+		}
+		await daemon.start();
+		const rewritten = await snapshot(
+			daemon,
+			user.connector,
+			user.agentId,
+			session,
+			"final",
+			"",
+			"User: REWRITTEN q\nAssistant: other\n",
+		);
+		assert.equal(rewritten.status, 409, JSON.stringify(rewritten.body));
+		assert.equal(record(rewritten.body).reason, "transcript_rewrite_on_closed_session");
+		assert.equal(record(rewritten.body).retryable, false);
+		const stored = async () =>
+			text(
+				record(
+					success(
+						await request(daemon.origin, `/api/sessions/${session}/transcript?agent_id=${user.agentId}`, user.session),
+						"stored evidence",
+					),
+				).content,
+			);
+		assert.equal(await stored(), original.trim());
+		const extended = success(
+			await snapshot(
+				daemon,
+				user.connector,
+				user.agentId,
+				session,
+				"final",
+				"",
+				`${original}User: later q\nAssistant: later a\n`,
+			),
+			"extending final",
+		);
+		await committed(daemon, user.connector, user.agentId, extended.transcriptCaptureJobId, "extension committed");
+		assert.match(await stored(), /later a$/);
+	} finally {
+		await daemon.dispose();
+	}
+}, 600_000);
+
 test("A21 a restart during a large comparison neither stalls nor leaks staging", async () => {
 	const daemon = await OrgDaemon.create();
 	try {

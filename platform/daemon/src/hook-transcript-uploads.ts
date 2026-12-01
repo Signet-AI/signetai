@@ -371,12 +371,13 @@ export async function purgeExpiredHookUploads(options: { readonly idleTtlMs?: nu
 }
 type SnapshotComparison = NonNullable<CaptureEnqueueInput["comparison"]>;
 interface ComparisonHead {
-	readonly upload_id: string;
-	readonly generation: number;
-	readonly ever_finalized: number;
-	readonly closed: number;
-	readonly principal_id: string;
-	readonly harness: string;
+	readonly upload_id: string | null;
+	readonly generation: number | null;
+	readonly ever_finalized: number | null;
+	readonly closed: number | null;
+	readonly principal_id: string | null;
+	readonly harness: string | null;
+	readonly completed: number;
 }
 interface StoredEvidence {
 	readonly content_hash: string | null;
@@ -555,8 +556,8 @@ async function compareHookSnapshot(
 		const after = await storedEvidence(scope, signal);
 		if (after?.content_hash !== evidence?.content_hash || after?.bytes !== evidence?.bytes) throw comparisonDeadline();
 		return {
-			headUploadId: head.upload_id,
-			headGeneration: head.generation,
+			headUploadId: head.upload_id ?? "",
+			headGeneration: head.generation ?? 0,
 			prefixSha256: evidence?.content_hash ?? null,
 			prefixBytes: evidence?.bytes ?? 0,
 			result: extendsEvidence ? "extends" : "rewrite",
@@ -582,8 +583,8 @@ export async function prepareHookSnapshotComparison(
 	if (row.storage_state !== "sealed" || row.base_offset > 0) return null;
 	const head = await dbOwnerQuery<ComparisonHead | undefined>(
 		{
-			sql: "SELECT upload_id,generation,ever_finalized,closed,principal_id,harness FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
-			params: [scope.agentId, scope.sessionKey],
+			sql: "SELECT h.upload_id,h.generation,h.ever_finalized,h.closed,h.principal_id,h.harness,EXISTS (SELECT 1 FROM session_transcripts t WHERE t.agent_id = ? AND t.session_key = ? AND t.completed_at IS NOT NULL) AS completed FROM (SELECT 1) LEFT JOIN hook_transcript_heads h ON h.agent_id = ? AND h.session_key = ?",
+			params: [scope.agentId, scope.sessionKey, scope.agentId, scope.sessionKey],
 			result: "get",
 			readonly: true,
 		},
@@ -591,9 +592,8 @@ export async function prepareHookSnapshotComparison(
 	);
 	if (
 		!head ||
-		(!head.ever_finalized && !head.closed) ||
-		head.principal_id !== scope.principalId ||
-		head.harness !== scope.harness
+		(!head.ever_finalized && !head.closed && !head.completed) ||
+		(head.upload_id !== null && (head.principal_id !== scope.principalId || head.harness !== scope.harness))
 	)
 		return null;
 	const key = JSON.stringify([scope.agentId, scope.fileId, row.upload_generation, head.upload_id, head.generation]);
@@ -614,8 +614,8 @@ export async function prepareHookSnapshotComparison(
 		)
 			throw error;
 		return {
-			headUploadId: head.upload_id,
-			headGeneration: head.generation,
+			headUploadId: head.upload_id ?? "",
+			headGeneration: head.generation ?? 0,
 			prefixSha256: null,
 			prefixBytes: 0,
 			result: "unavailable",
