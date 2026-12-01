@@ -18,6 +18,7 @@ import { isNoiseSession } from "./session-noise";
 import { awaitPressureClear, isSystemPressureHigh } from "./system-pressure";
 import { getStoredSessionTranscriptInfoAsync } from "./session-transcripts";
 import { computeContent } from "./content-compute-client";
+import { indexCanonicalTranscriptJsonl } from "./memory-lineage";
 import { pruneTranscriptAudit } from "./transcript-audit";
 import { TranscriptCapturePendingError, captureTranscriptOwned } from "./session-transcript-lifecycle";
 import { writeCanonicalTranscriptFromSnapshot } from "./transcript-capture";
@@ -68,6 +69,7 @@ interface TranscriptCaptureJobRow {
 	readonly attempts: number;
 	readonly maxAttempts: number;
 	readonly previouslyCompleted: boolean;
+	readonly turnCommitted: boolean;
 }
 
 interface ResolvedTranscript {
@@ -353,6 +355,7 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 			attempts: scalarNumber(row.attempts) + 1,
 			maxAttempts: scalarNumber(row.max_attempts),
 			previouslyCompleted: scalarString(row.completed_at) !== null,
+			turnCommitted: row.source_format === "live",
 		};
 	});
 	return leased;
@@ -454,6 +457,28 @@ async function resolveJobTranscript(
 	};
 }
 
+async function indexLiveSession(
+	dbAccessor: DbAccessor,
+	job: TranscriptCaptureJobRow,
+	signal?: AbortSignal,
+): Promise<void> {
+	if (!job.sessionKey) throw new Error("Live capture projection requires a session");
+	const stored = await getStoredSessionTranscriptInfoAsync(job.sessionKey, job.agentId, dbAccessor, signal);
+	if (!stored) throw new Error("Live capture projection was not committed");
+	await indexCanonicalTranscriptJsonl({
+		agentId: job.agentId,
+		sessionId: job.sessionId,
+		sessionKey: job.sessionKey,
+		project: job.project,
+		harness: job.harness,
+		capturedAt: job.capturedAt,
+		startedAt: null,
+		endedAt: null,
+		transcript: stored.content,
+		signal,
+	});
+}
+
 function captureResult(auditPath: string | null, resolved: ResolvedTranscript): TranscriptCaptureResult {
 	return {
 		auditPath,
@@ -495,22 +520,26 @@ async function processTranscriptCaptureJob(
 	signal?: AbortSignal,
 ): Promise<TranscriptCaptureResult> {
 	if (job.sourceIdentity?.startsWith("live-turns:")) {
-		const capture = liveCapture.parse(JSON.parse(job.rawTranscript));
-		await captureTranscriptOwned({
-			kind: "turns",
-			input: {
-				basePath,
-				agentId: job.agentId,
-				harness: job.harness,
-				sessionKey: job.sessionKey,
-				sessionId: job.sessionId,
-				project: job.project,
-				capturedAt: job.capturedAt,
-				sourceFormat: "live",
-				turns: capture.turns,
-				projection: { author: capture.author, transcript: job.transcript, index: true },
-			},
-		});
+		if (!job.turnCommitted) {
+			const capture = liveCapture.parse(JSON.parse(job.rawTranscript));
+			await captureTranscriptOwned({
+				kind: "turns",
+				input: {
+					basePath,
+					agentId: job.agentId,
+					harness: job.harness,
+					sessionKey: job.sessionKey,
+					sessionId: job.sessionId,
+					project: job.project,
+					capturedAt: job.capturedAt,
+					sourceFormat: "live",
+					turns: capture.turns,
+					projection: { author: capture.author, transcript: job.transcript, commit: captureGeneration(job) },
+				},
+			});
+			wakeCaptureWaiters(dbAccessor);
+		}
+		await indexLiveSession(dbAccessor, job, signal);
 		return {
 			auditPath: null,
 			sourceFormat: "live",

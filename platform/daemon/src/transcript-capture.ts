@@ -139,7 +139,7 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 			capturedAt,
 			sourceFormat: "live",
 			projection: params.author
-				? { author: params.author, transcript: formatLiveAssistantTranscript(params.message), index: false }
+				? { author: params.author, transcript: formatLiveAssistantTranscript(params.message) }
 				: undefined,
 			turns: [{ role: "assistant", content: stripInternalMemoryContext(params.message) }],
 		},
