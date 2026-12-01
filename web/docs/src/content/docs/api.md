@@ -77,9 +77,10 @@ still apply to administrators. An unreadable item returns the same response as a
 missing item. List totals and pagination describe only readable items.
 
 Local shared and group policies do not widen derived tables that lack a
-visibility column: those reads stay within the selected agent. Duplicate lookups
-also require the prospective row's inherited classifications, not just matching
-content or an idempotency key.
+visibility column: those reads stay within the selected agent. Content and
+source duplicate lookups also require the prospective row's inherited
+classifications, not just matching content. An idempotency key matches only the
+same author's earlier write.
 
 Memory, document, artifact, and transcript responses expose `authorUserId`.
 Transcripts also expose `speakerUserId`. These identify the original contributor,
@@ -199,17 +200,22 @@ When classification makes an existing successor narrower than its predecessor,
 the same owner transaction detaches the link. The predecessor becomes current
 again for every reader and its evidence is unchanged. A `supersede_detached`
 history event on the successor records the predecessor and the original
-supersede time and reason; only the successor's audience can read it. When the
+supersede time and reason; only the successor's audience can read it, and a
+reader of the successor who cannot read the predecessor sees the predecessor
+id, time, reason, and restored-record id as `null`. When the
 classification is removed, or the predecessor is classified to match, the link
 is restored from that event and a `supersede_restored` event is added. A
 classification job labels its targets while it is pending or running, so a
 supersede in that window can detach a link too. If the job is cancelled, is
 reversed before it publishes, or fails before it starts, links detached during
 its window are restored with a `supersede_restored` event whose reason is
-`classification_cancelled` or `classification_failed`. The first bounded batch
+`classification_cancelled` or `classification_failed`. Only records on the job's
+own target memories in the job's agent are considered. The first bounded batch
 is restored in the same transaction; a larger window continues in a resumable
-`supersede-restore` job, and a cancelled job reports `cancelled` only after that
-restore completes. A job that fails while it still fences its target re-runs the
+`supersede-restore` job owned by the job's creator, and a cancelled job reports
+`cancelled` only after that restore completes. If the restore job fails, the
+cancel fails with HTTP 409 `supersede_restore_failed`; cancelling the job again
+resumes the restore. A job that fails while it still fences its target re-runs the
 narrowing-link repair. A memory has at most one successor: when it was
 superseded again after a detach, only its newest successor is restored, and an
 older detached successor stays recorded in its own history. History event ids
