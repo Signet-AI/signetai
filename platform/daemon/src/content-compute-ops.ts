@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { stripInternalMemoryContext } from "@signet/core";
+import { parseTranscriptSkills, stripInternalMemoryContext } from "@signet/core";
 import { fallbackSentence, hashNormalizedBody, normalizeMarkdownBody } from "./artifact-body";
 import type {
 	CanonicalSnapshotInput,
 	ContentComputeRequest,
 	ContentComputeResults,
 	NormalizedTranscript,
+	TranscriptSkillScan,
 	TranscriptSourceRead,
 } from "./content-compute";
 import { normalizeSessionTranscript } from "./transcript-normalization";
@@ -46,6 +47,23 @@ async function readTranscriptSource(path: string, harness: string): Promise<Tran
 	};
 }
 
+async function scanTranscriptSkills(path: string, maxBytes: number): Promise<TranscriptSkillScan> {
+	let content: string;
+	try {
+		const metadata = await stat(path);
+		if (!metadata.isFile()) return { status: "skipped", reason: "not_file" };
+		if (metadata.size > maxBytes) return { status: "skipped", reason: "oversized", size: metadata.size };
+		content = await readFile(path, "utf8");
+	} catch (error) {
+		return { status: "unreadable", error: error instanceof Error ? error.message : String(error) };
+	}
+	try {
+		return { status: "parsed", ...parseTranscriptSkills(content) };
+	} catch (error) {
+		return { status: "failed", error: error instanceof Error ? error.message : String(error) };
+	}
+}
+
 async function writeSnapshot(input: CanonicalSnapshotInput): Promise<{ readonly text: string | null }> {
 	const records = await writeCanonicalTranscriptSnapshot(input, { lockHeld: true });
 	return { text: records ? canonicalSessionText(records) : null };
@@ -74,6 +92,8 @@ export async function runContentOperation(
 				memorySentence: fallbackSentence(content, request.project, request.harness, "transcript"),
 			};
 		}
+		case "skills":
+			return scanTranscriptSkills(request.path, request.maxBytes);
 		case "json":
 			return new TextEncoder().encode(JSON.stringify(request.value));
 	}

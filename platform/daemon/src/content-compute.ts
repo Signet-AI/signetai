@@ -1,3 +1,4 @@
+import type { ParsedSkillInvocation } from "@signet/core";
 import type { TranscriptSourceFormat, writeCanonicalTranscriptSnapshot } from "./transcript-jsonl";
 
 export const CONTENT_COMPUTE_INLINE_CHARS = 1 << 20;
@@ -21,6 +22,12 @@ export interface TranscriptSourceRead extends NormalizedTranscript {
 	};
 }
 
+export type TranscriptSkillScan =
+	| { readonly status: "skipped"; readonly reason: "not_file" | "oversized"; readonly size?: number }
+	| { readonly status: "unreadable"; readonly error: string }
+	| { readonly status: "parsed"; readonly records: ParsedSkillInvocation[]; readonly skipped: number }
+	| { readonly status: "failed"; readonly error: string };
+
 export type CanonicalSnapshotInput = Omit<
 	Parameters<typeof writeCanonicalTranscriptSnapshot>[0],
 	"onLegacySessionReplaced"
@@ -37,6 +44,7 @@ export type ContentComputeRequest =
 			readonly project: string | null;
 			readonly harness: string;
 	  }
+	| { readonly op: "skills"; readonly path: string; readonly maxBytes: number; readonly expectedBytes: number | null }
 	| { readonly op: "json"; readonly value: unknown };
 
 export interface ContentComputeResults {
@@ -45,6 +53,7 @@ export interface ContentComputeResults {
 	readonly snapshot: { readonly snapshot: string; readonly sourceFormat: TranscriptSourceFormat };
 	readonly "write-snapshot": { readonly text: string | null };
 	readonly artifact: { readonly content: string; readonly contentSha256: string; readonly memorySentence: string };
+	readonly skills: TranscriptSkillScan;
 	readonly json: Uint8Array;
 }
 
@@ -98,6 +107,8 @@ export function contentComputeChars(request: ContentComputeRequest): number {
 			return request.input.transcript.length;
 		case "artifact":
 			return request.transcript.length;
+		case "skills":
+			return request.expectedBytes ?? Number.POSITIVE_INFINITY;
 		case "json":
 			return plainValueChars(request.value, CONTENT_COMPUTE_INLINE_CHARS) ?? 0;
 	}
