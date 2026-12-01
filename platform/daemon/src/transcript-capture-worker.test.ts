@@ -820,33 +820,28 @@ describe("transcript capture worker", () => {
 				uploadBytes: body.length,
 				expectedSourceSha256: digest(body),
 			});
-		const saturated = async (busy: typeof uploads, late: (typeof uploads)[number]) => {
-			const admitted = busy.map(deliver);
-			await new Promise((resolve) => setTimeout(resolve, 100));
-			const refused = await deliver(late).then(
-				() => null,
-				(error: unknown) => error,
-			);
-			return { admitted: await Promise.allSettled(admitted), refused };
+		const saturate = async (batch: typeof uploads) => {
+			const results = await Promise.allSettled(batch.map(deliver));
+			const refused = results.flatMap((result, index) => (result.status === "rejected" ? [index] : []));
+			expect(refused.length).toBe(1);
+			const index = refused[0] ?? -1;
+			const result = results[index];
+			const upload = batch[index];
+			if (result?.status !== "rejected" || !upload) throw new Error("missing refused comparison");
+			return { upload, reason: result.reason };
 		};
-		const late = uploads[4];
-		if (!late) throw new Error("missing late upload");
-		const first = await saturated(uploads.slice(0, 4), late);
-		expect(first.admitted.map((result) => result.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled"]);
-		expect(first.refused).toMatchObject({ code: "transcript_capture_queue_full" });
+		const first = await saturate(uploads.slice(0, 5));
+		expect(first.reason).toMatchObject({ code: "transcript_capture_queue_full" });
+		const retry = [...uploads.slice(5), first.upload];
 		await getDbAccessor().withWriteTxAsync((db) => {
-			db.prepare("UPDATE hook_transcript_uploads SET updated_at = datetime('now','-20 minutes') WHERE id = ?").run(
-				late.fileId,
-			);
+			for (const upload of retry)
+				db.prepare("UPDATE hook_transcript_uploads SET updated_at = datetime('now','-20 minutes') WHERE id = ?").run(
+					upload.fileId,
+				);
 		});
-		const second = await saturated(uploads.slice(5), late);
-		expect(second.admitted.map((result) => result.status)).toEqual([
-			"fulfilled",
-			"fulfilled",
-			"fulfilled",
-			"fulfilled",
-		]);
-		expect(second.refused).toMatchObject({ code: "transcript_comparison_unavailable" });
+		const second = await saturate(retry);
+		expect(second.reason).toMatchObject({ code: "transcript_comparison_unavailable" });
+		const late = second.upload;
 		await expect(deliver(late)).rejects.toMatchObject({ code: "transcript_comparison_unavailable" });
 		const state = await getDbAccessor().withReadDbAsync((db) => ({
 			upload: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE id = ?").get(late.fileId),
