@@ -39,11 +39,19 @@ table must reinstall these triggers. The pending-job lookup they evaluate per ro
 must stay on `idx_org_jobs_classification_target`; a scan of `org_jobs` makes
 every write cost grow with the classification queue.
 
-On writer open, the same core owner schedules an indexed, bounded scan for rows
-with multiple published memberships left by the old SQLite null-miss bug. The
-repair worker journals those rows and reconstructs their membership from evidence;
-it never chooses one conflicting partition as authority. Its connection-local SQL
-cursor rolls back with the repair transaction and restarts on owner restart.
+The same core owner runs an indexed, bounded scan for rows with multiple
+published memberships left by the old SQLite null-miss bug. The repair worker
+journals those rows and reconstructs their membership from evidence; it never
+chooses one conflicting partition as authority. The scan's cursor and completion
+live in an `fts_shard_repairs` row keyed `<base>:duplicate_scan`, written in the
+same transaction as the batch it covers. An interrupted scan resumes from its
+cursor, and a completed scan never reruns, so a database copied from a build
+that predates the marker is scanned once. That is sound only while nothing
+creates new duplicates. Every journaled write removes all of the row's live
+memberships before it admits one, so a write to an affected row also repairs
+it. A fence that rebuilds a row enrolls the row's live partition in its cohort,
+and publication retires that partition. Code that adds rows to
+`fts_shard_repairs` must keep `base` filters on every query of that table.
 Classification fences do not run this cross-agent maintenance scan.
 
 The SQLite bundled with Bun 1.4 (3.53.x) fails to compile a write whose
@@ -56,9 +64,23 @@ and the prepare fails with `no such table: <target>` instead of retrying. An
 migrating connection, and FTS shard creation changes the schema at runtime, so
 any daemon writer can hit this after an upgrade or after another connection
 admits a shard. `withFtsAdmissionWrites` therefore runs a schema-cookie read
-before it compiles any write. Inside `BEGIN IMMEDIATE` that read cannot race
-another writer; an autocommit write keeps a window between the read and the
-compile. SQLite 3.54.1 does not reproduce the failure.
+before it compiles any write, on every compile entry point the driver exposes
+(`exec`, `run`, `prepare`, `query`), and synchronizes every statement execution
+method, including statements returned by chained methods such as `as()`. A new
+entry point the proxy does not intercept bypasses both. Inside `BEGIN
+IMMEDIATE` that read cannot race another writer; an autocommit write keeps a
+window between the read and the compile. SQLite 3.54.1 does not reproduce the
+failure.
+
+The migration runner and the CLI's offline writers use raw connections. That
+is safe only because no other connection changes the schema while they run.
+The daemon migrates on a fresh connection inside the DB owner's `initialize`
+job. The owner's own connection is idle behind that serialized job and is
+rewrapped afterwards. The CLI's offline writers refuse to run while a daemon
+owns the workspace (`vector`, `import`), stop it first (`migrate`), or create
+the database before the daemon starts (`setup`). Setup does not itself check
+for a daemon that is already running against an existing workspace. A path
+that lets a raw writer overlap another schema-changing connection must wrap it.
 
 Each `fts_shard_keys` row owns a virtual table named `<base>__admission_<id>`,
 and key ids are reused once the highest key is gone. Removing keys outside
