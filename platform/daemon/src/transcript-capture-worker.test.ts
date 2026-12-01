@@ -286,7 +286,11 @@ describe("transcript capture worker", () => {
 		const owner = await getDbOwnerForAccessor(getDbAccessor());
 		const submit = spyOn(owner, "submit");
 		const count = (kind: string) => submit.mock.calls.filter(([request]) => request.kind === kind).length;
-		return { count, restore: () => submit.mockRestore() };
+		const turnAdmissions = () =>
+			submit.mock.calls.filter(
+				([request]) => request.kind === "session_transcript_capture" && request.input.kind === "turns",
+			).length;
+		return { count, turnAdmissions, restore: () => submit.mockRestore() };
 	};
 	const prompt = (sessionKey: string, userMessage: string) =>
 		enqueueLivePromptCapture({
@@ -336,6 +340,24 @@ describe("transcript capture worker", () => {
 			await worker.stop();
 		}
 	}, 20_000);
+
+	it("a prompt turn and its stop each pass one transcript admission", async () => {
+		const id = await prompt("one-admission", "Admitted once under the lock.");
+		if (!id) throw new Error("Prompt evidence was not admitted");
+		const requests = await ownerRequests();
+		try {
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(requests.turnAdmissions()).toBe(1);
+			await reply("one-admission");
+			expect(requests.turnAdmissions()).toBe(2);
+		} finally {
+			requests.restore();
+		}
+		expect(promptThenReply("one-admission")).toEqual([
+			["user", "Admitted once under the lock."],
+			["assistant", "Reply in one-admission."],
+		]);
+	});
 
 	it("a pending live index survives a restart and the restarted worker indexes it", async () => {
 		const id = await prompt("restart-index", "Indexed by the next daemon.");

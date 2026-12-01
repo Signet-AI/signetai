@@ -138,3 +138,11 @@ Trap: a turn can commit while the row is being indexed, after the index read the
 Trap: a session-end capture indexes the session from its own snapshot. A live-index pass that ran after it would replace that artifact with the stored live transcript and drop its end time, which per-prompt indexing never did because prompt jobs were always older. Completing a capture that indexed the session deletes the live-index row when its last turn predates that capture's lease.
 
 Owner: `platform/daemon/src/transcript-capture-owner.ts` (`commit-turn`, `append-turn`, `session-pending`, `complete`), `platform/daemon/src/transcript-capture-worker.ts` (lease eligibility and wake-up).
+
+## Live turns pass one admission, under the canonical lock
+
+A `turns` capture is admitted only inside the canonical transcript lock; snapshot, backfill and promotion captures keep their pre-queue admission. Queue key and lock path come from `resolve(basePath)`, which is the root the owner's admission binds, and the capture refuses to write if the admitted root differs.
+
+This is equivalent to the former admit-then-admit only because live admission is monotone: once a live turn with a given `capturedAt` is refused, no later lifecycle transition admits it. Every transition that clears `blocked` or `ended` sets `opened_at` to the current time, which is after any `capturedAt` stamped before the first admission. A new transition that reopens a session without moving `opened_at`, or a `capturedAt` taken after admission, breaks that and needs the earlier admission back. `session-transcript-review.test.ts` enumerates start, end and delete sequences to hold the property.
+
+Owner: `platform/daemon/src/session-transcript-lifecycle.ts` (`captureTranscriptOwned`, `performCanonicalCapture`), `platform/daemon/src/session-transcripts.ts` (`admitSessionTranscriptInDb`).

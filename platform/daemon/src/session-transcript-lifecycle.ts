@@ -1,4 +1,5 @@
 import { withSessionArtifactLease, SessionArtifactLeaseTimeoutError } from "./session-artifact-lease";
+import { resolve } from "node:path";
 import { resolveDefaultBasePath } from "@signet/core";
 import {
 	rememberTranscriptLifecycleSequence,
@@ -233,7 +234,13 @@ export async function captureTranscriptOwned(
 	options?: CaptureOptions,
 ): Promise<import("./transcript-audit").TranscriptAuditWrite | readonly string[] | string | boolean | null> {
 	const accessor = getDbAccessor();
-	const admitted = await admitCapture(input, accessor);
+	const admitted: TranscriptCaptureAdmission =
+		input.kind === "turns"
+			? {
+					status: "admitted",
+					capture: { ...input, input: { ...input.input, basePath: resolve(input.input.basePath) } },
+				}
+			: await admitCapture(input, accessor);
 	if (input.kind === "audit") {
 		if (admitted === null || "latestPath" in admitted) return admitted;
 		throw new Error("Invalid transcript audit admission");
@@ -269,6 +276,8 @@ async function performCanonicalCapture(
 				if (!admitted) return input.kind === "turns" ? false : input.kind === "promotion" ? [] : null;
 				if (!("capture" in admitted)) throw new Error("Invalid canonical transcript admission");
 				const capture = admitted.capture;
+				if (capture.input.basePath !== input.input.basePath)
+					throw new Error("Transcript capture workspace changed under its lock");
 				if (capture.kind === "turns") {
 					const appended = await appendCanonicalTranscriptTurns(capture.input, { lockHeld: true });
 					const committed = await projectCanonicalCapture(capture, null, accessor, appended);
