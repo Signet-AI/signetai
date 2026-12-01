@@ -326,8 +326,10 @@ A full snapshot of a session with finalized evidence is compared with that
 evidence before admission. A rewrite returns non-retryable
 `409 transcript_rewrite_on_closed_session`. A comparison that cannot start or
 stops returns retryable `503` with `transcript_capture_queue_full` or
-`transcript_capture_queue_deadline`; after the sealed upload is 15 minutes old it
-ends with non-retryable `409 transcript_comparison_unavailable` instead. A JSON
+`transcript_capture_queue_deadline`. Only after three admitted comparisons of
+the same upload stall or see the stored transcript change does a delivery end
+with non-retryable `409 transcript_comparison_unavailable`; a busy or restarting
+daemon never makes a refusal terminal. A JSON
 record longer than 32 Mi characters returns non-retryable
 `413 transcript_record_too_large`. Terminal refusals discard the upload, release
 its reservation, and replay the same response. See

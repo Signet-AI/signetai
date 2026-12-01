@@ -107,8 +107,14 @@ would contradict the recall and mutation answers that treat it as current.
 
 ## Capture parsing runs in the content compute worker
 
-Reading a captured transcript, normalizing it, writing canonical JSONL, preparing its artifact body, scanning skills, and serializing large DB owner requests run in one worker thread. The event loop only routes results. Inputs under 1 Mi characters run inline through the same functions. Stopping the capture worker aborts the operation and terminates the thread; the leased attempt stays `processing` until restart recovery returns it to `pending`.
+Reading a captured transcript, normalizing it, writing canonical JSONL, preparing its artifact body, scanning skills, and serializing large DB owner requests run in one worker thread. The event loop only routes results. Inputs under 1 Mi characters run inline through the same functions. The client runs one request at a time from its own queue. Cancelling a queued request removes it; cancelling the running one replaces the thread and fails only that request, so a stopping capture never fails an unrelated DB owner serialization. A thread whose request grows process memory past its limit (half of system memory, at most 8 GiB) is terminated the same way and the request fails; Bun ignores worker `resourceLimits`, so the client samples RSS while a request runs.
 
 Trap: Bun copies a string that sits below the top level of a `postMessage` payload, at about 1.5 ms per MiB on the sending thread, and deserializes it on the receiving thread. A string that is a direct property of a payload whose values are all primitives crosses without a copy. Strings over 64 Ki characters therefore travel in their own flat `strings` frame and are reattached by placeholder on the other side. Do not post transcript text inside nested request or result objects.
 
 Owner: `platform/daemon/src/content-compute.ts`, `platform/daemon/src/content-compute-client.ts`, `platform/daemon/src/content-compute-worker.ts`.
+
+## Interrupted capture attempts are not failures
+
+A capture attempt stopped by shutdown releases its lease back to `pending` and refunds the attempt before the capture worker stops. A row still `processing` at boot was interrupted, because a failure leaves `processing` in the same transition that records it, so recovery refunds that attempt too. Lock contention is also refunded and backed off in memory. Consequence: a capture that crashes the whole daemon is retried on every restart rather than marked `dead`; the memory limit above is what keeps an oversized transcript from doing that.
+
+Owner: `platform/daemon/src/transcript-capture-worker.ts`, `platform/daemon/src/transcript-capture-owner.ts`.
