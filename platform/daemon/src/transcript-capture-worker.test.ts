@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
@@ -713,7 +714,7 @@ describe("transcript capture worker", () => {
 		expect(stored.content).toBe(raw.slice(0, -1));
 	}, 60_000);
 
-	it("stops promptly during a large source capture and leaves the attempt for recovery", async () => {
+	it("stops promptly during a large source capture and returns the attempt to pending unconsumed", async () => {
 		const sourcePath = join(dir, "large-source.txt");
 		writeFileSync(sourcePath, `${"{x}\n".repeat(16 * 1024 * 1024)}User: tail\n`);
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
@@ -747,9 +748,150 @@ describe("transcript capture worker", () => {
 		}
 		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toEqual({
 			id,
-			status: "processing",
+			status: "pending",
 			error: null,
 		});
+		expect(
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT attempts FROM transcript_capture_jobs WHERE id = ?").get(id),
+			),
+		).toEqual({ attempts: 0 });
+	}, 60_000);
+
+	it("ten shutdowns and crashes mid-capture consume no attempt and a clean run stores the transcript once", async () => {
+		const sourcePath = join(dir, "restarted-source.txt");
+		const turns = Array.from(
+			{ length: 4 },
+			(_, index) => `User: restart question ${index}\nAssistant: answer ${index}`,
+		);
+		const raw = `${"{x}\n".repeat(2 * 1024 * 1024)}${turns.join("\n")}\n`;
+		writeFileSync(sourcePath, raw);
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: "restarted",
+			sessionId: "restarted",
+			project: null,
+			transcript: "",
+			transcriptPath: sourcePath,
+			basePath: dir,
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			endedAt: "2026-06-20T10:00:00.000Z",
+		});
+		if (!id) throw new Error("expected restarted capture job");
+		const row = () =>
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
+			) as { status: string; attempts: number; error: string | null };
+		const waitFor = async (status: string) => {
+			const deadline = Date.now() + 60_000;
+			while (row().status !== status) {
+				if (Date.now() > deadline) throw new Error(`capture never reached ${status}: ${JSON.stringify(row())}`);
+				await new Promise((resolve) => setTimeout(resolve, 5));
+			}
+		};
+		for (let cycle = 0; cycle < 10; cycle++) {
+			if (cycle % 2 === 1) {
+				getDbAccessor().withWriteTx((db) => {
+					db.prepare(
+						"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
+					).run(id);
+				});
+			}
+			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+			try {
+				await waitFor("processing");
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			} finally {
+				await worker.stop();
+			}
+			expect(row()).toEqual({ status: "pending", attempts: 0, error: null });
+		}
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			await waitFor("completed");
+		} finally {
+			await worker.stop();
+		}
+		expect(row()).toEqual({ status: "completed", attempts: 1, error: null });
+		const stored = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").all("restarted"),
+		) as Array<{ content: string }>;
+		expect(stored).toHaveLength(1);
+		expect(stored[0]?.content).toBe(raw.slice(0, -1));
+		const records = readFileSync(join(dir, "memory", "codex", "transcripts", "transcript.jsonl"), "utf8")
+			.split("\n")
+			.filter((line) => line.length > 0)
+			.map((line) => JSON.parse(line) as { session_key?: string; seq?: number; content?: string });
+		const session = records.filter((record) => record.session_key === "restarted");
+		expect(session.map((record) => record.seq)).toEqual(session.map((_, index) => index + 1));
+		for (let index = 0; index < turns.length; index++) {
+			expect(session.filter((record) => record.content?.includes(`restart question ${index}`))).toHaveLength(1);
+			expect(session.filter((record) => record.content === `answer ${index}`)).toHaveLength(1);
+		}
+	}, 180_000);
+
+	it("records a real failure that coincides with shutdown instead of swallowing it", async () => {
+		const id = "tcj_failure_during_shutdown";
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				`INSERT INTO transcript_capture_jobs (
+					id, agent_id, harness, session_key, session_id, project, transcript, raw_transcript,
+					transcript_path, source_identity, source_sha256, captured_at, summary_status, status, attempts,
+					max_attempts, created_at, updated_at
+				) VALUES (?, 'agent-a', 'codex', 'broken-live', 'broken-live', NULL, 'User: x', 'not json', NULL,
+					'live-turns:broken', ?, '2026-06-20T10:00:00.000Z', 'not_requested', 'pending', 0, 5,
+					'2026-06-20T10:00:00.000Z', '2026-06-20T10:00:00.000Z')`,
+			).run(id, "a".repeat(64));
+		});
+		const stopping = new AbortController();
+		stopping.abort();
+		await runTranscriptCaptureOnce(getDbAccessor(), dir, stopping.signal).catch(() => undefined);
+		const settled = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
+		) as { status: string; attempts: number; error: string | null };
+		expect(settled.status).toBe("failed");
+		expect(settled.attempts).toBe(1);
+		expect(settled.error).toContain("JSON");
+	});
+
+	it("retries a capture blocked by canonical lock contention without consuming an attempt", async () => {
+		const { canonicalTranscriptPath } = await import("./transcript-jsonl");
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: "contended",
+			sessionId: "contended",
+			project: "/repo",
+			transcript: "User: contended turn",
+			rawTranscript: "contended turn",
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			endedAt: "2026-06-20T10:00:00.000Z",
+		});
+		if (!id) throw new Error("expected contended capture job");
+		const lockPath = `${canonicalTranscriptPath(dir, "pi")}.lock`;
+		mkdirSync(lockPath, { recursive: true });
+		writeFileSync(
+			join(lockPath, "owner.json"),
+			JSON.stringify({ pid: process.pid, token: "held-by-test", created_at: new Date().toISOString() }),
+		);
+		const row = () =>
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
+			);
+		for (let contended = 0; contended < 8; contended++) {
+			await runTranscriptCaptureOnce(getDbAccessor(), dir).catch((error: unknown) => error);
+			expect(row()).toEqual({ status: "pending", attempts: 0, error: null });
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		rmSync(lockPath, { recursive: true, force: true });
+		const deadline = Date.now() + 40_000;
+		while ((row() as { status: string }).status !== "completed") {
+			if (Date.now() > deadline) throw new Error(`contended capture never completed: ${JSON.stringify(row())}`);
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		expect(row()).toEqual({ status: "completed", attempts: 1, error: null });
 	}, 60_000);
 
 	it("recovery preserves durable outputs and provenance after a lease crashes before completion", async () => {
@@ -812,7 +954,7 @@ describe("transcript capture worker", () => {
 			),
 		).toEqual(beforeRecovery);
 	});
-	it("bounds concurrent snapshot comparisons and ends an aged refused delivery with a durable receipt", async () => {
+	it("bounds concurrent snapshot comparisons and keeps an aged refused delivery retryable", async () => {
 		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 		const principalId = JSON.stringify(["local", "comparison-owner"]);
 		const original = "User: original question\nAssistant: original answer\n";
@@ -921,26 +1063,137 @@ describe("transcript capture worker", () => {
 				);
 		});
 		const second = await saturate(retry);
-		expect(second.reason).toMatchObject({ code: "transcript_comparison_unavailable" });
+		expect(second.reason).toMatchObject({ code: "transcript_capture_queue_full", retryable: true });
 		const late = second.upload;
-		await expect(deliver(late)).rejects.toMatchObject({ code: "transcript_comparison_unavailable" });
-		const state = await getDbAccessor().withReadDbAsync((db) => ({
-			upload: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE id = ?").get(late.fileId),
+		const retained = await getDbAccessor().withReadDbAsync((db) => ({
+			upload: db.prepare("SELECT storage_state FROM hook_transcript_uploads WHERE id = ?").get(late.fileId),
 			chunks: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id = ?").get(late.fileId),
+			receipt: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_receipts WHERE id = ?").get(late.fileId),
+		}));
+		expect(retained).toEqual({
+			upload: { storage_state: "sealed" },
+			chunks: { count: Math.ceil(body.length / 65536) },
+			receipt: { count: 0 },
+		});
+		expect(await deliver(late)).toStartWith("tcj_");
+	}, 300_000);
+
+	it("ends a delivery only after repeated admitted comparison failures, with a durable receipt", async () => {
+		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+		const principalId = JSON.stringify(["local", "failing-comparison"]);
+		const original = "User: original question\nAssistant: original answer\n";
+		const body = Buffer.concat([Buffer.from(`${original}User: next\n`), Buffer.alloc(32 * 1024 * 1024, "<\n")]);
+		const upload = {
+			kind: "hook" as const,
+			agentId: "agent-a",
+			fileId: crypto.randomUUID(),
+			principalId,
+			credentialKind: "local",
+			credentialId: "failing-comparison",
+			harness: "codex",
+			sessionKey: "failing-comparison",
+		};
+		const head = crypto.randomUUID();
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO session_transcripts (session_key,content,harness,agent_id,created_at,content_hash,completed_at) VALUES (?,?,?,?,datetime('now'),?,datetime('now'))",
+			).run(upload.sessionKey, original.trim(), "codex", upload.agentId, digest(original.trim()));
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,storage_state,result_json) VALUES (?,?,?,?,?,?,?,?,?,?,'consumed',json_object('memoriesSaved',0,'queued',json('false')))",
+			).run(
+				head,
+				upload.agentId,
+				principalId,
+				upload.credentialKind,
+				upload.credentialId,
+				upload.harness,
+				upload.sessionKey,
+				digest(original),
+				Buffer.byteLength(original),
+				Buffer.byteLength(original),
+			);
+			db.prepare(
+				"INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed,ever_finalized) VALUES (?,?,?,?,?,?,?,1,1,1)",
+			).run(
+				upload.agentId,
+				upload.sessionKey,
+				principalId,
+				upload.harness,
+				head,
+				Buffer.byteLength(original),
+				digest(original),
+			);
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,size_bytes,content_hash,storage_state,reserved_bytes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'sealed',?)",
+			).run(
+				upload.fileId,
+				upload.agentId,
+				principalId,
+				upload.credentialKind,
+				upload.credentialId,
+				upload.harness,
+				upload.sessionKey,
+				digest(body),
+				body.length,
+				body.length,
+				body.length,
+				digest(body),
+				body.length,
+			);
+			db.prepare("UPDATE source_import_capacity SET reserved_bytes = reserved_bytes + ? WHERE id = 1").run(body.length);
+			for (let offset = 0; offset < body.length; offset += 65536) {
+				const chunk = body.subarray(offset, offset + 65536);
+				db.prepare(
+					"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,0,?,?,?)",
+				).run(upload.agentId, upload.fileId, offset, digest(chunk), chunk);
+			}
+		});
+		const deliver = () =>
+			enqueueTranscriptCaptureJob(getDbAccessor(), {
+				agentId: upload.agentId,
+				harness: upload.harness,
+				sessionKey: upload.sessionKey,
+				sessionId: upload.sessionKey,
+				project: null,
+				transcript: "",
+				capturedAt: new Date().toISOString(),
+				endedAt: new Date().toISOString(),
+				upload,
+				uploadBytes: body.length,
+				expectedSourceSha256: digest(body),
+			});
+		const failWhileComparing = async (attempt: number) => {
+			const delivery = deliver();
+			void delivery.catch(() => undefined);
+			await new Promise((resolve) => setTimeout(resolve, 1_500));
+			await getDbAccessor().withWriteTxAsync((db) => {
+				const content = `${original.trim()}\nUser: concurrent edit ${attempt}`;
+				db.prepare("UPDATE session_transcripts SET content = ?, content_hash = ? WHERE session_key = ?").run(
+					content,
+					digest(content),
+					upload.sessionKey,
+				);
+			});
+			return await delivery.then(
+				() => null,
+				(error: unknown) => error,
+			);
+		};
+		expect(await failWhileComparing(1)).toMatchObject({ code: "transcript_capture_queue_deadline", retryable: true });
+		expect(await failWhileComparing(2)).toMatchObject({ code: "transcript_capture_queue_deadline", retryable: true });
+		expect(await failWhileComparing(3)).toMatchObject({ code: "transcript_comparison_unavailable" });
+		await expect(deliver()).rejects.toMatchObject({ code: "transcript_comparison_unavailable" });
+		const state = await getDbAccessor().withReadDbAsync((db) => ({
+			upload: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE id = ?").get(upload.fileId),
+			chunks: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id = ?").get(upload.fileId),
 			receipt: db
 				.prepare("SELECT json_extract(result_json,'$.reason') AS reason FROM hook_transcript_receipts WHERE id = ?")
-				.get(late.fileId),
-			reserved: db
-				.prepare(
-					"SELECT COALESCE(SUM(reserved_bytes),0) AS bytes FROM hook_transcript_uploads WHERE storage_state = 'sealed'",
-				)
-				.get(),
+				.get(upload.fileId),
 		}));
 		expect(state).toEqual({
 			upload: { count: 0 },
 			chunks: { count: 0 },
 			receipt: { reason: "transcript_comparison_unavailable" },
-			reserved: { bytes: 0 },
 		});
 	}, 300_000);
 

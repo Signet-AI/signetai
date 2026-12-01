@@ -500,7 +500,11 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 
 	function admitLargeMessage(jobId: string, entry: PendingJob<unknown>, chars: number): boolean {
 		if (entry.largeMessageChars > 0 || chars <= DB_OWNER_FRAME_PART_CHARS) return true;
-		if (largeMessageChars > 0 && largeMessageChars + chars > DB_OWNER_LARGE_MESSAGE_BUDGET_CHARS) {
+		dropSettledLargeMessages();
+		if (
+			largeMessageQueue.length > 0 ||
+			(largeMessageChars > 0 && largeMessageChars + chars > DB_OWNER_LARGE_MESSAGE_BUDGET_CHARS)
+		) {
 			clearTimeout(entry.timer);
 			largeMessageQueue.push({ jobId, chars });
 			return false;
@@ -510,10 +514,20 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		return true;
 	}
 
+	function dropSettledLargeMessages(): void {
+		for (let next = largeMessageQueue[0]; next !== undefined; next = largeMessageQueue[0]) {
+			const queued = pending.get(next.jobId);
+			if (queued !== undefined && !queued.settled) return;
+			largeMessageQueue.shift();
+		}
+	}
+
 	function releaseLargeMessage(entry: PendingJob<unknown>): void {
-		if (entry.largeMessageChars === 0) return;
-		largeMessageChars -= entry.largeMessageChars;
-		entry.largeMessageChars = 0;
+		if (entry.largeMessageChars > 0) {
+			largeMessageChars -= entry.largeMessageChars;
+			entry.largeMessageChars = 0;
+		}
+		dropSettledLargeMessages();
 		for (let next = largeMessageQueue[0]; next !== undefined; next = largeMessageQueue[0]) {
 			if (largeMessageChars > 0 && largeMessageChars + next.chars > DB_OWNER_LARGE_MESSAGE_BUDGET_CHARS) return;
 			largeMessageQueue.shift();

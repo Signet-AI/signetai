@@ -259,7 +259,11 @@ The API reference documents chunk checksums, offsets, and expiry.
 
 A repeated finalization returns the original capture receipt. `queued: true`
 is not evidence that processing finished: poll the capture job when you need
-completion. Session-transcript deletion purges consumed upload bytes too.
+completion. A capture job is marked `dead` after five failed attempts. A daemon
+shutdown or crash during a capture is not a failed attempt: the job returns to
+`pending` and runs again after restart. Waiting for another writer's transcript
+lock is not a failure either; the job backs off and retries. Session-transcript
+deletion purges consumed upload bytes too.
 
 ## Per-Session Bypass
 

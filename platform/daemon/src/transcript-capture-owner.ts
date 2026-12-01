@@ -498,6 +498,7 @@ export interface CaptureGeneration {
 }
 export type CaptureTransitionInput =
 	| { readonly action: "recover"; readonly at: string }
+	| { readonly action: "release"; readonly job: CaptureGeneration; readonly at: string }
 	| { readonly action: "settle"; readonly idleBefore?: string }
 	| {
 			readonly action: "session-pending";
@@ -569,7 +570,7 @@ function settleCompletedUploads(db: WriteDb): number {
 export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTransitionInput): number {
 	if (input.action === "recover") {
 		db.prepare(
-			`UPDATE transcript_capture_jobs SET status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'pending' END, error = CASE WHEN attempts >= max_attempts THEN COALESCE(error,'interrupted while processing') ELSE error END, updated_at = ? WHERE status = 'processing'`,
+			"UPDATE transcript_capture_jobs SET status = 'pending', attempts = MAX(attempts - 1, 0), updated_at = ? WHERE status = 'processing'",
 		).run(input.at);
 		return settleCompletedUploads(db);
 	}
@@ -609,6 +610,12 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 	const params = [job.id, job.agentId, job.sourceSha256, job.sourceSizeBytes, job.sourceMtimeMs];
 	const match =
 		"WHERE id = ? AND agent_id = ? AND status = 'processing' AND source_sha256 IS ? AND source_size_bytes IS ? AND source_mtime_ms IS ?";
+	if (input.action === "release") {
+		db.prepare(
+			`UPDATE transcript_capture_jobs SET status = 'pending', attempts = MAX(attempts - 1, 0), updated_at = ? ${match}`,
+		).run(input.at, ...params);
+		return 0;
+	}
 	if (input.action === "complete") {
 		const result = input.result;
 		db.prepare(
