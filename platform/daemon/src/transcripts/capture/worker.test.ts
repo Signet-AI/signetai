@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
@@ -10,7 +11,8 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { resolveWorkspaceLayout } from "@signet/core";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "../../sources/lifecycle/memory-lineage";
 import { upsertSessionTranscriptAsync } from "../store/session-transcripts";
@@ -409,6 +411,35 @@ describe("transcript capture worker", () => {
 		expect(audit.schema).toBe("signet.transcript-audit.v2");
 		expect(String(audit.preview)).toContain("tool_call");
 		expect(existsSync(join(dir, "memory", "pi", "transcripts", "transcript.jsonl"))).toBe(false);
+	});
+
+	it("marks the job failed when the source lock cannot be taken", async () => {
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: "session-lock",
+			sessionId: "snapshot-lock",
+			project: "/repo",
+			transcript: "User: hello\nAssistant: hi",
+			rawTranscript: '{"role":"user","content":"hello"}\n',
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			endedAt: "2026-06-20T10:00:00.000Z",
+		});
+		if (!id) throw new Error("capture job was not enqueued");
+		const locks = join(resolveWorkspaceLayout(dir).runtime, "locks");
+		rmSync(locks, { recursive: true, force: true });
+		mkdirSync(dirname(locks), { recursive: true });
+		writeFileSync(locks, "not a directory");
+
+		await expect(runTranscriptCaptureOnce(getDbAccessor(), dir)).rejects.toThrow();
+
+		const status = await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id);
+		expect(status?.status).toBe("failed");
+		expect(await getTranscriptCaptureStatus(getDbAccessor(), "agent-a")).toMatchObject({ processing: 0, failed: 1 });
+
+		rmSync(locks, { force: true });
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect((await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id))?.status).toBe("completed");
 	});
 
 	it("resets attempts when reviving a dead capture job", async () => {
