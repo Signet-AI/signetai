@@ -945,6 +945,54 @@ test("B3 history redacts previous and replacement pointers and their legacy reas
 		readableProbe: "b3-old",
 	});
 });
+test("B3 history redacts every field derived from an unreadable referenced memory", async () => {
+	seed("b3d-successor", null);
+	seed("b3d-hidden", compartment);
+	const records = [
+		[
+			"b3d-detached",
+			"supersede_detached",
+			{ supersedes: "b3d-hidden", supersededAt: "2026-01-02T03:04:05.000Z", supersededReason: "b3d-secret" },
+		],
+		["b3d-restored", "supersede_restored", { supersedes: "b3d-hidden", detachedRecordId: "b3d-detached" }],
+		["b3d-merged", "merged", { mergedFrom: ["b3d-hidden"], mergedTags: ["b3d-secret-tag"] }],
+	] as const;
+	getDbAccessor().withWriteTx((db) => {
+		for (const [index, [id, event, metadata]] of records.entries())
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,changed_by,reason,metadata,created_at) VALUES (?,'b3d-successor',?,'fixture','b3d-cause',?,?)",
+			).run(id, event, JSON.stringify(metadata), `2026-11-25T00:00:0${index}.000Z`);
+	});
+	const response = await request("/api/memory/b3d-successor/history");
+	expect(response.status).toBe(200);
+	for (const secret of ["b3d-hidden", "b3d-secret", "2026-01-02"]) expect(response.body).not.toContain(secret);
+	expect(
+		JSON.parse(response.body).history.map((row: { reason: unknown; metadata: unknown }) => [row.reason, row.metadata]),
+	).toEqual([
+		[null, { supersedes: null, supersededAt: null, supersededReason: null }],
+		[null, { supersedes: null, detachedRecordId: null }],
+		[null, { mergedFrom: [null], mergedTags: null }],
+	]);
+	const control = await request("/api/memory/b3d-successor/history", "carol");
+	expect(control.status).toBe(200);
+	expect(control.body).toContain("b3d-secret");
+});
+test("B3 same-millisecond history events keep their recorded order", async () => {
+	seed("b3o-memory", null);
+	const now = new Date().toISOString();
+	getDbAccessor().withWriteTx((db) => {
+		for (const id of ["b3o-z-first", "b3o-a-second"])
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,changed_by,reason,created_at) VALUES (?,'b3o-memory','DEDUP','fixture','b3o',?)",
+			).run(id, now);
+	});
+	const history = JSON.parse((await request("/api/memory/b3o-memory/history")).body).history;
+	expect(history.map((row: { id: string }) => row.id)).toEqual(["b3o-z-first", "b3o-a-second"]);
+	const queue = JSON.parse((await request("/api/memory/review-queue?agent_id=beta")).body).items;
+	expect(
+		queue.filter((row: { memory_id: string }) => row.memory_id === "b3o-memory").map((row: { id: string }) => row.id),
+	).toEqual(["b3o-a-second", "b3o-z-first"]);
+});
 test("B6 readable deleted superseders remain superseding in every mode", async () => {
 	seed("b6-old", null);
 	seed("b6-new", null);

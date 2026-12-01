@@ -757,21 +757,47 @@ export function reconcileSupersedeAudienceInTx(db: MigrationDb, memoryId: string
 	for (const predecessorId of predecessors) restoreSupersedeLinkInTx(db, predecessorId, cause);
 }
 const SUPERSEDE_RESTORE_BATCH = 128;
-const restoreWindowSchema = z.object({ since: z.string(), until: z.string(), cause: z.string() });
+const classificationTargetSchema = z.object({
+	kind: z.enum(["memory", "session", "source", "agent"]),
+	id: z.string(),
+	agentId: z.string(),
+});
+type ClassificationJobTarget = z.infer<typeof classificationTargetSchema>;
+const restoreWindowSchema = z.object({
+	since: z.string(),
+	until: z.string(),
+	cause: z.string(),
+	target: classificationTargetSchema,
+});
 const restoreCursorSchema = z.object({
-	cursor: z.tuple([z.string(), z.number().int()]).nullable(),
+	cursor: z.tuple([z.number().int(), z.number().int()]).nullable(),
 });
 type RestoreWindow = z.infer<typeof restoreWindowSchema>;
 type RestoreCursor = z.infer<typeof restoreCursorSchema>["cursor"];
 function supersedeRestoreJobId(jobId: string): string {
 	return `job_supersede_restore_${jobId}`;
 }
+function targetMemoriesSql(target: ClassificationJobTarget): { sql: string; args: string[] } {
+	if (target.kind === "agent") return { sql: "m.agent_id=?", args: [target.agentId] };
+	if (target.kind === "memory") return { sql: "m.agent_id=? AND m.id=?", args: [target.agentId, target.id] };
+	if (target.kind === "session")
+		return {
+			sql: "m.agent_id=? AND m.source_id IN (?,'session:'||?,CASE WHEN substr(?,1,8)='session:' THEN substr(?,9) END)",
+			args: [target.agentId, target.id, target.id, target.id, target.id],
+		};
+	return {
+		sql: "m.agent_id=? AND (m.source_id=? OR (m.source_id>=?||':' AND m.source_id<?||';'))",
+		args: [target.agentId, target.id, target.id, target.id],
+	};
+}
 function restoreSupersedeWindowBatchInTx(db: MigrationDb, window: RestoreWindow, cursor: RestoreCursor): RestoreCursor {
+	const scope = targetMemoriesSql(window.target);
+	const [owner, position] = cursor ?? [0, 0];
 	const records = db
 		.prepare(
-			"SELECT rowid AS position,created_at,metadata FROM memory_history WHERE event='supersede_detached' AND created_at>=? AND created_at<=? AND (created_at,rowid)>(?,?) ORDER BY created_at,rowid LIMIT ?",
+			`SELECT m.rowid AS owner,h.rowid AS position,h.metadata FROM memories m JOIN memory_history h ON h.memory_id=m.id WHERE ${scope.sql} AND m.rowid>=? AND (m.rowid>? OR h.rowid>?) AND h.event='supersede_detached' AND h.created_at>=? AND h.created_at<=? ORDER BY m.rowid,h.rowid LIMIT ?`,
 		)
-		.all(cursor?.[0] ?? window.since, window.until, cursor?.[0] ?? "", cursor?.[1] ?? 0, SUPERSEDE_RESTORE_BATCH);
+		.all(...scope.args, owner, owner, position, window.since, window.until, SUPERSEDE_RESTORE_BATCH);
 	const predecessors = new Set<string>();
 	for (const row of records) {
 		const parsed = detachedRecordSchema.safeParse(attempt(() => JSON.parse(String(row.metadata))));
@@ -779,27 +805,40 @@ function restoreSupersedeWindowBatchInTx(db: MigrationDb, window: RestoreWindow,
 	}
 	for (const predecessorId of predecessors) restoreSupersedeLinkInTx(db, predecessorId, window.cause);
 	const last = records.at(-1);
-	if (records.length < SUPERSEDE_RESTORE_BATCH || typeof last?.position !== "number") return null;
-	return [String(last.created_at), last.position];
+	if (records.length < SUPERSEDE_RESTORE_BATCH || typeof last?.owner !== "number" || typeof last.position !== "number")
+		return null;
+	return [last.owner, last.position];
 }
 function restoreSupersedeLinksAfterClassificationInTx(db: MigrationDb, jobId: string, cause: string): void {
 	if (!organizationClaimed(db)) return;
-	const job = db.prepare("SELECT created_at FROM org_jobs WHERE id=?").get(jobId);
+	const job = db.prepare("SELECT created_at,created_by,params_json FROM org_jobs WHERE id=?").get(jobId);
 	const since = text(job?.created_at);
-	if (since === null) return;
-	const window = { since, until: new Date().toISOString(), cause };
+	const params = z
+		.object({ target: classificationTargetSchema })
+		.safeParse(attempt(() => JSON.parse(String(job?.params_json))));
+	if (since === null || !params.success) return;
+	const window = { since, until: new Date().toISOString(), cause, target: params.data.target };
 	const cursor = restoreSupersedeWindowBatchInTx(db, window, null);
 	if (cursor === null) return;
 	db.prepare(
-		"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at) VALUES(?,'supersede-restore','pending',?,?,?) ON CONFLICT(id) DO UPDATE SET status='pending',params_json=excluded.params_json,progress_json=excluded.progress_json,error=NULL,finished_at=NULL",
-	).run(supersedeRestoreJobId(jobId), JSON.stringify(window), JSON.stringify({ cursor }), window.until);
+		"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_by,created_at) VALUES(?,'supersede-restore','pending',?,?,?,?) ON CONFLICT(id) DO UPDATE SET status='pending',params_json=excluded.params_json,progress_json=excluded.progress_json,error=NULL,finished_at=NULL",
+	).run(
+		supersedeRestoreJobId(jobId),
+		JSON.stringify(window),
+		JSON.stringify({ cursor }),
+		text(job?.created_by),
+		window.until,
+	);
+}
+function supersedeRestoreStatus(db: MigrationDb, jobId: string): string | null {
+	return text(
+		db.prepare("SELECT status FROM org_jobs WHERE id=? AND kind='supersede-restore'").get(supersedeRestoreJobId(jobId))
+			?.status,
+	);
 }
 function supersedeRestorePending(db: MigrationDb, jobId: string): boolean {
-	return (
-		db
-			.prepare("SELECT 1 FROM org_jobs WHERE id=? AND kind='supersede-restore' AND status IN ('pending','running')")
-			.get(supersedeRestoreJobId(jobId)) != null
-	);
+	const status = supersedeRestoreStatus(db, jobId);
+	return status === "pending" || status === "running";
 }
 function runSupersedeRestore(db: MigrationDb, jobId: string, deadline: number): { status: "complete" | "running" } {
 	return transaction(db, () => {
@@ -1235,7 +1274,7 @@ const enqueuedSchema = z.object({
 	cancellationOf: z.string().optional(),
 	id: z.string(),
 	remove: z.boolean(),
-	target: z.object({ kind: z.enum(["memory", "session", "source", "agent"]), id: z.string(), agentId: z.string() }),
+	target: classificationTargetSchema,
 	actor: z.object({
 		userId: z.string().nullable(),
 		groupIds: z.array(z.string()),
@@ -1354,6 +1393,7 @@ function executeCancellation(db: MigrationDb, jobId: string): unknown {
 				return { status: "running", phase: "reversing" };
 		}
 	}
+	if (supersedeRestoreStatus(db, jobId) === "failed") throw Error("supersede_restore_failed");
 	if (
 		supersedeRestorePending(db, jobId) &&
 		runSupersedeRestore(db, supersedeRestoreJobId(jobId), performance.now() + CLASSIFICATION_TURN_MS).status !==
@@ -1385,8 +1425,17 @@ function cancelJob(db: MigrationDb, actor: ClassificationActor, jobId: string): 
 			z
 				.object({ cancelling: z.literal(true), reversal: z.string().nullable() })
 				.safeParse(attempt(() => JSON.parse(String(job.progress_json)))).success
-		)
-			return { jobId, status: job.status };
+		) {
+			if (job.status !== "failed" || supersedeRestoreStatus(db, jobId) !== "failed")
+				return { jobId, status: job.status };
+			const rearm = db.prepare(
+				"UPDATE org_jobs SET status=?,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
+			);
+			rearm.run("pending", supersedeRestoreJobId(jobId));
+			rearm.run("running", jobId);
+			audit(db, actor, "classification.cancel", request.target, request.id, { jobId, retry: true });
+			return { jobId, status: "running" };
+		}
 		if (
 			job.status !== "pending" &&
 			job.status !== "running" &&

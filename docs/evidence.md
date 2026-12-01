@@ -90,11 +90,17 @@ how many other successors had been detached. "Newest" is insertion order
 and the time window. In-flight classification labels also detach links. Every
 transition that stops a job's labels from applying without publishing them
 (cancel, reversal admission, failed admission) re-evaluates the detach records
-written since the job was created, because no publish will reconcile those
-rows. The transition restores one bounded batch and hands the rest of the window
+written since the job was created on that job's own target memories in its
+agent, because no publish will reconcile those rows. The scan walks the target
+memories, not the global window, so other agents' records cannot change what a
+cancel writes, how long it takes, or whether a restore job exists. A failed
+restore job fails the cancel instead of letting it report `cancelled`. The transition restores one bounded batch and hands the rest of the window
 to a resumable `supersede-restore` job, so a long-pending job cannot make the
 DB owner hold one long transaction. Org job reads expose only a done flag for
-these kinds; their counts and cursors span hidden rows.
+these kinds; their counts and cursors span hidden rows. Detach metadata copies
+the predecessor's reason and time onto the successor, so the read-pointer
+redactor nulls every field it derives from a pointer (`derivedFields` in
+`read-pointers.ts`) whenever that pointer is unreadable.
 
 Currentness reads (`readScopeSql` with `current`) treat a superseded row as
 current only when the successor's labels are outside the labels the scope

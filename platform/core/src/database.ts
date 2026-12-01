@@ -333,7 +333,7 @@ export class Database {
 			.prepare(
 				`SELECT * FROM memory_history
 				 WHERE memory_id = ?
-				 ORDER BY created_at ASC`,
+				 ORDER BY created_at ASC, rowid ASC`,
 			)
 			.all(memoryId);
 

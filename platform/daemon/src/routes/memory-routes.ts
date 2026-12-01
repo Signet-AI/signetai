@@ -264,7 +264,6 @@ interface RememberDedupeScope {
 	readonly visibility: "global" | "private" | "archived";
 	readonly project: string | null;
 	readonly scope: string | null;
-	readonly readScope: ReadScope | "internal";
 }
 
 interface RememberDedupeRow {
@@ -351,10 +350,19 @@ function scopedMemoryPredicate(
 	input: RememberDedupeScope,
 ): { readonly sql: string; readonly params: readonly unknown[] } {
 	const boundary = memoryWriteDedupeSql(db, input);
-	const readable = input.readScope === "internal" ? { sql: "", args: [] } : readScopeSql("memories", input.readScope);
 	return {
-		sql: `COALESCE(project,'')=? AND COALESCE(visibility,'global')=? AND COALESCE(scope,'__NULL__')=? ${boundary.sql}${readable.sql}`,
-		params: [input.project ?? "", input.visibility, input.scope ?? "__NULL__", ...boundary.params, ...readable.args],
+		sql: `COALESCE(project,'')=? AND COALESCE(visibility,'global')=? AND COALESCE(scope,'__NULL__')=? ${boundary.sql}`,
+		params: [input.project ?? "", input.visibility, input.scope ?? "__NULL__", ...boundary.params],
+	};
+}
+function idempotencyPredicate(
+	db: ReadDb,
+	input: RememberDedupeScope,
+): { readonly sql: string; readonly params: readonly unknown[] } {
+	if (input.author.userId === null) return scopedMemoryPredicate(db, input);
+	return {
+		sql: "COALESCE(project,'')=? AND COALESCE(visibility,'global')=? AND COALESCE(scope,'__NULL__')=? AND agent_id=? AND author_user_id=?",
+		params: [input.project ?? "", input.visibility, input.scope ?? "__NULL__", input.agentId, input.author.userId],
 	};
 }
 function scopedContentHashPredicate(
@@ -370,7 +378,7 @@ function getScopedIdempotencyMemoryId(
 	input: RememberDedupeScope,
 ): RememberDedupeIdRow | undefined {
 	if (!key) return undefined;
-	const scoped = scopedMemoryPredicate(db, input);
+	const scoped = idempotencyPredicate(db, input);
 	return db
 		.prepare(
 			`SELECT id, source_id AS sourceId
@@ -387,7 +395,7 @@ function getScopedIdempotencyDedupeRow(
 	input: RememberDedupeScope,
 ): RememberDedupeRow | undefined {
 	if (!key) return undefined;
-	const scoped = scopedMemoryPredicate(db, input);
+	const scoped = idempotencyPredicate(db, input);
 	return db
 		.prepare(
 			`SELECT id, COALESCE(NULLIF(agent_id, ''), 'default') AS agentId, type, tags, pinned, importance, content
@@ -477,7 +485,7 @@ function getScopedChunkIdempotencyRows(
 	input: RememberDedupeScope,
 ): readonly RememberChunkDedupeRow[] {
 	if (!baseKey) return [];
-	const scoped = scopedMemoryPredicate(db, input);
+	const scoped = idempotencyPredicate(db, input);
 	return prepareTypedStatement<RememberChunkDedupeRow>(
 		db,
 		`SELECT id, source_id AS sourceId, content_hash AS contentHash, idempotency_key AS idempotencyKey
@@ -1255,7 +1263,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					 JOIN memories m ON m.id = h.memory_id
 					 WHERE h.event IN ('DEDUP', 'REVIEW_NEEDED', 'BLOCKED_DESTRUCTIVE')
 					   AND h.created_at > datetime('now', '-30 days')${scope.sql}
-					 ORDER BY h.created_at DESC,h.id
+					 ORDER BY h.created_at DESC,h.rowid DESC
 					 LIMIT 200`,
 					params: scope.args,
 					result: "all",
@@ -1543,7 +1551,6 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			scope,
 			author: requireWriteAuthor(c.get("author")),
 			writeScope: { agentId, sessionKey: c.req.header("x-signet-session-key") ?? null, sourceId: body.sourceId },
-			readScope: mutationScope.readScope,
 		};
 		const hasBodyTags = Object.hasOwn(body, "tags");
 		const bodyTags = hasBodyTags ? parseTagsMutation(body.tags) : undefined;
@@ -1905,6 +1912,18 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				}
 
 				const byIdempotencyKey = getScopedIdempotencyDedupeRow(db, rowProvenance.idempotencyKey, dedupeScope);
+				if (byIdempotencyKey && dedupeScope.author.userId !== null)
+					return {
+						deduped: true as const,
+						row: {
+							...byIdempotencyKey,
+							type: memType,
+							tags: tags ?? null,
+							pinned,
+							importance,
+							content: normalizedContent.storageContent,
+						},
+					};
 				if (byIdempotencyKey) return { deduped: true as const, row: byIdempotencyKey };
 				const byHash = getScopedContentHashDedupeRow(db, contentHash, dedupeScope);
 				if (byHash) return { deduped: true as const, row: byHash };
@@ -2308,7 +2327,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					        metadata, created_at, actor_type, session_id, request_id
 					 FROM memory_history
 					 WHERE memory_id = ? AND EXISTS(SELECT 1 FROM memories m WHERE m.id=memory_history.memory_id${scope.sql})
-					 ORDER BY created_at ASC,id
+					 ORDER BY created_at ASC,rowid
 					 LIMIT ?`,
 				params: [memoryId, ...scope.args, limit],
 				result: "all",

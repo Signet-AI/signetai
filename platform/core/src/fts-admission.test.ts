@@ -1096,3 +1096,21 @@ test("a write repairs a duplicate membership left after the scan completed", () 
 		raw.close();
 	}
 });
+for (const [conflict, sql] of [
+	[
+		"or rollback",
+		"INSERT OR ROLLBACK INTO memories(id,content,agent_id,visibility) VALUES('first','other','alice','global')",
+	],
+	["update or rollback", "UPDATE OR ROLLBACK memories SET id='first' WHERE id='second'"],
+] as const)
+	test(`a SQLite ${conflict} inside an explicit transaction surfaces its own error`, () => {
+		const { raw, db } = fixture();
+		db.run("INSERT INTO memories(id,content,agent_id,visibility) VALUES('first','alpha','alice','global')");
+		raw.exec("BEGIN");
+		db.run("INSERT INTO memories(id,content,agent_id,visibility) VALUES('second','beta','alice','global')");
+		expect(() => db.prepare(sql).run()).toThrow("UNIQUE constraint failed: memories.id");
+		expect(raw.inTransaction).toBe(false);
+		expect(raw.query("SELECT id FROM memories ORDER BY id").all()).toEqual([{ id: "first" }]);
+		db.run("INSERT INTO memories(id,content,agent_id,visibility) VALUES('third','gamma','alice','global')");
+		expect(raw.query("SELECT rowid FROM memories_fts WHERE memories_fts MATCH 'gamma'").all()).toHaveLength(1);
+	});

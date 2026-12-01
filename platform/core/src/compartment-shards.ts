@@ -1,3 +1,4 @@
+import { attempt } from "./attempt";
 import type { MigrationDb } from "./migrations/contract";
 import {
 	inFlightClassificationJobsSql,
@@ -2122,7 +2123,7 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 			db.exec("RELEASE fts_admission_write");
 			return result;
 		} catch (error) {
-			db.exec("ROLLBACK TO fts_admission_write;RELEASE fts_admission_write");
+			attempt(() => db.exec("ROLLBACK TO fts_admission_write;RELEASE fts_admission_write"));
 			throw error;
 		} finally {
 			inside = false;
