@@ -5,6 +5,7 @@ import { prepareTypedStatement } from "./db-accessor";
 import { markSessionTranscriptCompletedInTx, admitSessionTranscriptInDb } from "./session-transcripts";
 import type { TranscriptCaptureJobInput } from "./transcript-capture-worker";
 import { stagedScopeFilter } from "./staged-upload-owner";
+import { TranscriptRecordTooLargeError } from "./canonical-transcript-stream";
 export interface CaptureEnqueueInput {
 	readonly input: TranscriptCaptureJobInput;
 	readonly source: { readonly path: string; readonly sizeBytes: number; readonly mtimeMs: number } | null;
@@ -22,7 +23,7 @@ export interface CaptureEnqueueInput {
 		readonly headGeneration: number;
 		readonly prefixSha256: string | null;
 		readonly prefixBytes: number;
-		readonly result: "extends" | "rewrite" | "unavailable";
+		readonly result: "extends" | "rewrite" | "unavailable" | "record_too_large";
 	} | null;
 }
 const MAX_INLINE_CAPTURE_BYTES = 4 * 1024 * 1024;
@@ -188,6 +189,7 @@ const REJECTED_SNAPSHOT_REASONS = [
 	[TranscriptBaseMismatchError, "transcript_base_mismatch"],
 	[TranscriptRewriteOnClosedSessionError, "transcript_rewrite_on_closed_session"],
 	[TranscriptComparisonUnavailableError, "transcript_comparison_unavailable"],
+	[TranscriptRecordTooLargeError, "transcript_record_too_large"],
 ] as const;
 export function rejectedSnapshotReason(error: unknown): string | null {
 	return REJECTED_SNAPSHOT_REASONS.find(([type]) => error instanceof type)?.[1] ?? null;
@@ -315,6 +317,7 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 	if ((closed || head?.ever_finalized) && row.base_offset === 0) {
 		const proof = prepared.comparison;
 		if (proof?.result === "unavailable") throw new TranscriptComparisonUnavailableError();
+		if (proof?.result === "record_too_large") throw new TranscriptRecordTooLargeError();
 		if (!proof || proof.headUploadId !== (head?.upload_id ?? "") || proof.headGeneration !== (head?.generation ?? 0))
 			throw new TranscriptBaseMismatchError();
 		if (storedEvidenceHash(db, scope.agentId, scope.sessionKey) !== proof.prefixSha256)

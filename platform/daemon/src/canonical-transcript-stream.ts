@@ -26,6 +26,14 @@ const WHITESPACE = /\s/;
 const FENCE_WHITESPACE = /[ \t\r\n]*/y;
 const FENCE_NAMES = ["signet-memory-context", "signet-memory", "memory-context"] as const;
 const SPECULATION_CHARS = 4096;
+export const SNAPSHOT_RECORD_MAX_CHARS = 32 * 1024 * 1024;
+
+export class TranscriptRecordTooLargeError extends Error {
+	readonly code = "transcript_record_too_large";
+	constructor() {
+		super(`Transcript record exceeds ${SNAPSHOT_RECORD_MAX_CHARS} characters`);
+	}
+}
 
 class PrefixHash {
 	private constructor(
@@ -533,6 +541,7 @@ export class SnapshotCanonicalComparison {
 	private segment(text: string, start: number, stop: number): void {
 		if (start >= stop) return;
 		if (this.lineState === "json") {
+			if (this.line.length + stop - start > SNAPSHOT_RECORD_MAX_CHARS) throw new TranscriptRecordTooLargeError();
 			this.line += text.slice(start, stop);
 			return;
 		}
@@ -542,6 +551,7 @@ export class SnapshotCanonicalComparison {
 		const match = visible.exec(text);
 		if (!match || match.index >= stop) return;
 		if (text.charAt(match.index) === "{") {
+			if (stop - match.index > SNAPSHOT_RECORD_MAX_CHARS) throw new TranscriptRecordTooLargeError();
 			this.lineState = "json";
 			this.line = text.slice(match.index, stop);
 		} else this.lineState = "text";

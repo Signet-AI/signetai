@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
 	CanonicalTranscriptFingerprinter,
 	SnapshotCanonicalComparison,
+	TranscriptRecordTooLargeError,
 	type CanonicalTranscriptFingerprint,
 } from "./canonical-transcript-stream";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
@@ -565,6 +566,14 @@ async function compareHookSnapshot(
 		};
 	} catch (error) {
 		if (signal.aborted) throw signal.reason;
+		if (error instanceof TranscriptRecordTooLargeError)
+			return {
+				headUploadId: head.upload_id ?? "",
+				headGeneration: head.generation ?? 0,
+				prefixSha256: null,
+				prefixBytes: 0,
+				result: "record_too_large",
+			};
 		throw error;
 	} finally {
 		clearInterval(watchdog);

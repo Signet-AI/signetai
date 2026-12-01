@@ -188,4 +188,21 @@ describe("streaming snapshot canonical comparison", () => {
 			}
 		}
 	});
+
+	it("refuses a JSON record longer than the comparison cap and accepts large real records", () => {
+		const stored = new CanonicalTranscriptFingerprinter();
+		stored.write(Buffer.from("User: hi"));
+		const fingerprint = stored.end();
+		const record = (chars: number) => Buffer.from(`${JSON.stringify({ role: "user", content: "x".repeat(chars) })}\n`);
+		const accepted = new SnapshotCanonicalComparison("claude-code", fingerprint);
+		const large = record(4 * 1024 * 1024);
+		for (let offset = 0; offset < large.length; offset += 65536) accepted.write(large.subarray(offset, offset + 65536));
+		expect(typeof accepted.end()).toBe("boolean");
+		const refused = new SnapshotCanonicalComparison("claude-code", fingerprint);
+		const oversized = record(32 * 1024 * 1024);
+		expect(() => {
+			for (let offset = 0; offset < oversized.length; offset += 65536)
+				refused.write(oversized.subarray(offset, offset + 65536));
+		}).toThrow(expect.objectContaining({ code: "transcript_record_too_large" }));
+	});
 });

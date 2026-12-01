@@ -971,4 +971,124 @@ describe("transcript capture worker", () => {
 			),
 		).toEqual({ content_hash: digest(stored) });
 	});
+	it("ends a snapshot whose JSON record exceeds the comparison cap with a durable receipt", async () => {
+		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+		const { discardRejectedHookSnapshotInTx, enqueueTranscriptCaptureInTx } = await import(
+			"./transcript-capture-owner"
+		);
+		const { cleanupRejectedHookSnapshot } = await import("./hook-transcript-uploads");
+		const principalId = JSON.stringify(["local", "record-owner"]);
+		const stored = "User: original q\nAssistant: original a";
+		const body = Buffer.from(`${stored}\nUser: next\n`);
+		const head = crypto.randomUUID();
+		const upload = {
+			kind: "hook" as const,
+			agentId: "agent-a",
+			fileId: crypto.randomUUID(),
+			principalId,
+			credentialKind: "local",
+			credentialId: "record-owner",
+			harness: "codex",
+			sessionKey: "record-cap",
+		};
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO session_transcripts (session_key,content,harness,agent_id,created_at,content_hash,completed_at) VALUES (?,?,?,?,datetime('now'),?,datetime('now'))",
+			).run(upload.sessionKey, stored, upload.harness, upload.agentId, digest(stored));
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,storage_state,result_json) VALUES (?,?,?,?,?,?,?,?,?,?,'consumed',json_object('memoriesSaved',0,'queued',json('false')))",
+			).run(
+				head,
+				upload.agentId,
+				principalId,
+				"local",
+				"record-owner",
+				upload.harness,
+				upload.sessionKey,
+				digest(stored),
+				1,
+				1,
+			);
+			db.prepare(
+				"INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed,ever_finalized) VALUES (?,?,?,?,?,1,?,1,1,1)",
+			).run(upload.agentId, upload.sessionKey, principalId, upload.harness, head, digest(stored));
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,size_bytes,content_hash,storage_state,reserved_bytes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'sealed',?)",
+			).run(
+				upload.fileId,
+				upload.agentId,
+				principalId,
+				"local",
+				"record-owner",
+				upload.harness,
+				upload.sessionKey,
+				digest(body),
+				body.length,
+				body.length,
+				body.length,
+				digest(body),
+				body.length,
+			);
+			db.prepare("UPDATE source_import_capacity SET reserved_bytes = reserved_bytes + ? WHERE id = 1").run(body.length);
+			db.prepare(
+				"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,0,0,?,?)",
+			).run(upload.agentId, upload.fileId, digest(body), body);
+		});
+		const prepared = {
+			input: {
+				agentId: upload.agentId,
+				harness: upload.harness,
+				sessionKey: upload.sessionKey,
+				sessionId: upload.sessionKey,
+				project: null,
+				transcript: "",
+				capturedAt: new Date().toISOString(),
+				endedAt: new Date().toISOString(),
+				upload,
+			},
+			source: { path: `signet-upload:${upload.fileId}`, sizeBytes: body.length, mtimeMs: 0 },
+			sourceIdentity: "record-cap",
+			sourceSha256: digest(body),
+			stored: null,
+			id: crypto.randomUUID(),
+			createdAt: new Date().toISOString(),
+			maxAttempts: 3,
+			comparison: {
+				headUploadId: head,
+				headGeneration: 1,
+				prefixSha256: null,
+				prefixBytes: 0,
+				result: "record_too_large" as const,
+			},
+		};
+		const refused = await getDbAccessor().withWriteTxAsync((db) => {
+			try {
+				enqueueTranscriptCaptureInTx(db, prepared);
+				return null;
+			} catch (error) {
+				if (!discardRejectedHookSnapshotInTx(db, prepared, error)) throw error;
+				return error;
+			}
+		});
+		expect(refused).toMatchObject({ code: "transcript_record_too_large" });
+		await cleanupRejectedHookSnapshot(upload);
+		await expect(
+			getDbAccessor().withWriteTxAsync((db) => enqueueTranscriptCaptureInTx(db, { ...prepared, comparison: null })),
+		).rejects.toMatchObject({ code: "transcript_record_too_large" });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) => ({
+				upload: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE id = ?").get(upload.fileId),
+				chunks: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id = ?").get(upload.fileId),
+				receipt: db
+					.prepare("SELECT json_extract(result_json,'$.reason') AS reason FROM hook_transcript_receipts WHERE id = ?")
+					.get(upload.fileId),
+				reserved: db.prepare("SELECT reserved_bytes AS bytes FROM source_import_capacity WHERE id = 1").get(),
+			})),
+		).toEqual({
+			upload: { count: 0 },
+			chunks: { count: 0 },
+			receipt: { reason: "transcript_record_too_large" },
+			reserved: { bytes: 0 },
+		});
+	});
 });
