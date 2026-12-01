@@ -464,13 +464,20 @@ produces a release artifact records the third-party packages it bundled in
 `bun scripts/sbom.ts generate dist/native/signetai-sbom.cdx.json` to turn those
 records into the release SBOM, then
 `bun scripts/sbom.ts audit dist/native/signetai-sbom.cdx.json`, which fails on
-any high or critical npm advisory. The publish job rebuilds the npm package and
-runs `bun scripts/sbom.ts verify <sbom> daemon dashboard signet-mcp daemon-js-vendor`,
-which fails if that build differs from the audited SBOM. A workspace bundle
-that another artifact imports from `dist/` must build with `--metafile=.bundle-inputs/<name>.json` so its inlined
-packages carry through; the SBOM step refuses an unrecorded one. Fix a failure
-by updating the package, not by pinning:
-root `overrides` are floors such as `^3.1.9`, used only when a parent's range
+any high or critical npm advisory. The publish job downloads that SBOM from the
+release to `dist/signetai/sbom.cdx.json`, rebuilds the npm package, and runs
+`bun scripts/sbom.ts verify dist/signetai/sbom.cdx.json daemon dashboard signet-mcp daemon-js-vendor`,
+which fails if its build differs from the audited SBOM.
+
+The SBOM step follows inlined code back to its packages and refuses a bundle it
+has no record for. A workspace bundle that another artifact imports from
+`dist/` must build with `--metafile=.bundle-inputs/<name>.json`. A generated
+source file that pastes in another bundle must be named `*-bundle.ts` and
+written through `recordEmbeddedBundle` from `scripts/shipped-packages.ts`, as
+the Pi, Oh My Pi, and OpenCode connector embed scripts do.
+
+Fix an advisory failure by updating the package, not by pinning: root
+`overrides` are floors such as `^3.1.9`, used only when a parent's range
 excludes the fixed version, because an exact pin keeps every later advisory.
 
 ### Cut a stable release
