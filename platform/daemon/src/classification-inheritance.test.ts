@@ -897,11 +897,10 @@ for (const transition of ["cancel", "failed admission"] as const)
 				"INSERT INTO memory_history(id,memory_id,event,changed_by,reason,metadata,created_at,actor_type,agent_id) VALUES(?,?,'supersede_detached','signet:supersede-audience','supersede',?,?,'system','default')",
 			);
 			for (let index = 0; index < total; index++) {
-				insertMemory(db, `window-successor-${index}`);
 				insertMemory(db, `window-predecessor-${index}`);
 				record.run(
 					crypto.randomUUID(),
-					`window-successor-${index}`,
+					"window-target",
 					JSON.stringify({
 						supersedes: `window-predecessor-${index}`,
 						supersededAt: "then",
@@ -953,3 +952,75 @@ for (const transition of ["cancel", "failed admission"] as const)
 			setSystemTime();
 		}
 	});
+
+function detachRecord(
+	db: ReturnType<typeof supersedeFixture>,
+	successor: string,
+	predecessor: string,
+	agent = "default",
+) {
+	db.prepare(
+		"INSERT INTO memory_history(id,memory_id,event,changed_by,reason,metadata,created_at,actor_type,agent_id) VALUES(?,?,'supersede_detached','signet:supersede-audience','supersede',?,?,'system',?)",
+	).run(
+		crypto.randomUUID(),
+		successor,
+		JSON.stringify({ supersedes: predecessor, supersededAt: "then", supersededReason: "window" }),
+		new Date().toISOString(),
+		agent,
+	);
+}
+async function cancelWorld(foreign: number) {
+	setSystemTime(new Date("2026-11-30T12:00:00.000Z"));
+	const db = supersedeFixture();
+	try {
+		insertMemory(db, "scope-target");
+		insertMemory(db, "scope-bystander");
+		const jobId = enqueueClassification(db, "scope-target", "cls_flight");
+		for (const index of [0, 1]) {
+			insertMemory(db, `scope-own-${index}`);
+			detachRecord(db, "scope-target", `scope-own-${index}`);
+		}
+		insertMemory(db, "scope-sibling");
+		detachRecord(db, "scope-bystander", "scope-sibling");
+		const other = db.prepare(
+			"INSERT INTO memories(id,content,agent_id,author_user_id,created_at,updated_at) VALUES(?,'foreign','other','carol','now','now')",
+		);
+		for (let index = 0; index < foreign; index++) {
+			other.run(`foreign-successor-${index}`);
+			other.run(`foreign-predecessor-${index}`);
+			detachRecord(db, `foreign-successor-${index}`, `foreign-predecessor-${index}`, "other");
+		}
+		const cancelled = executeClassification(db, { op: "cancel", actor: supersedeActor, jobId });
+		const turns: unknown[] = [];
+		await executeClassificationJob(jobId, async (request) => {
+			const value = executeClassification(db, request);
+			if (request.op === "execute") turns.push(value);
+			return value;
+		});
+		return {
+			cancelled: { ...Object(cancelled), jobId: "<job>" },
+			turns,
+			jobs: db.prepare("SELECT kind,status,progress_json,created_by FROM org_jobs ORDER BY kind").all(),
+			linked: db.prepare("SELECT id,superseded_by FROM memories WHERE superseded_by IS NOT NULL ORDER BY id").all(),
+			restored: db
+				.prepare("SELECT agent_id,COUNT(*) AS n FROM memory_history WHERE event='supersede_restored' GROUP BY agent_id")
+				.all(),
+		};
+	} finally {
+		db.close();
+		setSystemTime();
+	}
+}
+
+test("a cancel restores only its own agent and target, unaffected by other agents' detach records", async () => {
+	const quiet = await cancelWorld(0);
+	const busy = await cancelWorld(1000);
+	expect(busy).toEqual(quiet);
+	expect(quiet.linked).toEqual([
+		{ id: "scope-own-0", superseded_by: "scope-target" },
+		{ id: "scope-own-1", superseded_by: "scope-target" },
+	]);
+	expect(quiet.restored).toEqual([{ agent_id: "default", n: 2 }]);
+	expect(quiet.turns).toEqual([{ status: "cancelled" }]);
+	expect(quiet.jobs.map((job) => job.kind)).toEqual(["classify-cancelling"]);
+});
