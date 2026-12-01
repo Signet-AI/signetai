@@ -215,6 +215,25 @@ export function extendsHookHead(
 	if (!head || baseOffset <= 0) return false;
 	return head.size_bytes === baseOffset && head.sha256 === baseSha256;
 }
+function storedEvidenceHash(db: WriteDb, agentId: string, sessionKey: string): string | null {
+	const evidence = prepareTypedStatement<{ content_hash: string | null }>(
+		db,
+		"SELECT content_hash FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+	).get(agentId, sessionKey);
+	if (!evidence) return null;
+	if (evidence.content_hash !== null) return evidence.content_hash;
+	const stored = prepareTypedStatement<{ content: string }>(
+		db,
+		"SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+	).get(agentId, sessionKey);
+	const sha256 = createHash("sha256")
+		.update(stored?.content ?? "")
+		.digest("hex");
+	db.prepare(
+		"UPDATE session_transcripts SET content_hash = ? WHERE agent_id = ? AND session_key = ? AND content_hash IS NULL",
+	).run(sha256, agentId, sessionKey);
+	return sha256;
+}
 function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): CaptureEnqueueInput {
 	const scope = prepared.input.upload;
 	if (!scope || !prepared.source) return prepared;
@@ -298,11 +317,8 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		if (proof?.result === "unavailable") throw new TranscriptComparisonUnavailableError();
 		if (!proof || proof.headUploadId !== (head?.upload_id ?? "") || proof.headGeneration !== (head?.generation ?? 0))
 			throw new TranscriptBaseMismatchError();
-		const evidence = prepareTypedStatement<{ content_hash: string | null }>(
-			db,
-			"SELECT content_hash FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-		).get(scope.agentId, scope.sessionKey);
-		if ((evidence?.content_hash ?? null) !== proof.prefixSha256) throw new TranscriptBaseMismatchError();
+		if (storedEvidenceHash(db, scope.agentId, scope.sessionKey) !== proof.prefixSha256)
+			throw new TranscriptBaseMismatchError();
 		if (proof.result !== "extends") throw new TranscriptRewriteOnClosedSessionError();
 	}
 	const copySnapshot = (id: string, size: number, sha256: string, depth: number): void => {

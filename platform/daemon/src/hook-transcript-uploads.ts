@@ -488,8 +488,9 @@ async function storedFingerprint(
 	evidence: StoredEvidence | null,
 	signal: AbortSignal,
 	progress: () => void,
-): Promise<CanonicalTranscriptFingerprint> {
+): Promise<{ readonly fingerprint: CanonicalTranscriptFingerprint; readonly sha256: string }> {
 	const fingerprint = new CanonicalTranscriptFingerprinter();
+	const content = createHash("sha256");
 	for (let offset = 0; evidence && offset < evidence.bytes; offset += STORED_PAGE_BYTES) {
 		signal.throwIfAborted();
 		const page = await dbOwnerQuery<{ page: string; content_hash: string | null } | undefined>(
@@ -502,11 +503,13 @@ async function storedFingerprint(
 			{ ...read, signal },
 		);
 		if (!page || page.content_hash !== evidence.content_hash) throw comparisonDeadline();
-		fingerprint.write(Buffer.from(page.page, "hex"));
+		const bytes = Buffer.from(page.page, "hex");
+		content.update(bytes);
+		fingerprint.write(bytes);
 		progress();
 		await yieldToEventLoop();
 	}
-	return fingerprint.end();
+	return { fingerprint: fingerprint.end(), sha256: content.digest("hex") };
 }
 async function compareHookSnapshot(
 	scope: HookUploadScope,
@@ -530,10 +533,8 @@ async function compareHookSnapshot(
 		signal.throwIfAborted();
 		const evidence = await storedEvidence(scope, signal);
 		progress();
-		const comparison = new SnapshotCanonicalComparison(
-			scope.harness,
-			await storedFingerprint(scope, evidence, signal, progress),
-		);
+		const stored = await storedFingerprint(scope, evidence, signal, progress);
+		const comparison = new SnapshotCanonicalComparison(scope.harness, stored.fingerprint);
 		for (let offset = 0; offset < uploadSize; ) {
 			signal.throwIfAborted();
 			const bytes = await hookUploadStaging.read(
@@ -558,7 +559,7 @@ async function compareHookSnapshot(
 		return {
 			headUploadId: head.upload_id ?? "",
 			headGeneration: head.generation ?? 0,
-			prefixSha256: evidence?.content_hash ?? null,
+			prefixSha256: evidence ? (evidence.content_hash ?? stored.sha256) : null,
 			prefixBytes: evidence?.bytes ?? 0,
 			result: extendsEvidence ? "extends" : "rewrite",
 		};

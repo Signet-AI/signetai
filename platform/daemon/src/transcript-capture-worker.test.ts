@@ -867,4 +867,113 @@ describe("transcript capture worker", () => {
 			reserved: { bytes: 0 },
 		});
 	}, 300_000);
+
+	it("refuses a comparison proof when hashless finalized evidence changes before commit", async () => {
+		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+		const { prepareHookSnapshotComparison } = await import("./hook-transcript-uploads");
+		const { enqueueTranscriptCaptureInTx } = await import("./transcript-capture-owner");
+		const principalId = JSON.stringify(["local", "hashless-owner"]);
+		const stored = "User: original q\nAssistant: original a";
+		const body = Buffer.from(`${stored}\nUser: next turn\n`);
+		const head = crypto.randomUUID();
+		const upload = {
+			kind: "hook" as const,
+			agentId: "agent-a",
+			fileId: crypto.randomUUID(),
+			principalId,
+			credentialKind: "local",
+			credentialId: "hashless-owner",
+			harness: "codex",
+			sessionKey: "hashless-finalized",
+		};
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO session_transcripts (session_key,content,harness,agent_id,created_at,content_hash,completed_at) VALUES (?,?,?,?,datetime('now'),NULL,datetime('now'))",
+			).run(upload.sessionKey, stored, "codex", upload.agentId);
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,storage_state,result_json) VALUES (?,?,?,?,?,?,?,?,?,?,'consumed',json_object('memoriesSaved',0,'queued',json('false')))",
+			).run(
+				head,
+				upload.agentId,
+				principalId,
+				"local",
+				"hashless-owner",
+				"codex",
+				upload.sessionKey,
+				digest(stored),
+				1,
+				1,
+			);
+			db.prepare(
+				"INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed,ever_finalized) VALUES (?,?,?,?,?,1,?,1,1,1)",
+			).run(upload.agentId, upload.sessionKey, principalId, "codex", head, digest(stored));
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,size_bytes,content_hash,storage_state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'sealed')",
+			).run(
+				upload.fileId,
+				upload.agentId,
+				principalId,
+				"local",
+				"hashless-owner",
+				"codex",
+				upload.sessionKey,
+				digest(body),
+				body.length,
+				body.length,
+				body.length,
+				digest(body),
+			);
+			db.prepare(
+				"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,0,0,?,?)",
+			).run(upload.agentId, upload.fileId, digest(body), body);
+		});
+		const prepared = (comparison: Awaited<ReturnType<typeof prepareHookSnapshotComparison>>) => ({
+			input: {
+				agentId: upload.agentId,
+				harness: upload.harness,
+				sessionKey: upload.sessionKey,
+				sessionId: upload.sessionKey,
+				project: null,
+				transcript: "",
+				capturedAt: new Date().toISOString(),
+				endedAt: new Date().toISOString(),
+				upload,
+			},
+			source: { path: `signet-upload:${upload.fileId}`, sizeBytes: body.length, mtimeMs: 0 },
+			sourceIdentity: "hashless-finalized",
+			sourceSha256: digest(body),
+			stored: null,
+			id: crypto.randomUUID(),
+			createdAt: new Date().toISOString(),
+			maxAttempts: 3,
+			comparison,
+		});
+		const stale = await prepareHookSnapshotComparison(upload);
+		expect(stale?.result).toBe("extends");
+		const rewrite = (content: string) =>
+			getDbAccessor().withWriteTxAsync((db) => {
+				db.prepare("UPDATE session_transcripts SET content = ? WHERE agent_id = ? AND session_key = ?").run(
+					content,
+					upload.agentId,
+					upload.sessionKey,
+				);
+			});
+		await rewrite("User: ORIGINAL q\nAssistant: ORIGINAL a");
+		await expect(
+			getDbAccessor().withWriteTxAsync((db) => enqueueTranscriptCaptureInTx(db, prepared(stale))),
+		).rejects.toMatchObject({ code: "transcript_base_mismatch" });
+		await rewrite(stored);
+		const fresh = await prepareHookSnapshotComparison(upload);
+		expect(fresh?.result).toBe("extends");
+		expect(
+			typeof (await getDbAccessor().withWriteTxAsync((db) => enqueueTranscriptCaptureInTx(db, prepared(fresh)))),
+		).toBe("string");
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare("SELECT content_hash FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+					.get(upload.agentId, upload.sessionKey),
+			),
+		).toEqual({ content_hash: digest(stored) });
+	});
 });
