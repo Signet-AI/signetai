@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
 	existsSync,
 	mkdtempSync,
@@ -13,10 +13,12 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
+import { getDbOwnerForAccessor } from "./db-owner-runtime";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "./memory-lineage";
 import { upsertSessionTranscriptAsync } from "./session-transcripts";
 import { reportStartupGrace, resetPressureState } from "./system-pressure";
 import {
+	appendCanonicalLiveAssistantTurn,
 	appendCanonicalLiveTranscriptTurns,
 	enqueueLivePromptCapture,
 	writeCanonicalTranscriptFromSnapshot,
@@ -28,6 +30,7 @@ import {
 	cleanupTranscriptCaptureStorage,
 	runTranscriptCaptureOnce,
 	startTranscriptCaptureWorker,
+	waitForPendingPromptCaptures,
 } from "./transcript-capture-worker";
 
 let dir = "";
@@ -129,6 +132,87 @@ describe("transcript capture worker", () => {
 		);
 		expect(stored).toEqual({ content: "User: The amber telescope survives a restart." });
 		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toBeNull();
+	});
+
+	const stopAfterPrompt = async (sessionKey: string) => {
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = spyOn(owner, "submit");
+		try {
+			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", sessionKey);
+			await appendCanonicalLiveAssistantTurn({
+				basePath: dir,
+				author: { userId: null, credential: "local" },
+				agentId: "agent-a",
+				harness: "codex",
+				sessionKey,
+				project: "/repo",
+				message: `Reply in ${sessionKey}.`,
+			});
+			return submit.mock.calls.filter(
+				([request]) => request.kind === "transcript_capture_transition" && request.input.action === "session-pending",
+			).length;
+		} finally {
+			submit.mockRestore();
+		}
+	};
+	const promptThenReply = (sessionKey: string) =>
+		readFileSync(join(dir, "memory/codex/transcripts/transcript.jsonl"), "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.filter((record) => record.session_key === sessionKey)
+			.map((record) => [record.role, record.content]);
+
+	it("a stop waiting on a delayed prompt capture is woken by the capture, not a polling timer", async () => {
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			reportStartupGrace(600);
+			const id = await enqueueLivePromptCapture({
+				author: { userId: null, credential: "local" },
+				basePath: dir,
+				agentId: "agent-a",
+				harness: "codex",
+				sessionKey: "delayed-prompt",
+				project: "/repo",
+				userMessage: "The delayed prompt lands first.",
+			});
+			if (!id) throw new Error("Prompt evidence was not admitted");
+			expect(await stopAfterPrompt("delayed-prompt")).toBeLessThanOrEqual(3);
+			expect(promptThenReply("delayed-prompt")).toEqual([
+				["user", "The delayed prompt lands first."],
+				["assistant", "Reply in delayed-prompt."],
+			]);
+		} finally {
+			resetPressureState();
+			await worker.stop();
+		}
+	});
+
+	it("a stop after restart waits for the recovered prompt capture before its own turn", async () => {
+		const id = await enqueueLivePromptCapture({
+			author: { userId: null, credential: "local" },
+			basePath: dir,
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: "restarted-prompt",
+			project: "/repo",
+			userMessage: "The prompt admitted before restart.",
+		});
+		if (!id) throw new Error("Prompt evidence was not admitted");
+		await closeDbAccessor();
+		initDbAccessor(join(dir, "memory/memories.db"));
+		reportStartupGrace(600);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			expect(await stopAfterPrompt("restarted-prompt")).toBeLessThanOrEqual(3);
+			expect(promptThenReply("restarted-prompt")).toEqual([
+				["user", "The prompt admitted before restart."],
+				["assistant", "Reply in restarted-prompt."],
+			]);
+		} finally {
+			resetPressureState();
+			await worker.stop();
+		}
 	});
 
 	it("bounds durable prompt intents for a session without discarding admitted evidence", async () => {
