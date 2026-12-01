@@ -39,6 +39,7 @@ function send(method: string, headers: Record<string, string>, path = "/api/secr
 				method,
 				headers: {
 					"content-type": "application/json",
+					"x-foreign-origin-probe": "1",
 					...(body ? { "content-length": String(Buffer.byteLength(body)) } : {}),
 					...headers,
 				},
@@ -64,7 +65,7 @@ beforeAll(async () => {
 	const app = new Hono();
 	registerGlobalMiddleware(app);
 	app.all("*", (c) => {
-		handled++;
+		if (c.req.header("x-foreign-origin-probe") === "1") handled++;
 		return c.json({ ok: true });
 	});
 	server = createSignetHttpServer({ fetch: app.fetch });
@@ -97,6 +98,7 @@ describe("browser writes without credentials", () => {
 		expect(await send("DELETE", { origin: "http://evil.example" })).toBe(403);
 		expect(await send("POST", { origin: "chrome-extension://abcdefghijklmnop" })).toBe(403);
 		expect(await send("POST", { origin: "moz-extension://4b1f1c1e-0000-4000-8000-000000000000" })).toBe(403);
+		expect((await fetch(`http://127.0.0.1:${port}/`, { method: "HEAD" })).status).toBe(200);
 		expect(handled).toBe(before);
 	});
 
