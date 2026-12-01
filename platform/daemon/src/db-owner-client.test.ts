@@ -964,6 +964,35 @@ describe("DB owner client", () => {
 		expect(client.health()).toMatchObject({ pid: before.pid, generation: before.generation, state: "ready" });
 	}, 60_000);
 
+	test("serializes and writes a very large request without blocking the event loop", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		const payload = "x".repeat(160 * 1024 * 1024);
+		let worst = 0;
+		let last = performance.now();
+		const timer = setInterval(() => {
+			const now = performance.now();
+			worst = Math.max(worst, now - last);
+			last = now;
+		}, 5);
+		try {
+			const result = await client.submit<{ readonly bytes: number }>(
+				{
+					kind: "query",
+					statement: { sql: "SELECT length(CAST(? AS BLOB)) AS bytes", params: [payload], result: "get" },
+				},
+				{ operation: "large-serialization", lane: "read", deadlineMs: 60_000 },
+			).result;
+			await Bun.sleep(20);
+			expect(result).toMatchObject({ bytes: payload.length });
+		} finally {
+			clearInterval(timer);
+		}
+		expect(worst).toBeLessThan(200);
+	}, 120_000);
+
 	test("holds a second large request until the owner settles the first", async () => {
 		const database = makeDb();
 		directory = database.directory;

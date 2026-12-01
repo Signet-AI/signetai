@@ -1806,6 +1806,7 @@ function readStoredSessionTranscriptInfo(
 	db: ReadDb,
 	sessionKey: string,
 	agentId: string,
+	includeContent: boolean,
 ): StoredTranscriptInfo | undefined {
 	const aliases = [...new Set([sessionKey, canonicalizeTranscriptLookup(sessionKey)])];
 	const placeholders = aliases.map(() => "?").join(", ");
@@ -1817,9 +1818,10 @@ function readStoredSessionTranscriptInfo(
 	const completedAtExpr = hasCompleted ? "completed_at" : "NULL AS completed_at";
 	const contentHashExpr = hasHash ? "content_hash" : "NULL AS content_hash";
 	const seenExpr = hasUpdated ? "COALESCE(updated_at, created_at)" : "created_at";
+	const contentExpr = includeContent ? "content" : "'' AS content";
 	const row = db
 		.prepare(
-			`SELECT session_key, agent_id, content, harness, project, created_at, ${updatedAtExpr}, ${completedAtExpr}, ${contentHashExpr}
+			`SELECT session_key, agent_id, ${contentExpr}, harness, project, created_at, ${updatedAtExpr}, ${completedAtExpr}, ${contentHashExpr}
 			 FROM session_transcripts
 			 WHERE agent_id = ? AND session_key IN (${placeholders})
 			 ORDER BY CASE WHEN session_key = ? THEN 0 ELSE 1 END, ${seenExpr} DESC
@@ -1856,12 +1858,13 @@ export async function getStoredSessionTranscriptInfoStrictAsync(
 	agentId: string,
 	accessor: DbAccessor = getDbAccessor(),
 	signal?: AbortSignal,
+	includeContent = true,
 ): Promise<StoredTranscriptInfo | undefined> {
 	if (sessionKey.trim().length === 0 || agentId.trim().length === 0) return undefined;
 	return await accessor.withReadDbAsync(
 		(db) => {
 			if (!tableExistsInDatabase(db, "session_transcripts")) return undefined;
-			return readStoredSessionTranscriptInfo(db, sessionKey, agentId);
+			return readStoredSessionTranscriptInfo(db, sessionKey, agentId, includeContent);
 		},
 		{ siteToken: "db:transcript.info.read-async", operation: "transcripts.lookup", signal },
 	);
@@ -1951,9 +1954,10 @@ export async function getStoredSessionTranscriptInfoAsync(
 	agentId: string,
 	accessor: DbAccessor = getDbAccessor(),
 	signal?: AbortSignal,
+	includeContent = true,
 ): Promise<StoredTranscriptInfo | undefined> {
 	try {
-		return await getStoredSessionTranscriptInfoStrictAsync(sessionKey, agentId, accessor, signal);
+		return await getStoredSessionTranscriptInfoStrictAsync(sessionKey, agentId, accessor, signal, includeContent);
 	} catch (error) {
 		if (signal?.aborted) throw error;
 		return undefined;

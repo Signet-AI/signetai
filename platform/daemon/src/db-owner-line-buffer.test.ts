@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { DB_OWNER_FRAME_PART_CHARS, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./db-owner-line-buffer";
+import {
+	DB_OWNER_FRAME_PART_CHARS,
+	DbOwnerLineBuffer,
+	encodeDbOwnerBytes,
+	encodeDbOwnerMessage,
+} from "./db-owner-line-buffer";
 
 test("DB owner framing bounds fragmented and complete frames in UTF-8 bytes", () => {
 	for (const terminated of [false, true]) {
@@ -56,6 +61,37 @@ test("DB owner messages larger than one frame travel as bounded parts and reasse
 		received.push(...buffer.read(decoder.decode(stream.subarray(offset, offset + 1_000_003), { stream: true })));
 	expect(received).toEqual([serialized, '{"type":"next"}']);
 	expect(JSON.parse(received[0] ?? "").value).toBe(value);
+});
+
+test("DB owner byte messages reassemble exactly for random UTF-8 boundaries and read slices", () => {
+	const alphabet = ["a", "Σ", "€", "😀", "\u2028", '"', "\\"];
+	let seed = 0x5eed;
+	const next = (limit: number) => {
+		seed = (seed * 1103515245 + 12345) % 2147483648;
+		return seed % limit;
+	};
+	for (let trial = 0; trial < 6; trial++) {
+		const head = "x".repeat(DB_OWNER_FRAME_PART_CHARS - 8 + next(16));
+		const middle = Array.from({ length: 64 }, () => alphabet[next(alphabet.length)]).join("");
+		const value = `${head}${middle}${"€".repeat(next(DB_OWNER_FRAME_PART_CHARS / 2))}`;
+		const serialized = JSON.stringify({ type: "submit", value });
+		const frames = [...encodeDbOwnerBytes(new TextEncoder().encode(serialized))];
+		expect(frames.length).toBeGreaterThan(2);
+		for (const frame of frames) expect(frame.byteLength).toBeLessThanOrEqual(DB_OWNER_FRAME_PART_CHARS + 2);
+		const stream = Buffer.concat([...frames, Buffer.from('{"type":"next"}\n')]);
+		const buffer = new DbOwnerLineBuffer();
+		const decoder = new TextDecoder();
+		const received: string[] = [];
+		for (let offset = 0; offset < stream.length; ) {
+			const size = 1 + next(3 * 1024 * 1024);
+			received.push(...buffer.read(decoder.decode(stream.subarray(offset, offset + size), { stream: true })));
+			offset += size;
+		}
+		expect(received).toEqual([serialized, '{"type":"next"}']);
+	}
+	expect(() => encodeDbOwnerBytes(new TextEncoder().encode("Σ".repeat(5)), 9)).toThrow(
+		expect.objectContaining({ code: "DB_OWNER_FRAME_TOO_LARGE" }),
+	);
 });
 
 test("DB owner message encoding refuses messages over the assembled byte limit before writing", () => {

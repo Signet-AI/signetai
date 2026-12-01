@@ -33,6 +33,7 @@ const captureWorkers = new Map<
 >();
 const { setLifecycleObservers, assertSlowProviderInvariant } = await import("@signet/lifecycle-proof");
 const lineage = await import("./memory-lineage");
+const { hashNormalizedBody, normalizeMarkdownBody } = await import("./artifact-body");
 const transcriptAudit = await import("./transcript-audit");
 const { deriveSessionEndFallbackId } = await import("./session-end-recovery");
 const { upsertSessionTranscript } = await import("./session-transcripts");
@@ -120,8 +121,6 @@ for (const [name, handler] of [
 const {
 	deriveSessionToken,
 	ensureCanonicalManifest,
-	hashNormalizedBody,
-	normalizeMarkdownBody,
 	reindexMemoryArtifacts,
 	removeCanonicalSession,
 	renderMemoryProjection,

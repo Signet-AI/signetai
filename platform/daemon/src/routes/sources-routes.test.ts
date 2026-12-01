@@ -15,7 +15,7 @@ import { localPrincipal } from "../auth/principal";
 import { LOCAL_AUTHOR } from "../auth/audit-owner";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db-accessor";
 import { dbOwnerBatch, ownerStatement } from "../db-owner-runtime";
-import { hashNormalizedBody } from "../memory-lineage";
+import { hashNormalizedBody } from "../artifact-body";
 import type {
 	NativeMemoryBridgeHandle,
 	NativeMemoryBridgeOptions,

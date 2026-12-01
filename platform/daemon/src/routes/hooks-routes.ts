@@ -95,7 +95,8 @@ import {
 import { getInferenceRouterOrNull } from "../inference-router";
 import { logger } from "../logger";
 import { type EmbeddingConfig, loadMemoryConfig } from "../memory-config";
-import { normalizeMarkdownBody, writeCompactionArtifact } from "../memory-lineage.js";
+import { normalizeMarkdownBody } from "../artifact-body";
+import { writeCompactionArtifact } from "../memory-lineage.js";
 import { hybridRecall, type RecallParams } from "../memory-search";
 import {
 	appendNotificationInject,
@@ -1068,14 +1069,15 @@ function registerSessionEnd(app: Hono): void {
 					}
 				}
 				if (transcriptPath) {
-					setImmediate(() =>
-						recordSkillsFromTranscript({
-							transcriptPath,
-							harness: body.harness,
-							agentId,
-							origin: "scan",
-							expectedSessionId: sessionKey,
-						}),
+					setImmediate(
+						() =>
+							void recordSkillsFromTranscript({
+								transcriptPath,
+								harness: body.harness,
+								agentId,
+								origin: "scan",
+								expectedSessionId: sessionKey,
+							}),
 					);
 				}
 				return c.json(result);
@@ -1503,14 +1505,15 @@ function registerPreCompaction(app: Hono): void {
 				await resolveHookReadScope(c, agentId, { useDefaultReadAgent: true }),
 			);
 			if (transcriptPath) {
-				setImmediate(() =>
-					recordSkillsFromTranscript({
-						transcriptPath,
-						harness: body.harness,
-						agentId,
-						origin: "scan",
-						expectedSessionId: body.sessionKey,
-					}),
+				setImmediate(
+					() =>
+						void recordSkillsFromTranscript({
+							transcriptPath,
+							harness: body.harness,
+							agentId,
+							origin: "scan",
+							expectedSessionId: body.sessionKey,
+						}),
 				);
 			}
 			return c.json(result);

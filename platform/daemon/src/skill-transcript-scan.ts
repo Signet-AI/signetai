@@ -1,44 +1,55 @@
-import { readFileSync, statSync } from "node:fs";
-import { parseTranscriptSkills } from "@signet/core";
+import { stat } from "node:fs/promises";
+import { attemptAsync } from "@signet/core";
+import type { TranscriptSkillScan } from "./content-compute";
+import { computeContent } from "./content-compute-client";
 import { logger } from "./logger.js";
 import { recordSkillInvocation } from "./skill-invocations";
 
 export const MAX_TRANSCRIPT_SCAN_BYTES = 50 * 1024 * 1024;
 
-export function recordSkillsFromTranscript(args: {
+export async function recordSkillsFromTranscript(args: {
 	readonly transcriptPath: string;
 	readonly harness: string;
 	readonly agentId: string;
 	readonly origin?: string;
 	readonly expectedSessionId?: string;
-}): void {
+}): Promise<void> {
 	if (args.transcriptPath.trim().length === 0) return;
 
-	let content: string;
+	const expectedBytes = (await attemptAsync(() => stat(args.transcriptPath)))?.size ?? null;
+	let scan: TranscriptSkillScan;
 	try {
-		const stat = statSync(args.transcriptPath);
-		if (!stat.isFile()) {
+		scan = await computeContent({
+			op: "skills",
+			path: args.transcriptPath,
+			maxBytes: MAX_TRANSCRIPT_SCAN_BYTES,
+			expectedBytes,
+		});
+	} catch (err) {
+		logger.warn("skills", "Transcript skill scan failed (non-fatal)", err instanceof Error ? err : undefined);
+		return;
+	}
+	if (scan.status === "skipped") {
+		if (scan.reason === "not_file")
 			logger.debug("skills", "Transcript scan skipped for non-file path", { path: args.transcriptPath });
-			return;
-		}
-		if (stat.size > MAX_TRANSCRIPT_SCAN_BYTES) {
+		else
 			logger.warn("skills", "Transcript scan skipped for oversized file", {
 				path: args.transcriptPath,
-				size: stat.size,
+				size: scan.size,
 				maxSize: MAX_TRANSCRIPT_SCAN_BYTES,
 			});
-			return;
-		}
-		content = readFileSync(args.transcriptPath, "utf-8");
-	} catch (err) {
-		logger.debug("skills", "Transcript read failed (non-fatal)", {
-			path: args.transcriptPath,
-			error: err instanceof Error ? err.message : String(err),
-		});
+		return;
+	}
+	if (scan.status === "unreadable") {
+		logger.debug("skills", "Transcript read failed (non-fatal)", { path: args.transcriptPath, error: scan.error });
+		return;
+	}
+	if (scan.status === "failed") {
+		logger.warn("skills", "Transcript skill scan failed (non-fatal)", new Error(scan.error));
 		return;
 	}
 	try {
-		const { records, skipped } = parseTranscriptSkills(content);
+		const { records, skipped } = scan;
 		const origin = args.origin ?? "scan";
 
 		let skippedSessionMismatch = 0;

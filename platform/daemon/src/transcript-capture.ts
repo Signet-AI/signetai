@@ -5,7 +5,8 @@ import { enqueueTranscriptCaptureJob } from "./transcript-capture-worker";
 import { captureTranscriptOwned, type TranscriptCaptureInput } from "./session-transcript-lifecycle";
 import type { WriteAuthor } from "./auth/audit-owner";
 import { ensureCanonicalTranscriptHistory } from "./session-transcripts";
-import { canonicalSessionText, inferTranscriptSourceFormat } from "./transcript-jsonl";
+import { computeContent } from "./content-compute-client";
+import type { TranscriptSourceFormat } from "./transcript-jsonl";
 
 export async function writeCanonicalTranscriptFromSnapshot(params: {
 	readonly basePath: string;
@@ -16,6 +17,8 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 	readonly project?: string | null;
 	readonly rawTranscript: string;
 	readonly transcript: string;
+	readonly prepared?: { readonly snapshot: string; readonly sourceFormat: TranscriptSourceFormat };
+	readonly signal?: AbortSignal;
 	readonly capturedAt?: string;
 	readonly transcriptPath?: string;
 	readonly preserveExistingSession?: boolean;
@@ -24,27 +27,32 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 }): Promise<string | null> {
 	const capturedAt = params.capturedAt;
 	if (!params.transcriptPath) await ensureCanonicalTranscriptHistory(params.basePath, params.agentId);
-	const records = await captureTranscriptOwned({
-		kind: "snapshot",
-		input: {
-			basePath: params.basePath,
-			agentId: params.agentId,
-			harness: params.harness,
-			sessionKey: params.sessionKey,
-			sessionId: params.sessionId,
-			project: params.project ?? null,
-			capturedAt,
-			sourceFormat: params.rawTranscript ? inferTranscriptSourceFormat(params.rawTranscript) : "normalized",
-			sourcePath: params.transcriptPath,
-			preserveExistingSession: params.preserveExistingSession,
-			replaceSourceSnapshot: params.replaceSourceSnapshot,
-			projection: params.projection,
-			transcript: stripInternalMemoryContext(params.transcript),
-			rawTranscript: params.rawTranscript,
+	const { snapshot, sourceFormat } =
+		params.prepared ??
+		(await computeContent({ op: "snapshot", raw: params.rawTranscript, transcript: params.transcript }, params.signal));
+	const captured = await captureTranscriptOwned(
+		{
+			kind: "snapshot",
+			input: {
+				basePath: params.basePath,
+				agentId: params.agentId,
+				harness: params.harness,
+				sessionKey: params.sessionKey,
+				sessionId: params.sessionId,
+				project: params.project ?? null,
+				capturedAt,
+				sourceFormat,
+				sourcePath: params.transcriptPath,
+				preserveExistingSession: params.preserveExistingSession,
+				replaceSourceSnapshot: params.replaceSourceSnapshot,
+				projection: params.projection,
+				transcript: snapshot,
+				rawTranscript: params.rawTranscript,
+			},
 		},
-	});
-	if (!records) return null;
-	return canonicalSessionText(records);
+		{ signal: params.signal },
+	);
+	return captured;
 }
 
 export async function enqueueLivePromptCapture(params: {

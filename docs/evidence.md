@@ -104,3 +104,11 @@ compartment) it keeps the predecessor superseded, as it is for every user who
 can read both. Lineage deliberately does not render detached links: it
 reports live `superseded_by` state, and showing a detached predecessor there
 would contradict the recall and mutation answers that treat it as current.
+
+## Capture parsing runs in the content compute worker
+
+Reading a captured transcript, normalizing it, writing canonical JSONL, preparing its artifact body, scanning skills, and serializing large DB owner requests run in one worker thread. The event loop only routes results. Inputs under 1 Mi characters run inline through the same functions. Stopping the capture worker aborts the operation and terminates the thread; the leased attempt stays `processing` until restart recovery returns it to `pending`.
+
+Trap: Bun copies a string that sits below the top level of a `postMessage` payload, at about 1.5 ms per MiB on the sending thread, and deserializes it on the receiving thread. A string that is a direct property of a payload whose values are all primitives crosses without a copy. Strings over 64 Ki characters therefore travel in their own flat `strings` frame and are reattached by placeholder on the other side. Do not post transcript text inside nested request or result objects.
+
+Owner: `platform/daemon/src/content-compute.ts`, `platform/daemon/src/content-compute-client.ts`, `platform/daemon/src/content-compute-worker.ts`.
