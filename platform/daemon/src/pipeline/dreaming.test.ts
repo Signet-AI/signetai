@@ -3433,6 +3433,43 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 		expect(stalled()?.resolvedAt).toEqual(expect.any(String));
 	});
 
+	it("keeps reviewed pages of a deferred source except the last one", async () => {
+		const capturedAt = "2026-08-11T00:00:00.000Z";
+		const sentences = Array.from({ length: 24_000 }, (_, index) => `Sentence ${index} of a long session.`);
+		seedTranscript(db, "long-deferred", sentences.join(" "), capturedAt);
+		const offsets: number[] = [];
+		await runDreamingAgentPass(
+			accessor,
+			{
+				async run(input) {
+					for (let page = 0; page < 3; page += 1) {
+						const read = await readAndReviewEvidence(input, { agentId: AGENT, limit: 1 });
+						const item = (read.items as Array<{ sourceRef: string; contentOffset: number }>)[0];
+						expect(item?.sourceRef).toBe("transcript:long-deferred");
+						offsets.push(item?.contentOffset ?? -1);
+					}
+					await invokeDreamingTool(input, "runbook_write", {
+						summary: "## Deferred\n- transcript:long-deferred continues next pass.",
+						deferredEvidence: [{ agentId: AGENT, sourceRef: "transcript:long-deferred" }],
+					});
+					return { summary: "Read three pages and deferred the rest" };
+				},
+			},
+			defaultCfg(),
+			"/tmp",
+			AGENT,
+			[AGENT],
+			"incremental",
+		);
+		expect(offsets[0]).toBe(0);
+		expect(offsets[2]).toBeGreaterThan(offsets[1] ?? 0);
+		expect(
+			db.prepare("SELECT delivered_offset AS offset FROM dreaming_evidence_consumption WHERE source_id = ?").get(
+				"long-deferred",
+			),
+		).toEqual({ offset: offsets[2] });
+	});
+
 	it("does not count deferred or withheld passes toward an evidence stall (#2094)", async () => {
 		const capturedAt = "2026-08-11T00:00:00.000Z";
 		seedTranscript(db, "suppressed-stall", "x".repeat(10_000), capturedAt);
