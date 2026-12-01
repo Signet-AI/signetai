@@ -61,7 +61,10 @@ signet daemon start
 conflicting destination files unless `--force` is supplied, and persists the
 new selection. It also patches discovered OpenClaw-family configurations
 unless you pass `--no-patch-openclaw`. It does not switch a running daemon to
-the new directory. Keep the old workspace until you have verified the new one.
+the new directory. It skips symbolic links, so a symlinked directory such as
+`skills/` is not copied even when the command succeeds. Recreate or copy linked
+content yourself, and keep the old workspace until you have verified the new
+one.
 
 Changing the workspace root is different from the automatic
 [Workspace v2 layout upgrade](/workspace-v2/), which keeps the root unchanged.

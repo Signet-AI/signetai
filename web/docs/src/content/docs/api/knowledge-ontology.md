@@ -761,8 +761,10 @@ The scan walks the whole agent scope as a sequence of bounded database-owner
 jobs (100 sources, 100 passes, or 100 classifications per job) within an
 overall budget of 100,000 sources, 50,000 passes, and a two-minute deadline.
 `scanComplete` is false when the budget or deadline ran out, a bounded result
-was truncated, or the number of eligible sources changed during the scan; the
-counts are then lower bounds. `fullyReviewed` is true only when the scan
+was truncated, or the number of eligible sources changed during the scan.
+Treat an incomplete result as partial: sources added during the scan make the
+counts lower bounds, and sources that left the eligible set can leave counts
+above the current eligible population. `fullyReviewed` is true only when the scan
 completed, evidence was eligible, `chars.unreviewed` is zero, and
 `chars.consumedWithoutReview` is zero. Requests for an agent ID that is
 not registered return 404. Like `GET /api/dream/status`, the route requires
