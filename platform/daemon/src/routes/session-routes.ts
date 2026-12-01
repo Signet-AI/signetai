@@ -210,6 +210,11 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		if (agent.error || project.error) return c.json({ error: "Transcript not found" }, 404);
 		const key = normalizeSessionKey(c.req.param("key"));
 		if (!key || key.length > 512) return c.json({ error: "Invalid session key" }, 400);
+		const access = await validateSessionControl(c, key, agent.agentId, {
+			context: "session",
+			project: c.req.query("project"),
+		});
+		if (!access.ok) return c.json({ error: "Transcript not found" }, 404);
 		const presence = getAgentPresenceForSessionAgent(key, agent.agentId);
 		const result = await deleteSessionTranscript(
 			{
@@ -300,7 +305,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		const bindingError = await validateSessionControl(c, key, scopedAgent.agentId, {
 			context: "session",
 		});
-		if (bindingError) return c.json({ error: bindingError }, 403);
+		if (!bindingError.ok) return c.json({ error: bindingError.error }, 403);
 
 		const body = await readOptionalJsonObject(c);
 		if (!body || typeof body.enabled !== "boolean") {
@@ -332,7 +337,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		const bindingError = await validateSessionControl(c, key, scopedAgent.agentId, {
 			context: "session",
 		});
-		if (bindingError) return c.json({ error: bindingError }, 403);
+		if (!bindingError.ok) return c.json({ error: bindingError.error }, 403);
 		if (session.expiresAt === null) {
 			touchAgentPresence(key, scopedAgent.agentId);
 			return c.json({ key, renewed: true });

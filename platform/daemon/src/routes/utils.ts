@@ -9,7 +9,7 @@ import {
 } from "../auth/agent-access";
 import type { WriteAuthor } from "../auth/audit-owner";
 import { normalizeAndHashContent } from "../content-normalization";
-import { getAgentPresenceForSession } from "../cross-agent";
+import { type AgentPresence, getAgentPresenceForSessionAgent } from "../cross-agent";
 import {
 	fetchEmbedding,
 	findLlamaCppEmbeddingModel,
@@ -29,8 +29,9 @@ import {
 	resolveScopedProject as resolveScopedProjectForClaims,
 	shouldEnforceScope,
 } from "../request-scope";
-import { getActiveSessions, hasSession, normalizeSessionKey } from "../session-tracker";
-import { getStoredSessionTranscriptInfoStrictAsync } from "../session-transcripts";
+import { hasSession } from "../session-tracker";
+import { readStoredSessionScopesAsync, type StoredSessionScope, storedSessionScopeKey } from "../session-transcripts";
+import { sessionProjectContains } from "../session-project";
 import { authConfig } from "./state";
 
 export interface EmbeddingStatus {
@@ -316,63 +317,102 @@ export function resolveScopedProject(
 	return resolveScopedProjectForClaims(c.get("auth")?.claims ?? null, authConfig.mode, requestedProject);
 }
 
-export function validateSessionAgentBinding(
+export type SessionAuthorization =
+	| { readonly ok: true; readonly project: string | undefined }
+	| { readonly ok: false; readonly error: string };
+
+type SessionAccess =
+	| { readonly ok: false; readonly error: string }
+	| { readonly ok: true; readonly bound: string | null };
+
+function projectLimited(c: Context): boolean {
+	return Boolean(
+		c.get("auth")?.claims?.scope.project || (c.get("organization") && c.get("principal")?.allowedProjects !== null),
+	);
+}
+
+function requestedSessionProject(c: Context, project: string | undefined): SessionAuthorization {
+	const requested = resolveScopedProject(c, project);
+	return requested.error ? { ok: false, error: requested.error } : { ok: true, project: requested.project };
+}
+
+function sessionAccess(
 	c: Context,
-	sessionKey: string | undefined,
-	agentId: string,
-	options: { requireExisting: boolean; context: string; project?: string },
-): string | undefined {
-	const normalizedSessionKey = parseOptionalString(sessionKey);
-	if (!normalizedSessionKey || !shouldEnforceAuthScope(c)) {
-		return undefined;
+	limited: boolean,
+	stored: StoredSessionScope | undefined,
+	live: Pick<AgentPresence, "project"> | null,
+): SessionAccess {
+	if (stored?.project === null && stored.hasEvidence)
+		return limited ? { ok: false, error: "project_not_permitted" } : { ok: true, bound: null };
+	for (const project of [live?.project, stored?.project]) {
+		const error = project ? resolveScopedProject(c, project).error : undefined;
+		if (error) return { ok: false, error };
 	}
-	const requestedProject = resolveScopedProject(c, options.project);
-	if (requestedProject.error) return requestedProject.error;
-
-	const trackedKey = normalizeSessionKey(normalizedSessionKey);
-	const claimants = getActiveSessions().filter((session) => session.key === trackedKey);
-	if (claimants.length > 0 && !claimants.some((session) => session.agentId === agentId)) {
-		return `${options.context} belongs to a different agent`;
-	}
-
-	const existing = getAgentPresenceForSession(normalizedSessionKey);
-	if (!existing) {
-		return options.requireExisting ? `${options.context} is not an active session` : undefined;
-	}
-
-	if (existing.agentId !== agentId) {
-		return `${options.context} belongs to a different agent`;
-	}
-
-	return existing.project ? resolveScopedProject(c, existing.project).error : undefined;
+	return { ok: true, bound: stored?.project || live?.project || null };
 }
 
 export async function validateSessionControl(
 	c: Context,
 	sessionKey: string | undefined,
 	agentId: string,
-	options: { context: string; project?: string },
-): Promise<string | undefined> {
-	const bindingError = validateSessionAgentBinding(c, sessionKey, agentId, { ...options, requireExisting: false });
-	if (bindingError) return bindingError;
+	options: { context: string; project?: string; requireExisting?: boolean },
+): Promise<SessionAuthorization> {
+	if (!shouldEnforceAuthScope(c)) return { ok: true, project: options.project };
 	const key = parseOptionalString(sessionKey);
-	const projectLimited =
-		c.get("auth")?.claims?.scope.project || (c.get("organization") && c.get("principal")?.allowedProjects !== null);
-	if (!key || !shouldEnforceAuthScope(c)) return undefined;
-	const stored = await getStoredSessionTranscriptInfoStrictAsync(key, agentId);
-	if (stored) {
-		const projectError = resolveScopedProject(c, stored.project ?? undefined).error;
-		if (projectError) return projectError;
-		if (
-			options.project !== undefined &&
-			stored.project !== options.project &&
-			(stored.project !== null || stored.content.trim().length > 0)
-		)
-			return `${options.context} project does not match the stored session`;
-		return undefined;
+	if (!key) return requestedSessionProject(c, options.project);
+	const live = getAgentPresenceForSessionAgent(key, agentId);
+	if (options.requireExisting && !live) return { ok: false, error: `${options.context} is not an active session` };
+	const ref = { sessionKey: key, agentId };
+	const stored = (await readStoredSessionScopesAsync([ref])).get(storedSessionScopeKey(ref));
+	const limited = projectLimited(c);
+	const access = sessionAccess(c, limited, stored, live);
+	if (!access.ok) return access;
+	const mismatch = { ok: false, error: `${options.context} project does not match the stored session` } as const;
+	if (access.bound === null) {
+		if (stored?.hasEvidence) return options.project === undefined ? { ok: true, project: undefined } : mismatch;
+		if (limited && stored && options.project === undefined) return { ok: false, error: "project_not_permitted" };
+		if (limited && !stored && !live && hasSession(key, agentId))
+			return { ok: false, error: `${options.context} project cannot be verified` };
+		return requestedSessionProject(c, options.project);
 	}
-	if (!projectLimited || getAgentPresenceForSession(key) || !hasSession(key, agentId)) return undefined;
-	return `${options.context} project cannot be verified`;
+	if (options.project !== undefined && !sessionProjectContains(access.bound, options.project)) return mismatch;
+	return { ok: true, project: access.bound };
+}
+
+export async function authorizeSessionRead(
+	c: Context,
+	sessionKey: string | null,
+	agentId: string,
+	project: string | null,
+): Promise<boolean> {
+	if (!shouldEnforceAuthScope(c)) return true;
+	const limited = projectLimited(c);
+	if (project && resolveScopedProject(c, project).error) return false;
+	const key = parseOptionalString(sessionKey ?? undefined);
+	if (!key) return !limited || Boolean(project);
+	const ref = { sessionKey: key, agentId };
+	const stored = (await readStoredSessionScopesAsync([ref])).get(storedSessionScopeKey(ref));
+	const access = sessionAccess(c, limited, stored, getAgentPresenceForSessionAgent(key, agentId));
+	return access.ok && (!limited || access.bound !== null || (!stored && Boolean(project)));
+}
+
+export async function readableSessionPresence<T extends AgentPresence>(
+	c: Context,
+	entries: readonly T[],
+): Promise<T[]> {
+	if (!shouldEnforceAuthScope(c)) return [...entries];
+	const limited = projectLimited(c);
+	const refs = entries.flatMap((entry) =>
+		entry.sessionKey ? [{ sessionKey: entry.sessionKey, agentId: entry.agentId }] : [],
+	);
+	const stored = await readStoredSessionScopesAsync(refs);
+	return entries.filter((entry) => {
+		const scope = entry.sessionKey
+			? stored.get(storedSessionScopeKey({ sessionKey: entry.sessionKey, agentId: entry.agentId }))
+			: undefined;
+		const access = sessionAccess(c, limited, scope, entry);
+		return access.ok && (!limited || access.bound !== null);
+	});
 }
 
 export function parseTagsMutation(value: unknown): string | null | undefined {

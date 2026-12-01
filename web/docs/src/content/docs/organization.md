@@ -116,7 +116,9 @@ The `single` agent model stores default writes in the organization agent. Admini
 
 Connector keys bind an agent. A different agent in a request body, query, session key, or `x-signet-agent-id` is rejected, not silently substituted. Conflicting request aliases return `400 agent_conflict`. The daemon records the user from the credential, not a submitted author or actor header. The `x-signet-agent-id` response header on memory capture reports the agent actually used.
 
-Hook session operations check the agent-scoped stored session and its project, including after a daemon restart. A supplied project cannot replace an existing session's assigned project. Project-limited credentials cannot stop, clear, remember into, or finalize another project's session; an ended session returns the same denial as an open one.
+Hook session operations check the agent-scoped stored session and its project, including after a daemon restart. A session's project is fixed when it is created and is never retagged. A later hook may send the same project or a path inside it, such as a subdirectory `cwd` after resuming; the session keeps its stored project. Any other project is refused with `403`. Project-limited credentials cannot stop, clear, remember into, or finalize another project's session; an ended session returns the same denial as an open one. They also cannot touch a session stored without a project. The agent's unrestricted credentials keep access to those legacy sessions, and Signet does not guess a project for them.
+
+Session keys are namespaced by agent. Another agent's live session key behaves exactly like an unused key: the same status, body, and side effects, with a separate session created for the caller's agent. Cross-agent session inspection, presence lists, and presence streams use the same stored-session check. Sessions the caller cannot read are omitted from lists and counts, and inspecting one returns the same `404` as a session that does not exist. Transcript capture job status follows the same rule.
 
 ## Authentication freshness
 
@@ -401,7 +403,8 @@ one bounded batch reports incomplete coverage, so scripts must inspect its job.
 ## Supervised restarts
 
 `signet restart --org --wait --json` requests a restart from the instance's
-supervisor. An unrestricted administrator is required. The daemon verifies its
+supervisor. An unrestricted administrator's device or SSO session is required;
+API keys and key-derived sessions are refused. The daemon verifies its
 own systemd service's main PID and control group, or its workspace-specific
 launchd job's PID and `KeepAlive` setting. A daemon started directly refuses;
 the CLI never tries a local restart instead.

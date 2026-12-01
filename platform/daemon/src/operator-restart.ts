@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { attemptAsync, execFileHidden, launchdDaemonLabel, launchdDaemonPlistPath } from "@signet/core";
 import { z } from "zod";
-import type { Principal } from "./auth/principal";
+import { type Principal, unrestrictedAdministratorSession } from "./auth/principal";
 import { requireAdmin } from "./auth/organization-operations";
 import { IdentityError } from "./auth/organization-store";
 import { beginSupervisedRestart, settleSupervisedRestart, completeSupervisedRestart } from "./auth/organization-admin";
@@ -100,8 +100,8 @@ export async function reconcileSupervisedRestart() {
 }
 export async function restartOrganization(p: Principal) {
 	requireAdmin(p);
-	if (p.boundAgentId !== null || p.allowedProjects !== null)
-		throw new IdentityError(403, "permission", "Restart requires an unrestricted administrator");
+	if (!unrestrictedAdministratorSession(p))
+		throw new IdentityError(403, "permission", "Restart requires an unrestricted administrator session");
 	const actor = operatorActor(p);
 	await operatorRequest({ op: "authorize-global", actor });
 	const control = supervisor;

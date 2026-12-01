@@ -11,6 +11,7 @@ import {
 	isMessageVisibleToAgent,
 	listAgentMessagePage,
 	listAgentMessages,
+	getAgentPresenceForSessionAgent,
 	listAgentPresence,
 	reconcileAcpDeliveries,
 	relayMessageViaAcp,
@@ -72,13 +73,23 @@ describe("cross-agent presence", () => {
 			harness: "openclaw",
 		});
 
-		const touched = touchAgentPresence("sess-x");
+		const touched = touchAgentPresence("sess-x", "alpha");
 		expect(touched).not.toBeNull();
 		expect(touched?.agentId).toBe("alpha");
 
-		const removed = removeAgentPresence("sess-x");
+		const removed = removeAgentPresence("sess-x", "alpha");
 		expect(removed).toBe(true);
 		expect(listAgentPresence().length).toBe(0);
+	});
+
+	it("keeps presence for an identical session key separate per agent", () => {
+		upsertAgentPresence({ sessionKey: "shared", agentId: "alpha", harness: "codex", project: "a" });
+		upsertAgentPresence({ sessionKey: "shared", agentId: "beta", harness: "codex", project: "b" });
+		expect(getAgentPresenceForSessionAgent("shared", "alpha")?.project).toBe("a");
+		expect(getAgentPresenceForSessionAgent("shared", "beta")?.project).toBe("b");
+		expect(removeAgentPresence("shared", "alpha")).toBe(true);
+		expect(getAgentPresenceForSessionAgent("shared", "alpha")).toBeNull();
+		expect(getAgentPresenceForSessionAgent("shared", "beta")?.key).toBe("session:shared");
 	});
 
 	it("keeps ephemeral presence keys distinct when fields include colons", () => {
@@ -317,7 +328,7 @@ describe("cross-agent messages", () => {
 			content: "This message should stay with beta.",
 		});
 
-		removeAgentPresence("sess-reused");
+		removeAgentPresence("sess-reused", "beta");
 		upsertAgentPresence({
 			sessionKey: "sess-reused",
 			agentId: "gamma",
@@ -617,7 +628,7 @@ describe("ACP relay", () => {
 });
 
 describe("presence session-key rebind", () => {
-	it("discards prior owner context and timestamps when another agent takes the same session key", () => {
+	it("keeps the prior owner's presence private when another agent reuses the session key", () => {
 		resetCrossAgentStateForTest();
 		upsertAgentPresence({
 			sessionKey: "k",
@@ -632,12 +643,13 @@ describe("presence session-key rebind", () => {
 		});
 		const b = upsertAgentPresence({ sessionKey: "k", agentId: "b", harness: "pi" });
 		stop();
-		expect(changes).toEqual(["remove:a:0", "upsert:b:1"]);
+		expect(changes).toEqual(["upsert:b:2"]);
 		expect(b.agentId).toBe("b");
 		expect(b.context).toBeUndefined();
 		expect(b.contextUpdatedAt).toBeUndefined();
 		expect(b.project).toBeUndefined();
 		expect(JSON.stringify(b)).not.toContain("A-PRIVATE");
+		expect(getAgentPresenceForSessionAgent("k", "a")?.context?.task).toBe("A-PRIVATE");
 	});
 
 	it("keeps same-owner context across heartbeats", () => {

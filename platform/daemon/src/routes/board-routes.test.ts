@@ -189,15 +189,22 @@ describe("cross-agent wake routes under a scoped token", () => {
 		});
 		expect(((await woke.json()) as { wake: boolean }).wake).toBe(true);
 		await withAlphaToken(async (scoped) => {
-			for (const suppliedIdentity of [{ agentId: "beta" }, { agentId: "alpha" }, {}]) {
-				const ended = await post(scoped, "/api/hooks/session-end", {
+			const end = (sessionKey: string, suppliedIdentity: Readonly<Record<string, string>>) =>
+				post(scoped, "/api/hooks/session-end", {
 					harness: "codex",
-					sessionKey: "codex-beta",
+					sessionKey,
 					...suppliedIdentity,
 					runtimePath: "legacy",
 					reason: "stop",
 				});
-				expect(ended.status).toBe(403);
+			expect((await end("codex-beta", { agentId: "beta" })).status).toBe(403);
+			for (const suppliedIdentity of [{ agentId: "alpha" }, {}]) {
+				const shared = await end("codex-beta", suppliedIdentity);
+				const unknown = await end("codex-unknown", suppliedIdentity);
+				expect({ status: shared.status, body: await shared.text() }).toEqual({
+					status: unknown.status,
+					body: await unknown.text(),
+				});
 			}
 		});
 		expect(getEndedSession("codex-beta", "beta")).toBeUndefined();

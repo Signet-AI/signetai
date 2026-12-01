@@ -2,7 +2,7 @@ import { z } from "zod";
 import { canActAs, principalAccess } from "./auth/agent-access";
 import { IdentityError } from "./auth/organization-store";
 import { operatorActor, operatorRequest } from "./operator-jobs";
-import type { Principal } from "./auth/principal";
+import { type Principal, unrestrictedAdministratorSession } from "./auth/principal";
 import { logger, type LogEntry } from "./logger";
 import { openBoundedSse } from "./sse-stream";
 
@@ -24,6 +24,8 @@ function authorize(p: Principal): void {
 		throw new IdentityError(403, "permission", "Requires the admin role");
 	if (p.boundAgentId !== null) throw new IdentityError(403, "agent_not_permitted");
 	if (p.allowedProjects !== null) throw new IdentityError(403, "project_not_permitted");
+	if (!unrestrictedAdministratorSession(p))
+		throw new IdentityError(403, "permission", "Requires an unrestricted administrator session");
 }
 function view(entry: LogEntry) {
 	return {

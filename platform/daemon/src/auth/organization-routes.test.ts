@@ -228,7 +228,7 @@ describe("organization HTTP flows", () => {
 				["PATCH", "/api/org/settings", { name: "Matrix organization" }, isAdmin, 200],
 				["POST", "/api/org/keys/revoke", { ids: ["missing"] }, isAdmin, 202],
 				["PATCH", "/api/org/keys/missing", { userId: target.userId }, isAdmin, 409],
-				["POST", "/api/org/operator/restart", {}, isAdmin, 409],
+				["POST", "/api/org/operator/restart", {}, humanAdminSession, 409],
 				[
 					"PATCH",
 					"/api/org/operator/settings",
@@ -243,7 +243,7 @@ describe("organization HTTP flows", () => {
 					gate("diagnostics"),
 					202,
 				],
-				["POST", "/api/org/sso", {}, isAdmin, 400],
+				["POST", "/api/org/sso", {}, humanAdminSession, 400],
 				["POST", "/api/org/upgrade/preview", plan, isAdmin, 201],
 				["PUT", "/api/org/upgrade/missing", { revision: "missing", plan }, isAdmin, 404],
 				...(["confirm", "cancel", "resume"] as const).map(
@@ -1865,6 +1865,24 @@ describe("organization HTTP flows", () => {
 			})
 		).json();
 		expect((await call("/api/logs", "GET", undefined, key.secret)).status).toBe(403);
+		const unboundKey = await (
+			await call("/api/auth/api-keys", "POST", {
+				name: "derived-logs",
+				permissions: ["admin", "diagnostics"],
+				expiresAt: new Date(Date.now() + 60_000).toISOString(),
+			})
+		).json();
+		expect((await call("/api/logs", "GET", undefined, unboundKey.secret)).status).toBe(403);
+		const exchanged = await call("/api/auth/session", "POST", {}, unboundKey.secret);
+		expect(exchanged.status).toBe(200);
+		const derivedSession =
+			exchanged.headers
+				.getSetCookie()
+				.find((cookie) => cookie.startsWith("signet_session="))
+				?.split(";")[0]
+				?.slice("signet_session=".length) ?? "";
+		expect((await call("/api/logs", "GET", undefined, derivedSession)).status).toBe(403);
+		expect((await call("/api/logs/stream", "GET", undefined, derivedSession)).status).toBe(403);
 		expect((await call("/api/logs?limit=501")).status).toBe(400);
 		const bounded = await app.request("/api/logs/stream?limit=1", { headers: { authorization: `Bearer ${admin}` } });
 		const boundedReader = bounded.body?.getReader();

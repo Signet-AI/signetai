@@ -168,7 +168,7 @@ export function registerHookUploadRoutes(app: Hono): void {
 		const uploadAdmissionError = await validateSessionControl(c, raw.sessionKey, agent.agentId, {
 			context: "sessionKey",
 		});
-		if (uploadAdmissionError) return c.json({ error: uploadAdmissionError }, 403);
+		if (!uploadAdmissionError.ok) return c.json({ error: uploadAdmissionError.error }, 403);
 		try {
 			const row = await createHookUpload(principal, agent.agentId, {
 				sessionKey: raw.sessionKey,
