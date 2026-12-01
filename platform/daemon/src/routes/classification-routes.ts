@@ -96,6 +96,7 @@ export function registerClassificationRoutes(parent: Hono, options: Classificati
 				"job_not_pending",
 				"classification_pending_timeout",
 				"classification_reversal_required",
+				"supersede_restore_failed",
 			].includes(reason)
 		)
 			return reply({ error: reason }, 409);

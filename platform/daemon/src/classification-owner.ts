@@ -1393,6 +1393,7 @@ function executeCancellation(db: MigrationDb, jobId: string): unknown {
 				return { status: "running", phase: "reversing" };
 		}
 	}
+	if (supersedeRestoreStatus(db, jobId) === "failed") throw Error("supersede_restore_failed");
 	if (
 		supersedeRestorePending(db, jobId) &&
 		runSupersedeRestore(db, supersedeRestoreJobId(jobId), performance.now() + CLASSIFICATION_TURN_MS).status !==
@@ -1424,8 +1425,17 @@ function cancelJob(db: MigrationDb, actor: ClassificationActor, jobId: string): 
 			z
 				.object({ cancelling: z.literal(true), reversal: z.string().nullable() })
 				.safeParse(attempt(() => JSON.parse(String(job.progress_json)))).success
-		)
-			return { jobId, status: job.status };
+		) {
+			if (job.status !== "failed" || supersedeRestoreStatus(db, jobId) !== "failed")
+				return { jobId, status: job.status };
+			const rearm = db.prepare(
+				"UPDATE org_jobs SET status=?,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
+			);
+			rearm.run("pending", supersedeRestoreJobId(jobId));
+			rearm.run("running", jobId);
+			audit(db, actor, "classification.cancel", request.target, request.id, { jobId, retry: true });
+			return { jobId, status: "running" };
+		}
 		if (
 			job.status !== "pending" &&
 			job.status !== "running" &&

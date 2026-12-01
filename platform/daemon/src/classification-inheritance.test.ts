@@ -1024,3 +1024,50 @@ test("a cancel restores only its own agent and target, unaffected by other agent
 	expect(quiet.turns).toEqual([{ status: "cancelled" }]);
 	expect(quiet.jobs.map((job) => job.kind)).toEqual(["classify-cancelling"]);
 });
+
+test("a cancel whose restore job failed reports failed until a retried cancel restores every link", async () => {
+	setSystemTime(new Date("2026-11-30T12:00:00.000Z"));
+	const db = supersedeFixture();
+	try {
+		insertMemory(db, "retry-target");
+		const jobId = enqueueClassification(db, "retry-target", "cls_flight");
+		const total = 300;
+		for (let index = 0; index < total; index++) {
+			insertMemory(db, `retry-predecessor-${index}`);
+			detachRecord(db, "retry-target", `retry-predecessor-${index}`);
+		}
+		const linked = () =>
+			Number(
+				db
+					.prepare(
+						"SELECT COUNT(*) AS n FROM memories WHERE id LIKE 'retry-predecessor-%' AND superseded_by IS NOT NULL",
+					)
+					.get()?.n,
+			);
+		const job = (id: string) => db.prepare("SELECT status,error FROM org_jobs WHERE id=?").get(id);
+		expect(executeClassification(db, { op: "cancel", actor: supersedeActor, jobId })).toEqual({
+			jobId,
+			status: "running",
+		});
+		const restore = `job_supersede_restore_${jobId}`;
+		db.prepare("UPDATE org_jobs SET status='running' WHERE id=?").run(restore);
+		for (let attempt = 0; attempt < 5; attempt++)
+			executeClassification(db, { op: "record-error", jobId: restore, error: "restore_io_failed" });
+		expect(job(restore)).toEqual({ status: "failed", error: "restore_io_failed" });
+		const drive = () => executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+		await expect(drive()).rejects.toThrow("supersede_restore_failed");
+		expect(job(jobId)).toEqual({ status: "failed", error: "supersede_restore_failed" });
+		expect(linked()).toBeLessThan(total);
+		expect(executeClassification(db, { op: "cancel", actor: supersedeActor, jobId })).toEqual({
+			jobId,
+			status: "running",
+		});
+		await drive();
+		expect(job(jobId)).toEqual({ status: "cancelled", error: null });
+		expect(job(restore)).toEqual({ status: "complete", error: null });
+		expect(linked()).toBe(total);
+	} finally {
+		db.close();
+		setSystemTime();
+	}
+});
