@@ -11,7 +11,7 @@ import { DbOwnerCancelledError } from "./db-owner-client";
 import { dbOwnerEnqueueTranscriptCapture, dbOwnerCaptureTransition, getDbOwnerForAccessor } from "./db-owner-runtime";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-transcript-uploads";
 export { TranscriptCaptureBacklogFullError } from "./transcript-capture-owner";
-import { CRASH_MARKER_SQL, countQuarantinedCapturesInDb } from "./transcript-capture-owner";
+import { CRASH_MARKER_SQL } from "./transcript-capture-owner";
 import { logger } from "./logger";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import { isNoiseSession } from "./session-noise";
@@ -943,9 +943,11 @@ export async function countQuarantinedTranscriptCaptures(
 	dbAccessor: DbAccessor,
 	agentId?: string | null,
 ): Promise<number> {
-	return await dbAccessor.withReadDbAsync(async (db) => countQuarantinedCapturesInDb(db, agentId ?? null), {
-		siteToken: "db:transcript.capture.quarantined",
-	});
+	return await dbOwnerCaptureTransition(
+		await getDbOwnerForAccessor(dbAccessor),
+		{ action: "quarantined", agentId: agentId ?? null },
+		{ operation: "transcript-capture.quarantined", deadlineMs: 2_000 },
+	);
 }
 export async function getTranscriptCaptureJobStatus(
 	dbAccessor: DbAccessor,

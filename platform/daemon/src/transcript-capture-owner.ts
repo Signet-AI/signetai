@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
-import type { ReadDb, WriteDb } from "./db-accessor";
+import type { WriteDb } from "./db-accessor";
 import { prepareTypedStatement } from "./db-accessor";
 import { markSessionTranscriptCompletedInTx, admitSessionTranscriptInDb } from "./session-transcripts";
 import type { TranscriptCaptureJobInput } from "./transcript-capture-worker";
@@ -515,6 +515,7 @@ export type CaptureTransitionInput =
 	| { readonly action: "recover"; readonly at: string }
 	| { readonly action: "release"; readonly job: CaptureGeneration; readonly at: string }
 	| { readonly action: "settle"; readonly idleBefore?: string }
+	| { readonly action: "quarantined"; readonly agentId: string | null }
 	| {
 			readonly action: "session-pending";
 			readonly agentId: string;
@@ -599,7 +600,7 @@ function recoverInterruptedCaptures(db: WriteDb, at: string): void {
 		if (rows.length < RECOVER_BATCH) return;
 	}
 }
-export function countQuarantinedCapturesInDb(db: ReadDb, agentId: string | null): number {
+function countQuarantinedCapturesInDb(db: WriteDb, agentId: string | null): number {
 	return (
 		prepareTypedStatement<{ count: number }>(
 			db,
@@ -681,6 +682,7 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 		}
 		return settleCompletedUploads(db);
 	}
+	if (input.action === "quarantined") return countQuarantinedCapturesInDb(db, input.agentId);
 	if (input.action === "session-pending") {
 		return prepareTypedStatement<{ id: string }>(
 			db,

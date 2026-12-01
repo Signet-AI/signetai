@@ -117,7 +117,7 @@ export async function getTranscriptHealthReport(
 				newestUpdatedAt: asStringOrNull(row?.newest_updated_at),
 			};
 		},
-		{ siteToken: "transcript-health.ts:97" },
+		{ siteToken: "db:transcript.health.session-store" },
 	);
 	const artifacts = await dbAccessor.withReadDbAsync(
 		async (db) => {
@@ -165,7 +165,7 @@ export async function getTranscriptHealthReport(
 				missingSummaryArtifacts,
 			};
 		},
-		{ siteToken: "transcript-health.ts:115" },
+		{ siteToken: "db:transcript.health.artifacts" },
 	);
 	const ok =
 		capture.failed === 0 &&
