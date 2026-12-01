@@ -30,6 +30,12 @@ const memoryKeys = new Set([
 	"derivedFrom",
 	"derived_from",
 ]);
+const derivedFields: Readonly<Record<string, readonly string[]>> = {
+	supersedes: ["supersededAt", "supersededReason", "detachedRecordId"],
+	supersededBy: ["supersededAt", "supersededReason"],
+	superseded_by: ["superseded_at", "superseded_reason"],
+	mergedFrom: ["mergedTags"],
+};
 const sessionKeys = new Set(["sessionId", "session_id", "sessionKey", "session_key"]);
 function reference(key: string, value: unknown, record: Record<string, unknown>): Reference | null {
 	if (typeof value !== "string" || !value) return null;
@@ -102,6 +108,7 @@ export async function redactReadPointers(value: unknown, scope: ReadScope, organ
 		if (node === null || typeof node !== "object") return { value: node, redacted: false };
 		const record = Object.fromEntries(Object.entries(node));
 		let redacted = false;
+		const derived = new Set<string>();
 		const result: Record<string, unknown> = {};
 		for (const [key, item] of Object.entries(record)) {
 			if (
@@ -120,22 +127,16 @@ export async function redactReadPointers(value: unknown, scope: ReadScope, organ
 			)
 				continue;
 			const ref = reference(key, item, record);
-			if (ref && !allowed.has(`${ref.kind}:${ref.id}`)) {
-				result[key] = null;
-				redacted = true;
-			} else {
-				const child = apply(item, metadata || key === "metadata");
-				result[key] = child.value;
-				redacted ||= child.redacted;
-			}
+			const child =
+				ref && !allowed.has(`${ref.kind}:${ref.id}`)
+					? { value: null, redacted: true }
+					: apply(item, metadata || key === "metadata");
+			result[key] = child.value;
+			redacted ||= child.redacted;
+			if (child.redacted || child.value === null) for (const field of derivedFields[key] ?? []) derived.add(field);
 		}
+		for (const field of derived) if (field in result) result[field] = null;
 		if (redacted && "reason" in result) result.reason = null;
-		if (
-			("superseded_by" in result && result.superseded_by === null) ||
-			("supersededBy" in result && result.supersededBy === null)
-		)
-			for (const key of ["superseded_at", "superseded_reason", "supersededAt", "supersededReason"])
-				if (key in result) result[key] = null;
 		return { value: result, redacted };
 	};
 	return apply(value).value;

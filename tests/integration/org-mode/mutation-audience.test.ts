@@ -413,6 +413,131 @@ test("classifying a superseder detaches a narrowing link and removing the classi
 	}
 }, 180_000);
 
+async function detachRecords(origin: string, viewer: Credential, memoryId: string) {
+	const history = success(await request(origin, `/api/memory/${memoryId}/history`, viewer), "memory history");
+	return (Array.isArray(history.history) ? history.history.map(record) : [])
+		.filter((row) => row.event === "supersede_detached")
+		.map((row) => ({ reason: row.reason, metadata: row.metadata }));
+}
+
+test("a detach record redacts every field derived from a predecessor its reader cannot read", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.create(daemon, "single", false);
+		const alice = fixture.user("alice");
+		const carol = fixture.user("carol");
+		const secret = "SECRETREASON-layoff-plan";
+		const supersede = async (predecessor: string, successor: string, reason: string) =>
+			success(
+				await request(daemon.origin, `/api/memories/${predecessor}/supersede`, alice.session, "POST", {
+					superseded_by: successor,
+					reason,
+				}),
+				"supersede",
+			);
+		const legalPredecessor = await fixture.remember(alice, "Legal predecessor evidence");
+		const legalSuccessor = await fixture.remember(carol, "Legal successor evidence");
+		await supersede(legalPredecessor, legalSuccessor, `${secret}-legal`);
+		const projectPredecessor = text(
+			success(
+				await request(daemon.origin, "/api/memory/remember", alice.connector, "POST", {
+					content: "Unprojected predecessor evidence",
+					agentId: alice.agentId,
+					type: "fact",
+					visibility: "private",
+				}),
+				"remember unprojected predecessor",
+			).id,
+		);
+		const projectSuccessor = text(
+			success(
+				await request(daemon.origin, "/api/memory/remember", carol.connector, "POST", {
+					content: "Project successor evidence",
+					project: "bounded",
+					agentId: carol.agentId,
+					type: "fact",
+					visibility: "private",
+				}),
+				"remember project successor",
+			).id,
+		);
+		await daemon.stop();
+		const linked = new Database(join(daemon.workspace, "data/signet.db"));
+		try {
+			linked
+				.query(
+					"UPDATE memories SET superseded_by=?,superseded_at='2026-01-02T03:04:05.000Z',superseded_reason=? WHERE id=?",
+				)
+				.run(projectSuccessor, `${secret}-project`, projectPredecessor);
+		} finally {
+			linked.close();
+		}
+		await daemon.start();
+		for (const successor of [legalSuccessor, projectSuccessor])
+			await changeClassification(fixture, "apply", successor, carol.agentId);
+		const legal = success(
+			await request(daemon.origin, "/api/classifications", fixture.user("cora").session, "POST", {
+				name: "Legal",
+				audience: [{ kind: "user", id: alice.id }],
+			}),
+			"create legal classification",
+		);
+		const applied = success(
+			await request(
+				daemon.origin,
+				`/api/classifications/${text(legal.id)}/apply?wait=1`,
+				fixture.user("cora").session,
+				"POST",
+				{
+					target: { kind: "memory", id: legalPredecessor, agentId: carol.agentId },
+				},
+			),
+			"apply legal classification",
+		);
+		if (applied.jobId) await fixture.waitJob(text(applied.jobId));
+		const issued = success(
+			await request(daemon.origin, "/api/auth/connector-keys", carol.session, "POST", {
+				harness: "codex",
+				deviceId: carol.deviceId,
+				agentId: carol.agentId,
+				allowedProjects: ["bounded"],
+			}),
+			"issue project-bound key",
+		);
+		const bounded = { bearer: text(issued.secret) };
+		expect((await request(daemon.origin, `/api/memory/${legalPredecessor}`, carol.session)).status).toBe(404);
+		expect((await request(daemon.origin, `/api/memory/${projectPredecessor}`, bounded)).status).toBe(404);
+		expect((await request(daemon.origin, `/api/memory/${projectSuccessor}`, bounded)).status).toBe(200);
+		const redacted = [{ reason: null, metadata: { supersedes: null, supersededAt: null, supersededReason: null } }];
+		const views = [
+			[carol.session, legalSuccessor],
+			[bounded, projectSuccessor],
+		] as const;
+		const leaks = [];
+		for (const [viewer, successor] of views)
+			leaks.push(
+				JSON.stringify((await request(daemon.origin, `/api/memory/${successor}/history`, viewer)).body).includes(
+					secret,
+				),
+			);
+		expect(leaks).toEqual([false, false]);
+		for (const [viewer, successor] of views)
+			expect(await detachRecords(daemon.origin, viewer, successor)).toEqual(redacted);
+		expect(await detachRecords(daemon.origin, carol.session, projectSuccessor)).toEqual([
+			{
+				reason: "classification",
+				metadata: {
+					supersedes: projectPredecessor,
+					supersededAt: expect.any(String),
+					supersededReason: `${secret}-project`,
+				},
+			},
+		]);
+	} finally {
+		await daemon.dispose();
+	}
+}, 240_000);
+
 interface SupersedeWorld {
 	readonly refusals: readonly unknown[];
 	readonly probes: Record<string, { status: number; raw: string }>;
