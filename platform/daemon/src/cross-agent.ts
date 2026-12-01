@@ -140,6 +140,7 @@ export interface CreateAgentMessageInput {
 	readonly acpTargetAgentName?: string;
 	readonly acpTimeoutMs?: number;
 	readonly acpMetadata?: Record<string, unknown>;
+	readonly sessionTargets?: "sender" | "any";
 }
 
 export interface ListAgentMessageOptions {
@@ -343,7 +344,8 @@ function pruneExpiredMessages(db: WriteDb, now: string): void {
 	db.prepare("DELETE FROM cross_agent_messages WHERE expires_at <= ?").run(now);
 }
 
-function agentForSession(sessionKey: string): string | undefined {
+function agentForSession(sessionKey: string, namespace: string | undefined): string | undefined {
+	if (namespace) return presenceByKey.has(sessionPresenceKey(namespace, sessionKey)) ? namespace : undefined;
 	const agents = [...presenceByKey.values()].filter((presence) => presence.sessionKey === sessionKey);
 	return agents.length === 1 ? agents[0]?.agentId : undefined;
 }
@@ -353,6 +355,8 @@ function sessionKeysForAgent(agentId: string): readonly string[] {
 		.filter((presence) => presence.agentId === agentId && presence.sessionKey !== undefined)
 		.map((presence) => presence.sessionKey as string);
 }
+
+export const INACTIVE_TARGET_SESSION = "target session is not active; use toAgentId for durable delivery";
 
 export function isDirectAgentMessage(message: AgentMessage): boolean {
 	return message.deliveryPath === "local" && !message.broadcast && (!!message.toAgentId || !!message.toSessionKey);
@@ -683,16 +687,18 @@ export function buildAgentMessageRow(input: CreateAgentMessageInput): CrossAgent
 		throw new Error(`content must be ${MAX_MESSAGE_CONTENT_CHARS} characters or fewer`);
 	}
 
+	const fromAgentId = normalizeText(input.fromAgentId) ?? "default";
 	const toAgentId = normalizeText(input.toAgentId);
 	const toSessionKey = normalizeText(input.toSessionKey);
-	const toSessionAgentId = toSessionKey ? (toAgentId ?? agentForSession(toSessionKey)) : undefined;
+	const namespace = toAgentId ?? (input.sessionTargets === "any" ? undefined : fromAgentId);
+	const toSessionAgentId = toSessionKey ? agentForSession(toSessionKey, namespace) : undefined;
 	const broadcast = input.broadcast === true;
 	const deliveryPath = input.deliveryPath ?? "local";
 	if (deliveryPath === "local" && !broadcast && !toAgentId && !toSessionKey) {
 		throw new Error("target required for local delivery (toAgentId, toSessionKey, or broadcast=true)");
 	}
 	if (deliveryPath === "local" && toSessionKey && !toSessionAgentId) {
-		throw new Error("target session is not active; use toAgentId for durable delivery");
+		throw new Error(INACTIVE_TARGET_SESSION);
 	}
 
 	const nowMs = Date.now();
@@ -702,9 +708,9 @@ export function buildAgentMessageRow(input: CreateAgentMessageInput): CrossAgent
 		id: randomUUID(),
 		created_at: now,
 		expires_at: expiresAt,
-		from_agent_id: normalizeText(input.fromAgentId) ?? "default",
+		from_agent_id: fromAgentId,
 		from_session_key: normalizeText(input.fromSessionKey) ?? null,
-		to_agent_id: toAgentId ?? null,
+		to_agent_id: deliveryPath === "local" && toSessionKey ? null : (toAgentId ?? null),
 		to_session_key: toSessionKey ?? null,
 		to_session_agent_id: toSessionAgentId ?? null,
 		content,
