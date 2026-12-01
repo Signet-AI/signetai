@@ -70,9 +70,9 @@ signet update status
 
 The accepted interval range is 300–604800 seconds.
 
-Auto-install skips major version upgrades. When one is available, `signet update
-status` shows `Major version upgrade requires manual install` as the last
-error; install that release with the steps in [Check and install](#check-and-install).
+Auto-install skips major version upgrades. When an automatic update cycle skips
+one, `signet update status` shows `Major version upgrade requires manual install`
+as the last error; install that release with the steps in [Check and install](#check-and-install).
 
 To disable auto-install:
 
