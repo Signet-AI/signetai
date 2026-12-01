@@ -128,3 +128,43 @@ test("stored hook session scope survives restart and cannot be retagged", async 
 		await daemon.dispose();
 	}
 }, 180_000);
+
+test("a project-bound remember never dedupes into a memory outside its read scope", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon);
+		const alice = fixture.user("alice");
+		const issued = success(
+			await request(daemon.origin, "/api/auth/connector-keys", alice.session, "POST", {
+				harness: "codex",
+				deviceId: alice.deviceId,
+				agentId: alice.agentId,
+				allowedProjects: ["allowed"],
+			}),
+			"issue project-limited key",
+		);
+		const scoped = { bearer: text(issued.secret) };
+		const remember = async (credential: typeof scoped | typeof alice.connector, body: object) =>
+			record(
+				success(
+					await request(daemon.origin, "/api/hooks/remember", credential, "POST", {
+						harness: "codex",
+						agentId: alice.agentId,
+						...body,
+					}),
+					"remember",
+				),
+			);
+		const hidden = await remember(alice.connector, { content: "unrestricted dedupe probe" });
+		const probe = await remember(scoped, { content: "unrestricted dedupe probe" });
+		const control = await remember(scoped, { content: "untouched dedupe probe" });
+		assert.notEqual(probe.id, hidden.id);
+		assert.deepEqual({ ...probe, id: "<id>", content: "<content>" }, { ...control, id: "<id>", content: "<content>" });
+		const first = await remember(scoped, { content: "allowed dedupe probe", project: "allowed" });
+		const again = await remember(scoped, { content: "allowed dedupe probe", project: "allowed" });
+		assert.equal(again.id, first.id);
+		assert.equal(again.deduped, true);
+	} finally {
+		await daemon.dispose();
+	}
+}, 120_000);
