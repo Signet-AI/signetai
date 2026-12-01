@@ -76,7 +76,8 @@ The journal triggers make compiling a keyword write cost more than running
 it (about 0.5 ms for a memory insert under Bun 1.4), so the wrapper keeps each
 write statement it compiles and hands the same compiled statement to later
 `prepare` and `query` calls on that connection. The admission step keeps its
-own statements per connection the same way. A reused statement still runs
+own statements per connection the same way, and so do the classification
+lookups that decide a write's compartment. A reused statement still runs
 the schema-cookie read first, and SQLite recompiles it from the reloaded schema
 when another connection changed it. Bun keeps the previous bindings when a
 statement runs with no arguments and `as()` changes the row class of the

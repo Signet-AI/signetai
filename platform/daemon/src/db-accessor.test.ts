@@ -63,7 +63,7 @@ import {
 	recordEventLoopHeartbeat,
 	resetDbObservability,
 } from "./db-observability";
-import { withFtsAdmissionWrites } from "@signet/core";
+import { compartmentForWrite, withFtsAdmissionWrites } from "@signet/core";
 import { createDbOwnerClient } from "./db-owner-client";
 import { isFtsIndexIncomplete } from "./fts-index-state";
 
@@ -158,6 +158,28 @@ describe("DbAccessor", () => {
 					db.prepare("SELECT count(*) AS n FROM fts_shard_members WHERE base='memories_fts'").get(),
 				),
 			).toEqual({ n: 3 });
+		} finally {
+			await closeDbAccessor();
+			prepare.mockRestore();
+		}
+	});
+
+	test("write classification lookups compile once across borrowing callbacks", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		const prepare = spyOn(Database.prototype, "prepare");
+		const assignments = "SELECT classification_id FROM classification_assignments WHERE target_kind='agent'";
+		try {
+			initDbAccessor(path);
+			const before = prepare.mock.calls.length;
+			for (const id of ["one", "two", "three"])
+				expect(
+					getSyncDbAccessor().withWriteTx((db) =>
+						compartmentForWrite(db, { agentId: "default", sessionKey: `session-${id}`, memoryId: `memory-${id}` }),
+					),
+				).toBeNull();
+			const compiled = prepare.mock.calls.slice(before).map(([sql]) => sql);
+			expect(compiled.filter((sql) => sql.startsWith(assignments))).toHaveLength(1);
 		} finally {
 			await closeDbAccessor();
 			prepare.mockRestore();
@@ -577,7 +599,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db-accessor.test.ts:572" },
+				{ siteToken: "db-accessor.test.ts:594" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -610,7 +632,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db-accessor.test.ts:607");
+			}, "db-accessor.test.ts:629");
 		} finally {
 			Date.now = realNow;
 		}
@@ -642,7 +664,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db-accessor.test.ts:637" },
+				{ siteToken: "db-accessor.test.ts:659" },
 			);
 		} finally {
 			Date.now = realNow;

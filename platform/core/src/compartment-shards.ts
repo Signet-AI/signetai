@@ -178,9 +178,9 @@ export function classificationsForWrite(
 	};
 	if (input.parentCompartment !== undefined && input.parentCompartment !== null)
 		add(
-			db
-				.prepare("SELECT classification_id FROM compartment_members WHERE compartment_id=?")
-				.all(input.parentCompartment),
+			ftsStatement(db, "SELECT classification_id FROM compartment_members WHERE compartment_id=?").all(
+				input.parentCompartment,
+			),
 		);
 	const assignments = (session: unknown, source: unknown, memory: unknown) => {
 		const sessions =
@@ -193,19 +193,18 @@ export function classificationsForWrite(
 			for (let i = source.indexOf(":"); i >= 0; i = source.indexOf(":", i + 1)) sources.push(source.slice(0, i));
 		}
 		add(
-			db
-				.prepare(
-					"SELECT classification_id FROM classification_assignments WHERE target_kind='agent' AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='session' AND target_id IN (SELECT value FROM json_each(?)) AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='source' AND target_id IN (SELECT value FROM json_each(?)) AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='memory' AND target_id=? AND agent_id=?",
-				)
-				.all(
-					input.agentId,
-					JSON.stringify(sessions),
-					input.agentId,
-					JSON.stringify(sources),
-					input.agentId,
-					memory,
-					input.agentId,
-				),
+			ftsStatement(
+				db,
+				"SELECT classification_id FROM classification_assignments WHERE target_kind='agent' AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='session' AND target_id IN (SELECT value FROM json_each(?)) AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='source' AND target_id IN (SELECT value FROM json_each(?)) AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='memory' AND target_id=? AND agent_id=?",
+			).all(
+				input.agentId,
+				JSON.stringify(sessions),
+				input.agentId,
+				JSON.stringify(sources),
+				input.agentId,
+				memory,
+				input.agentId,
+			),
 		);
 		if (schema.tables.has("org_jobs")) {
 			const targets = [
@@ -227,22 +226,21 @@ export function classificationsForWrite(
 				args.push(input.agentId, kind);
 				if (kind !== "agent") args.push(JSON.stringify(ids));
 			}
-			add(db.prepare(arms.join(" UNION ALL ")).all(...args));
+			add(ftsStatement(db, arms.join(" UNION ALL ")).all(...args));
 		}
 	};
 	assignments(input.sessionKey ?? null, input.sourceId ?? null, input.memoryId ?? null);
 	if (input.memoryId && schema.tables.has("memories")) {
 		const columns = tableColumns(db, "memories");
-		const parent = db
-			.prepare(
-				`SELECT compartment_id,${columns.has("source_id") ? "source_id" : "NULL AS source_id"} FROM memories WHERE id=? AND agent_id=?`,
-			)
-			.get(input.memoryId, input.agentId);
+		const parent = ftsStatement(
+			db,
+			`SELECT compartment_id,${columns.has("source_id") ? "source_id" : "NULL AS source_id"} FROM memories WHERE id=? AND agent_id=?`,
+		).get(input.memoryId, input.agentId);
 		if (typeof parent?.compartment_id === "number")
 			add(
-				db
-					.prepare("SELECT classification_id FROM compartment_members WHERE compartment_id=?")
-					.all(parent.compartment_id),
+				ftsStatement(db, "SELECT classification_id FROM compartment_members WHERE compartment_id=?").all(
+					parent.compartment_id,
+				),
 			);
 		if (parent) assignments(parent.source_id, parent.source_id, input.memoryId);
 	}
@@ -252,14 +250,15 @@ export function classificationsForWrite(
 			["session_transcripts", "session_key"],
 		]) {
 			if (!table || !key || !schema.tables.has(table)) continue;
-			for (const parent of db
-				.prepare(`SELECT compartment_id,source_id,session_key FROM ${table} WHERE agent_id=? AND ${key}=?`)
-				.all(input.agentId, input.sourceId)) {
+			for (const parent of ftsStatement(
+				db,
+				`SELECT compartment_id,source_id,session_key FROM ${table} WHERE agent_id=? AND ${key}=?`,
+			).all(input.agentId, input.sourceId)) {
 				if (typeof parent.compartment_id === "number")
 					add(
-						db
-							.prepare("SELECT classification_id FROM compartment_members WHERE compartment_id=?")
-							.all(parent.compartment_id),
+						ftsStatement(db, "SELECT classification_id FROM compartment_members WHERE compartment_id=?").all(
+							parent.compartment_id,
+						),
 					);
 				assignments(parent.session_key, parent.source_id, null);
 			}
@@ -268,11 +267,10 @@ export function classificationsForWrite(
 	if (
 		principal &&
 		labels.size > 0 &&
-		db
-			.prepare(
-				"SELECT 1 FROM json_each(?) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?)))) LIMIT 1",
-			)
-			.get(JSON.stringify([...labels]), principal.userId, principal.userId)
+		ftsStatement(
+			db,
+			"SELECT 1 FROM json_each(?) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?)))) LIMIT 1",
+		).get(JSON.stringify([...labels]), principal.userId, principal.userId)
 	)
 		throw new ClassifiedDestinationError();
 	return [...labels].sort();
@@ -1346,8 +1344,8 @@ export interface FtsWriteStatementOwner {
 	readonly compile: (sql: string) => FtsStatement;
 	readonly lend: (statement: { readonly isFinalized?: boolean; finalize?(): void }) => void;
 }
-const ftsCompilers = new WeakMap<MigrationDb, (sql: string) => FtsStatement>();
-const ftsStatements = new WeakMap<MigrationDb, Map<string, FtsStatement>>();
+const ftsCompilers = new WeakMap<Pick<MigrationDb, "prepare">, (sql: string) => FtsStatement>();
+const ftsStatements = new WeakMap<Pick<MigrationDb, "prepare">, Map<string, FtsStatement>>();
 function ftsFinalized(statement: FtsStatement): boolean {
 	return "isFinalized" in statement && statement.isFinalized === true;
 }
@@ -1356,15 +1354,15 @@ function cacheFtsStatement(statements: Map<string, FtsStatement>, sql: string, s
 	for (const [stale, evicted] of statements) {
 		if (statements.size <= FTS_STATEMENT_CACHE) break;
 		statements.delete(stale);
-		evicted.finalize?.();
+		if (!ftsFinalized(evicted)) evicted.finalize?.();
 	}
 }
 function finalizeFtsStatements(statements: Map<string, FtsStatement> | undefined): void {
 	if (!statements) return;
-	for (const statement of statements.values()) statement.finalize?.();
+	for (const statement of statements.values()) if (!ftsFinalized(statement)) statement.finalize?.();
 	statements.clear();
 }
-function ftsStatement(db: MigrationDb, sql: string): FtsStatement {
+function ftsStatement(db: Pick<MigrationDb, "prepare">, sql: string): FtsStatement {
 	let statements = ftsStatements.get(db);
 	if (!statements) {
 		statements = new Map();
@@ -2247,6 +2245,7 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 				return (sql: string) => (writes(sql) ? sharedStatement(sql, compile(sql)) : target.prepare(sql));
 			if (key === "close")
 				return (...args: unknown[]) => {
+					finalizeFtsStatements(ftsStatements.get(proxy));
 					finalizeFtsStatements(compiled);
 					finalizeFtsStatements(ftsStatements.get(target));
 					return Reflect.apply(value, target, args);
@@ -2254,6 +2253,7 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 			return value.bind(target);
 		},
 	});
+	ftsCompilers.set(proxy, (sql) => (writes(sql) ? proxy.prepare(sql) : own(sql)));
 	ftsSynchronizedConnections.add(proxy);
 	return proxy;
 }
