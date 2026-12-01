@@ -268,13 +268,18 @@ test("admin diagnostics exclude hidden inserts and edits, audience reads them, a
 
 test("organization log diagnostics expose only redacted operational fields", async () => {
 	const { logger } = await import("../logger");
+	logger.info("system", "diagnostic operational heartbeat");
 	logger.info("api", "confidential diagnostic body", { content: "confidential diagnostic metadata" });
 	const response = await app.request("/api/logs");
 	expect(response.status).toBe(200);
 	const result = await response.json();
 	expect(result.redacted).toBe(true);
 	expect(result.logs.length).toBeGreaterThan(0);
+	expect(result.logs).toContainEqual(
+		expect.objectContaining({ category: "system", message: "[content omitted in organization mode]", redacted: true }),
+	);
 	expect(JSON.stringify(result)).not.toContain("confidential diagnostic");
+	expect(JSON.stringify(result)).not.toContain("operational heartbeat");
 	const denied = await app.request("/api/logs", { headers: { "x-test-empty-permissions": "1" } });
 	expect(denied.status).toBe(403);
 	const streamed = await app.request("/api/logs/stream");
