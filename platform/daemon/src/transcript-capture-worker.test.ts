@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
-import { DbOwnerCancelledError } from "./db-owner-client";
+import { DbOwnerCancelledError, DbOwnerDeadlineError } from "./db-owner-client";
 import { getDbOwnerForAccessor } from "./db-owner-runtime";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "./memory-lineage";
 import { requeueDeadJobsInTx } from "./repair-actions";
@@ -366,6 +366,37 @@ describe("transcript capture worker", () => {
 		const expected = "User: Committed before the crash.\nAssistant: Reply in committed-crash.";
 		expect(storedTranscript("committed-crash")).toEqual({ content: expected });
 		expect(liveArtifact("committed-crash")).toEqual({ content: expected });
+	});
+
+	it("a barrier woken near its deadline keeps time for its final owner check", async () => {
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const original = owner.submit.bind(owner);
+		let checks = 0;
+		const submit = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = original(request, options);
+			if (request.kind !== "transcript_capture_transition" || request.input.action !== "session-pending") return handle;
+			void handle.result.catch(() => undefined);
+			checks++;
+			const latency = checks === 1 ? options.deadlineMs - 30 : 100;
+			return {
+				...handle,
+				result: new Promise((resolve, reject) => {
+					if (options.deadlineMs < latency)
+						setTimeout(() => reject(new DbOwnerDeadlineError(handle.job.id)), options.deadlineMs);
+					else setTimeout(() => resolve(1), latency);
+				}),
+			};
+		});
+		try {
+			await expect(waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "late-wake")).rejects.toMatchObject({
+				code: "transcript_capture_queue_deadline",
+			});
+			expect(checks).toBeGreaterThanOrEqual(2);
+		} finally {
+			submit.mockRestore();
+			await worker.stop();
+		}
 	});
 
 	it("bounds durable prompt intents for a session without discarding admitted evidence", async () => {

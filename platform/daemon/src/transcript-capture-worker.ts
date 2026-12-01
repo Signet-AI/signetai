@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor, WriteDb } from "./db-accessor";
 import { runWriteTxAsync } from "./db-accessor";
-import { DbOwnerCancelledError } from "./db-owner-client";
+import { DbOwnerCancelledError, DbOwnerDeadlineError } from "./db-owner-client";
 import { dbOwnerEnqueueTranscriptCapture, dbOwnerCaptureTransition, getDbOwnerForAccessor } from "./db-owner-runtime";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-transcript-uploads";
 export { TranscriptCaptureBacklogFullError } from "./transcript-capture-owner";
@@ -132,6 +132,8 @@ const FAILURE_SETTLE_RETRY_MS = 1_000;
 const MAX_JOBS_PER_DRAIN_TICK = 5;
 const CONTENTION_RETRY_MIN_MS = 250;
 const CONTENTION_RETRY_MAX_MS = 30_000;
+const SESSION_BARRIER_MS = 2_000;
+const SESSION_BARRIER_FINAL_CHECK_MS = 250;
 const SOURCE_GENERATION_MATCH = `
 	   AND (source_sha256 = ? OR (source_sha256 IS NULL AND ? IS NULL))
 	   AND (source_size_bytes = ? OR (source_size_bytes IS NULL AND ? IS NULL))
@@ -819,23 +821,30 @@ export async function waitForPendingPromptCaptures(
 	sessionKey: string,
 	clear?: { readonly harness: string; readonly project?: string },
 ): Promise<void> {
-	const deadline = Date.now() + 2_000;
+	const waitUntil = Date.now() + SESSION_BARRIER_MS - SESSION_BARRIER_FINAL_CHECK_MS;
 	const owner = await getDbOwnerForAccessor(accessor);
 	for (;;) {
-		const remaining = deadline - Date.now();
-		if (remaining <= 0) throw new TranscriptCapturePressureError("transcript_capture_queue_deadline");
+		const remaining = waitUntil - Date.now();
+		const final = remaining <= 0;
 		const settle = nextCaptureSettle(accessor);
 		try {
 			const pending = await dbOwnerCaptureTransition(
 				owner,
 				{ action: "session-pending", agentId, sessionKey, clear },
-				{ operation: "transcript-capture.session-barrier", deadlineMs: remaining },
-			);
+				{
+					operation: "transcript-capture.session-barrier",
+					deadlineMs: final ? SESSION_BARRIER_FINAL_CHECK_MS : remaining,
+				},
+			).catch((error: unknown) => {
+				if (!final && error instanceof DbOwnerDeadlineError) return 1;
+				throw error;
+			});
 			if (!pending) return;
+			if (final) throw new TranscriptCapturePressureError("transcript_capture_queue_deadline");
 			const worker = activeCaptureWorkers.get(accessor);
 			if (!worker) throw new TranscriptCapturePressureError("transcript_capture_queue_full");
 			worker.nudge();
-			await settle.wait(deadline - Date.now());
+			await settle.wait(waitUntil - Date.now());
 		} finally {
 			settle.cancel();
 		}
