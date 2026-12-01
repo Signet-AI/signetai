@@ -45,7 +45,7 @@ Or with Bun:
 bun add -g signetai
 ```
 
-The `signetai` package exposes `signet` and `signet-mcp`. Its `signet` launcher runs the platform's native binary. Installation uses a postinstall script to prepare the binary and runtime assets.
+Every method installs the same compiled Signet binary; npm and Bun fetch it through the matching native package. The `signetai` package exposes `signet` and `signet-mcp`. Its `signet` launcher runs the platform's native binary. Installation uses a postinstall script to prepare the binary and runtime assets.
 
 If Bun blocks that script, inspect the blocked scripts with `bun pm -g untrusted`, trust Signet's postinstall, and reinstall. If assets are still missing, use npm or a native installer.
 
