@@ -122,6 +122,7 @@ export interface TranscriptCaptureJobReceipt {
 }
 const DEFAULT_MAX_ATTEMPTS = 5;
 const POLL_INTERVAL_MS = 30_000;
+const FAILURE_SETTLE_RETRY_MS = 1_000;
 const MAX_JOBS_PER_DRAIN_TICK = 5;
 const SOURCE_GENERATION_MATCH = `
 	   AND (source_sha256 = ? OR (source_sha256 IS NULL AND ? IS NULL))
@@ -560,18 +561,30 @@ async function markDone(
 		{ operation: "transcript-capture.complete" },
 	);
 }
+const unsettledFailures = new WeakMap<DbAccessor, Map<string, { job: TranscriptCaptureJobRow; error: string }>>();
+async function settleFailures(dbAccessor: DbAccessor): Promise<void> {
+	const failures = unsettledFailures.get(dbAccessor);
+	if (!failures) return;
+	for (const [id, failure] of failures) {
+		await dbOwnerCaptureTransition(
+			await getDbOwnerForAccessor(dbAccessor),
+			{
+				action: "fail",
+				job: captureGeneration(failure.job),
+				terminal: failure.job.attempts >= failure.job.maxAttempts,
+				error: failure.error,
+				at: nowIso(),
+			},
+			{ operation: "transcript-capture.fail" },
+		);
+		failures.delete(id);
+	}
+}
 async function markFailed(dbAccessor: DbAccessor, job: TranscriptCaptureJobRow, error: unknown): Promise<void> {
-	await dbOwnerCaptureTransition(
-		await getDbOwnerForAccessor(dbAccessor),
-		{
-			action: "fail",
-			job: captureGeneration(job),
-			terminal: job.attempts >= job.maxAttempts,
-			error: error instanceof Error ? error.message : String(error),
-			at: nowIso(),
-		},
-		{ operation: "transcript-capture.fail" },
-	);
+	const failures = unsettledFailures.get(dbAccessor) ?? new Map();
+	unsettledFailures.set(dbAccessor, failures);
+	failures.set(job.id, { job, error: error instanceof Error ? error.message : String(error) });
+	await settleFailures(dbAccessor);
 }
 
 export async function cleanupTranscriptCaptureStorage(
@@ -623,6 +636,7 @@ export async function cleanupTranscriptCaptureStorage(
 }
 
 async function runTranscriptCaptureOnceInternal(dbAccessor: DbAccessor, basePath: string): Promise<boolean> {
+	await settleFailures(dbAccessor);
 	const job = await leaseJob(dbAccessor);
 	if (!job) return false;
 	const identity = job.sourceIdentity ?? `legacy:${job.id}`;
@@ -722,7 +736,7 @@ export async function startTranscriptCaptureWorker(
 			} while (processed && !stopped && processedThisTick < MAX_JOBS_PER_DRAIN_TICK);
 		} finally {
 			running = false;
-			schedule(nextDelayMs);
+			schedule(unsettledFailures.get(dbAccessor)?.size ? FAILURE_SETTLE_RETRY_MS : nextDelayMs);
 		}
 	};
 
