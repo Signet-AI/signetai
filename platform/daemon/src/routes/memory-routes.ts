@@ -1506,6 +1506,16 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				return c.json({ error: scopeDecision.reason ?? "scope violation" }, 403);
 			}
 		}
+		const boundProjects = c.get("organization") ? (c.get("principal")?.allowedProjects ?? null) : null;
+		if (boundProjects !== null) {
+			const requestedProject = parseOptionalString(body.project);
+			if (requestedProject === undefined) {
+				if (boundProjects.length !== 1) return c.json({ error: "project is required for this credential" }, 403);
+				body = { ...body, project: boundProjects[0] };
+			} else if (!boundProjects.includes(requestedProject)) {
+				return c.json({ error: "project_not_permitted" }, 403);
+			}
+		}
 		const enforcedProject =
 			auth?.claims && auth.claims.role !== "admin" ? parseOptionalString(auth.claims.scope?.project) : undefined;
 		const mutationScope: MemoryMutationScope | Response = c.get("organization")
