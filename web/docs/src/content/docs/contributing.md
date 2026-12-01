@@ -467,10 +467,14 @@ Desktop auto-update from a development build is untested.
 
 The linux-x64 native job also gates on shipped dependencies. Every bundler that
 produces a release artifact records the third-party packages it bundled in
-`dist/shipped-packages/`; `bun scripts/sbom.ts generate` turns those records
-into the release SBOM and `bun scripts/sbom.ts audit` fails on any high or
-critical npm advisory. A workspace bundle that another artifact imports from
-`dist/` must build with `--metafile=.bundle-inputs/<name>.json` so its inlined
+`dist/shipped-packages/`. To reproduce the gate after a native build, run
+`bun scripts/sbom.ts generate dist/native/signetai-sbom.cdx.json` to turn those
+records into the release SBOM, then
+`bun scripts/sbom.ts audit dist/native/signetai-sbom.cdx.json`, which fails on
+any high or critical npm advisory. The publish job rebuilds the npm package and
+runs `bun scripts/sbom.ts verify <sbom> daemon dashboard signet-mcp daemon-js-vendor`,
+which fails if that build differs from the audited SBOM. A workspace bundle
+that another artifact imports from `dist/` must build with `--metafile=.bundle-inputs/<name>.json` so its inlined
 packages carry through; the SBOM step refuses an unrecorded one. Fix a failure
 by updating the package, not by pinning:
 root `overrides` are floors such as `^3.1.9`, used only when a parent's range
