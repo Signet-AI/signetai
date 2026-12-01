@@ -94,7 +94,8 @@ import {
 import { getInferenceRouterOrNull } from "../inference-router";
 import { logger } from "../logger";
 import { type EmbeddingConfig, loadMemoryConfig } from "../memory-config";
-import { normalizeMarkdownBody, writeCompactionArtifact } from "../memory-lineage.js";
+import { normalizeMarkdownBody } from "../artifact-body";
+import { writeCompactionArtifact } from "../memory-lineage.js";
 import { hybridRecall, type RecallParams } from "../memory-search";
 import {
 	appendNotificationInject,

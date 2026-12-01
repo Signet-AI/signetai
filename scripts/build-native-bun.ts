@@ -147,6 +147,7 @@ const workerEntries = [
 	["harness-health-worker", "platform/daemon/src/harness-health-worker.ts"],
 	["projection-worker", "platform/daemon/src/projection-worker.ts"],
 	["export-worker", "platform/daemon/src/export-worker.ts"],
+	["content-compute-worker", "platform/daemon/src/content-compute-worker.ts"],
 	["embedding-worker", "platform/daemon/src/embedding-worker.ts"],
 	["dreaming-token-worker", "platform/daemon/src/pipeline/dreaming-token-worker.ts"],
 	["pi-agent-worker", "platform/daemon/src/pipeline/pi-agent-worker.ts"],

@@ -1,0 +1,78 @@
+import { createHash } from "node:crypto";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { stripInternalMemoryContext } from "@signet/core";
+import { fallbackSentence, hashNormalizedBody, normalizeMarkdownBody } from "./artifact-body";
+import type {
+	CanonicalSnapshotInput,
+	ContentComputeRequest,
+	ContentComputeResults,
+	NormalizedTranscript,
+	TranscriptSourceRead,
+} from "./content-compute";
+import { normalizeSessionTranscript } from "./transcript-normalization";
+import {
+	canonicalSessionText,
+	inferTranscriptSourceFormat,
+	writeCanonicalTranscriptSnapshot,
+} from "./transcript-jsonl";
+
+function sha256(value: Uint8Array | string): string {
+	return createHash("sha256").update(value).digest("hex");
+}
+
+function normalizeTranscript(harness: string, raw: string, transcript?: string): NormalizedTranscript {
+	const base = transcript || (raw ? normalizeSessionTranscript(harness, raw) : "");
+	return {
+		snapshot: stripInternalMemoryContext(base),
+		empty: base.trim().length === 0,
+		sourceFormat: raw ? inferTranscriptSourceFormat(raw) : "normalized",
+		sha256: sha256(base || raw),
+	};
+}
+
+async function readTranscriptSource(path: string, harness: string): Promise<TranscriptSourceRead> {
+	const resolvedPath = await realpath(path);
+	const before = await stat(resolvedPath);
+	const bytes = await readFile(resolvedPath);
+	const after = await stat(resolvedPath);
+	if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || bytes.byteLength !== after.size) {
+		throw new Error(`transcript source changed while reading: ${resolvedPath}`);
+	}
+	const raw = bytes.toString("utf8");
+	return {
+		...normalizeTranscript(harness, raw),
+		raw,
+		fingerprint: { path: resolvedPath, sha256: sha256(bytes), sizeBytes: bytes.byteLength, mtimeMs: after.mtimeMs },
+	};
+}
+
+async function writeSnapshot(input: CanonicalSnapshotInput): Promise<{ readonly text: string | null }> {
+	const records = await writeCanonicalTranscriptSnapshot(input, { lockHeld: true });
+	return { text: records ? canonicalSessionText(records) : null };
+}
+
+export async function runContentOperation(
+	request: ContentComputeRequest,
+): Promise<ContentComputeResults[ContentComputeRequest["op"]]> {
+	switch (request.op) {
+		case "source":
+			return readTranscriptSource(request.path, request.harness);
+		case "normalize":
+			return normalizeTranscript(request.harness, request.raw, request.transcript);
+		case "snapshot":
+			return {
+				snapshot: stripInternalMemoryContext(request.transcript),
+				sourceFormat: request.raw ? inferTranscriptSourceFormat(request.raw) : "normalized",
+			};
+		case "write-snapshot":
+			return writeSnapshot(request.input);
+		case "artifact": {
+			const content = normalizeMarkdownBody(request.transcript);
+			return {
+				content,
+				contentSha256: hashNormalizedBody(content),
+				memorySentence: fallbackSentence(content, request.project, request.harness, "transcript"),
+			};
+		}
+	}
+}

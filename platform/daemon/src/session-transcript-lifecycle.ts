@@ -15,19 +15,18 @@ import {
 } from "./session-transcripts";
 import { indexCanonicalTranscriptJsonl } from "./memory-lineage";
 import { dbOwnerTranscriptOperation, getDbOwnerForAccessor } from "./db-owner-runtime";
+import { computeContent } from "./content-compute-client";
 import { bypassSession, unbypassSession } from "./session-tracker";
 import type { writeTranscriptAudit } from "./transcript-audit";
 import {
 	appendCanonicalTranscriptTurns,
-	writeCanonicalTranscriptSnapshot,
+	type writeCanonicalTranscriptSnapshot,
 	appendCanonicalTranscriptSnapshotIfMissing,
 	canonicalTranscriptPath,
 	rewriteReplacingLiveOnlySessions,
 	withTranscriptFileLock,
 	TranscriptLockTimeoutError,
 	sessionSeqCacheKey,
-	type CanonicalTranscriptRecord,
-	canonicalSessionText,
 } from "./transcript-jsonl";
 
 export type TranscriptCaptureInput = (
@@ -94,7 +93,7 @@ export interface TranscriptBypass {
 }
 
 type CanonicalCapture = Exclude<TranscriptCaptureInput, { readonly kind: "audit" }>;
-type CanonicalCaptureResult = readonly CanonicalTranscriptRecord[] | readonly string[] | string | boolean | null;
+type CanonicalCaptureResult = readonly string[] | string | boolean | null;
 const captureQueues = new WeakMap<DbAccessor, TranscriptCaptureQueue<CanonicalCapture, CanonicalCaptureResult>>();
 
 async function admitCapture(input: TranscriptCaptureInput, accessor: DbAccessor): Promise<TranscriptCaptureAdmission> {
@@ -200,29 +199,34 @@ export class TranscriptCapturePendingError extends Error {
 	}
 }
 
+interface CaptureOptions {
+	readonly signal?: AbortSignal;
+}
+
 export function captureTranscriptOwned(
 	input: Extract<TranscriptCaptureInput, { kind: "audit" }>,
+	options?: CaptureOptions,
 ): Promise<import("./transcript-audit").TranscriptAuditWrite | null>;
-export function captureTranscriptOwned(input: Extract<TranscriptCaptureInput, { kind: "turns" }>): Promise<boolean>;
+export function captureTranscriptOwned(
+	input: Extract<TranscriptCaptureInput, { kind: "turns" }>,
+	options?: CaptureOptions,
+): Promise<boolean>;
 export function captureTranscriptOwned(
 	input: Extract<TranscriptCaptureInput, { kind: "snapshot" }>,
-): Promise<readonly CanonicalTranscriptRecord[] | null>;
+	options?: CaptureOptions,
+): Promise<string | null>;
 export function captureTranscriptOwned(
 	input: Extract<TranscriptCaptureInput, { kind: "backfill" }>,
+	options?: CaptureOptions,
 ): Promise<string | null>;
 export function captureTranscriptOwned(
 	input: Extract<TranscriptCaptureInput, { kind: "promotion" }>,
+	options?: CaptureOptions,
 ): Promise<readonly string[]>;
 export async function captureTranscriptOwned(
 	input: TranscriptCaptureInput,
-): Promise<
-	| import("./transcript-audit").TranscriptAuditWrite
-	| readonly CanonicalTranscriptRecord[]
-	| readonly string[]
-	| string
-	| boolean
-	| null
-> {
+	options?: CaptureOptions,
+): Promise<import("./transcript-audit").TranscriptAuditWrite | readonly string[] | string | boolean | null> {
 	const accessor = getDbAccessor();
 	const admitted = await admitCapture(input, accessor);
 	if (input.kind === "audit") {
@@ -233,14 +237,25 @@ export async function captureTranscriptOwned(
 	if (!("capture" in admitted)) throw new Error("Invalid canonical transcript admission");
 	let queue = captureQueues.get(accessor);
 	if (!queue) {
-		queue = new TranscriptCaptureQueue((capture) => performCanonicalCapture(capture, accessor), coveredCapture);
+		queue = new TranscriptCaptureQueue(
+			(capture, signal) => performCanonicalCapture(capture, accessor, signal),
+			coveredCapture,
+		);
 		captureQueues.set(accessor, queue);
 	}
 	const identity = admitted.capture.input;
-	return queue.run(JSON.stringify([identity.basePath, identity.agentId, identity.sessionKey]), admitted.capture);
+	return queue.run(
+		JSON.stringify([identity.basePath, identity.agentId, identity.sessionKey]),
+		admitted.capture,
+		options?.signal,
+	);
 }
 
-async function performCanonicalCapture(input: CanonicalCapture, accessor: DbAccessor): Promise<CanonicalCaptureResult> {
+async function performCanonicalCapture(
+	input: CanonicalCapture,
+	accessor: DbAccessor,
+	signal?: AbortSignal,
+): Promise<CanonicalCaptureResult> {
 	try {
 		return await withTranscriptFileLock(
 			canonicalTranscriptPath(input.input.basePath, input.input.harness),
@@ -255,9 +270,10 @@ async function performCanonicalCapture(input: CanonicalCapture, accessor: DbAcce
 					return appended;
 				}
 				if (capture.kind === "snapshot") {
-					const records = await writeCanonicalTranscriptSnapshot(capture.input, { lockHeld: true });
-					if (records) await projectCanonicalCapture(capture, canonicalSessionText(records), accessor);
-					return records;
+					const { text } = await computeContent({ op: "write-snapshot", input: capture.input }, signal);
+					if (text === null) return null;
+					await projectCanonicalCapture(capture, text, accessor, true, signal);
+					return text;
 				}
 				if (capture.kind === "backfill")
 					return appendCanonicalTranscriptSnapshotIfMissing(capture.input, undefined, { lockHeld: true });
@@ -284,6 +300,7 @@ async function projectCanonicalCapture(
 	transcript: string | null,
 	accessor: DbAccessor,
 	changed = true,
+	signal?: AbortSignal,
 ): Promise<void> {
 	if (capture.kind === "turns") {
 		const projection = capture.input.projection;
@@ -327,6 +344,7 @@ async function projectCanonicalCapture(
 				{
 					completedAt: projection.completedAt,
 					preserveExistingContent: projection.preserveExistingContent,
+					signal,
 				},
 			);
 			if (!written) throw new Error("Snapshot capture projection was not committed");
@@ -345,6 +363,7 @@ async function projectCanonicalCapture(
 		startedAt: null,
 		endedAt: capture.kind === "snapshot" ? (capture.input.projection?.endedAt ?? null) : null,
 		transcript,
+		signal,
 	});
 }
 

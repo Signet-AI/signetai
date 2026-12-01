@@ -32,7 +32,8 @@ import {
 	clearNativeSourceSyncCheckpoint,
 } from "./native-source-sync-state";
 import type { EmbeddingConfig } from "./memory-config";
-import { hashNormalizedBody, softDeleteArtifactRowsForPath } from "./memory-lineage";
+import { hashNormalizedBody } from "./artifact-body";
+import { softDeleteArtifactRowsForPath } from "./memory-lineage";
 import {
 	type SourceEmbeddingFetch,
 	type ObsidianSourceChunk,

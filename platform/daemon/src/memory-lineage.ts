@@ -12,6 +12,8 @@ import {
 	resolveWorkspaceLayout,
 } from "@signet/core";
 import { getAgentScope } from "./agent-id";
+import { computeContent } from "./content-compute-client";
+import { fallbackSentence, hashNormalizedBody, normalizeMarkdownBody, pickAnchor } from "./artifact-body";
 import { yieldEvery } from "./async-yield";
 import type { WriteAuthor } from "./auth/audit-owner";
 import type { WriteDb } from "./db-accessor";
@@ -149,20 +151,6 @@ function normalizeLf(text: string): string {
 	return text.replace(/\r\n?/g, "\n");
 }
 
-export function normalizeMarkdownBody(body: string): string {
-	const lines = normalizeLf(body)
-		.split("\n")
-		.map((line) => line.replace(new RegExp(`[ ${String.fromCharCode(9)}]+$`), ""));
-	while (lines.length > 0 && lines[lines.length - 1] === "") {
-		lines.pop();
-	}
-	return lines.join("\n");
-}
-
-export function hashNormalizedBody(body: string): string {
-	return createHash("sha256").update(normalizeMarkdownBody(body), "utf8").digest("hex");
-}
-
 function toScalar(value: unknown): string {
 	if (value === null) return "null";
 	if (typeof value === "number" || typeof value === "boolean") return String(value);
@@ -294,22 +282,6 @@ export function sanitizeTranscriptV1(raw: string): string {
 	return normalizeMarkdownBody(raw);
 }
 
-function pickAnchor(body: string, project: string | null, harness: string | null): string {
-	const path = project ? basename(project.trim()) : "";
-	if (path.length > 0) return path;
-
-	const issue = body.match(/\b(?:PR|pr|issue|Issue|task|TASK)[-#:\s]*([A-Za-z0-9._-]+)\b/);
-	if (issue?.[0]) return issue[0].replace(/\s+/g, "");
-
-	const token = body.match(
-		/\b(?:(?:platform|surfaces|integrations|libs|dist|runtimes|plugins|web|memorybench|packages)\/[A-Za-z0-9._/-]+|[A-Za-z0-9._-]+\.(?:ts|tsx|js|jsx|rs|md))\b/,
-	);
-	if (token?.[0]) return token[0];
-
-	if (harness && harness.trim().length > 0) return harness.trim();
-	return "session";
-}
-
 function tokenCount(text: string): number {
 	return countTokens(text);
 }
@@ -327,18 +299,6 @@ function renderSection(section: ProjectionSection): string {
 
 function fitsBudget(parts: ReadonlyArray<string>): boolean {
 	return tokenCount(joinParts(parts)) <= MEMORY_PROJECTION_MAX_TOKENS;
-}
-
-function fallbackSentence(body: string, project: string | null, harness: string | null, sourceKind: string): string {
-	const anchor = pickAnchor(body, project, harness);
-	const clean = normalizeMarkdownBody(body).replace(/\n+/g, " ").trim();
-	const preview = clean.length > 120 ? `${clean.slice(0, 117).trim()}...` : clean;
-	const sentence =
-		sourceKind === "compaction"
-			? `Compaction for ${anchor} preserved durable context, linked the active session state, and captured this summary for later MEMORY.md projection and drill-down.`
-			: `Session ${anchor} captured durable ${sourceKind} context, preserved lineage metadata, and recorded this artifact for MEMORY.md projection and later drill-down.`;
-	if (preview.length < 24) return sentence;
-	return sentence;
 }
 
 function sentenceWordCount(text: string): number {
@@ -852,10 +812,14 @@ export async function indexCanonicalTranscriptJsonl(input: {
 	readonly startedAt: string | null;
 	readonly endedAt: string | null;
 	readonly transcript: string;
+	readonly signal?: AbortSignal;
 }): Promise<void> {
 	const transcriptPath = canonicalTranscriptRelativePath(input.harness);
 	const sessionToken = deriveSessionToken(input.agentId, input.sessionId);
-	const content = normalizeMarkdownBody(input.transcript);
+	const artifact = await computeContent(
+		{ op: "artifact", transcript: input.transcript, project: input.project, harness: input.harness },
+		input.signal,
+	);
 	const path = join(getAgentsDir(), transcriptPath);
 	await upsertSourceArtifactRow(
 		path,
@@ -874,15 +838,15 @@ export async function indexCanonicalTranscriptJsonl(input: {
 			manifest_path: null,
 			updated_at: new Date().toISOString(),
 			source_node_id: null,
-			content_sha256: hashNormalizedBody(content),
+			content_sha256: artifact.contentSha256,
 			hash_scope: HASH_SCOPE,
 			sanitizer_version: SANITIZER_VERSION,
-			memory_sentence: fallbackSentence(content, input.project, input.harness, "transcript"),
+			memory_sentence: artifact.memorySentence,
 			memory_sentence_quality: "fallback",
 		},
-		content,
+		artifact.content,
 		existsSync(path) ? statSync(path).mtimeMs : Date.now(),
-		{ trustSourcePath: true },
+		{ trustSourcePath: true, signal: input.signal },
 	);
 }
 

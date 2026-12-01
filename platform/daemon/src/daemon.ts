@@ -2,6 +2,7 @@
 import { workspaceLayoutStartup } from "./workspace-layout-startup";
 import { localAllReadScope } from "@signet/core";
 import { stopProjectionWorkers } from "./projection-worker-client";
+import { stopContentCompute } from "./content-compute-client";
 import { abortHookUploadWork, purgeExpiredHookUploads } from "./hook-transcript-uploads";
 import type { Server } from "node:net";
 import { stopAuthObservations } from "./auth/observations";
@@ -2225,6 +2226,7 @@ async function cleanup() {
 		await transcriptCaptureWorkerHandle.stop();
 		transcriptCaptureWorkerHandle = null;
 	}
+	await stopContentCompute();
 	await stopPipelineRuntime();
 
 	const maintenanceHandle = dbOwnerMaintenanceHandle;

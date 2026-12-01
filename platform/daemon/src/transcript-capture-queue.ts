@@ -10,6 +10,7 @@ export class TranscriptCapturePressureError extends Error {
 
 interface CaptureEntry<Input, Result> {
 	readonly input: Input;
+	readonly signal: AbortSignal | undefined;
 	readonly promise: Promise<Result>;
 	readonly resolve: (result: Result) => void;
 	readonly reject: (error: unknown) => void;
@@ -26,11 +27,11 @@ export class TranscriptCaptureQueue<Input, Result> {
 	private readonly sessions = new Map<string, SessionQueue<Input, Result>>();
 	private admitted = 0;
 	constructor(
-		private readonly capture: (input: Input) => Promise<Result>,
+		private readonly capture: (input: Input, signal?: AbortSignal) => Promise<Result>,
 		private readonly covers: (admitted: Input, incoming: Input) => boolean,
 	) {}
 
-	async run(key: string, input: Input): Promise<Result> {
+	async run(key: string, input: Input, signal?: AbortSignal): Promise<Result> {
 		const session = this.sessions.get(key) ?? { active: undefined, pending: [], admitted: 0 };
 		if (session.admitted >= TRANSCRIPT_CAPTURE_SESSION_LIMIT || this.admitted >= 128)
 			throw new TranscriptCapturePressureError("transcript_capture_queue_full");
@@ -52,7 +53,7 @@ export class TranscriptCaptureQueue<Input, Result> {
 				session.pending.splice(index, 1);
 				reject(new TranscriptCapturePressureError("transcript_capture_queue_deadline"));
 			}, 2_000);
-			const entry = { input, promise, resolve, reject, timer };
+			const entry = { input, signal, promise, resolve, reject, timer };
 			session.pending.push(entry);
 			this.start(session);
 			return await promise;
@@ -74,7 +75,7 @@ export class TranscriptCaptureQueue<Input, Result> {
 
 	private async execute(session: SessionQueue<Input, Result>, entry: CaptureEntry<Input, Result>): Promise<void> {
 		try {
-			entry.resolve(await this.capture(entry.input));
+			entry.resolve(await this.capture(entry.input, entry.signal));
 		} catch (error) {
 			entry.reject(error);
 		} finally {
