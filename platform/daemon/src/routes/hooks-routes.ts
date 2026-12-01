@@ -128,12 +128,11 @@ import {
 	renewSession,
 } from "../session-tracker.js";
 import { updateTranscriptLifecycle } from "../session-transcript-lifecycle";
-import { commitCompactionSummary } from "../session-transcripts";
+import { commitCompactionSummary, readTranscriptCaptureJobScopeAsync } from "../session-transcripts";
 import { recordSkillInvocation } from "../skill-invocations";
 import { recordSkillsFromTranscript } from "../skill-transcript-scan";
 import { openBoundedSse } from "../sse-stream.js";
 import { validateTemporalTimeOptions } from "../temporal-recall";
-import { readTranscriptCaptureJobScopeAsync } from "../transcript-capture-owner";
 import { getTranscriptCaptureJobStatus } from "../transcript-capture-worker";
 import { isRetryableWritePressure, transcriptCapturePressureReason } from "../write-pressure";
 import { autoConnectGraphiq } from "./graphiq-routes.js";
