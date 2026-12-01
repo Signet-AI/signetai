@@ -1,74 +1,70 @@
 ---
 title: "Your first session"
-description: "Save and retrieve memory, manage secrets and skills, and inspect the local daemon."
+description: "Save and recall memories from the CLI and inspect the local daemon."
 ---
 
-After setup, Signet can store explicit memories, retrieve scoped context, run selected harness integrations, and expose a local dashboard. Background inference and Dreaming are optional; choosing `none` during setup leaves explicit memory commands available.
+Save a preference, retrieve it, and inspect your installation. Complete
+[setup](/getting-started/setup/) before starting this tutorial.
 
-## Check status and open the dashboard
+## 1. Check your installation
 
 ```bash
 signet status
 signet dashboard
 ```
 
-`signet dashboard` starts the configured local daemon if needed. It opens the dashboard in your browser; a workspace configured with `daemon.url` uses that remote daemon instead.
+For a configured local workspace, `signet dashboard` starts the daemon if it
+is not running and opens the dashboard in your browser. If you configured a
+remote daemon, the command opens that target instead of starting a local one.
 
-## Save a memory
+If status reports a problem, resolve it with
+[Operate your installation](/getting-started/operate/) before continuing.
 
-```bash
-signet remember "Use Bun for this project"
-signet remember "Never commit credentials" --critical
-signet remember "The dashboard work is in progress" --tags project,dashboard
-```
-
-`--critical` pins a memory. `--tags` accepts comma-separated tags. Use `--agent <name>` only when you intentionally need to associate the write with a named agent.
-
-Connected harnesses may also expose their own remember command or tool. Use the integration documentation for the exact harness surface instead of assuming a slash command exists everywhere.
-
-## Recall memory
+## 2. Save a preference
 
 ```bash
-signet recall "What package manager does this project use?"
-signet recall "architecture decisions" --type decision --limit 5
+signet remember "Use Bun for this project" --tags first-session
 ```
 
-Recall supports query, type, tag, agent, time, importance, and score filters. See [Memory and search commands](/cli/memory-search/) for the full reference.
+Wait for the save result. The CLI reports a memory ID, or an existing memory
+when the write is deduplicated. It can also report that no embedding was
+created; saving a memory and embedding it are separate outcomes.
 
-## Store secrets without placing values in prompts
+## 3. Retrieve the preference
 
 ```bash
-signet secret put OPENAI_API_KEY
-signet secret list
-signet secret delete OPENAI_API_KEY
+signet recall "Use Bun for this project" --tags first-session --limit 5
 ```
 
-The CLI prompts for a secret value rather than echoing it. Treat secret names as less sensitive than values, but do not put values in shell history, source files, screenshots, or documentation.
+Look for the preference in the returned results. The tag filter keeps this
+search focused on the memory you just saved. See
+[Memory and search commands](/cli/memory-search/) for other filters.
 
-## Inspect the daemon
+## 4. Save a pinned rule
+
+```bash
+signet remember "Never commit credentials" --critical --tags first-session
+signet recall "Never commit credentials" --pinned --tags first-session --limit 5
+```
+
+`--critical` marks the saved memory as pinned. `--pinned` restricts recall to
+pinned memories.
+
+## 5. Inspect the daemon
 
 ```bash
 signet daemon status
 signet daemon logs -n 100
-signet daemon restart
 ```
 
-Use `signet daemon start` and `signet daemon stop` for explicit lifecycle control. See [Operate your installation](/getting-started/operate/) for update and troubleshooting steps.
-
-## Use skills
-
-```bash
-signet skill list
-signet skill search browser
-signet skill install browser-use
-signet skill remove browser-use
-```
-
-Skills are instruction packages. Read their source and any required configuration before enabling a skill that can take external actions.
+Use the status and logs to investigate a failed save or recall. Lifecycle and
+troubleshooting steps belong in [Operate your installation](/getting-started/operate/).
 
 ## Next steps
 
-- [Authentication](/auth/) for team or remote access.
-- [Sources](/sources/) for files, repositories, URLs, and connected source evidence.
-- [Memory lifecycle](/memory/) for retention, recall, and Dreaming.
-- [CLI reference](/cli/) for automation and command details.
+- [Secrets](/secrets/): store credentials outside prompts.
+- [Skills](/skills/): manage instruction packages.
+- [Connect sources and import documents](/getting-started/connect-sources/): add outside evidence.
+- [Memory and recall](/memory/): understand the memory lifecycle.
+
+Previous: [Connect a harness](/harnesses/). Next: [Operate your installation](/getting-started/operate/).

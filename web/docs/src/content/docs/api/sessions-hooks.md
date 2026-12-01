@@ -23,11 +23,13 @@ Hooks that claim, renew, or end a session require `remember` permission:
 Before claiming or updating a session, they check that it is not held by
 another agent and that its project, and any `project` in the request, is within
 the credential's scope. A session key claimed only by other agents is
-rejected. If a project-limited credential targets a session with no live
-presence, for example after a daemon restart or claim expiry, the project comes
-from the stored transcript. A session with a claim but no stored transcript is
-rejected. A
-failed check returns `403` without changing the session.
+rejected. For a project-limited credential, the daemon also checks the project
+of the stored transcript, even while the session has live presence. A session
+with live presence and no stored transcript is allowed. A tracked session with
+neither live presence nor a stored transcript, for example after a daemon
+restart or claim expiry, is rejected because its project cannot be verified. A
+failed scope check returns `403` without changing the session. A failed
+transcript lookup fails the request.
 
 ### POST /api/hooks/session-start
 
@@ -86,10 +88,10 @@ as delivered.
 
 ### POST /api/hooks/user-prompt-submit
 
-Called on each user message. Returns compact entity current-view context only
-when the prompt mentions a known ontology entity or active alias and at least
-one current attribute clears the confidence gate. The entity mention scopes the
-search; attribute relevance chooses which aspect context to inject.
+Called on each user message. A prompt that names a known person or project, or
+an active alias, triggers normal memory recall with the prompt as the query.
+Results that clear the score and size limits are injected once per session
+context epoch. Prompts without an entity hit get no memory context.
 
 **Request body**
 
@@ -224,6 +226,9 @@ Releases the session's runtime path claim.
 ```
 
 `harness` is required.
+`cwd` is optional. With a project-scoped credential it must pass the
+credential's project scope check, and an omitted `cwd` uses the credential's
+project; a mismatch returns `403`.
 `transcriptPath` or inline `transcript` may be provided for transcript
 capture. `capturedAt` is optional for live hooks; importers should supply the
 original ISO-8601 event time so temporal reasoning retains source chronology.

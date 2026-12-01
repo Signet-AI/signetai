@@ -35,8 +35,12 @@ const recalled = await client.recall("package manager", {
   sessionKey: "session-123",
 });
 
-await client.modifyMemory(remembered.id, { content: "The project uses Bun for scripts", reason: "Clarified scope" });
+if (!remembered.chunked) {
+  await client.modifyMemory(remembered.id, { content: "The project uses Bun for scripts", reason: "Clarified scope" });
+}
 ```
+
+`remember` returns a union. Long content that the daemon splits into chunks returns `{ chunked: true, ids, group_id, chunk_count }` instead of a single `id`, so check `chunked` before using `id`.
 
 SDK method names are camelCase. The transport maps established wire aliases where required; pass the TypeScript shape shown above rather than copying raw endpoint field names.
 

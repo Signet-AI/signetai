@@ -113,7 +113,7 @@ Key packages:
 platform/core/                         # @signet/core — types, database, search, identity
 platform/daemon/                       # @signet/daemon — HTTP API, file watcher, pipeline
 surfaces/cli/                          # @signet/cli — setup wizard and daemon management
-surfaces/dashboard/                    # signet-dashboard — Svelte dashboard
+surfaces/dashboard/                    # signet-dashboard — React + Vite dashboard
 surfaces/desktop/                      # @signet/desktop — Electron desktop application
 libs/sdk/                              # @signet/sdk — integration SDK for third-party apps
 libs/connector-base/                   # @signet/connector-base — shared connector primitives

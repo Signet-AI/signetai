@@ -21,7 +21,7 @@ Kimi Code normally uses `~/.kimi`. Signet also recognizes the legacy `~/.kimi-co
 
 Signet routes background inference through ACPX with `executor: acpx` and `acpx.agent: kimi`. Kimi's ACP service still requires its own authentication. If ACPX reports `Authentication required`, authenticate Kimi first and retry the route.
 
-The Kimi connector does not write API keys into `config.toml`, hook commands, or `mcp.json`. Remote daemon values are passed through the existing Signet hook environment contract.
+The connector's `mcp.json` entry holds only the Signet launcher, never a key. Before it writes the managed hook commands in `config.toml`, it checks the daemon's `/api/mode`. When `requiresAuth` is true and `SIGNET_API_KEY` or `SIGNET_TOKEN` is set, it adds `SIGNET_API_KEY` to those hook commands in plain text. Otherwise the hook commands carry no key. If the check fails, setup omits the key and prints a warning.
 
 ## Hook behavior
 

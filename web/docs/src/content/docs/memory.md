@@ -702,7 +702,7 @@ immutable and provenance-bearing.
 | `semantic` | Concepts, definitions, and relationships | "BM25 is a term-frequency ranking function" |
 
 An explicit save stores the `type` given in the request (see
-[`POST /api/memory/remember`](/api/memory/write-lifecycle/#post-api-memory-remember)).
+[`POST /api/memory/remember`](/api/memory/write-lifecycle/#post-apimemoryremember)).
 When the request gives no `type`, the daemon infers one with keyword matching:
 
 - `preference` — triggers on: prefers, likes, wants
