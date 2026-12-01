@@ -179,9 +179,9 @@ export function classificationsForWrite(
 	};
 	if (input.parentCompartment !== undefined && input.parentCompartment !== null)
 		add(
-			db
-				.prepare("SELECT classification_id FROM compartment_members WHERE compartment_id=?")
-				.all(input.parentCompartment),
+			ftsStatement(db, "SELECT classification_id FROM compartment_members WHERE compartment_id=?").all(
+				input.parentCompartment,
+			),
 		);
 	const assignments = (session: unknown, source: unknown, memory: unknown) => {
 		const sessions =
@@ -194,19 +194,18 @@ export function classificationsForWrite(
 			for (let i = source.indexOf(":"); i >= 0; i = source.indexOf(":", i + 1)) sources.push(source.slice(0, i));
 		}
 		add(
-			db
-				.prepare(
-					"SELECT classification_id FROM classification_assignments WHERE target_kind='agent' AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='session' AND target_id IN (SELECT value FROM json_each(?)) AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='source' AND target_id IN (SELECT value FROM json_each(?)) AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='memory' AND target_id=? AND agent_id=?",
-				)
-				.all(
-					input.agentId,
-					JSON.stringify(sessions),
-					input.agentId,
-					JSON.stringify(sources),
-					input.agentId,
-					memory,
-					input.agentId,
-				),
+			ftsStatement(
+				db,
+				"SELECT classification_id FROM classification_assignments WHERE target_kind='agent' AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='session' AND target_id IN (SELECT value FROM json_each(?)) AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='source' AND target_id IN (SELECT value FROM json_each(?)) AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='memory' AND target_id=? AND agent_id=?",
+			).all(
+				input.agentId,
+				JSON.stringify(sessions),
+				input.agentId,
+				JSON.stringify(sources),
+				input.agentId,
+				memory,
+				input.agentId,
+			),
 		);
 		if (schema.tables.has("org_jobs")) {
 			const targets = [
@@ -228,22 +227,21 @@ export function classificationsForWrite(
 				args.push(input.agentId, kind);
 				if (kind !== "agent") args.push(JSON.stringify(ids));
 			}
-			add(db.prepare(arms.join(" UNION ALL ")).all(...args));
+			add(ftsStatement(db, arms.join(" UNION ALL ")).all(...args));
 		}
 	};
 	assignments(input.sessionKey ?? null, input.sourceId ?? null, input.memoryId ?? null);
 	if (input.memoryId && schema.tables.has("memories")) {
 		const columns = tableColumns(db, "memories");
-		const parent = db
-			.prepare(
-				`SELECT compartment_id,${columns.has("source_id") ? "source_id" : "NULL AS source_id"} FROM memories WHERE id=? AND agent_id=?`,
-			)
-			.get(input.memoryId, input.agentId);
+		const parent = ftsStatement(
+			db,
+			`SELECT compartment_id,${columns.has("source_id") ? "source_id" : "NULL AS source_id"} FROM memories WHERE id=? AND agent_id=?`,
+		).get(input.memoryId, input.agentId);
 		if (typeof parent?.compartment_id === "number")
 			add(
-				db
-					.prepare("SELECT classification_id FROM compartment_members WHERE compartment_id=?")
-					.all(parent.compartment_id),
+				ftsStatement(db, "SELECT classification_id FROM compartment_members WHERE compartment_id=?").all(
+					parent.compartment_id,
+				),
 			);
 		if (parent) assignments(parent.source_id, parent.source_id, input.memoryId);
 	}
@@ -253,14 +251,15 @@ export function classificationsForWrite(
 			["session_transcripts", "session_key"],
 		]) {
 			if (!table || !key || !schema.tables.has(table)) continue;
-			for (const parent of db
-				.prepare(`SELECT compartment_id,source_id,session_key FROM ${table} WHERE agent_id=? AND ${key}=?`)
-				.all(input.agentId, input.sourceId)) {
+			for (const parent of ftsStatement(
+				db,
+				`SELECT compartment_id,source_id,session_key FROM ${table} WHERE agent_id=? AND ${key}=?`,
+			).all(input.agentId, input.sourceId)) {
 				if (typeof parent.compartment_id === "number")
 					add(
-						db
-							.prepare("SELECT classification_id FROM compartment_members WHERE compartment_id=?")
-							.all(parent.compartment_id),
+						ftsStatement(db, "SELECT classification_id FROM compartment_members WHERE compartment_id=?").all(
+							parent.compartment_id,
+						),
 					);
 				assignments(parent.session_key, parent.source_id, null);
 			}
@@ -269,11 +268,10 @@ export function classificationsForWrite(
 	if (
 		principal &&
 		labels.size > 0 &&
-		db
-			.prepare(
-				"SELECT 1 FROM json_each(?) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?)))) LIMIT 1",
-			)
-			.get(JSON.stringify([...labels]), principal.userId, principal.userId)
+		ftsStatement(
+			db,
+			"SELECT 1 FROM json_each(?) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?)))) LIMIT 1",
+		).get(JSON.stringify([...labels]), principal.userId, principal.userId)
 	)
 		throw new ClassifiedDestinationError();
 	return [...labels].sort();
@@ -1342,8 +1340,30 @@ export function admittedFtsShardTables(db: ShardCatalogueDb, base: FtsBase, requ
 		return ftsPartitionTable(base, row.id);
 	});
 }
-const ftsStatements = new WeakMap<MigrationDb, Map<string, ReturnType<MigrationDb["prepare"]>>>();
-function ftsStatement(db: MigrationDb, sql: string): ReturnType<MigrationDb["prepare"]> {
+type FtsStatement = ReturnType<MigrationDb["prepare"]>;
+export interface FtsWriteStatementOwner {
+	readonly compile: (sql: string) => FtsStatement;
+	readonly lend: (statement: { readonly isFinalized?: boolean; finalize?(): void }) => void;
+}
+const ftsCompilers = new WeakMap<Pick<MigrationDb, "prepare">, (sql: string) => FtsStatement>();
+const ftsStatements = new WeakMap<Pick<MigrationDb, "prepare">, Map<string, FtsStatement>>();
+function ftsFinalized(statement: FtsStatement): boolean {
+	return "isFinalized" in statement && statement.isFinalized === true;
+}
+function cacheFtsStatement(statements: Map<string, FtsStatement>, sql: string, statement: FtsStatement): void {
+	statements.set(sql, statement);
+	for (const [stale, evicted] of statements) {
+		if (statements.size <= FTS_STATEMENT_CACHE) break;
+		statements.delete(stale);
+		if (!ftsFinalized(evicted)) evicted.finalize?.();
+	}
+}
+function finalizeFtsStatements(statements: Map<string, FtsStatement> | undefined): void {
+	if (!statements) return;
+	for (const statement of statements.values()) if (!ftsFinalized(statement)) statement.finalize?.();
+	statements.clear();
+}
+function ftsStatement(db: Pick<MigrationDb, "prepare">, sql: string): FtsStatement {
 	let statements = ftsStatements.get(db);
 	if (!statements) {
 		statements = new Map();
@@ -1351,16 +1371,12 @@ function ftsStatement(db: MigrationDb, sql: string): ReturnType<MigrationDb["pre
 	}
 	const cached = statements.get(sql);
 	statements.delete(sql);
-	if (cached && !("isFinalized" in cached && cached.isFinalized === true)) {
+	if (cached && !ftsFinalized(cached)) {
 		statements.set(sql, cached);
 		return cached;
 	}
-	const statement = db.prepare(sql);
-	statements.set(sql, statement);
-	for (const stale of statements.keys()) {
-		if (statements.size <= FTS_STATEMENT_CACHE) break;
-		statements.delete(stale);
-	}
+	const statement = ftsCompilers.get(db)?.(sql) ?? db.prepare(sql);
+	cacheFtsStatement(statements, sql, statement);
 	return statement;
 }
 function removeFtsMember(db: MigrationDb, base: FtsBase, generation: number, rowid: number): void {
@@ -2104,7 +2120,7 @@ function loadCurrentSchema(db: MigrationDb): void {
 		statement.finalize?.();
 	}
 }
-export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
+export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: FtsWriteStatementOwner): T {
 	if (ftsSynchronizedConnections.has(db)) return db;
 	if (
 		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get() ||
@@ -2112,6 +2128,9 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 	)
 		return db;
 	prepareFtsAdmissionWriter(db);
+	const own = owner?.compile ?? ((sql: string) => db.prepare(sql));
+	const lend = owner?.lend ?? (() => undefined);
+	ftsCompilers.set(db, own);
 	let inside = false;
 	const synchronized = <R>(run: () => R): R => {
 		if (inside) return run();
@@ -2131,64 +2150,86 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 	};
 	const writes = (sql: string) =>
 		/\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE\b[\s\S]*?\bSET|DELETE\s+FROM)\b/i.test(sql);
-	type Statement = ReturnType<MigrationDb["prepare"]>;
-	const compiled = new Map<string, Statement>();
-	const finalized = (statement: Statement) => "isFinalized" in statement && statement.isFinalized === true;
-	const unbound = (statement: Statement, args: readonly unknown[]) =>
+	const compiled = new Map<string, FtsStatement>();
+	const unbound = (statement: FtsStatement, args: readonly unknown[]) =>
 		args.length === 0 && "paramsCount" in statement && typeof statement.paramsCount === "number"
 			? statement.paramsCount > 0
 			: false;
-	const compile = (sql: string): Statement => {
+	const compile = (sql: string): FtsStatement => {
 		loadCurrentSchema(db);
 		const cached = compiled.get(sql);
 		compiled.delete(sql);
-		if (cached && !finalized(cached)) {
+		if (cached && !ftsFinalized(cached)) {
 			compiled.set(sql, cached);
 			return cached;
 		}
-		const statement = db.prepare(sql);
-		compiled.set(sql, statement);
-		for (const stale of compiled.keys()) {
-			if (compiled.size <= FTS_STATEMENT_CACHE) break;
-			compiled.delete(stale);
-		}
+		const statement = own(sql);
+		cacheFtsStatement(compiled, sql, statement);
 		return statement;
 	};
-	const synchronizedStatement = (sql: string, statement: Statement, shared: boolean): Statement => {
-		const wrapped: Statement = new Proxy(statement, {
+	const execute = (statement: FtsStatement, method: string, args: unknown[]): unknown => {
+		const call = Reflect.get(statement, method);
+		if (method !== "iterate") return synchronized(() => Reflect.apply(call, statement, args));
+		return synchronized(() => Array.from<unknown>(Reflect.apply(call, statement, args)))[Symbol.iterator]();
+	};
+	const dedicatedStatement = (statement: FtsStatement): FtsStatement => {
+		const wrapped: FtsStatement = new Proxy(statement, {
 			get(statement, method) {
 				const value = Reflect.get(statement, method);
 				if (typeof value !== "function") return value;
 				if (method === "run" || method === "get" || method === "all" || method === "values" || method === "iterate")
-					return (...args: unknown[]) => {
-						const fresh = shared && unbound(statement, args) ? db.prepare(sql) : undefined;
-						const target = fresh ?? statement;
-						try {
-							const call = Reflect.get(target, method);
-							if (method !== "iterate") return synchronized(() => Reflect.apply(call, target, args));
-							return synchronized(() => Array.from<unknown>(Reflect.apply(call, target, args)))[Symbol.iterator]();
-						} finally {
-							fresh?.finalize?.();
-						}
-					};
-				if (shared && method === "as")
-					return (...args: unknown[]) => {
-						const dedicated = synchronizedStatement(sql, db.prepare(sql), false);
-						const as: unknown = Reflect.get(dedicated, method);
-						if (typeof as !== "function") throw new Error("statement_as_unavailable");
-						return Reflect.apply(as, dedicated, args);
-					};
-				if (shared && method === "finalize")
-					return () => {
-						if (compiled.get(sql) === statement) compiled.delete(sql);
-						Reflect.apply(value, statement, []);
-					};
+					return (...args: unknown[]) => execute(statement, method, args);
 				return (...args: unknown[]) => {
 					const result = Reflect.apply(value, statement, args);
 					return result === statement ? wrapped : result;
 				};
 			},
 		});
+		return wrapped;
+	};
+	const sharedStatement = (sql: string, statement: FtsStatement): FtsStatement => {
+		let current = statement;
+		let ended = false;
+		const live = (): FtsStatement => {
+			if (ended) throw new Error("Statement has finalized");
+			if (ftsFinalized(current)) current = compile(sql);
+			return current;
+		};
+		const wrapped: FtsStatement = new Proxy(statement, {
+			get(_, method) {
+				if (method === "isFinalized") return ended;
+				if (method === "finalize")
+					return () => {
+						ended = true;
+					};
+				const value = Reflect.get(live(), method);
+				if (typeof value !== "function") return value;
+				if (method === "run" || method === "get" || method === "all" || method === "values" || method === "iterate")
+					return (...args: unknown[]) => {
+						const target = live();
+						if (!unbound(target, args)) return execute(target, method, args);
+						const fresh = db.prepare(sql);
+						try {
+							return execute(fresh, method, args);
+						} finally {
+							fresh.finalize?.();
+						}
+					};
+				if (method === "as")
+					return (...args: unknown[]) => {
+						const dedicated = dedicatedStatement(db.prepare(sql));
+						const as: unknown = Reflect.get(dedicated, method);
+						if (typeof as !== "function") throw new Error("statement_as_unavailable");
+						return Reflect.apply(as, dedicated, args);
+					};
+				return (...args: unknown[]) => {
+					const target = live();
+					const result = Reflect.apply(value, target, args);
+					return result === target ? wrapped : result;
+				};
+			},
+		});
+		lend(wrapped);
 		return wrapped;
 	};
 	const proxy = new Proxy(db, {
@@ -2202,16 +2243,18 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T): T {
 					return synchronized(() => Reflect.apply(value, target, [sql, ...args]));
 				};
 			if (key === "prepare" || key === "query")
-				return (sql: string) => (writes(sql) ? synchronizedStatement(sql, compile(sql), true) : target.prepare(sql));
+				return (sql: string) => (writes(sql) ? sharedStatement(sql, compile(sql)) : target.prepare(sql));
 			if (key === "close")
 				return (...args: unknown[]) => {
-					for (const statement of compiled.values()) statement.finalize?.();
-					compiled.clear();
+					finalizeFtsStatements(ftsStatements.get(proxy));
+					finalizeFtsStatements(compiled);
+					finalizeFtsStatements(ftsStatements.get(target));
 					return Reflect.apply(value, target, args);
 				};
 			return value.bind(target);
 		},
 	});
+	ftsCompilers.set(proxy, (sql) => (writes(sql) ? proxy.prepare(sql) : own(sql)));
 	ftsSynchronizedConnections.add(proxy);
 	return proxy;
 }

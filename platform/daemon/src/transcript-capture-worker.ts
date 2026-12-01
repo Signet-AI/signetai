@@ -732,6 +732,46 @@ async function runTranscriptCaptureOnceInternal(
 	}
 }
 
+const captureWaiters = new WeakMap<DbAccessor, Set<() => void>>();
+function wakeCaptureWaiters(dbAccessor: DbAccessor): void {
+	const waiters = captureWaiters.get(dbAccessor);
+	if (!waiters) return;
+	captureWaiters.delete(dbAccessor);
+	for (const wake of waiters) wake();
+}
+function nextCaptureSettle(dbAccessor: DbAccessor): {
+	readonly wait: (timeoutMs: number) => Promise<void>;
+	readonly cancel: () => void;
+} {
+	const waiters = captureWaiters.get(dbAccessor) ?? new Set<() => void>();
+	captureWaiters.set(dbAccessor, waiters);
+	let wake = (): void => undefined;
+	const settled = new Promise<void>((resolve) => {
+		wake = resolve;
+	});
+	waiters.add(wake);
+	const cancel = (): void => {
+		waiters.delete(wake);
+	};
+	return {
+		cancel,
+		async wait(timeoutMs) {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await Promise.race([
+					settled,
+					new Promise<void>((resolve) => {
+						timer = setTimeout(resolve, timeoutMs);
+					}),
+				]);
+			} finally {
+				clearTimeout(timer);
+				cancel();
+			}
+		},
+	};
+}
+
 export async function waitForPendingPromptCaptures(
 	accessor: DbAccessor,
 	agentId: string,
@@ -743,25 +783,34 @@ export async function waitForPendingPromptCaptures(
 	for (;;) {
 		const remaining = deadline - Date.now();
 		if (remaining <= 0) throw new TranscriptCapturePressureError("transcript_capture_queue_deadline");
-		const pending = await dbOwnerCaptureTransition(
-			owner,
-			{ action: "session-pending", agentId, sessionKey, clear },
-			{ operation: "transcript-capture.session-barrier", deadlineMs: remaining },
-		);
-		if (!pending) return;
-		const worker = activeCaptureWorkers.get(accessor);
-		if (!worker) throw new TranscriptCapturePressureError("transcript_capture_queue_full");
-		worker.nudge();
-		await new Promise<void>((resolve) => setTimeout(resolve, 10));
+		const settle = nextCaptureSettle(accessor);
+		try {
+			const pending = await dbOwnerCaptureTransition(
+				owner,
+				{ action: "session-pending", agentId, sessionKey, clear },
+				{ operation: "transcript-capture.session-barrier", deadlineMs: remaining },
+			);
+			if (!pending) return;
+			const worker = activeCaptureWorkers.get(accessor);
+			if (!worker) throw new TranscriptCapturePressureError("transcript_capture_queue_full");
+			worker.nudge();
+			await settle.wait(deadline - Date.now());
+		} finally {
+			settle.cancel();
+		}
 	}
 }
 
-export function runTranscriptCaptureOnce(
+export async function runTranscriptCaptureOnce(
 	dbAccessor: DbAccessor,
 	basePath: string,
 	signal?: AbortSignal,
 ): Promise<boolean> {
-	return runTranscriptCaptureOnceInternal(dbAccessor, basePath, signal);
+	try {
+		return await runTranscriptCaptureOnceInternal(dbAccessor, basePath, signal);
+	} finally {
+		wakeCaptureWaiters(dbAccessor);
+	}
 }
 
 export async function startTranscriptCaptureWorker(
@@ -820,6 +869,7 @@ export async function startTranscriptCaptureWorker(
 			running = false;
 			const settleDelayMs = unsettledFailures.get(dbAccessor)?.size ? FAILURE_SETTLE_RETRY_MS : nextDelayMs;
 			schedule(Math.min(settleDelayMs, nextContentionRetryMs(dbAccessor) ?? settleDelayMs));
+			wakeCaptureWaiters(dbAccessor);
 		}
 	};
 
@@ -838,6 +888,7 @@ export async function startTranscriptCaptureWorker(
 			stopping.abort();
 			if (timer) clearTimeout(timer);
 			timer = null;
+			wakeCaptureWaiters(dbAccessor);
 			await drainFinished;
 		},
 		nudge(): void {

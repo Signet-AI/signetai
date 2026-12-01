@@ -104,22 +104,37 @@ export function prepareTypedStatement<Row extends object>(
 	return db.prepare(sql) as unknown as TypedSqliteStatement<Row>;
 }
 
-const connectionStatementOwners = new WeakMap<SqliteDatabase, () => void>();
+type BorrowedStatement = { readonly isFinalized?: boolean; finalize?(): void };
+type StatementOwner = {
+	readonly release: () => void;
+	readonly compile: (sql: string) => SqliteStatement;
+	readonly lend: (statement: BorrowedStatement) => void;
+};
+const connectionStatementOwners = new WeakMap<SqliteDatabase, StatementOwner>();
+function statementOwner(connection: SqliteDatabase): StatementOwner {
+	const owner = connectionStatementOwners.get(connection);
+	if (!owner) throw new Error("SQLite statement owner is missing");
+	return owner;
+}
 function releaseConnectionStatements(connection: SqliteDatabase): void {
-	const release = connectionStatementOwners.get(connection);
-	if (!release) throw new Error("SQLite statement owner is missing");
-	release();
+	statementOwner(connection).release();
 }
 function ownSqliteStatements(connection: SqliteDatabase): SqliteDatabase {
 	const prepare = connection.prepare.bind(connection);
 	const close = connection.close.bind(connection);
-	const statements = new Set<SqliteStatement>();
+	const statements = new Set<BorrowedStatement>();
 	const release = () => {
 		connection.clearQueryCache?.();
 		for (const statement of statements) if (!statement.isFinalized) statement.finalize?.();
 		statements.clear();
 	};
-	connectionStatementOwners.set(connection, release);
+	connectionStatementOwners.set(connection, {
+		release,
+		compile: prepare,
+		lend: (statement) => {
+			statements.add(statement);
+		},
+	});
 	connection.prepare = (sql) => {
 		const statement = prepare(sql);
 		const finalize = statement.finalize?.bind(statement);
@@ -2140,10 +2155,9 @@ function yieldToEventLoop(): Promise<void> {
 }
 
 function createAccessor(rawWriteConn: SqliteDatabase): RuntimeDbAccessor {
-	const writeConn = withFtsAdmissionWrites(rawWriteConn);
-	const release = connectionStatementOwners.get(rawWriteConn);
-	if (!release) throw new Error("SQLite statement owner is missing");
-	connectionStatementOwners.set(writeConn, release);
+	const owner = statementOwner(rawWriteConn);
+	const writeConn = withFtsAdmissionWrites(rawWriteConn, owner);
+	connectionStatementOwners.set(writeConn, owner);
 	let closed = false;
 	let writeDraining = false;
 	let writeActive = false;

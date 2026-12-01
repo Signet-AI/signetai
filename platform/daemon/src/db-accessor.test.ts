@@ -14,7 +14,7 @@ class FixtureDatabase extends Database {
 	}
 }
 
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
 	chmodSync,
 	existsSync,
@@ -63,7 +63,7 @@ import {
 	recordEventLoopHeartbeat,
 	resetDbObservability,
 } from "./db-observability";
-import { withFtsAdmissionWrites } from "@signet/core";
+import { compartmentForWrite, withFtsAdmissionWrites } from "@signet/core";
 import { createDbOwnerClient } from "./db-owner-client";
 import { isFtsIndexIncomplete } from "./fts-index-state";
 
@@ -135,6 +135,128 @@ describe("DbAccessor", () => {
 			{ id: "borrowed-two" },
 			{ id: "next-borrow" },
 		]);
+	});
+
+	const keywordInsert =
+		"INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES (?, ?, 'fact', 'default', 'global', 'now', 'now', 'test')";
+	const admissionMember = "INSERT INTO fts_shard_members(base,generation,rowid,partition_id) VALUES(?,?,?,?)";
+
+	test("keyword write statements compile once across borrowing callbacks", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		const prepare = spyOn(Database.prototype, "prepare");
+		try {
+			initDbAccessor(path);
+			const before = prepare.mock.calls.length;
+			for (const id of ["one", "two", "three"])
+				getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run(`borrow-${id}`, `alpha borrow ${id}`));
+			const compiled = prepare.mock.calls.slice(before).map(([sql]) => sql);
+			expect(compiled.filter((sql) => sql === keywordInsert)).toHaveLength(1);
+			expect(compiled.filter((sql) => sql === admissionMember)).toHaveLength(1);
+			expect(
+				getSyncDbAccessor().withWriteTx((db) =>
+					db.prepare("SELECT count(*) AS n FROM fts_shard_members WHERE base='memories_fts'").get(),
+				),
+			).toEqual({ n: 3 });
+		} finally {
+			await closeDbAccessor();
+			prepare.mockRestore();
+		}
+	});
+
+	test("write classification lookups compile once across borrowing callbacks", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		const prepare = spyOn(Database.prototype, "prepare");
+		const assignments = "SELECT classification_id FROM classification_assignments WHERE target_kind='agent'";
+		try {
+			initDbAccessor(path);
+			const before = prepare.mock.calls.length;
+			for (const id of ["one", "two", "three"])
+				expect(
+					getSyncDbAccessor().withWriteTx((db) =>
+						compartmentForWrite(db, { agentId: "default", sessionKey: `session-${id}`, memoryId: `memory-${id}` }),
+					),
+				).toBeNull();
+			const compiled = prepare.mock.calls.slice(before).map(([sql]) => sql);
+			expect(compiled.filter((sql) => sql.startsWith(assignments))).toHaveLength(1);
+		} finally {
+			await closeDbAccessor();
+			prepare.mockRestore();
+		}
+	});
+
+	test("statements kept across borrows stay bounded and hold no lock or cursor", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		const prepare = spyOn(Database.prototype, "prepare");
+		const live = () =>
+			prepare.mock.results.filter((result) => result.type === "return" && !result.value.isFinalized).length;
+		let other: Database | undefined;
+		try {
+			initDbAccessor(path);
+			other = new Database(path);
+			other.exec("PRAGMA busy_timeout = 0");
+			const checkpoint = other.query("PRAGMA wal_checkpoint(TRUNCATE)");
+			let peak = 0;
+			for (let i = 0; i < 3000; i++) {
+				getSyncDbAccessor().withWriteTx((db) => {
+					db.prepare(keywordInsert).run(`bounded-${i}`, `alpha bounded ${i}`);
+					db.prepare(`UPDATE memories SET access_count = access_count + ${i % 300} WHERE id = ?`).run(`bounded-${i}`);
+				});
+				peak = Math.max(peak, live());
+				if (i % 250 === 0) {
+					other.exec("BEGIN IMMEDIATE");
+					other.exec("COMMIT");
+					expect(checkpoint.get()).toMatchObject({ busy: 0 });
+				}
+			}
+			expect(peak).toBeLessThanOrEqual(260);
+			await closeDbAccessor();
+			expect(live()).toBe(0);
+		} finally {
+			other?.close();
+			await closeDbAccessor();
+			prepare.mockRestore();
+		}
+	}, 60_000);
+
+	test("a statement kept across borrows writes correctly after another connection adds a column", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		const prepare = spyOn(Database.prototype, "prepare");
+		let migrator: Database | undefined;
+		try {
+			initDbAccessor(path);
+			migrator = new Database(path);
+			const before = prepare.mock.calls.length;
+			getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run("before-column", "alpha schema before"));
+			migrator.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER");
+			getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run("after-column", "alpha schema after"));
+			expect(prepare.mock.calls.slice(before).filter(([sql]) => sql === keywordInsert)).toHaveLength(1);
+			expect(
+				getSyncDbAccessor().withWriteTx((db) => ({
+					added: db.prepare("SELECT id, fixture_added FROM memories ORDER BY id").all(),
+					members: db.prepare("SELECT count(*) AS n FROM fts_shard_members WHERE base='memories_fts'").get(),
+					matched: db
+						.prepare(
+							"SELECT m.id FROM memories_fts f JOIN memories m ON m.rowid = f.rowid WHERE memories_fts MATCH 'schema' ORDER BY m.id",
+						)
+						.all(),
+				})),
+			).toEqual({
+				added: [
+					{ id: "after-column", fixture_added: null },
+					{ id: "before-column", fixture_added: null },
+				],
+				members: { n: 2 },
+				matched: [{ id: "after-column" }, { id: "before-column" }],
+			});
+		} finally {
+			migrator?.close();
+			await closeDbAccessor();
+			prepare.mockRestore();
+		}
 	});
 
 	afterEach(async () => {
@@ -477,7 +599,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db-accessor.test.ts:472" },
+				{ siteToken: "db-accessor.test.ts:594" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -510,7 +632,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db-accessor.test.ts:507");
+			}, "db-accessor.test.ts:629");
 		} finally {
 			Date.now = realNow;
 		}
@@ -542,7 +664,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db-accessor.test.ts:537" },
+				{ siteToken: "db-accessor.test.ts:659" },
 			);
 		} finally {
 			Date.now = realNow;
