@@ -479,7 +479,9 @@ describe("recordAgentFeedbackInner", () => {
 		);
 
 		const testDb = openTestDb();
-		recordAgentFeedbackInner(testDb, "session-fb-1", { "mem-aaa-111": 0.8 });
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			recordAgentFeedbackInner(writeDb, "session-fb-1", { "mem-aaa-111": 0.8 }),
+		);
 
 		const result = getFeedbackColumns(testDb, "session-fb-1", "mem-aaa-111");
 		testDb.close();
@@ -497,8 +499,12 @@ describe("recordAgentFeedbackInner", () => {
 		);
 
 		const testDb = openTestDb();
-		recordAgentFeedbackInner(testDb, "session-fb-2", { "mem-aaa-111": 0.8 });
-		recordAgentFeedbackInner(testDb, "session-fb-2", { "mem-aaa-111": 0.4 });
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			recordAgentFeedbackInner(writeDb, "session-fb-2", { "mem-aaa-111": 0.8 }),
+		);
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			recordAgentFeedbackInner(writeDb, "session-fb-2", { "mem-aaa-111": 0.4 }),
+		);
 
 		const result = getFeedbackColumns(testDb, "session-fb-2", "mem-aaa-111");
 		testDb.close();
@@ -516,7 +522,9 @@ describe("recordAgentFeedbackInner", () => {
 		const testDb = openTestDb();
 		const scores = [0.9, 0.7, 0.5, 0.3, 0.1];
 		for (const s of scores) {
-			recordAgentFeedbackInner(testDb, "session-fb-3", { "mem-aaa-111": s });
+			await getDbAccessor().withWriteTxAsync((writeDb) =>
+				recordAgentFeedbackInner(writeDb, "session-fb-3", { "mem-aaa-111": s }),
+			);
 		}
 
 		const result = getFeedbackColumns(testDb, "session-fb-3", "mem-aaa-111");
@@ -538,10 +546,12 @@ describe("recordAgentFeedbackInner", () => {
 		);
 
 		const testDb = openTestDb();
-		recordAgentFeedbackInner(testDb, "session-fb-4", {
-			"mem-aaa-111": 0.9,
-			"mem-bbb-222": -0.5,
-		});
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			recordAgentFeedbackInner(writeDb, "session-fb-4", {
+				"mem-aaa-111": 0.9,
+				"mem-bbb-222": -0.5,
+			}),
+		);
 
 		const a = getFeedbackColumns(testDb, "session-fb-4", "mem-aaa-111");
 		const b = getFeedbackColumns(testDb, "session-fb-4", "mem-bbb-222");
@@ -559,10 +569,12 @@ describe("recordAgentFeedbackInner", () => {
 		);
 
 		const testDb = openTestDb();
-		recordAgentFeedbackInner(testDb, "session-fb-5", {
-			"mem-aaa-111": 0.5,
-			"mem-ghost": 0.9,
-		});
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			recordAgentFeedbackInner(writeDb, "session-fb-5", {
+				"mem-aaa-111": 0.5,
+				"mem-ghost": 0.9,
+			}),
+		);
 
 		const real = getFeedbackColumns(testDb, "session-fb-5", "mem-aaa-111");
 		const ghost = getFeedbackColumns(testDb, "session-fb-5", "mem-ghost");
@@ -585,7 +597,9 @@ describe("recordAgentFeedbackInner", () => {
 		);
 
 		const testDb = openTestDb();
-		recordAgentFeedbackInner(testDb, "session-fb-6a", { "mem-aaa-111": 0.7 });
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			recordAgentFeedbackInner(writeDb, "session-fb-6a", { "mem-aaa-111": 0.7 }),
+		);
 
 		const a = getFeedbackColumns(testDb, "session-fb-6a", "mem-aaa-111");
 		const b = getFeedbackColumns(testDb, "session-fb-6b", "mem-aaa-111");
@@ -610,7 +624,9 @@ describe("recordAgentFeedbackInner", () => {
 		);
 
 		const testDb = openTestDb();
-		recordAgentFeedbackInner(testDb, "session-fb-agent", { "mem-aaa-111": 0.9 }, "agent-a");
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			recordAgentFeedbackInner(writeDb, "session-fb-agent", { "mem-aaa-111": 0.9 }, "agent-a"),
+		);
 
 		const a = getFeedbackColumns(testDb, "session-fb-agent", "mem-aaa-111", "agent-a");
 		const b = getFeedbackColumns(testDb, "session-fb-agent", "mem-aaa-111", "agent-b");
@@ -628,8 +644,12 @@ describe("recordAgentFeedbackInner", () => {
 		);
 
 		const testDb = openTestDb();
-		recordAgentFeedbackInner(testDb, "session-fb-7", { "mem-aaa-111": -0.8 });
-		recordAgentFeedbackInner(testDb, "session-fb-7", { "mem-aaa-111": -0.4 });
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			recordAgentFeedbackInner(writeDb, "session-fb-7", { "mem-aaa-111": -0.8 }),
+		);
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			recordAgentFeedbackInner(writeDb, "session-fb-7", { "mem-aaa-111": -0.4 }),
+		);
 
 		const result = getFeedbackColumns(testDb, "session-fb-7", "mem-aaa-111");
 		testDb.close();
@@ -645,7 +665,7 @@ describe("recordAgentFeedbackInner", () => {
 		);
 
 		const testDb = openTestDb();
-		recordAgentFeedbackInner(testDb, "session-fb-8", {});
+		await getDbAccessor().withWriteTxAsync((writeDb) => recordAgentFeedbackInner(writeDb, "session-fb-8", {}));
 
 		const result = getFeedbackColumns(testDb, "session-fb-8", "mem-aaa-111");
 		testDb.close();
