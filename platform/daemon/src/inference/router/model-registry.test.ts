@@ -37,33 +37,41 @@ describe("static model registry", () => {
 		const acpx = getAvailableModels("acpx").map((model) => model.id);
 		expect(acpx).toContain("gpt-5.4-mini");
 		expect(acpx).toContain("haiku");
-		expect(acpx).toContain("opencode/gemini-3-flash");
+		expect(acpx).toContain("opencode/gemini-3.8-flash");
 		expect(acpx).not.toContain("gpt-5-codex");
 		expect(acpx).not.toContain("gpt-5-codex-mini");
 	});
 
 	it("groups checked catalog entries by provider", () => {
 		const byProvider = getModelsByProvider();
-		expect(byProvider.codex.map((model) => model.id)).toContain("gpt-6.1-sol");
+		expect(byProvider.codex.map((model) => model.id)).toContain("gpt-6.2-sol");
 		expect(byProvider.codex.map((model) => model.id)).not.toContain("gpt-5.4-mini");
 		expect(byProvider.anthropic.map((model) => model.id)).toContain("claude-sonnet-5-5");
 		expect(byProvider.openrouter.map((model) => model.id)).toContain("anthropic/claude-sonnet-5.5");
 		expect(byProvider.acpx.map((model) => model.id)).toContain("gpt-5.4-mini");
 	});
 
-	it("keeps Pi-backed presets present in the bundled SDK registries", () => {
-		for (const [provider, sdkProvider] of [
-			["codex", "openai-codex"],
-			["anthropic", "anthropic"],
-			["openrouter", "openrouter"],
+	it("keeps catalog presets present in the bundled SDK registries", () => {
+		const codexOnly = new Set(["gpt-5.5", "gpt-5.3-codex-spark"]);
+		const localOnly = new Set(["local-model"]);
+		for (const [provider, sdkProvider, prefix] of [
+			["codex", "openai-codex", ""],
+			["anthropic", "anthropic", ""],
+			["openrouter", "openrouter", ""],
+			["opencode", "opencode", "opencode/"],
+			["acpx", "opencode", "opencode/"],
+			["openai-compatible", "openai", ""],
 		] as const) {
 			const available = new Set(getBuiltinModels(sdkProvider).map((model) => model.id));
-			const piBacked = PIPELINE_MODEL_CATALOG[provider].filter((preset) => preset.source === "provider");
-			expect(piBacked.every((preset) => available.has(preset.value))).toBe(true);
+			const presets = PIPELINE_MODEL_CATALOG[provider].filter((preset) =>
+				prefix === "" ? true : preset.value.startsWith(prefix),
+			);
+			const missing = presets
+				.map((preset) => preset.value.slice(prefix.length))
+				.filter((id) => !available.has(id) && !codexOnly.has(id) && !localOnly.has(id));
+			expect(missing).toEqual([]);
 		}
-		expect(PIPELINE_MODEL_CATALOG.codex.map((preset) => preset.value)).toEqual(
-			expect.arrayContaining(["gpt-5.5", "gpt-5.3-codex-spark"]),
-		);
+		expect(PIPELINE_MODEL_CATALOG.codex.map((preset) => preset.value)).toEqual(expect.arrayContaining([...codexOnly]));
 	});
 
 	it("keeps refresh API-compatible without changing the static catalog", async () => {
