@@ -11,6 +11,7 @@ process.env.SIGNET_PATH = TEST_DIR;
 
 const { initDbAccessor, closeDbAccessor, getDbAccessor } = await import("./db-accessor");
 const { recordPathFeedback } = await import("./path-feedback");
+type WriteDb = import("./db-accessor").WriteDb;
 
 function ensureDir(path: string): void {
 	mkdirSync(path, { recursive: true });
@@ -28,7 +29,7 @@ async function setupDb(): Promise<Database> {
 	return new Database(dbPath);
 }
 
-function seedGraph(db: Database): void {
+function seedGraph(db: WriteDb): void {
 	const ts = new Date().toISOString();
 	db.prepare(
 		`INSERT INTO memories
@@ -78,7 +79,7 @@ function seedGraph(db: Database): void {
 }
 
 function seedSessionMemory(
-	db: Database,
+	db: WriteDb,
 	sessionKey: string,
 	memoryId: string,
 	pathJson: string | null = null,
@@ -100,7 +101,7 @@ beforeEach(async () => {
 	if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
 	ensureDir(TEST_DIR);
 	db = await setupDb();
-	seedGraph(db);
+	await getDbAccessor().withWriteTxAsync((writeDb) => seedGraph(writeDb));
 });
 
 afterEach(async () => {
@@ -115,9 +116,11 @@ afterAll(() => {
 });
 
 describe("recordPathFeedback", () => {
-	it("writes event/stats and propagates aspect + dependency updates", () => {
-		db.exec(
-			"INSERT INTO users(id,username,display_name,role) VALUES('feedback-user','feedback-user','Feedback User','member')",
+	it("writes event/stats and propagates aspect + dependency updates", async () => {
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			writeDb.exec(
+				"INSERT INTO users(id,username,display_name,role) VALUES('feedback-user','feedback-user','Feedback User','member')",
+			),
 		);
 		const result = recordPathFeedback(getDbAccessor(), {
 			author: { userId: "feedback-user", credential: "session:feedback-user" },
@@ -214,8 +217,10 @@ describe("recordPathFeedback", () => {
 		expect(events?.cnt).toBe(0);
 	});
 
-	it("skips IDs recorded for a different agent with same session key", () => {
-		seedSessionMemory(db, "sess-shared", "mem-a", null, "agent-b");
+	it("skips IDs recorded for a different agent with same session key", async () => {
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			seedSessionMemory(writeDb, "sess-shared", "mem-a", null, "agent-b"),
+		);
 
 		const result = recordPathFeedback(getDbAccessor(), {
 			author: { userId: null, credential: "local" },
@@ -235,13 +240,17 @@ describe("recordPathFeedback", () => {
 		expect(result.propagated).toBe(0);
 	});
 
-	it("assigns a default reason when positive feedback hits NULL reason", () => {
+	it("assigns a default reason when positive feedback hits NULL reason", async () => {
 		const ts = new Date().toISOString();
-		db.prepare(
-			`INSERT INTO entity_dependencies
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			writeDb
+				.prepare(
+					`INSERT INTO entity_dependencies
 			 (id, source_entity_id, target_entity_id, agent_id, dependency_type, strength, confidence, reason, created_at, updated_at)
 			 VALUES ('dep-null', 'ent-a', 'ent-b', 'default', 'depends_on', 0.4, 0.4, NULL, ?, ?)`,
-		).run(ts, ts);
+				)
+				.run(ts, ts),
+		);
 
 		const result = recordPathFeedback(getDbAccessor(), {
 			author: { userId: null, credential: "local" },
@@ -266,10 +275,12 @@ describe("recordPathFeedback", () => {
 		expect(dep?.confidence).toBeGreaterThanOrEqual(0.7);
 	});
 
-	it("promotes co-occurrence edge after repeated sessions", () => {
-		db.prepare("UPDATE entity_dependency_history SET created_at='2000-01-01' WHERE dependency_id='dep-a'").run();
+	it("promotes co-occurrence edge after repeated sessions", async () => {
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			writeDb.prepare("UPDATE entity_dependency_history SET created_at='2000-01-01' WHERE dependency_id='dep-a'").run(),
+		);
 		for (const key of ["sess-co-1", "sess-co-2", "sess-co-3"]) {
-			seedSessionMemory(db, key, "mem-a");
+			await getDbAccessor().withWriteTxAsync((writeDb) => seedSessionMemory(writeDb, key, "mem-a"));
 			recordPathFeedback(getDbAccessor(), {
 				author: { userId: null, credential: "local" },
 				sessionKey: key,
