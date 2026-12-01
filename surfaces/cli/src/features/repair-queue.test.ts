@@ -36,8 +36,12 @@ describe("parseTablesFlag", () => {
 		expect(parseTablesFlag(undefined)).toBeUndefined();
 	});
 
+	it("accepts capture as a requeue target", () => {
+		expect(parseTablesFlag("memory,capture")).toEqual(["memory", "capture"]);
+	});
+
 	it("rejects an explicitly empty selector", () => {
-		expect(() => parseTablesFlag(",")).toThrow('invalid --tables value ""; expected memory or summary');
+		expect(() => parseTablesFlag(",")).toThrow('invalid --tables value ""; expected memory, summary or capture');
 	});
 });
 

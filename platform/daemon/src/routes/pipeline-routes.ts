@@ -78,7 +78,7 @@ import { activeSessionCount, getBypassedSessionKeys, getSessionTrackerStats } fr
 import { getSseDiagnosticsSnapshot, openBoundedSse } from "../sse-stream.js";
 import { getWorkspaceStatusSummary } from "../status-summary.js";
 import { telemetryDisabledByEnv } from "../telemetry.js";
-import { getTranscriptCaptureStatus } from "../transcript-capture-worker.js";
+import { countQuarantinedTranscriptCaptures, getTranscriptCaptureStatus } from "../transcript-capture-worker.js";
 import { getTranscriptHealthReport } from "../transcript-health.js";
 import { readWorkspaceLayoutStatus } from "../workspace-layout-upgrade";
 import { isRetryableWritePressure, WRITE_PRESSURE_RETRY_AFTER_SECONDS } from "../write-pressure";
@@ -436,6 +436,7 @@ export function registerPipelineRoutes(app: Hono): void {
 					pending: number;
 					failed: number;
 					dead: number;
+					quarantined: number;
 					processing: number;
 			  }
 			| undefined;
@@ -445,6 +446,7 @@ export function registerPipelineRoutes(app: Hono): void {
 				pending: capture.pending,
 				failed: capture.failed,
 				dead: capture.dead,
+				quarantined: await countQuarantinedTranscriptCaptures(getDbAccessor(), resolveDaemonAgentId()),
 				processing: capture.processing,
 			};
 		} catch {}

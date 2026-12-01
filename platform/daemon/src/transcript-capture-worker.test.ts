@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "./memory-lineage";
+import { requeueDeadJobsInTx } from "./repair-actions";
 import { upsertSessionTranscriptAsync } from "./session-transcripts";
 import { reportStartupGrace, resetPressureState } from "./system-pressure";
 import {
@@ -30,6 +31,7 @@ import {
 	runTranscriptCaptureOnce,
 	startTranscriptCaptureWorker,
 } from "./transcript-capture-worker";
+import { transitionTranscriptCaptureInTx } from "./transcript-capture-owner";
 
 let dir = "";
 let prevSignetPath: string | undefined;
@@ -758,7 +760,7 @@ describe("transcript capture worker", () => {
 		).toEqual({ attempts: 0 });
 	}, 60_000);
 
-	it("ten shutdowns and crashes mid-capture consume no attempt and a clean run stores the transcript once", async () => {
+	it("ten shutdowns mid-capture consume no attempt and a clean run stores the transcript once", async () => {
 		const sourcePath = join(dir, "restarted-source.txt");
 		const turns = Array.from(
 			{ length: 4 },
@@ -791,13 +793,6 @@ describe("transcript capture worker", () => {
 			}
 		};
 		for (let cycle = 0; cycle < 10; cycle++) {
-			if (cycle % 2 === 1) {
-				getDbAccessor().withWriteTx((db) => {
-					db.prepare(
-						"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
-					).run(id);
-				});
-			}
 			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
 			try {
 				await waitFor("processing");
@@ -830,6 +825,139 @@ describe("transcript capture worker", () => {
 			expect(session.filter((record) => record.content === `answer ${index}`)).toHaveLength(1);
 		}
 	}, 180_000);
+
+	it("quarantines a capture after consecutive daemon crashes until an operator retries it", async () => {
+		const sourcePath = join(dir, "poison-source.txt");
+		writeFileSync(sourcePath, "User: poison question\nAssistant: poison answer\n");
+		const input = {
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: "poison",
+			sessionId: "poison",
+			project: "/repo",
+			transcript: "",
+			transcriptPath: sourcePath,
+			basePath: dir,
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			endedAt: "2026-06-20T10:00:00.000Z",
+		} as const;
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), input);
+		if (!id) throw new Error("expected poison capture job");
+		const row = () =>
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
+			) as { status: string; attempts: number; error: string | null };
+		const crash = () =>
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
+				).run(id);
+			});
+		const boot = () =>
+			getDbAccessor().withWriteTx((db) =>
+				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() }),
+			);
+
+		crash();
+		boot();
+		expect(row()).toMatchObject({ status: "failed", attempts: 1 });
+		expect(row().error).toStartWith("crashed_daemon (1/2)");
+
+		const stopping = new AbortController();
+		stopping.abort();
+		await runTranscriptCaptureOnce(getDbAccessor(), dir, stopping.signal);
+		expect(row()).toMatchObject({ status: "pending", attempts: 1 });
+		expect(row().error).toStartWith("crashed_daemon (1/2)");
+
+		crash();
+		boot();
+		expect(row()).toMatchObject({ status: "quarantined", attempts: 2 });
+		expect(row().error).toStartWith("crashed_daemon (2/2)");
+		expect(row().error).toContain("quarantined");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
+		const { countQuarantinedTranscriptCaptures } = await import("./transcript-capture-worker");
+		expect(await countQuarantinedTranscriptCaptures(getDbAccessor(), "agent-a")).toBe(1);
+		expect(await countQuarantinedTranscriptCaptures(getDbAccessor(), "agent-b")).toBe(0);
+		expect(await countQuarantinedTranscriptCaptures(getDbAccessor())).toBe(1);
+		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toMatchObject({
+			status: "quarantined",
+		});
+
+		writeFileSync(sourcePath, "User: poison question\nAssistant: poison answer\nUser: later turn\n");
+		expect(await enqueueTranscriptCaptureJob(getDbAccessor(), input)).toBe(id);
+		expect(row()).toMatchObject({ status: "quarantined", attempts: 2 });
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
+		expect(existsSync(sourcePath)).toBe(true);
+
+		const ctx = { reason: "test", actor: "operator", actorType: "operator" as const };
+		const foreign = getDbAccessor().withWriteTx((db) =>
+			requeueDeadJobsInTx(db, ctx, {
+				tables: ["capture"],
+				readScope: { reach: { kind: "own", agentId: "agent-b" }, projects: null, compartments: "all" },
+			}),
+		);
+		expect(foreign).toMatchObject({ affected: 0, totalMatching: 0 });
+		const preview = getDbAccessor().withWriteTx((db) =>
+			requeueDeadJobsInTx(db, ctx, { tables: ["capture"], dryRun: true }),
+		);
+		expect(preview).toMatchObject({ affected: 0, preview: [id], totalMatching: 1 });
+		expect(row().status).toBe("quarantined");
+		const retried = getDbAccessor().withWriteTx((db) =>
+			requeueDeadJobsInTx(db, ctx, {
+				tables: ["capture"],
+				readScope: { reach: { kind: "own", agentId: "agent-a" }, projects: ["/repo"], compartments: "all" },
+			}),
+		);
+		expect(retried).toMatchObject({ affected: 1, capturesAffected: 1 });
+		expect(row()).toEqual({ status: "pending", attempts: 0, error: null });
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(row()).toEqual({ status: "completed", attempts: 1, error: null });
+		const stored = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get("poison"),
+		) as { content: string };
+		expect(stored.content).toContain("later turn");
+	});
+
+	it("a clean completion resets the consecutive crash count", async () => {
+		const input = {
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: "crash-reset",
+			sessionId: "crash-reset",
+			project: "/repo",
+			transcript: "User: first generation",
+			rawTranscript: "first generation",
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			endedAt: "2026-06-20T10:00:00.000Z",
+		} as const;
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), input);
+		if (!id) throw new Error("expected crash reset job");
+		const row = () =>
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
+			) as { status: string; attempts: number; error: string | null };
+		const crashAndBoot = () =>
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
+				).run(id);
+				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
+			});
+		crashAndBoot();
+		expect(row().error).toStartWith("crashed_daemon (1/2)");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(row()).toEqual({ status: "completed", attempts: 2, error: null });
+		expect(
+			await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				...input,
+				transcript: "User: second generation",
+				rawTranscript: "second generation",
+			}),
+		).toBe(id);
+		crashAndBoot();
+		expect(row()).toMatchObject({ status: "failed", attempts: 1 });
+		expect(row().error).toStartWith("crashed_daemon (1/2)");
+	});
 
 	it("records a real failure that coincides with shutdown instead of swallowing it", async () => {
 		const id = "tcj_failure_during_shutdown";

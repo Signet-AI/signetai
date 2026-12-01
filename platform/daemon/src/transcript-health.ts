@@ -2,12 +2,16 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type WorkspaceLayoutVersion, currentArtifactRelativePath, resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor } from "./db-accessor";
-import { type TranscriptCaptureStatusSummary, getTranscriptCaptureStatus } from "./transcript-capture-worker";
+import {
+	type TranscriptCaptureStatusSummary,
+	countQuarantinedTranscriptCaptures,
+	getTranscriptCaptureStatus,
+} from "./transcript-capture-worker";
 
 export interface TranscriptHealthReport {
 	readonly ok: boolean;
 	readonly agentId: string | null;
-	readonly capture: TranscriptCaptureStatusSummary;
+	readonly capture: TranscriptCaptureStatusSummary & { readonly quarantined: number };
 	readonly sessionStore: {
 		readonly rows: number;
 		readonly oldestUpdatedAt: string | null;
@@ -93,7 +97,10 @@ export async function getTranscriptHealthReport(
 	basePath: string,
 	agentId?: string | null,
 ): Promise<TranscriptHealthReport> {
-	const capture = await getTranscriptCaptureStatus(dbAccessor, agentId);
+	const capture = {
+		...(await getTranscriptCaptureStatus(dbAccessor, agentId)),
+		quarantined: await countQuarantinedTranscriptCaptures(dbAccessor, agentId),
+	};
 	const sessionStore = await dbAccessor.withReadDbAsync(
 		async (db) => {
 			const where = agentId ? "WHERE agent_id = ?" : "";
@@ -160,7 +167,11 @@ export async function getTranscriptHealthReport(
 		},
 		{ siteToken: "transcript-health.ts:115" },
 	);
-	const ok = capture.failed === 0 && capture.dead === 0 && artifacts.missingTranscriptArtifacts === 0;
+	const ok =
+		capture.failed === 0 &&
+		capture.dead === 0 &&
+		capture.quarantined === 0 &&
+		artifacts.missingTranscriptArtifacts === 0;
 	return {
 		ok,
 		agentId: agentId ?? null,

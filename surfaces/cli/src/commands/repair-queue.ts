@@ -17,7 +17,7 @@ export interface RepairQueueDeps {
 	) => Promise<{ readonly ok: boolean; readonly data: unknown }>;
 	readonly baseUrl: string;
 }
-function parseTablesOption(value: unknown, program: Command): ("memory" | "summary")[] | undefined {
+function parseTablesOption(value: unknown, program: Command): ("memory" | "summary" | "capture")[] | undefined {
 	try {
 		return parseTablesFlag(typeof value === "string" ? value : undefined);
 	} catch (error) {
@@ -36,9 +36,12 @@ export function registerRepairQueueCommands(program: Command, deps: RepairQueueD
 
 	queue
 		.command("requeue")
-		.description("Reset dead jobs to pending (default: dry-run)")
+		.description("Reset dead jobs and quarantined transcript captures to pending (default: dry-run)")
 		.option("--ids <list>", "comma-separated ids to requeue")
-		.option("--tables <list>", "memory|summary (summary is retired; default: both)")
+		.option(
+			"--tables <list>",
+			"memory|capture|summary (capture retries quarantined transcript captures; summary is retired; default: memory)",
+		)
 		.option("--older-than <duration>", "e.g. 7d, 12h, 30m, 60000ms")
 		.option("--error-pattern <pattern>", "LIKE %pattern% over error column")
 		.option("--max-batch <n>", "cap on rows touched (default: 50)")

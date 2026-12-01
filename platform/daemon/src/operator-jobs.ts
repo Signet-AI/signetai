@@ -17,6 +17,7 @@ import {
 import { audienceSubjectFromPrincipal, resolveReadScope } from "./read-scope";
 import { loadMemoryConfigFromText, type EmbeddingConfig } from "./memory-config";
 import { fetchEmbedding } from "./embedding-fetch";
+import { nudgeTranscriptCaptureWorker } from "./transcript-capture-worker";
 import type { UnembeddedRow } from "./embedding-coverage";
 
 import { operatorInputSchema, type OperatorActor, type OperatorRequest } from "./operator-job-contract";
@@ -153,6 +154,7 @@ async function startAdmittedOperatorJob(p: Principal, raw: unknown, headerAgent?
 		embedding: cfg.embedding,
 		runtimeId,
 	});
+	if (input.action === "queue.requeue" && !input.options.dryRun) nudgeTranscriptCaptureWorker(getDbAccessor());
 	if (result.rows.length) {
 		active.add(result.jobId);
 		void runBackfill(actor, result.jobId, result.rows, result.embedding).finally(() => active.delete(result.jobId));

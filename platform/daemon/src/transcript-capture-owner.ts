@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
-import type { WriteDb } from "./db-accessor";
+import type { ReadDb, WriteDb } from "./db-accessor";
 import { prepareTypedStatement } from "./db-accessor";
 import { markSessionTranscriptCompletedInTx, admitSessionTranscriptInDb } from "./session-transcripts";
 import type { TranscriptCaptureJobInput } from "./transcript-capture-worker";
@@ -28,6 +28,18 @@ export interface CaptureEnqueueInput {
 }
 const MAX_INLINE_CAPTURE_BYTES = 4 * 1024 * 1024;
 const MAX_INLINE_CAPTURE_TOTAL_BYTES = 64 * 1024 * 1024;
+export const CAPTURE_CRASH_QUARANTINE_BOUND = 2;
+const CRASH_REASON_PREFIX = "crashed_daemon (";
+export const CRASH_MARKER_SQL = `substr(COALESCE(error, ''), 1, ${CRASH_REASON_PREFIX.length}) = '${CRASH_REASON_PREFIX}'`;
+function captureCrashCount(error: string | null): number {
+	if (!error?.startsWith(CRASH_REASON_PREFIX)) return 0;
+	const count = Number.parseInt(error.slice(CRASH_REASON_PREFIX.length), 10);
+	return Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+function crashReason(crashes: number, quarantined: boolean): string {
+	const reason = `${CRASH_REASON_PREFIX}${crashes}/${CAPTURE_CRASH_QUARANTINE_BOUND}): the daemon exited while this capture was processing`;
+	return quarantined ? `${reason}; quarantined until an operator retries it` : reason;
+}
 const scalarString = (value: unknown): string | null =>
 	typeof value === "string" && value.trim().length > 0 ? value : null;
 function inlineBytes(transcript: string, raw: string | null): number {
@@ -108,8 +120,11 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 		     transcript = ?, raw_transcript = ?, transcript_path = ?,
 		     source_sha256 = ?, source_size_bytes = ?, source_mtime_ms = ?,
 		     source_format = NULL, audit_path = NULL, captured_at = ?, ended_at = ?,
-		     summary_status = 'not_requested', status = 'pending', attempts = 0,
-		     max_attempts = ?, completed_at = ?, error = NULL, updated_at = ?
+		     summary_status = 'not_requested',
+		     status = CASE WHEN status = 'quarantined' THEN 'quarantined' ELSE 'pending' END,
+		     attempts = CASE WHEN status = 'quarantined' THEN attempts ELSE 0 END,
+		     max_attempts = ?, completed_at = ?,
+		     error = CASE WHEN ${CRASH_MARKER_SQL} THEN error ELSE NULL END, updated_at = ?
 		 WHERE id = ?`,
 		).run(
 			input.harness,
@@ -567,11 +582,87 @@ function settleCompletedUploads(db: WriteDb): number {
 	).all();
 	return jobs.reduce((count, job) => count + settleCaptureUpload(db, job.agent_id, job.id), 0);
 }
+const RECOVER_BATCH = 64;
+function recoverInterruptedCaptures(db: WriteDb, at: string): void {
+	for (;;) {
+		const rows = prepareTypedStatement<{ id: string; error: string | null; attempts: number; max_attempts: number }>(
+			db,
+			"SELECT id, error, attempts, max_attempts FROM transcript_capture_jobs WHERE status = 'processing' LIMIT ?",
+		).all(RECOVER_BATCH);
+		for (const row of rows) {
+			const crashes = captureCrashCount(row.error) + 1;
+			const quarantined = crashes >= CAPTURE_CRASH_QUARANTINE_BOUND || row.attempts >= row.max_attempts;
+			db.prepare(
+				"UPDATE transcript_capture_jobs SET status = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'processing'",
+			).run(quarantined ? "quarantined" : "failed", crashReason(crashes, quarantined), at, row.id);
+		}
+		if (rows.length < RECOVER_BATCH) return;
+	}
+}
+export function countQuarantinedCapturesInDb(db: ReadDb, agentId: string | null): number {
+	return (
+		prepareTypedStatement<{ count: number }>(
+			db,
+			"SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE status = 'quarantined' AND (? IS NULL OR agent_id = ?)",
+		).get(agentId, agentId)?.count ?? 0
+	);
+}
+export interface QuarantinedCaptureFilter {
+	readonly dryRun: boolean;
+	readonly maxBatch: number;
+	readonly ids?: readonly string[];
+	readonly agentId?: string;
+	readonly projects?: readonly string[] | null;
+	readonly olderThan?: string;
+	readonly errorPattern?: string;
+}
+export function requeueQuarantinedCapturesInTx(
+	db: WriteDb,
+	filter: QuarantinedCaptureFilter,
+	at: string,
+): { readonly affected: number; readonly preview: readonly string[]; readonly totalMatching: number } {
+	const where = `status = 'quarantined'
+		AND (? IS NULL OR agent_id = ?)
+		AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))
+		AND (? IS NULL OR project IN (SELECT value FROM json_each(?)))
+		AND (? IS NULL OR updated_at < ?)
+		AND (? IS NULL OR error LIKE ?)`;
+	const ids = filter.ids?.length ? JSON.stringify(filter.ids) : null;
+	const projects = filter.projects ? JSON.stringify(filter.projects) : null;
+	const pattern = filter.errorPattern ? `%${filter.errorPattern}%` : null;
+	const params = [
+		filter.agentId ?? null,
+		filter.agentId ?? null,
+		ids,
+		ids,
+		projects,
+		projects,
+		filter.olderThan ?? null,
+		filter.olderThan ?? null,
+		pattern,
+		pattern,
+	];
+	const totalMatching =
+		prepareTypedStatement<{ count: number }>(
+			db,
+			`SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE ${where}`,
+		).get(...params)?.count ?? 0;
+	const selected = prepareTypedStatement<{ id: string }>(
+		db,
+		`SELECT id FROM transcript_capture_jobs WHERE ${where} ORDER BY updated_at ASC, id ASC LIMIT ?`,
+	)
+		.all(...params, filter.maxBatch)
+		.map((row) => row.id);
+	if (filter.dryRun || selected.length === 0) return { affected: 0, preview: selected, totalMatching };
+	const affected = prepareTypedStatement<{ id: string }>(
+		db,
+		"UPDATE transcript_capture_jobs SET status = 'pending', attempts = 0, error = NULL, updated_at = ? WHERE status = 'quarantined' AND id IN (SELECT value FROM json_each(?)) RETURNING id",
+	).all(at, JSON.stringify(selected)).length;
+	return { affected, preview: [], totalMatching };
+}
 export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTransitionInput): number {
 	if (input.action === "recover") {
-		db.prepare(
-			"UPDATE transcript_capture_jobs SET status = 'pending', attempts = MAX(attempts - 1, 0), updated_at = ? WHERE status = 'processing'",
-		).run(input.at);
+		recoverInterruptedCaptures(db, input.at);
 		return settleCompletedUploads(db);
 	}
 	if (input.action === "settle") {

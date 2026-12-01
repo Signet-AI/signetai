@@ -11,6 +11,7 @@ import { DbOwnerCancelledError } from "./db-owner-client";
 import { dbOwnerEnqueueTranscriptCapture, dbOwnerCaptureTransition, getDbOwnerForAccessor } from "./db-owner-runtime";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-transcript-uploads";
 export { TranscriptCaptureBacklogFullError } from "./transcript-capture-owner";
+import { CRASH_MARKER_SQL, countQuarantinedCapturesInDb } from "./transcript-capture-owner";
 import { logger } from "./logger";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import { isNoiseSession } from "./session-noise";
@@ -27,7 +28,7 @@ import {
 	type TranscriptSourceFormat,
 } from "./transcript-jsonl";
 
-export type TranscriptCaptureJobStatus = "pending" | "processing" | "completed" | "failed" | "dead";
+export type TranscriptCaptureJobStatus = "pending" | "processing" | "completed" | "failed" | "dead" | "quarantined";
 
 export interface TranscriptCaptureJobInput {
 	readonly agentId: string;
@@ -329,7 +330,8 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 		if (!id) return;
 		db.prepare(
 			`UPDATE transcript_capture_jobs
-			 SET status = 'processing', attempts = attempts + 1, updated_at = ?, error = NULL
+			 SET status = 'processing', attempts = attempts + 1, updated_at = ?,
+			     error = CASE WHEN ${CRASH_MARKER_SQL} THEN error ELSE NULL END
 			 WHERE id = ? AND status IN ('pending', 'failed')`,
 		).run(nowIso(), id);
 		leased = {
@@ -756,6 +758,10 @@ export async function waitForPendingPromptCaptures(
 	}
 }
 
+export function nudgeTranscriptCaptureWorker(dbAccessor: DbAccessor): void {
+	activeCaptureWorkers.get(dbAccessor)?.nudge();
+}
+
 export function runTranscriptCaptureOnce(
 	dbAccessor: DbAccessor,
 	basePath: string,
@@ -922,6 +928,14 @@ export async function getTranscriptCaptureStatus(
 		},
 		{ siteToken: "db:transcript.capture.status" },
 	);
+}
+export async function countQuarantinedTranscriptCaptures(
+	dbAccessor: DbAccessor,
+	agentId?: string | null,
+): Promise<number> {
+	return await dbAccessor.withReadDbAsync(async (db) => countQuarantinedCapturesInDb(db, agentId ?? null), {
+		siteToken: "db:transcript.capture.quarantined",
+	});
 }
 export async function getTranscriptCaptureJobStatus(
 	dbAccessor: DbAccessor,
