@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor, WriteDb } from "./db-accessor";
 import { runWriteTxAsync } from "./db-accessor";
+import { DbOwnerCancelledError } from "./db-owner-client";
 import { dbOwnerEnqueueTranscriptCapture, dbOwnerCaptureTransition, getDbOwnerForAccessor } from "./db-owner-runtime";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-transcript-uploads";
 export { TranscriptCaptureBacklogFullError } from "./transcript-capture-owner";
@@ -583,6 +584,18 @@ async function settleFailures(dbAccessor: DbAccessor): Promise<void> {
 		failures.delete(id);
 	}
 }
+function interruptedBy(signal: AbortSignal | undefined, error: unknown): boolean {
+	if (!signal?.aborted) return false;
+	if (error === signal.reason || error instanceof DbOwnerCancelledError) return true;
+	return typeof error === "object" && error !== null && "name" in error && error.name === "AbortError";
+}
+async function releaseLease(dbAccessor: DbAccessor, job: TranscriptCaptureJobRow): Promise<void> {
+	await dbOwnerCaptureTransition(
+		await getDbOwnerForAccessor(dbAccessor),
+		{ action: "release", job: captureGeneration(job), at: nowIso() },
+		{ operation: "transcript-capture.release" },
+	);
+}
 async function markFailed(dbAccessor: DbAccessor, job: TranscriptCaptureJobRow, error: unknown): Promise<void> {
 	const failures = unsettledFailures.get(dbAccessor) ?? new Map();
 	unsettledFailures.set(dbAccessor, failures);
@@ -653,7 +666,10 @@ async function runTranscriptCaptureOnceInternal(
 			const result = await processTranscriptCaptureJob(dbAccessor, basePath, job, signal);
 			await markDone(dbAccessor, job, result);
 		} catch (error) {
-			if (signal?.aborted) return false;
+			if (interruptedBy(signal, error)) {
+				await releaseLease(dbAccessor, job);
+				return false;
+			}
 			await markFailed(dbAccessor, job, error);
 			if (error instanceof CanonicalTranscriptMismatchError) return true;
 			throw error;

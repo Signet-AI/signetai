@@ -713,7 +713,7 @@ describe("transcript capture worker", () => {
 		expect(stored.content).toBe(raw.slice(0, -1));
 	}, 60_000);
 
-	it("stops promptly during a large source capture and leaves the attempt for recovery", async () => {
+	it("stops promptly during a large source capture and returns the attempt to pending unconsumed", async () => {
 		const sourcePath = join(dir, "large-source.txt");
 		writeFileSync(sourcePath, `${"{x}\n".repeat(16 * 1024 * 1024)}User: tail\n`);
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
@@ -747,10 +747,112 @@ describe("transcript capture worker", () => {
 		}
 		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toEqual({
 			id,
-			status: "processing",
+			status: "pending",
 			error: null,
 		});
+		expect(
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT attempts FROM transcript_capture_jobs WHERE id = ?").get(id),
+			),
+		).toEqual({ attempts: 0 });
 	}, 60_000);
+
+	it("ten shutdowns and crashes mid-capture consume no attempt and a clean run stores the transcript once", async () => {
+		const sourcePath = join(dir, "restarted-source.txt");
+		const turns = Array.from(
+			{ length: 4 },
+			(_, index) => `User: restart question ${index}\nAssistant: answer ${index}`,
+		);
+		const raw = `${"{x}\n".repeat(8 * 1024 * 1024)}${turns.join("\n")}\n`;
+		writeFileSync(sourcePath, raw);
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: "restarted",
+			sessionId: "restarted",
+			project: null,
+			transcript: "",
+			transcriptPath: sourcePath,
+			basePath: dir,
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			endedAt: "2026-06-20T10:00:00.000Z",
+		});
+		if (!id) throw new Error("expected restarted capture job");
+		const row = () =>
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
+			) as { status: string; attempts: number; error: string | null };
+		const waitFor = async (status: string) => {
+			const deadline = Date.now() + 20_000;
+			while (row().status !== status) {
+				if (Date.now() > deadline) throw new Error(`capture never reached ${status}: ${JSON.stringify(row())}`);
+				await new Promise((resolve) => setTimeout(resolve, 5));
+			}
+		};
+		for (let cycle = 0; cycle < 10; cycle++) {
+			if (cycle % 2 === 1) {
+				getDbAccessor().withWriteTx((db) => {
+					db.prepare(
+						"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
+					).run(id);
+				});
+			}
+			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+			try {
+				await waitFor("processing");
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			} finally {
+				await worker.stop();
+			}
+			expect(row()).toEqual({ status: "pending", attempts: 0, error: null });
+		}
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			await waitFor("completed");
+		} finally {
+			await worker.stop();
+		}
+		expect(row()).toEqual({ status: "completed", attempts: 1, error: null });
+		const stored = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").all("restarted"),
+		) as Array<{ content: string }>;
+		expect(stored).toHaveLength(1);
+		expect(stored[0]?.content).toBe(raw.slice(0, -1));
+		const records = readFileSync(join(dir, "memory", "codex", "transcripts", "transcript.jsonl"), "utf8")
+			.split("\n")
+			.filter((line) => line.length > 0)
+			.map((line) => JSON.parse(line) as { session_key?: string; seq?: number; content?: string });
+		const session = records.filter((record) => record.session_key === "restarted");
+		expect(session.map((record) => record.seq)).toEqual(session.map((_, index) => index + 1));
+		for (let index = 0; index < turns.length; index++) {
+			expect(session.filter((record) => record.content?.includes(`restart question ${index}`))).toHaveLength(1);
+			expect(session.filter((record) => record.content === `answer ${index}`)).toHaveLength(1);
+		}
+	}, 180_000);
+
+	it("records a real failure that coincides with shutdown instead of swallowing it", async () => {
+		const id = "tcj_failure_during_shutdown";
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				`INSERT INTO transcript_capture_jobs (
+					id, agent_id, harness, session_key, session_id, project, transcript, raw_transcript,
+					transcript_path, source_identity, source_sha256, captured_at, summary_status, status, attempts,
+					max_attempts, created_at, updated_at
+				) VALUES (?, 'agent-a', 'codex', 'broken-live', 'broken-live', NULL, 'User: x', 'not json', NULL,
+					'live-turns:broken', ?, '2026-06-20T10:00:00.000Z', 'not_requested', 'pending', 0, 5,
+					'2026-06-20T10:00:00.000Z', '2026-06-20T10:00:00.000Z')`,
+			).run(id, "a".repeat(64));
+		});
+		const stopping = new AbortController();
+		stopping.abort();
+		await runTranscriptCaptureOnce(getDbAccessor(), dir, stopping.signal).catch(() => undefined);
+		const settled = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
+		) as { status: string; attempts: number; error: string | null };
+		expect(settled.status).toBe("failed");
+		expect(settled.attempts).toBe(1);
+		expect(settled.error).toContain("JSON");
+	});
 
 	it("recovery preserves durable outputs and provenance after a lease crashes before completion", async () => {
 		const capture = {
