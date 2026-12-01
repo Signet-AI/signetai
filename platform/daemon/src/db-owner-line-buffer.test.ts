@@ -45,7 +45,7 @@ test("DB owner framing receives a staged capture payload within its existing adm
 test("DB owner messages larger than one frame travel as bounded parts and reassemble exactly", () => {
 	const value = `${"a".repeat(DB_OWNER_FRAME_PART_CHARS - 1)}😀${"Σ".repeat(DB_OWNER_FRAME_PART_CHARS)}\u2028tail`;
 	const serialized = JSON.stringify({ type: "submit", value });
-	const frames = encodeDbOwnerMessage(serialized);
+	const frames = [...encodeDbOwnerMessage(serialized)];
 	expect(frames.length).toBeGreaterThan(2);
 	for (const frame of frames) expect(Buffer.byteLength(frame)).toBeLessThan(16 * 1024 * 1024);
 	const buffer = new DbOwnerLineBuffer();
@@ -59,11 +59,11 @@ test("DB owner messages larger than one frame travel as bounded parts and reasse
 });
 
 test("DB owner message encoding refuses messages over the assembled byte limit before writing", () => {
-	expect(encodeDbOwnerMessage('{"a":1}')).toEqual(['{"a":1}\n']);
+	expect([...encodeDbOwnerMessage('{"a":1}')]).toEqual(['{"a":1}\n']);
 	expect(() => encodeDbOwnerMessage("Σ".repeat(5), 9)).toThrow(
 		expect.objectContaining({ code: "DB_OWNER_FRAME_TOO_LARGE" }),
 	);
-	expect(encodeDbOwnerMessage("Σ".repeat(4), 9)).toEqual([`${"Σ".repeat(4)}\n`]);
+	expect([...encodeDbOwnerMessage("Σ".repeat(4), 9)]).toEqual([`${"Σ".repeat(4)}\n`]);
 });
 
 test("DB owner framing can discard oversized frames and messages, report their heads and keep reading", () => {

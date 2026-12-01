@@ -298,6 +298,75 @@ test(
 );
 
 test(
+	"A21 a partly uploaded declaration keeps its cap share and expires after two idle minutes",
+	() =>
+		withUpload(async (daemon, fixture) => {
+			const user = fixture.user("alice");
+			const input = (sessionKey: string) => ({
+				harness: "codex",
+				sessionKey,
+				totalBytes: 256 * 1024 * 1024 - 1,
+				sha256: "a".repeat(64),
+			});
+			const first = success(
+				await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", input("partial-first")),
+				"first declaration",
+			);
+			const id = text(first.uploadId);
+			const started = await append(daemon, user, id, 0, Buffer.alloc(1024 * 1024, 120));
+			assert.equal(started.status, 200);
+			await started.arrayBuffer();
+			const second = await request(
+				daemon.origin,
+				"/api/hooks/session-end/uploads",
+				user.connector,
+				"POST",
+				input("partial-second"),
+			);
+			assert.equal(second.status, 503);
+			assert.equal(record(second.body).reason, "busy");
+			await daemon.stop();
+			const path = join(daemon.workspace, "data/signet.db");
+			let db = new Database(path);
+			try {
+				db.prepare("UPDATE hook_transcript_uploads SET updated_at = datetime('now','-3 minutes') WHERE id = ?").run(id);
+			} finally {
+				db.close();
+			}
+			await daemon.start();
+			success(
+				await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", input("partial-second")),
+				"capacity recovered from the idle partial upload",
+			);
+			assert.equal((await request(daemon.origin, `/api/hooks/session-end/uploads/${id}`, user.connector)).status, 404);
+			const resumed = await append(daemon, user, id, 1024 * 1024, Buffer.alloc(65536, 120));
+			assert.equal(resumed.status, 404);
+			await resumed.arrayBuffer();
+			await daemon.stop();
+			db = new Database(path, { readonly: true });
+			try {
+				assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id = ?").get(id), {
+					count: 0,
+				});
+				assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE id = ?").get(id), {
+					count: 0,
+				});
+				assert.deepEqual(
+					db
+						.prepare(
+							"SELECT (SELECT reserved_bytes FROM source_import_capacity WHERE id = 1) AS capacity, (SELECT SUM(reserved_bytes) FROM hook_transcript_uploads) AS uploads",
+						)
+						.get(),
+					{ capacity: 256 * 1024 * 1024 - 1 + 4096 * 4096, uploads: 256 * 1024 * 1024 - 1 + 4096 * 4096 },
+				);
+			} finally {
+				db.close();
+			}
+		}),
+	180_000,
+);
+
+test(
 	"A21 hook upload cap is 256 MiB at declaration",
 	() =>
 		withUpload(async (daemon, fixture) => {

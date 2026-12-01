@@ -322,8 +322,20 @@ with that upload returns the original result, including after daemon restart.
 `queued: true` acknowledges capture admission, not completed processing; poll
 the capture receipt when completion matters.
 
-Unconsumed uploads expire after 24 hours without progress and are purged with
-their chunks. Consumption releases the reservation down to the staged bytes.
+A full snapshot of a session with finalized evidence is compared with that
+evidence before admission. A rewrite returns non-retryable
+`409 transcript_rewrite_on_closed_session`. A comparison that cannot start or
+stops returns retryable `503` with `transcript_capture_queue_full` or
+`transcript_capture_queue_deadline`; after the sealed upload is 15 minutes old it
+ends with non-retryable `409 transcript_comparison_unavailable` instead. A JSON
+record longer than 32 Mi characters returns non-retryable
+`413 transcript_record_too_large`. Terminal refusals discard the upload, release
+its reservation, and replay the same response. See
+[Organizations](/organization/) for limits.
+
+An upload that has not been delivered expires two minutes after its last
+declaration or chunk; a delivered but unconsumed upload expires after 24 hours.
+Both are purged with their chunks. Consumption releases the reservation down to the staged bytes.
 When capture completes, its job-completion transaction deletes the chunks and
 staging row and releases the remaining reservation. A small authority-bound
 receipt preserves replay for seven days after consumption, then expires in the
@@ -340,7 +352,9 @@ and the outbox retains the original reference rather than sending replacement
 bytes as the original evidence.
 
 Hook staging reserves the declared size plus 4 KiB per 64 KiB storage chunk.
-A principal can hold at most eight open uploads and four concurrent PATCHes.
+A principal can hold at most eight open uploads and four concurrent PATCHes, and
+its undelivered uploads together can reserve at most one 256 MiB snapshot plus
+chunk overhead.
 The global PATCH limit remains sixteen; a full pool returns `503 busy`.
 
 ### DELETE /api/hooks/session-end/uploads/:id

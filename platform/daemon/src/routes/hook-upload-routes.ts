@@ -1,10 +1,12 @@
 import { logger } from "../logger";
 import {
 	TranscriptBaseMismatchError,
+	TranscriptComparisonUnavailableError,
 	TranscriptRewriteOnClosedSessionError,
 	TranscriptSessionClosedError,
 } from "../transcript-capture-owner";
 import { DbOwnerError } from "../db-owner-client";
+import { TranscriptRecordTooLargeError } from "../canonical-transcript-stream";
 import { resolveDaemonAgentId } from "../agent-id";
 import type { Context, Hono } from "hono";
 import { jsonBody } from "../request-body";
@@ -32,8 +34,12 @@ export function isHookUploadCallerError(error: unknown): boolean {
 		(error instanceof DbOwnerError &&
 			(error.code === "transcript_base_mismatch" ||
 				error.code === "session_closed" ||
-				error.code === "transcript_rewrite_on_closed_session")) ||
+				error.code === "transcript_rewrite_on_closed_session" ||
+				error.code === "transcript_comparison_unavailable" ||
+				error.code === "transcript_record_too_large")) ||
 		error instanceof TranscriptBaseMismatchError ||
+		error instanceof TranscriptComparisonUnavailableError ||
+		error instanceof TranscriptRecordTooLargeError ||
 		error instanceof TranscriptSessionClosedError ||
 		error instanceof TranscriptRewriteOnClosedSessionError ||
 		error instanceof HookUploadMissing ||
@@ -64,6 +70,30 @@ export function hookUploadErrorResponse(c: Context, error: unknown): Response {
 			{
 				error: "Transcript rewrite on closed session",
 				reason: "transcript_rewrite_on_closed_session",
+				retryable: false,
+			},
+			409,
+		);
+	if (
+		error instanceof TranscriptRecordTooLargeError ||
+		(error instanceof DbOwnerError && error.code === "transcript_record_too_large")
+	)
+		return c.json(
+			{
+				error: "Transcript record too large to compare",
+				reason: "transcript_record_too_large",
+				retryable: false,
+			},
+			413,
+		);
+	if (
+		error instanceof TranscriptComparisonUnavailableError ||
+		(error instanceof DbOwnerError && error.code === "transcript_comparison_unavailable")
+	)
+		return c.json(
+			{
+				error: "Transcript comparison unavailable",
+				reason: "transcript_comparison_unavailable",
 				retryable: false,
 			},
 			409,

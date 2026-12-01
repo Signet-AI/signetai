@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
 	CanonicalTranscriptFingerprinter,
 	SnapshotCanonicalComparison,
+	TranscriptRecordTooLargeError,
 	type CanonicalTranscriptFingerprint,
 } from "./canonical-transcript-stream";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
@@ -35,21 +36,43 @@ import {
 
 export const HOOK_TRANSCRIPT_BYTES = 256 * 1024 * 1024;
 export const HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES = 4096;
-const UNSTARTED_IDLE_SECONDS = 120;
-const UNSTARTED_RESERVATION_BYTES =
+const UNSEALED_IDLE_SECONDS = 120;
+const UNSEALED_RESERVATION_BYTES =
 	HOOK_TRANSCRIPT_BYTES +
 	Math.ceil(HOOK_TRANSCRIPT_BYTES / TRANSCRIPT_CHUNK_BYTES) * HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES;
-async function expireUnstartedUploads(): Promise<void> {
+const IDLE_UPLOAD_SQL = `(updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND updated_at <= datetime('now','-${UNSEALED_IDLE_SECONDS} seconds')))`;
+const RELEASE_UNRECEIVED_SQL = `reserved_bytes = MIN(reserved_bytes, upload_offset + ((upload_offset + ${TRANSCRIPT_CHUNK_BYTES} - 1) / ${TRANSCRIPT_CHUNK_BYTES}) * ${HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES})`;
+async function expireIdleUploads(principal?: string): Promise<void> {
 	await dbOwnerTransaction(
 		[
 			{
 				sql: "DELETE FROM hook_transcript_uploads WHERE id IN (SELECT id FROM hook_transcript_uploads WHERE storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now',?) ORDER BY updated_at,id LIMIT 256)",
-				params: [`-${UNSTARTED_IDLE_SECONDS} seconds`],
+				params: [`-${UNSEALED_IDLE_SECONDS} seconds`],
+				result: "run",
+			},
+			{
+				sql: `UPDATE hook_transcript_uploads SET storage_state = 'purging', upload_generation = upload_generation + 1, ${RELEASE_UNRECEIVED_SQL} WHERE id IN (SELECT id FROM hook_transcript_uploads WHERE storage_state = 'uploading' AND upload_offset > 0 AND updated_at <= datetime('now',?) ORDER BY updated_at,id LIMIT 256)`,
+				params: [`-${UNSEALED_IDLE_SECONDS} seconds`],
 				result: "run",
 			},
 		],
 		write,
 	);
+	if (principal === undefined) return;
+	const rows = await dbOwnerQuery<HookUploadRow[]>(
+		{
+			sql: "SELECT *, 1 AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND storage_state = 'purging' ORDER BY updated_at,id LIMIT 8",
+			params: [principal],
+			result: "all",
+			readonly: true,
+		},
+		read,
+	);
+	const deadline = Date.now() + 5000;
+	for (const row of rows) {
+		if (Date.now() >= deadline) return;
+		await purge(row, () => Date.now() < deadline);
+	}
 }
 export class HookUploadMissing extends Error {}
 export class HookUploadChecksumMismatch extends Error {}
@@ -130,7 +153,7 @@ async function metadata(scope: HookUploadScope): Promise<HookUploadRow> {
 	const filter = stagedScopeFilter(scope, "");
 	const row = await dbOwnerQuery<HookUploadRow>(
 		{
-			sql: `SELECT *, (updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now','-120 seconds'))) AS expired FROM hook_transcript_uploads WHERE ${filter.sql}`,
+			sql: `SELECT *, ${IDLE_UPLOAD_SQL} AS expired FROM hook_transcript_uploads WHERE ${filter.sql}`,
 			params: filter.params,
 			result: "get",
 			readonly: true,
@@ -226,7 +249,7 @@ async function beginPurge(scope: HookUploadScope): Promise<void> {
 	await dbOwnerTransaction(
 		[
 			{
-				sql: `UPDATE hook_transcript_uploads SET storage_state = 'purging', upload_generation = upload_generation + 1 WHERE ${filter.sql} AND storage_state NOT IN ('purging','purged') AND (updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now','-120 seconds')))`,
+				sql: `UPDATE hook_transcript_uploads SET storage_state = 'purging', upload_generation = upload_generation + 1, ${RELEASE_UNRECEIVED_SQL} WHERE ${filter.sql} AND storage_state NOT IN ('purging','purged') AND ${IDLE_UPLOAD_SQL}`,
 				params: filter.params,
 				result: "run",
 			},
@@ -314,7 +337,7 @@ async function purge(row: HookUploadRow, active: () => boolean): Promise<void> {
 }
 export async function purgeExpiredHookUploads(options: { readonly idleTtlMs?: number } = {}): Promise<void> {
 	const deadline = Date.now() + 5000;
-	await expireUnstartedUploads();
+	await expireIdleUploads();
 	await dbOwnerCaptureTransition(
 		await getDbOwner(),
 		{
@@ -349,12 +372,13 @@ export async function purgeExpiredHookUploads(options: { readonly idleTtlMs?: nu
 }
 type SnapshotComparison = NonNullable<CaptureEnqueueInput["comparison"]>;
 interface ComparisonHead {
-	readonly upload_id: string;
-	readonly generation: number;
-	readonly ever_finalized: number;
-	readonly closed: number;
-	readonly principal_id: string;
-	readonly harness: string;
+	readonly upload_id: string | null;
+	readonly generation: number | null;
+	readonly ever_finalized: number | null;
+	readonly closed: number | null;
+	readonly principal_id: string | null;
+	readonly harness: string | null;
+	readonly completed: number;
 }
 interface StoredEvidence {
 	readonly content_hash: string | null;
@@ -362,12 +386,23 @@ interface StoredEvidence {
 }
 const COMPARISON_SLICE_BYTES = 64 * 1024;
 const STORED_PAGE_BYTES = 384 * 1024;
-const COMPARISON_BASE_DEADLINE_MS = 30_000;
-const COMPARISON_DEADLINE_MS_PER_MIB = 250;
+const COMPARISON_STALL_MS = 30_000;
+const COMPARISON_RUNNING_LIMIT = 2;
+const COMPARISON_QUEUE_LIMIT = 8;
+const COMPARISON_PRINCIPAL_LIMIT = 4;
+const SEALED_COMPARISON_TTL_MS = 15 * 60_000;
+interface ComparisonTicket {
+	readonly start: () => void;
+	readonly reject: (error: unknown) => void;
+}
 const snapshotComparisons = new Map<string, Promise<SnapshotComparison>>();
 const comparisonControllers = new Set<AbortController>();
+const comparisonQueue: ComparisonTicket[] = [];
+const comparisonPrincipals = new Map<string, number>();
+let comparisonsRunning = 0;
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 const comparisonDeadline = () => new TranscriptCapturePressureError("transcript_capture_queue_deadline");
+const comparisonQueueFull = () => new TranscriptCapturePressureError("transcript_capture_queue_full");
 const uploadWorkShutdown = new AbortController();
 export function hookUploadWorkSignal(timeoutMs: number): AbortSignal {
 	return AbortSignal.any([AbortSignal.timeout(timeoutMs), uploadWorkShutdown.signal]);
@@ -375,6 +410,49 @@ export function hookUploadWorkSignal(timeoutMs: number): AbortSignal {
 export function abortHookUploadWork(): void {
 	if (!uploadWorkShutdown.signal.aborted) uploadWorkShutdown.abort(comparisonDeadline());
 	for (const controller of comparisonControllers) controller.abort(comparisonDeadline());
+	for (const ticket of comparisonQueue.splice(0)) ticket.reject(comparisonDeadline());
+}
+function leaveComparisonPrincipal(principal: string): void {
+	const remaining = (comparisonPrincipals.get(principal) ?? 1) - 1;
+	if (remaining > 0) comparisonPrincipals.set(principal, remaining);
+	else comparisonPrincipals.delete(principal);
+}
+function startQueuedComparisons(): void {
+	while (comparisonsRunning < COMPARISON_RUNNING_LIMIT) {
+		const next = comparisonQueue.shift();
+		if (!next) return;
+		comparisonsRunning++;
+		next.start();
+	}
+}
+function admitComparison(principal: string): Promise<() => void> {
+	if (uploadWorkShutdown.signal.aborted) return Promise.reject(comparisonDeadline());
+	const held = comparisonPrincipals.get(principal) ?? 0;
+	if (
+		held >= COMPARISON_PRINCIPAL_LIMIT ||
+		(comparisonsRunning >= COMPARISON_RUNNING_LIMIT && comparisonQueue.length >= COMPARISON_QUEUE_LIMIT)
+	)
+		return Promise.reject(comparisonQueueFull());
+	comparisonPrincipals.set(principal, held + 1);
+	return new Promise((resolve, reject) => {
+		comparisonQueue.push({
+			start: () => {
+				let released = false;
+				resolve(() => {
+					if (released) return;
+					released = true;
+					comparisonsRunning--;
+					leaveComparisonPrincipal(principal);
+					startQueuedComparisons();
+				});
+			},
+			reject: (error) => {
+				leaveComparisonPrincipal(principal);
+				reject(error);
+			},
+		});
+		startQueuedComparisons();
+	});
 }
 function waitForComparison(pending: Promise<SnapshotComparison>, signal: AbortSignal): Promise<SnapshotComparison> {
 	signal.throwIfAborted();
@@ -410,8 +488,10 @@ async function storedFingerprint(
 	scope: HookUploadScope,
 	evidence: StoredEvidence | null,
 	signal: AbortSignal,
-): Promise<CanonicalTranscriptFingerprint> {
+	progress: () => void,
+): Promise<{ readonly fingerprint: CanonicalTranscriptFingerprint; readonly sha256: string }> {
 	const fingerprint = new CanonicalTranscriptFingerprinter();
+	const content = createHash("sha256");
 	for (let offset = 0; evidence && offset < evidence.bytes; offset += STORED_PAGE_BYTES) {
 		signal.throwIfAborted();
 		const page = await dbOwnerQuery<{ page: string; content_hash: string | null } | undefined>(
@@ -424,29 +504,38 @@ async function storedFingerprint(
 			{ ...read, signal },
 		);
 		if (!page || page.content_hash !== evidence.content_hash) throw comparisonDeadline();
-		fingerprint.write(Buffer.from(page.page, "hex"));
+		const bytes = Buffer.from(page.page, "hex");
+		content.update(bytes);
+		fingerprint.write(bytes);
+		progress();
 		await yieldToEventLoop();
 	}
-	return fingerprint.end();
+	return { fingerprint: fingerprint.end(), sha256: content.digest("hex") };
 }
 async function compareHookSnapshot(
 	scope: HookUploadScope,
 	row: HookUploadRow,
 	head: ComparisonHead,
 ): Promise<SnapshotComparison> {
+	const release = await admitComparison(scope.principalId);
 	const uploadSize = row.upload_size ?? 0;
 	const controller = new AbortController();
 	const signal = controller.signal;
-	const timer = setTimeout(
-		() => controller.abort(comparisonDeadline()),
-		COMPARISON_BASE_DEADLINE_MS + Math.ceil(uploadSize / (1024 * 1024)) * COMPARISON_DEADLINE_MS_PER_MIB,
-	);
+	let progressed = Date.now();
+	const progress = () => {
+		progressed = Date.now();
+	};
+	const watchdog = setInterval(() => {
+		if (Date.now() - progressed > COMPARISON_STALL_MS) controller.abort(comparisonDeadline());
+	}, 1000);
 	comparisonControllers.add(controller);
 	if (uploadWorkShutdown.signal.aborted) controller.abort(comparisonDeadline());
 	try {
 		signal.throwIfAborted();
 		const evidence = await storedEvidence(scope, signal);
-		const comparison = new SnapshotCanonicalComparison(scope.harness, await storedFingerprint(scope, evidence, signal));
+		progress();
+		const stored = await storedFingerprint(scope, evidence, signal, progress);
+		const comparison = new SnapshotCanonicalComparison(scope.harness, stored.fingerprint);
 		for (let offset = 0; offset < uploadSize; ) {
 			signal.throwIfAborted();
 			const bytes = await hookUploadStaging.read(
@@ -454,9 +543,11 @@ async function compareHookSnapshot(
 				offset,
 				Math.min(TRANSCRIPT_READ_BYTES, uploadSize - offset),
 			);
+			progress();
 			if (!bytes.length) throw new Error("source evidence truncated");
 			for (let slice = 0; slice < bytes.length; slice += COMPARISON_SLICE_BYTES) {
 				comparison.write(bytes.subarray(slice, slice + COMPARISON_SLICE_BYTES));
+				progress();
 				await yieldToEventLoop();
 				signal.throwIfAborted();
 			}
@@ -467,19 +558,32 @@ async function compareHookSnapshot(
 		const after = await storedEvidence(scope, signal);
 		if (after?.content_hash !== evidence?.content_hash || after?.bytes !== evidence?.bytes) throw comparisonDeadline();
 		return {
-			headUploadId: head.upload_id,
-			headGeneration: head.generation,
-			prefixSha256: evidence?.content_hash ?? null,
+			headUploadId: head.upload_id ?? "",
+			headGeneration: head.generation ?? 0,
+			prefixSha256: evidence ? (evidence.content_hash ?? stored.sha256) : null,
 			prefixBytes: evidence?.bytes ?? 0,
 			result: extendsEvidence ? "extends" : "rewrite",
 		};
 	} catch (error) {
 		if (signal.aborted) throw signal.reason;
+		if (error instanceof TranscriptRecordTooLargeError)
+			return {
+				headUploadId: head.upload_id ?? "",
+				headGeneration: head.generation ?? 0,
+				prefixSha256: null,
+				prefixBytes: 0,
+				result: "record_too_large",
+			};
 		throw error;
 	} finally {
-		clearTimeout(timer);
+		clearInterval(watchdog);
 		comparisonControllers.delete(controller);
+		release();
 	}
+}
+function sealedComparisonExpired(row: HookUploadRow): boolean {
+	const updated = Date.parse(`${row.updated_at.replace(" ", "T")}Z`);
+	return Number.isFinite(updated) && Date.now() - updated > SEALED_COMPARISON_TTL_MS;
 }
 export async function prepareHookSnapshotComparison(
 	scope: HookUploadScope,
@@ -489,8 +593,8 @@ export async function prepareHookSnapshotComparison(
 	if (row.storage_state !== "sealed" || row.base_offset > 0) return null;
 	const head = await dbOwnerQuery<ComparisonHead | undefined>(
 		{
-			sql: "SELECT upload_id,generation,ever_finalized,closed,principal_id,harness FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?",
-			params: [scope.agentId, scope.sessionKey],
+			sql: "SELECT h.upload_id,h.generation,h.ever_finalized,h.closed,h.principal_id,h.harness,EXISTS (SELECT 1 FROM session_transcripts t WHERE t.agent_id = ? AND t.session_key = ? AND t.completed_at IS NOT NULL) AS completed FROM (SELECT 1) LEFT JOIN hook_transcript_heads h ON h.agent_id = ? AND h.session_key = ?",
+			params: [scope.agentId, scope.sessionKey, scope.agentId, scope.sessionKey],
 			result: "get",
 			readonly: true,
 		},
@@ -498,9 +602,8 @@ export async function prepareHookSnapshotComparison(
 	);
 	if (
 		!head ||
-		(!head.ever_finalized && !head.closed) ||
-		head.principal_id !== scope.principalId ||
-		head.harness !== scope.harness
+		(!head.ever_finalized && !head.closed && !head.completed) ||
+		(head.upload_id !== null && (head.principal_id !== scope.principalId || head.harness !== scope.harness))
 	)
 		return null;
 	const key = JSON.stringify([scope.agentId, scope.fileId, row.upload_generation, head.upload_id, head.generation]);
@@ -510,7 +613,24 @@ export async function prepareHookSnapshotComparison(
 		pending = started.finally(() => snapshotComparisons.delete(key));
 		snapshotComparisons.set(key, pending);
 	}
-	return signal ? await waitForComparison(pending, signal) : await pending;
+	try {
+		return signal ? await waitForComparison(pending, signal) : await pending;
+	} catch (error) {
+		if (
+			!(error instanceof TranscriptCapturePressureError) ||
+			uploadWorkShutdown.signal.aborted ||
+			signal?.aborted ||
+			!sealedComparisonExpired(row)
+		)
+			throw error;
+		return {
+			headUploadId: head.upload_id ?? "",
+			headGeneration: head.generation ?? 0,
+			prefixSha256: null,
+			prefixBytes: 0,
+			result: "unavailable",
+		};
+	}
 }
 export async function cleanupRejectedHookSnapshot(scope: HookUploadScope): Promise<void> {
 	const filter = stagedScopeFilter(scope, "");
@@ -545,7 +665,7 @@ export async function getHookUploadForSessionEnd(principal: Principal, id: strin
  COALESCE(r.credential_kind,u.credential_kind) AS credential_kind,COALESCE(r.credential_id,u.credential_id) AS credential_id,
  COALESCE(r.harness,u.harness) AS harness,COALESCE(r.session_key,u.session_key) AS session_key,COALESCE(r.sha256,u.sha256) AS sha256,
  COALESCE(r.result_json,u.result_json) AS result_json,u.upload_generation,u.upload_offset,u.upload_size,u.upload_digest,u.storage_state,u.content_hash,u.updated_at,u.boundary,u.base_offset,u.base_sha256,u.snapshot_generation,u.snapshot_size,u.snapshot_sha256,
- CASE WHEN r.id IS NOT NULL THEN r.consumed_at <= datetime('now','-7 days') ELSE (u.updated_at <= datetime('now','-24 hours') OR (u.storage_state = 'uploading' AND u.upload_offset = 0 AND u.updated_at <= datetime('now','-120 seconds'))) END AS expired
+ CASE WHEN r.id IS NOT NULL THEN r.consumed_at <= datetime('now','-7 days') ELSE (u.updated_at <= datetime('now','-24 hours') OR (u.storage_state = 'uploading' AND u.updated_at <= datetime('now','-${UNSEALED_IDLE_SECONDS} seconds'))) END AS expired
  FROM (SELECT ? AS id) target LEFT JOIN hook_transcript_receipts r ON r.id = target.id LEFT JOIN hook_transcript_uploads u ON u.id = target.id
  WHERE (r.id IS NOT NULL OR u.id IS NOT NULL) AND COALESCE(r.principal_id,u.principal_id) = ? AND COALESCE(r.credential_kind,u.credential_kind) = ? AND COALESCE(r.credential_id,u.credential_id) = ?`,
 			params: [id, principalId(principal), principal.credential.kind, principal.credential.id],
@@ -569,7 +689,7 @@ export async function getHookUploadForSessionEnd(principal: Principal, id: strin
 export async function getHookUpload(principal: Principal, id: string): Promise<HookUploadRow> {
 	const row = await dbOwnerQuery<HookUploadRow>(
 		{
-			sql: "SELECT *, (updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now','-120 seconds'))) AS expired FROM hook_transcript_uploads WHERE id = ? AND principal_id = ? AND credential_kind = ? AND credential_id = ?",
+			sql: `SELECT *, ${IDLE_UPLOAD_SQL} AS expired FROM hook_transcript_uploads WHERE id = ? AND principal_id = ? AND credential_kind = ? AND credential_id = ?`,
 			params: [id, principalId(principal), principal.credential.kind, principal.credential.id],
 			result: "get",
 			readonly: true,
@@ -688,7 +808,7 @@ export async function createHookUpload(
 	);
 	const existing = await dbOwnerQuery<HookUploadRow>(
 		{
-			sql: "SELECT *, (updated_at <= datetime('now','-24 hours') OR (storage_state = 'uploading' AND upload_offset = 0 AND updated_at <= datetime('now','-120 seconds'))) AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND agent_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND (storage_state <> 'consumed' OR EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id))",
+			sql: `SELECT *, ${IDLE_UPLOAD_SQL} AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND agent_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND (storage_state <> 'consumed' OR EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id))`,
 			params: [
 				principalId(principal),
 				agentId,
@@ -714,12 +834,12 @@ export async function createHookUpload(
 			await hookUploadStaging.begin({ ...hookUploadScope(row), generation: row.upload_generation }, input.totalBytes);
 		return getHookUpload(principal, row.id);
 	}
-	await expireUnstartedUploads();
+	await expireIdleUploads(principalId(principal));
 	const id = crypto.randomUUID();
 	await dbOwnerTransaction(
 		[
 			{
-				sql: "INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,boundary,base_offset,base_sha256) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND (storage_state IN ('uploading','sealed','purging') OR (storage_state = 'consumed' AND reserved_bytes > 0)) LIMIT 8)) < 8 AND (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE (storage_state IN ('uploading','sealed','purging') OR (storage_state = 'consumed' AND reserved_bytes > 0)) LIMIT 256)) < 256 AND (SELECT COALESCE(SUM(CASE WHEN upload_size IS NULL THEN ? ELSE reserved_bytes END),0) FROM hook_transcript_uploads WHERE principal_id = ? AND storage_state = 'uploading' AND upload_offset = 0) + ? <= ? ON CONFLICT DO NOTHING",
+				sql: "INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,boundary,base_offset,base_sha256) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND (storage_state IN ('uploading','sealed','purging') OR (storage_state = 'consumed' AND reserved_bytes > 0)) LIMIT 8)) < 8 AND (SELECT COUNT(*) FROM (SELECT id FROM hook_transcript_uploads WHERE (storage_state IN ('uploading','sealed','purging') OR (storage_state = 'consumed' AND reserved_bytes > 0)) LIMIT 256)) < 256 AND (SELECT COALESCE(SUM(CASE WHEN upload_size IS NULL THEN ? ELSE reserved_bytes END),0) FROM hook_transcript_uploads WHERE principal_id = ? AND storage_state IN ('uploading','purging')) + ? <= ? ON CONFLICT DO NOTHING",
 				params: [
 					id,
 					agentId,
@@ -733,11 +853,11 @@ export async function createHookUpload(
 					baseOffset,
 					baseSha256,
 					principalId(principal),
-					UNSTARTED_RESERVATION_BYTES,
+					UNSEALED_RESERVATION_BYTES,
 					principalId(principal),
 					input.totalBytes +
 						Math.ceil(input.totalBytes / TRANSCRIPT_CHUNK_BYTES) * HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES,
-					UNSTARTED_RESERVATION_BYTES,
+					UNSEALED_RESERVATION_BYTES,
 				],
 				result: "run",
 			},

@@ -26,6 +26,14 @@ const WHITESPACE = /\s/;
 const FENCE_WHITESPACE = /[ \t\r\n]*/y;
 const FENCE_NAMES = ["signet-memory-context", "signet-memory", "memory-context"] as const;
 const SPECULATION_CHARS = 4096;
+export const SNAPSHOT_RECORD_MAX_CHARS = 32 * 1024 * 1024;
+
+export class TranscriptRecordTooLargeError extends Error {
+	readonly code = "transcript_record_too_large";
+	constructor() {
+		super(`Transcript record exceeds ${SNAPSHOT_RECORD_MAX_CHARS} characters`);
+	}
+}
 
 class PrefixHash {
 	private constructor(
@@ -69,7 +77,10 @@ interface TurnBranch {
 	role: TurnRole;
 }
 
-interface MatchBranch extends TurnBranch {
+interface MatchBranch {
+	sink: PrefixHash | null;
+	open: boolean;
+	role: TurnRole;
 	phase: "word" | "gap" | "content" | "dead";
 	word: string;
 	index: number;
@@ -81,13 +92,21 @@ function cloneBranch<T extends TurnBranch>(branch: T): T {
 	return { ...branch, sink: branch.sink.clone() };
 }
 
+function cloneMatch(branch: MatchBranch): MatchBranch {
+	return { ...branch, sink: branch.sink?.clone() ?? null };
+}
+
 function emitContent(branch: TurnBranch, text: string): void {
+	emitInto(branch.sink, branch, text);
+}
+
+function emitInto(sink: PrefixHash, state: { open: boolean; readonly role: TurnRole }, text: string): void {
 	if (!text) return;
-	if (!branch.open) {
-		branch.sink.update(TURN_OPEN[branch.role]);
-		branch.open = true;
+	if (!state.open) {
+		sink.update(TURN_OPEN[state.role]);
+		state.open = true;
 	}
-	branch.sink.update(text.replace(ESCAPED, (character) => `\ue002${character}`));
+	sink.update(text.replace(ESCAPED, (character) => `\ue002${character}`));
 }
 
 class TurnHasher implements TextStage {
@@ -115,7 +134,7 @@ class TurnHasher implements TextStage {
 			this.hasTurn,
 			this.pendingCr,
 			this.unmatched ? cloneBranch(this.unmatched) : null,
-			this.matched ? cloneBranch(this.matched) : null,
+			this.matched ? cloneMatch(this.matched) : null,
 			this.expected,
 		);
 	}
@@ -154,21 +173,28 @@ class TurnHasher implements TextStage {
 	}
 	private feedLine(segment: string): void {
 		if (!this.unmatched) {
-			const unmatched = cloneBranch(this.committed);
+			const first = segment.charAt(0);
+			const lead = first.charCodeAt(0) < 128 ? first.toLowerCase() : first;
+			const roleLine = lead === "u" || lead === "h" || lead === "a";
+			const unmatched = roleLine ? cloneBranch(this.committed) : { ...this.committed };
 			if (this.hasTurn) emitContent(unmatched, "\n");
 			else {
 				unmatched.open = false;
 				unmatched.role = "unknown";
 			}
 			this.unmatched = unmatched;
-			this.matched = {
-				...cloneBranch(this.committed),
-				phase: "word",
-				word: "",
-				index: 0,
-				first: true,
-				previousOpen: this.committed.open,
-			};
+			this.matched = roleLine
+				? {
+						sink: null,
+						open: this.committed.open,
+						role: this.committed.role,
+						phase: "word",
+						word: "",
+						index: 0,
+						first: true,
+						previousOpen: this.committed.open,
+					}
+				: null;
 		}
 		emitContent(this.unmatched, segment);
 		const matched = this.matched;
@@ -191,6 +217,7 @@ class TurnHasher implements TextStage {
 				if (matched.phase === "word" && matched.index === matched.word.length) matched.phase = "gap";
 			} else if (character === ":") {
 				matched.phase = "content";
+				matched.sink = this.committed.sink.clone();
 				if (matched.previousOpen) matched.sink.update(TURN_END);
 				matched.open = false;
 			} else if (!WHITESPACE.test(character)) matched.phase = "dead";
@@ -210,7 +237,7 @@ class TurnHasher implements TextStage {
 			matched.first = false;
 			if (content.startsWith(" ")) content = content.slice(1);
 		}
-		emitContent(matched, content);
+		if (matched.sink) emitInto(matched.sink, matched, content);
 	}
 	private endLine(): void {
 		if (!this.unmatched) {
@@ -221,8 +248,10 @@ class TurnHasher implements TextStage {
 	}
 	private finishLine(): void {
 		const matched = this.matched;
-		const chosen = matched?.phase === "content" ? matched : this.unmatched;
-		if (chosen) this.committed = { sink: chosen.sink, open: chosen.open, role: chosen.role };
+		if (matched?.phase === "content" && matched.sink)
+			this.committed = { sink: matched.sink, open: matched.open, role: matched.role };
+		else if (this.unmatched)
+			this.committed = { sink: this.unmatched.sink, open: this.unmatched.open, role: this.unmatched.role };
 		this.hasTurn = true;
 		this.unmatched = null;
 		this.matched = null;
@@ -512,6 +541,7 @@ export class SnapshotCanonicalComparison {
 	private segment(text: string, start: number, stop: number): void {
 		if (start >= stop) return;
 		if (this.lineState === "json") {
+			if (this.line.length + stop - start > SNAPSHOT_RECORD_MAX_CHARS) throw new TranscriptRecordTooLargeError();
 			this.line += text.slice(start, stop);
 			return;
 		}
@@ -521,6 +551,7 @@ export class SnapshotCanonicalComparison {
 		const match = visible.exec(text);
 		if (!match || match.index >= stop) return;
 		if (text.charAt(match.index) === "{") {
+			if (stop - match.index > SNAPSHOT_RECORD_MAX_CHARS) throw new TranscriptRecordTooLargeError();
 			this.lineState = "json";
 			this.line = text.slice(match.index, stop);
 		} else this.lineState = "text";

@@ -179,3 +179,60 @@ test("A21 captures a 100 MiB local transcript path without replacing the DB owne
 		await daemon.dispose();
 	}
 }, 600_000);
+
+test("A21 a capture attempt whose DB owner dies mid-job is settled rather than left processing", async () => {
+	const daemon = await OrgDaemon.create(async (created) => {
+		const config = join(created.workspace, "agent.yaml");
+		await writeFile(config, (await readFile(config, "utf8")).replace("auth:\n  mode: team", "auth:\n  mode: local"));
+	});
+	try {
+		const sessionKey = "owner-death-capture",
+			transcriptPath = join(daemon.root, "owner-death.txt");
+		const block = `User: ${"x".repeat(1000)}\nAssistant: ok\n`.repeat(1024);
+		const file = await open(transcriptPath, "w");
+		try {
+			for (let written = 0; written < 100 * 1024 * 1024; written += Buffer.byteLength(block)) await file.write(block);
+			await file.write("User: LASTOWNERDEATHTURN\n");
+		} finally {
+			await file.close();
+		}
+		const owner = async () => record(record((await request(daemon.origin, "/health")).body).dbOwner);
+		const before = await owner();
+		const ended = success(
+			await request(daemon.origin, "/api/hooks/session-end", {}, "POST", {
+				harness: "codex",
+				sessionKey,
+				transcriptPath,
+				reason: "session_shutdown",
+			}),
+			"owner death session end",
+		);
+		const job = text(ended.transcriptCaptureJobId);
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			const attempt = () =>
+				record(db.prepare("SELECT status, attempts FROM transcript_capture_jobs WHERE id = ?").get(job));
+			await until(async () => attempt().status === "processing", "capture processing", 60_000);
+			const leased = Number(attempt().attempts);
+			await Bun.spawn(["kill", "-KILL", String(before.pid)]).exited;
+			const killed = performance.now();
+			await until(
+				async () => attempt().status !== "processing" || Number(attempt().attempts) > leased,
+				"retired capture attempt settled",
+				60_000,
+			);
+			console.log("retired capture attempt settled ms", Math.round(performance.now() - killed));
+		} finally {
+			db.close();
+		}
+	} catch (error) {
+		const diagnostic = `${daemon.stdout}\n${daemon.stderr}`
+			.split("\n")
+			.filter((line) => /Error|Transcript|transcript|DB owner|drain/.test(line))
+			.slice(-40)
+			.join("\n");
+		throw new Error(`${error instanceof Error ? error.message : String(error)}\n${diagnostic}`, { cause: error });
+	} finally {
+		await daemon.dispose();
+	}
+}, 600_000);

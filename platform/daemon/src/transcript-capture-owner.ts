@@ -5,6 +5,7 @@ import { prepareTypedStatement } from "./db-accessor";
 import { markSessionTranscriptCompletedInTx, admitSessionTranscriptInDb } from "./session-transcripts";
 import type { TranscriptCaptureJobInput } from "./transcript-capture-worker";
 import { stagedScopeFilter } from "./staged-upload-owner";
+import { TranscriptRecordTooLargeError } from "./canonical-transcript-stream";
 export interface CaptureEnqueueInput {
 	readonly input: TranscriptCaptureJobInput;
 	readonly source: { readonly path: string; readonly sizeBytes: number; readonly mtimeMs: number } | null;
@@ -22,7 +23,7 @@ export interface CaptureEnqueueInput {
 		readonly headGeneration: number;
 		readonly prefixSha256: string | null;
 		readonly prefixBytes: number;
-		readonly result: "extends" | "rewrite";
+		readonly result: "extends" | "rewrite" | "unavailable" | "record_too_large";
 	} | null;
 }
 const MAX_INLINE_CAPTURE_BYTES = 4 * 1024 * 1024;
@@ -177,10 +178,18 @@ export class TranscriptRewriteOnClosedSessionError extends Error {
 		super("Transcript rewrite on closed session");
 	}
 }
+export class TranscriptComparisonUnavailableError extends Error {
+	readonly code = "transcript_comparison_unavailable";
+	constructor() {
+		super("Transcript comparison unavailable");
+	}
+}
 const REJECTED_SNAPSHOT_REASONS = [
 	[TranscriptSessionClosedError, "session_closed"],
 	[TranscriptBaseMismatchError, "transcript_base_mismatch"],
 	[TranscriptRewriteOnClosedSessionError, "transcript_rewrite_on_closed_session"],
+	[TranscriptComparisonUnavailableError, "transcript_comparison_unavailable"],
+	[TranscriptRecordTooLargeError, "transcript_record_too_large"],
 ] as const;
 export function rejectedSnapshotReason(error: unknown): string | null {
 	return REJECTED_SNAPSHOT_REASONS.find(([type]) => error instanceof type)?.[1] ?? null;
@@ -207,6 +216,25 @@ export function extendsHookHead(
 ): boolean {
 	if (!head || baseOffset <= 0) return false;
 	return head.size_bytes === baseOffset && head.sha256 === baseSha256;
+}
+function storedEvidenceHash(db: WriteDb, agentId: string, sessionKey: string): string | null {
+	const evidence = prepareTypedStatement<{ content_hash: string | null }>(
+		db,
+		"SELECT content_hash FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+	).get(agentId, sessionKey);
+	if (!evidence) return null;
+	if (evidence.content_hash !== null) return evidence.content_hash;
+	const stored = prepareTypedStatement<{ content: string }>(
+		db,
+		"SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+	).get(agentId, sessionKey);
+	const sha256 = createHash("sha256")
+		.update(stored?.content ?? "")
+		.digest("hex");
+	db.prepare(
+		"UPDATE session_transcripts SET content_hash = ? WHERE agent_id = ? AND session_key = ? AND content_hash IS NULL",
+	).run(sha256, agentId, sessionKey);
+	return sha256;
 }
 function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): CaptureEnqueueInput {
 	const scope = prepared.input.upload;
@@ -286,15 +314,14 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 	};
 	const copyChunks = (id: string, generation: number, size: number) =>
 		readChunks(id, generation, size, (bytes) => hash.update(bytes));
-	if ((closed || head?.ever_finalized) && head && row.base_offset === 0) {
+	if ((closed || head?.ever_finalized) && row.base_offset === 0) {
 		const proof = prepared.comparison;
-		if (!proof || proof.headUploadId !== head.upload_id || proof.headGeneration !== head.generation)
+		if (proof?.result === "unavailable") throw new TranscriptComparisonUnavailableError();
+		if (proof?.result === "record_too_large") throw new TranscriptRecordTooLargeError();
+		if (!proof || proof.headUploadId !== (head?.upload_id ?? "") || proof.headGeneration !== (head?.generation ?? 0))
 			throw new TranscriptBaseMismatchError();
-		const evidence = prepareTypedStatement<{ content_hash: string | null }>(
-			db,
-			"SELECT content_hash FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-		).get(scope.agentId, scope.sessionKey);
-		if ((evidence?.content_hash ?? null) !== proof.prefixSha256) throw new TranscriptBaseMismatchError();
+		if (storedEvidenceHash(db, scope.agentId, scope.sessionKey) !== proof.prefixSha256)
+			throw new TranscriptBaseMismatchError();
 		if (proof.result !== "extends") throw new TranscriptRewriteOnClosedSessionError();
 	}
 	const copySnapshot = (id: string, size: number, sha256: string, depth: number): void => {
