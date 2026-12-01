@@ -83,7 +83,7 @@ describe("buildSetupPipeline", () => {
 describe("buildSetupInference", () => {
 	it("defaults ACPX models from the selected harness, not the ACPX provider bucket", () => {
 		expect(defaultAcpxModel(["codex"], ["acpx"])).toBe(MODEL_DEFAULTS.codex);
-		expect(defaultAcpxModel(["opencode"], ["acpx"])).toBe("opencode/gemini-3-flash");
+		expect(defaultAcpxModel(["opencode"], ["acpx"])).toBe("opencode/gemini-3.8-flash");
 		expect(defaultAcpxModel(["claude-code"], ["acpx"])).toBe("haiku");
 		expect(defaultAcpxModel(["kimi"], ["acpx"])).toBe("haiku");
 
@@ -97,7 +97,7 @@ describe("buildSetupInference", () => {
 			buildSetupInference("acpx", undefined, ["opencode"], ["acpx"], "/usr/local/bin/bunx")?.targets["background-acpx"],
 		).toMatchObject({
 			acpx: { agent: "opencode" },
-			models: { default: { model: "opencode/gemini-3-flash" } },
+			models: { default: { model: "opencode/gemini-3.8-flash" } },
 		});
 		expect(
 			buildSetupInference("acpx", undefined, ["kimi"], ["acpx"], "/usr/local/bin/bunx")?.targets["background-acpx"],
@@ -110,7 +110,7 @@ describe("buildSetupInference", () => {
 	it("writes ACPX as explicit inference routing with the selected harness agent", () => {
 		const inference = buildSetupInference(
 			"acpx",
-			"opencode/gemini-3-flash",
+			"opencode/gemini-3.8-flash",
 			["opencode", "codex"],
 			[],
 			"/usr/local/bin/bunx",
