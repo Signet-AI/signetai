@@ -520,6 +520,7 @@ export function recordDreamingEvidenceConsumptionInTx(
 	params: {
 		readonly passId: string;
 		readonly deferredEvidence: ReadonlySet<string>;
+		readonly failedSources?: ReadonlySet<string>;
 		readonly withheldScopes?: ReadonlySet<string>;
 		readonly filedSources?: ReadonlySet<string>;
 		readonly filedCitations?: readonly FiledEvidenceCitation[];
@@ -545,7 +546,8 @@ export function recordDreamingEvidenceConsumptionInTx(
 		`${delivery.agentId}\u0000${delivery.kind}:${delivery.id}`;
 	const deferred = (delivery: DreamingEvidenceDelivery): boolean => params.deferredEvidence.has(sourceKey(delivery));
 	const withheld = (delivery: DreamingEvidenceDelivery): boolean =>
-		params.withheldScopes?.has(delivery.agentId) === true && params.filedSources?.has(sourceKey(delivery)) !== true;
+		params.failedSources?.has(sourceKey(delivery)) === true ||
+		(params.withheldScopes?.has(delivery.agentId) === true && params.filedSources?.has(sourceKey(delivery)) !== true);
 	const progressSuppressed = (delivery: DreamingEvidenceDelivery): boolean => deferred(delivery) || withheld(delivery);
 	for (const { delivery, end } of reviewed) {
 		if (withheld(delivery)) continue;

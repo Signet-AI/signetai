@@ -4084,6 +4084,43 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 		expect(consumed).toEqual(["uncited-source"]);
 	});
 
+	it("keeps a failed write's earlier page queued when the source spans several pages", async () => {
+		const sentences = Array.from({ length: 24_000 }, (_, index) => `Sentence ${index} of a long session.`);
+		seedTranscript(db, "long-failed", sentences.join(" "), "2026-08-11T00:00:00.000Z");
+		await runDreamingAgentPass(
+			accessor,
+			{
+				async run(input) {
+					for (let page = 0; page < 3; page += 1) await readAndReviewEvidence(input, { agentId: AGENT, limit: 1 });
+					const apply = await invokeDreamingTool(input, "apply_ontology_ops", {
+						agentId: AGENT,
+						operations: [
+							{
+								operation: "create_entity",
+								payload: { name: "Briar", entity_type: "person" },
+								evidence: [{ quote: "This quote is not in the transcript.", source_ref: "transcript:long-failed" }],
+							},
+						],
+					});
+					expect(apply.ok).toBe(false);
+					return { summary: "Rejected write on a long source" };
+				},
+			},
+			defaultCfg(),
+			"/tmp",
+			AGENT,
+			[AGENT],
+			"incremental",
+		);
+		expect(
+			db
+				.prepare(
+					"SELECT COUNT(*) AS n FROM dreaming_evidence_consumption WHERE source_id = 'long-failed' AND delivered_offset > 0",
+				)
+				.get(),
+		).toEqual({ n: 0 });
+	});
+
 	it("withholds delivered evidence when a failed write's operations cannot be parsed", async () => {
 		seedTranscript(db, "schema-rejected", "Fenna owns the release calendar.");
 		const result = await runDreamingAgentPass(
