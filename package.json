@@ -25,6 +25,7 @@
 		"ws": "^8.21.2",
 		"sharp": "^0.35.5",
 		"adm-zip": "^0.6.1",
+		"cross-spawn": "^7.1.2",
 		"undici": "^8.12.3",
 		"@opencode-ai/plugin": {
 			"zod": "^4.6.7"
