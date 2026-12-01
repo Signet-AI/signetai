@@ -384,12 +384,23 @@ interface StoredEvidence {
 }
 const COMPARISON_SLICE_BYTES = 64 * 1024;
 const STORED_PAGE_BYTES = 384 * 1024;
-const COMPARISON_BASE_DEADLINE_MS = 30_000;
-const COMPARISON_DEADLINE_MS_PER_MIB = 250;
+const COMPARISON_STALL_MS = 30_000;
+const COMPARISON_RUNNING_LIMIT = 2;
+const COMPARISON_QUEUE_LIMIT = 8;
+const COMPARISON_PRINCIPAL_LIMIT = 4;
+const SEALED_COMPARISON_TTL_MS = 15 * 60_000;
+interface ComparisonTicket {
+	readonly start: () => void;
+	readonly reject: (error: unknown) => void;
+}
 const snapshotComparisons = new Map<string, Promise<SnapshotComparison>>();
 const comparisonControllers = new Set<AbortController>();
+const comparisonQueue: ComparisonTicket[] = [];
+const comparisonPrincipals = new Map<string, number>();
+let comparisonsRunning = 0;
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 const comparisonDeadline = () => new TranscriptCapturePressureError("transcript_capture_queue_deadline");
+const comparisonQueueFull = () => new TranscriptCapturePressureError("transcript_capture_queue_full");
 const uploadWorkShutdown = new AbortController();
 export function hookUploadWorkSignal(timeoutMs: number): AbortSignal {
 	return AbortSignal.any([AbortSignal.timeout(timeoutMs), uploadWorkShutdown.signal]);
@@ -397,6 +408,49 @@ export function hookUploadWorkSignal(timeoutMs: number): AbortSignal {
 export function abortHookUploadWork(): void {
 	if (!uploadWorkShutdown.signal.aborted) uploadWorkShutdown.abort(comparisonDeadline());
 	for (const controller of comparisonControllers) controller.abort(comparisonDeadline());
+	for (const ticket of comparisonQueue.splice(0)) ticket.reject(comparisonDeadline());
+}
+function leaveComparisonPrincipal(principal: string): void {
+	const remaining = (comparisonPrincipals.get(principal) ?? 1) - 1;
+	if (remaining > 0) comparisonPrincipals.set(principal, remaining);
+	else comparisonPrincipals.delete(principal);
+}
+function startQueuedComparisons(): void {
+	while (comparisonsRunning < COMPARISON_RUNNING_LIMIT) {
+		const next = comparisonQueue.shift();
+		if (!next) return;
+		comparisonsRunning++;
+		next.start();
+	}
+}
+function admitComparison(principal: string): Promise<() => void> {
+	if (uploadWorkShutdown.signal.aborted) return Promise.reject(comparisonDeadline());
+	const held = comparisonPrincipals.get(principal) ?? 0;
+	if (
+		held >= COMPARISON_PRINCIPAL_LIMIT ||
+		(comparisonsRunning >= COMPARISON_RUNNING_LIMIT && comparisonQueue.length >= COMPARISON_QUEUE_LIMIT)
+	)
+		return Promise.reject(comparisonQueueFull());
+	comparisonPrincipals.set(principal, held + 1);
+	return new Promise((resolve, reject) => {
+		comparisonQueue.push({
+			start: () => {
+				let released = false;
+				resolve(() => {
+					if (released) return;
+					released = true;
+					comparisonsRunning--;
+					leaveComparisonPrincipal(principal);
+					startQueuedComparisons();
+				});
+			},
+			reject: (error) => {
+				leaveComparisonPrincipal(principal);
+				reject(error);
+			},
+		});
+		startQueuedComparisons();
+	});
 }
 function waitForComparison(pending: Promise<SnapshotComparison>, signal: AbortSignal): Promise<SnapshotComparison> {
 	signal.throwIfAborted();
@@ -432,6 +486,7 @@ async function storedFingerprint(
 	scope: HookUploadScope,
 	evidence: StoredEvidence | null,
 	signal: AbortSignal,
+	progress: () => void,
 ): Promise<CanonicalTranscriptFingerprint> {
 	const fingerprint = new CanonicalTranscriptFingerprinter();
 	for (let offset = 0; evidence && offset < evidence.bytes; offset += STORED_PAGE_BYTES) {
@@ -447,6 +502,7 @@ async function storedFingerprint(
 		);
 		if (!page || page.content_hash !== evidence.content_hash) throw comparisonDeadline();
 		fingerprint.write(Buffer.from(page.page, "hex"));
+		progress();
 		await yieldToEventLoop();
 	}
 	return fingerprint.end();
@@ -456,19 +512,27 @@ async function compareHookSnapshot(
 	row: HookUploadRow,
 	head: ComparisonHead,
 ): Promise<SnapshotComparison> {
+	const release = await admitComparison(scope.principalId);
 	const uploadSize = row.upload_size ?? 0;
 	const controller = new AbortController();
 	const signal = controller.signal;
-	const timer = setTimeout(
-		() => controller.abort(comparisonDeadline()),
-		COMPARISON_BASE_DEADLINE_MS + Math.ceil(uploadSize / (1024 * 1024)) * COMPARISON_DEADLINE_MS_PER_MIB,
-	);
+	let progressed = Date.now();
+	const progress = () => {
+		progressed = Date.now();
+	};
+	const watchdog = setInterval(() => {
+		if (Date.now() - progressed > COMPARISON_STALL_MS) controller.abort(comparisonDeadline());
+	}, 1000);
 	comparisonControllers.add(controller);
 	if (uploadWorkShutdown.signal.aborted) controller.abort(comparisonDeadline());
 	try {
 		signal.throwIfAborted();
 		const evidence = await storedEvidence(scope, signal);
-		const comparison = new SnapshotCanonicalComparison(scope.harness, await storedFingerprint(scope, evidence, signal));
+		progress();
+		const comparison = new SnapshotCanonicalComparison(
+			scope.harness,
+			await storedFingerprint(scope, evidence, signal, progress),
+		);
 		for (let offset = 0; offset < uploadSize; ) {
 			signal.throwIfAborted();
 			const bytes = await hookUploadStaging.read(
@@ -476,9 +540,11 @@ async function compareHookSnapshot(
 				offset,
 				Math.min(TRANSCRIPT_READ_BYTES, uploadSize - offset),
 			);
+			progress();
 			if (!bytes.length) throw new Error("source evidence truncated");
 			for (let slice = 0; slice < bytes.length; slice += COMPARISON_SLICE_BYTES) {
 				comparison.write(bytes.subarray(slice, slice + COMPARISON_SLICE_BYTES));
+				progress();
 				await yieldToEventLoop();
 				signal.throwIfAborted();
 			}
@@ -499,9 +565,14 @@ async function compareHookSnapshot(
 		if (signal.aborted) throw signal.reason;
 		throw error;
 	} finally {
-		clearTimeout(timer);
+		clearInterval(watchdog);
 		comparisonControllers.delete(controller);
+		release();
 	}
+}
+function sealedComparisonExpired(row: HookUploadRow): boolean {
+	const updated = Date.parse(`${row.updated_at.replace(" ", "T")}Z`);
+	return Number.isFinite(updated) && Date.now() - updated > SEALED_COMPARISON_TTL_MS;
 }
 export async function prepareHookSnapshotComparison(
 	scope: HookUploadScope,
@@ -532,7 +603,24 @@ export async function prepareHookSnapshotComparison(
 		pending = started.finally(() => snapshotComparisons.delete(key));
 		snapshotComparisons.set(key, pending);
 	}
-	return signal ? await waitForComparison(pending, signal) : await pending;
+	try {
+		return signal ? await waitForComparison(pending, signal) : await pending;
+	} catch (error) {
+		if (
+			!(error instanceof TranscriptCapturePressureError) ||
+			uploadWorkShutdown.signal.aborted ||
+			signal?.aborted ||
+			!sealedComparisonExpired(row)
+		)
+			throw error;
+		return {
+			headUploadId: head.upload_id,
+			headGeneration: head.generation,
+			prefixSha256: null,
+			prefixBytes: 0,
+			result: "unavailable",
+		};
+	}
 }
 export async function cleanupRejectedHookSnapshot(scope: HookUploadScope): Promise<void> {
 	const filter = stagedScopeFilter(scope, "");

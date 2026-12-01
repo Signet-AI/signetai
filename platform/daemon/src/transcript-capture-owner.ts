@@ -22,7 +22,7 @@ export interface CaptureEnqueueInput {
 		readonly headGeneration: number;
 		readonly prefixSha256: string | null;
 		readonly prefixBytes: number;
-		readonly result: "extends" | "rewrite";
+		readonly result: "extends" | "rewrite" | "unavailable";
 	} | null;
 }
 const MAX_INLINE_CAPTURE_BYTES = 4 * 1024 * 1024;
@@ -177,10 +177,17 @@ export class TranscriptRewriteOnClosedSessionError extends Error {
 		super("Transcript rewrite on closed session");
 	}
 }
+export class TranscriptComparisonUnavailableError extends Error {
+	readonly code = "transcript_comparison_unavailable";
+	constructor() {
+		super("Transcript comparison unavailable");
+	}
+}
 const REJECTED_SNAPSHOT_REASONS = [
 	[TranscriptSessionClosedError, "session_closed"],
 	[TranscriptBaseMismatchError, "transcript_base_mismatch"],
 	[TranscriptRewriteOnClosedSessionError, "transcript_rewrite_on_closed_session"],
+	[TranscriptComparisonUnavailableError, "transcript_comparison_unavailable"],
 ] as const;
 export function rejectedSnapshotReason(error: unknown): string | null {
 	return REJECTED_SNAPSHOT_REASONS.find(([type]) => error instanceof type)?.[1] ?? null;
@@ -288,6 +295,7 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		readChunks(id, generation, size, (bytes) => hash.update(bytes));
 	if ((closed || head?.ever_finalized) && head && row.base_offset === 0) {
 		const proof = prepared.comparison;
+		if (proof?.result === "unavailable") throw new TranscriptComparisonUnavailableError();
 		if (!proof || proof.headUploadId !== head.upload_id || proof.headGeneration !== head.generation)
 			throw new TranscriptBaseMismatchError();
 		const evidence = prepareTypedStatement<{ content_hash: string | null }>(

@@ -9,6 +9,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
@@ -730,4 +731,140 @@ describe("transcript capture worker", () => {
 			),
 		).toEqual(beforeRecovery);
 	});
+	it("bounds concurrent snapshot comparisons and ends an aged refused delivery with a durable receipt", async () => {
+		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+		const principalId = JSON.stringify(["local", "comparison-owner"]);
+		const original = "User: original question\nAssistant: original answer\n";
+		const body = Buffer.concat([Buffer.from(`${original}User: next\n`), Buffer.alloc(16 * 1024 * 1024, "<\n")]);
+		const sessions = Array.from({ length: 9 }, (_, index) => `compare-${index}`);
+		const uploads = sessions.map((sessionKey) => ({
+			kind: "hook" as const,
+			agentId: "agent-a",
+			fileId: crypto.randomUUID(),
+			principalId,
+			credentialKind: "local",
+			credentialId: "comparison-owner",
+			harness: "codex",
+			sessionKey,
+		}));
+		await getDbAccessor().withWriteTxAsync((db) => {
+			for (const upload of uploads) {
+				const head = crypto.randomUUID();
+				db.prepare(
+					"INSERT INTO session_transcripts (session_key,content,harness,agent_id,created_at,content_hash,completed_at) VALUES (?,?,?,?,datetime('now'),?,datetime('now'))",
+				).run(upload.sessionKey, original.trim(), "codex", upload.agentId, digest(original.trim()));
+				db.prepare(
+					"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,storage_state,result_json) VALUES (?,?,?,?,?,?,?,?,?,?,'consumed',json_object('memoriesSaved',0,'queued',json('false')))",
+				).run(
+					head,
+					upload.agentId,
+					principalId,
+					upload.credentialKind,
+					upload.credentialId,
+					upload.harness,
+					upload.sessionKey,
+					digest(original),
+					Buffer.byteLength(original),
+					Buffer.byteLength(original),
+				);
+				db.prepare(
+					"INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed,ever_finalized) VALUES (?,?,?,?,?,?,?,1,1,1)",
+				).run(
+					upload.agentId,
+					upload.sessionKey,
+					principalId,
+					upload.harness,
+					head,
+					Buffer.byteLength(original),
+					digest(original),
+				);
+				db.prepare(
+					"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,size_bytes,content_hash,storage_state,reserved_bytes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'sealed',?)",
+				).run(
+					upload.fileId,
+					upload.agentId,
+					principalId,
+					upload.credentialKind,
+					upload.credentialId,
+					upload.harness,
+					upload.sessionKey,
+					digest(body),
+					body.length,
+					body.length,
+					body.length,
+					digest(body),
+					body.length,
+				);
+				db.prepare("UPDATE source_import_capacity SET reserved_bytes = reserved_bytes + ? WHERE id = 1").run(
+					body.length,
+				);
+				for (let offset = 0; offset < body.length; offset += 65536) {
+					const chunk = body.subarray(offset, offset + 65536);
+					db.prepare(
+						"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,0,?,?,?)",
+					).run(upload.agentId, upload.fileId, offset, digest(chunk), chunk);
+				}
+			}
+		});
+		const deliver = (upload: (typeof uploads)[number]) =>
+			enqueueTranscriptCaptureJob(getDbAccessor(), {
+				agentId: upload.agentId,
+				harness: upload.harness,
+				sessionKey: upload.sessionKey,
+				sessionId: upload.sessionKey,
+				project: null,
+				transcript: "",
+				capturedAt: new Date().toISOString(),
+				endedAt: new Date().toISOString(),
+				upload,
+				uploadBytes: body.length,
+				expectedSourceSha256: digest(body),
+			});
+		const saturated = async (busy: typeof uploads, late: (typeof uploads)[number]) => {
+			const admitted = busy.map(deliver);
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			const refused = await deliver(late).then(
+				() => null,
+				(error: unknown) => error,
+			);
+			return { admitted: await Promise.allSettled(admitted), refused };
+		};
+		const late = uploads[4];
+		if (!late) throw new Error("missing late upload");
+		const first = await saturated(uploads.slice(0, 4), late);
+		expect(first.admitted.map((result) => result.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "fulfilled"]);
+		expect(first.refused).toMatchObject({ code: "transcript_capture_queue_full" });
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare("UPDATE hook_transcript_uploads SET updated_at = datetime('now','-20 minutes') WHERE id = ?").run(
+				late.fileId,
+			);
+		});
+		const second = await saturated(uploads.slice(5), late);
+		expect(second.admitted.map((result) => result.status)).toEqual([
+			"fulfilled",
+			"fulfilled",
+			"fulfilled",
+			"fulfilled",
+		]);
+		expect(second.refused).toMatchObject({ code: "transcript_comparison_unavailable" });
+		await expect(deliver(late)).rejects.toMatchObject({ code: "transcript_comparison_unavailable" });
+		const state = await getDbAccessor().withReadDbAsync((db) => ({
+			upload: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE id = ?").get(late.fileId),
+			chunks: db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id = ?").get(late.fileId),
+			receipt: db
+				.prepare("SELECT json_extract(result_json,'$.reason') AS reason FROM hook_transcript_receipts WHERE id = ?")
+				.get(late.fileId),
+			reserved: db
+				.prepare(
+					"SELECT COALESCE(SUM(reserved_bytes),0) AS bytes FROM hook_transcript_uploads WHERE storage_state = 'sealed'",
+				)
+				.get(),
+		}));
+		expect(state).toEqual({
+			upload: { count: 0 },
+			chunks: { count: 0 },
+			receipt: { reason: "transcript_comparison_unavailable" },
+			reserved: { bytes: 0 },
+		});
+	}, 300_000);
 });
