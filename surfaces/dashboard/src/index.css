@@ -454,6 +454,19 @@
 	.home-attention-item > .dashboard-status { margin-block-start: 6px; }
 	.home-attention-item > .dashboard-section-action { margin-block-start: -4px; }
 	.home-attention-detail { margin: 2px 0 0; font-size: var(--text-small); line-height: 1.45; color: var(--home-secondary, var(--muted-foreground)); overflow-wrap: anywhere; }
+	.home-checklist-list { display: flex; flex-direction: column; margin: 6px 0 0; padding: 0; list-style: none; }
+	.home-checklist-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-height: 52px; padding-block: 8px; border-block-start: 1px solid var(--border); }
+	.home-checklist-row:first-child { border-block-start: 0; }
+	.home-checklist-state { display: grid; place-items: center; color: var(--home-meta, var(--muted-foreground)); }
+	.home-checklist-state svg { width: 17px; height: 17px; }
+	.home-checklist-row[data-done="true"] .home-checklist-state { color: var(--success); }
+	.home-checklist-title { margin: 0; font-size: var(--text-body); color: var(--home-title, var(--foreground)); }
+	.home-checklist-row[data-done="true"] .home-checklist-title { color: var(--home-secondary, var(--muted-foreground)); }
+	.home-checklist-row > .dashboard-section-action { margin-inline-end: -8px; }
+	.home-checklist-dismiss { margin-block: 2px 8px; text-decoration: underline; text-underline-offset: 3px; }
+	.home-system > .home-checklist + .home-attention { margin-block-start: 12px; }
+	.home-sessions { margin-block-start: 28px; }
+	.home-recent-pages { justify-content: flex-end; margin-block-start: 8px; font-size: var(--text-meta); color: var(--home-meta, var(--muted-foreground)); }
 	.home-attention-suggestions { display: flex; flex-direction: column; gap: 4px; margin-block-start: 8px; padding-block-start: 10px; border-block-start: 1px solid var(--border); }
 	.home-system summary { min-height: 48px; gap: 12px; padding-block: 8px; }
 	.home-system summary > span:first-child { width: 24px; height: 20px; }
