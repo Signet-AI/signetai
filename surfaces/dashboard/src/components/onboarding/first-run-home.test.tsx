@@ -5,7 +5,7 @@ import { act } from "react";
 import type { Whoami } from "@/lib/session";
 
 const admin: Whoami = {
-	organization: { name: "Acme", agentModel: "personal" },
+	organization: { name: "Acme", agentModel: "personal", agentId: "default", solo: false },
 	user: {
 		id: "olivia",
 		username: "olivia",
@@ -134,6 +134,19 @@ if (!process.env.SIGNET_FIRST_RUN_HOME_CHILD) {
 		} finally {
 			await act(async () => second.root.unmount());
 			second.element.remove();
+		}
+	});
+	test("a single-user Signet hides team setup until someone is invited", async () => {
+		const solo: Whoami = { ...admin, organization: { ...admin.organization, solo: true } };
+		const { element, root } = await render(<Checklist whoami={solo} />);
+		try {
+			const titles = [...element.querySelectorAll("li")].map((item) => item.querySelector("p")?.textContent);
+			expect(titles).not.toContain("Create teams");
+			expect(titles).toContain("Invite people");
+			expect(element.textContent).toContain("1 of 5 done");
+		} finally {
+			await act(async () => root.unmount());
+			element.remove();
 		}
 	});
 	test("members never see the operator checklist", async () => {

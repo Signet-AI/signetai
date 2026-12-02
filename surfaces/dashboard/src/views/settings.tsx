@@ -273,6 +273,7 @@ function OrganizationSettingsView({ whoami }: { readonly whoami: Whoami }) {
 	const entry = allowed.find((item) => item.id === section);
 	useEffect(() => {
 		if (entry) return;
+		if (section === "people" && user.singleUser && user.admin) setInviting(true);
 		openSettings(section === "connectors" ? "devices" : firstOrganizationSection(user));
 	});
 	const navigation = organizationSettingsNavigation({
