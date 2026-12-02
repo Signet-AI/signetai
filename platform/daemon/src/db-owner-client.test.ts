@@ -1978,6 +1978,28 @@ describe("DB owner client", () => {
 		expect(client.health().generation).toBe(2);
 	});
 
+	test("keeps serving through a process-group SIGTERM until its client closes it", async () => {
+		if (process.platform === "win32") return;
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		const pid = client.health().pid;
+		if (pid === null) throw new Error("owner did not publish a pid");
+		process.kill(pid, "SIGTERM");
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		expect(() => process.kill(pid, 0)).not.toThrow();
+		const answer = client.submit<unknown[]>(
+			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
+			{ operation: "shutdown.release-after-group-sigterm", lane: "write", deadlineMs: 1_000 },
+		);
+		expect(await answer.result).toEqual([{ value: 1 }]);
+		expect(client.health()).toMatchObject({ pid, generation: 1 });
+		await client.close();
+		client = null;
+		expect(() => process.kill(pid, 0)).toThrow();
+	});
+
 	test("recovers capacity after owner retirement despite a late old-owner result", async () => {
 		const database = makeDb();
 		directory = database.directory;

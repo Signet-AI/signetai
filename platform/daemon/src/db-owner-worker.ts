@@ -113,6 +113,7 @@ class DbOwnerCancellationRequested extends Error {
 }
 
 const require = createRequire(import.meta.url);
+const PARENT_SHUTDOWN_GRACE_MS = 10_000;
 
 const Database = (
 	typeof (globalThis as Record<string, unknown>).Bun !== "undefined"
@@ -167,6 +168,14 @@ export function runDbOwnerWorker(): void {
 	let authorityEpoch = 0n;
 	let authorityEpochReady = false;
 	const parentPid = process.ppid;
+	let parentShutdownGrace: ReturnType<typeof setTimeout> | undefined;
+	const awaitParentShutdown = (): void => {
+		if (parentShutdownGrace !== undefined) return;
+		parentShutdownGrace = setTimeout(() => closeAndExit(0), PARENT_SHUTDOWN_GRACE_MS);
+		parentShutdownGrace.unref();
+	};
+	process.on("SIGTERM", awaitParentShutdown);
+	process.on("SIGINT", awaitParentShutdown);
 	let db = undefined as unknown as SqliteDatabase;
 	let readDb: SqliteDatabase | undefined;
 	const scopedHeads = new ScopedHeadCache((key) => {
