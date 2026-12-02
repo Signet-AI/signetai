@@ -62,6 +62,15 @@ beforeAll(() => {
 		if (path.includes("/api/agents")) {
 			return Response.json({ agents: [] });
 		}
+		if (path.includes("/api/reflections/generate")) {
+			return Response.json(
+				{
+					error: "No AI provider is set up. Set one up in Settings > Inference to generate daily briefs.",
+					reason: "inference_not_configured",
+				},
+				{ status: 409 },
+			);
+		}
 		if (path.includes("/api/reflections/today")) {
 			return Response.json({ items: [] });
 		}
@@ -167,6 +176,34 @@ test("asks for a provider while Dreaming waits for inference", async () => {
 		expect(window.location.hash).toContain("inference");
 	} finally {
 		statusPayload = { agentId: null };
+		await unmountHome(root);
+		container.remove();
+	}
+});
+
+test("the daily brief says no AI provider is set up and links to inference settings", async () => {
+	harnessPayload = { harnesses: [], configuredHarnesses: ["codex"] };
+	const [container, root] = await renderHome();
+	try {
+		const brief = () => container.querySelector(".home-daily-brief");
+		for (let attempt = 0; attempt < 50 && !brief()?.textContent?.includes("No AI provider"); attempt += 1) {
+			await act(async () => {
+				await flush();
+			});
+		}
+		expect(brief()?.textContent).toContain("No AI provider is set up, so Signet can't write daily briefs yet.");
+		expect(brief()?.textContent).not.toContain("LLM generation failed");
+		expect(brief()?.textContent).not.toContain("Generate today's briefs");
+		const link = [...(brief()?.querySelectorAll("button") ?? [])].find((button) =>
+			button.textContent?.includes("Settings › Inference"),
+		);
+		expect(link).toBeDefined();
+		await act(async () => {
+			link?.click();
+			await flush();
+		});
+		expect(window.location.hash).toContain("inference");
+	} finally {
 		await unmountHome(root);
 		container.remove();
 	}

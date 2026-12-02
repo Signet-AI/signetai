@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -144,6 +144,47 @@ describe("reflection worker", () => {
 		expect(nextReflectionDelayMs("0 6 * * *", "America/Denver", null, new Date("2026-06-13T11:30:00.000Z"))).toBe(
 			30 * 60 * 1000,
 		);
+	});
+
+	it("skips generation with one info line while no AI provider is set up", async () => {
+		seedMemory("agent-a", { hash: "no-provider-a" });
+		seedMemory("agent-b", { hash: "no-provider-b" });
+		let configured = false;
+		let generated = 0;
+		const info = spyOn(logger, "info");
+		const warn = spyOn(logger, "warn");
+		const worker = startReflectionWorker(config, {
+			getDbAccessor,
+			getInferenceProvider: () => ({
+				name: "routing:default",
+				async available(): Promise<boolean> {
+					return configured;
+				},
+				async generate(): Promise<string> {
+					generated++;
+					if (!configured) throw new Error("Routing is not enabled for this agent config.");
+					return "BRIEF: The provider is set up now.";
+				},
+			}),
+			logger,
+		});
+		try {
+			await worker.triggerNow();
+			await worker.triggerNow();
+			const paused = info.mock.calls.filter(([, message]) => String(message).includes("no AI provider"));
+			expect(generated).toBe(0);
+			expect(warn.mock.calls.filter(([category]) => category === "reflections")).toEqual([]);
+			expect(paused).toHaveLength(1);
+			expect(existsSync(join(dir, ".daemon", "last-reflection.agent-a.json"))).toBe(false);
+			configured = true;
+			await worker.triggerNow();
+			expect(generated).toBe(2);
+			expect(existsSync(join(dir, ".daemon", "last-reflection.agent-a.json"))).toBe(true);
+		} finally {
+			worker.stop();
+			info.mockRestore();
+			warn.mockRestore();
+		}
 	});
 
 	it("does not mark the day complete when there is no source material", async () => {

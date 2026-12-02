@@ -53,6 +53,13 @@ sources and memory search; Settings has its own sections for data and files,
 connectors, network, inference, secrets, logs, advanced options, and licenses.
 Select the three dots at the bottom of the sidebar to open Settings.
 
+The daily brief on Home is written by the AI provider set up in Settings >
+Inference. Until one is set up, Home says so and links to that section, and the
+daemon skips scheduled brief generation, logging one info line instead of a
+warning on every check. `POST /api/reflections/generate` answers `409` with
+reason `inference_not_configured` in that state, and `503` with reason
+`inference_starting` while the daemon is still bringing inference up.
+
 Dashboard reads share a session-only cache. Returning to a page shows its last
 successful result immediately. Fresh results avoid another daemon request;
 stale results refresh in the background. Simultaneous reads of the same query

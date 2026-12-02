@@ -273,6 +273,46 @@ describe("reflection routes", () => {
 		expect(row).toEqual({ agent_id: "agent-a", model: "test-model", memory_ids: JSON.stringify([memoryId]) });
 	});
 
+	it("reports a missing AI provider instead of attempting generation", async () => {
+		seedMemory("agent-none", "Brief source material.");
+		let generated = 0;
+		const briefApp = new Hono();
+		registerReflectionRoutes(briefApp, {
+			agentsDir: dir,
+			getDbAccessor: () => dbAccessor,
+			getInferenceProvider: () => ({
+				name: "routing:default",
+				async available(): Promise<boolean> {
+					return false;
+				},
+				async generate(): Promise<string> {
+					generated++;
+					throw new Error("Routing is not enabled for this agent config.");
+				},
+			}),
+		});
+		const res = await briefApp.request("/api/reflections/generate?agentId=agent-none", { method: "POST" });
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({ reason: "inference_not_configured" });
+		expect(generated).toBe(0);
+	});
+
+	it("reports inference that is still starting as unavailable rather than failed", async () => {
+		seedMemory("agent-starting", "Brief source material.");
+		const briefApp = new Hono();
+		registerReflectionRoutes(briefApp, {
+			agentsDir: dir,
+			getDbAccessor: () => dbAccessor,
+			getInferenceProvider: () => {
+				throw new Error("Inference provider resolver not initialised — call initInferenceProviderResolver() first");
+			},
+		});
+		const res = await briefApp.request("/api/reflections/generate?agentId=agent-starting", { method: "POST" });
+		expect(res.status).toBe(503);
+		expect(res.headers.get("Retry-After")).toBe("5");
+		expect(await res.json()).toMatchObject({ reason: "inference_starting" });
+	});
+
 	it("defaults an omitted generate count to the configured daily brief count", async () => {
 		seedMemory("agent-count", "Brief source material.");
 		writeFileSync(
