@@ -223,7 +223,10 @@ retries with the same key return the existing row instead of inserting a
 duplicate within the same `agentId`, `visibility`, and `scope` tuple. In
 organization mode an idempotency key belongs to its author: a retry by the same
 user returns the original id even after the memory was classified, echoing the
-retry's own fields, and another user's key never matches. Source and content
+retry's own fields, and another user's key never matches. A retry with the same
+key is a replay: temporal fields it carries (`validFrom`, `validUntil`,
+`observedAt`, `occurredAt`, `sourceCreatedAt`) are not applied to the existing
+memory. Source and content
 dedupe match only memories inside the caller's agent, compartment, and
 classification audience; content outside them is never returned, and the write
 is stored as a new memory. Importers
