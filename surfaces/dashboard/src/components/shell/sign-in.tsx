@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import {
@@ -9,9 +9,8 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { SignetMark } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/field";
+import { AUTH_PRIMARY, AuthCard, AuthInput, AuthLink, AuthMessage, AuthScreen, organizationContext } from "./auth-card";
 import {
 	type Session,
 	type SignInResult,
@@ -21,7 +20,6 @@ import {
 	signInWithPassword,
 	signOut,
 } from "@/lib/session";
-import heroBackground from "@/assets/hero-bg.avif";
 
 type SignedOut = Extract<Session, { kind: "signed-out" }>;
 
@@ -79,37 +77,23 @@ function SignInForm({ session }: { session: SignedOut }) {
 
 	const message = waiting > 0 ? `Too many attempts. Try again in ${waiting}s.` : (error ?? session.reason);
 	return (
-		<form className="flex flex-col gap-5" onSubmit={submit} aria-label="Sign in to Signet">
-			<div className="flex flex-col items-center gap-3 text-center">
-				<h1 className="m-0 text-[28px] leading-[1.1] font-medium tracking-[-0.035em]">
-					{session.expired ? "Sign in again" : "Sign in to Signet"}
-				</h1>
-				<p className="m-0 rounded-full border px-2.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-					{session.organizationName
-						? `${session.organizationName} · ${typeof location === "undefined" ? "" : location.origin}`
-						: describeTarget(session.mode)}
-				</p>
-			</div>
-			{message && (
-				<p role="alert" className="m-0 text-center text-[13px] text-destructive">
-					{message}
-				</p>
-			)}
-			{providers.map((provider) => (
-				<Button key={provider.id} asChild variant="outline">
-					<a href={provider.startPath}>{provider.label ?? "Continue with SSO"}</a>
-				</Button>
-			))}
-			{useKey ? (
-				<FormField
-					id="signet-sign-in-key"
-					label="API key"
-					hint="Signet trades the key for a browser session and doesn't store the key."
-				>
-					<Input
+		<AuthCard
+			title={session.expired ? "Sign in again" : "Sign in to Signet"}
+			context={organizationContext(session.organizationName) ?? describeTarget(session.mode)}
+		>
+			<form className="flex flex-col gap-4" onSubmit={submit} aria-label="Sign in to Signet">
+				{message && <AuthMessage tone="error">{message}</AuthMessage>}
+				{providers.map((provider) => (
+					<Button key={provider.id} asChild variant="outline" className={AUTH_PRIMARY}>
+						<a href={provider.startPath}>{provider.label ?? "Continue with SSO"}</a>
+					</Button>
+				))}
+				{useKey ? (
+					<AuthInput
 						id="signet-sign-in-key"
+						label="API key"
+						hint="Signet trades the key for a browser session and doesn't store the key."
 						type="password"
-						className="h-9 text-[13px]"
 						autoComplete="off"
 						spellCheck={false}
 						value={key}
@@ -117,48 +101,37 @@ function SignInForm({ session }: { session: SignedOut }) {
 						required
 						autoFocus
 					/>
-				</FormField>
-			) : (
-				<>
-					<FormField id="signet-sign-in-username" label="Username">
-						<Input
+				) : (
+					<>
+						<AuthInput
 							id="signet-sign-in-username"
-							className="h-9 text-[13px]"
+							label="Username"
 							autoComplete="username"
 							value={username}
 							onChange={(event) => setUsername(event.target.value)}
 							required
 							autoFocus={!username}
 						/>
-					</FormField>
-					<FormField id="signet-sign-in-password" label="Password">
-						<Input
+						<AuthInput
 							id="signet-sign-in-password"
+							label="Password"
 							type="password"
-							className="h-9 text-[13px]"
 							autoComplete="current-password"
 							value={secret}
 							onChange={(event) => setSecret(event.target.value)}
 							required
 							autoFocus={Boolean(username)}
 						/>
-					</FormField>
-				</>
-			)}
-			<Button type="submit" disabled={busy || waiting > 0} className="mt-1 h-9 w-full rounded-full">
-				{busy ? "Signing in…" : "Sign in"}
-			</Button>
-			{password ? (
-				<>
-					<div className="flex items-center gap-3 text-xs text-muted-foreground">
-						<span className="h-px flex-1 bg-border" />
-						or
-						<span className="h-px flex-1 bg-border" />
-					</div>
+					</>
+				)}
+				<Button type="submit" disabled={busy || waiting > 0} className={`mt-1 ${AUTH_PRIMARY}`}>
+					{busy ? "Signing in…" : "Sign in"}
+				</Button>
+				{password ? (
 					<Button
 						type="button"
-						variant="outline"
-						className="h-9 w-full rounded-full"
+						variant="ghost"
+						className={AUTH_PRIMARY}
 						onClick={() => {
 							setUseKey(!useKey);
 							setError(null);
@@ -166,74 +139,30 @@ function SignInForm({ session }: { session: SignedOut }) {
 					>
 						{useKey ? "Use username and password" : "Use an API key instead"}
 					</Button>
-				</>
-			) : (
-				<p className="m-0 text-center text-[13px] text-muted-foreground">
-					Password sign-in is not configured on this daemon.
-				</p>
-			)}
-			{!session.expired && session.mode === "team" && !session.organizationName && (
-				<a className="text-center text-small underline" href="/auth/setup">
-					Claim a new organization
-				</a>
-			)}
-			{session.renewal && (
-				<Button type="button" variant="ghost" size="sm" className="self-center" onClick={() => void cancelRenewal()}>
-					Not now
-				</Button>
-			)}
-		</form>
+				) : (
+					<AuthMessage tone="status">Password sign-in is not configured on this daemon.</AuthMessage>
+				)}
+				{session.renewal && (
+					<Button type="button" variant="ghost" className={AUTH_PRIMARY} onClick={() => void cancelRenewal()}>
+						Not now
+					</Button>
+				)}
+			</form>
+		</AuthCard>
 	);
 }
-
-function FormField({ id, label, hint, children }: { id: string; label: string; hint?: string; children: ReactNode }) {
-	return (
-		<div className="flex flex-col gap-1.5">
-			<label htmlFor={id} className="text-[13px] font-medium">
-				{label}
-			</label>
-			{children}
-			{hint && <p className="m-0 text-xs text-muted-foreground">{hint}</p>}
-		</div>
-	);
-}
-
-const HERO_SHADE = [
-	"linear-gradient(180deg, rgba(4, 15, 26, 0) 55%, rgba(4, 15, 26, 0.82) 100%)",
-	"linear-gradient(90deg, rgba(4, 15, 26, 0.25) 0%, rgba(4, 15, 26, 0) 40%)",
-].join(", ");
 
 export function SignInScreen({ session }: { session: SignedOut }) {
 	return (
-		<div className="grid h-full min-h-0 overflow-auto bg-background text-foreground lg:grid-cols-2">
-			<div className="flex flex-col p-6 md:p-10">
-				<div className="flex items-center justify-center gap-2.5 md:justify-start">
-					<SignetMark className="h-6 w-5 shrink-0" aria-hidden="true" />
-					<span className="text-[15px] font-medium tracking-tight">Signet</span>
-				</div>
-				<div className="flex flex-1 items-center justify-center py-10">
-					<div className="w-full max-w-[340px]">
-						<SignInForm session={session} />
-					</div>
-				</div>
-			</div>
-			<div className="hidden p-3 lg:block">
-				<div
-					className="relative h-full overflow-hidden rounded-[20px] bg-[#040f1a]"
-					style={{
-						backgroundImage: `${HERO_SHADE}, url(${heroBackground})`,
-						backgroundSize: "cover",
-						backgroundPosition: "84% 50%",
-					}}
-				>
-					<p className="absolute inset-x-10 bottom-10 m-0 text-[clamp(28px,2.7vw,44px)] leading-[1] font-medium tracking-[-0.055em] text-white">
-						The memory layer
-						<br />
-						<span className="text-[#a9b8f4]">for every agent you use.</span>
-					</p>
-				</div>
-			</div>
-		</div>
+		<AuthScreen
+			footer={
+				!session.expired &&
+				session.mode === "team" &&
+				!session.organizationName && <AuthLink href="/auth/setup">Claim a new organization</AuthLink>
+			}
+		>
+			<SignInForm session={session} />
+		</AuthScreen>
 	);
 }
 
@@ -243,7 +172,7 @@ export function SignInDialog({ session }: { session: SignedOut }) {
 			<DialogPrimitive.Portal>
 				<DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50" />
 				<DialogPrimitive.Content
-					className="fixed top-1/2 left-1/2 z-50 w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-lg border bg-background p-6 shadow-lg outline-none sm:max-w-[360px]"
+					className="fixed top-1/2 left-1/2 z-50 w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-2xl shadow-lg outline-none sm:max-w-[440px]"
 					onEscapeKeyDown={(event) => event.preventDefault()}
 					onPointerDownOutside={(event) => event.preventDefault()}
 					aria-describedby={undefined}

@@ -41,7 +41,7 @@ export function App() {
 			) : session.kind === "checking" ? null : entry === "claim" ? (
 				<ClaimPage />
 			) : entry === "invite" ? (
-				<InvitationPage />
+				<InvitationPage providers={session.kind === "signed-out" ? session.providers : []} />
 			) : session.kind === "signed-out" && !session.expired ? (
 				<SignInScreen session={session} />
 			) : (
