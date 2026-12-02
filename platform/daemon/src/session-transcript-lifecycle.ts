@@ -24,6 +24,7 @@ import { computeContent } from "./content-compute-client";
 import { bypassSession, unbypassSession } from "./session-tracker";
 import type { writeTranscriptAudit } from "./transcript-audit";
 import {
+	appendCanonicalLiveTurns,
 	appendCanonicalTranscriptTurns,
 	type writeCanonicalTranscriptSnapshot,
 	appendCanonicalTranscriptSnapshotIfMissing,
@@ -378,9 +379,10 @@ async function commitLiveTurns(
 		);
 		if (plan.waiting && projection.commit)
 			throw new TranscriptCapturePendingError("An earlier live turn of this session is still queued");
-		const changed = await appendCanonicalTranscriptTurns(
+		const outcome = await appendCanonicalLiveTurns(
 			{
 				...capture.input,
+				replay: projection.commit !== undefined,
 				gaps: plan.gaps,
 				gapMarker: plan.marker,
 				fillGap: plan.fill !== null,
@@ -388,8 +390,9 @@ async function commitLiveTurns(
 			{ lockHeld: true },
 		);
 		appended = true;
+		const superseded = outcome === "superseded";
 		const present =
-			!changed &&
+			outcome === "unchanged" &&
 			capture.input.exact !== true &&
 			(await getStoredSessionTranscriptInfoAsync(sessionKey, capture.input.agentId, accessor))?.content.endsWith(
 				projection.transcript,
@@ -415,7 +418,8 @@ async function commitLiveTurns(
 					capturedAt: at,
 				},
 				present,
-				gaps: plan.gaps.map((gap) => ({ id: gap.id, text: gap.text })),
+				superseded,
+				gaps: superseded ? [] : plan.gaps.map((gap) => ({ id: gap.id, text: gap.text })),
 				fill: plan.fill,
 			},
 			{ operation: "transcript-capture.commit-turn" },

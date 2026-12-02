@@ -685,6 +685,16 @@ export function liveTurnGapMarker(id: string): string {
 function liveTurnGapText(turns: readonly LiveTurn[], marker: string): string {
 	return turns.map((turn) => `${turn.role === "assistant" ? "Assistant" : "User"}: ${marker}`).join("\n");
 }
+function liveTurnStoreReplacement(
+	stored: string,
+	gap: string,
+	turn: string | null,
+): { readonly from: string; readonly to: string } {
+	if (turn !== null) return { from: gap, to: turn };
+	if (stored.includes(`${gap}\n`)) return { from: `${gap}\n`, to: "" };
+	if (stored.includes(`\n${gap}`)) return { from: `\n${gap}`, to: "" };
+	return { from: gap, to: "" };
+}
 function liveTurnsOf(raw: string | null): readonly LiveTurn[] {
 	const parsed: unknown = raw ? attempt(() => JSON.parse(raw)) : null;
 	if (typeof parsed !== "object" || parsed === null || !("turns" in parsed) || !Array.isArray(parsed.turns))
@@ -780,6 +790,7 @@ export type CaptureTransitionInput =
 			readonly index: LiveIndexTarget & { readonly answered: boolean };
 			readonly projection: SessionTranscriptWriteInput;
 			readonly present: boolean;
+			readonly superseded?: boolean;
 			readonly gaps: readonly { readonly id: string; readonly text: string }[];
 			readonly fill: string | null;
 	  }
@@ -1003,11 +1014,11 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 			? 1
 			: 0;
 	if (input.action === "commit-turn") {
-		const stored =
-			prepareTypedStatement<{ content: string }>(
-				db,
-				"SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-			).get(input.projection.agentId, input.projection.sessionKey)?.content ?? "";
+		const row = prepareTypedStatement<{ content: string; completed_at: string | null }>(
+			db,
+			"SELECT content, completed_at FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+		).get(input.projection.agentId, input.projection.sessionKey);
+		const stored = row?.content ?? "";
 		const exists = prepareTypedStatement<{ id: string }>(
 			db,
 			"SELECT id FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
@@ -1016,14 +1027,20 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 			.filter((gap) => !stored.includes(gap.text) && exists.get(gap.id, job.agentId))
 			.map((gap) => gap.text);
 		const fill = input.fill !== null && stored.includes(input.fill) ? input.fill : null;
-		const own = fill || input.present ? [] : [input.projection.transcript];
+		const replace = fill
+			? liveTurnStoreReplacement(stored, fill, input.superseded ? null : input.projection.transcript)
+			: null;
+		const own = fill || input.present || input.superseded ? [] : [input.projection.transcript];
 		if (
-			(fill || gaps.length > 0 || own.length > 0) &&
+			(replace || gaps.length > 0 || own.length > 0) &&
 			writeSessionTranscriptRow(db, {
 				...input.projection,
 				transcript: [...gaps, ...own].join("\n"),
 				append: true,
-				...(fill ? { replace: { from: fill, to: input.projection.transcript } } : {}),
+				...(replace ? { replace } : {}),
+				...(replace && own.length === 0 && gaps.length === 0 && row?.completed_at
+					? { completedAt: row.completed_at }
+					: {}),
 			}) !== "written"
 		)
 			throw new Error("Transcript append did not write a row");
