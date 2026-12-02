@@ -39,6 +39,7 @@ import {
 import { usePanelQuery } from "@/lib/use-panel-query";
 import { roleLabel } from "./account";
 import { OrgQuery, SecretReveal, sendJSON } from "./shared";
+import { refreshSession } from "@/lib/session";
 
 const PERMISSION_LABELS: Readonly<Record<string, string>> = {
 	remember: "Remember",
@@ -151,6 +152,7 @@ export function InviteDialog({
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const close = () => {
+		if (invite) void refreshSession();
 		setInvite(null);
 		setEmail("");
 		setError(null);
@@ -331,6 +333,7 @@ function PendingInvites() {
 									void sendJSON(`/api/org/invites/${encodeURIComponent(target.id)}`, "DELETE").then((response) => {
 										setError(response.error);
 										refresh();
+										void refreshSession();
 									});
 							}}
 						>
