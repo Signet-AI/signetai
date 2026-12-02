@@ -182,26 +182,24 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 		c.set("organization", org);
 		if (cookieSuffix) c.header(CSRF_COOKIE_HEADER, authCookies(c).csrf);
 		const open = isAuthOpenPath(c.req.path);
+		const unprotected =
+			!c.req.path.startsWith("/api/") &&
+			!c.req.path.startsWith("/memory/") &&
+			c.req.path !== "/mcp" &&
+			!c.req.path.startsWith("/v1/");
 		const bearer = c.req.header("authorization");
 		const cookie = !bearer && cookieSuffix ? getCookie(c, authCookies(c).session) : undefined;
 		const token = bearer?.startsWith("Bearer ") ? bearer.slice(7) : cookie;
-		if (cookie && !token?.startsWith("sig_ses_")) return failure(c, new IdentityError(401, "invalid_credential"));
 		const osIdentity = localTransportIdentity();
 		if (!token && !osIdentity) {
 			c.set("auth", { authenticated: false, claims: null });
-			if (
-				open ||
-				(!c.req.path.startsWith("/api/") &&
-					!c.req.path.startsWith("/memory/") &&
-					c.req.path !== "/mcp" &&
-					!c.req.path.startsWith("/v1/"))
-			)
-				return next();
+			if (open || unprotected) return next();
 			return failure(c, new IdentityError(401, "missing_credential"));
 		}
 		let verifiedKeyId: string | null = null;
 		const requestId = crypto.randomUUID();
 		try {
+			if (cookie && !token?.startsWith("sig_ses_")) throw new IdentityError(401, "invalid_credential");
 			let p: Principal;
 			if (osIdentity) {
 				p = {
@@ -432,7 +430,7 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 			if (!(error instanceof IdentityError)) throw error;
 			if (verifiedKeyId && (error.status === 401 || error.status === 403))
 				await recordConnectorError(verifiedKeyId, error.status, error.reason, requestId);
-			if (open) {
+			if (open || (unprotected && cookie && error.status === 401)) {
 				c.set("auth", { authenticated: false, claims: null, error: error.reason });
 				return next();
 			}

@@ -345,6 +345,10 @@ async function check(retry = true): Promise<void> {
 	const token = readToken();
 	const res = await request("/api/auth/whoami", { headers: authHeaders() });
 	if (retry && readToken() !== token) return check(false);
+	if (res?.status === 401) {
+		await rejected(token, res.body);
+		return;
+	}
 	if (res?.status !== 200 || !isRecord(res.body)) {
 		set({ kind: "unreachable", error: res ? `Signet answered with HTTP ${res.status}.` : "Signet is not reachable." });
 		return;
@@ -392,6 +396,32 @@ async function check(retry = true): Promise<void> {
 		providers: readProviders(body.providers),
 		...(isRecord(body.organization) && text(body.organization.name)
 			? { organizationName: String(body.organization.name) }
+			: {}),
+		reason,
+		expired: signedInOnce,
+		renewal: false,
+		permissions: knownPermissions(),
+		...(current.kind === "signed-in" && current.whoami ? { whoami: current.whoami } : {}),
+	});
+}
+
+async function rejected(token: string | null, body: unknown): Promise<void> {
+	if (token && readToken() === token) writeToken(null);
+	const methods = await request("/api/auth/methods", {});
+	const available = methods?.status === 200 && isRecord(methods.body) ? methods.body : {};
+	const reason =
+		pendingReason ??
+		describeRejection(
+			isRecord(body) ? text(body.error) : null,
+			signedInOnce ? "Your session ended. Sign in again." : "Your saved sign-in is no longer valid. Sign in again.",
+		);
+	pendingReason = null;
+	set({
+		kind: "signed-out",
+		mode: text(available.mode) ?? "team",
+		providers: readProviders(available.providers),
+		...(isRecord(available.organization) && text(available.organization.name)
+			? { organizationName: String(available.organization.name) }
 			: {}),
 		reason,
 		expired: signedInOnce,

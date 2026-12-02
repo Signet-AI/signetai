@@ -3841,6 +3841,8 @@ describe("instance-scoped browser cookies", () => {
 		other.use("*", createIdentityMiddleware(config, secret));
 		registerOrganizationRoutes(other, config, dir);
 		other.delete("/api/test-empty", (c) => c.json({ written: true }));
+		other.get("/", (c) => c.text("dashboard"));
+		other.get("/assets/app.js", (c) => c.text("bundle"));
 		return { app: other, names: authCookieNames(authCookieSuffix(secret) ?? "", false) };
 	}
 	function setCookies(response: Response): Map<string, string> {
@@ -3944,6 +3946,31 @@ describe("instance-scoped browser cookies", () => {
 			expect(response.status).toBe(401);
 			expect(await response.json()).toMatchObject({ reason: "invalid_credential" });
 			expect((await request(a, "/api/test-empty", { method: "DELETE", cookie, csrf: signedIn.csrf })).status).toBe(401);
+		}
+	});
+	test("a malformed, unknown or revoked session cookie leaves sign-in reachable", async () => {
+		await claim();
+		const a = instance();
+		const revoked = await signIn(a);
+		expect(
+			(await request(a, "/api/auth/logout", { method: "POST", cookie: revoked.cookie, csrf: revoked.csrf, body: {} }))
+				.status,
+		).toBe(200);
+		for (const value of ["garbage", `sig_ses_ses_${"0".repeat(32)}_${"A".repeat(43)}`, revoked.session]) {
+			const cookie = `${a.names.session}=${value}`;
+			const whoami = await request(a, "/api/auth/whoami", { cookie });
+			expect(whoami.status).toBe(200);
+			expect(await whoami.json()).toMatchObject({ authenticated: false, accessMode: "none" });
+			expect((await request(a, "/api/auth/methods", { cookie })).status).toBe(200);
+			for (const page of ["/", "/assets/app.js"]) expect((await request(a, page, { cookie })).status).toBe(200);
+			expect((await request(a, "/api/auth/profile", { cookie })).status).toBe(401);
+			const login = await request(a, "/api/auth/login", {
+				method: "POST",
+				cookie,
+				body: { username: "admin", password: "test password" },
+			});
+			expect(login.status).toBe(200);
+			expect(setCookies(login).get(a.names.session)).toStartWith("sig_ses_");
 		}
 	});
 	test("sign-out clears only this instance's cookies", async () => {
