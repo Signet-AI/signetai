@@ -24,6 +24,8 @@ import { validateExternalUrl } from "./external-url.js";
 import { dashboardRoot, iconPath, preloadPath } from "./paths.js";
 import { daemonRouteTarget, isDaemonRouteUrl } from "./protocol-routes.js";
 import { DesktopTray } from "./tray.js";
+import { trayAccess } from "./tray-data.js";
+import { LoginStore } from "@signet/sdk/node";
 import { applyDesktopWorkspaceEnv, resolveDesktopWorkspace } from "./workspace.js";
 import { applicationMenuTemplate } from "./application-menu.js";
 import { installSingleInstanceLock } from "./single-instance.js";
@@ -142,7 +144,13 @@ function dashboardFile(url: string): string {
 	return file;
 }
 
-async function proxyDaemonRoute(request: Request): Promise<Response> {
+let localLogin: LoginStore | null = null;
+function localCredential(): Promise<string | null> {
+	localLogin ??= new LoginStore(new URL(daemon.baseUrl).origin);
+	return localLogin.accessToken();
+}
+
+async function proxyDaemonRoute(request: Request, credentialed = false): Promise<Response> {
 	if (remoteWorkspace) {
 		const response = await remoteWorkspace.proxy(request);
 		if (new URL(request.url).pathname === "/api/auth/logout" && response.ok) {
@@ -156,6 +164,15 @@ async function proxyDaemonRoute(request: Request): Promise<Response> {
 	const headers = new Headers(request.headers);
 	headers.delete("host");
 	headers.delete("origin");
+	if (credentialed) {
+		const access = await trayAccess(daemon.baseUrl, localCredential);
+		if (access.kind === "signed-out")
+			return Response.json(
+				{ error: "Sign in on this machine with signet login", reason: "missing_credential" },
+				{ status: 401 },
+			);
+		if (access.kind === "signed-in") headers.set("authorization", `Bearer ${access.token}`);
+	}
 	const body =
 		request.method === "GET" || request.method === "HEAD"
 			? undefined
@@ -436,6 +453,7 @@ async function quickCapture(content: string): Promise<void> {
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ content: trimmed, who: "desktop-capture", importance: 0.7 }),
 		}),
+		true,
 	);
 	if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
 }
@@ -450,6 +468,7 @@ async function searchMemories(query: string, limit?: number): Promise<string> {
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ query: trimmed, limit: limit ?? 10 }),
 		}),
+		true,
 	);
 	if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
 	return response.text();
@@ -608,6 +627,7 @@ app.whenReady().then(async () => {
 			daemon,
 			showDashboard,
 			() => void checkForDesktopUpdate({ showNoUpdateDialog: true }),
+			localCredential,
 			showWorkspaceWindow,
 		);
 		tray.start();

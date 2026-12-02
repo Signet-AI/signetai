@@ -165,11 +165,11 @@ export function readConfiguredNetworkBinding(agentsDir: string): { readonly host
 }
 
 export const PORT = parsePort(readEnvTrimmed("SIGNET_PORT"), 3850);
-const NET = readConfiguredNetworkBinding(AGENTS_DIR);
+export const CONFIGURED_NETWORK_MODE = readRuntimeConfig(AGENTS_DIR).network;
+const NET = resolveNetworkBinding(CONFIGURED_NETWORK_MODE);
 export const HOST = normalizeLoopbackHost(readEnvTrimmed("SIGNET_HOST") ?? NET.host);
-export const BIND_HOST = normalizeLoopbackHost(readEnvTrimmed("SIGNET_BIND") ?? NET.bind);
-export const NETWORK_MODE = networkModeFromBindHost(BIND_HOST);
-export const INTERNAL_SELF_HOST = BIND_HOST === "0.0.0.0" || BIND_HOST === "::" ? "127.0.0.1" : BIND_HOST;
+export const BIND_OVERRIDE = readEnvTrimmed("SIGNET_BIND") ?? null;
+export const BIND_HOST = normalizeLoopbackHost(BIND_OVERRIDE ?? NET.bind);
 const _ALLOWED_ORIGINS = new Set(DEVELOPMENT_ORIGINS);
 export const ALLOWED_ORIGINS = _ALLOWED_ORIGINS;
 

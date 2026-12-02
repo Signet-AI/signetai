@@ -1,3 +1,4 @@
+import { listenPlan } from "../listen-plan";
 import { remoteHostPolicyStatus } from "../operator-settings";
 import { preflightWorkspace } from "@signet/core";
 import { localEndpointStatus } from "../local-endpoint";
@@ -205,6 +206,7 @@ export function mountHealthRoutes(app: Hono): void {
 			runtime: DAEMON_RUNTIME,
 			port: PORT,
 			agentsDir: AGENTS_DIR,
+			binding: listenPlan(),
 			localEndpoint: localEndpointStatus(),
 			remoteFeatures: remoteHostPolicyStatus(),
 			workspace: {

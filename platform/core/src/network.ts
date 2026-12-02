@@ -1,3 +1,5 @@
+import { BlockList, isIP } from "node:net";
+
 export const NETWORK_MODES = ["localhost", "tailscale"] as const;
 export type NetworkMode = (typeof NETWORK_MODES)[number];
 export const LOOPBACK_HOST = "127.0.0.1";
@@ -44,5 +46,63 @@ export function resolveNetworkBinding(mode: NetworkMode): {
 	return {
 		host: LOOPBACK_HOST,
 		bind: LOOPBACK_HOST,
+	};
+}
+
+export type ListenStatus = "loopback" | "tailnet" | "open" | "unavailable" | "refused";
+
+export interface ListenPlan {
+	readonly addresses: readonly string[];
+	readonly status: ListenStatus;
+	readonly reason: string | null;
+}
+
+export interface ListenInterface {
+	readonly address: string;
+	readonly internal: boolean;
+}
+
+export interface ListenInput {
+	readonly mode: NetworkMode;
+	readonly bind: string | null;
+	readonly authMode: string;
+	readonly interfaces: Readonly<Record<string, readonly ListenInterface[] | undefined>>;
+}
+
+const tailnetRanges = new BlockList();
+tailnetRanges.addSubnet("100.64.0.0", 10, "ipv4");
+tailnetRanges.addSubnet("fd7a:115c:a1e0::", 48, "ipv6");
+
+export function isTailnetAddress(address: string): boolean {
+	const family = isIP(address);
+	return family !== 0 && tailnetRanges.check(address, family === 4 ? "ipv4" : "ipv6");
+}
+
+export function isLoopbackBind(bind: string): boolean {
+	return LOCAL_BINDS.has(bind.trim().toLowerCase());
+}
+
+export function planListenAddresses(input: ListenInput): ListenPlan {
+	const bind = input.bind === null ? null : normalizeLoopbackHost(input.bind);
+	if (bind !== null && isLoopbackBind(bind)) return { addresses: [bind], status: "loopback", reason: null };
+	if (bind === null && input.mode === "localhost")
+		return { addresses: [LOOPBACK_HOST], status: "loopback", reason: null };
+	if (bind === null && input.authMode === "team") {
+		const tailnet = [
+			...new Set(
+				Object.values(input.interfaces).flatMap((entries) =>
+					(entries ?? [])
+						.filter((entry) => !entry.internal && isTailnetAddress(entry.address))
+						.map((entry) => entry.address),
+				),
+			),
+		].sort();
+		if (!tailnet.length) return { addresses: [LOOPBACK_HOST], status: "unavailable", reason: "no_tailnet_address" };
+		return { addresses: [LOOPBACK_HOST, ...tailnet], status: "tailnet", reason: null };
+	}
+	return {
+		addresses: [bind ?? "0.0.0.0"],
+		status: "open",
+		reason: input.authMode === "team" ? null : `auth_mode_${input.authMode}`,
 	};
 }

@@ -67,6 +67,9 @@ export const operatorSettingsInputSchema = z.discriminatedUnion("section", [
 	z.object({ section: z.literal("sourcesDefaults"), value: operatorSourceDefaultsSchema }).strict(),
 	z.object({ section: z.literal("instructions"), value: z.string().max(65536) }).strict(),
 	z.object({ section: z.literal("complete"), value: z.literal(true) }).strict(),
+	z
+		.object({ section: z.literal("trustedProxies"), value: z.array(z.string().trim().min(1).max(128)).max(256) })
+		.strict(),
 ]);
 export type OperatorSettingsInput = z.infer<typeof operatorSettingsInputSchema>;
 export interface OperatorSettings {
@@ -75,4 +78,5 @@ export interface OperatorSettings {
 	readonly sourcesDefaults: z.infer<typeof operatorSourceDefaultsSchema>;
 	readonly instructions: string;
 	readonly complete: boolean;
+	readonly trustedProxies: readonly string[];
 }

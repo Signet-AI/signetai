@@ -5,6 +5,8 @@ description: "Switch between personal local memory and an organization instance.
 
 Signet Desktop opens your local workspace by default. Local mode does not require an account or a browser sign-in, and keeps its existing daemon and tray controls.
 
+If the local workspace is a claimed single-user or team instance, the tray, **Quick Capture** and **Search Memories** use the login stored for that daemon's origin (the same entry `signet login --url http://127.0.0.1:3850` writes). Without one, the tray makes no memory requests and shows **Signed out: run signet login on this machine**.
+
 ## Connect to your organization
 
 1. Open the Signet tray menu and choose **Workspaces…**.

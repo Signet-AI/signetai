@@ -17,7 +17,8 @@ Base URL: http://localhost:3850
 SIGNET_PORT  — override port (default: 3850)
 SIGNET_HOST  — daemon host for local calls (default: 127.0.0.1)
 SIGNET_BIND  — bind host override (defaults to the configured network mode:
-               127.0.0.1 for localhost mode, 0.0.0.0 for tailscale mode)
+               127.0.0.1 for localhost mode; for tailscale mode, loopback plus
+               tailnet addresses in team mode and 0.0.0.0 otherwise)
 ```
 
 ### Request and response conventions
@@ -34,7 +35,7 @@ SIGNET_BIND  — bind host override (defaults to the configured network mode:
 
 The Unix private socket serves the same middleware and route stack as TCP. Its OS-user authority comes from the listener, never a request header. In claimed organizations it admits the `local` administrator principal, records uid and username in audit events, requires explicit agents for agent-targeted operations, and does not grant classification visibility. TCP cannot acquire this authority.
 
-`GET /health` includes `localEndpoint: { status: "available", path }` or `{ status: "unavailable", reason }`. The socket is unavailable on Windows, so host tasks there require stopping the daemon. There is no privileged TCP fallback.
+`GET /health` and `GET /api/status` include `binding: { addresses, status, reason }`, the listen addresses the daemon planned at startup. `status` is `loopback`, `tailnet` (team mode with `network.mode: tailscale`: loopback plus tailnet addresses), `unavailable` (no tailnet address at startup, so loopback only, reason `no_tailnet_address`), or `open` (an explicit or wildcard bind; outside team mode the reason names the auth mode, such as `auth_mode_local`). `GET /health` includes `localEndpoint: { status: "available", path }` or `{ status: "unavailable", reason }`. The socket is unavailable on Windows, so host tasks there require stopping the daemon. There is no privileged TCP fallback.
 
 ### GET /api/org/remote-features
 
@@ -52,7 +53,7 @@ See [Server tasks](/organization/#server-tasks) for the feature names and CLI co
 
 ### GET /api/org/operator/settings
 
-Returns only `{ inference, embedding, sourcesDefaults, instructions, complete }`. It requires a claimed organization and an unrestricted administrator user session. API keys, members, compliance-only callers, bound-agent/project credentials and scope aliases are refused with HTTP 403. The general `/api/config` route is socket-only by default; its remote opt-in accepts these same bounded sections, not raw files.
+Returns only `{ inference, embedding, sourcesDefaults, instructions, complete, trustedProxies }`. It requires a claimed organization and an unrestricted administrator user session. API keys, members, compliance-only callers, bound-agent/project credentials and scope aliases are refused with HTTP 403. The general `/api/config` route is socket-only by default; its remote opt-in accepts these same bounded sections, not raw files.
 
 ### PATCH /api/org/operator/settings
 
@@ -63,6 +64,7 @@ Accepts exactly one section per request:
 - `{ section: "sourcesDefaults", value: { agentId, classificationId } }`. The agent must be available to the caller; a classification reference must be visible. These defaults do not replace the sources owner's write admission.
 - `{ section: "instructions", value: "organization instructions" }`, at most 65,536 UTF-8 bytes, saved as the instance's `AGENTS.md`.
 - `{ section: "complete", value: true }`, durably completing operator setup.
+- `{ section: "trustedProxies", value: ["127.0.0.1", "::1"] }`, writing `auth.trustedProxies` (at most 256 IP addresses or CIDRs; anything else returns 400 `invalid_trusted_proxies`). The daemon applies it when it reloads `agent.yaml`. `signet remote enable` uses this section; GET returns the current list as `trustedProxies`.
 
 Unknown fields are rejected. Endpoints are HTTP(S), without credentials, query strings or fragments. Optional endpoints and secret references use `null`. Secret references are existing uppercase Secrets names, not values; hosted provider credentials must use a reference. The response never returns secret values or other configuration sections. A successful PATCH returns the same constrained projection as GET. Publication uses the existing atomic runtime-config writer and excludes overlapping pipeline/config transitions; contention returns HTTP 409. Settings read/update and denied authorization events are audited without instruction text or secret values. An embedding configuration save does not claim that index migration has completed.
 
@@ -279,7 +281,7 @@ remain protected in `team` mode. See [Core configuration](/api/core-configuratio
 
 After a team workspace is claimed, credentials resolve a server-side principal. User deactivation, session revocation, device revocation, and key revocation take effect on the next request. Legacy signed tokens are rejected with `401 legacy_token`. Existing API keys keep their migration grace period; new credentials must have an owned identity or explicit scope.
 
-Browser login and claim responses set `signet_session` and `signet_csrf`. Cookie-authenticated POST, PUT, PATCH, and DELETE requests require `x-signet-csrf`. Device sessions use `sig_ses_` access and `sig_ref_` rotating refresh tokens. Bearer requests do not require CSRF. `whoami` returns organization, user, groups, credential, effective permissions, default read/write agents, providers, and `hybridProxyDetected`; `effectiveAccess` remains a boolean; the new `accessMode` field is `open`, `authenticated`, or `none`.
+Browser login and claim responses set `signet_session` and `signet_csrf`. Cookie-authenticated POST, PUT, PATCH, and DELETE requests require `x-signet-csrf`. Device sessions use `sig_ses_` access and `sig_ref_` rotating refresh tokens. Bearer requests do not require CSRF. `whoami` returns organization (with `solo: true` while exactly one active user exists and no invitation is pending), user, groups, credential, effective permissions, default read/write agents, providers, and `hybridProxyDetected`; `effectiveAccess` remains a boolean; the new `accessMode` field is `open`, `authenticated`, or `none`.
 
 All organization API bodies are JSON. Error responses include `error` and `reason`; missing permissions may also name `required`. `401` responses include `WWW-Authenticate: Bearer`. Invitation, device-start, device-token, refresh, claim, login, methods, and OIDC entry points are open. Other operations require authentication and the authority noted below.
 
@@ -325,6 +327,9 @@ All organization API bodies are JSON. Error responses include `error` and `reaso
 | POST | `/api/org/invites` | Admin; `{ email?, role, groupIds }`; one-use `inviteUrl` and expiry. |
 | GET | `/api/org/invites` | Admin; invitation metadata, never token hashes. |
 | DELETE | `/api/org/invites/:id` | Admin; revoke invitation. |
+| POST | `/api/org/public-url/verify` | Admin user session; `{ publicUrl }` must be an HTTPS origin (otherwise 400 `public_url_not_https` or `invalid_public_url`). Returns `{ nonce, publicUrl, expiresAt }`; the nonce is single use and expires after five minutes. At most 32 verifications are pending (429 `busy`). |
+| POST | `/api/org/public-url/confirm` | The same admin user, sent through the public URL; `{ nonce }`. The nonce is consumed by any attempt. The request must arrive over HTTPS (400 `public_url_not_https`) at exactly that origin as seen through `auth.trustedProxies` (409 `public_url_mismatch`); an unknown, expired, reused or foreign nonce returns 409 `invalid_nonce`. Success sets the organization public URL through the settings owner and returns `{ verified: true, publicUrl }`. |
+| DELETE | `/api/org/public-url` | Admin user session; clears the public URL. Idempotent; returns `{ publicUrl: null }`. |
 | GET | `/api/org/groups` | Group directory. |
 | POST | `/api/org/groups` | Admin; `{ name, description? }`. |
 | GET | `/api/org/groups/:id` | Group and membership. |

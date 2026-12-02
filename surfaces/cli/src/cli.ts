@@ -51,6 +51,7 @@ import { registerApiKeyCommands } from "./commands/api-key.js";
 import { registerAppCommands, registerDefaultAction } from "./commands/app.js";
 import { registerAuthCommands, reportAuthError } from "./commands/auth.js";
 import { registerOrganizationCommands } from "./commands/organization.js";
+import { registerRemoteCommands } from "./commands/remote.js";
 import { cliTarget, cliTransport, registerOrganizationTarget } from "./lib/organization-target.js";
 import {
 	organizationDashboard,
@@ -1076,6 +1077,7 @@ registerAuthCommands(program, {
 			},
 		}),
 });
+registerRemoteCommands(program);
 registerConnectorCommands(program, {
 	configUrl: readDaemonUrlConfig(AGENTS_DIR),
 	agentsDir: AGENTS_DIR,

@@ -1,3 +1,4 @@
+import { listenNetworkMode, listenPlan } from "../listen-plan";
 import { operatorRestartCapabilities } from "../operator-restart";
 import { registerPublicReadResponse, publicReadValue } from "../public-read-response";
 import { logger } from "../logger";
@@ -99,7 +100,6 @@ import {
 	invalidateDiagnosticsCache,
 	LOG_DIR,
 	MEMORY_DB,
-	NETWORK_MODE,
 	type OpenClawHeartbeatData,
 	openClawHeartbeat,
 	PORT,
@@ -473,7 +473,8 @@ export function registerPipelineRoutes(app: Hono): void {
 			port: PORT,
 			host: HOST,
 			bindHost: BIND_HOST,
-			networkMode: NETWORK_MODE,
+			networkMode: listenNetworkMode(),
+			binding: listenPlan(),
 			agentId: resolveDaemonAgentId(),
 			agentsDir: AGENTS_DIR,
 			memoryDb: existsSync(MEMORY_DB),

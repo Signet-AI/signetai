@@ -30,6 +30,7 @@ export const settingsSchema = z
 		publicUrl: z
 			.url()
 			.refine((value) => ["http:", "https:"].includes(new URL(value).protocol))
+			.nullable()
 			.optional(),
 		oidc: oidcSchema.nullable().optional(),
 	})

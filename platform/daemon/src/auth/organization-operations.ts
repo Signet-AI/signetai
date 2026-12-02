@@ -290,6 +290,15 @@ export async function whoami(p: Principal | undefined, org: OrganizationRow, hyb
 					statement("SELECT expires_at,kind FROM api_keys WHERE id = ?", [p.credential.id], "get"),
 				)
 			: null;
+	const solo = u
+		? await organizationQuery<{ solo: number } | null>(
+				statement(
+					"SELECT (SELECT COUNT(*) FROM users WHERE status='active')=1 AND NOT EXISTS(SELECT 1 FROM user_invites WHERE used_at IS NULL AND expires_at>?) AS solo",
+					[new Date().toISOString()],
+					"get",
+				),
+			)
+		: null;
 	const visibleAgents = p ? principalAccess(p)?.agents : undefined;
 	const visibleDefault = (agentId: string | null) =>
 		visibleAgents?.some((agent) => agent.id === agentId) ? agentId : null;
@@ -298,7 +307,7 @@ export async function whoami(p: Principal | undefined, org: OrganizationRow, hyb
 		mode: "team",
 		effectiveAccess: Boolean(p),
 		accessMode: p ? "authenticated" : "none",
-		organization: { name: org.name, agentModel: org.agent_model },
+		organization: { name: org.name, agentModel: org.agent_model, solo: solo?.solo === 1 },
 		user: u ? { ...userView(u), groups } : null,
 		credential: p
 			? {

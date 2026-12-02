@@ -82,6 +82,17 @@ Browser authentication writes accept the configured organization public URL or t
 
 Password login allows five attempts per minute for each username/client-address pair and at most 30 per username across clients. Open authentication endpoints also have per-client admission limits. Full limiter maps evict their oldest-expiring entries rather than rejecting every new client.
 
+### Tailscale serve and network binding
+
+The recommended way to reach a Signet from your other devices is `signet remote enable`: the daemon stays on loopback and `tailscale serve` terminates HTTPS in front of it. The command sets `auth.trustedProxies` to `127.0.0.1` and `::1` so rate limits and the browser origin follow the tailnet client, then verifies the public URL. Signet never reads `Tailscale-User-*` headers; any local process can forge them on loopback, so they grant nothing. Do not use `tailscale funnel`, which publishes the instance to the internet. Never point a proxy at the private local socket.
+
+`network.mode: tailscale` (a direct tailnet bind without HTTPS) behaves differently by auth mode:
+
+- In `team` mode, the daemon listens on loopback plus the addresses it finds in the tailnet ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`. It never binds `0.0.0.0` or a LAN address. If no tailnet address exists at startup it stays on loopback; restart after Tailscale connects. This works for the CLI and connectors over HTTP; use `tailscale serve` for browsers and the desktop app.
+- In `local` and `hybrid` modes it still binds `0.0.0.0`, which leaves an unauthenticated daemon on every interface. Do not do this; use team mode.
+
+An explicit `SIGNET_BIND` is used as given. `/health` reports `binding: { addresses, status, reason }`, where `status` is `loopback`, `tailnet`, `open`, or `unavailable`.
+
 ## Legacy team configuration
 
 The following configuration and signed-token commands apply before an organization is claimed, and to hybrid deployments. Claimed organizations use the setup, invitation, and device provisioning flows described above. Non-admin legacy signed credentials with no agent, user, or project scope are rejected with `empty_scope`. Pre-upgrade API keys retain their explicit migration grace period.
@@ -98,7 +109,7 @@ auth:
   mode: team
 ```
 
-`auth.mode` defaults to `local` when omitted. `network.mode: tailscale` makes the daemon bind for network access; use your network boundary, firewall, or reverse proxy deliberately.
+`auth.mode` defaults to `local` when omitted. With `auth.mode: team`, `network.mode: tailscale` binds loopback and the machine's tailnet addresses only; see [Tailscale serve and network binding](#tailscale-serve-and-network-binding).
 
 Start the daemon with the password-login bootstrap supplied through a secret-safe environment mechanism:
 

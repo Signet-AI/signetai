@@ -34,7 +34,8 @@ import {
 	refreshSession,
 	requireVisibleAgent,
 } from "../auth/organization-store";
-import { getRequestOrigin } from "../auth/request-network";
+import { getRequestOrigin, resolveRequestNetwork } from "../auth/request-network";
+import { clearPublicUrl, confirmPublicUrl, startPublicUrlVerification } from "../auth/public-url";
 import { jsonBody } from "../request-body";
 
 function browserResult(result: Awaited<ReturnType<typeof operations.passwordLogin>>) {
@@ -574,6 +575,21 @@ export function registerOrganizationRoutes(
 	app.patch(
 		"/api/org/settings",
 		active(async (c) => c.json(await admin.updateSettings(user(c), await body(c)))),
+	);
+	app.post(
+		"/api/org/public-url/verify",
+		active(async (c) => c.json(startPublicUrlVerification(user(c), await body(c)))),
+	);
+	app.post(
+		"/api/org/public-url/confirm",
+		active(async (c) => {
+			const network = resolveRequestNetwork(c, getConfig());
+			return c.json(await confirmPublicUrl(user(c), await body(c), network));
+		}),
+	);
+	app.delete(
+		"/api/org/public-url",
+		active(async (c) => c.json(await clearPublicUrl(user(c)))),
 	);
 	app.get(
 		"/api/org/keys",

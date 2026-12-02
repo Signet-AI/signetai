@@ -3,31 +3,7 @@ import { BrowserWindow, Menu, type MenuItemConstructorOptions, Tray, app, native
 import type { DaemonManager } from "./daemon-manager.js";
 import { iconPath, preloadPath } from "./paths.js";
 import { bindTrayInteractions } from "./tray-interactions.js";
-
-interface MemoryResponse {
-	readonly memories?: readonly Record<string, unknown>[];
-	readonly stats?: {
-		readonly total?: number;
-		readonly withEmbeddings?: number;
-		readonly critical?: number;
-	};
-}
-
-interface DiagnosticsResponse {
-	readonly composite?: {
-		readonly score?: number;
-		readonly status?: string;
-	};
-	readonly queue?: {
-		readonly depth?: number;
-	};
-}
-
-interface EmbeddingResponse {
-	readonly provider?: string;
-	readonly model?: string;
-	readonly available?: boolean;
-}
+import { readTray, record } from "./tray-data.js";
 
 interface SnapshotState {
 	version: string;
@@ -75,20 +51,6 @@ function shorten(text: string, max = 64): string {
 	return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
 }
 
-async function json<T>(url: string, timeoutMs: number): Promise<T | null> {
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), timeoutMs);
-	try {
-		const response = await fetch(url, { signal: controller.signal });
-		if (!response.ok) return null;
-		return (await response.json()) as T;
-	} catch {
-		return null;
-	} finally {
-		clearTimeout(timer);
-	}
-}
-
 function iconFor(update: TrayUpdate): Electron.NativeImage {
 	const name =
 		update.kind === "running"
@@ -124,11 +86,13 @@ export class DesktopTray {
 	#ingestionRate: number | null = null;
 	#polling = false;
 	#pollAgain = false;
+	#signedOut = false;
 
 	constructor(
 		daemon: DaemonManager,
 		openDashboard: () => void,
 		checkForUpdate: () => void,
+		private readonly credential: () => Promise<string | null>,
 		private readonly openWorkspaces?: () => void,
 	) {
 		this.#daemon = daemon;
@@ -211,6 +175,7 @@ export class DesktopTray {
 						{ label: `Mode: ${mode === "attached" ? "attached to CLI" : "bundled"}`, enabled: false },
 						{ label: `Memories: ${formatCount(update.memory_count ?? 0)}`, enabled: false },
 						{ label: `Health: ${update.health_status ?? "unknown"}`, enabled: false },
+						...(this.#signedOut ? [{ label: "Signed out: run signet login on this machine", enabled: false }] : []),
 					]
 				: update.kind === "error"
 					? [{ label: update.message ?? "Daemon error", enabled: false }]
@@ -243,38 +208,41 @@ export class DesktopTray {
 			return { kind: "stopped" };
 		}
 
-		const [memories, diagnostics, embeddings] = await Promise.all([
-			json<MemoryResponse>(`${this.#daemon.baseUrl}/api/memories?limit=10&agentId=all`, 5000),
-			json<DiagnosticsResponse>(`${this.#daemon.baseUrl}/api/diagnostics`, 5000),
-			json<EmbeddingResponse>(`${this.#daemon.baseUrl}/api/embeddings/status`, 5000),
-		]);
-
-		const recent = (memories?.memories ?? []).map(
-			(memory): RecentMemory => ({
-				id: stringOrNull(memory.id) ?? "",
-				content: stringOrNull(memory.content) ?? "",
-				created_at: stringOrNull(memory.created_at) ?? "",
-				who: stringOrNull(memory.who) ?? "unknown",
-				importance: numberOrNull(memory.importance) ?? 0,
-			}),
-		);
-		const count = memories?.stats?.total ?? null;
+		const { access, memories, diagnostics, embeddings } = await readTray(this.#daemon.baseUrl, this.credential);
+		this.#signedOut = access.kind === "signed-out";
+		const stats = record(memories?.stats);
+		const composite = record(diagnostics?.composite);
+		const recent = (Array.isArray(memories?.memories) ? memories.memories : [])
+			.flatMap((value: unknown) => {
+				const memory = record(value);
+				return memory ? [memory] : [];
+			})
+			.map(
+				(memory): RecentMemory => ({
+					id: stringOrNull(memory.id) ?? "",
+					content: stringOrNull(memory.content) ?? "",
+					created_at: stringOrNull(memory.created_at) ?? "",
+					who: stringOrNull(memory.who) ?? "unknown",
+					importance: numberOrNull(memory.importance) ?? 0,
+				}),
+			);
+		const count = numberOrNull(stats?.total);
 		this.#updateIngestionRate(count);
 
 		this.#snapshot = {
 			version: health.version,
 			pid: health.pid,
 			uptime: health.uptime,
-			healthScore: diagnostics?.composite?.score ?? null,
-			healthStatus: diagnostics?.composite?.status ?? null,
+			healthScore: numberOrNull(composite?.score),
+			healthStatus: stringOrNull(composite?.status),
 			memoryCount: count,
-			memoriesWithEmbeddings: memories?.stats?.withEmbeddings ?? null,
-			criticalMemories: memories?.stats?.critical ?? null,
+			memoriesWithEmbeddings: numberOrNull(stats?.withEmbeddings),
+			criticalMemories: numberOrNull(stats?.critical),
 			memoriesToday: countToday(recent),
-			embeddingProvider: embeddings?.provider ?? null,
-			embeddingModel: embeddings?.model ?? null,
+			embeddingProvider: stringOrNull(embeddings?.provider),
+			embeddingModel: stringOrNull(embeddings?.model),
 			embeddingAvailable: boolOrNull(embeddings?.available),
-			queueDepth: diagnostics?.queue?.depth ?? null,
+			queueDepth: numberOrNull(record(diagnostics?.queue)?.depth),
 			recentMemories: recent,
 			ingestionRate: this.#ingestionRate,
 		};

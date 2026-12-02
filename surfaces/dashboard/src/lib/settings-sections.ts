@@ -21,6 +21,7 @@ export const SETTINGS_SECTIONS = [
 	"audit",
 	"health",
 	"classifications",
+	"invite",
 ] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
