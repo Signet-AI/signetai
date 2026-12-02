@@ -290,7 +290,7 @@ Your laptop can use the Signet that runs on your main machine. Other devices sig
 
 On the main machine:
 
-1. The workspace must be a single-user Signet. A personal workspace in local mode has nobody for another device to sign in as, so `signet remote enable` stops and prints the `signet org convert` command instead of changing anything. Run it, then come back.
+1. The workspace must be a single-user Signet. A personal workspace in local mode has nobody for another device to sign in as, so `signet remote enable` asks whether to convert it first. Say yes and it runs `signet org convert`, waits for the daemon to come back in organization mode, checks that this machine is signed in, and then enables remote access. Say no and nothing changes. Without a terminal, pass `--yes --password-stdin` to convert in the same command.
 2. Sign in on the main machine once: `signet login --url http://127.0.0.1:3850`.
 3. Run `signet remote enable`. It finds Tailscale, adds a `tailscale serve` HTTPS handler that forwards `https://<machine>.<tailnet>.ts.net` to the daemon on loopback, trusts loopback as the proxy, checks that the URL reaches this daemon, and prints the command for your other device.
 

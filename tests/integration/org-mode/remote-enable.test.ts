@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { buildHermeticEnvironment } from "../../../scripts/run-hermetic-tests";
 import { OrgDaemon, repo } from "./daemon";
 import { type Credential, record, request, success, text } from "./http";
+import { enableRemote, type RemoteSetupError } from "../../../surfaces/cli/src/commands/remote";
+import { convert, personalDaemon, seedPersonalWorkspace, waitConverted } from "./conversion-support";
 import { claimSolo, cliEntry, connectProxy, fakeTailscale, tailnetHost, tlsProxy } from "./remote-fixture";
 
 async function hostCli(env: NodeJS.ProcessEnv, args: string[]) {
@@ -167,3 +169,60 @@ test("remote enable and disable drive tailscale serve idempotently and never tou
 		await daemon.dispose();
 	}
 }, 180_000);
+
+test("remote enable on a personal workspace chains convert, the host sign-in check and enable", async () => {
+	const daemon = await personalDaemon();
+	try {
+		await seedPersonalWorkspace(daemon);
+		const fake = await fakeTailscale(join(daemon.root, "chain"));
+		const env: NodeJS.ProcessEnv = {
+			...daemon.env,
+			PATH: `${fake.bin}:${daemon.env.PATH ?? ""}`,
+			SIGNET_DAEMON_URL: daemon.origin,
+			FAKE_TAILSCALE_STATE: fake.state,
+			FAKE_TAILSCALE_LOG: fake.log,
+		};
+		const declined = await enableRemote(
+			{ json: true },
+			{ env, interactive: true, confirm: async () => false, convert: async () => {}, print: () => {} },
+		).catch((error: RemoteSetupError) => error);
+		expect(declined).toMatchObject({ exitCode: 2, reason: "local_mode" });
+		const unpiped = await enableRemote(
+			{ json: true, yes: true },
+			{ env, interactive: false, convert: async () => {}, print: () => {} },
+		).catch((error: RemoteSetupError) => error);
+		expect(unpiped).toMatchObject({ exitCode: 2, reason: "password_required" });
+		expect(await Bun.file(fake.log).exists()).toBe(false);
+
+		const steps: string[] = [];
+		const failed = await enableRemote(
+			{ yes: true, passwordStdin: true },
+			{
+				env,
+				interactive: false,
+				confirmAttempts: 1,
+				print: (line) => steps.push(line),
+				convert: async (options) => {
+					expect(options).toMatchObject({ passwordStdin: true, nonInteractive: true });
+					const converted = await convert(daemon);
+					expect(converted.code, converted.stderr).toBe(0);
+					await daemon.restart();
+				},
+			},
+		).catch((error: Error) => error);
+		expect(steps).toEqual([
+			"Step 1 of 3: turning this Signet into an organization…",
+			"Step 2 of 3: checking this machine's sign-in…",
+			"Step 3 of 3: enabling remote access…",
+		]);
+		expect(failed).toBeInstanceOf(Error);
+		expect((await readFile(fake.log, "utf8")).trim().split("\n")).toContain(
+			`serve --bg --https=443 http://127.0.0.1:${daemon.port}`,
+		);
+		expect(await readFile(join(daemon.workspace, "agent.yaml"), "utf8")).toMatch(/trustedProxies:[\s\S]*127\.0\.0\.1/);
+		expect(record(success(await request(daemon.origin, "/api/auth/methods"), "methods")).mode).toBe("team");
+		expect((await waitConverted(daemon)).phase).toBe("complete");
+	} finally {
+		await daemon.dispose();
+	}
+}, 240_000);

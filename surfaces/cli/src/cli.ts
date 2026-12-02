@@ -52,7 +52,7 @@ import { registerAppCommands, registerDefaultAction } from "./commands/app.js";
 import { registerAuthCommands, reportAuthError } from "./commands/auth.js";
 import { registerOrganizationCommands } from "./commands/organization.js";
 import { registerRemoteCommands } from "./commands/remote.js";
-import { registerOrganizationConvert } from "./commands/organization-convert.js";
+import { convertWorkspace, registerOrganizationConvert } from "./commands/organization-convert.js";
 import { cliTarget, cliTransport, registerOrganizationTarget } from "./lib/organization-target.js";
 import {
 	organizationDashboard,
@@ -1079,7 +1079,11 @@ registerAuthCommands(program, {
 			},
 		}),
 });
-registerRemoteCommands(program);
+registerRemoteCommands(program, {
+	convert: async (options) => {
+		await convertWorkspace(options, { restart: (workspace) => doRestart({ path: workspace }, daemonDeps) });
+	},
+});
 registerConnectorCommands(program, {
 	configUrl: readDaemonUrlConfig(AGENTS_DIR),
 	agentsDir: AGENTS_DIR,

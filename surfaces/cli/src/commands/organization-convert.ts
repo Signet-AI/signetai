@@ -223,7 +223,7 @@ async function removeCredentials(workspace: string, state: ClientState, env: Nod
 	await rm(statePath(workspace), { force: true });
 }
 
-async function convert(options: ConvertOptions, deps: ConvertDeps): Promise<unknown> {
+export async function convertWorkspace(options: ConvertOptions, deps: ConvertDeps): Promise<unknown> {
 	const env = deps.env ?? process.env;
 	const print = deps.print ?? console.log;
 	const workspace = options.path ?? resolveDefaultBasePath();
@@ -357,7 +357,7 @@ export function registerOrganizationConvert(program: Command, deps: ConvertDeps)
 		.option("--non-interactive", "Never prompt")
 		.action(async (options: ConvertOptions) => {
 			try {
-				const result = await convert(options, deps);
+				const result = await convertWorkspace(options, deps);
 				if (options.json) (deps.print ?? console.log)(JSON.stringify(result));
 			} catch (error) {
 				const body = error instanceof SignetApiError ? error.body : null;
