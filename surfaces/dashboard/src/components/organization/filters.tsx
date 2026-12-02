@@ -1,43 +1,50 @@
 import { useId, useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
-import { Button } from "@/components/ui/button";
-import { SearchField } from "@/components/ui/field";
-import { Dialog, DialogContent, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import { ChevronDownIcon, Filter } from "@/components/mingcute-icons";
 import { Panel } from "@/components/shell/panel";
+import { SearchField } from "@/components/ui/field";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { usePanelQuery } from "@/lib/use-panel-query";
 import type { LookupPerson } from "./user-lookup";
+
 export interface AuthorOption {
 	readonly value: string;
 	readonly label: string;
 	readonly unavailable?: boolean;
 }
-export function FilterToolbar({ children }: { children: ReactNode }) {
-	const [open, setOpen] = useState(false);
+
+const POPOVER_CLASS =
+	"home-source-options z-50 flex w-72 flex-col gap-2 border p-2 data-[state=open]:animate-in data-[state=open]:fade-in-0";
+
+export function FilterToolbar({ active = 0, children }: { active?: number; children: ReactNode }) {
 	return (
 		<>
-			<div role="toolbar" aria-label="Filters" className="hidden flex-wrap items-center gap-2 sm:flex">
+			<div role="toolbar" aria-label="Filters" className="hidden shrink-0 items-center gap-2 xl:flex">
 				{children}
 			</div>
-			<div className="sm:hidden">
-				<Button variant="outline" size="compact" onClick={() => setOpen(true)}>
-					Filters
-				</Button>
-			</div>
-			<Dialog open={open} onOpenChange={setOpen}>
-				<DialogContent className="[&_.home-source-filter]:w-full! top-0 right-0 left-auto flex h-dvh w-full max-w-sm translate-x-0 translate-y-0 flex-col rounded-none">
-					<DialogTitle>Filters</DialogTitle>
-					<DialogDescription className="sr-only">Filter the items in this list.</DialogDescription>
-					<div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">{children}</div>
-					<DialogFooter>
-						<Button variant="outline" onClick={() => setOpen(false)}>
-							Done
-						</Button>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
+			<Popover.Root>
+				<Popover.Trigger asChild>
+					<button type="button" className="home-source-filter flex items-center gap-2 xl:hidden">
+						<Filter className="size-3.5 shrink-0" aria-hidden="true" />
+						<span className="min-w-0 flex-1 truncate text-start">Filters</span>
+						{active > 0 && <span className="text-meta tabular-nums text-muted-foreground">{active}</span>}
+					</button>
+				</Popover.Trigger>
+				<Popover.Portal>
+					<Popover.Content
+						align="end"
+						sideOffset={4}
+						aria-label="Filters"
+						className={`${POPOVER_CLASS} home-filter-popover`}
+					>
+						{children}
+					</Popover.Content>
+				</Popover.Portal>
+			</Popover.Root>
 		</>
 	);
 }
+
 export function FilterSearch({
 	value,
 	onChange,
@@ -49,14 +56,44 @@ export function FilterSearch({
 }) {
 	return (
 		<SearchField
-			className="min-w-0 shrink-0 sm:min-w-40 sm:flex-1"
+			className="min-w-0 flex-1"
 			aria-label={label}
 			value={value}
 			onChange={(event) => onChange(event.target.value)}
-			placeholder={label}
+			placeholder={`${label}…`}
 		/>
 	);
 }
+
+const ALL = "__all__";
+
+export function FilterSelect({
+	label,
+	value,
+	onChange,
+	options,
+}: {
+	label: string;
+	value: string;
+	onChange: (value: string) => void;
+	options: readonly { value: string; label: string }[];
+}) {
+	return (
+		<Select value={value || ALL} onValueChange={(next) => onChange(next === ALL ? "" : next)}>
+			<SelectTrigger className="home-source-filter" aria-label={label}>
+				<SelectValue />
+			</SelectTrigger>
+			<SelectContent className="home-source-options" position="popper" align="end" sideOffset={4}>
+				{options.map((option) => (
+					<SelectItem key={option.value || ALL} value={option.value || ALL}>
+						{option.label}
+					</SelectItem>
+				))}
+			</SelectContent>
+		</Select>
+	);
+}
+
 export function AuthorFilter({
 	value,
 	options,
@@ -87,6 +124,7 @@ export function AuthorFilter({
 		onChange(option.value, option.person);
 		setOpen(false);
 	};
+	const selected = options.find((option) => option.value === value);
 	const list = (
 		<div id={listId} role="listbox" aria-label="Authors" className="max-h-48 overflow-y-auto">
 			{choices.map((option, index) => (
@@ -96,14 +134,19 @@ export function AuthorFilter({
 					type="button"
 					role="option"
 					aria-selected={value === option.value}
-					className={`flex w-full items-center justify-between gap-2 rounded px-3 py-2 text-left text-small ${active === index ? "bg-muted" : "hover:bg-muted"}`}
+					data-highlighted={active === index ? "" : undefined}
+					className="flex min-h-8 w-full items-center justify-between gap-2 rounded-[6px] px-2 text-left text-small hover:bg-[var(--home-selection,var(--accent))] data-[highlighted]:bg-[var(--home-selection,var(--accent))]"
 					onClick={() => select(option)}
 				>
-					<span className={option.unavailable ? "italic text-muted-foreground" : undefined}>{option.label}</span>
-					{option.person?.email && <span className="text-muted-foreground">{option.person.email}</span>}
+					<span className={option.unavailable ? "text-muted-foreground" : undefined}>{option.label}</span>
+					{option.person?.email && (
+						<span className="truncate text-meta text-muted-foreground">{option.person.email}</span>
+					)}
 				</button>
 			))}
-			{!remoteSearch && !choices.length && <p className="p-2 text-small text-muted-foreground">No matching people.</p>}
+			{!remoteSearch && !choices.length && (
+				<p className="m-0 p-2 text-small text-muted-foreground">No matching people.</p>
+			)}
 		</div>
 	);
 	return (
@@ -117,34 +160,26 @@ export function AuthorFilter({
 			}}
 		>
 			<Popover.Trigger asChild>
-				<Button
-					variant="outline"
-					size="compact"
+				<button
+					type="button"
 					role="combobox"
 					aria-label="Author"
 					aria-controls={listId}
 					aria-expanded={open}
 					aria-haspopup="listbox"
-					className="home-source-filter justify-between"
+					className="home-source-filter flex items-center justify-between gap-2"
 				>
-					{options.find((option) => option.value === value)?.unavailable ||
-					(value && !options.some((option) => option.value === value)) ? (
-						<span className="italic text-muted-foreground">Another person</span>
-					) : (
-						(options.find((option) => option.value === value)?.label ?? "All authors")
-					)}
-					<span aria-hidden="true">⌄</span>
-				</Button>
+					<span className="min-w-0 truncate text-start">
+						{selected?.unavailable || (value && !selected) ? "Another person" : (selected?.label ?? "All authors")}
+					</span>
+					<ChevronDownIcon className="size-4 shrink-0 opacity-50" aria-hidden="true" />
+				</button>
 			</Popover.Trigger>
 			<Popover.Portal>
-				<Popover.Content
-					align="start"
-					sideOffset={4}
-					className="z-50 w-72 rounded-md border bg-popover p-2 text-popover-foreground shadow-md"
-				>
+				<Popover.Content align="end" sideOffset={4} className={POPOVER_CLASS}>
 					<SearchField
 						aria-label="Search authors"
-						placeholder="Search authors"
+						placeholder="Search authors…"
 						value={query}
 						onChange={(event) => {
 							setQuery(event.target.value);
@@ -179,9 +214,9 @@ export function AuthorFilter({
 						list
 					)}
 					{remoteSearch && lookup.result?.data?.nextCursor && (
-						<Button
-							variant="outline"
-							size="compact"
+						<button
+							type="button"
+							className="home-text-action self-start px-2 py-1"
 							onClick={() => {
 								const next = lookup.result?.data?.nextCursor;
 								if (next) {
@@ -191,7 +226,7 @@ export function AuthorFilter({
 							}}
 						>
 							Next people
-						</Button>
+						</button>
 					)}
 				</Popover.Content>
 			</Popover.Portal>

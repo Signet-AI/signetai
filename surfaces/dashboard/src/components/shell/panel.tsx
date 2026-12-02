@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { LoadingRows } from "@/components/ui/skeleton";
 import type { ApiReadResult } from "@/lib/api";
-import { requestRenewal } from "@/lib/session";
+import { requestRenewal, useSession } from "@/lib/session";
 
 export type PanelState = "loading" | "empty" | "signed-out" | "forbidden" | "degraded" | "ready";
 
@@ -27,37 +27,41 @@ export function Panel<T>({
 	readonly onRetry?: () => void;
 	readonly children: (data: T) => ReactNode;
 }) {
+	const renewing = useSession().kind === "signed-out";
 	const state = panelState(result, empty);
-	if (state === "loading")
-		return (
-			<div role="status" aria-label="Loading" className="space-y-3">
-				<Skeleton className="h-5 w-1/2" />
-				<Skeleton className="h-20 w-full" />
-			</div>
-		);
+	if (state === "loading") return <LoadingRows label="Loading" rows={2} />;
 	if (state === "ready" && result?.data !== null && result?.data !== undefined) return children(result.data);
-	const message =
+	if (state === "empty")
+		return (
+			<p role="status" data-panel-state={state} className="m-0 py-2 text-small text-muted-foreground">
+				{emptyMessage}
+			</p>
+		);
+	const [title, detail] =
 		state === "signed-out"
-			? "Sign in again to continue. Your place and unsaved input are kept."
+			? renewing
+				? ["Paused until you sign in.", "Your place and unsaved input are kept."]
+				: ["Sign in again to continue.", "Your place and unsaved input are kept."]
 			: state === "forbidden"
-				? (result?.error ?? "Ask a team owner for access.")
-				: state === "empty"
-					? emptyMessage
-					: `Updates unavailable. ${result?.error ?? "The instance could not be reached."}`;
+				? [result?.error ?? "Ask a team owner for access.", null]
+				: ["Updates unavailable.", result?.error ?? "The instance could not be reached."];
 	return (
 		<div
 			role="status"
 			data-panel-state={state}
-			className="flex flex-col gap-3 rounded-lg border border-dashed p-4 text-small text-muted-foreground"
+			className="flex items-center justify-between gap-4 rounded-lg border border-dashed px-4 py-3"
 		>
-			<p className="m-0">{message}</p>
-			{state === "signed-out" && (
-				<Button variant="outline" size="sm" className="self-start" onClick={requestRenewal}>
+			<div className="min-w-0">
+				<p className="m-0 text-body font-medium">{title}</p>
+				{detail && <p className="m-0 mt-0.5 text-small text-muted-foreground">{detail}</p>}
+			</div>
+			{state === "signed-out" && !renewing && (
+				<Button variant="outline" size="compact" onClick={requestRenewal}>
 					Sign in
 				</Button>
 			)}
 			{state === "degraded" && onRetry && (
-				<Button variant="outline" size="sm" className="self-start" onClick={onRetry}>
+				<Button variant="outline" size="compact" onClick={onRetry}>
 					Retry
 				</Button>
 			)}

@@ -1,4 +1,5 @@
-import { OrganizationDreams } from "@/components/organization/dreams";
+import { FilterSelect } from "@/components/organization/filters";
+import { ClassificationBadges, useAttribution } from "@/components/shell/attribution";
 import { useWhoami } from "@/lib/session";
 import { MarkdownSummary, markdownSummaryPreview } from "@/components/dreams/summary";
 import { PageHeading, SectionAction, SectionHeading, StatusLabel } from "@/components/dashboard/heading";
@@ -64,9 +65,6 @@ interface OntologyOp {
 	payload?: Record<string, unknown>;
 }
 export function DreamsView() {
-	return useWhoami() ? <OrganizationDreams /> : <LocalDreamsView />;
-}
-function LocalDreamsView() {
 	if (!useCan("admin")) {
 		return (
 			<div className="dreams-page">
@@ -289,13 +287,37 @@ function PassActivity({ pass, onDetails }: { pass: DreamPass | null; onDetails: 
 	);
 }
 
-function PassLedger({ passes, onSelect }: { passes: DreamPass[]; onSelect: (p: DreamPass) => void }) {
+function PassLedger({ passes: allPasses, onSelect }: { passes: DreamPass[]; onSelect: (p: DreamPass) => void }) {
+	const organization = useWhoami() !== null;
+	const describe = useAttribution();
+	const [classification, setClassification] = useState("");
+	const labels = Array.from(
+		new Map(
+			allPasses.flatMap((pass) => (pass.classifications ?? []).map((label) => [label.id, label.name] as const)),
+		).entries(),
+	);
+	const passes = classification
+		? allPasses.filter((pass) => pass.classifications?.some((label) => label.id === classification))
+		: allPasses;
 	return (
 		<section className="dreams-ledger" aria-labelledby="dreams-ledger-title">
 			<SectionHeading
 				id="dreams-ledger-title"
 				title="Recent passes"
 				meta={<span className="text-meta tabular-nums text-muted-foreground">{passes.length}</span>}
+				actions={
+					organization && labels.length > 0 ? (
+						<FilterSelect
+							label="Classification"
+							value={classification}
+							onChange={setClassification}
+							options={[
+								{ value: "", label: "All classifications" },
+								...labels.map(([value, label]) => ({ value, label })),
+							]}
+						/>
+					) : undefined
+				}
 			/>
 			{passes.length ? (
 				<ul className="dreams-list dreams-ledger-list">
@@ -324,6 +346,12 @@ function PassLedger({ passes, onSelect }: { passes: DreamPass[]; onSelect: (p: D
 											<span>{pass.mutationsApplied} applied</span>
 										</>
 									)}
+									{organization && (
+										<PassScope
+											scope={[describe?.({ agentId: pass.agentId }), pass.team?.name].filter(Boolean).join(" · ")}
+											pass={pass}
+										/>
+									)}
 								</span>
 							</button>
 						</li>
@@ -333,6 +361,26 @@ function PassLedger({ passes, onSelect }: { passes: DreamPass[]; onSelect: (p: D
 				<p className="m-0 mt-3 text-small text-muted-foreground">No passes recorded.</p>
 			)}
 		</section>
+	);
+}
+
+function PassScope({ scope, pass }: { scope: string; pass: DreamPass }) {
+	const classifications = pass.classifications ?? [];
+	return (
+		<>
+			{scope && (
+				<>
+					<span aria-hidden="true">·</span>
+					<span className="truncate">{scope}</span>
+				</>
+			)}
+			{classifications.length > 0 && (
+				<ClassificationBadges
+					classifications={classifications}
+					audienceIds={new Set(classifications.map((label) => label.id))}
+				/>
+			)}
+		</>
 	);
 }
 

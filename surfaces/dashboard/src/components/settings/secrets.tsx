@@ -5,12 +5,14 @@ import { Button } from "@/components/ui/button";
 import { GroupLabel } from "@/components/settings/controls";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/use-async";
+import { useWhoami } from "@/lib/session";
 import { useState } from "react";
 export function SecretsSection() {
 	const secrets = useAsync(() => api.getSecrets(), { key: "secrets" });
 	const [adding, setAdding] = useState(false);
 	const provider = secrets.data?.provider ?? "local";
-	const storedWhere = provider === "local" ? "on this device" : `in ${provider}`;
+	const whoami = useWhoami();
+	const storedWhere = provider === "local" ? (whoami ? "on this instance" : "on this device") : `in ${provider}`;
 	return (
 		<div className="flex flex-col gap-3">
 			<div className="flex items-center justify-between">

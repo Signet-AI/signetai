@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { PageHeading } from "@/components/dashboard/heading";
 import { Panel } from "@/components/shell/panel";
+import { AuthHeading, AuthScreen, FormField } from "@/components/shell/sign-in";
 import { getJSONResult } from "@/lib/api";
 import {
 	refreshSession,
@@ -131,11 +132,11 @@ type DeviceDecision = { readonly client: "cli" | "desktop"; readonly decision: "
 export function DeviceApprovalResult({ client, decision }: DeviceDecision) {
 	return (
 		<div className="flex flex-col gap-4">
-			<p role="status">
+			<p role="status" className="m-0 rounded-lg border px-4 py-3 text-center text-[13px]">
 				{decision === "approve" ? "Sign-in approved. Return to your device." : "Sign-in denied. No access was granted."}
 			</p>
 			{client === "desktop" && decision === "approve" && (
-				<Button asChild className="self-start">
+				<Button asChild className="h-9 w-full rounded-full">
 					<a href="signet://auth/complete">Return to Signet</a>
 				</Button>
 			)}
@@ -171,60 +172,91 @@ export function DeviceApprovalPage() {
 		else setDone({ client, decision });
 	};
 	return (
-		<AuthPage
-			title="Approve device sign-in"
-			organizationName={whoami?.organization.name}
-			description="Only approve a code from a device you are signing in on."
-		>
-			{done ? (
-				<DeviceApprovalResult {...done} />
-			) : (
-				<>
-					<form
-						className="flex flex-col gap-4"
-						onSubmit={(event) => {
-							event.preventDefault();
-							setLookup(code.trim().toUpperCase());
-							refresh();
-						}}
-					>
-						<AuthField name="userCode" label="Code from your terminal" value={code} onChange={setCode} />
-						<Button type="submit" variant="outline" className="self-start">
-							Review device
-						</Button>
-					</form>
-					{error && (
-						<p role="alert" className="text-small text-destructive">
-							{error}
-						</p>
-					)}
-					{lookup && (
-						<Panel result={result} onRetry={refresh}>
-							{(device) => (
-								<div className="flex flex-col gap-4 rounded-lg border p-4">
-									<p className="m-0">
-										Requested by a device calling itself <strong>{device.deviceName}</strong>. Client: {device.client}{" "}
-										(self-declared). Device name and platform are also self-declared, not verified by Signet.
-									</p>
-									<p className="m-0 text-small text-muted-foreground">
-										{device.platform ?? "Platform unavailable"} · Requested{" "}
-										{new Date(device.createdAt).toLocaleString()}
-									</p>
-									<div className="flex gap-3">
-										<Button disabled={busy} onClick={() => void decide("approve")}>
-											Approve
-										</Button>
-										<Button disabled={busy} variant="outline" onClick={() => void decide("deny")}>
-											Deny
-										</Button>
-									</div>
-								</div>
+		<AuthScreen>
+			<div className="flex flex-col gap-5">
+				<AuthHeading
+					title="Approve device sign-in"
+					target={whoami ? `${whoami.organization.name} · ${location.origin}` : undefined}
+					description="Only approve a code from a device you are signing in on."
+				/>
+				{done ? (
+					<DeviceApprovalResult {...done} />
+				) : (
+					<>
+						<form
+							className="flex flex-col gap-4"
+							onSubmit={(event) => {
+								event.preventDefault();
+								setLookup(code.trim().toUpperCase());
+								refresh();
+							}}
+						>
+							<FormField id="auth-userCode" label="Code from your terminal">
+								<Input
+									id="auth-userCode"
+									name="userCode"
+									className="h-9 font-mono text-[13px] uppercase tracking-[0.12em]"
+									autoComplete="off"
+									spellCheck={false}
+									value={code}
+									onChange={(event) => setCode(event.target.value)}
+									required
+								/>
+							</FormField>
+							{!result?.data && (
+								<Button type="submit" className="h-9 w-full rounded-full">
+									Review device
+								</Button>
 							)}
-						</Panel>
-					)}
-				</>
-			)}
-		</AuthPage>
+						</form>
+						{error && (
+							<p role="alert" className="m-0 text-center text-[13px] text-destructive">
+								{error}
+							</p>
+						)}
+						{lookup && (
+							<Panel result={result} onRetry={refresh}>
+								{(device) => (
+									<div className="flex flex-col gap-4">
+										<p className="m-0 text-[13px]">
+											Requested by a device calling itself <strong className="font-medium">{device.deviceName}</strong>.
+										</p>
+										<dl className="m-0 grid grid-cols-[96px_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg border px-4 py-3 text-[13px]">
+											<dt className="text-muted-foreground">Client</dt>
+											<dd className="m-0">{device.client === "desktop" ? "Signet desktop" : "Signet CLI"}</dd>
+											<dt className="text-muted-foreground">Platform</dt>
+											<dd className="m-0">{device.platform ?? "Unavailable"}</dd>
+											<dt className="text-muted-foreground">Requested</dt>
+											<dd className="m-0">{new Date(device.createdAt).toLocaleString()}</dd>
+										</dl>
+										<p className="m-0 text-small text-muted-foreground">
+											Device name, client, and platform are self-declared, not verified by Signet.
+										</p>
+										<div className="flex gap-2">
+											<Button
+												disabled={busy}
+												variant="outline"
+												className="h-9 flex-1 rounded-full"
+												onClick={() => void decide("deny")}
+											>
+												Deny
+											</Button>
+											<Button
+												disabled={busy}
+												className="h-9 flex-1 rounded-full"
+												onClick={() => void decide("approve")}
+											>
+												Approve
+											</Button>
+										</div>
+									</div>
+								)}
+							</Panel>
+						)}
+					</>
+				)}
+			</div>
+		</AuthScreen>
 	);
 }
 

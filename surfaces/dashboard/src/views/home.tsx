@@ -1,6 +1,3 @@
-import { OrganizationHome } from "@/components/organization/home";
-import { useWhoami } from "@/lib/session";
-import { OrganizationSessions } from "@/components/organization/sessions";
 import { PageHeading, SectionAction, SectionHeading, type StatusTone } from "@/components/dashboard/heading";
 import { DailyBrief } from "@/components/home/daily-brief";
 import { HomeAgentsPanel } from "@/components/home/agents";
@@ -8,36 +5,36 @@ import { HomeConnectorsPanel, connectorIssue } from "@/components/home/connector
 import { ActivityHeatmap, type DayBucket, type KpiData, KpiFooter, useDateString } from "@/components/home/kpi";
 import { HomeRecentMemories } from "@/components/home/recent-memories";
 import { HomeSecretsPanel } from "@/components/home/secrets";
-import { type HarnessConnector, type SignetSource, api, viewsAllAgents } from "@/lib/api";
-import { useSession } from "@/lib/session";
+import { HomeSessions, harnessLabel } from "@/components/home/sessions";
+import { SetupChecklist } from "@/components/home/setup-checklist";
+import { SetupRow } from "@/components/home/setup-row";
+import { contextAgentDisplayName } from "@/components/shell/agent-switcher";
+import { useOrganizationAgents } from "@/components/shell/attribution";
+import { type HarnessConnector, type SignetSource, api, getJSONResult, viewsAllAgents } from "@/lib/api";
+import { type Whoami, useSession, useWhoami } from "@/lib/session";
+import { useSetupChecklist } from "@/lib/setup-checklist";
 import { useView } from "@/lib/view-context";
 import { useAsync } from "@/lib/use-async";
 import { cn } from "@/lib/utils";
 import { HomeSourcesPanel, sourceIssue } from "@/components/home/sources";
 import { useEffect, useMemo, useState } from "react";
 
-export function HomeView() {
-	return useWhoami() ? <OrganizationHome /> : <LocalHomeView />;
+type DaemonStatusQuery = ReturnType<typeof useDaemonStatus>;
+
+function useDaemonStatus() {
+	return useAsync(() => api.getStatus(), { key: "status", intervalMs: 30000 });
 }
-function LocalHomeView() {
-	const status = useAsync(() => api.getStatus(), { key: "status", intervalMs: 30000 });
+
+export function HomeView() {
+	const whoami = useWhoami();
+	const status = useDaemonStatus();
 	const stats = useAsync(() => api.getKnowledgeStats(), { key: "knowledge-stats", intervalMs: 30000 }).data;
 	const sourcesQuery = useAsync(() => api.getSources(), { key: "sources", intervalMs: 30000 });
-	const sources = sourcesQuery.data?.sources;
 	const memoryScope = viewsAllAgents(useSession()) ? "all" : "own";
 	const timeline = useAsync(() => api.getMemoryTimeline(new Date().getTimezoneOffset()), {
 		key: `timeline:${new Date().getTimezoneOffset()}:${memoryScope}`,
 	}).data;
 	const today = useDateString(new Date().toLocaleDateString("en-US"));
-	const harnessesQuery = useAsync(() => api.getHarnesses(), { key: "harnesses", intervalMs: 30000 });
-	const connectionRecord = harnessesQuery.data?.data?.configuredHarnesses;
-	const [lastConnected, setLastConnected] = useState(false);
-	const [sourceFocus, setSourceFocus] = useState<{ id: string; at: number } | null>(null);
-	const connected = harnessesQuery.data?.data ? (connectionRecord?.length ?? 0) > 0 : lastConnected;
-	useEffect(() => {
-		if (harnessesQuery.data?.data) setLastConnected((connectionRecord?.length ?? 0) > 0);
-		else if (harnessesQuery.error && harnessesQuery.data === null) setLastConnected(false);
-	}, [harnessesQuery.data, harnessesQuery.error, connectionRecord]);
 
 	const kpis: KpiData[] = useMemo(() => {
 		const totalMemories = timeline?.totalMemories;
@@ -64,49 +61,182 @@ function LocalHomeView() {
 					<PageHeading id="today-title" title="Today" description={today} />
 					<DailyBrief agentId={status.data?.agentId} agentSettled={!status.loading} />
 					<HomeRecentMemories />
-					<OrganizationSessions />
+					{whoami && <HomeSessions />}
 					<div className="home-activity">
 						<ActivityHeatmap days={days} heading={<SectionHeading title="Activity" />} />
 					</div>
 				</section>
 
-				<section className="home-system" aria-labelledby="system-title">
-					<PageHeading
-						id="system-title"
-						title="System"
-						level="h2"
-						description="Your knowledge, agents, and connections."
-					/>
-					<NeedsAttention
-						setupNeeded={!connected}
-						waitingForProvider={
-							status.data?.dreaming?.enabled === true && status.data.dreaming.blockedBy === "no_provider"
-						}
-						sources={sources}
-						connectors={harnessesQuery.data?.error ? undefined : harnessesQuery.data?.data?.connectors}
-						onShowSource={(id) => setSourceFocus({ id, at: Date.now() })}
-						onSourcesChanged={sourcesQuery.refresh}
-					/>
-					<div className="home-setup-list">
-						<HomeSourcesPanel
-							sources={sources}
-							loading={sourcesQuery.loading && sources === undefined}
-							onRefresh={sourcesQuery.refresh}
-							focus={sourceFocus}
-						/>
-						<HomeConnectorsPanel result={harnessesQuery.data} loading={harnessesQuery.loading} />
-						<HomeAgentsPanel activeAgentId={status.data?.agentId} />
-						<HomeSecretsPanel />
-					</div>
-				</section>
+				{whoami ? (
+					<OrganizationSystem whoami={whoami} status={status} sourcesQuery={sourcesQuery} />
+				) : (
+					<LocalSystem status={status} sourcesQuery={sourcesQuery} />
+				)}
 			</div>
 
 			<KpiFooter cards={kpis} />
 		</div>
 	);
 }
+
+type SourcesQuery = ReturnType<typeof useAsync<Awaited<ReturnType<typeof api.getSources>>>>;
+
+function LocalSystem({ status, sourcesQuery }: { status: DaemonStatusQuery; sourcesQuery: SourcesQuery }) {
+	const sources = sourcesQuery.data?.sources;
+	const harnessesQuery = useAsync(() => api.getHarnesses(), { key: "harnesses", intervalMs: 30000 });
+	const connectionRecord = harnessesQuery.data?.data?.configuredHarnesses;
+	const [lastConnected, setLastConnected] = useState(false);
+	const [sourceFocus, setSourceFocus] = useState<{ id: string; at: number } | null>(null);
+	const connected = harnessesQuery.data?.data ? (connectionRecord?.length ?? 0) > 0 : lastConnected;
+	useEffect(() => {
+		if (harnessesQuery.data?.data) setLastConnected((connectionRecord?.length ?? 0) > 0);
+		else if (harnessesQuery.error && harnessesQuery.data === null) setLastConnected(false);
+	}, [harnessesQuery.data, harnessesQuery.error, connectionRecord]);
+
+	return (
+		<section className="home-system" aria-labelledby="system-title">
+			<PageHeading id="system-title" title="System" level="h2" description="Your knowledge, agents, and connections." />
+			<NeedsAttention
+				setupNeeded={!connected}
+				waitingForProvider={status.data?.dreaming?.enabled === true && status.data.dreaming.blockedBy === "no_provider"}
+				sources={sources}
+				connectors={harnessesQuery.data?.error ? undefined : harnessesQuery.data?.data?.connectors}
+				onShowSource={(id) => setSourceFocus({ id, at: Date.now() })}
+				onSourcesChanged={sourcesQuery.refresh}
+			/>
+			<div className="home-setup-list">
+				<HomeSourcesPanel
+					sources={sources}
+					loading={sourcesQuery.loading && sources === undefined}
+					onRefresh={sourcesQuery.refresh}
+					focus={sourceFocus}
+				/>
+				<HomeConnectorsPanel result={harnessesQuery.data} loading={harnessesQuery.loading} />
+				<HomeAgentsPanel activeAgentId={status.data?.agentId} />
+				<HomeSecretsPanel />
+			</div>
+		</section>
+	);
+}
+
+interface ConnectorKey {
+	readonly harness: string | null;
+	readonly revoked_at: string | null;
+	readonly last_used_at: string | null;
+}
+
+interface DeviceRecord {
+	readonly keys: readonly ConnectorKey[];
+}
+
+function openDevices(setView: (view: "account") => void) {
+	location.hash = "#account/devices";
+	setView("account");
+}
+
+function OrganizationSystem({
+	whoami,
+	status,
+	sourcesQuery,
+}: {
+	whoami: Whoami;
+	status: DaemonStatusQuery;
+	sourcesQuery: SourcesQuery;
+}) {
+	const { openSettings, setView } = useView();
+	const sources = sourcesQuery.data?.sources;
+	const [sourceFocus, setSourceFocus] = useState<{ id: string; at: number } | null>(null);
+	const [connected, setConnected] = useState(false);
+	const keys = useAsync(
+		async () => (await getJSONResult<{ keys: readonly ConnectorKey[] }>("/api/auth/connector-keys")).data?.keys ?? null,
+		{ key: "connector-keys", intervalMs: connected ? 60_000 : 5_000 },
+	);
+	const devices = useAsync(
+		async () => (await getJSONResult<{ devices: readonly DeviceRecord[] }>("/api/auth/devices")).data?.devices ?? null,
+		{ key: "auth-devices", intervalMs: 30_000 },
+	);
+	const agents = useOrganizationAgents();
+	const checklist = useSetupChecklist();
+	const liveKeys = (keys.data ?? []).filter((key) => !key.revoked_at);
+	const harnessConnected = liveKeys.some((key) => key.last_used_at);
+	useEffect(() => {
+		if (harnessConnected) setConnected(true);
+	}, [harnessConnected]);
+	const deviceKeys = (devices.data ?? []).flatMap((device) => device.keys).filter((key) => !key.revoked_at);
+	const harnesses = Array.from(new Set(deviceKeys.flatMap((key) => (key.harness ? [harnessLabel(key.harness)] : []))));
+	const actingAgents = (agents ?? []).filter((agent) => agent.canActAs && !agent.archivedAt);
+
+	return (
+		<section className="home-system" aria-labelledby="system-title">
+			<PageHeading id="system-title" title="System" level="h2" description="Your knowledge, agents, and connections." />
+			{checklist && <SetupChecklist {...checklist} />}
+			<NeedsAttention
+				setupNeeded={keys.data !== null && !harnessConnected}
+				setupItem={{
+					title: "Connect a harness",
+					detail:
+						liveKeys.length > 0
+							? "Waiting for your first connection. This updates as soon as a harness uses its key."
+							: "Connect Claude Code, Codex, or another harness so your work reaches your organization’s memory.",
+					action: "Connect",
+					onAction: () => openDevices(setView),
+				}}
+				waitingForProvider={status.data?.dreaming?.enabled === true && status.data.dreaming.blockedBy === "no_provider"}
+				sources={sources}
+				onShowSource={(id) => setSourceFocus({ id, at: Date.now() })}
+				onSourcesChanged={sourcesQuery.refresh}
+			/>
+			<div className="home-setup-list">
+				<HomeSourcesPanel
+					sources={sources}
+					loading={sourcesQuery.loading && sources === undefined}
+					onRefresh={sourcesQuery.refresh}
+					focus={sourceFocus}
+				/>
+				<section className="home-setup-group" aria-labelledby="org-system-devices">
+					<SetupRow
+						id="org-system-devices"
+						label="Devices"
+						summary={
+							devices.loading && !devices.data
+								? "Loading…"
+								: devices.data === null
+									? "Unavailable"
+									: harnesses.join(", ") || "No connected harnesses"
+						}
+						count={devices.data ? deviceKeys.length : undefined}
+						onOpen={() => openDevices(setView)}
+					/>
+				</section>
+				<section className="home-setup-group" aria-labelledby="org-system-agents">
+					<SetupRow
+						id="org-system-agents"
+						label="Agents"
+						summary={
+							agents === null
+								? "Loading…"
+								: actingAgents.map((agent) => contextAgentDisplayName(agent, whoami.organization.name)).join(", ") ||
+									"No available agents"
+						}
+						count={agents ? actingAgents.length : undefined}
+						onOpen={() => openSettings("teams")}
+					/>
+				</section>
+				<HomeSecretsPanel />
+			</div>
+		</section>
+	);
+}
+interface SetupAttention {
+	readonly title: string;
+	readonly detail: string;
+	readonly action: string;
+	readonly onAction: () => void;
+}
+
 function NeedsAttention({
 	setupNeeded,
+	setupItem,
 	waitingForProvider,
 	sources,
 	connectors,
@@ -114,6 +244,7 @@ function NeedsAttention({
 	onSourcesChanged,
 }: {
 	setupNeeded: boolean;
+	setupItem?: SetupAttention;
 	waitingForProvider: boolean;
 	sources?: readonly SignetSource[];
 	connectors?: readonly HarnessConnector[];
@@ -155,10 +286,10 @@ function NeedsAttention({
 				{setupNeeded && (
 					<AttentionItem
 						tone="neutral"
-						title="Set up your memory connection"
-						detail="Connect an agent so Signet can capture and recall your work."
-						action="Set up"
-						onAction={() => setView("setup")}
+						title={setupItem?.title ?? "Set up your memory connection"}
+						detail={setupItem?.detail ?? "Connect an agent so Signet can capture and recall your work."}
+						action={setupItem?.action ?? "Set up"}
+						onAction={setupItem?.onAction ?? (() => setView("setup"))}
 					/>
 				)}
 				{waitingForProvider && (

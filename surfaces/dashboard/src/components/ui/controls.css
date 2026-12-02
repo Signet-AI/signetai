@@ -20,8 +20,6 @@
  .settings-connector { padding-inline: 0; }
  .settings-quiet-action { color: var(--home-secondary, var(--muted-foreground)); }
  .settings-quiet-action:hover:not(:disabled) { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 10%, transparent); }
- .settings-page [data-variant]:not([data-size^="icon"]) { height: 30px; padding-inline: 12px; border-radius: 999px; font-size: var(--text-small); font-weight: 500; }
- .settings-page [data-variant][data-size^="icon"] { border-radius: 999px; }
  @media (max-width: 700px) {
   .settings-page { padding: 16px 20px; }
   .settings-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 20px; }
