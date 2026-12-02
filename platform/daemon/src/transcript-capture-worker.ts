@@ -363,6 +363,7 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 				     WHERE bulk.agent_id = transcript_capture_jobs.agent_id
 				       AND bulk.session_key IS transcript_capture_jobs.session_key
 				       AND NOT (bulk.source_identity >= 'live-turns:' AND bulk.source_identity < 'live-turns;')
+				       AND NOT (bulk.source_identity >= 'live-index:' AND bulk.source_identity < 'live-index;')
 				       AND bulk.created_at <= transcript_capture_jobs.created_at
 				       AND (bulk.status = 'processing'
 				         OR (bulk.status IN ('pending', 'failed') AND bulk.attempts < bulk.max_attempts)))

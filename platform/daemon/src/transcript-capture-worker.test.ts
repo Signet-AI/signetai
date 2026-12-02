@@ -2555,6 +2555,18 @@ describe("transcript capture worker", () => {
 	}, 20_000);
 
 	it("a live turn commits ahead of an older bulk capture backlog", async () => {
+		const prompt = (userMessage: string) =>
+			enqueueLivePromptCapture({
+				author: { userId: null, credential: "local" },
+				basePath: dir,
+				agentId: "agent-a",
+				harness: "codex",
+				sessionKey: "interactive",
+				project: null,
+				userMessage,
+			});
+		expect(await prompt("Opened the session.")).toBeString();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		await getDbAccessor().withWriteTxAsync((db) => {
 			const insert = db.prepare(
 				"INSERT INTO transcript_capture_jobs(id,agent_id,harness,session_key,session_id,transcript,captured_at,summary_status,status,attempts,max_attempts,created_at,updated_at) VALUES (?,'agent-a','codex',?,?,?,'2026-05-01T00:00:00.000Z','not_requested','pending',0,5,?,?)",
@@ -2564,16 +2576,7 @@ describe("transcript capture worker", () => {
 				insert.run(`bulk-${index}`, `bulk-session-${index}`, `bulk-session-${index}`, `User: backlog ${index}`, at, at);
 			}
 		});
-		const id = await enqueueLivePromptCapture({
-			author: { userId: null, credential: "local" },
-			basePath: dir,
-			agentId: "agent-a",
-			harness: "codex",
-			sessionKey: "interactive",
-			project: null,
-			userMessage: "Typed while the backlog drains.",
-		});
-		if (!id) throw new Error("Prompt evidence was not admitted");
+		expect(await prompt("Typed while the backlog drains.")).toBeString();
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		expect(
 			await getDbAccessor().withReadDbAsync((db) =>
@@ -2581,7 +2584,7 @@ describe("transcript capture worker", () => {
 					.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = 'interactive'")
 					.get(),
 			),
-		).toEqual({ content: "User: Typed while the backlog drains." });
+		).toEqual({ content: "User: Opened the session.\nUser: Typed while the backlog drains." });
 		expect(
 			await getDbAccessor().withReadDbAsync((db) =>
 				db
