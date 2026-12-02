@@ -5,6 +5,7 @@ import {
 	attempt,
 	syncEmbeddingCompartment,
 	beginVectorAdmissionRepairInTx,
+	prepareVectorAdmissionWriter,
 	prepareFtsAdmissionFenceInTx,
 	publishFtsAdmissionFenceInTx,
 	cancelFtsAdmissionFenceInTx,
@@ -1345,8 +1346,14 @@ function prepareClassificationFenceInTx(db: MigrationDb, jobId: string, deadline
 				(root.store !== "embeddings" && root.store !== "embeddings_staging")
 			)
 				throw new Error("vector_projection_binding_invalid");
-			let state = db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection=?").get(root.projection);
+			const read = () =>
+				db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection=?").get(root.projection);
+			let state = read();
 			if (state?.job_id !== null && state?.job_id !== jobId) return false;
+			if (state?.job_id === null) {
+				prepareVectorAdmissionWriter(db, root.projection, root.store);
+				state = read();
+			}
 			if (state?.job_id === null && state.phase !== "ready") {
 				remaining = Math.max(0, remaining - repairVectorAdmissionStepInTx(db, root.projection, root.store).updated);
 				prepared = false;

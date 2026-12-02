@@ -868,7 +868,11 @@ export function beginVectorAdmissionRepairInTx(
 	const dims = definition ? /embedding\s+FLOAT\[(\d+)\]/i.exec(definition)?.[1] : undefined;
 	if (!dims) throw new Error("vector_projection_unavailable");
 	if (jobId !== null && (state.phase !== "ready" || state.active_generation < 1)) throw new Error("vector_repair_busy");
-	if (jobId !== null) prepareVectorAdmissionWriter(db, base, store);
+	if (jobId !== null) {
+		prepareVectorAdmissionWriter(db, base, store);
+		if (db.prepare("SELECT phase FROM vector_shard_repairs WHERE projection=?").get(base)?.phase !== "ready")
+			throw new Error("vector_repair_busy");
+	}
 	const slot = state.active_slot === 1 ? 1 : 0;
 	const table = `${base}__admission_${jobId === null ? 1 - slot : slot}`;
 	if (jobId === null) {

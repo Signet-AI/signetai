@@ -962,6 +962,24 @@ function vectorStagedFixture() {
 	return { db, enqueue, read, job, projection };
 }
 
+test("a vector-staged classification builds a missing projection before it publishes its fence", () => {
+	const { db, enqueue, read, job, projection } = vectorStagedFixture();
+	try {
+		db.prepare(
+			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('vector','hash','memory','m',?,3,'now','default','chunk')",
+		).run(new Float32Array([1, 0, 0]));
+		const jobId = enqueue("Unprojected");
+		expect(job(jobId)).toMatchObject({ kind: "classify-preparing" });
+		for (let i = 0; i < 400 && job(jobId)?.kind === "classify-preparing"; i++)
+			executeClassification(db, { op: "execute", jobId });
+		expect(job(jobId)).toMatchObject({ kind: "classify" });
+		expect(projection()).toEqual({ phase: "ready", job_id: null });
+		expect(read()).toEqual([]);
+	} finally {
+		db.close();
+	}
+});
+
 test("labeling several agents of an unprojected corpus completes every job", () => {
 	const { db } = vectorStagedFixture();
 	try {
