@@ -590,6 +590,29 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 	);
 	registerMcpTool(
 		server,
+		"signet_org_conversion_status",
+		{
+			title: "Conversion Status",
+			description:
+				"Read the personal-to-organization conversion: phase, whether the daemon is running in the matching mode, per-agent private labeling progress and whether revert is still possible. Requires the converting administrator, or this machine while Signet is personal.",
+			inputSchema: z.object({ jobId: z.string().min(1).max(128).optional() }).strict(),
+		},
+		async ({ jobId }) =>
+			organizationResult(jobId ? `/api/org/convert/${encodeURIComponent(jobId)}` : "/api/org/convert"),
+	);
+	registerMcpTool(
+		server,
+		"signet_org_conversion_retry",
+		{
+			title: "Retry Conversion Labeling",
+			description:
+				"Re-arm private labeling jobs that failed during a conversion and resume them without a restart. Requires the converting administrator. Poll signet_org_conversion_status; acceptance is not completion.",
+			inputSchema: z.object({ jobId: z.string().min(1).max(128) }).strict(),
+		},
+		async ({ jobId }) => organizationResult(`/api/org/convert/${encodeURIComponent(jobId)}/labeling/retry`, "POST", {}),
+	);
+	registerMcpTool(
+		server,
 		"signet_org_audit",
 		{
 			title: "Query Organization Audit",

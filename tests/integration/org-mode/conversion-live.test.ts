@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import {
 	bodyText,
+	connectorKey,
+	convert,
+	invite,
 	login,
 	memoryMarker,
 	password,
@@ -164,6 +167,44 @@ test("the dashboard converts from a loopback browser, lands signed in and revert
 		expect(reverted.status, bodyText(reverted)).toBe(200);
 		expect(record(reverted.body)).toMatchObject({ phase: "reverted", mode: "local", modeApplied: true });
 		expect(await mode(daemon)).toBe("local");
+	} finally {
+		await daemon.dispose();
+	}
+	expect(daemon.child).toBeUndefined();
+}, 600_000);
+
+test("the converting administrator reads conversion status and retries labeling over MCP", async () => {
+	const daemon = await personalDaemon();
+	try {
+		await seedPersonalWorkspace(daemon);
+		const converted = await convert(daemon);
+		expect(converted.code, converted.stderr).toBe(0);
+		const harness = { bearer: await connectorKey(daemon, "claude-code") };
+		const call = (name: string, args: Record<string, unknown>) =>
+			request(daemon.origin, "/mcp", harness, "POST", {
+				jsonrpc: "2.0",
+				id: 1,
+				method: "tools/call",
+				params: { name, arguments: args },
+			});
+		const text = (reply: Reply) => {
+			const content = record(record(reply.body).result).content;
+			return Array.isArray(content) ? String(record(content[0]).text) : "";
+		};
+		const status = await call("signet_org_conversion_status", {});
+		expect(status.status, bodyText(status)).toBe(200);
+		expect(record(JSON.parse(text(status)).conversion)).toMatchObject({
+			phase: "complete",
+			modeApplied: true,
+			revertAvailable: true,
+		});
+		const jobId = String(record(record((await socketRequest(daemon, "/api/org/convert")).body).conversion).jobId);
+		const retried = await call("signet_org_conversion_retry", { jobId });
+		expect(text(retried)).toContain("Conversion is complete");
+		const alice = await login(daemon, "alice");
+		const bob = await invite(daemon, alice, "bob", "admin");
+		const outsider = await request(daemon.origin, "/api/org/convert", bob);
+		expect(outsider.status).toBe(403);
 	} finally {
 		await daemon.dispose();
 	}

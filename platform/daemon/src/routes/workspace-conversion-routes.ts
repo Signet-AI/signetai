@@ -22,7 +22,7 @@ import {
 } from "../workspace-conversion";
 import { type ConversionJob, readConversionJob, readLatestConversionJob } from "../workspace-conversion-owner";
 
-type Admission = "prepare" | "commit" | "control" | "read";
+type Admission = "prepare" | "commit" | "control" | "read" | "retry";
 type Caller = "socket" | "cli" | "browser";
 
 function csrfCookie(c: Context): string {
@@ -118,6 +118,9 @@ async function admit(
 		if (authMode === "local") return { caller: "browser", job };
 		throw new IdentityError(403, "host_operation_local_only", "Sign in as the administrator who converted this Signet");
 	}
+	const observing = admission === "read" || admission === "retry";
+	if (observing && browser === "none" && authMode !== "local" && claimantSession(c, job)) return { caller: "cli", job };
+	if (observing && browser === "none" && authMode === "local" && isLoopbackRequest(c)) return { caller: "cli", job };
 	if (localEndpointStatus().status === "available")
 		throw new IdentityError(
 			403,
@@ -173,7 +176,7 @@ export function registerWorkspaceConversionRoutes(
 		"/api/org/convert/:id",
 		handler(async (c) => {
 			const jobId = c.req.param("id") ?? "";
-			await admit(c, "control", authMode(), jobId);
+			await admit(c, "read", authMode(), jobId);
 			const view = await conversionStatusView(jobId, authMode());
 			if (!view) throw new IdentityError(404, "not_found");
 			return c.json(view);
@@ -226,7 +229,7 @@ export function registerWorkspaceConversionRoutes(
 		"/api/org/convert/:id/labeling/retry",
 		handler(async (c) => {
 			const jobId = c.req.param("id") ?? "";
-			await admit(c, "control", authMode(), jobId);
+			await admit(c, "retry", authMode(), jobId);
 			return c.json(await retryLabeling(jobId, authMode()));
 		}),
 	);
