@@ -52,12 +52,7 @@ export function Topbar({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boolean;
 
 	return (
 		<header className={cn("relative z-40 flex shrink-0 flex-col bg-background", desktop !== null && "sig-drag")}>
-			<div
-				className={cn(
-					"sig-topbar-row relative flex shrink-0 items-center px-4 sm:px-6",
-					organization ? "h-11 w-full" : "h-[32px]",
-				)}
-			>
+			<div className="sig-topbar-row relative flex h-[32px] shrink-0 items-center px-4 sm:px-6">
 				<SignetMark className="sig-topbar-brand" aria-label="Signet" aria-hidden={false} role="img" />
 				<SidebarToggle open={sidebarOpen} onToggle={onToggleSidebar} />
 				<TopbarTitle label={label(view)} organization={organization} />

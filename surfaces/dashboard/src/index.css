@@ -683,6 +683,20 @@
 	background: color-mix(in oklch, var(--background) 72%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
 	border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent); box-shadow: none; }
 .graph-agent-picker:hover { color: var(--home-title, var(--foreground)); }
+.sig-topbar-chip { display: inline-flex; flex-shrink: 1; align-items: center; justify-content: flex-start; gap: 6px; width: auto; min-width: 0; max-width: 200px; height: 28px; padding-inline: 10px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent); background: transparent; box-shadow: none; font-size: var(--text-small); font-weight: 400; line-height: 1; color: var(--home-secondary, var(--muted-foreground)); white-space: nowrap; transition: color 160ms ease, background-color 160ms ease; }
+.sig-topbar-chip:hover, .sig-topbar-chip[data-state="open"] { color: var(--home-title, var(--foreground)); background: var(--home-interactive, var(--muted)); }
+.sig-topbar-chip:focus-visible { outline: 1px solid var(--home-focus, var(--ring)); outline-offset: 1px; }
+.sig-topbar-chip > svg { width: 13px; height: 13px; flex-shrink: 0; opacity: .8; }
+.sig-topbar-chip > [data-slot="select-value"] { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sig-account-chip { flex-shrink: 0; padding-inline: 4px 10px; }
+.sig-account-avatar { display: grid; place-items: center; width: 20px; height: 20px; flex-shrink: 0; border-radius: 999px; background: color-mix(in srgb, var(--foreground) 10%, transparent); color: var(--home-title, var(--foreground)); font-size: 10px; font-weight: 500; }
+.sig-account-name { min-width: 0; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 639px) {
+	.sig-agent-chip { max-width: 112px; }
+	.sig-agent-chip > svg:last-child { display: none; }
+	.sig-account-chip { width: 28px; padding: 0; justify-content: center; }
+	.sig-account-name { display: none; }
+}
 .graph-color-key { flex-shrink: 0; display: flex; align-items: center; gap: 8px; height: 32px; padding-inline: 12px; border-radius: 999px; font-size: var(--text-meta); color: var(--muted-foreground); white-space: nowrap;
 	background: color-mix(in oklch, var(--background) 72%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
 	border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent); }

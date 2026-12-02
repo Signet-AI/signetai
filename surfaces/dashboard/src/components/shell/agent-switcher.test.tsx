@@ -8,7 +8,7 @@ test("organization context presents its display name, never the structural defau
 	expect(contextAgentDisplayName({ name: "default", kind: "personal" }, "Acme")).toBe("default");
 });
 
-test("agent context uses the existing source-filter Select trigger", () => {
+test("agent context is a topbar chip that never collapses to a lettered avatar", () => {
 	const html = renderToStaticMarkup(
 		<AgentContextSelect
 			value="default"
@@ -22,11 +22,10 @@ test("agent context uses the existing source-filter Select trigger", () => {
 		/>,
 	);
 	expect(html).toContain('data-slot="select-trigger"');
-	expect(html).toContain("home-source-filter");
+	expect(html).toContain("sig-topbar-chip");
 	expect(html).toContain('aria-label="Agent context"');
 	expect(html).not.toContain("(default)");
 	expect(html).toContain('title="Acme"');
-	expect(html).toContain('aria-hidden="true" class="sm:hidden">A</span>');
-	expect(html).toContain("max-sm:size-9");
-	expect(html).toContain("max-sm:[&amp;&gt;[data-slot=select-value]]:hidden");
+	expect(html).not.toContain(">A</span>");
+	expect(html).toContain('data-slot="select-value"');
 });

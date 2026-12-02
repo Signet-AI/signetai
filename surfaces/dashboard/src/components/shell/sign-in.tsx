@@ -256,6 +256,10 @@ export function SignInDialog({ session }: { session: SignedOut }) {
 	);
 }
 
+function roleLabel(role: string): string {
+	return role === "admin" ? "Administrator" : role === "readonly" ? "Read only" : "Member";
+}
+
 function formatExpiry(expiresAt: number): string {
 	return new Date(expiresAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
@@ -276,36 +280,36 @@ export function SessionChip({ session }: { session: Session }) {
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger asChild>
-				<Button
-					variant="ghost"
-					size="sm"
-					aria-label={whoami ? (identity.name ?? identity.sub) : undefined}
-					className="sig-no-drag h-9 gap-2 px-2 font-sans text-xs text-muted-foreground sm:px-3"
-				>
-					{whoami ? (
-						<>
-							<span className="flex size-5 items-center justify-center rounded-full border" aria-hidden="true">
-								{identity.name?.slice(0, 1)}
-							</span>
-							<span className="hidden max-w-24 truncate sm:inline">{identity.name}</span>
-						</>
-					) : (
-						describeTarget(session.mode)
-					)}
-				</Button>
+				{whoami ? (
+					<button
+						type="button"
+						aria-label={identity.name ?? identity.sub}
+						className="sig-topbar-chip sig-account-chip sig-no-drag"
+					>
+						<span className="sig-account-avatar" aria-hidden="true">
+							{Array.from(identity.name ?? identity.sub)[0]?.toLocaleUpperCase()}
+						</span>
+						<span className="sig-account-name">{identity.name}</span>
+					</button>
+				) : (
+					<Button
+						variant="ghost"
+						size="sm"
+						className="sig-no-drag h-9 gap-2 px-2 font-sans text-xs text-muted-foreground sm:px-3"
+					>
+						{describeTarget(session.mode)}
+					</Button>
+				)}
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end" sideOffset={6} className="w-72">
 				<DropdownMenuLabel asChild>
-					<div className="flex flex-col gap-1 px-2 py-2 font-sans text-sm font-normal">
-						<p className="m-0 font-medium">{identity.name ?? identity.sub}</p>
-						<p className="m-0 text-muted-foreground">{identity.role}</p>
-						{whoami && (
-							<>
-								<p className="m-0">{whoami.organization.name}</p>
-								<p className="m-0 break-all font-mono text-xs text-muted-foreground">{location.origin}</p>
-							</>
-						)}
-						<p className="m-0 text-xs text-muted-foreground">Expires {formatExpiry(identity.expiresAt)}</p>
+					<div className="flex flex-col gap-0.5 px-2 py-2 font-sans font-normal">
+						<p className="m-0 text-body font-medium text-foreground">{identity.name ?? identity.sub}</p>
+						<p className="m-0 text-small text-muted-foreground">
+							{whoami ? `${roleLabel(whoami.user.role)} · ${whoami.organization.name}` : identity.role}
+						</p>
+						{whoami && <p className="m-0 break-all font-mono text-meta text-muted-foreground">{location.origin}</p>}
+						<p className="m-0 text-meta text-muted-foreground">Expires {formatExpiry(identity.expiresAt)}</p>
 					</div>
 				</DropdownMenuLabel>
 				{whoami && (
