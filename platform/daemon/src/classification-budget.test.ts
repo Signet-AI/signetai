@@ -64,10 +64,20 @@ test("one classification preparation turn shares a single elapsed budget across 
 	if (typeof value !== "object" || value === null || !("jobId" in value) || typeof value.jobId !== "string")
 		throw new Error("missing job");
 	let clock = 0;
-	const exec = db.exec.bind(db);
-	const observed = spyOn(db, "exec").mockImplementation((sql: string) => {
-		exec(sql);
-		if (sql.trimStart().startsWith("DELETE FROM _vector_admission_transfer;")) clock += 25;
+	const prepare = db.prepare.bind(db);
+	const observed = spyOn(db, "prepare").mockImplementation((sql: string) => {
+		const statement = prepare(sql);
+		if (!sql.startsWith("INSERT INTO vec_embeddings__admission_")) return statement;
+		return new Proxy(statement, {
+			get(target, property) {
+				const value = Reflect.get(target, property);
+				if (property !== "run" || typeof value !== "function") return value;
+				return (...args: unknown[]) => {
+					clock += 25;
+					return Reflect.apply(value, target, args);
+				};
+			},
+		});
 	});
 	const now = spyOn(performance, "now").mockImplementation(() => clock);
 	try {

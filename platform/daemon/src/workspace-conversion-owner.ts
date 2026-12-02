@@ -418,26 +418,51 @@ export async function revokeUnacknowledgedKeys(
 	]);
 }
 
-export async function labelingState(classificationId: string): Promise<{ pending: number; failed: number }> {
-	return organizationQuery(
-		statement(
-			`SELECT coalesce(sum(status IN ('pending','running')),0) AS pending,coalesce(sum(status='failed'),0) AS failed FROM org_jobs WHERE kind IN ${LABELING_KINDS} AND json_extract(params_json,'$.id')=?`,
-			[classificationId],
-			"get",
+export interface LabelingState {
+	readonly pending: number;
+	readonly failed: number;
+	readonly complete: number;
+	readonly errors: readonly string[];
+}
+export async function labelingState(classificationId: string): Promise<LabelingState> {
+	const [counts, errors] = await Promise.all([
+		organizationQuery<{ pending: number; failed: number; complete: number }>(
+			statement(
+				`SELECT coalesce(sum(status IN ('pending','running')),0) AS pending,coalesce(sum(status='failed'),0) AS failed,coalesce(sum(status='complete'),0) AS complete FROM org_jobs WHERE kind IN ${LABELING_KINDS} AND json_extract(params_json,'$.id')=?`,
+				[classificationId],
+				"get",
+			),
 		),
-	);
+		organizationQuery<{ error: string }[]>(
+			statement(
+				`SELECT DISTINCT coalesce(error,'unknown') AS error FROM org_jobs WHERE kind IN ${LABELING_KINDS} AND status='failed' AND json_extract(params_json,'$.id')=? ORDER BY 1 LIMIT 5`,
+				[classificationId],
+				"all",
+			),
+		),
+	]);
+	return { ...counts, errors: errors.map((row) => row.error) };
 }
 
-export async function rearmLabeling(classificationId: string): Promise<number> {
+export async function rearmLabeling(classificationId: string, conversionJobId: string): Promise<number> {
 	const rows = await organizationWrite([
 		statement(
 			`UPDATE org_jobs SET status=CASE WHEN started_at IS NULL THEN 'pending' ELSE 'running' END,error=NULL,finished_at=NULL,progress_json=CASE WHEN json_valid(progress_json) THEN json_remove(progress_json,'$.failures') ELSE progress_json END WHERE kind IN ${LABELING_KINDS} AND status='failed' AND json_extract(params_json,'$.id')=? RETURNING id`,
 			[classificationId],
 			"all",
 		),
+		statement("UPDATE org_jobs SET error=NULL WHERE id=? AND kind=? AND status='running' AND error='labeling_failed'", [
+			conversionJobId,
+			CONVERSION_KIND,
+		]),
 	]);
 	const rearmed = rows[0];
-	return Array.isArray(rearmed) ? rearmed.length : 0;
+	const count = Array.isArray(rearmed) ? rearmed.length : 0;
+	if (count > 0)
+		await organizationWrite([
+			auditStatement(null, "conversion.labeling_retried", "job", conversionJobId, { jobs: count }),
+		]);
+	return count;
 }
 export async function labelingJobIds(classificationId: string, remove: boolean): Promise<string[]> {
 	const rows = await organizationQuery<{ id: string }[]>(

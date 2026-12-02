@@ -203,6 +203,7 @@ export function runDbOwnerWorker(): void {
 	const closeAndExit = (code: number): never => {
 		if (parentWatch !== undefined) clearInterval(parentWatch);
 		if (ftsRepairTimer !== undefined) clearTimeout(ftsRepairTimer);
+		if (graceTimer !== undefined) clearTimeout(graceTimer);
 		try {
 			try {
 				readDb?.close(true);
@@ -348,6 +349,17 @@ export function runDbOwnerWorker(): void {
 	const maintenanceQueue: DbOwnerJob[] = [];
 	let foregroundStreak = 0;
 	const MAX_FOREGROUND_BURST = 32;
+	const FOREGROUND_GRACE_MS = 15;
+	const MAINTENANCE_STARVATION_MS = 250;
+	let lastForegroundAt = 0;
+	let lastMaintenanceAt = Date.now();
+	let graceTimer: ReturnType<typeof setTimeout> | undefined;
+	function maintenanceHoldMs(): number {
+		if (foregroundQueue.length > 0 || maintenanceQueue.length === 0) return 0;
+		const now = Date.now();
+		if (now - lastMaintenanceAt >= MAINTENANCE_STARVATION_MS) return 0;
+		return Math.max(0, FOREGROUND_GRACE_MS - (now - lastForegroundAt));
+	}
 	let activeJobId: string | null = null;
 	let writeBlocked = false;
 	let draining = false;
@@ -1924,15 +1936,27 @@ export function runDbOwnerWorker(): void {
 			if (!Number.isInteger(job.request.expectedDimensions) || job.request.expectedDimensions <= 0) {
 				throw new RangeError("DB owner vector backfill dimensions must be a positive integer");
 			}
+			if (
+				job.request.afterId !== undefined &&
+				(typeof job.request.afterId !== "string" || job.request.afterId.length > 512)
+			)
+				throw new RangeError("DB owner vector backfill cursor is invalid");
+			if (
+				job.request.budgetMs !== undefined &&
+				(!Number.isInteger(job.request.budgetMs) || job.request.budgetMs < 1 || job.request.budgetMs > 1_000)
+			)
+				throw new RangeError("DB owner vector backfill budget must be 1 to 1000 ms");
 			const { backfillVecEmbeddings } = await import("./db-accessor");
-			backfillVecEmbeddings(db as never, job.request.expectedDimensions, context.deadlineAt, {
+			const slice = backfillVecEmbeddings(db as never, job.request.expectedDimensions, context.deadlineAt, {
 				maxBatches: job.request.maxBatches,
 				batchSize: job.request.batchSize,
+				afterId: job.request.afterId,
+				budgetMs: job.request.budgetMs,
 				log: writeDiagnostic,
 				warn: writeDiagnostic,
 			});
 			if (context !== undefined) context.committed = true;
-			return { completed: true };
+			return { completed: true, ...slice };
 		}
 		if (job.request.kind === "vacuum_conversion") {
 			const { convertToIncrementalVacuum } = await import("./db-vacuum");
@@ -2034,11 +2058,22 @@ export function runDbOwnerWorker(): void {
 		draining = true;
 		const next = async (): Promise<void> => {
 			if (ftsRepairDue) repairFtsBatch();
+			const hold = maintenanceHoldMs();
+			if (hold > 0) {
+				draining = false;
+				if (graceTimer === undefined)
+					graceTimer = setTimeout(() => {
+						graceTimer = undefined;
+						runNext();
+					}, hold);
+				return;
+			}
 			const job = nextJob();
 			if (job === undefined) {
 				draining = false;
 				return;
 			}
+			if (job.workloadClass === "maintenance") lastMaintenanceAt = Date.now();
 			activeJobId = job.id;
 			send({ type: "started", jobId: job.id, workloadClass: job.workloadClass });
 			const startedAt = Date.now();
@@ -2072,6 +2107,7 @@ export function runDbOwnerWorker(): void {
 					});
 				}
 			} finally {
+				if (job.workloadClass !== "maintenance") lastForegroundAt = Date.now();
 				activeJobId = null;
 				if (job.lane !== "read") scheduleFtsRepair();
 				setImmediate(() => void next());

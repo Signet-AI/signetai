@@ -305,6 +305,29 @@ function shardSchema(db: Pick<MigrationDb, "prepare">): ShardSchema {
 	shardSchemas.set(db, schema);
 	return schema;
 }
+type CachedStatement = ReturnType<MigrationDb["prepare"]>;
+const CACHED_STATEMENT_LIMIT = 64;
+const cachedStatements = new WeakMap<Pick<MigrationDb, "prepare">, Map<string, CachedStatement>>();
+export function cachedStatement(db: Pick<MigrationDb, "prepare">, sql: string): CachedStatement {
+	let statements = cachedStatements.get(db);
+	if (!statements) {
+		statements = new Map();
+		cachedStatements.set(db, statements);
+	}
+	const hit = statements.get(sql);
+	statements.delete(sql);
+	const statement = hit ?? db.prepare(sql);
+	statements.set(sql, statement);
+	for (const [key, evicted] of statements) {
+		if (statements.size <= CACHED_STATEMENT_LIMIT) break;
+		statements.delete(key);
+		evicted.finalize?.();
+	}
+	return statement;
+}
+function execCached(db: Pick<MigrationDb, "prepare">, sql: string): void {
+	for (const statement of sql.split(";")) if (statement.trim()) cachedStatement(db, statement.trim()).run();
+}
 function tableColumns(db: Pick<MigrationDb, "prepare">, table: string): ReadonlySet<string> {
 	const schema = shardSchema(db);
 	const hit = schema.columns.get(table);
@@ -325,14 +348,14 @@ export function syncEmbeddingCompartment(
 	id: string,
 	projection?: "vec_embeddings" | "vec_embeddings_staging",
 	vector?: Float32Array,
+	staleDimensions: "reject" | "skip" = "reject",
 ): number {
 	inheritEmbeddingCompartment(db, store, id);
 	const columns = tableColumns(db, store);
-	const row = db
-		.prepare(
-			`SELECT id,vector,dimensions,${columns.has("compartment_id") ? "compartment_id" : "NULL AS compartment_id"}${columns.has("projection_compartment_id") ? ",projection_compartment_id" : ""} FROM ${store} WHERE id=?`,
-		)
-		.get(id);
+	const row = cachedStatement(
+		db,
+		`SELECT id,vector,dimensions,${columns.has("compartment_id") ? "compartment_id" : "NULL AS compartment_id"}${columns.has("projection_compartment_id") ? ",projection_compartment_id" : ""} FROM ${store} WHERE id=?`,
+	).get(id);
 	let base = projection ?? (store === "embeddings" ? "vec_embeddings" : "vec_embeddings_staging");
 	let schema = shardSchema(db);
 	if (projection === undefined && schema.tables.has("embedding_index_state")) {
@@ -341,11 +364,10 @@ export function syncEmbeddingCompartment(
 			store === "embeddings_staging"
 				? "CASE WHEN json_valid(active_profile_json) AND json_extract(active_profile_json,'$.projectionSlot')='staging' THEN 'active' ELSE 'staging' END"
 				: "'active'";
-		const state = db
-			.prepare(
-				`SELECT COALESCE(CASE WHEN json_valid(${profile}) THEN json_extract(${profile},'$.projectionSlot') END,${fallback}) slot,CASE WHEN json_valid(${profile}) THEN json_extract(${profile},'$.dimensions') END dimensions FROM embedding_index_state WHERE id=1`,
-			)
-			.get();
+		const state = cachedStatement(
+			db,
+			`SELECT COALESCE(CASE WHEN json_valid(${profile}) THEN json_extract(${profile},'$.projectionSlot') END,${fallback}) slot,CASE WHEN json_valid(${profile}) THEN json_extract(${profile},'$.dimensions') END dimensions FROM embedding_index_state WHERE id=1`,
+		).get();
 		if (
 			store === "embeddings_staging" &&
 			typeof state?.dimensions === "number" &&
@@ -360,8 +382,17 @@ export function syncEmbeddingCompartment(
 	const c = typeof row.compartment_id === "number" ? compartment(row.compartment_id) : null;
 	const previous = columns.has("projection_compartment_id") ? row.projection_compartment_id : row.compartment_id;
 	const old = typeof previous === "number" ? `${base}__c${compartment(previous)}` : base;
-	if (schema.tables.has(old)) db.prepare(`DELETE FROM ${old} WHERE id=?`).run(id);
+	if (schema.tables.has(old)) cachedStatement(db, `DELETE FROM ${old} WHERE id=?`).run(id);
 	if (row.vector === null && vector === undefined) return 0;
+	const payload = vector ?? row.vector;
+	const projectedDimensions = /embedding\s+FLOAT\[(\d+)\]/i.exec(schema.tables.get(base) ?? "")?.[1];
+	if (
+		staleDimensions === "skip" &&
+		projectedDimensions &&
+		ArrayBuffer.isView(payload) &&
+		payload.byteLength !== Number(projectedDimensions) * 4
+	)
+		return 0;
 	const target = c === null ? base : `${base}__c${c}`;
 	if (!schema.tables.has(target)) {
 		const definition = schema.tables.get(base);
@@ -377,11 +408,11 @@ export function syncEmbeddingCompartment(
 		schema = shardSchema(db);
 		if (!schema.tables.has(target)) throw new Error("vector_shard_missing");
 	}
-	db.prepare(`INSERT INTO ${target}(id,embedding) VALUES (?,?)`).run(id, vector ?? row.vector);
-	const changes = db.prepare("SELECT changes() n").get();
+	cachedStatement(db, `INSERT INTO ${target}(id,embedding) VALUES (?,?)`).run(id, vector ?? row.vector);
+	const changes = cachedStatement(db, "SELECT changes() n").get();
 	if (typeof changes?.n !== "number") throw new Error("vector_projection_count_missing");
 	if (columns.has("projection_compartment_id"))
-		db.prepare(`UPDATE ${store} SET projection_compartment_id=? WHERE id=?`).run(c, id);
+		cachedStatement(db, `UPDATE ${store} SET projection_compartment_id=? WHERE id=?`).run(c, id);
 	syncVectorAdmission(db, base, store, id, vector);
 	return changes.n;
 }
@@ -392,7 +423,9 @@ export function inheritEmbeddingCompartment(
 ): void {
 	const columns = tableColumns(db, store);
 	if (!columns.has("source_id") || !columns.has("compartment_id")) return;
-	const row = db.prepare(`SELECT agent_id,source_type,source_id,compartment_id FROM ${store} WHERE id=?`).get(id);
+	const row = cachedStatement(db, `SELECT agent_id,source_type,source_id,compartment_id FROM ${store} WHERE id=?`).get(
+		id,
+	);
 	if (!row) return;
 	let agent = typeof row.agent_id === "string" ? row.agent_id : null;
 	let parent: number | null = null;
@@ -407,14 +440,14 @@ export function inheritEmbeddingCompartment(
 					];
 	for (const [table, key] of sources) {
 		if (!table || !key || !shardSchema(db).tables.has(table)) continue;
-		const source = db
-			.prepare(`SELECT agent_id,compartment_id FROM ${table} WHERE ${key}=?${agent === null ? "" : " AND agent_id=?"}`)
-			.get(...(agent === null ? [row.source_id] : [row.source_id, agent]));
+		const source = cachedStatement(
+			db,
+			`SELECT agent_id,compartment_id FROM ${table} WHERE ${key}=?${agent === null ? "" : " AND agent_id=?"}`,
+		).get(...(agent === null ? [row.source_id] : [row.source_id, agent]));
 		if (typeof source?.agent_id === "string") agent = source.agent_id;
 		if (typeof source?.compartment_id === "number")
 			parent = compartmentFor(db, [
-				...db
-					.prepare("SELECT classification_id FROM compartment_members WHERE compartment_id IN (?,?)")
+				...cachedStatement(db, "SELECT classification_id FROM compartment_members WHERE compartment_id IN (?,?)")
 					.all(parent, source.compartment_id)
 					.flatMap((r) => (typeof r.classification_id === "string" ? [r.classification_id] : [])),
 			]);
@@ -427,7 +460,7 @@ export function inheritEmbeddingCompartment(
 		parentCompartment: parent,
 	});
 	if (c !== row.compartment_id || agent !== row.agent_id)
-		db.prepare(`UPDATE ${store} SET compartment_id=?,agent_id=? WHERE id=?`).run(c, agent, id);
+		cachedStatement(db, `UPDATE ${store} SET compartment_id=?,agent_id=? WHERE id=?`).run(c, agent, id);
 }
 
 export function resetVectorAdmissionProjection(db: MigrationDb, base: VectorProjectionBase): void {
@@ -476,19 +509,32 @@ export function deleteCompartmentVectors(db: MigrationDb, ids: readonly string[]
 }
 
 export function missingCompartmentVectorSql(db: MigrationDb, base: string, alias: string): string {
+	const compartmentColumn = Boolean(
+		db.prepare("SELECT 1 FROM pragma_table_info('embeddings') WHERE name='compartment_id'").get(),
+	);
+	const shards = compartmentColumn
+		? db
+				.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB ?")
+				.all(`${base.replace(/_rowids$/, "")}__c[0-9]*`)
+				.flatMap((row) => (typeof row.name === "string" ? [row.name] : []))
+		: [];
+	return missingCompartmentVectorPredicate(base, alias, { compartmentColumn, shards });
+}
+export function missingCompartmentVectorPredicate(
+	base: string,
+	alias: string,
+	schema: { readonly compartmentColumn: boolean; readonly shards: readonly string[] },
+): string {
 	if (!/^vec_embeddings(?:_staging)?(?:_rowids)?$/.test(base) || !/^\w+$/.test(alias))
 		throw new Error("Invalid vector lookup");
 	const missing = `NOT EXISTS(SELECT 1 FROM ${base} WHERE id=${alias}.id)`;
-	if (!db.prepare("SELECT 1 FROM pragma_table_info('embeddings') WHERE name='compartment_id'").get()) return missing;
+	if (!schema.compartmentColumn) return missing;
 	const root = base.replace(/_rowids$/, "");
-	const shards = db
-		.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB ?")
-		.all(`${root}__c[0-9]*`)
-		.flatMap((row) => {
-			if (typeof row.name !== "string" || !/^vec_embeddings(?:_staging)?__c[1-9][0-9]*$/.test(row.name)) return [];
-			const c = Number(row.name.split("__c")[1]);
-			return Number.isSafeInteger(c) ? [{ name: row.name, c }] : [];
-		});
+	const shards = schema.shards.flatMap((name) => {
+		if (!name.startsWith(`${root}__c`) || !/^vec_embeddings(?:_staging)?__c[1-9][0-9]*$/.test(name)) return [];
+		const c = Number(name.split("__c")[1]);
+		return Number.isSafeInteger(c) ? [{ name, c }] : [];
+	});
 	const conditions = [`(${alias}.compartment_id IS NULL AND ${missing})`];
 	for (const shard of shards)
 		conditions.push(
@@ -750,11 +796,12 @@ function syncVectorAdmission(
 	vector?: Float32Array,
 ): void {
 	if (!prepareVectorAdmissionWriter(db, base, store)) return;
-	if (vector !== undefined) db.prepare("INSERT OR REPLACE INTO _vector_admission_override VALUES(?,?)").run(id, vector);
+	if (vector !== undefined)
+		cachedStatement(db, "INSERT OR REPLACE INTO _vector_admission_override VALUES(?,?)").run(id, vector);
 	try {
-		db.prepare(`UPDATE ${store} SET id=id WHERE id=?`).run(id);
+		cachedStatement(db, `UPDATE ${store} SET id=id WHERE id=?`).run(id);
 	} finally {
-		db.prepare("DELETE FROM _vector_admission_override WHERE id=?").run(id);
+		cachedStatement(db, "DELETE FROM _vector_admission_override WHERE id=?").run(id);
 	}
 }
 export function bindVectorAdmissionWriters(
@@ -868,7 +915,11 @@ export function beginVectorAdmissionRepairInTx(
 	const dims = definition ? /embedding\s+FLOAT\[(\d+)\]/i.exec(definition)?.[1] : undefined;
 	if (!dims) throw new Error("vector_projection_unavailable");
 	if (jobId !== null && (state.phase !== "ready" || state.active_generation < 1)) throw new Error("vector_repair_busy");
-	if (jobId !== null) prepareVectorAdmissionWriter(db, base, store);
+	if (jobId !== null) {
+		prepareVectorAdmissionWriter(db, base, store);
+		if (db.prepare("SELECT phase FROM vector_shard_repairs WHERE projection=?").get(base)?.phase !== "ready")
+			throw new Error("vector_repair_busy");
+	}
 	const slot = state.active_slot === 1 ? 1 : 0;
 	const table = `${base}__admission_${jobId === null ? 1 - slot : slot}`;
 	if (jobId === null) {
@@ -890,7 +941,7 @@ export function stepVectorAdmissionRepairInTx(
 ): { phase: string; updated: number } {
 	if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isFinite(deadline))
 		throw new Error("vector_repair_batch_limit");
-	const state = db.prepare("SELECT * FROM vector_shard_repairs WHERE projection=?").get(base);
+	const state = cachedStatement(db, "SELECT * FROM vector_shard_repairs WHERE projection=?").get(base);
 	if (
 		!state ||
 		(state.store !== "embeddings" && state.store !== "embeddings_staging") ||
@@ -907,38 +958,40 @@ export function stepVectorAdmissionRepairInTx(
 	const table = `${base}__admission_${state.job_id === null ? 1 - slot : slot}`;
 	const previous = `${base}__admission_${slot}`;
 	const fallback = shardSchema(db).tables.has(previous) ? previous : base;
+	const dimensions = /embedding\s+FLOAT\[(\d+)\]/i.exec(shardSchema(db).tables.get(base) ?? "")?.[1];
+	if (!dimensions) throw new Error("vector_projection_unavailable");
+	const vectorBytes = Number(dimensions) * 4;
+	const projectable = (rows: string) =>
+		`SELECT r.* FROM (${rows}) r JOIN ${store} _projectable ON _projectable.id=r.id WHERE length(_projectable.vector)=${vectorBytes}`;
 	db.exec("CREATE TEMP TABLE IF NOT EXISTS _vector_admission_wanted(id TEXT PRIMARY KEY)");
 	const enroll = (id: string): boolean => {
 		if (state.job_id === null) return false;
 		const rows = vectorAdmissionRowsSql(store, "candidate.id", base);
-		const parts = db
-			.prepare(
-				`SELECT DISTINCT m.partition_id FROM org_jobs j CROSS JOIN ${store} candidate CROSS JOIN vector_shard_members m CROSS JOIN vector_shard_keys k WHERE j.id=? AND candidate.id=? AND candidate.agent_id=json_extract(j.params_json,'$.target.agentId') AND m.projection=? AND m.embedding_id=candidate.id AND k.id=m.partition_id AND k.retired_generation IS NULL AND k.generation<=? AND NOT EXISTS(SELECT 1 FROM vector_shard_repair_partitions p WHERE p.projection=? AND p.generation=? AND p.partition_id=m.partition_id) AND EXISTS(SELECT 1 FROM (${rows}) r,json_each(r.in_flight_jobs) labels WHERE labels.value=j.id) LIMIT 4097`,
-			)
-			.all(state.job_id, id, base, state.active_generation, base, generation);
+		const parts = cachedStatement(
+			db,
+			`SELECT DISTINCT m.partition_id FROM org_jobs j CROSS JOIN ${store} candidate CROSS JOIN vector_shard_members m CROSS JOIN vector_shard_keys k WHERE j.id=? AND candidate.id=? AND candidate.agent_id=json_extract(j.params_json,'$.target.agentId') AND m.projection=? AND m.embedding_id=candidate.id AND k.id=m.partition_id AND k.retired_generation IS NULL AND k.generation<=? AND NOT EXISTS(SELECT 1 FROM vector_shard_repair_partitions p WHERE p.projection=? AND p.generation=? AND p.partition_id=m.partition_id) AND EXISTS(SELECT 1 FROM (${rows}) r,json_each(r.in_flight_jobs) labels WHERE labels.value=j.id) LIMIT 4097`,
+		).all(state.job_id, id, base, state.active_generation, base, generation);
 		for (const part of parts)
-			db.prepare("INSERT OR IGNORE INTO vector_shard_repair_partitions VALUES(?,?,?)").run(
+			cachedStatement(db, "INSERT OR IGNORE INTO vector_shard_repair_partitions VALUES(?,?,?)").run(
 				base,
 				generation,
 				part.partition_id,
 			);
 		if (
 			parts.length &&
-			db
-				.prepare(
-					"SELECT count(*) n FROM (SELECT 1 FROM vector_shard_repair_partitions WHERE projection=? AND generation=? LIMIT 4097)",
-				)
-				.get(base, generation)?.n === 4097
+			cachedStatement(
+				db,
+				"SELECT count(*) n FROM (SELECT 1 FROM vector_shard_repair_partitions WHERE projection=? AND generation=? LIMIT 4097)",
+			).get(base, generation)?.n === 4097
 		)
 			throw new VectorAdmissionLimitError("vector_shard_fanout_limit");
 		return parts.length > 0;
 	};
 	if (state.phase === "pending" && state.job_id !== null) {
-		const page = db
-			.prepare(
-				`SELECT candidate.id,candidate.rowid scan_rowid FROM ${store} candidate WHERE candidate.agent_id=(SELECT json_extract(params_json,'$.target.agentId') FROM org_jobs WHERE id=?) AND candidate.rowid>CAST(? AS INTEGER) ORDER BY candidate.rowid LIMIT ?`,
-			)
-			.all(state.job_id, state.cursor, limit);
+		const page = cachedStatement(
+			db,
+			`SELECT candidate.id,candidate.rowid scan_rowid FROM ${store} candidate WHERE candidate.agent_id=(SELECT json_extract(params_json,'$.target.agentId') FROM org_jobs WHERE id=?) AND candidate.rowid>CAST(? AS INTEGER) ORDER BY candidate.rowid LIMIT ?`,
+		).all(state.job_id, state.cursor, limit);
 		let updated = 0;
 		let cursor = state.cursor;
 		for (const row of page) {
@@ -950,7 +1003,7 @@ export function stepVectorAdmissionRepairInTx(
 			updated++;
 		}
 		const phase = updated === page.length && page.length < limit ? "copying" : "pending";
-		db.prepare("UPDATE vector_shard_repairs SET phase=?,cursor=? WHERE projection=?").run(
+		cachedStatement(db, "UPDATE vector_shard_repairs SET phase=?,cursor=? WHERE projection=?").run(
 			phase,
 			phase === "copying" ? "" : cursor,
 			base,
@@ -960,28 +1013,26 @@ export function stepVectorAdmissionRepairInTx(
 	const move = (id: string) => {
 		if (
 			state.job_id !== null &&
-			!db
-				.prepare(
-					"SELECT 1 FROM vector_shard_members m JOIN vector_shard_repair_partitions p ON p.partition_id=m.partition_id JOIN vector_shard_keys k ON k.id=m.partition_id WHERE p.projection=? AND p.generation=? AND m.embedding_id=? AND k.retired_generation IS NULL LIMIT 1",
-				)
-				.get(base, generation, id)
+			!cachedStatement(
+				db,
+				"SELECT 1 FROM vector_shard_members m JOIN vector_shard_repair_partitions p ON p.partition_id=m.partition_id JOIN vector_shard_keys k ON k.id=m.partition_id WHERE p.projection=? AND p.generation=? AND m.embedding_id=? AND k.retired_generation IS NULL LIMIT 1",
+			).get(base, generation, id)
 		) {
-			db.prepare(`DELETE FROM ${table} WHERE id=json_array(?,?)`).run(id, generation);
-			db.prepare("DELETE FROM vector_shard_members WHERE projection=? AND generation=? AND embedding_id=?").run(
-				base,
-				generation,
-				id,
-			);
-			db.prepare("DELETE FROM vector_shard_unresolved WHERE projection=? AND generation=? AND embedding_id=?").run(
-				base,
-				generation,
-				id,
-			);
+			cachedStatement(db, `DELETE FROM ${table} WHERE id=json_array(?,?)`).run(id, generation);
+			cachedStatement(
+				db,
+				"DELETE FROM vector_shard_members WHERE projection=? AND generation=? AND embedding_id=?",
+			).run(base, generation, id);
+			cachedStatement(
+				db,
+				"DELETE FROM vector_shard_unresolved WHERE projection=? AND generation=? AND embedding_id=?",
+			).run(base, generation, id);
 			return;
 		}
-		db.exec("DELETE FROM _vector_admission_wanted");
-		db.prepare("INSERT INTO _vector_admission_wanted VALUES(?)").run(id);
-		db.exec(
+		cachedStatement(db, "DELETE FROM _vector_admission_wanted").run();
+		cachedStatement(db, "INSERT INTO _vector_admission_wanted VALUES(?)").run(id);
+		execCached(
+			db,
 			vectorAdmissionMoveSql(
 				base,
 				store,
@@ -990,35 +1041,40 @@ export function stepVectorAdmissionRepairInTx(
 				generation,
 				true,
 				fallback,
+				vectorBytes,
 			),
 		);
-		const member = db
-			.prepare("SELECT 1 found FROM vector_shard_members WHERE projection=? AND generation=? AND embedding_id=?")
-			.get(base, state.building_generation, id);
+		const member = cachedStatement(
+			db,
+			"SELECT 1 found FROM vector_shard_members WHERE projection=? AND generation=? AND embedding_id=?",
+		).get(base, state.building_generation, id);
 		if (!member) {
-			const valid = db.prepare(`SELECT 1 found FROM (${vectorAdmissionRowsSql(store, "?", base)})`).get(id);
+			const valid = cachedStatement(
+				db,
+				`SELECT 1 found FROM (${projectable(vectorAdmissionRowsSql(store, "?", base))})`,
+			).get(id);
 			if (valid) throw new Error("vector_repair_payload_missing");
-			db.prepare("INSERT OR IGNORE INTO vector_shard_unresolved VALUES(?,?,?)").run(
+			cachedStatement(db, "INSERT OR IGNORE INTO vector_shard_unresolved VALUES(?,?,?)").run(
 				base,
 				state.building_generation,
 				id,
 			);
 		} else
-			db.prepare("DELETE FROM vector_shard_unresolved WHERE projection=? AND generation=? AND embedding_id=?").run(
-				base,
-				state.building_generation,
-				id,
-			);
+			cachedStatement(
+				db,
+				"DELETE FROM vector_shard_unresolved WHERE projection=? AND generation=? AND embedding_id=?",
+			).run(base, state.building_generation, id);
 	};
 	let partition: number | null = null;
 	let savedCursor = state.cursor;
 	const checkpointPath = `$.vectorPreparationCursor.${base}`;
 	const readPage = () => {
 		if (state.job_id === null)
-			return db.prepare(`SELECT id FROM ${store} WHERE id>? ORDER BY id LIMIT ?`).all(state.cursor, limit);
-		const version = db
-			.prepare("SELECT json_extract(progress_json,?) version FROM org_jobs WHERE id=?")
-			.get(checkpointPath, state.job_id);
+			return cachedStatement(db, `SELECT id FROM ${store} WHERE id>? ORDER BY id LIMIT ?`).all(state.cursor, limit);
+		const version = cachedStatement(db, "SELECT json_extract(progress_json,?) version FROM org_jobs WHERE id=?").get(
+			checkpointPath,
+			state.job_id,
+		);
 		let checkpoint = { partition: 0, id: "" };
 		if (version?.version === 1 && state.cursor !== "") {
 			const parsed: unknown = JSON.parse(repairCursor);
@@ -1035,19 +1091,17 @@ export function stepVectorAdmissionRepairInTx(
 				throw new Error("vector_repair_cursor_invalid");
 			checkpoint = { partition: parsed.partition, id: parsed.id };
 		}
-		const next = db
-			.prepare(
-				"SELECT partition_id FROM vector_shard_repair_partitions WHERE projection=? AND generation=? AND partition_id>=? ORDER BY partition_id LIMIT 1",
-			)
-			.get(base, generation, checkpoint.partition);
+		const next = cachedStatement(
+			db,
+			"SELECT partition_id FROM vector_shard_repair_partitions WHERE projection=? AND generation=? AND partition_id>=? ORDER BY partition_id LIMIT 1",
+		).get(base, generation, checkpoint.partition);
 		if (!next) return [];
 		if (typeof next.partition_id !== "number") throw new Error("vector_repair_cursor_invalid");
 		partition = next.partition_id;
-		return db
-			.prepare(
-				`SELECT m.embedding_id id FROM vector_shard_members m INDEXED BY idx_vector_shard_members_partition JOIN vector_shard_keys k ON k.id=m.partition_id JOIN ${store} e ON e.id=m.embedding_id WHERE m.partition_id=? AND m.embedding_id>? AND k.retired_generation IS NULL ORDER BY m.embedding_id LIMIT ?`,
-			)
-			.all(partition, partition === checkpoint.partition ? checkpoint.id : "", limit);
+		return cachedStatement(
+			db,
+			`SELECT m.embedding_id id FROM vector_shard_members m INDEXED BY idx_vector_shard_members_partition JOIN vector_shard_keys k ON k.id=m.partition_id JOIN ${store} e ON e.id=m.embedding_id WHERE m.partition_id=? AND m.embedding_id>? AND k.retired_generation IS NULL ORDER BY m.embedding_id LIMIT ?`,
+		).all(partition, partition === checkpoint.partition ? checkpoint.id : "", limit);
 	};
 	const checkpointPage = (cursor: string, updated: number, length: number): boolean => {
 		if (state.job_id === null) {
@@ -1060,7 +1114,8 @@ export function stepVectorAdmissionRepairInTx(
 		}
 		const finished = updated === length && length < limit;
 		savedCursor = JSON.stringify({ partition: finished ? partition + 1 : partition, id: finished ? "" : cursor });
-		db.prepare(
+		cachedStatement(
+			db,
 			"UPDATE org_jobs SET progress_json=json_set(json_remove(COALESCE(progress_json,'{}'),'$.vectorPreparation'),?,1) WHERE id=?",
 		).run(checkpointPath, state.job_id);
 		return false;
@@ -1077,32 +1132,31 @@ export function stepVectorAdmissionRepairInTx(
 			updated++;
 		}
 		const phase = checkpointPage(cursor, updated, page.length) ? "verify" : "copying";
-		db.prepare("UPDATE vector_shard_repairs SET phase=?,cursor=? WHERE projection=?").run(
+		cachedStatement(db, "UPDATE vector_shard_repairs SET phase=?,cursor=? WHERE projection=?").run(
 			phase,
 			phase === "verify" ? "" : savedCursor,
 			base,
 		);
 		return { phase, updated };
 	}
-	const dirty = db
-		.prepare(
-			"SELECT embedding_id FROM vector_shard_dirty WHERE projection=? AND generation=? ORDER BY embedding_id LIMIT ?",
-		)
-		.all(base, state.building_generation, limit);
+	const dirty = cachedStatement(
+		db,
+		"SELECT embedding_id FROM vector_shard_dirty WHERE projection=? AND generation=? ORDER BY embedding_id LIMIT ?",
+	).all(base, state.building_generation, limit);
 	if (dirty.length) {
 		let updated = 0;
 		for (const row of dirty) {
 			if (updated > 0 && performance.now() >= turnDeadline) break;
 			if (typeof row.embedding_id !== "string") throw new Error("vector_repair_cursor_invalid");
 			move(row.embedding_id);
-			db.prepare("DELETE FROM vector_shard_dirty WHERE projection=? AND generation=? AND embedding_id=?").run(
+			cachedStatement(db, "DELETE FROM vector_shard_dirty WHERE projection=? AND generation=? AND embedding_id=?").run(
 				base,
 				state.building_generation,
 				row.embedding_id,
 			);
 			updated++;
 		}
-		db.prepare("UPDATE vector_shard_repairs SET phase='verify',cursor='' WHERE projection=?").run(base);
+		cachedStatement(db, "UPDATE vector_shard_repairs SET phase='verify',cursor='' WHERE projection=?").run(base);
 		return { phase: "verify", updated };
 	}
 	if (state.phase === "prepared") return { phase: "prepared", updated: 0 };
@@ -1116,21 +1170,27 @@ export function stepVectorAdmissionRepairInTx(
 		cursor = row.id;
 		updated++;
 		{
-			const fingerprint = vectorAdmissionFingerprint("r");
-			const valid = db
-				.prepare(`SELECT ${fingerprint} fingerprint FROM (${vectorAdmissionRowsSql(store, "?", base)}) r`)
-				.get(row.id);
+			const applicable = `SELECT id FROM org_jobs WHERE (kind='classify' AND status IN ('pending','running','failed')) OR (kind='classify-preparing' AND id=(SELECT job_id FROM vector_shard_repairs WHERE projection='${base}'))`;
+			const admission = (alias: string) =>
+				`json_array(${alias}.agent_id,${alias}.visibility,${alias}.project,${alias}.compartment_id,${alias}.embedding_compartment_id,json((SELECT json_group_array(value) FROM (SELECT value FROM json_each(${alias}.in_flight_jobs) WHERE value IN (${applicable}) ORDER BY value))),${alias}.recall_kind)`;
+			const valid = cachedStatement(
+				db,
+				`SELECT ${admission("r")} admission FROM (${projectable(vectorAdmissionRowsSql(store, "?", base))}) r`,
+			).get(row.id);
 			if (!valid) continue;
-			const projected = db
-				.prepare(
-					`SELECT k.fingerprint FROM vector_shard_members m JOIN vector_shard_keys k ON k.id=m.partition_id JOIN ${table}_rowids v ON v.id=json_array(m.embedding_id,m.generation) WHERE m.projection=? AND m.generation=? AND m.embedding_id=?`,
-				)
-				.get(base, state.building_generation, row.id);
-			if (projected?.fingerprint !== valid.fingerprint) throw new Error("vector_repair_verification_failed");
+			const projected = cachedStatement(
+				db,
+				`SELECT ${admission("k")} admission FROM vector_shard_members m JOIN vector_shard_keys k ON k.id=m.partition_id JOIN ${table}_rowids v ON v.id=json_array(m.embedding_id,m.generation) WHERE m.projection=? AND m.generation=? AND m.embedding_id=?`,
+			).get(base, state.building_generation, row.id);
+			if (projected?.admission !== valid.admission) throw new Error("vector_repair_verification_failed");
 		}
 	}
 	const phase = checkpointPage(cursor, updated, page.length) ? "prepared" : "verify";
-	db.prepare("UPDATE vector_shard_repairs SET phase=?,cursor=? WHERE projection=?").run(phase, savedCursor, base);
+	cachedStatement(db, "UPDATE vector_shard_repairs SET phase=?,cursor=? WHERE projection=?").run(
+		phase,
+		savedCursor,
+		base,
+	);
 	return { phase, updated };
 }
 export function cancelVectorAdmissionRepairInTx(
@@ -1927,28 +1987,27 @@ export function stepFtsAdmissionRepairInTx(
 		updated++;
 		if (state.phase === "copying") moveFtsMember(db, base, state.building_generation, row.rowid, true);
 		else {
-			const expected = db
-				.prepare(
-					`SELECT r.*,${vectorAdmissionFingerprint("r")} fingerprint FROM (${ftsAdmissionRowsSql(db, base, "r.rowid=?", "_fts_build.job_id")}) r`,
-				)
-				.get(row.rowid);
-			const actual = db
-				.prepare(
-					"SELECT k.id,k.fingerprint FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base=? AND m.generation=? AND m.rowid=?",
-				)
-				.get(base, state.building_generation, row.rowid);
+			const expected = cachedStatement(
+				db,
+				`SELECT r.*,${vectorAdmissionFingerprint("r")} fingerprint FROM (${ftsAdmissionRowsSql(db, base, "r.rowid=?", "_fts_build.job_id")}) r`,
+			).get(row.rowid);
+			const actual = cachedStatement(
+				db,
+				"SELECT k.id,k.fingerprint FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base=? AND m.generation=? AND m.rowid=?",
+			).get(base, state.building_generation, row.rowid);
 			if (
 				expected &&
 				(actual?.fingerprint !== expected.fingerprint ||
 					typeof actual.id !== "number" ||
-					!db.prepare(`SELECT 1 FROM ${ftsPartitionTable(base, actual.id)}_docsize WHERE id=?`).get(row.rowid))
+					!cachedStatement(db, `SELECT 1 FROM ${ftsPartitionTable(base, actual.id)}_docsize WHERE id=?`).get(row.rowid))
 			)
 				throw new Error("fts_repair_verification_failed");
 			if (expected && typeof actual?.id === "number") {
 				const columns = SOURCES[base].columns;
-				const indexed = db
-					.prepare(`SELECT ${columns.join(",")} FROM ${ftsPartitionTable(base, actual.id)} WHERE rowid=?`)
-					.get(row.rowid);
+				const indexed = cachedStatement(
+					db,
+					`SELECT ${columns.join(",")} FROM ${ftsPartitionTable(base, actual.id)} WHERE rowid=?`,
+				).get(row.rowid);
 				if (!indexed || columns.some((column) => indexed[column] !== expected[column]))
 					throw new Error("fts_repair_verification_failed");
 			}

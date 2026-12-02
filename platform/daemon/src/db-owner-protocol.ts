@@ -533,6 +533,8 @@ export type DbOwnerRequest =
 			readonly expectedDimensions: number;
 			readonly maxBatches?: number;
 			readonly batchSize?: number;
+			readonly afterId?: string;
+			readonly budgetMs?: number;
 	  }
 	| { readonly kind: "vacuum_conversion" }
 	| { readonly kind: "incremental_vacuum"; readonly pages: number }

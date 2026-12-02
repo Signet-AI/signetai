@@ -18,6 +18,12 @@ conditional old/new triggers; each classification batch commits vector moves,
 row labels, and derived copies together. Repair and embedding-profile rotation must
 preserve the same partition rather than rebuilding every row into the base.
 
+Because a classified vector lives only in its compartment's shard, a row absent
+from the base projection is not necessarily missing. Every "which vectors still
+need projecting" check, including the owner's backfill probe, must use
+`missingCompartmentVectorPredicate`; a base-only check reports every classified
+row as missing forever and turns the backfill into an endless corpus scan.
+
 `platform/daemon/src/read-scope.ts` hides matching content immediately while an
 apply job is pending or running. Until its batches move those rows, the base
 index can still include their BM25 corpus statistics and vec0 top-k candidates.

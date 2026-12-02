@@ -42,7 +42,13 @@ interface ConversionView {
 	readonly phase: string;
 	readonly status: string;
 	readonly restartRequired: boolean;
-	readonly labeling: { readonly done: boolean };
+	readonly labeling: {
+		readonly done: boolean;
+		readonly pending?: number;
+		readonly failed?: number;
+		readonly complete?: number;
+		readonly errors?: readonly string[];
+	};
 	readonly error: string | null;
 	readonly changedFiles?: readonly string[];
 }
@@ -125,6 +131,15 @@ async function readState(workspace: string): Promise<ClientState | null> {
 		registryKeys: registryKeys.map(String),
 		loginStored: Reflect.get(value, "loginStored") === true,
 	};
+}
+
+export function harnessRegistryKey(
+	binding: { readonly harness: string; readonly agentId: string },
+	bindings: readonly { readonly harness: string; readonly agentId: string }[],
+	harnessKey: string,
+): string {
+	const shared = bindings.filter((entry) => entry.harness === binding.harness).length > 1;
+	return !shared || binding.agentId === "default" ? harnessKey : `${harnessKey}.${binding.agentId}`;
 }
 
 export function parseHarnessBindings(specs: readonly string[]): { harness: string; agentId: string }[] {
@@ -247,6 +262,27 @@ export async function convertWorkspace(options: ConvertOptions, deps: ConvertDep
 		}
 		return reverted;
 	}
+	if (current && current.status === "running" && current.phase === "labeling") {
+		const path = `/api/org/convert/${encodeURIComponent(current.jobId)}`;
+		const status =
+			current.error === "labeling_failed"
+				? await host.post<ConversionView & { rearmed: number }>(`${path}/labeling/retry`, {})
+				: await host.get<ConversionView>(path);
+		if (!options.json) {
+			const labeling = status.labeling;
+			const total = (labeling.complete ?? 0) + (labeling.pending ?? 0) + (labeling.failed ?? 0);
+			print(
+				labeling.done
+					? "Private labels are applied."
+					: `Private labeling is still running: ${labeling.complete ?? 0} of ${total} agents done. Nothing is visible to anyone else meanwhile, and invitations stay closed until it finishes.`,
+			);
+			if ("rearmed" in status && status.rearmed > 0)
+				print(
+					`Retrying ${status.rearmed} labeling job${status.rearmed === 1 ? "" : "s"} that failed (${current.labeling.errors?.join(", ") || "see signet logs"}).`,
+				);
+		}
+		return status;
+	}
 	let jobId: string;
 	let phase: string;
 	if (current && current.status === "running" && current.phase !== "prepared") {
@@ -278,10 +314,7 @@ export async function convertWorkspace(options: ConvertOptions, deps: ConvertDep
 			},
 			harnesses: bindings.map((binding) => ({
 				...binding,
-				registryKey:
-					binding.agentId === "default"
-						? connectorRegistryKey(binding.harness, undefined, env)
-						: `${connectorRegistryKey(binding.harness, undefined, env)}.${binding.agentId}`,
+				registryKey: harnessRegistryKey(binding, bindings, connectorRegistryKey(binding.harness, undefined, env)),
 			})),
 			legacyKeys: options.legacyKeys ?? "assign",
 			hostFeatures: options.hostFeature ?? [],

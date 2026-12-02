@@ -5,6 +5,9 @@ import {
 	attempt,
 	syncEmbeddingCompartment,
 	beginVectorAdmissionRepairInTx,
+	cachedStatement,
+	prepareVectorAdmissionWriter,
+	activeVectorSearchTables,
 	prepareFtsAdmissionFenceInTx,
 	publishFtsAdmissionFenceInTx,
 	cancelFtsAdmissionFenceInTx,
@@ -620,18 +623,18 @@ function referencedRows(db: MigrationDb, kind: unknown, key: unknown, agent: unk
 }
 function publishCompartment(db: MigrationDb, item: ContentRow, compartment: number | null): void {
 	if (item.table === "embeddings" || item.table === "embeddings_staging")
-		db.prepare(`UPDATE ${item.table} SET compartment_id=?,agent_id=? WHERE rowid=?`).run(
+		cachedStatement(db, `UPDATE ${item.table} SET compartment_id=?,agent_id=? WHERE rowid=?`).run(
 			compartment,
 			item.row.agent_id ?? null,
 			item.row._classification_rowid,
 		);
 	else
-		db.prepare(`UPDATE ${item.table} SET compartment_id=? WHERE rowid=?`).run(
+		cachedStatement(db, `UPDATE ${item.table} SET compartment_id=? WHERE rowid=?`).run(
 			compartment,
 			item.row._classification_rowid,
 		);
 	if (item.table === "embeddings" || item.table === "embeddings_staging")
-		syncEmbeddingCompartment(db, item.table, item.key);
+		syncEmbeddingCompartment(db, item.table, item.key, undefined, undefined, "skip");
 	const memoryId = item.table === "memories" ? text(item.row.id) : null;
 	if (memoryId !== null && item.row.compartment_id !== compartment)
 		reconcileSupersedeAudienceInTx(db, memoryId, "classification");
@@ -1332,27 +1335,37 @@ function changeAssignment(
 function prepareClassificationFenceInTx(db: MigrationDb, jobId: string, deadline: number): boolean {
 	const roots = db
 		.prepare(
-			"SELECT r.projection,r.store FROM vector_shard_repairs r JOIN sqlite_master s ON s.name=r.projection AND s.type='table' WHERE lower(s.sql) LIKE '%using vec0%' ORDER BY r.projection LIMIT 3",
+			"SELECT r.projection FROM vector_shard_repairs r JOIN sqlite_master s ON s.name=r.projection AND s.type='table' WHERE lower(s.sql) LIKE '%using vec0%' ORDER BY r.projection LIMIT 3",
 		)
 		.all();
+	const active = activeVectorSearchTables(db);
 	let remaining = 100;
 	for (let round = 0; round < 3; round++) {
 		let prepared = true;
 		for (const root of roots) {
 			if (remaining === 0 || performance.now() >= deadline) return false;
-			if (
-				(root.projection !== "vec_embeddings" && root.projection !== "vec_embeddings_staging") ||
-				(root.store !== "embeddings" && root.store !== "embeddings_staging")
-			)
+			if (root.projection !== "vec_embeddings" && root.projection !== "vec_embeddings_staging")
 				throw new Error("vector_projection_binding_invalid");
-			let state = db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection=?").get(root.projection);
+			const store =
+				root.projection === active.projection
+					? active.embeddings
+					: active.embeddings === "embeddings"
+						? "embeddings_staging"
+						: "embeddings";
+			const read = () =>
+				db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection=?").get(root.projection);
+			let state = read();
 			if (state?.job_id !== null && state?.job_id !== jobId) return false;
+			if (state?.job_id === null) {
+				prepareVectorAdmissionWriter(db, root.projection, store);
+				state = read();
+			}
 			if (state?.job_id === null && state.phase !== "ready") {
-				remaining = Math.max(0, remaining - repairVectorAdmissionStepInTx(db, root.projection, root.store).updated);
+				remaining = Math.max(0, remaining - repairVectorAdmissionStepInTx(db, root.projection, store).updated);
 				prepared = false;
 				continue;
 			}
-			if (state?.phase === "ready") beginVectorAdmissionRepairInTx(db, root.projection, root.store, jobId);
+			if (state?.phase === "ready") beginVectorAdmissionRepairInTx(db, root.projection, store, jobId);
 			state = db.prepare("SELECT phase FROM vector_shard_repairs WHERE projection=?").get(root.projection);
 			if (state?.phase !== "prepared") {
 				const result = stepVectorAdmissionRepairInTx(db, root.projection, remaining, deadline);

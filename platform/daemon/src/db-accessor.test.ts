@@ -2209,6 +2209,38 @@ describe("vec_embeddings schema repair", () => {
 		db.close(true);
 	});
 
+	test("a time-sliced backfill commits at least one row per slice and resumes from its cursor", () => {
+		const db = new FixtureDatabase(":memory:");
+		db.exec(
+			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB NOT NULL); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
+		);
+		const vector = Buffer.from(new Float32Array([1, 2]).buffer);
+		const insert = db.prepare("INSERT INTO embeddings (id, dimensions, vector) VALUES (?, ?, ?)");
+		for (let i = 0; i < 5; i++) insert.run(`row-${i}`, 2, vector);
+		const surface = { exec: (sql: string) => db.exec(sql), prepare: (sql: string) => db.prepare(sql) } as never;
+		let cursor = "";
+		const slices: number[] = [];
+		let clock = 0;
+		const now = spyOn(performance, "now").mockImplementation(() => clock++);
+		for (let attempt = 0; attempt < 20; attempt++) {
+			const slice = backfillVecEmbeddings(surface, 2, undefined, {
+				maxBatches: 1,
+				batchSize: 500,
+				afterId: cursor,
+				budgetMs: 1,
+				log: () => undefined,
+				warn: () => undefined,
+			});
+			if (slice.processed === 0) break;
+			slices.push(slice.processed);
+			cursor = slice.lastId;
+		}
+		now.mockRestore();
+		expect(slices).toEqual([1, 1, 1, 1, 1]);
+		expect((db.prepare("SELECT COUNT(*) AS n FROM vec_embeddings").get() as { n: number }).n).toBe(5);
+		db.close(true);
+	});
+
 	test("quarantines NULL and non-blob legacy vectors and continues backfill", () => {
 		const db = new FixtureDatabase(":memory:");
 		db.exec(

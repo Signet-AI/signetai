@@ -2862,6 +2862,7 @@ async function main() {
 		completeIntegrityOnCallback: false,
 	});
 
+	const VEC_BACKFILL_SLICE_MS = 20;
 	let daemonPendingVecBackfill = pendingVecBackfillFromInitialization;
 	let vecBackfillScheduled = false;
 	const probePendingVecBackfill = async (): Promise<boolean> => {
@@ -2910,6 +2911,7 @@ async function main() {
 							return;
 						}
 						const deadlineAt = Date.now() + VEC_EMBEDDING_POST_READY_BUDGET_MS;
+						let cursor = "";
 						for (;;) {
 							if (migrationIntegrityWritesBlocked) return;
 							if (Date.now() >= deadlineAt) {
@@ -2923,12 +2925,18 @@ async function main() {
 							}
 							const vectorBackfillOwner = dbOwnerClient;
 							if (vectorBackfillOwner === null) return;
-							const backfill = vectorBackfillOwner.submit<{ readonly completed: boolean }>(
+							const backfill = vectorBackfillOwner.submit<{
+								readonly completed: boolean;
+								readonly lastId: string;
+								readonly processed: number;
+							}>(
 								{
 									kind: "vector_backfill",
 									expectedDimensions: activeEmbedding.dimensions,
 									maxBatches: 1,
 									batchSize: 500,
+									afterId: cursor,
+									budgetMs: VEC_BACKFILL_SLICE_MS,
 								},
 								{
 									operation: "maintenance.vec-backfill",
@@ -2937,9 +2945,14 @@ async function main() {
 									estimatedWorkUnits: 1,
 								},
 							);
-							await vectorBackfillOwner.awaitResult(backfill, remainingMs);
+							const slice = await vectorBackfillOwner.awaitResult(backfill, remainingMs);
 							await new Promise<void>((resolve) => setImmediate(resolve));
-							if (!(await probePendingVecBackfillWithRetry())) return;
+							if (slice.processed > 0) {
+								cursor = slice.lastId;
+								continue;
+							}
+							if (cursor === "") return;
+							cursor = "";
 						}
 					} finally {
 						vecBackfillScheduled = false;
