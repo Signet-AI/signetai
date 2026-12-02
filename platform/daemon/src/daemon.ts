@@ -153,6 +153,7 @@ import { resumeConversionAfterBoot } from "./workspace-conversion";
 import { attemptAsync } from "@signet/core";
 import { bindLocalEndpoint, unavailableLocalEndpoint } from "./local-endpoint";
 import { loadRemoteHostFeatures } from "./operator-settings";
+import { registerOrganizationModeApplier } from "./organization-mode-transition";
 import { syncAgentWorkspaces } from "./identity-sync";
 import { DbOwnedImportAdmissionLedger } from "./import-admission-ledger";
 import { admitImport } from "./import-inbox";
@@ -374,6 +375,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 const httpServers: Server[] = [];
+const listenerAddresses = new Map<Server, string>();
 let localEndpoint: Awaited<ReturnType<typeof bindLocalEndpoint>> | null = null;
 let dbOwnerClient: DbOwnerClient | null = null;
 let dbOwnerMaintenanceHandle: DbOwnerMaintenance | null = null;
@@ -2152,6 +2154,7 @@ async function cleanup() {
 		localEndpoint = null;
 	}
 	const closing = httpServers.splice(0);
+	listenerAddresses.clear();
 	if ((await Promise.all(closing.map((server) => closeSignetHttpServer(server)))).some(Boolean))
 		logger.warn("daemon", "HTTP server drain timed out, forcing close");
 	await stopAuthObservations();
@@ -2566,32 +2569,45 @@ async function main() {
 	if (listen.status === "loopback" || listen.status === "tailnet")
 		logger.info("daemon", "Listen addresses planned", { ...listen });
 	else logger.warn("daemon", "Listen addresses planned", { ...listen });
-	const bindings = await Promise.all(
-		listen.addresses.map(
-			(address) =>
-				new Promise<{ address: string; port: number }>((resolve, reject) => {
-					bindWithRetry({
-						port: PORT,
+	const bindAddress = (address: string, maxDelayMs: number) =>
+		new Promise<{ address: string; port: number }>((resolve, reject) => {
+			bindWithRetry({
+				port: PORT,
+				hostname: address,
+				signal: bindAbort.signal,
+				maxDelayMs,
+				baseDelayMs: BIND_RETRY_BASE_MS,
+				createServer: () =>
+					createSignetHttpServer({
+						fetch: (request, env) => (bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env)),
 						hostname: address,
-						signal: bindAbort.signal,
-						maxDelayMs: BIND_MAX_DELAY_MS,
-						baseDelayMs: BIND_RETRY_BASE_MS,
-						createServer: () =>
-							createSignetHttpServer({
-								fetch: (request, env) =>
-									bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env),
-								hostname: address,
-								createServer: nodeCreateServer,
-							}),
-						onBound: (server) => {
-							httpServers.push(server);
-						},
-						onListening: resolve,
-						onFatalError: reject,
-					});
-				}),
-		),
-	);
+						createServer: nodeCreateServer,
+					}),
+				onBound: (server) => {
+					httpServers.push(server);
+					listenerAddresses.set(server, address);
+				},
+				onListening: resolve,
+				onFatalError: reject,
+			});
+		});
+	const bindings = await Promise.all(listen.addresses.map((address) => bindAddress(address, BIND_MAX_DELAY_MS)));
+	const reconcileListeners = async () => {
+		const plan = planDaemonListen(CONFIGURED_NETWORK_MODE, BIND_OVERRIDE, authConfig.mode);
+		const wanted = new Set(plan.addresses);
+		const removed = httpServers.filter((server) => !wanted.has(listenerAddresses.get(server) ?? ""));
+		for (const server of removed) {
+			httpServers.splice(httpServers.indexOf(server), 1);
+			listenerAddresses.delete(server);
+		}
+		await Promise.all(removed.map((server) => closeSignetHttpServer(server)));
+		const present = new Set(listenerAddresses.values());
+		const missing = plan.addresses.filter((address) => !present.has(address));
+		const results = await Promise.allSettled(missing.map((address) => bindAddress(address, BIND_RETRY_BASE_MS * 4)));
+		const failed = missing.filter((_, index) => results[index]?.status === "rejected");
+		if (failed.length) logger.warn("daemon", "Listen addresses could not be bound after a mode change", { failed });
+		return { bound: [...listenerAddresses.values()], failed };
+	};
 	const retainedMigrationBackupPath = pendingMigrationBackupPath(MEMORY_DB);
 	let retainedMigrationCorrupt = false;
 	let retainedMigrationStatus: string | null = null;
@@ -3739,6 +3755,14 @@ async function main() {
 	}
 
 	bootstrapComplete = true;
+	registerOrganizationModeApplier(async () => {
+		reloadAuthState(AGENTS_DIR);
+		blockOrganizationWithoutTeamMode(authConfig.mode);
+		if (authConfig.mode === "team") await startOrganizationRuntime(`http://127.0.0.1:${PORT}`, AGENTS_DIR);
+		else await stopOrganizationRuntime();
+		await loadRemoteHostFeatures(AGENTS_DIR, authConfig.mode === "team");
+		return { mode: authConfig.mode, listeners: await reconcileListeners() };
+	});
 	const [primary, ...secondary] = bindings;
 	if (!primary) throw new Error("Daemon has no listen address");
 	for (const binding of secondary) logger.info("daemon", "Server listening", binding);

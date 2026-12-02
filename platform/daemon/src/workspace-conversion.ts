@@ -28,6 +28,7 @@ import { hostFeatureSchema } from "./host-features";
 import { logger } from "./logger";
 import { loadMemoryConfigFromText } from "./memory-config";
 import { readRemoteHostFeaturesFile, replaceRemoteHostFeaturesFile } from "./operator-settings";
+import { applyOrganizationMode, type OrganizationMode } from "./organization-mode-transition";
 import { publishRuntimeConfigFile, readRuntimeConfigFile } from "./runtime-config-file";
 import {
 	abandonPreparedConversion,
@@ -35,6 +36,7 @@ import {
 	agentIdTaken,
 	beginRevert,
 	classificationNameTaken,
+	clearConversionError,
 	commitConversion,
 	type ConversionJob,
 	type ConversionPhase,
@@ -141,9 +143,11 @@ export function conversionView(job: ConversionJob, authMode: string, labeling: L
 		phase,
 		organizationAgentId: job.progress.organizationAgentId,
 		labeling: { done: phase === "complete", ...(labeling ?? {}) },
-		restartRequired:
+		mode: authMode,
+		modeApplied: !(
 			((phase === "cutover" || phase === "labeling" || phase === "complete") && authMode !== "team") ||
-			(phase === "reverted" && authMode === "team"),
+			(phase === "reverted" && authMode === "team")
+		),
 		changedFiles: job.progress.changedFiles,
 		error: job.error,
 	};
@@ -468,6 +472,17 @@ async function writeAuthMode(agentsDir: string, mode: "team" | "local"): Promise
 	});
 }
 
+async function applyMode(jobId: string, mode: OrganizationMode) {
+	try {
+		const applied = await applyOrganizationMode(mode);
+		await clearConversionError(jobId, "mode_transition_failed");
+		return applied;
+	} catch (error) {
+		await recordConversionError(jobId, "mode_transition_failed");
+		throw error;
+	}
+}
+
 export async function cutoverConversion(agentsDir: string, jobId: string) {
 	let job = fresh(await readConversionJob(jobId), ["credentials_stored", "files_relocated", "cutover"]);
 	if (job.progress.phase === "credentials_stored") {
@@ -479,8 +494,9 @@ export async function cutoverConversion(agentsDir: string, jobId: string) {
 		await advanceConversion(jobId, ["files_relocated"], { ...job.progress, phase: "cutover" });
 	setOrganizationRequiresTeam(true);
 	await writeAuthMode(agentsDir, "team");
+	const applied = await applyMode(jobId, "team");
 	await settleConversion(jobId);
-	return { jobId, phase: "cutover" as const, restartRequired: true };
+	return { jobId, phase: "cutover" as const, modeApplied: true, mode: applied.mode, listeners: applied.listeners };
 }
 
 export async function settleConversion(jobId?: string): Promise<void> {
@@ -553,7 +569,10 @@ async function restoreIdentityFiles(agentsDir: string, job: ConversionJob): Prom
 export async function revertConversion(agentsDir: string, jobId: string) {
 	let job = await readConversionJob(jobId);
 	if (!job) throw new IdentityError(404, "not_found");
-	if (job.progress.phase === "reverted") return { jobId, phase: "reverted" as const, restartRequired: true };
+	if (job.progress.phase === "reverted") {
+		const applied = await applyOrganizationMode("local");
+		return { jobId, phase: "reverted" as const, modeApplied: true, mode: applied.mode, changedFiles: [] };
+	}
 	if (job.progress.phase === "prepared") throw new IdentityError(409, "conversion_phase", "Nothing to revert yet");
 	if (job.progress.phase !== "reverting") {
 		const claimant = job.progress.claimantId;
@@ -583,5 +602,6 @@ export async function revertConversion(agentsDir: string, jobId: string) {
 	if (job.progress.stubSha256) await replaceRemoteHostFeaturesFile(agentsDir, job.progress.previousHostFeatures);
 	await writeAuthMode(agentsDir, "local");
 	await finishConversion(jobId, { ...job.progress, phase: "reverted", changedFiles });
-	return { jobId, phase: "reverted" as const, restartRequired: true, changedFiles };
+	const applied = await applyOrganizationMode("local");
+	return { jobId, phase: "reverted" as const, modeApplied: true, mode: applied.mode, changedFiles };
 }

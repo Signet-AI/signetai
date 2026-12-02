@@ -229,6 +229,12 @@ export async function recordConversionError(jobId: string, error: string): Promi
 	]);
 }
 
+export async function clearConversionError(jobId: string, error: string): Promise<void> {
+	await organizationWrite([
+		statement("UPDATE org_jobs SET error=NULL WHERE id=? AND kind=? AND error=?", [jobId, CONVERSION_KIND, error]),
+	]);
+}
+
 export async function abandonPreparedConversion(jobId: string): Promise<void> {
 	await organizationWrite(
 		[
