@@ -1,8 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
-import { toast } from "sonner";
-import { Copy } from "@/components/mingcute-icons";
 import { Panel } from "@/components/shell/panel";
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
 import { SettingRow, SettingValue, SettingsGroup } from "@/components/settings/controls";
 import { useAgentContext } from "@/lib/agent-context";
 import { type ApiReadResult, getJSONResult } from "@/lib/api";
@@ -14,13 +13,6 @@ export function sendJSON<T>(path: string, method: string, body?: unknown): Promi
 		headers: body === undefined ? undefined : { "Content-Type": "application/json" },
 		body: body === undefined ? undefined : JSON.stringify(body),
 	});
-}
-
-export function copyText(value: string, label: string): void {
-	void navigator.clipboard.writeText(value).then(
-		() => toast(`${label} copied`),
-		() => toast(`Copy failed. Select the ${label.toLowerCase()} and copy it manually.`),
-	);
 }
 
 export function QueryPanel<T>({
@@ -96,9 +88,7 @@ export function SecretReveal({
 			<p className="m-0 text-body font-medium text-[var(--home-title)]">{title}</p>
 			<div className="settings-command">
 				<code>{value}</code>
-				<Button type="button" variant="outline" size="compact" onClick={() => copyText(value, label)}>
-					<Copy aria-hidden="true" /> Copy
-				</Button>
+				<CopyButton value={value} label={label} />
 			</div>
 			{note && <p className="m-0 settings-row-description">{note}</p>}
 			{onDone && (
@@ -116,9 +106,7 @@ export function CommandBlock({ command, label }: { readonly command: string; rea
 	return (
 		<div className="settings-command">
 			<code>{command}</code>
-			<Button type="button" variant="outline" size="compact" onClick={() => copyText(command, label)}>
-				Copy
-			</Button>
+			<CopyButton value={command} label={label} />
 		</div>
 	);
 }

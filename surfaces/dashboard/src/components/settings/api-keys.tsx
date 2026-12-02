@@ -1,9 +1,9 @@
 import { type FormEvent, useState } from "react";
 import { toast } from "sonner";
-import { Copy } from "@/components/mingcute-icons";
 import { GroupLabel } from "@/components/settings/controls";
 import { Button } from "@/components/ui/button";
 import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
+import { CopyButton } from "@/components/ui/copy-button";
 import { Field, Input, NativeSelect } from "@/components/ui/field";
 import { type ApiKeyRecord, type ApiKeyRole, type CreatedApiKey, api } from "@/lib/api";
 import { useSession } from "@/lib/session";
@@ -122,14 +122,6 @@ function CreateKeyForm({ onCreated }: { onCreated: (key: CreatedApiKey) => void 
 }
 
 function NewKeyNotice({ created, onDone }: { created: CreatedApiKey; onDone: () => void }) {
-	const copy = async () => {
-		try {
-			await navigator.clipboard.writeText(created.key);
-			toast("API key copied");
-		} catch {
-			toast("Copy failed. Select the key and copy it manually.");
-		}
-	};
 	return (
 		<div role="status" className="flex flex-col gap-2 rounded-lg border px-4 py-3">
 			<p className="m-0 text-body font-medium">Copy the key for {created.name} now. It won't be shown again.</p>
@@ -137,9 +129,7 @@ function NewKeyNotice({ created, onDone }: { created: CreatedApiKey; onDone: () 
 				<code className="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 font-mono text-small select-all">
 					{created.key}
 				</code>
-				<Button type="button" variant="outline" size="compact" onClick={() => void copy()}>
-					<Copy aria-hidden="true" /> Copy
-				</Button>
+				<CopyButton value={created.key} label="API key" />
 			</div>
 			<p className="m-0 text-small text-muted-foreground">
 				Send it through a secret manager. They can paste it on the dashboard sign-in screen or set it as{" "}
