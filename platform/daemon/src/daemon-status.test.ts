@@ -305,6 +305,7 @@ describe("daemon status contract", () => {
 		const { createDbOwnerClient } = await import("./db-owner-client");
 		const dbPath = join(dir, "memory", "memories.db");
 		const legacy = new Database(dbPath);
+		legacy.exec("PRAGMA busy_timeout = 5000");
 		legacy.exec("PRAGMA auto_vacuum = NONE");
 		legacy.exec("VACUUM");
 		legacy.exec("DROP TABLE IF EXISTS _signet_vacuum_converted");
