@@ -129,6 +129,8 @@ test("every registered command is explicitly remote-capable or refuses before it
 	const paths = z.array(z.array(z.string())).parse(JSON.parse(output));
 	expect(paths.length).toBeGreaterThan(200);
 	const targetOwning = new Set([
+		"remote enable",
+		"remote disable",
 		"org convert",
 		"org password reset",
 		"connect",
