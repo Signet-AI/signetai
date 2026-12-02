@@ -414,6 +414,7 @@ export interface StopRequest {
 
 export interface StopResponse {
 	recorded: boolean;
+	captured?: "pending";
 	skipped?: true;
 	duplicateRuntimePath?: true;
 	claimedBy?: string;
@@ -1998,12 +1999,12 @@ async function appendLiveAssistantTurn(params: {
 	readonly agentId: string;
 	readonly project: string | null;
 	readonly message: string;
-}): Promise<boolean> {
+}): Promise<boolean | "pending"> {
 	const assistantLine = transcriptCapture.formatLiveAssistantTranscript(params.message);
 	if (!assistantLine) return false;
 	await waitForPendingPromptCaptures(getDbAccessor(), params.agentId, params.sessionKey);
-	await transcriptCapture.appendCanonicalLiveAssistantTurn({ basePath: getAgentsDir(), ...params });
-	return true;
+	const appended = await transcriptCapture.appendCanonicalLiveAssistantTurn({ basePath: getAgentsDir(), ...params });
+	return appended === "pending" ? "pending" : true;
 }
 
 export async function handleStop(req: StopRequest): Promise<StopResponse> {
@@ -2016,7 +2017,7 @@ export async function handleStop(req: StopRequest): Promise<StopResponse> {
 		project: req.cwd ?? null,
 		message: req.lastAssistantMessage,
 	});
-	return { recorded };
+	return recorded === "pending" ? { recorded: true, captured: "pending" } : { recorded };
 }
 
 async function appendSessionEndAssistantTurn(

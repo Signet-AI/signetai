@@ -1112,7 +1112,17 @@ memory:
 		expect(storedTranscript(sessionKey)).toEqual({ content: "Assistant: durable reply" });
 	});
 
-	it("repairs the projection when a retry finds evidence committed before write pressure", async () => {
+	async function waitForStored(sessionKey: string, content: string): Promise<unknown> {
+		const until = Date.now() + 10_000;
+		while (Date.now() < until) {
+			const stored = storedTranscript(sessionKey);
+			if (stored && typeof stored === "object" && "content" in stored && stored.content === content) return stored;
+			await Bun.sleep(25);
+		}
+		return storedTranscript(sessionKey);
+	}
+
+	it("accepts a stop as pending when write pressure fails its commit after the evidence append", async () => {
 		const { DbOwnerAdmissionError } = await import("./db-owner-client");
 		const sessionKey = `claude-stop-pressure-${crypto.randomUUID()}`;
 		const body = { harness: "claude-code", sessionKey, lastAssistantMessage: "pressured reply" };
@@ -1120,29 +1130,27 @@ memory:
 			new DbOwnerAdmissionError("DB_OWNER_QUEUE_FULL", "owner queue is full"),
 			() => postStop(body),
 		);
-		expect(blocked.status).toBe(503);
-		expect(blocked.headers.get("Retry-After")).toBe("1");
-		expect(await blocked.json()).toMatchObject({ retryable: true });
-		expect(storedTranscript(sessionKey)).toBeNull();
+		expect(blocked.status).toBe(202);
+		expect(await blocked.json()).toEqual({ recorded: true, captured: "pending" });
 		const evidence = stopRecords(sessionKey);
-		const retried = await postStop(body);
-		expect(retried.status).toBe(200);
-		expect(await retried.json()).toEqual({ recorded: true });
-		expect(storedTranscript(sessionKey)).toEqual({ content: "Assistant: pressured reply" });
-		expect(stopRecords(sessionKey)).toEqual(evidence);
 		expect(evidence).toMatchObject([{ role: "assistant", content: "pressured reply" }]);
+		expect(await waitForStored(sessionKey, "Assistant: pressured reply")).toEqual({
+			content: "Assistant: pressured reply",
+		});
+		expect(stopRecords(sessionKey)).toEqual(evidence);
 	});
 
-	it("fails the stop hook request when the transcript row write fails", async () => {
+	it("keeps a stop whose transcript row write fails pending for the capture worker", async () => {
 		const sessionKey = `claude-stop-row-failed-${crypto.randomUUID()}`;
 
 		const resp = await withFailingTranscriptWrites(new Error("forced row failure"), () =>
-			postStop({ harness: "claude-code", sessionKey, lastAssistantMessage: "unrecorded reply" }),
+			postStop({ harness: "claude-code", sessionKey, lastAssistantMessage: "queued reply" }),
 		);
 
-		expect(resp.status).toBe(500);
-		expect(await resp.json()).toEqual({ error: "Hook execution failed" });
-		expect(storedTranscript(sessionKey)).toBeNull();
+		expect(resp.status).toBe(202);
+		expect(await resp.json()).toEqual({ recorded: true, captured: "pending" });
+		expect(await waitForStored(sessionKey, "Assistant: queued reply")).toEqual({ content: "Assistant: queued reply" });
+		expect(stopRecords(sessionKey)).toMatchObject([{ role: "assistant", content: "queued reply" }]);
 	});
 
 	it("releases the stop cap after a recorded reply and after a failed one", async () => {

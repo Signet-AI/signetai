@@ -765,6 +765,7 @@ export type CaptureTransitionInput =
 	| { readonly action: "quarantined"; readonly agentId: string | null; readonly readScope?: ReadScope }
 	| { readonly action: "open-turn"; readonly at: string; readonly intent: LiveTurnIntent }
 	| { readonly action: "abandon-turn"; readonly job: CaptureGeneration }
+	| { readonly action: "defer-turn"; readonly job: CaptureGeneration; readonly at: string }
 	| {
 			readonly action: "session-pending";
 			readonly agentId: string;
@@ -992,6 +993,13 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 			db,
 			`DELETE FROM transcript_capture_jobs ${match} AND attempts = 0 RETURNING id`,
 		).get(...params)
+			? 1
+			: 0;
+	if (input.action === "defer-turn")
+		return prepareTypedStatement<{ id: string }>(
+			db,
+			`UPDATE transcript_capture_jobs SET status = 'pending', updated_at = ? ${match} AND attempts = 0 RETURNING id`,
+		).get(input.at, ...params)
 			? 1
 			: 0;
 	if (input.action === "commit-turn") {

@@ -974,6 +974,61 @@ describe("transcript capture worker", () => {
 		]);
 	});
 
+	it("a stop whose commit fails after its JSONL append stays pending and lands once, in order", async () => {
+		expect(await prompt("stop-commit-fails", "Question before the failed commit.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const original = owner.submit.bind(owner);
+		let failed = 0;
+		const submit = spyOn(owner, "submit").mockImplementation(
+			(request: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
+				if (
+					failed === 0 &&
+					request.kind === "transcript_capture_transition" &&
+					request.input.action === "commit-turn"
+				) {
+					failed++;
+					throw new Error("owner deadline after the JSONL append");
+				}
+				return original(request, options);
+			},
+		);
+		let result: Awaited<ReturnType<typeof reply>>;
+		try {
+			result = await reply("stop-commit-fails");
+		} finally {
+			submit.mockRestore();
+		}
+		expect(result).toBe("pending");
+		const rows = getDbAccessor().withReadDb((db) =>
+			db
+				.prepare(
+					"SELECT status, attempts FROM transcript_capture_jobs WHERE session_key = ? AND source_identity LIKE 'live-turns:%'",
+				)
+				.all("stop-commit-fails"),
+		);
+		expect(rows).toEqual([{ status: "pending", attempts: 0 }]);
+		expect(await prompt("stop-commit-fails", "Question after the failed commit.")).toBeTruthy();
+		for (let run = 0; run < 4; run++) await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		expect(storedTranscript("stop-commit-fails")).toEqual({
+			content:
+				"User: Question before the failed commit.\nAssistant: Reply in stop-commit-fails.\nUser: Question after the failed commit.",
+		});
+		expect(promptThenReply("stop-commit-fails")).toEqual([
+			["user", "Question before the failed commit."],
+			["assistant", "Reply in stop-commit-fails."],
+			["user", "Question after the failed commit."],
+		]);
+		const intents = getDbAccessor().withReadDb((db) =>
+			db
+				.prepare(
+					"SELECT COUNT(*) AS rows FROM transcript_capture_jobs WHERE session_key = ? AND source_identity LIKE 'live-turns:%'",
+				)
+				.get("stop-commit-fails"),
+		);
+		expect(intents).toEqual({ rows: 0 });
+	});
+
 	it("a stop that dies after its JSONL append is recovered into the session store exactly once", async () => {
 		expect(await prompt("assistant-crash", "Question before the crash.")).toBeTruthy();
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
@@ -988,7 +1043,7 @@ describe("transcript capture worker", () => {
 			},
 		);
 		try {
-			await expect(reply("assistant-crash")).rejects.toThrow("daemon killed");
+			expect(await reply("assistant-crash")).toBe("pending");
 		} finally {
 			submit.mockRestore();
 		}
