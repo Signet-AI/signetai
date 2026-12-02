@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { admitAuthMode } from "../auth/organization-mode-guard";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DaemonRuntime } from "@signet/core";
@@ -453,6 +454,12 @@ export function reloadAuthState(agentsDir: string): void {
 	const cfg = loadMemoryConfig(agentsDir);
 	if (!cfg.auth) throw new Error("Missing auth section in agent.yaml");
 	if (!cfg.auth.rateLimits) throw new Error("Missing rateLimits in auth config");
+	if (!admitAuthMode(authConfig, cfg.auth)) {
+		logger.warn("auth", "Refused auth.mode change away from team while the organization is claimed", {
+			requested: cfg.auth.mode,
+		});
+		return;
+	}
 
 	authConfig = cfg.auth;
 	authSecret = authConfig.mode !== "local" ? loadOrCreateSecret(authConfig.secretPath) : null;

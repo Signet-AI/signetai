@@ -146,6 +146,8 @@ import {
 } from "./hooks";
 import { closeSignetHttpServer, createSignetHttpServer } from "./http-server";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
+import { blockOrganizationWithoutTeamMode, setOrganizationRequiresTeam } from "./auth/organization-mode-guard";
+import { organizationRequiresTeamMode } from "./auth/organization-store";
 import { bindLocalEndpoint, unavailableLocalEndpoint } from "./local-endpoint";
 import { loadRemoteHostFeatures } from "./operator-settings";
 import { syncAgentWorkspaces } from "./identity-sync";
@@ -2669,6 +2671,11 @@ async function main() {
 	startFdPollMonitor();
 
 	dbOwnerMaintenanceHandle = initializeDbOwnerMaintenance();
+	setOrganizationRequiresTeam(await organizationRequiresTeamMode());
+	if (blockOrganizationWithoutTeamMode(authConfig.mode))
+		logger.warn("auth", "Claimed organization started without auth.mode: team; serving health and conversion only", {
+			mode: authConfig.mode,
+		});
 	if (authConfig.mode === "team" && !migrationIntegrityWritesBlocked)
 		await startOrganizationRuntime(`http://127.0.0.1:${PORT}`, AGENTS_DIR);
 	if (!migrationIntegrityWritesBlocked) {

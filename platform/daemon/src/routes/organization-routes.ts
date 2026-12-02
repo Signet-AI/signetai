@@ -35,6 +35,7 @@ import {
 	requireVisibleAgent,
 } from "../auth/organization-store";
 import { getRequestOrigin } from "../auth/request-network";
+import { setOrganizationRequiresTeam } from "../auth/organization-mode-guard";
 import { jsonBody } from "../request-body";
 
 function browserResult(result: Awaited<ReturnType<typeof operations.passwordLogin>>) {
@@ -206,6 +207,7 @@ export function registerOrganizationRoutes(
 		endpoint(async (c) => {
 			if (getConfig().mode !== "team") throw new IdentityError(403, "org_policy");
 			const result = await claimOrganization(claimSchema.parse(await body(c)), workspaceRoot);
+			setOrganizationRequiresTeam(true);
 			sessionCookies(c, result, await readOrganization());
 			return c.json(browserResult(result));
 		}),

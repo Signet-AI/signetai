@@ -1,4 +1,5 @@
 import { remoteHostPolicyStatus } from "../operator-settings";
+import { organizationModeStatus } from "../auth/organization-mode-guard";
 import { preflightWorkspace } from "@signet/core";
 import { localEndpointStatus } from "../local-endpoint";
 import type { Hono } from "hono";
@@ -196,7 +197,8 @@ export function mountHealthRoutes(app: Hono): void {
 								? "degraded"
 								: databaseIntegrity.state === "corrupt" ||
 										databaseIntegrity.state === "unavailable" ||
-										databaseIntegrity.state === "degraded"
+										databaseIntegrity.state === "degraded" ||
+										organizationModeStatus().blocked
 									? "degraded"
 									: "healthy",
 			uptime: process.uptime(),
@@ -206,6 +208,7 @@ export function mountHealthRoutes(app: Hono): void {
 			port: PORT,
 			agentsDir: AGENTS_DIR,
 			localEndpoint: localEndpointStatus(),
+			organizationMode: organizationModeStatus(),
 			remoteFeatures: remoteHostPolicyStatus(),
 			workspace: {
 				status: workspace.status,

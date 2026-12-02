@@ -13,6 +13,8 @@ import { createIdentityMiddleware } from "./auth/identity-middleware";
 import { bufferReadAudit } from "./auth/organization-runtime";
 import { logger } from "./logger";
 import { hostRouteGuard } from "./host-route-guard";
+import { organizationModeBlocked } from "./auth/organization-mode-guard";
+import { localTransportIdentity } from "./local-endpoint";
 import { JsonBodyError, prepareJsonBody, streamedRequestBody } from "./request-body";
 import { requestRoute } from "./request-route";
 import { analyticsCollector, authConfig, authSecret, isAllowedOrigin, shuttingDown } from "./routes/state.js";
@@ -58,6 +60,18 @@ export function registerGlobalMiddleware(app: Hono): void {
 			c.status(503);
 			return c.json({ error: "shutting down" });
 		}
+		if (
+			organizationModeBlocked() &&
+			!(c.req.method === "GET" && c.req.path.startsWith("/health")) &&
+			!(localTransportIdentity() && c.req.path.startsWith("/api/org/convert"))
+		)
+			return c.json(
+				{
+					error: "This Signet is an organization and must run with auth.mode: team; restart after fixing agent.yaml",
+					reason: "organization_requires_team_mode",
+				},
+				503,
+			);
 		return next();
 	});
 	const limitBody = bodyLimit({ maxSize: 10 * 1_048_576, onError: (c) => c.json({ error: "payload too large" }, 413) });
