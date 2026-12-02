@@ -28,7 +28,7 @@ export function describeAttribution(
 	const agent = agentId ? agents?.find((candidate) => candidate.id === agentId) : undefined;
 	const agentLabel = agent
 		? contextAgentDisplayName(agent, whoami.organization.name)
-		: agentId === "default"
+		: agentId === whoami.organization.agentId
 			? whoami.organization.name
 			: null;
 	const author = !authorUserId

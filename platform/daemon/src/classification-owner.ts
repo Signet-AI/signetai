@@ -9,6 +9,7 @@ import {
 	publishFtsAdmissionFenceInTx,
 	cancelFtsAdmissionFenceInTx,
 	stepVectorAdmissionRepairInTx,
+	repairVectorAdmissionStepInTx,
 	publishVectorAdmissionRepairInTx,
 	cancelVectorAdmissionRepairInTx,
 	COMPARTMENT_TABLES,
@@ -558,6 +559,14 @@ function authorize(
 	if (previewOnly) return;
 	if (!remove && def.archived_at) throw new Error("archived_classification");
 	if (remove) {
+		if (
+			target.kind === "agent" &&
+			actor.userId !== null &&
+			def.owner_user_id === actor.userId &&
+			agent.kind === "personal" &&
+			agent.owner_user_id === actor.userId
+		)
+			return;
 		compliance(actor);
 		return;
 	}
@@ -1338,9 +1347,12 @@ function prepareClassificationFenceInTx(db: MigrationDb, jobId: string, deadline
 				throw new Error("vector_projection_binding_invalid");
 			let state = db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection=?").get(root.projection);
 			if (state?.job_id !== null && state?.job_id !== jobId) return false;
-			if (state?.job_id === null && state.phase !== "ready" && state.phase !== "pending") return false;
-			if (state?.phase === "ready" || state?.phase === "pending")
-				beginVectorAdmissionRepairInTx(db, root.projection, root.store, jobId);
+			if (state?.job_id === null && state.phase !== "ready") {
+				remaining = Math.max(0, remaining - repairVectorAdmissionStepInTx(db, root.projection, root.store).updated);
+				prepared = false;
+				continue;
+			}
+			if (state?.phase === "ready") beginVectorAdmissionRepairInTx(db, root.projection, root.store, jobId);
 			state = db.prepare("SELECT phase FROM vector_shard_repairs WHERE projection=?").get(root.projection);
 			if (state?.phase !== "prepared") {
 				const result = stepVectorAdmissionRepairInTx(db, root.projection, remaining, deadline);
@@ -1348,6 +1360,7 @@ function prepareClassificationFenceInTx(db: MigrationDb, jobId: string, deadline
 				if (result.phase !== "prepared") prepared = false;
 			}
 		}
+		if (!prepared) continue;
 		const fts = prepareFtsAdmissionFenceInTx(db, jobId, remaining, deadline);
 		remaining -= fts.updated;
 		prepared = prepared && fts.prepared;

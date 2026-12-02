@@ -21,6 +21,19 @@ Agent-targeted host requests need `--agent <id>`; the local identity never selec
 
 `signet graphiq update` invokes the daemon's managed updater. On a running organization host, GraphIQ status, installation, removal, and indexing also use the daemon rather than editing its plugin configuration in the CLI. Index purging with `--purge-indexes` is not supported through the running organization daemon and fails explicitly. Existing personal-mode and offline GraphIQ workflows remain available.
 
+## `signet org convert`
+
+Turns the personal workspace on this machine into an organization in place, and back again while you are still its only user. It runs over the private socket (on Windows, over loopback with the one-time setup token and a per-conversion control token), never from a browser.
+
+```bash
+signet org convert [--org-name <name>] [--username <name>] [--display-name <name>] [--email <email>]
+                   [--password-stdin] [--harness <name[=agent]>...] [--legacy-keys assign|revoke]
+                   [--host-feature <feature>...] [--backup-root <path>] [--no-restart] [--json]
+signet org convert --revert [--no-restart] [--json]
+```
+
+The command snapshots the workspace, commits the conversion, stores your login and one connector key per harness before switching to team mode, and restarts the daemon. Rerun it to continue an interrupted conversion. `--non-interactive` requires `--password-stdin`; there is no password argument. See [Convert a personal workspace](/organization/#convert-a-personal-workspace) for what changes and when revert is allowed.
+
 ## `signet status`
 
 Show daemon liveness and readiness, Dreaming and extraction state, the memory-job

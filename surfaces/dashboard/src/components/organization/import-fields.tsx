@@ -77,9 +77,9 @@ export function OrganizationImportFields({
 									agent.canActAs &&
 									!agent.archivedAt &&
 									(!whoami.credential.agentId || agent.id === whoami.credential.agentId) &&
-									(agent.id !== "default" || whoami.organization.agentModel === "single"),
+									(agent.id !== whoami.organization.agentId || whoami.organization.agentModel === "single"),
 							)
-							.map((agent) => ({ value: agent.id, label: agentDisplayName(agent) }))}
+							.map((agent) => ({ value: agent.id, label: agentDisplayName(agent, whoami.organization.agentId) }))}
 					/>
 				)}
 			</Panel>

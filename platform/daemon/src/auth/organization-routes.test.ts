@@ -2772,6 +2772,7 @@ describe("organization HTTP flows", () => {
 			);
 			expect(row && JSON.parse(row.detail_json)).toEqual({ agentId: "default", count: 2 });
 		} finally {
+			(await import("./organization-mode-guard")).setOrganizationRequiresTeam(false);
 			reloadAuthState(join(dir, "local-restore"));
 		}
 	});

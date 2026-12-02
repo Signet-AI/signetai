@@ -1,3 +1,4 @@
+import { useWhoami } from "@/lib/session";
 import { useState } from "react";
 import { Bot, Plus } from "@/components/mingcute-icons";
 import { StatusLabel } from "@/components/dashboard/heading";
@@ -78,6 +79,7 @@ export function AgentsContent({
 	creating?: boolean;
 	onCreatingChange?: (open: boolean) => void;
 }) {
+	const organizationAgentId = useWhoami()?.organization.agentId ?? null;
 	const [selected, setSelected] = useState<OrganizationAgent | null>(null);
 	const [archiving, setArchiving] = useState<OrganizationAgent | null>(null);
 	const [search, setSearch] = useState("");
@@ -119,7 +121,7 @@ export function AgentsContent({
 		agent.archivedAt
 			? "Nobody"
 			: agent.kind === "organization"
-				? agent.id === "default"
+				? agent.id === organizationAgentId
 					? "Every active user"
 					: "Administrator · explicit target only"
 				: agent.kind === "team"
@@ -131,7 +133,7 @@ export function AgentsContent({
 	const rows = agents.filter(
 		(agent) =>
 			(!kind || agent.kind === kind) &&
-			`${agentDisplayName(agent)} ${agent.id} ${owner(agent)}`.toLowerCase().includes(needle),
+			`${agentDisplayName(agent, organizationAgentId)} ${agent.id} ${owner(agent)}`.toLowerCase().includes(needle),
 	);
 	return (
 		<>
@@ -168,14 +170,14 @@ export function AgentsContent({
 									<Bot className="size-[18px]" aria-hidden="true" />
 								</span>
 							}
-							title={agentDisplayName(agent)}
+							title={agentDisplayName(agent, organizationAgentId)}
 							meta={`${KIND_LABELS[agent.kind]}${agent.archivedAt ? " · archived" : ""} · Owner ${owner(agent)}`}
 							cells={
 								<ItemCell width={200} optional>
 									{writeAccess(agent)}
 								</ItemCell>
 							}
-							openLabel={`Manage ${agentDisplayName(agent)}`}
+							openLabel={`Manage ${agentDisplayName(agent, organizationAgentId)}`}
 							onOpen={() => {
 								setSelected(agent);
 								setNewOwner("");
@@ -186,7 +188,7 @@ export function AgentsContent({
 			</SettingsGroup>
 			<FormDialog
 				open={selected !== null}
-				title={selected ? agentDisplayName(selected) : "Agent"}
+				title={selected ? agentDisplayName(selected, organizationAgentId) : "Agent"}
 				onClose={() => setSelected(null)}
 				busy={busy}
 				onSubmit={() => {
@@ -200,7 +202,7 @@ export function AgentsContent({
 								variant="ghost"
 								size="compact"
 								className="settings-quiet-action mr-auto"
-								disabled={busy || selected.id === "default"}
+								disabled={busy || selected.id === organizationAgentId}
 								onClick={() => setArchiving(selected)}
 							>
 								Archive agent

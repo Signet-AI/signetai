@@ -100,6 +100,8 @@ export interface OrganizationRow {
 	oidc_json: string | null;
 	audit_retention_days: number;
 	public_url: string | null;
+	organization_agent_id: string;
+	conversion_job_id: string | null;
 }
 export interface UserRow {
 	id: string;
@@ -135,6 +137,17 @@ export interface SessionRow {
 }
 export function readOrganization(): Promise<OrganizationRow> {
 	return organizationQuery(statement("SELECT * FROM organization WHERE id = 1", [], "get"));
+}
+export const CUTOVER_PHASES = ["cutover", "labeling", "complete"] as const;
+export async function organizationRequiresTeamMode(): Promise<boolean> {
+	const row = await organizationQuery<{ requires: number } | null>(
+		statement(
+			`SELECT o.claimed_at IS NOT NULL AND (o.conversion_job_id IS NULL OR json_extract(j.progress_json,'$.phase') IN (${CUTOVER_PHASES.map(() => "?").join(",")})) AS requires FROM organization o LEFT JOIN org_jobs j ON j.id=o.conversion_job_id WHERE o.id=1`,
+			[...CUTOVER_PHASES],
+			"get",
+		),
+	);
+	return row?.requires === 1;
 }
 export function readUser(userId: string): Promise<UserRow | null> {
 	return organizationQuery(statement("SELECT * FROM users WHERE id = ?", [userId], "get"));
@@ -268,7 +281,7 @@ export async function bindAccess(p: Principal, u: UserRow | null, org: Organizat
 	bindPrincipalAccess(p, {
 		agentModel: org.agent_model,
 		personalAgentsSelfService: Boolean(org.personal_agents_self_service),
-		organizationAgentId: "default",
+		organizationAgentId: org.organization_agent_id,
 		personalAgentId: u?.personal_agent_id ?? null,
 		defaultReadAgentId: u?.default_read_agent_id ?? null,
 		agents,
@@ -555,7 +568,9 @@ export async function claimOrganization(input: z.infer<typeof claimSchema>, agen
 					now,
 				],
 			),
-			statement("UPDATE agents SET kind = 'organization' WHERE id = 'default'"),
+			statement(
+				"UPDATE agents SET kind = 'organization' WHERE id = (SELECT organization_agent_id FROM organization WHERE id = 1)",
+			),
 			...personalAgentStatements(userId, agentId, input.admin.displayName),
 			...material.statements,
 			auditStatement(null, "organization.claimed", "organization", "1", { userId }),
@@ -862,6 +877,60 @@ export async function renewConnectorKey(key: BoundKeyRow, org: OrganizationRow):
 		),
 	]);
 }
+export async function keyMaterial(input: {
+	readonly userId: string;
+	readonly sessionId: string | null;
+	readonly name: string;
+	readonly kind: "connector" | "personal" | "shared";
+	readonly agentId: string | null;
+	readonly deviceId: string | null;
+	readonly harness: string | null;
+	readonly permissions: readonly Permission[];
+	readonly expiresAt: string;
+	readonly allowedProjects?: readonly string[];
+	readonly parentKeyId: string | null;
+}) {
+	const keyId = id("key"),
+		prefix = randomBytes(6).toString("hex"),
+		key = `sig_sk_${prefix}_${secret()}`,
+		salt = randomBytes(16).toString("hex");
+	const hash = await new Promise<Buffer>((resolve, reject) =>
+		scrypt(key, salt, 32, (error, result) => (error ? reject(error) : resolve(result))),
+	);
+	const now = new Date().toISOString();
+	return {
+		keyId,
+		prefix,
+		secret: key,
+		statement: {
+			...statement(
+				"INSERT INTO api_keys (id,prefix,name,key_hash,role,scope_json,permissions_json,harness,agent_id,allowed_projects_json,created_at,expires_at,user_id,device_id,session_id,kind,legacy,parent_key_id) SELECT ?,?,?,?,'member',?,?,?,?,?,?,?,?,?,?,?,0,? WHERE ? IS NULL OR EXISTS(SELECT 1 FROM api_keys WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?))",
+				[
+					keyId,
+					prefix,
+					input.name,
+					`scrypt:${salt}:${hash.toString("hex")}`,
+					JSON.stringify({ user: input.userId, agent: input.agentId ?? undefined }),
+					JSON.stringify(input.permissions),
+					input.harness,
+					input.agentId,
+					input.allowedProjects ? JSON.stringify(input.allowedProjects) : null,
+					now,
+					input.expiresAt,
+					input.userId,
+					input.deviceId,
+					input.sessionId,
+					input.kind,
+					input.parentKeyId,
+					input.parentKeyId,
+					input.parentKeyId,
+					now,
+				],
+			),
+			requireChanges: true,
+		},
+	};
+}
 export async function createOrganizationKey(
 	p: Principal,
 	input: {
@@ -886,50 +955,20 @@ export async function createOrganizationKey(
 		throw new IdentityError(401, "invalid_credential");
 	const expiresAt = parent?.expires_at && parent.expires_at < input.expiresAt ? parent.expires_at : input.expiresAt;
 	if (input.deviceId) await activeUser(p.userId, input.deviceId);
-	const keyId = id("key"),
-		prefix = randomBytes(6).toString("hex"),
-		key = `sig_sk_${prefix}_${secret()}`,
-		salt = randomBytes(16).toString("hex");
-	const hash = await new Promise<Buffer>((resolve, reject) =>
-		scrypt(key, salt, 32, (error, result) => (error ? reject(error) : resolve(result))),
-	);
-	await organizationWrite(
-		[
-			{
-				...statement(
-					"INSERT INTO api_keys (id,prefix,name,key_hash,role,scope_json,permissions_json,harness,agent_id,allowed_projects_json,created_at,expires_at,user_id,device_id,session_id,kind,legacy,parent_key_id) SELECT ?,?,?,?,'member',?,?,?,?,?,?,?,?,?,?,?,0,? WHERE ? IS NULL OR EXISTS(SELECT 1 FROM api_keys WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?))",
-					[
-						keyId,
-						prefix,
-						input.name,
-						`scrypt:${salt}:${hash.toString("hex")}`,
-						JSON.stringify({ user: p.userId, agent: input.agentId ?? undefined }),
-						JSON.stringify(input.permissions),
-						input.harness,
-						input.agentId,
-						input.allowedProjects ? JSON.stringify(input.allowedProjects) : null,
-						new Date().toISOString(),
-						expiresAt,
-						p.userId,
-						input.deviceId,
-						p.sessionId,
-						input.kind,
-						parent?.id ?? null,
-						parent?.id ?? null,
-						parent?.id ?? null,
-						new Date().toISOString(),
-					],
-				),
-				requireChanges: true,
-			},
-			auditStatement(p, "key.created", "key", keyId),
-		],
-		401,
-	);
+	const material = await keyMaterial({
+		...input,
+		userId: p.userId,
+		sessionId: p.sessionId,
+		expiresAt,
+		parentKeyId: parent?.id ?? null,
+	});
+	const keyId = material.keyId;
+	const key = material.secret;
+	await organizationWrite([material.statement, auditStatement(p, "key.created", "key", keyId)], 401);
 	return {
 		key: {
 			id: keyId,
-			prefix,
+			prefix: material.prefix,
 			harness: input.harness,
 			agentId: input.agentId,
 			deviceId: input.deviceId,

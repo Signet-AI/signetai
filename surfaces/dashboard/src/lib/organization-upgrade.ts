@@ -18,7 +18,7 @@ export interface UpgradePreview {
 	readonly agents: readonly UpgradeAgentMapping[];
 	readonly keys: readonly UpgradeKeyMapping[];
 	readonly legacyKeyDeadline: string;
-	readonly organizationAgentId: "default";
+	readonly organizationAgentId: string;
 	readonly evidencePolicy: "preserve-agent-ids-and-evidence";
 	readonly retainedStorePolicy: string;
 }

@@ -131,6 +131,7 @@ function registerTargetFlags(command: Command): void {
 const targetOwningCommands = new Set([
 	"remote enable",
 	"remote disable",
+	"org convert",
 	"connect",
 	"disconnect",
 	"connector mcp",

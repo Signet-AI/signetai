@@ -82,6 +82,7 @@ export function AccessContent({
 	groups?: readonly OrganizationGroup[];
 	agents?: readonly OrganizationAgent[];
 }) {
+	const organizationAgentId = useWhoami()?.organization.agentId ?? null;
 	const teams = access.groups.map((id) => groups.find((group) => group.id === id)?.name ?? "Team").join(", ");
 	return (
 		<>
@@ -110,7 +111,10 @@ export function AccessContent({
 						<SettingsItem
 							key={row.agentId}
 							dense
-							title={agentDisplayName(agents.find((item) => item.id === row.agentId))}
+							title={agentDisplayName(
+								agents.find((item) => item.id === row.agentId),
+								organizationAgentId,
+							)}
 							meta={<span className="font-mono">{row.agentId}</span>}
 							cells={
 								<>

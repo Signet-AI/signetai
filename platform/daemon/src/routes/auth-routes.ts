@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { registerWorkspaceConversionRoutes } from "./workspace-conversion-routes";
 import type { Context, Hono, Next } from "hono";
 import {
 	checkPermission,
@@ -120,6 +121,7 @@ function authProviderResponse() {
 }
 
 export function registerAuthRoutes(app: Hono): void {
+	registerWorkspaceConversionRoutes(app, AGENTS_DIR, () => authConfig.mode);
 	registerOrganizationRoutes(app, () => authConfig, AGENTS_DIR);
 	app.get("/api/auth/whoami", (c) => {
 		const auth = c.get("auth");

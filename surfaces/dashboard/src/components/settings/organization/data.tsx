@@ -294,6 +294,7 @@ export function SourceDefaultsGroup() {
 }
 
 function SourceDefaults({ settings, refresh }: { readonly settings: OperatorSettings; readonly refresh: () => void }) {
+	const organizationAgentId = useWhoami()?.organization.agentId ?? null;
 	const agents = usePanelQuery<{ agents: readonly OrganizationAgent[] }>("/api/agents");
 	const classifications = usePanelQuery<readonly OrganizationClassification[]>("/api/classifications");
 	const [agentId, setAgentId] = useState(settings.sourcesDefaults.agentId);
@@ -322,7 +323,7 @@ function SourceDefaults({ settings, refresh }: { readonly settings: OperatorSett
 					onChange={(value) => setAgentId(value || agentId)}
 					options={(agents.result?.data?.agents ?? [])
 						.filter((agent) => !agent.archivedAt)
-						.map((agent) => ({ value: agent.id, label: agentDisplayName(agent) }))}
+						.map((agent) => ({ value: agent.id, label: agentDisplayName(agent, organizationAgentId) }))}
 				/>
 			</SettingRow>
 			<SettingRow title="Default classification" desc="Applied before anyone can read the new material.">

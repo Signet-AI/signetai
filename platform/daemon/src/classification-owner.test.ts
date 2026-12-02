@@ -9,6 +9,7 @@ import {
 	findSqliteVecExtension,
 	syncEmbeddingCompartment,
 	repairVectorAdmissionStepInTx,
+	resetVectorAdmissionProjection,
 	vectorSearchWithMetadata,
 	FTS_BASES,
 	repairFtsAdmissionStepInTx,
@@ -850,6 +851,110 @@ test("classification owner prepares vector membership before publishing its read
 			expect(read()).toEqual(["m"]);
 		}
 		expect(db.prepare("SELECT kind FROM org_jobs WHERE id=?").get(jobId)).toEqual({ kind: "classify" });
+	} finally {
+		db.close();
+	}
+});
+
+test("a second vector-staged classification waits for the projection instead of failing busy", () => {
+	const db = classificationFixture();
+	try {
+		const extension = findSqliteVecExtension();
+		if (!extension) throw new Error("sqlite-vec required");
+		db.loadExtension(extension);
+		db.exec(
+			"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+		);
+		repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
+		db.prepare(
+			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('vector','hash','memory','m',?,3,'now','default','chunk')",
+		).run(new Float32Array([1, 0, 0]));
+		syncEmbeddingCompartment(db, "embeddings", "vector");
+		for (const id of ["m2", "m3"])
+			db.prepare(
+				"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by,visibility) VALUES(?,?,'fact','default','now','now','test','global')",
+			).run(id, `bulk ${id}`);
+		const enqueue = (name: string) => {
+			const classification = field(
+				executeClassification(db, {
+					op: "create",
+					actor: compliance,
+					name,
+					color: null,
+					description: null,
+					audience: [{ kind: "user", id: "alice" }],
+					appliers: [],
+				}),
+				"id",
+			);
+			return field(
+				executeClassification(db, {
+					op: "enqueue",
+					actor: compliance,
+					id: classification,
+					target: { kind: "agent", id: "default", agentId: "default" },
+					remove: false,
+				}),
+				"jobId",
+			);
+		};
+		const state = (jobId: string) => db.prepare("SELECT kind,status,error FROM org_jobs WHERE id=?").get(jobId);
+		resetVectorAdmissionProjection(db, "vec_embeddings");
+		const first = enqueue("First");
+		const second = enqueue("Second");
+		for (let i = 0; i < 400; i++) {
+			for (const jobId of [first, second])
+				if (state(jobId)?.status !== "complete") executeClassification(db, { op: "execute", jobId });
+			if (state(first)?.status === "complete" && state(second)?.status === "complete") break;
+		}
+		expect(state(first)).toEqual({ kind: "classify", status: "complete", error: null });
+		expect(state(second)).toEqual({ kind: "classify", status: "complete", error: null });
+	} finally {
+		db.close();
+	}
+});
+
+test("only the owner of an owner-private label may remove it from their own personal agent", () => {
+	const db = classificationFixture();
+	try {
+		db.exec("UPDATE agents SET kind='personal',owner_user_id='alice' WHERE id='default'");
+		const job = (actor: ClassificationActor, id: string, remove: boolean) => {
+			const queued = executeClassification(db, {
+				op: "enqueue",
+				actor,
+				id,
+				target: { kind: "agent", id: "default", agentId: "default" },
+				remove,
+			});
+			if (typeof queued !== "object" || queued === null || !("jobId" in queued) || typeof queued.jobId !== "string")
+				throw new Error("Job fixture failed");
+			executeClassification(db, { op: "execute", jobId: queued.jobId });
+		};
+		const create = (name: string) => {
+			const created = executeClassification(db, {
+				op: "create",
+				actor: compliance,
+				name,
+				color: null,
+				description: null,
+				audience: [{ kind: "user", id: "alice" }],
+				appliers: [],
+			});
+			if (typeof created !== "object" || created === null || !("id" in created) || typeof created.id !== "string")
+				throw new Error("Classification fixture failed");
+			return created.id;
+		};
+		const owned = create("Private (Alice)");
+		db.prepare("UPDATE classifications SET owner_user_id='alice' WHERE id=?").run(owned);
+		const shared = create("HR");
+		job(alice, owned, false);
+		job(alice, shared, false);
+		expect(() => job(bob, owned, true)).toThrow("not_found");
+		expect(() => job(alice, shared, true)).toThrow("permission");
+		job(alice, owned, true);
+		expect(
+			db.prepare("SELECT classification_id FROM classification_assignments WHERE target_kind='agent' ORDER BY 1").all(),
+		).toEqual([{ classification_id: shared }]);
 	} finally {
 		db.close();
 	}

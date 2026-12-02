@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { requireConversionSettled } from "../workspace-conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db-owner-protocol";
 import { principalAccess, resolveReadAgent, resolveWriteAgent } from "./agent-access";
@@ -307,7 +308,12 @@ export async function whoami(p: Principal | undefined, org: OrganizationRow, hyb
 		mode: "team",
 		effectiveAccess: Boolean(p),
 		accessMode: p ? "authenticated" : "none",
-		organization: { name: org.name, agentModel: org.agent_model, solo: solo?.solo === 1 },
+		organization: {
+			name: org.name,
+			agentModel: org.agent_model,
+			agentId: org.organization_agent_id,
+			solo: solo?.solo === 1,
+		},
 		user: u ? { ...userView(u), groups } : null,
 		credential: p
 			? {
@@ -322,8 +328,11 @@ export async function whoami(p: Principal | undefined, org: OrganizationRow, hyb
 		permissions: p ? [...p.permissions] : [],
 		agents: {
 			defaultRead:
-				visibleDefault(p?.boundAgentId ?? u?.default_read_agent_id ?? "default") ?? visibleDefault("default"),
-			defaultWrite: visibleDefault(org.agent_model === "personal" ? (u?.personal_agent_id ?? null) : "default"),
+				visibleDefault(p?.boundAgentId ?? u?.default_read_agent_id ?? org.organization_agent_id) ??
+				visibleDefault(org.organization_agent_id),
+			defaultWrite: visibleDefault(
+				org.agent_model === "personal" ? (u?.personal_agent_id ?? null) : org.organization_agent_id,
+			),
 		},
 		hybridProxyDetected,
 		providers: authProviders(org),
@@ -661,6 +670,7 @@ export async function revokeKey(p: Principal, keyId: string) {
 	return { ok: true };
 }
 export async function createInvite(p: Principal, input: unknown, origin: string) {
+	await requireConversionSettled();
 	requireAdmin(p);
 	const data = z
 		.object({ email: z.email().optional(), role: roleSchema, groupIds: z.array(text).max(100) })
@@ -720,6 +730,7 @@ export async function consumeInvitationContinuation(code: string): Promise<strin
 }
 
 export async function acceptInvite(input: unknown) {
+	await requireConversionSettled();
 	const data = z
 		.object({
 			token: z.string().max(256),

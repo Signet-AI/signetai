@@ -49,6 +49,86 @@ test("local endpoint confines authority to a private socket and restarts cleanly
 	}
 });
 
+function exchange(path: string, headers: Record<string, string>): Promise<{ status: number; body: string }> {
+	return new Promise((resolve, reject) => {
+		const req = request({ socketPath: path, path: "/", headers }, (res) => {
+			let text = "";
+			res.setEncoding("utf8");
+			res.on("data", (chunk: string) => {
+				text += chunk;
+			});
+			res.on("end", () => resolve({ status: res.statusCode ?? 0, body: text }));
+		});
+		req.on("error", reject);
+		req.end();
+	});
+}
+
+test("local endpoint refuses proxied requests before the daemon sees them", async () => {
+	const root = await mkdtemp(join(tmpdir(), "local-proxy-"));
+	const path = join(root, "private", "daemon.sock");
+	let reached = 0;
+	const endpoint = await bindLocalEndpoint(path, () => {
+		reached++;
+		return new Response("served");
+	});
+	try {
+		for (const header of [
+			"forwarded",
+			"x-forwarded-for",
+			"x-forwarded-host",
+			"x-forwarded-proto",
+			"x-real-ip",
+			"tailscale-user-login",
+			"tailscale-headers-info",
+		]) {
+			const refused = await exchange(path, { [header]: "127.0.0.1" });
+			expect(refused.status).toBe(403);
+			expect(JSON.parse(refused.body)).toMatchObject({ reason: "proxied_local_socket" });
+		}
+		expect(reached).toBe(0);
+		expect(await exchange(path, {})).toEqual({ status: 200, body: "served" });
+		expect(reached).toBe(1);
+	} finally {
+		await endpoint.close();
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("local endpoint admits only peers running as the daemon user", async () => {
+	const root = await mkdtemp(join(tmpdir(), "local-peer-"));
+	const path = join(root, "private", "daemon.sock");
+	let reached = 0;
+	const served = () => {
+		reached++;
+		return new Response("served");
+	};
+	const foreign = await bindLocalEndpoint(path, served, { peerUid: () => (process.getuid?.() ?? 0) + 1 });
+	try {
+		const refused = await exchange(path, {});
+		expect(refused.status).toBe(403);
+		expect(JSON.parse(refused.body)).toMatchObject({ reason: "local_peer_refused" });
+		expect(reached).toBe(0);
+	} finally {
+		await foreign.close();
+	}
+	const unknown = await bindLocalEndpoint(path, served, { peerUid: () => null });
+	try {
+		expect((await exchange(path, {})).status).toBe(403);
+		expect(reached).toBe(0);
+	} finally {
+		await unknown.close();
+	}
+	const real = await bindLocalEndpoint(path, served);
+	try {
+		expect(await exchange(path, {})).toEqual({ status: 200, body: "served" });
+		expect(reached).toBe(1);
+	} finally {
+		await real.close();
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
 test("local endpoint recovers only a dead owned socket", async () => {
 	const root = await mkdtemp(join(tmpdir(), "local-stale-"));
 	const path = join(root, "private", "daemon.sock");

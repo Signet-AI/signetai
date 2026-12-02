@@ -135,7 +135,7 @@ async function startAdmittedOperatorJob(p: Principal, raw: unknown, headerAgent?
 		input.action === "embed.audit" ? resolveReadAgent(p, input.agentId) : resolveWriteAgent(p, input.agentId, settings);
 	if (!selected.ok) throw new IdentityError(selected.error.status, selected.error.reason, selected.error.error);
 	const agent = principalAccess(p)?.agents.find((a) => a.id === selected.value);
-	if (!agent || !canActAs(p, agent)) throw new IdentityError(403, "agent_not_permitted");
+	if (!agent || !canActAs(p, agent, settings.organizationAgentId)) throw new IdentityError(403, "agent_not_permitted");
 	const scope = await resolveReadScope(
 		{ reach: { kind: "own", agentId: selected.value }, projects: p.allowedProjects },
 		audienceSubjectFromPrincipal(p),

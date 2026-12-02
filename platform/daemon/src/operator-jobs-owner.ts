@@ -77,6 +77,14 @@ const keySchema = z.object({
 function deny(reason: string): never {
 	throw new Error(`operator:${reason}`);
 }
+export function organizationAgentInDb(db: WriteDb): string {
+	const row = prepareTypedStatement<{ organization_agent_id: string }>(
+		db,
+		"SELECT organization_agent_id FROM organization WHERE id=1",
+	).get();
+	if (!row) deny("not_found");
+	return row.organization_agent_id;
+}
 function actorScope(
 	db: WriteDb,
 	actor: OperatorActor,
@@ -160,6 +168,7 @@ function actorScope(
 				credential: { kind: actor.credentialKind, id: actor.credentialId },
 			},
 			agent,
+			organizationAgentInDb(db),
 		)
 	)
 		deny("agent_not_permitted");
@@ -358,7 +367,7 @@ function upgradePlan(db: WriteDb, input: UpgradePlanInput, actor: OperatorActor)
 			};
 		}),
 		legacyKeyDeadline: input.legacyKeyDeadline,
-		organizationAgentId: "default",
+		organizationAgentId: organizationAgentInDb(db),
 		evidencePolicy: "preserve-agent-ids-and-evidence",
 		retainedStorePolicy: ORGANIZATION_RETAINED_STORE_POLICY,
 	};
@@ -412,7 +421,7 @@ function applyLegacyAgentMapping(db: WriteDb, actor: OperatorActor, change: Upgr
 		deny("upgrade_owner_unavailable");
 	const result = db
 		.prepare(
-			"UPDATE agents SET kind=?,owner_user_id=?,owner_group_id=?,updated_at=? WHERE id=? AND (kind='legacy' OR id='default') AND archived_at IS NULL",
+			"UPDATE agents SET kind=?,owner_user_id=?,owner_group_id=?,updated_at=? WHERE id=? AND (kind='legacy' OR id=(SELECT organization_agent_id FROM organization WHERE id=1)) AND archived_at IS NULL",
 		)
 		.run(change.kind, change.ownerUserId, change.ownerGroupId, new Date().toISOString(), change.agentId);
 	if (result.changes < 1) deny("upgrade_inventory_changed");
@@ -460,6 +469,7 @@ function applyLegacyKeyAssignment(db: WriteDb, actor: OperatorActor, keyId: stri
 					boundAgentId: key.agent_id,
 				},
 				agent,
+				organizationAgentInDb(db),
 			)
 		)
 			deny("upgrade_owner_unavailable");
@@ -563,7 +573,7 @@ function upgradeOperation(db: WriteDb, request: UpgradeRequest): unknown {
 	const visibleJobs = visibleUpgradeJobsSql(actor);
 	if (command.action === "map-agent") {
 		const mapping = command.mapping;
-		if (mapping.kind === "organization" && command.agentId !== "default") deny("org_policy");
+		if (mapping.kind === "organization" && command.agentId !== organizationAgentInDb(db)) deny("org_policy");
 		applyLegacyAgentMapping(db, actor, {
 			agentId: command.agentId,
 			name: "",
@@ -1028,7 +1038,7 @@ function agentPurge(db: WriteDb, request: Extract<OperatorRequest, { op: "agent-
 		const agentId = z.string().min(1).max(200).parse(request.agentId);
 		const agent = prepareTypedStatement<AgentRecord>(db, "SELECT * FROM agents WHERE id=?").get(agentId);
 		if (!agent) deny("not_found");
-		if (agentId === "default" || agent.kind === "organization") deny("protected_agent");
+		if (agentId === organizationAgentInDb(db) || agent.kind === "organization") deny("protected_agent");
 		if (!agent.archived_at) deny("purge_requires_archive");
 
 		const pending = db

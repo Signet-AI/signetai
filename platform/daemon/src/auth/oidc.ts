@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { requireConversionSettled } from "../workspace-conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db-owner-protocol";
 import { getSecret } from "../secrets";
@@ -212,6 +213,7 @@ export async function oidcCallback(
 	const now = new Date().toISOString();
 	const writes: DbOwnerStatement[] = [];
 	const userId = user?.id ?? id("usr");
+	if (!user) await requireConversionSettled();
 	if (!user) {
 		const existing = await organizationQuery(statement("SELECT id FROM users WHERE email = ?", [email], "get"));
 		if (existing)

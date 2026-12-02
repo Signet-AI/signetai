@@ -5,7 +5,7 @@ import { act } from "react";
 import type { Whoami } from "@/lib/session";
 
 const whoami: Whoami = {
-	organization: { name: "Acme", agentModel: "personal", solo: false },
+	organization: { name: "Acme", agentModel: "personal", agentId: "default", solo: false },
 	user: {
 		id: "alice",
 		username: "alice",

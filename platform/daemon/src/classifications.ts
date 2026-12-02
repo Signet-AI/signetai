@@ -273,6 +273,7 @@ export async function executeClassificationJob(
 		}
 		const result = jobResult.parse(value);
 		if (result.status === "complete" || result.status === "cancelled") return;
+		const waiting = result.status === "running" && result.phase === "preparing-shards";
 		if (result.status === "pending") {
 			pendingPolls++;
 			if (pendingPolls >= 60) {
@@ -281,7 +282,10 @@ export async function executeClassificationJob(
 			}
 		} else pendingPolls = 0;
 		await new Promise<void>((resolve) =>
-			setTimeout(resolve, result.status === "pending" ? Math.min(100 * 2 ** Math.min(pendingPolls - 1, 6), 5000) : 0),
+			setTimeout(
+				resolve,
+				result.status === "pending" ? Math.min(100 * 2 ** Math.min(pendingPolls - 1, 6), 5000) : waiting ? 50 : 0,
+			),
 		);
 	}
 }
@@ -290,7 +294,10 @@ const errorResult = z.object({
 	failures: z.number().int().nonnegative(),
 	followUp: z.string().nullable().optional(),
 });
-const jobResult = z.object({ status: z.enum(["pending", "running", "complete", "cancelled"]) });
+const jobResult = z.object({
+	status: z.enum(["pending", "running", "complete", "cancelled"]),
+	phase: z.string().optional(),
+});
 const recoveryResult = z.object({ jobs: z.array(z.string()), nextCursor: z.string().nullable() });
 export async function resumeClassificationJobs(
 	request: (request: ClassificationRequest) => Promise<unknown> = classificationRequest,
