@@ -2553,4 +2553,41 @@ describe("transcript capture worker", () => {
 			await worker.stop();
 		}
 	}, 20_000);
+
+	it("a live turn commits ahead of an older bulk capture backlog", async () => {
+		await getDbAccessor().withWriteTxAsync((db) => {
+			const insert = db.prepare(
+				"INSERT INTO transcript_capture_jobs(id,agent_id,harness,session_key,session_id,transcript,captured_at,summary_status,status,attempts,max_attempts,created_at,updated_at) VALUES (?,'agent-a','codex',?,?,?,'2026-05-01T00:00:00.000Z','not_requested','pending',0,5,?,?)",
+			);
+			for (let index = 0; index < 20; index++) {
+				const at = new Date(Date.parse("2026-05-01T00:00:00.000Z") + index * 60_000).toISOString();
+				insert.run(`bulk-${index}`, `bulk-session-${index}`, `bulk-session-${index}`, `User: backlog ${index}`, at, at);
+			}
+		});
+		const id = await enqueueLivePromptCapture({
+			author: { userId: null, credential: "local" },
+			basePath: dir,
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: "interactive",
+			project: null,
+			userMessage: "Typed while the backlog drains.",
+		});
+		if (!id) throw new Error("Prompt evidence was not admitted");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = 'interactive'")
+					.get(),
+			),
+		).toEqual({ content: "User: Typed while the backlog drains." });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare("SELECT COUNT(*) AS n FROM transcript_capture_jobs WHERE status = 'pending' AND id LIKE 'bulk-%'")
+					.get(),
+			),
+		).toEqual({ n: 20 });
+	});
 });

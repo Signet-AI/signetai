@@ -357,7 +357,17 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 				         OR (earlier.created_at = transcript_capture_jobs.created_at AND earlier.id < transcript_capture_jobs.id))
 				       AND (earlier.status = 'processing'
 				         OR (earlier.status IN ('pending', 'failed') AND earlier.attempts < earlier.max_attempts))))
-				 ORDER BY defer_ms ASC, created_at ASC
+				 ORDER BY defer_ms ASC,
+				   CASE WHEN ${LIVE_TURNS_RANGE_SQL} AND NOT EXISTS (
+				     SELECT 1 FROM transcript_capture_jobs bulk
+				     WHERE bulk.agent_id = transcript_capture_jobs.agent_id
+				       AND bulk.session_key IS transcript_capture_jobs.session_key
+				       AND NOT (bulk.source_identity >= 'live-turns:' AND bulk.source_identity < 'live-turns;')
+				       AND bulk.created_at <= transcript_capture_jobs.created_at
+				       AND (bulk.status = 'processing'
+				         OR (bulk.status IN ('pending', 'failed') AND bulk.attempts < bulk.max_attempts)))
+				   THEN 0 ELSE 1 END,
+				   created_at ASC
 				 LIMIT 1`,
 			)
 			.get(LIVE_INDEX_UNANSWERED_MS, LIVE_INDEX_IDLE_MS, LIVE_INDEX_MAX_WAIT_MS, now, JSON.stringify(backedOff)) as
