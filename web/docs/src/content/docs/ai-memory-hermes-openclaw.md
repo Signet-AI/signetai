@@ -20,12 +20,12 @@ signet connect hermes-agent
 signet connect openclaw
 ```
 
-The Hermes Agent connector installs a Python memory provider plugin and sets `memory.provider: signet` in the Hermes config. The OpenClaw connector installs the Signet runtime plugin and points OpenClaw at your Signet workspace. The harness pages list the files each one writes and what each hook does:
+The Hermes Agent connector installs a Python memory provider plugin and sets `memory.provider: signet` in the Hermes config. The OpenClaw connector installs the Signet runtime plugin and registers it in OpenClaw's config; it leaves OpenClaw's workspace setting as it is. The harness pages list the files each one writes and what each hook does:
 
 - [Hermes Agent](/harnesses/hermes-agent/)
 - [OpenClaw](/harnesses/openclaw/)
 
-To connect a harness on another machine to this daemon, see [Remote connectors](/remote-connectors/).
+To connect Hermes Agent on another machine, see [Remote connectors](/remote-connectors/). OpenClaw can't use a daemon on another machine yet: its plugin always talks to `127.0.0.1:3850` and sends no API key ([#2341](https://github.com/Signet-AI/signetai/issues/2341)).
 
 ## Check that memory is shared
 
@@ -45,4 +45,4 @@ Each harness writes as the Signet agent it is configured with. When both use the
 
 ## Run it on a server
 
-Your self hosted AI memory doesn't have to run on the machine you work on. The daemon can run on a server you control, with both harnesses connecting over the network. See [Self-hosting](/self-hosting/) for Docker and systemd setups and [Auth](/auth/) for API keys.
+Your self hosted AI memory doesn't have to run on the machine you work on. The daemon can run on a server you control; see [Self-hosting](/self-hosting/) and [Auth](/auth/). Hermes Agent can connect to it over the network with an API key. OpenClaw needs the daemon on its own machine until [#2341](https://github.com/Signet-AI/signetai/issues/2341) is fixed.

@@ -43,7 +43,7 @@ When the command was queued on the daemon, the CLI returns a job id. Inspect it 
 signet secret exec-status <job-id>
 ```
 
-`exec-status` only applies to queued jobs; a command that ran locally has no job id. Local runs use the CLI's own workspace, environment, and working directory, not the daemon's. `--timeout` sets the run limit in seconds (default 300).
+`exec-status` only applies to queued jobs; a command that ran locally has no job id. Local runs use the CLI's own workspace, environment, and working directory, not the daemon's. `--timeout` sets the run limit in seconds: default 300, minimum 1, maximum 1800.
 
 The command line is constructed so shell-level secret expansion is not used. Treat the child process, its output, and its working directory as sensitive anyway: a process that can read an injected environment variable can disclose it.
 

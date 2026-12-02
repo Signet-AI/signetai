@@ -7,7 +7,7 @@ The documents API ingests text and web pages in the background. A document is st
 
 ## Submit a document
 
-`POST /api/documents` takes a `source_type`. Use `text` with `content`, or `url` with `url`; the worker fetches the URL. The API also accepts `file`, but the worker never reads a file: a `file` document always fails with "Empty content" ([#2332](https://github.com/Signet-AI/signetai/issues/2332)).
+`POST /api/documents` takes a `source_type`. Use `text` with `content`, or `url` with `url`; the worker fetches the URL. The API also accepts `file`, but the worker never reads a file or fetches its `url`, and ignores any `content`: a `file` document always fails with "Empty content" ([#2332](https://github.com/Signet-AI/signetai/issues/2332)).
 
 A successful new request returns `201 Created` after the document and its queued job have been recorded:
 
