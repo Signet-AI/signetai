@@ -13,7 +13,7 @@ import {
 	formatDateTime,
 } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
-import { NativeSelect, SearchField } from "@/components/ui/field";
+import { Input, NativeSelect, SearchField } from "@/components/ui/field";
 import { dashboardFetch } from "@/lib/api";
 import type { OrganizationAgent, OrganizationGroup, OrganizationSettings, OrganizationUser } from "@/lib/organization";
 import { useWhoami } from "@/lib/session";
@@ -177,6 +177,11 @@ export function AuditPageView({ title, description }: { readonly title: string; 
 	const [actor, setActor] = useState("");
 	const [action, setAction] = useState("");
 	const [range, setRange] = useState("");
+	const [more, setMore] = useState(false);
+	const [targetKind, setTargetKind] = useState("");
+	const [targetId, setTargetId] = useState("");
+	const [from, setFrom] = useState("");
+	const [to, setTo] = useState("");
 	const [cursor, setCursor] = useState("");
 	const [history, setHistory] = useState<readonly string[]>([]);
 	const [exportError, setExportError] = useState<string | null>(null);
@@ -190,7 +195,14 @@ export function AuditPageView({ title, description }: { readonly title: string; 
 		Object.entries({
 			actor,
 			action: action.trim(),
-			since: days ? new Date(since - days * 86_400_000).toISOString() : "",
+			targetKind: targetKind.trim(),
+			targetId: targetId.trim(),
+			since: from
+				? new Date(`${from}T00:00:00`).toISOString()
+				: days
+					? new Date(since - days * 86_400_000).toISOString()
+					: "",
+			until: to ? new Date(`${to}T23:59:59.999`).toISOString() : "",
 		}).filter(([, value]) => Boolean(value)),
 	);
 	const pageQuery = new URLSearchParams(filters);
@@ -236,9 +248,14 @@ export function AuditPageView({ title, description }: { readonly title: string; 
 			<SettingsHeader title={title} description={description} />
 			<SettingsToolbar
 				end={
-					<Button variant="outline" size="compact" disabled={busy} onClick={() => void exportAudit()}>
-						Export NDJSON
-					</Button>
+					<>
+						<Button variant="ghost" size="compact" aria-expanded={more} onClick={() => setMore(!more)}>
+							{more ? "Fewer filters" : "More filters"}
+						</Button>
+						<Button variant="outline" size="compact" disabled={busy} onClick={() => void exportAudit()}>
+							Export NDJSON
+						</Button>
+					</>
 				}
 			>
 				<SearchField
@@ -282,6 +299,50 @@ export function AuditPageView({ title, description }: { readonly title: string; 
 					))}
 				</NativeSelect>
 			</SettingsToolbar>
+			{more && (
+				<SettingsToolbar>
+					<Input
+						aria-label="Target kind"
+						placeholder="Target kind, like user"
+						className="w-[150px] flex-none"
+						value={targetKind}
+						onChange={(event) => {
+							setTargetKind(event.target.value);
+							resetPage();
+						}}
+					/>
+					<Input
+						aria-label="Target ID"
+						placeholder="Target ID"
+						className="min-w-[120px] flex-1 font-mono"
+						value={targetId}
+						onChange={(event) => {
+							setTargetId(event.target.value);
+							resetPage();
+						}}
+					/>
+					<Input
+						aria-label="From date"
+						type="date"
+						className="w-[140px] flex-none"
+						value={from}
+						onChange={(event) => {
+							setFrom(event.target.value);
+							resetPage();
+						}}
+					/>
+					<Input
+						aria-label="To date"
+						type="date"
+						className="w-[140px] flex-none"
+						value={to}
+						onChange={(event) => {
+							setTo(event.target.value);
+							resetPage();
+						}}
+					/>
+				</SettingsToolbar>
+			)}
 			<ErrorLine error={exportError} />
 			<SettingsGroup aria-label="Audit events">
 				<OrgQuery<AuditPage>
