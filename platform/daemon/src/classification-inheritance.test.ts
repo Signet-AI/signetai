@@ -954,6 +954,81 @@ for (const transition of ["cancel", "failed admission"] as const)
 		}
 	});
 
+test("every rowid table keeps an INTEGER PRIMARY KEY or an index so VACUUM keeps resumable cursors", () => {
+	const db = supersedeFixture();
+	try {
+		const tables = db
+			.prepare(
+				"SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL%'",
+			)
+			.all() as { name: string; sql: string }[];
+		expect(tables.length).toBeGreaterThan(100);
+		const renumberable = tables.filter((table) => {
+			if (/WITHOUT\s+ROWID/i.test(table.sql)) return false;
+			const key = (db.prepare(`PRAGMA table_info("${table.name}")`).all() as { pk: number; type: string }[]).filter(
+				(column) => column.pk > 0,
+			);
+			const alias = key.length === 1 && /^INTEGER$/i.test(key[0]?.type ?? "");
+			return !alias && db.prepare(`PRAGMA index_list("${table.name}")`).all().length === 0;
+		});
+		expect(renumberable.map((table) => table.name)).toEqual([]);
+	} finally {
+		db.close();
+	}
+});
+
+test("a restore resumed across a VACUUM restores every detach record", async () => {
+	setSystemTime(new Date("2026-11-30T12:00:00.000Z"));
+	const db = supersedeFixture();
+	try {
+		insertMemory(db, "vacuum-target");
+		insertMemory(db, "vacuum-filler-owner");
+		const jobId = enqueueClassification(db, "vacuum-target", "cls_flight");
+		const total = 300;
+		for (let index = 0; index < total; index++) {
+			insertMemory(db, `vacuum-filler-${index}`);
+			detachRecord(db, "vacuum-filler-owner", `vacuum-filler-${index}`);
+			insertMemory(db, `vacuum-predecessor-${index}`);
+			detachRecord(db, "vacuum-target", `vacuum-predecessor-${index}`);
+		}
+		const historyRowids = () =>
+			db.prepare("SELECT id,rowid AS position FROM memory_history WHERE memory_id='vacuum-target' ORDER BY id").all();
+		expect(executeClassification(db, { op: "cancel", actor: supersedeActor, jobId })).toEqual({
+			jobId,
+			status: "running",
+		});
+		const linked = () =>
+			Number(
+				db
+					.prepare(
+						"SELECT COUNT(*) AS n FROM memories WHERE id LIKE 'vacuum-predecessor-%' AND superseded_by IS NOT NULL",
+					)
+					.get()?.n,
+			);
+		const first = linked();
+		expect(first).toBeGreaterThan(0);
+		expect(first).toBeLessThan(total);
+		db.exec("DELETE FROM memory_history WHERE memory_id='vacuum-filler-owner'");
+		db.exec("DELETE FROM memories WHERE id LIKE 'vacuum-filler-%'");
+		const before = historyRowids();
+		db.exec("VACUUM");
+		expect(historyRowids()).toEqual(before);
+		await executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+		expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)).toEqual({ status: "cancelled" });
+		expect(linked()).toBe(total);
+		expect(
+			db
+				.prepare(
+					"SELECT COUNT(DISTINCT json_extract(metadata,'$.supersedes')) AS n FROM memory_history WHERE event='supersede_restored'",
+				)
+				.get(),
+		).toEqual({ n: total });
+	} finally {
+		db.close();
+		setSystemTime();
+	}
+});
+
 function detachRecord(
 	db: ReturnType<typeof supersedeFixture>,
 	successor: string,
