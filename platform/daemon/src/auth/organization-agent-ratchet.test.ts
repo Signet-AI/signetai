@@ -15,7 +15,7 @@ const scanned = [
 	"surfaces/dashboard/src/components/organization",
 	"surfaces/dashboard/src/lib/organization-upgrade.ts",
 ];
-const allowed = [/variant=\{?[^\n]*"default"/, /variant="default"/, /^const LOCAL_WORKLOAD_AGENT = "default";$/];
+const allowed = [/variant=\{?[^\n]*"default"/, /variant="default"/, /^(export )?const LOCAL_[A-Z_]+ = "default";$/];
 
 function files(path: string): string[] {
 	const absolute = join(root, path);

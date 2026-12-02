@@ -9,6 +9,7 @@ const SQL_OWNERS = [
 	"platform/core/src/compartment-shards.ts",
 	"platform/daemon/src/classification-owner.ts",
 	"platform/daemon/src/operator-jobs-owner.ts",
+	"platform/daemon/src/workspace-conversion-owner.ts",
 	"platform/core/src/read-scope.ts",
 	"platform/daemon/src/embedding-projection-owner.ts",
 	"platform/core/src/search.ts",

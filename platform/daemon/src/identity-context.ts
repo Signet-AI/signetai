@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { getAgentIdentityFiles, isWorkspacePrivatePath, parseSimpleYaml } from "@signet/core";
 import type { ContextIdentityConfig, ContextIdentityFileConfig } from "./hooks-config";
 import { countTokens, truncateToTokens } from "./pipeline/tokenizer";
@@ -145,8 +145,11 @@ export function readContextIdentitySections(
 }
 
 export function resolveIdentityFiles(agentId: string, agentsDir: string): IdentityFileMap {
-	if (!agentId || agentId === "default") return {};
-	return getAgentIdentityFiles(agentId, agentsDir);
+	if (!agentId) return {};
+	const files = getAgentIdentityFiles(agentId, agentsDir);
+	if (agentId !== "default") return files;
+	const own = `${join(agentsDir, "agents", agentId)}${sep}`;
+	return Object.fromEntries(Object.entries(files).filter(([, path]) => path.startsWith(own)));
 }
 
 interface AgentConfig {

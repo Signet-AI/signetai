@@ -558,6 +558,14 @@ function authorize(
 	if (previewOnly) return;
 	if (!remove && def.archived_at) throw new Error("archived_classification");
 	if (remove) {
+		if (
+			target.kind === "agent" &&
+			actor.userId !== null &&
+			def.owner_user_id === actor.userId &&
+			agent.kind === "personal" &&
+			agent.owner_user_id === actor.userId
+		)
+			return;
 		compliance(actor);
 		return;
 	}

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { requireConversionSettled } from "../workspace-conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db-owner-protocol";
 import { principalAccess, resolveReadAgent, resolveWriteAgent } from "./agent-access";
@@ -655,6 +656,7 @@ export async function revokeKey(p: Principal, keyId: string) {
 	return { ok: true };
 }
 export async function createInvite(p: Principal, input: unknown, origin: string) {
+	await requireConversionSettled();
 	requireAdmin(p);
 	const data = z
 		.object({ email: z.email().optional(), role: roleSchema, groupIds: z.array(text).max(100) })
@@ -714,6 +716,7 @@ export async function consumeInvitationContinuation(code: string): Promise<strin
 }
 
 export async function acceptInvite(input: unknown) {
+	await requireConversionSettled();
 	const data = z
 		.object({
 			token: z.string().max(256),

@@ -8,7 +8,7 @@ import {
 	remoteHostFeatureStatus,
 } from "./host-features";
 import { constants } from "node:fs";
-import { open, unlink } from "node:fs/promises";
+import { open, readFile, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { formatYaml, parseRoutingConfig, parseSimpleYaml } from "@signet/core";
 import { z } from "zod";
@@ -287,6 +287,28 @@ async function readRemoteHostFeatures(workspace: string): Promise<void> {
 		);
 	} finally {
 		await file.close();
+	}
+}
+export async function readRemoteHostFeaturesFile(workspace: string): Promise<string | null> {
+	try {
+		return await readFile(join(workspace, remoteFeaturesFile), "utf8");
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+		throw error;
+	}
+}
+export async function replaceRemoteHostFeaturesFile(workspace: string, content: string | null): Promise<void> {
+	if (remoteFeaturesBusy) throw new IdentityError(409, "config_transition");
+	remoteFeaturesBusy = true;
+	try {
+		if (content === null) await rm(join(workspace, remoteFeaturesFile), { force: true });
+		else
+			await atomicPrivateWrite(
+				join(workspace, remoteFeaturesFile),
+				JSON.stringify(remoteHostFeaturesSchema.parse(JSON.parse(content))),
+			);
+	} finally {
+		remoteFeaturesBusy = false;
 	}
 }
 export function getRemoteHostFeatures(p: Principal) {
