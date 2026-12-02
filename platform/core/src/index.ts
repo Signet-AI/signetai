@@ -765,6 +765,7 @@ export {
 	syncEmbeddingCompartment,
 	resetCompartmentVectorShards,
 	resetVectorAdmissionProjection,
+	cachedStatement,
 	rebuildCompartmentFtsShards,
 	missingCompartmentVectorSql,
 	missingCompartmentVectorPredicate,

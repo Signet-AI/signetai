@@ -5,6 +5,7 @@ import {
 	attempt,
 	syncEmbeddingCompartment,
 	beginVectorAdmissionRepairInTx,
+	cachedStatement,
 	prepareVectorAdmissionWriter,
 	activeVectorSearchTables,
 	prepareFtsAdmissionFenceInTx,
@@ -622,13 +623,13 @@ function referencedRows(db: MigrationDb, kind: unknown, key: unknown, agent: unk
 }
 function publishCompartment(db: MigrationDb, item: ContentRow, compartment: number | null): void {
 	if (item.table === "embeddings" || item.table === "embeddings_staging")
-		db.prepare(`UPDATE ${item.table} SET compartment_id=?,agent_id=? WHERE rowid=?`).run(
+		cachedStatement(db, `UPDATE ${item.table} SET compartment_id=?,agent_id=? WHERE rowid=?`).run(
 			compartment,
 			item.row.agent_id ?? null,
 			item.row._classification_rowid,
 		);
 	else
-		db.prepare(`UPDATE ${item.table} SET compartment_id=? WHERE rowid=?`).run(
+		cachedStatement(db, `UPDATE ${item.table} SET compartment_id=? WHERE rowid=?`).run(
 			compartment,
 			item.row._classification_rowid,
 		);

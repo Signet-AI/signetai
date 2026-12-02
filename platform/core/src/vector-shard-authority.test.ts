@@ -773,16 +773,16 @@ test.each(["copying", "verify", "dirty"] as const)(
 					const query = tracked.prepare(sql);
 					return {
 						...query,
+						run(...args: unknown[]) {
+							query.run(...args);
+							if (sql.startsWith("DELETE FROM _vector_admission_transfer")) clock += 25;
+						},
 						get(...args: unknown[]) {
 							const value = query.get(...args);
 							if (sql.includes(" admission FROM (")) clock += 25;
 							return value;
 						},
 					};
-				},
-				exec(sql: string) {
-					tracked.exec(sql);
-					if (sql.trimStart().startsWith("DELETE FROM _vector_admission_transfer;")) clock += 25;
 				},
 			};
 			now.mockImplementation(() => clock);
