@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { activeVectorProjectionTable } from "@signet/core";
+import { activeVectorProjectionTable, missingCompartmentVectorPredicate } from "@signet/core";
 import {
 	DbOwnerAdmissionError,
 	DbOwnerDeadlineError,
@@ -51,13 +51,29 @@ export async function ownerHasPendingVecBackfill(owner: DbOwnerClient, expectedD
 	const targetTable = tables.some((row) => row.name === `${activeTable}_rowids`)
 		? `${activeTable}_rowids`
 		: activeTable;
+	const compartmentColumn = await ownerQueryOne<{ readonly present: number }>(
+		owner,
+		"maintenance.vec-backfill-probe-columns",
+		"SELECT 1 AS present FROM pragma_table_info('embeddings') WHERE name='compartment_id'",
+	);
+	const shards = compartmentColumn
+		? await ownerQueryAll<{ readonly name: string }>(
+				owner,
+				"maintenance.vec-backfill-probe-shards",
+				"SELECT name FROM sqlite_master WHERE type='table' AND name GLOB ?",
+				[`${activeTable}__c[0-9]*`],
+			)
+		: [];
+	const missing = missingCompartmentVectorPredicate(targetTable, "e", {
+		compartmentColumn: compartmentColumn !== undefined,
+		shards: shards.map((row) => row.name),
+	});
 	const pending = await ownerQueryOne<{ readonly present: number }>(
 		owner,
 		"maintenance.vec-backfill-probe",
 		`SELECT 1 AS present FROM embeddings e
-		 LEFT JOIN ${targetTable} v ON v.id=e.id
 		 LEFT JOIN vec_embeddings_quarantine q ON q.rowid=e.id
-		 WHERE v.id IS NULL AND q.rowid IS NULL AND e.dimensions=? LIMIT 1`,
+		 WHERE ${missing} AND q.rowid IS NULL AND e.dimensions=? LIMIT 1`,
 		[expectedDimensions],
 	);
 	return pending !== undefined;

@@ -767,6 +767,7 @@ export {
 	resetVectorAdmissionProjection,
 	rebuildCompartmentFtsShards,
 	missingCompartmentVectorSql,
+	missingCompartmentVectorPredicate,
 	deleteCompartmentVectors,
 	inheritEmbeddingCompartment,
 	prepareVectorAdmissionWriter,

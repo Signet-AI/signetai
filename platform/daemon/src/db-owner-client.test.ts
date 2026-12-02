@@ -765,6 +765,61 @@ describe("DB owner client", () => {
 		}
 	});
 
+	test("classified vectors stop reporting pending backfill once every row has its shard vector", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		const fixture = new Database(database.path);
+		fixture.exec(
+			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB, compartment_id INTEGER); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY); CREATE TABLE vec_embeddings__c1 (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_quarantine (rowid TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, reason TEXT, quarantinedAt TEXT)",
+		);
+		const vector = Buffer.from(new Float32Array([1, 2]).buffer);
+		fixture
+			.prepare("INSERT INTO embeddings (id, dimensions, vector, compartment_id) VALUES ('labeled', 2, ?, 1)")
+			.run(vector);
+		fixture.prepare("INSERT INTO vec_embeddings__c1 (id, embedding) VALUES ('labeled', ?)").run(vector);
+		fixture.close(true);
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		expect(await ownerHasPendingVecBackfill(client, 2)).toBe(false);
+		await client.submit(
+			{
+				kind: "query",
+				statement: {
+					sql: "INSERT INTO embeddings (id, dimensions, vector, compartment_id) VALUES ('unprojected', 2, x'0000803f00000040', 1)",
+					result: "run",
+				},
+			},
+			{ operation: "test.unprojected-labeled-vector", lane: "write", deadlineMs: 5_000 },
+		).result;
+		expect(await ownerHasPendingVecBackfill(client, 2)).toBe(true);
+		let cursor = "";
+		for (let slice = 0; slice < 10; slice++) {
+			const result = await client.submit<{ readonly processed: number; readonly lastId: string }>(
+				{
+					kind: "vector_backfill",
+					expectedDimensions: 2,
+					maxBatches: 1,
+					batchSize: 500,
+					afterId: cursor,
+					budgetMs: 20,
+				},
+				{ operation: "test.classified-backfill", lane: "maintenance", deadlineMs: 10_000 },
+			).result;
+			if (result.processed === 0 && cursor === "") break;
+			cursor = result.processed === 0 ? "" : result.lastId;
+		}
+		expect(await ownerHasPendingVecBackfill(client, 2)).toBe(false);
+		expect(
+			await client.submit(
+				{
+					kind: "query",
+					statement: { sql: "SELECT id FROM vec_embeddings__c1 ORDER BY id", result: "all", readonly: true },
+				},
+				{ operation: "test.classified-shard-rows", lane: "read", deadlineMs: 5_000 },
+			).result,
+		).toEqual([{ id: "labeled" }, { id: "unprojected" }]);
+	});
+
 	test("keeps owner IPC clean while running vector backfill slices", async () => {
 		const database = makeDb();
 		directory = database.directory;
@@ -793,7 +848,7 @@ describe("DB owner client", () => {
 					{ kind: "vector_backfill", expectedDimensions: 2, maxBatches: 1, batchSize: 500 },
 					{ operation: "maintenance.vector-backfill-regression", lane: "maintenance", deadlineMs: 10_000 },
 				).result,
-			).toEqual({ completed: true });
+			).toMatchObject({ completed: true });
 			expect(await ownerHasPendingVecBackfill(client, 2)).toBe(iteration < 2);
 			const maintenance = client.health();
 			expect(maintenance).toMatchObject({

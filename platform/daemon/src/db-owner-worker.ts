@@ -1924,15 +1924,27 @@ export function runDbOwnerWorker(): void {
 			if (!Number.isInteger(job.request.expectedDimensions) || job.request.expectedDimensions <= 0) {
 				throw new RangeError("DB owner vector backfill dimensions must be a positive integer");
 			}
+			if (
+				job.request.afterId !== undefined &&
+				(typeof job.request.afterId !== "string" || job.request.afterId.length > 512)
+			)
+				throw new RangeError("DB owner vector backfill cursor is invalid");
+			if (
+				job.request.budgetMs !== undefined &&
+				(!Number.isInteger(job.request.budgetMs) || job.request.budgetMs < 1 || job.request.budgetMs > 1_000)
+			)
+				throw new RangeError("DB owner vector backfill budget must be 1 to 1000 ms");
 			const { backfillVecEmbeddings } = await import("./db-accessor");
-			backfillVecEmbeddings(db as never, job.request.expectedDimensions, context.deadlineAt, {
+			const slice = backfillVecEmbeddings(db as never, job.request.expectedDimensions, context.deadlineAt, {
 				maxBatches: job.request.maxBatches,
 				batchSize: job.request.batchSize,
+				afterId: job.request.afterId,
+				budgetMs: job.request.budgetMs,
 				log: writeDiagnostic,
 				warn: writeDiagnostic,
 			});
 			if (context !== undefined) context.committed = true;
-			return { completed: true };
+			return { completed: true, ...slice };
 		}
 		if (job.request.kind === "vacuum_conversion") {
 			const { convertToIncrementalVacuum } = await import("./db-vacuum");

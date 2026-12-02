@@ -1965,6 +1965,8 @@ function missingVecEmbeddingsRows(
 export interface VecBackfillOptions {
 	readonly maxBatches?: number;
 	readonly batchSize?: number;
+	readonly afterId?: string;
+	readonly budgetMs?: number;
 	readonly log?: (message: string) => void;
 	readonly warn?: (message: string) => void;
 }
@@ -1974,7 +1976,8 @@ export function backfillVecEmbeddings(
 	expectedDimensions: number,
 	deadlineAt?: number,
 	options: VecBackfillOptions = {},
-): void {
+): { readonly lastId: string; readonly processed: number } {
+	const startedAt = performance.now();
 	const log = options.log ?? console.error;
 	const warn = options.warn ?? console.warn;
 	ensureVecEmbeddingsQuarantineTable(db);
@@ -1987,13 +1990,15 @@ export function backfillVecEmbeddings(
 	const quarantine = db.prepare(
 		"INSERT OR IGNORE INTO vec_embeddings_quarantine (rowid, dimensions, reason, quarantinedAt) VALUES (?, ?, ?, ?)",
 	);
-	let lastId = "";
+	let lastId = options.afterId ?? "";
 	let migrated = 0;
 	let totalRows = 0;
 	let batches = 0;
 	let deferred = false;
 	let lastBatchSize = batchSize;
 	let remainingRowsAtLeast = 0;
+	let sliced = false;
+	let processedTotal = 0;
 	const stopForBudget = (error: unknown, remainingHint = 1): boolean => {
 		if (!(error instanceof MigrationBackupAdmissionError) || error.reason !== "throughput") throw error;
 		deferred = true;
@@ -2025,6 +2030,10 @@ export function backfillVecEmbeddings(
 		try {
 			db.exec("BEGIN");
 			for (const [index, row] of rows.entries()) {
+				if (processedRows > 0 && options.budgetMs !== undefined && performance.now() - startedAt >= options.budgetMs) {
+					sliced = true;
+					break;
+				}
 				if (index % 100 === 0) assertMigrationStartupBudget(deadlineAt, "vector embedding backfill");
 				const decoded = decodeBackfillVector(row.vector, expectedDimensions);
 				if ("reason" in decoded) {
@@ -2047,6 +2056,7 @@ export function backfillVecEmbeddings(
 			}
 			db.exec("COMMIT");
 			lastId = batchLastId;
+			processedTotal += processedRows;
 		} catch (e) {
 			if (e instanceof MigrationBackupAdmissionError && e.reason === "throughput") {
 				try {
@@ -2058,6 +2068,7 @@ export function backfillVecEmbeddings(
 					throw commitError;
 				}
 				lastId = batchLastId;
+				processedTotal += processedRows;
 				stopForBudget(e, Math.max(1, rows.length - processedRows));
 				break;
 			}
@@ -2066,9 +2077,17 @@ export function backfillVecEmbeddings(
 			} catch {}
 			throw e;
 		}
+		if (sliced) {
+			deferred = true;
+			pendingVecBackfillDimensions = expectedDimensions;
+			remainingRowsAtLeast = Math.max(1, rows.length - processedRows);
+			break;
+		}
 		if (rows.length < batchSize) break;
 	}
 
+	const result = { lastId, processed: processedTotal };
+	if (sliced) return result;
 	if (migrated > 0) {
 		log(`[db-accessor] Backfilled ${migrated}/${totalRows} missing embeddings into ${vecTable}`);
 	}
@@ -2076,13 +2095,13 @@ export function backfillVecEmbeddings(
 		warn(
 			`[db-accessor] Deferred vector embedding backfill after ${migrated} rows; remaining rows at least ${remainingRowsAtLeast} will be completed post-ready`,
 		);
-		return;
+		return result;
 	}
 
 	try {
 		assertMigrationStartupBudget(deadlineAt, "vector embedding cleanup");
 	} catch (error) {
-		if (stopForBudget(error, 0)) return;
+		if (stopForBudget(error, 0)) return result;
 		throw error;
 	}
 	try {
@@ -2100,6 +2119,7 @@ export function backfillVecEmbeddings(
 		}
 	} catch {}
 	pendingVecBackfillDimensions = null;
+	return result;
 }
 
 export function hasPendingVecBackfill(): boolean {

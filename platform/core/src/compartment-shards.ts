@@ -476,19 +476,32 @@ export function deleteCompartmentVectors(db: MigrationDb, ids: readonly string[]
 }
 
 export function missingCompartmentVectorSql(db: MigrationDb, base: string, alias: string): string {
+	const compartmentColumn = Boolean(
+		db.prepare("SELECT 1 FROM pragma_table_info('embeddings') WHERE name='compartment_id'").get(),
+	);
+	const shards = compartmentColumn
+		? db
+				.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB ?")
+				.all(`${base.replace(/_rowids$/, "")}__c[0-9]*`)
+				.flatMap((row) => (typeof row.name === "string" ? [row.name] : []))
+		: [];
+	return missingCompartmentVectorPredicate(base, alias, { compartmentColumn, shards });
+}
+export function missingCompartmentVectorPredicate(
+	base: string,
+	alias: string,
+	schema: { readonly compartmentColumn: boolean; readonly shards: readonly string[] },
+): string {
 	if (!/^vec_embeddings(?:_staging)?(?:_rowids)?$/.test(base) || !/^\w+$/.test(alias))
 		throw new Error("Invalid vector lookup");
 	const missing = `NOT EXISTS(SELECT 1 FROM ${base} WHERE id=${alias}.id)`;
-	if (!db.prepare("SELECT 1 FROM pragma_table_info('embeddings') WHERE name='compartment_id'").get()) return missing;
+	if (!schema.compartmentColumn) return missing;
 	const root = base.replace(/_rowids$/, "");
-	const shards = db
-		.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB ?")
-		.all(`${root}__c[0-9]*`)
-		.flatMap((row) => {
-			if (typeof row.name !== "string" || !/^vec_embeddings(?:_staging)?__c[1-9][0-9]*$/.test(row.name)) return [];
-			const c = Number(row.name.split("__c")[1]);
-			return Number.isSafeInteger(c) ? [{ name: row.name, c }] : [];
-		});
+	const shards = schema.shards.flatMap((name) => {
+		if (!name.startsWith(`${root}__c`) || !/^vec_embeddings(?:_staging)?__c[1-9][0-9]*$/.test(name)) return [];
+		const c = Number(name.split("__c")[1]);
+		return Number.isSafeInteger(c) ? [{ name, c }] : [];
+	});
 	const conditions = [`(${alias}.compartment_id IS NULL AND ${missing})`];
 	for (const shard of shards)
 		conditions.push(
