@@ -100,6 +100,7 @@ export function OnboardingPage({
 	const [error, setError] = useState<string | null>(null);
 	const [memory, setMemory] = useState("");
 	const [memoryId, setMemoryId] = useState<string | null>(null);
+	const [storedDiffers, setStoredDiffers] = useState(false);
 	const [recalled, setRecalled] = useState<Memory | null>(null);
 	const [sourceKind, setSourceKind] = useState<SourceKind | null>(null);
 	const [sourceBusy, setSourceBusy] = useState(false);
@@ -507,21 +508,27 @@ export function OnboardingPage({
 				const agentId = status.data?.agentId;
 				if (!agentId) throw new Error("Could not resolve the active agent. Reopen setup.");
 				if (!memoryId) {
-					const result = await getJSONResult<{ id: string }>("/api/memory/remember", {
-						method: "POST",
-						signal,
-						headers: { "Content-Type": "application/json" },
-						body: JSON.stringify({
-							content: memory.trim(),
-							agentId,
-							who: "user",
-							sourceType: "manual",
-							tags: ["onboarding"],
-							visibility: "private",
-							idempotencyKey: memoryKey.current,
-						}),
-					});
+					const result = await getJSONResult<{ id: string; content?: string; replayMismatch?: boolean }>(
+						"/api/memory/remember",
+						{
+							method: "POST",
+							signal,
+							headers: { "Content-Type": "application/json" },
+							body: JSON.stringify({
+								content: memory.trim(),
+								agentId,
+								who: "user",
+								sourceType: "manual",
+								tags: ["onboarding"],
+								visibility: "private",
+								idempotencyKey: memoryKey.current,
+							}),
+						},
+					);
 					if (!result.data?.id) throw new Error(result.error ?? "Your memory could not be saved. Retry safely.");
+					const stored = result.data.replayMismatch === true ? result.data.content : undefined;
+					if (typeof stored === "string") setMemory(stored);
+					setStoredDiffers(typeof stored === "string");
 					setMemoryId(result.data.id);
 				} else {
 					const query = new URLSearchParams({ q: memory.trim(), agentId, limit: "20" });
@@ -1215,7 +1222,14 @@ export function OnboardingPage({
 									</>
 								) : (
 									<>
-										<div className="status">Your memory was saved.</div>
+										{storedDiffers ? (
+											<>
+												<div className="status">This memory was already saved earlier as:</div>
+												<div className="bubble">{memory}</div>
+											</>
+										) : (
+											<div className="status">Your memory was saved.</div>
+										)}
 										{recalled && (
 											<>
 												<div className="bubble">{recalled.content}</div>

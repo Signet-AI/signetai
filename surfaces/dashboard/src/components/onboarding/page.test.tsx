@@ -17,6 +17,7 @@ let config = "name: Example\nharnesses: []\noperator_setting: preserved\n";
 let saveFails = false;
 let savedOAuth = false;
 let probeError: string | null = null;
+let rememberReply: Record<string, unknown> = { id: "first-memory" };
 const calls: string[] = [];
 let identityFiles: Record<string, string> = {};
 let importFiles: Array<{ id: string; name: string }> = [];
@@ -145,7 +146,7 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 				expect(body.agentId).toBe("alice");
 				expect(body.visibility).toBe("private");
 				expect(body.idempotencyKey).toBeTruthy();
-				return Response.json({ id: "first-memory" });
+				return Response.json(rememberReply);
 			}
 			if (path.startsWith("/memory/search?")) {
 				expect(path).toContain("agentId=alice");
@@ -488,6 +489,32 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 			const query = new URLSearchParams({ q: "I prefer short answers.", agentId: "alice", limit: "20" });
 			expect(calls).toContain(`GET /memory/search?${query}`);
 		} finally {
+			await view.close();
+		}
+	});
+
+	test("a replayed remember that differs recalls and shows the stored memory", async () => {
+		config = "name: Example\nharnesses: []\n";
+		rememberReply = { id: "first-memory", deduped: true, replayMismatch: true, content: "I prefer long answers." };
+		const view = await mount();
+		try {
+			await view.click("Get started");
+			await view.click("Continue");
+			await view.input("Agent name", "Fixture Agent");
+			await view.click("Save identity");
+			await view.click("Continue");
+			await view.click("Set up later");
+			await view.click("Continue");
+			await view.click("Save search settings");
+			await view.input("Your first memory", "I prefer short answers.");
+			await view.click("Remember this");
+			expect(document.body.textContent).toContain("I prefer long answers.");
+			expect(document.body.textContent).toContain("already saved");
+			await view.click("Recall it");
+			const query = new URLSearchParams({ q: "I prefer long answers.", agentId: "alice", limit: "20" });
+			expect(calls).toContain(`GET /memory/search?${query}`);
+		} finally {
+			rememberReply = { id: "first-memory" };
 			await view.close();
 		}
 	});
