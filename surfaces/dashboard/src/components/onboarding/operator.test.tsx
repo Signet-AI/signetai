@@ -1,10 +1,26 @@
 import { spawnSync } from "node:child_process";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
+import type { Whoami } from "@/lib/session";
+
+const admin: Whoami = {
+	organization: { name: "Acme", agentModel: "personal" },
+	user: {
+		id: "olivia",
+		username: "olivia",
+		displayName: "Olivia",
+		email: null,
+		role: "admin",
+		compliance: false,
+		groups: [],
+	},
+	agents: { defaultRead: "default", defaultWrite: "personal-olivia" },
+	credential: { id: "session-olivia", kind: "session", expiresAt: null },
+};
 
 if (!process.env.SIGNET_OPERATOR_UI_CHILD) {
-	test("operator wizard browser fixture", () => {
+	test("operator first-run browser fixture", () => {
 		const child = spawnSync(process.execPath, ["test", import.meta.filename], {
 			env: { ...process.env, SIGNET_OPERATOR_UI_CHILD: "1" },
 			encoding: "utf8",
@@ -16,87 +32,131 @@ if (!process.env.SIGNET_OPERATOR_UI_CHILD) {
 	const dom = new Window({ url: "http://localhost/" });
 	const originalFetch = globalThis.fetch;
 	let createRoot: typeof import("react-dom/client").createRoot;
-	let OperatorWizard: typeof import("./operator").OperatorWizard;
+	let OperatorOnboardingGate: typeof import("./operator").OperatorOnboardingGate;
+	let ViewProvider: typeof import("@/lib/view-context").ViewProvider;
 	const settings = {
 		inference: { provider: "none" as const, model: "", endpoint: null, credentialRef: null, allowRemote: false },
 		embedding: { provider: "none" as const, model: "", dimensions: 768, endpoint: null, credentialRef: null },
-		instructions: "Company conventions",
+		instructions: "",
 		sourcesDefaults: { agentId: "default", classificationId: null },
-		complete: false,
 	};
-	let completed = false;
-	const writes: unknown[] = [];
+	let complete = false;
+	let failComplete = false;
+	const writes: Array<{ path: string; body: unknown }> = [];
 	beforeAll(async () => {
 		Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 		for (const key of Object.getOwnPropertyNames(dom))
 			if (!(key in globalThis)) Reflect.set(globalThis, key, Reflect.get(dom, key));
 		({ createRoot } = await import("react-dom/client"));
-		({ OperatorWizard } = await import("./operator"));
+		({ OperatorOnboardingGate } = await import("./operator"));
+		({ ViewProvider } = await import("@/lib/view-context"));
 		globalThis.fetch = async (input, init) => {
 			const path = String(input);
+			if (init?.body) writes.push({ path, body: JSON.parse(String(init.body)) });
 			if (path === "/api/auth/whoami") return Response.json({ mode: "local", effectiveAccess: true });
 			if (path === "/api/org/operator/settings") {
-				if (init?.method === "PATCH") writes.push(JSON.parse(String(init.body)));
-				return Response.json({
-					...settings,
-					complete: writes.some(
-						(value) => value !== null && typeof value === "object" && Reflect.get(value, "section") === "complete",
-					),
-				});
+				if (init?.method === "PATCH") {
+					if (failComplete) return Response.json({ error: "Operator settings are unavailable" }, { status: 503 });
+					complete = true;
+				}
+				return Response.json({ ...settings, complete });
 			}
-			if (path === "/api/org/settings") return Response.json({ name: "Acme", passwordLogin: true, oidc: null });
-			if (path === "/api/org/groups") return Response.json({ groups: [] });
-			if (path === "/api/classifications") return Response.json([]);
-			if (path === "/api/sources") return Response.json({ sources: [] });
-			if (path === "/api/secrets") return Response.json({ secrets: [] });
-			if (path === "/api/agents")
-				return Response.json({ agents: [{ id: "default", name: "Organization", canActAs: true }] });
-			throw new Error(`Unexpected request ${path}`);
+			if (path === "/api/org/invites" && init?.method === "POST")
+				return Response.json({ inviteUrl: "https://acme.example/auth/invite/one-use", expiresAt: "2027-01-01" });
+			throw new Error(`Unexpected request ${init?.method ?? "GET"} ${path}`);
 		};
+	});
+	beforeEach(() => {
+		complete = false;
+		failComplete = false;
+		writes.length = 0;
+		localStorage.clear();
 	});
 	afterAll(() => {
 		globalThis.fetch = originalFetch;
 		dom.close();
 	});
-	test("operator sequence saves constrained settings and omits server harness and sample-memory steps", async () => {
+	const mount = async () => {
 		const element = document.createElement("div");
 		document.body.append(element);
 		const root = createRoot(element);
+		await act(async () =>
+			root.render(
+				<ViewProvider>
+					<OperatorOnboardingGate whoami={admin}>
+						{(takeover) => takeover ?? <p>Home with setup checklist</p>}
+					</OperatorOnboardingGate>
+				</ViewProvider>,
+			),
+		);
+		await act(async () => {
+			await Bun.sleep(20);
+		});
 		const click = async (text: string) => {
-			const button = [...element.querySelectorAll("button")].find((item) => item.textContent?.trim() === text);
-			expect(button, text).toBeDefined();
-			await act(async () => button?.click());
-		};
-		try {
-			await act(async () =>
-				root.render(
-					<OperatorWizard
-						settings={settings}
-						organizationName="Acme"
-						onComplete={() => {
-							completed = true;
-						}}
-					/>,
-				),
+			const button = [...element.querySelectorAll("button")].find(
+				(item) => item.textContent?.replace("→", "").trim() === text,
 			);
-			for (const title of [
-				"Organization",
-				"Connection",
-				"Search",
-				"Organization instructions",
-				"Teams and classifications",
-				"Sources",
-				"Invite people",
-				"Summary",
-			]) {
-				expect(element.querySelector("h1")?.textContent).toBe(title);
-				expect(element.textContent).not.toContain("First memory");
-				expect(element.querySelector('section[aria-label="Harnesses"]')).toBeNull();
-				await click(title === "Summary" ? "Finish instance setup" : "Save and continue");
-			}
-			expect(writes).toContainEqual({ section: "instructions", value: "Company conventions" });
-			expect(writes).toContainEqual({ section: "complete", value: true });
-			expect(completed).toBe(true);
+			expect(button, text).toBeDefined();
+			await act(async () => {
+				button?.click();
+				await Bun.sleep(20);
+			});
+		};
+		return { element, root, click };
+	};
+	test("O1 lands on Home after claim and records first-run completion without a wizard", async () => {
+		const { element, root } = await mount();
+		try {
+			expect(element.textContent).toBe("Home with setup checklist");
+			expect(writes).toEqual([{ path: "/api/org/operator/settings", body: { section: "complete", value: true } }]);
+			expect(complete).toBe(true);
+		} finally {
+			await act(async () => root.unmount());
+			element.remove();
+		}
+	});
+	test("O1 keeps the gate closed and says so when completion is not recorded", async () => {
+		failComplete = true;
+		const { element, root, click } = await mount();
+		try {
+			expect(element.textContent).toContain("Setup is not finished");
+			expect(element.textContent).toContain("Operator settings are unavailable");
+			expect(element.textContent).not.toContain("Home with setup checklist");
+			failComplete = false;
+			await click("Retry");
+			expect(element.textContent).toBe("Home with setup checklist");
+		} finally {
+			await act(async () => root.unmount());
+			element.remove();
+		}
+	});
+	test("O2 shows one invite interstitial, then records completion and opens Home", async () => {
+		localStorage.setItem("signet.designVariant.operatorOnboarding", "O2");
+		const { element, root, click } = await mount();
+		try {
+			expect(element.querySelector("h1")?.textContent).toBe("Invite your team");
+			expect(element.textContent).toContain("Acme is ready");
+			expect(complete).toBe(false);
+			await click("Create link");
+			expect(writes).toContainEqual({ path: "/api/org/invites", body: { role: "member", groupIds: [] } });
+			expect(element.textContent).toContain("https://acme.example/auth/invite/one-use");
+			await click("Open dashboard");
+			expect(writes.at(-1)).toEqual({
+				path: "/api/org/operator/settings",
+				body: { section: "complete", value: true },
+			});
+			expect(element.textContent).toBe("Home with setup checklist");
+		} finally {
+			await act(async () => root.unmount());
+			element.remove();
+		}
+	});
+	test("a claimed instance with completed first run renders Home immediately", async () => {
+		complete = true;
+		const { element, root } = await mount();
+		try {
+			expect(element.textContent).toBe("Home with setup checklist");
+			expect(writes).toEqual([]);
 		} finally {
 			await act(async () => root.unmount());
 			element.remove();

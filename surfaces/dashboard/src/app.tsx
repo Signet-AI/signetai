@@ -1,4 +1,4 @@
-import { Activity, useEffect, useRef, useState } from "react";
+import { Activity, type ReactNode, useEffect, useRef, useState } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SidebarNav, useSidebarOpen } from "@/components/shell/navigation";
@@ -50,9 +50,11 @@ export function App() {
 						<DeviceApprovalPage />
 					) : (
 						<OperatorOnboardingGate whoami={whoami}>
-							<OrganizationOnboardingGate whoami={whoami}>
-								<Shell key={whoami?.user.id} />
-							</OrganizationOnboardingGate>
+							{(operatorStep) => (
+								<OrganizationOnboardingGate whoami={whoami}>
+									{(memberStep) => <Shell key={whoami?.user.id} takeover={operatorStep ?? memberStep} />}
+								</OrganizationOnboardingGate>
+							)}
 						</OperatorOnboardingGate>
 					)}
 					{session.kind === "signed-out" && <SignInDialog session={session} />}
@@ -65,7 +67,7 @@ export function App() {
 	);
 }
 
-function Shell() {
+function Shell({ takeover }: { readonly takeover: ReactNode | null }) {
 	const whoami = useWhoami();
 	useSettingsHotkey();
 	useAgentContext();
@@ -91,9 +93,11 @@ function Shell() {
 					<SidebarNav open={sidebarOpen} />
 					<div
 						ref={contentRef}
-						className={`sig-content flex min-h-0 min-w-0 flex-1 flex-col ${view === "home" || view === "dreaming" || view === "board" || view === "settings" || view === "account" || view === "setup" ? "overflow-hidden" : "overflow-auto p-6"}`}
+						className={`sig-content flex min-h-0 min-w-0 flex-1 flex-col ${takeover || view === "home" || view === "dreaming" || view === "board" || view === "settings" || view === "account" || view === "setup" ? "overflow-hidden" : "overflow-auto p-6"}`}
 					>
-						{view === "setup" ? (
+						{takeover ? (
+							takeover
+						) : view === "setup" ? (
 							whoami?.user.role === "admin" ? (
 								<OperatorSetup
 									organizationName={whoami.organization.name}
@@ -129,7 +133,7 @@ function Shell() {
 					</div>
 				</div>
 			</main>
-			{view !== "setup" && <TelemetryConsentDialog />}
+			{view !== "setup" && !takeover && <TelemetryConsentDialog />}
 		</div>
 	);
 }
