@@ -314,7 +314,7 @@ export function registerRemoteCommands(program: Command, deps: RemoteCommandDeps
 							? "Public URL cleared. tailscale serve points somewhere else, so it was left unchanged."
 							: result.serve === "unavailable"
 								? "Public URL cleared. Tailscale is not available here, so no serve handler was checked."
-								: "Remote access disabled. Devices already signed in keep their sessions until you revoke them in Account → Devices and connectors.",
+								: "Remote access disabled. Devices already signed in keep their sessions until you revoke them in Settings → Devices & sessions.",
 				);
 			} catch (error) {
 				report(error, json);
