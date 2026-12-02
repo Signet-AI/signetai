@@ -23,19 +23,6 @@ export function rolePermissions(role: OrganizationRole): readonly string[] {
 	return role === "operator" ? operator : [...operator, "admin", "audit"];
 }
 
-export function organizationSections(organization: boolean, role: string, compliance: boolean): readonly string[] {
-	if (!organization) return [];
-	return [
-		"teams",
-		...(role === "admin"
-			? ["users", "org-teams", "org-agents", "roles", "access", "org-keys", "authentication", "audit", "health"]
-			: compliance
-				? ["access", "audit"]
-				: []),
-		...(compliance ? ["classifications"] : []),
-	];
-}
-
 export interface OrganizationUser {
 	readonly id: string;
 	readonly username: string;
@@ -150,6 +137,8 @@ export interface OrganizationKey {
 }
 export interface OrganizationSettings {
 	readonly name: string;
+	readonly agentModel?: "personal" | "single";
+	readonly personalAgentsSelfService?: boolean;
 	readonly passwordLogin: boolean;
 	readonly requireSso: boolean;
 	readonly sessionTtlSeconds: number;

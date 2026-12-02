@@ -5,14 +5,14 @@ import { Button } from "@/components/ui/button";
 import { GroupLabel } from "@/components/settings/controls";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/use-async";
+import { type ReactNode, useState } from "react";
 import { useWhoami } from "@/lib/session";
-import { useState } from "react";
-export function SecretsSection() {
+export function SecretsSection({ backend }: { readonly backend?: ReactNode }) {
 	const secrets = useAsync(() => api.getSecrets(), { key: "secrets" });
 	const [adding, setAdding] = useState(false);
 	const provider = secrets.data?.provider ?? "local";
 	const whoami = useWhoami();
-	const storedWhere = provider === "local" ? (whoami ? "on this instance" : "on this device") : `in ${provider}`;
+	const storedWhere = provider !== "local" ? `in ${provider}` : whoami ? "on this instance" : "on this device";
 	return (
 		<div className="flex flex-col gap-3">
 			<div className="flex items-center justify-between">
@@ -40,13 +40,17 @@ export function SecretsSection() {
 				<p className="settings-row-description">Secrets unavailable.</p>
 			)}
 			<AddSecretDialog open={adding} onClose={() => setAdding(false)} onAdded={secrets.refresh} />
-			<div className="mt-4">
-				<GroupLabel>Secret backend</GroupLabel>
-				<p className="settings-row-description mb-2">
-					Manage external secret providers here. Secret values are never displayed after saving.
-				</p>
-			</div>
-			<OnePasswordPanel onImported={secrets.refresh} />
+			{backend ?? (
+				<>
+					<div className="mt-4">
+						<GroupLabel>Secret backend</GroupLabel>
+						<p className="settings-row-description mb-2">
+							Manage external secret providers here. Secret values are never displayed after saving.
+						</p>
+					</div>
+					<OnePasswordPanel onImported={secrets.refresh} />
+				</>
+			)}
 		</div>
 	);
 }

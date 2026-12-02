@@ -129,11 +129,6 @@ interface DeviceRecord {
 	readonly keys: readonly ConnectorKey[];
 }
 
-function openDevices(setView: (view: "account") => void) {
-	location.hash = "#account/devices";
-	setView("account");
-}
-
 function OrganizationSystem({
 	whoami,
 	status,
@@ -143,7 +138,7 @@ function OrganizationSystem({
 	status: DaemonStatusQuery;
 	sourcesQuery: SourcesQuery;
 }) {
-	const { openSettings, setView } = useView();
+	const { openSettings } = useView();
 	const sources = sourcesQuery.data?.sources;
 	const [sourceFocus, setSourceFocus] = useState<{ id: string; at: number } | null>(null);
 	const [connected, setConnected] = useState(false);
@@ -179,7 +174,7 @@ function OrganizationSystem({
 							? "Waiting for your first connection. This updates as soon as a harness uses its key."
 							: "Connect Claude Code, Codex, or another harness so your work reaches your organization’s memory.",
 					action: "Connect",
-					onAction: () => openDevices(setView),
+					onAction: () => openSettings("devices"),
 				}}
 				waitingForProvider={status.data?.dreaming?.enabled === true && status.data.dreaming.blockedBy === "no_provider"}
 				sources={sources}
@@ -205,7 +200,7 @@ function OrganizationSystem({
 									: harnesses.join(", ") || "No connected harnesses"
 						}
 						count={devices.data ? deviceKeys.length : undefined}
-						onOpen={() => openDevices(setView)}
+						onOpen={() => openSettings("devices")}
 					/>
 				</section>
 				<section className="home-setup-group" aria-labelledby="org-system-agents">
