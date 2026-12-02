@@ -1,8 +1,8 @@
 # signet-dashboard
 
-Web dashboard for Signet. React 19 + Vite + React Router v7 (data router) +
-shadcn/ui + Tailwind v4 + `next-themes`. See issue #948 for the full rewrite
-contract and milestone plan.
+Web dashboard for Signet: React 19, Vite, shadcn/ui, Tailwind v4, and
+`next-themes`. Pages are hash routes handled in `src/lib/view-context.tsx`.
+User documentation lives at https://docs.signetai.sh/dashboard/.
 
 ## Build contract (do not change without updating the daemon + Electron)
 
@@ -24,8 +24,8 @@ contract and milestone plan.
 from the mockup are promoted to named tokens (`--hover-overlay`,
 `--active-overlay`, `--accent-subtle`, `--border-glow`).
 
-Geist / Geist Mono are self-hosted via `@fontsource` so the sandboxed Electron
-renderer works offline.
+Schibsted Grotesk and Geist Mono are self-hosted via `@fontsource` so the
+sandboxed Electron renderer works offline.
 
 ## Graph layout
 
@@ -47,3 +47,22 @@ bun run build:graph-layout  # compile surfaces/app to src/lib/graph-layout.wasm
 bun run typecheck  # tsc --noEmit
 bun run preview    # serve the production build
 ```
+
+`bun run dev` serves the frontend on its own and proxies `/api`, `/health`, and
+`/memory` to `SIGNET_DAEMON_URL`, or `http://127.0.0.1:3850` when it is unset.
+Start a disposable daemon and point `SIGNET_DAEMON_URL` at it when you need
+live data.
+
+## Onboarding preview
+
+```bash
+bun run --cwd surfaces/dashboard dev:onboarding -- --port 5174
+```
+
+Open `http://127.0.0.1:5174/#setup`. This mode never contacts a daemon. It
+shows every supported harness regardless of what is installed, uses demo data,
+and simulates harness connections, configuration saves, model sign-in and
+testing, and the first remember and recall in browser memory. Actions it does
+not simulate fail with an error. Sources can be skipped; file imports are not
+simulated. Reload to reset. Normal `dev` and production builds use the real
+daemon.

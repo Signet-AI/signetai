@@ -253,6 +253,39 @@ and vector retrieval with the legacy graph boost available as an optional
 augmentation. Post-fusion dampening can independently apply gravity, hub, and
 resolution corrections before the final sort.
 
+### How recall ranks candidates
+
+Keyword and vector hits are fused by rank, not raw score. Each list is ordered
+after the `min_score` cut, each hit adds `1 / (60 + position)` for every list
+it appears in, and the sum is scaled by `61 / 2`. A hit first in both lists
+scores 1 and a hit first in one list scores 0.5, so BM25 and cosine magnitudes
+never compete on one scale. Hint, structured, and temporal evidence replace
+the fused score only when they are stronger. A hit found only through hints is
+capped at 0.75, which lets a hint rescue a memory whose words differ from the
+query without outranking direct evidence found by both lists. Source:
+`platform/daemon/src/recall/search/rank-fusion.ts` and
+`platform/daemon/src/recall/graph/structured-evidence.ts`.
+
+In traversal-primary mode the merged order fills a bounded candidate budget,
+and a quarter of that budget is reserved for the top vector hits so a long
+keyword list or graph walk cannot crowd out the best semantic matches before
+reranking.
+
+Candidate IDs from every channel are then authorized against the caller's
+visibility filter before any stage reads content (see `docs/recall.md` in the
+repository). After authorization, recall shapes the evidence: it compares
+channels so graph-only hits don't dominate direct evidence, prefers rows that
+cover more of the query's facets, applies an optional rehearsal boost, reranks
+the top `reranker.topN` candidates (see [Speed up recall](/recall-acceleration/)),
+dampens low-overlap and hub-dominated hits, and lowers memories backed only by
+superseded structured facts. Each of these stages records its time in
+`meta.timings`.
+
+Without the `sqlite-vec` extension, vector search scans the newest canonical
+embeddings, at most 10,000 rows. When eligible rows exceed that window the
+response sets `meta.vectorCompleteness: "recent-window"` and
+`meta.searchedWindow`.
+
 All explicit recall surfaces should use the same daemon recall implementation or
 preserve this evidence-channel contract. Hook recall, HTTP recall, search
 aliases, and MCP memory search share `hybridRecall`. Prompt-submit context is a

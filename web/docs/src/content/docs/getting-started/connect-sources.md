@@ -17,6 +17,9 @@ On **Home**, expand **Sources**, then choose **Connect a source**. The
 under **Import**, and **Obsidian**, **GitHub**, **Notion**, and **Discord** under
 **Connect**.
 
+<img class="theme-light" src="/screenshots/add-source-light.webp" alt="The Add a source dialog with Files selected, showing the file chooser and duplicate policy" width="720" height="674" />
+<img class="theme-dark" src="/screenshots/add-source-dark.webp" alt="The Add a source dialog with Files selected, showing the file chooser and duplicate policy" width="720" height="674" />
+
 ## Connect an external source
 
 1. Select a connector in **Add a source**.
