@@ -38,6 +38,9 @@ test("workspace chrome reuses compiled dashboard CSS, selectable cards and token
 	expect(html).toContain("var(--font-sans)");
 	expect(html).not.toContain("<fieldset");
 	expect(html).not.toContain('type="radio"');
+	expect(html).not.toContain('class="dark"');
+	expect(html).toContain('class="onboarding');
+	expect(html).toContain('viewBox="0 0 462 504"');
 });
 
 test("workspace screen provides local and organization choices without secrets", () => {
@@ -45,7 +48,7 @@ test("workspace screen provides local and organization choices without secrets",
 	expect(html).toContain("Local");
 	expect(html).toContain("Organization");
 	expect(html).toContain("Sign in through your browser");
-	expect(html).not.toContain("localStorage");
+	expect(html.match(/localStorage\.\w+\([^)]*\)/g)).toEqual(["localStorage.getItem('theme')"]);
 	expect(html).not.toContain("accessToken");
 	expect(html).not.toContain("refreshToken");
 	expect(html).not.toContain("—");
