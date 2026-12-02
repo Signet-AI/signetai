@@ -2157,6 +2157,7 @@ async function cleanup() {
 			organizationShutdownError = error instanceof Error ? error : new Error(String(error));
 		}
 	}
+	await captureWorkerStop;
 	daemonMigrationControl.beginDrain();
 	const writerDrain = await daemonMigrationControl.close();
 	if (!writerDrain.closed) logger.warn("daemon", "Workspace writer drain timed out", writerDrain);
@@ -2225,7 +2226,6 @@ async function cleanup() {
 		} catch {}
 		transcriptRecoveryWorkerHandle = null;
 	}
-	await captureWorkerStop;
 	await stopContentCompute();
 	await stopPipelineRuntime();
 
