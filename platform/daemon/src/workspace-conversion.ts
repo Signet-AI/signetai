@@ -139,9 +139,15 @@ function emptyProgress(snapshot: string): ConversionProgress {
 	};
 }
 
-export function conversionView(job: ConversionJob, authMode: string, labeling: LabelingState | null = null) {
+export function conversionView(
+	job: ConversionJob,
+	authMode: string,
+	labeling: LabelingState | null = null,
+	revertAvailable = false,
+) {
 	const phase = job.progress.phase;
 	return {
+		revertAvailable,
 		jobId: job.id,
 		kind: "workspace_conversion",
 		status: job.status,
@@ -172,7 +178,12 @@ export async function conversionStatusView(jobId: string, authMode: string) {
 		classification && (job.progress.phase === "cutover" || job.progress.phase === "labeling")
 			? await labelingState(classification)
 			: null;
-	return conversionView(job, authMode, labeling);
+	const claimant = job.progress.claimantId;
+	const revertAvailable =
+		job.status === "running" || job.progress.phase === "complete"
+			? Boolean(claimant && job.progress.phase !== "prepared" && (await revertWindowOpen(claimant)))
+			: false;
+	return conversionView(job, authMode, labeling, revertAvailable);
 }
 
 export function controlTokenMatches(job: ConversionJob, token: string | undefined): boolean {

@@ -48,7 +48,7 @@ export function ConversionGroup({ reload = () => window.location.assign("/") }: 
 	const status = result?.data?.conversion ?? null;
 	if (result === null || (result.data && !status) || status?.phase === "reverted") return null;
 	if (!status && !solo) return null;
-	if (status && conversionSettled(status) && !solo) return null;
+	if (status && conversionSettled(status) && !status.revertAvailable) return null;
 	if (!status)
 		return (
 			<SettingsGroup title="Personal mode">
@@ -91,10 +91,10 @@ export function ConversionGroup({ reload = () => window.location.assign("/") }: 
 				<span className="settings-row-description">{phaseText(status)}</span>
 			</SettingRow>
 			{!conversionSettled(status) && <LabelingRows status={status} onRetry={() => void retry()} retrying={busy} />}
-			{solo && (
+			{status.revertAvailable && (
 				<SettingRow
 					title="Return to personal mode"
-					desc="Possible while you are the only person in this organization. Private labels are removed and everything captured since converting stays."
+					desc="Possible until someone else joins. Private labels are removed and everything captured since converting stays."
 				>
 					<Button size="compact" variant="outline" disabled={busy} onClick={() => setConfirming(true)}>
 						Return to personal mode

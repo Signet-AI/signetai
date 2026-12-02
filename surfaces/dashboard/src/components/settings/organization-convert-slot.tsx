@@ -37,6 +37,7 @@ export interface ConversionStatus {
 	readonly phase: string;
 	readonly mode: string;
 	readonly modeApplied: boolean;
+	readonly revertAvailable?: boolean;
 	readonly snapshot?: string | null;
 	readonly error: string | null;
 	readonly labeling: {

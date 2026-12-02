@@ -57,7 +57,7 @@ test("an unsupervised daemon converts and reverts in process without a restart",
 		expect(record(cutover.body)).toMatchObject({ modeApplied: true, mode: "team" });
 		expect(await mode(daemon)).toBe("team");
 		const status = await waitConverted(daemon);
-		expect(status).toMatchObject({ modeApplied: true, mode: "team", phase: "complete" });
+		expect(status).toMatchObject({ modeApplied: true, mode: "team", phase: "complete", revertAvailable: true });
 		const alice = await login(daemon, "alice");
 		const features = record(success(await request(daemon.origin, "/api/org/remote-features", alice), "features"));
 		expect(JSON.stringify(features.features)).toContain('{"name":"sources.github","allowed":true}');
