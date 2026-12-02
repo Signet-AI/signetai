@@ -192,6 +192,14 @@ exactly-once API. The daemon skips the write and returns `recorded: false` with
 runtime path (`duplicateRuntimePath`, `claimedBy`) or the session has ended
 (`sessionEnded`), and with `bypassed: true` when the session is bypassed.
 
+`202` with `{ "recorded": true, "captured": "pending" }` means the reply is
+durable in the canonical JSONL transcript but its `session_transcripts`
+projection did not commit, for example because of database write pressure or
+an owner deadline. The turn stays queued and the capture worker completes it in
+order, exactly once, before later turns of the session. The harness does not
+need to retry. A failure before the JSONL append still returns an error and
+records nothing.
+
 **Errors**
 
 - `400`: missing `harness` or `sessionKey`, or a non-string `lastAssistantMessage`.
@@ -256,11 +264,18 @@ automatically, its staged transcript is kept, and `error` starts with
 and `tables: ["capture"]`.
 
 A live prompt or Stop turn that is quarantined, or whose retries are
-exhausted, does not block later turns of its session. The transcript records
-`[signet: turn not captured (capture <id>)]` at its place, and a retried
-capture replaces that line with the turn in the same position. Queued and
-quarantined turns keep their text across restarts until they commit, an
-operator retries them, or the session is deleted.
+exhausted, does not block later turns of its session. The canonical JSONL
+records a gap at its place: a record with `"synthetic": "capture_gap"`, the
+stuck `capture_id`, and the content `[signet: turn not captured (capture <id>)]`.
+A gap is not evidence of what anyone said. It never enters the session
+transcript, search, recall, or Dreaming, and a session-end snapshot from the
+harness replaces it. A retried capture fills the gap in place with the same
+`seq`, also after the session ended; if a later snapshot already holds the turn,
+the retry adds nothing. Queued and quarantined turns keep their text across
+restarts until they commit, an operator retries them, or the session is
+deleted. Stuck turns do not count toward the live-turn limits; a session with
+32 or more of them is reported as `stuckSessions` in `GET /api/status` and
+`GET /api/diagnostics/transcripts`.
 
 ### POST /api/hooks/session-end/uploads
 

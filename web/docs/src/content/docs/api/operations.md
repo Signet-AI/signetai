@@ -230,16 +230,19 @@ Returns `400` for unknown domains.
 ### GET /api/diagnostics/transcripts
 
 Scoped transcript capture diagnostics. Returns durable capture queue counts,
-including `capture.quarantined`, which also makes `ok` false,
-session transcript row age metadata, manifest/artifact counts, pending or failed
+including `capture.quarantined`, which also makes `ok` false, and
+`capture.stuckSessions`, the number of sessions holding 32 or more live turns
+that were not captured (quarantined, dead, or out of retries); new turns of
+those sessions are still recorded. It also returns session transcript row age
+metadata, manifest/artifact counts, pending or failed
 summary counts, missing transcript/summary artifact counts, and transcript audit
 log metadata. Agent-scoped requests do not expose legacy flat audit log counts
 because those filenames are not agent-scoped.
 
 In organization mode the daemon-wide totals are omitted
 (`status: "unavailable"`, `reason: "scoped_totals_omitted"`), but the response
-includes `agentId` and `capture.quarantined` for the selected agent. The count
-covers only captures the caller can read: those whose stored session transcript
+includes `agentId`, `capture.quarantined`, and `capture.stuckSessions` for the
+selected agent. The counts cover only captures the caller can read: those whose stored session transcript
 is in the caller's projects and classifications, plus captures of a session
 with no stored transcript yet in the caller's projects when the caller reads
 every classification. Retry them with the organization operator job
