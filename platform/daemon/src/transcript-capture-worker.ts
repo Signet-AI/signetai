@@ -823,9 +823,9 @@ function nextCaptureSettle(dbAccessor: DbAccessor): {
 export async function waitForPendingPromptCaptures(
 	accessor: DbAccessor,
 	agentId: string,
-	sessions: string | readonly string[],
+	sessionKey: string,
+	clear?: { readonly harness: string; readonly project: string },
 ): Promise<void> {
-	const sessionKeys = typeof sessions === "string" ? [sessions] : sessions;
 	const waitUntil = Date.now() + SESSION_BARRIER_MS - SESSION_BARRIER_FINAL_CHECK_MS;
 	const owner = await getDbOwnerForAccessor(accessor);
 	for (;;) {
@@ -835,7 +835,7 @@ export async function waitForPendingPromptCaptures(
 		try {
 			const pending = await dbOwnerCaptureTransition(
 				owner,
-				{ action: "session-pending", agentId, sessionKeys },
+				{ action: "session-pending", agentId, sessionKey, clear },
 				{
 					operation: "transcript-capture.session-barrier",
 					deadlineMs: final ? SESSION_BARRIER_FINAL_CHECK_MS : remaining,
