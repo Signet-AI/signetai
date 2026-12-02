@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setMode } from "./conversion-support";
 import { OrgDaemon } from "./daemon";
 import { Fixture, device } from "./fixture";
 import { record, request, success, text, until } from "./http";
@@ -82,25 +83,37 @@ test("organization admin sessions cannot execute host commands or inspect execut
 		const configPath = join(daemon.workspace, "agent.yaml");
 		await writeFile(configPath, (await readFile(configPath, "utf8")).replace("mode: team", "mode: local"));
 		await daemon.start();
-		const marker = join(daemon.root, "local-marker");
+		const downgraded = await request(daemon.origin, "/api/secrets/exec", {}, "POST", {
+			command: `touch ${join(daemon.root, "downgrade-marker")}`,
+			secrets: { OPX: "OPX_TEST" },
+		});
+		expect(downgraded.status).toBe(503);
+		expect(await Bun.file(join(daemon.root, "downgrade-marker")).exists()).toBe(false);
+	} finally {
+		await daemon.dispose();
+	}
+	const local = await OrgDaemon.create((created) => setMode(created, "local"));
+	try {
+		success(
+			await request(local.origin, "/api/secrets/OPX_TEST", {}, "POST", { value: "v" }),
+			"create local exec fixture secret",
+		);
+		const marker = join(local.root, "local-marker");
 		const job = success(
-			await request(daemon.origin, "/api/secrets/exec", {}, "POST", {
+			await request(local.origin, "/api/secrets/exec", {}, "POST", {
 				command: `touch ${marker}`,
 				secrets: { OPX: "OPX_TEST" },
 			}),
 			"local execution still accepted",
 		);
 		await until(async () => {
-			const state = success(
-				await request(daemon.origin, `/api/secrets/exec/${text(job.id)}`),
-				"local execution status",
-			);
+			const state = success(await request(local.origin, `/api/secrets/exec/${text(job.id)}`), "local execution status");
 			if (state.status !== "completed") return false;
 			expect(record(state.result).code).toBe(0);
 			return true;
 		}, "local host command completion");
 		expect(await Bun.file(marker).exists()).toBe(true);
 	} finally {
-		await daemon.dispose();
+		await local.dispose();
 	}
 }, 60_000);
