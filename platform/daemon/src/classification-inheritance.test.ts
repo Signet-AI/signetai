@@ -8,6 +8,7 @@ import { txIngestEnvelope, txModifyMemory, txSupersedeMemory } from "./transacti
 import { commitCompletedTranscriptBatchInTx } from "./transcript-import-commit";
 import { upsertMemoryArtifactInTx } from "./memory-lineage";
 import { writeSessionTranscriptRow, commitCompactionSummaryInTx } from "./session-transcripts";
+import { WriteProject } from "./write-project";
 
 test("migration upgrades legacy message compartments and installs message guards", () => {
 	const db = classificationFixture();
@@ -169,7 +170,7 @@ test("A14 pending jobs label new evidence before assignments are materialized", 
 			contentHash: "pending-hash",
 			who: "alice",
 			why: null,
-			project: null,
+			project: WriteProject.fromSource(null),
 			importance: 0.5,
 			type: "fact",
 			tags: null,
@@ -207,7 +208,7 @@ test("canonical memory ingestion inherits a session assignment before publicatio
 			contentHash: "sessionhash",
 			who: "alice",
 			why: null,
-			project: null,
+			project: WriteProject.fromSource(null),
 			importance: 0.5,
 			type: "fact",
 			tags: null,
@@ -344,7 +345,7 @@ test("canonical memory ingestion inherits an already classified agent", () => {
 			contentHash: "new-hash",
 			who: "test",
 			why: null,
-			project: null,
+			project: WriteProject.fromSource(null),
 			importance: 0.5,
 			type: "fact",
 			tags: null,

@@ -15,6 +15,7 @@ import {
 	statement,
 } from "./organization-store";
 import { generateSecret } from "./tokens";
+import { WriteProject } from "../write-project";
 
 let dir = "";
 let app: Hono;
@@ -427,7 +428,7 @@ describe("organization credential boundary", () => {
 				author: { userId, credential: "session:review" },
 				sessionKey: null,
 				harness: "test",
-				project: null,
+				project: WriteProject.fromSource(null),
 				summary: "An attributed summary",
 				summaryId: "review-summary",
 				now: new Date().toISOString(),
@@ -834,7 +835,7 @@ describe("organization credential boundary", () => {
 				contentHash: "hello",
 				who: "user",
 				why: null,
-				project: null,
+				project: WriteProject.fromSource(null),
 				importance: 0.5,
 				type: "fact",
 				tags: null,

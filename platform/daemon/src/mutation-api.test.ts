@@ -7,6 +7,7 @@ import type { Hono } from "hono";
 import { closeDbAccessor, getDbAccessor, initDbAccessor, runWriteTxAsync } from "./db-accessor";
 import { chunkBySentence } from "./routes/utils";
 import { txIngestEnvelope } from "./transactions";
+import { WriteProject } from "./write-project";
 
 let app: Hono;
 let agentsDir = "";
@@ -37,7 +38,7 @@ function seedMemory(args: {
 			contentHash: args.contentHash,
 			who: "test",
 			why: "test",
-			project: "api-test",
+			project: WriteProject.fromSource("api-test"),
 			importance: 0.7,
 			type: args.type ?? "fact",
 			tags: "seed",
@@ -1272,7 +1273,7 @@ memory:
 				contentHash: "hash-episodic",
 				who: "test",
 				why: "test",
-				project: "api-test",
+				project: WriteProject.fromSource("api-test"),
 				importance: 0.7,
 				type: "fact",
 				tags: "seed",
@@ -1322,7 +1323,7 @@ memory:
 				contentHash: "semantic-claim-api-hash",
 				who: "dreaming",
 				why: "test",
-				project: null,
+				project: WriteProject.fromSource(null),
 				importance: 0.9,
 				type: "semantic",
 				tags: "semantic,attribute",

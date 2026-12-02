@@ -12,6 +12,7 @@ import { closeDbAccessor, type DbAccessor, getDbAccessor, initDbAccessor } from 
 import { closeInferenceProviderResolver, initInferenceProviderResolver } from "../llm";
 import { txIngestEnvelope } from "../transactions";
 import { registerReflectionRoutes } from "./reflection-routes";
+import { WriteProject } from "../write-project";
 
 let dir: string;
 let dbAccessor: DbAccessor;
@@ -40,7 +41,7 @@ function seedMemory(agentId: string, content = "Built daily reflections."): stri
 			contentHash: `test-${agentId}-${content}`,
 			who: "tester",
 			why: "test-seed",
-			project: null,
+			project: WriteProject.fromSource(null),
 			importance: 0.5,
 			type: "fact",
 			tags: "test",

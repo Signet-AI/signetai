@@ -19,6 +19,7 @@ import {
 import { markDerivedMemoriesStaleForSourceInTx } from "./derived-memory-provenance";
 import { isActiveEmbeddingConfig, resolveActiveEmbeddingConfig } from "./embedding-index-state";
 import type { EmbeddingConfig } from "./memory-config";
+import { requireWriteProject, type WriteProject } from "./write-project";
 
 export interface IngestEnvelope {
 	author: WriteAuthor;
@@ -28,7 +29,7 @@ export interface IngestEnvelope {
 	contentHash: string;
 	who: string;
 	why: string | null;
-	project: string | null;
+	project: WriteProject;
 	importance: number;
 	type: string;
 	tags: string | null;
@@ -313,7 +314,7 @@ export function txIngestEnvelope(db: WriteDb, mem: IngestEnvelope): string {
 		mem.contentHash,
 		mem.who,
 		mem.why,
-		mem.project,
+		requireWriteProject(mem.project).value,
 		mem.importance,
 		mem.type,
 		mem.tags,

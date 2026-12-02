@@ -11,6 +11,7 @@ import {
 } from "./episodic-sources";
 import { renderDreamingEvidenceMeta } from "./pipeline/dreaming-evidence";
 import { txForgetMemory, txIngestEnvelope, txModifyMemory } from "./transactions";
+import { WriteProject } from "./write-project";
 
 function asWriteDb(db: Database): WriteDb {
 	return db as unknown as WriteDb;
@@ -43,7 +44,7 @@ function insertEpisodicMemory(
 		contentHash: input.contentHash,
 		who: "test",
 		why: "explicit",
-		project: input.project ?? null,
+		project: WriteProject.fromSource(input.project ?? null),
 		importance: 0.6,
 		type: input.type ?? "fact",
 		tags: null,
@@ -410,7 +411,7 @@ describe("episodic-evidence cutover: structured payload persistence", () => {
 			contentHash: "h-struct",
 			who: "test",
 			why: "explicit",
-			project: null,
+			project: WriteProject.fromSource(null),
 			importance: 0.6,
 			type: "fact",
 			tags: null,
@@ -511,7 +512,7 @@ describe("episodic-evidence cutover: structured payload persistence", () => {
 			contentHash: "h-no-graph",
 			who: "test",
 			why: "explicit",
-			project: null,
+			project: WriteProject.fromSource(null),
 			importance: 0.6,
 			type: "fact",
 			tags: null,
@@ -579,7 +580,7 @@ describe("episodic-evidence cutover: live writer classification matches migratio
 			contentHash: "reflection-a-refl-1",
 			who: "agent-b",
 			why: "daily-reflection-answer",
-			project: null,
+			project: WriteProject.fromSource(null),
 			importance: 0.6,
 			type: "reflection",
 			tags: "reflection,answered",
@@ -613,7 +614,7 @@ describe("episodic-evidence cutover: live writer classification matches migratio
 			contentHash: "doc-chunk-1-hash",
 			who: "doc-1",
 			why: "document_ingest",
-			project: null,
+			project: WriteProject.fromSource(null),
 			importance: 0.3,
 			type: "document_chunk",
 			tags: "document:title",
@@ -653,7 +654,7 @@ describe("episodic-evidence cutover: live writer classification matches migratio
 			contentHash: "agg-1-hash",
 			who: "signet",
 			why: "aggregate recall",
-			project: null,
+			project: WriteProject.fromSource(null),
 			importance: 0.75,
 			type: "semantic",
 			tags: "aggregate,recall",

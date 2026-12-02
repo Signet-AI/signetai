@@ -30,6 +30,7 @@ import {
 	type RecallTimings,
 } from "./memory-search";
 import { type IngestEnvelope, insertHistoryEvent, txIngestEnvelope } from "./transactions";
+import type { WriteProject } from "./write-project";
 
 export type AggregateRecallBudget = "small" | "medium" | "large";
 export type AggregateRecallStoppedReason = "complete" | "no_evidence" | "router_unavailable" | "synthesis_failed";
@@ -62,6 +63,7 @@ export interface AggregateInferenceRouter {
 
 interface AggregateRecallDeps {
 	readonly author: WriteAuthor;
+	readonly writeProject: WriteProject | null;
 	readonly hybridRecall?: typeof hybridRecall;
 	readonly router: AggregateInferenceRouter | null;
 	readonly embedFn: EmbedFn;
@@ -413,6 +415,10 @@ function evidenceCanSaveAsAggregate(rows: readonly RecallResult[]): boolean {
 				(isLinkableSourceMemoryRow(row) && row.visibility === "global" && row.scope === null),
 		)
 	);
+}
+
+function evidenceWithinWriteProject(rows: readonly RecallResult[], project: string | null): boolean {
+	return project === null || rows.every((row) => row.project === project);
 }
 
 function aggregateVisibilityForEvidence(rows: readonly RecallResult[]): "global" | "private" {
@@ -909,7 +915,7 @@ export async function aggregateRecall(
 	const budget = normalizeBudget(params.aggregateBudget ?? params.aggregate_budget);
 	const maxQueries = BUDGET_QUERY_LIMITS[budget];
 	const recall = deps.hybridRecall ?? hybridRecall;
-	const saveAggregate = params.saveAggregate !== false && params.save_aggregate !== false;
+	const writeProject = params.saveAggregate !== false && params.save_aggregate !== false ? deps.writeProject : null;
 	const log = deps.logger ?? logger;
 	const ingestEnvelope = deps.ingestEnvelope ?? txIngestEnvelope;
 	const timings = createAggregateTimingCollector();
@@ -1037,13 +1043,18 @@ export async function aggregateRecall(
 	}
 
 	const agentId = recallAgentId(params);
-	const project = sourceProject(params);
+	const project = writeProject ? writeProject.value : sourceProject(params);
 	const key = aggregateKey({ agentId, project, query: params.query, budget, sourceMemoryIds: evidenceIds });
 
 	let row: RecallResult | null;
 	let deduped = false;
 	let saved = false;
-	if (saveAggregate && evidenceCanSaveAsAggregate(evidence) && aggregateAnswerCanBeSaved(answer)) {
+	if (
+		writeProject &&
+		evidenceCanSaveAsAggregate(evidence) &&
+		evidenceWithinWriteProject(evidence, project) &&
+		aggregateAnswerCanBeSaved(answer)
+	) {
 		const normalized = normalizeAndHashContent(answer);
 		row = await timings.timeAsync(
 			"aggregate_save",
@@ -1085,7 +1096,7 @@ export async function aggregateRecall(
 							contentHash: normalized.contentHash,
 							who: "signet",
 							why: "aggregate recall",
-							project,
+							project: writeProject,
 							importance: 0.75,
 							type: "semantic",
 							tags: "aggregate,recall",

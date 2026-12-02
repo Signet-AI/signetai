@@ -11,6 +11,7 @@ import { createIdentityMiddleware } from "./identity-middleware";
 import { ensureSetupToken, organizationQuery, statement } from "./organization-store";
 import { generateSecret } from "./tokens";
 import { PERMISSIONS, type Permission } from "./types";
+import { WriteProject } from "../write-project";
 
 let dir = "";
 let app: Hono;
@@ -3335,7 +3336,7 @@ describe("organization HTTP flows", () => {
 					contentHash: memoryId,
 					who: "fixture",
 					why: null,
-					project: null,
+					project: WriteProject.fromSource(null),
 					importance: 0.5,
 					type: "fact",
 					tags: null,
@@ -3515,7 +3516,7 @@ describe("organization HTTP flows", () => {
 						contentHash: memoryId,
 						who: "fixture",
 						why: null,
-						project: null,
+						project: WriteProject.fromSource(null),
 						importance: 0.5,
 						type: "fact",
 						tags: null,

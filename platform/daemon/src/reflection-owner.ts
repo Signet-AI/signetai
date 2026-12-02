@@ -11,6 +11,7 @@ import { citedEvidenceReadScopeSql } from "./diagnostics";
 import { prepareTypedStatement } from "./db-accessor";
 import { type CitationEvidence, evidenceCompartmentInTx, recordEvidenceCitationsInTx } from "./db-helpers";
 import { txIngestEnvelope } from "./transactions";
+import { WriteProject } from "./write-project";
 
 export interface ReflectionRow {
 	id: string;
@@ -220,7 +221,7 @@ export function txAnswerReflection(db: WriteDb, input: ReflectionAnswerInput): b
 		contentHash: `reflection-a-${input.id}`,
 		who: input.agentId,
 		why: "daily-reflection-answer",
-		project: null,
+		project: WriteProject.fromSource(null),
 		importance: 0.6,
 		type: "reflection",
 		tags: "reflection,answered",

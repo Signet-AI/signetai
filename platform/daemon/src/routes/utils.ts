@@ -32,6 +32,7 @@ import {
 import { hasSession } from "../session-tracker";
 import { readStoredSessionScopesAsync, type StoredSessionScope, storedSessionScopeKey } from "../session-transcripts";
 import { sessionProjectContains } from "../session-project";
+import { WriteProject } from "../write-project";
 import { authConfig } from "./state";
 
 export interface EmbeddingStatus {
@@ -320,12 +321,13 @@ export function resolveScopedProject(
 export function resolveWriteProject(
 	c: Context,
 	requestedProject: string | undefined,
-): { project: string | undefined; error?: string } {
+): { readonly project: WriteProject; readonly error?: undefined } | { readonly error: string } {
 	const bound = c.get("organization") ? (c.get("principal")?.allowedProjects ?? null) : null;
-	if (bound === null || requestedProject !== undefined) return resolveScopedProject(c, requestedProject);
-	const only = bound.length === 1 ? bound[0] : undefined;
-	if (only === undefined) return { project: undefined, error: "project is required for this credential" };
-	return resolveScopedProject(c, only);
+	const only = bound?.length === 1 ? bound[0] : undefined;
+	if (bound !== null && requestedProject === undefined && only === undefined)
+		return { error: "project is required for this credential" };
+	const scoped = resolveScopedProject(c, requestedProject ?? only);
+	return scoped.error ? { error: scoped.error } : { project: WriteProject.fromPrincipal(scoped.project) };
 }
 
 export type SessionAuthorization =
@@ -386,9 +388,10 @@ export async function validateSessionControl(
 		if (limited && !stored && !live && hasSession(key, agentId))
 			return { ok: false, error: `${options.context} project cannot be verified` };
 		const assigned = live ? resolveScopedProject(c, options.project) : resolveWriteProject(c, options.project);
-		if (assigned.error) return { ok: false, error: assigned.error };
-		if (limited && assigned.project === undefined) return { ok: false, error: "project_not_permitted" };
-		return { ok: true, project: assigned.project };
+		if (assigned.error !== undefined) return { ok: false, error: assigned.error };
+		const project = assigned.project instanceof WriteProject ? (assigned.project.value ?? undefined) : assigned.project;
+		if (limited && project === undefined) return { ok: false, error: "project_not_permitted" };
+		return { ok: true, project };
 	}
 	if (options.project !== undefined && !sessionProjectContains(access.bound, options.project)) return mismatch;
 	return { ok: true, project: access.bound };

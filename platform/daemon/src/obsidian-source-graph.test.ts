@@ -12,6 +12,7 @@ import {
 } from "./obsidian-source-graph";
 import { indexExternalMemoryArtifact } from "./memory-lineage";
 import { txIngestEnvelope } from "./transactions";
+import { WriteProject } from "./write-project";
 
 describe("Obsidian source graph structure", () => {
 	let dir = "";
@@ -397,7 +398,7 @@ describe("Obsidian source graph structure", () => {
 				contentHash: "semantic-attribute:removed-dreaming-claim",
 				who: "dreaming",
 				why: "Derived semantic attribute",
-				project: null,
+				project: WriteProject.fromSource(null),
 				importance: 0.5,
 				type: "semantic",
 				tags: "semantic,attribute",

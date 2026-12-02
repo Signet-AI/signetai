@@ -153,6 +153,7 @@ import {
 	readOptionalJsonObject,
 	resolveScopedAgentId,
 	resolveScopedProject,
+	resolveWriteProject,
 	shouldEnforceAuthScope,
 	toRecord,
 	authorizeSessionRead,
@@ -1380,6 +1381,10 @@ function registerRecall(app: Hono): void {
 				const requestedProject = parseOptionalString(body.project);
 				const scopedP = resolveScopedProject(c, requestedProject);
 				if (scopedP.error) return c.json({ error: scopedP.error }, 403);
+				const aggregateWrite = aggregateSaveRequested
+					? resolveWriteProject(c, requestedProject ?? recallBinding.project)
+					: null;
+				if (aggregateWrite?.error !== undefined) return c.json({ error: aggregateWrite.error }, 403);
 				recordRecallAttempt(recallSurface);
 				recallAttempted = true;
 				const project = scopedP.project ?? requestedProject;
@@ -1422,6 +1427,7 @@ function registerRecall(app: Hono): void {
 					body.aggregate === true
 						? await aggregateRecall(params, cfg, {
 								author: c.get("author"),
+								writeProject: aggregateWrite?.project ?? null,
 								router: getInferenceRouterOrNull(),
 								embedFn,
 							})
@@ -1597,11 +1603,11 @@ function registerCompactionComplete(app: Hono): void {
 					)
 				: undefined;
 			const requestedProject = transcriptRow?.project ?? compactionBinding.project;
-			const scopedProject = resolveScopedProject(c, requestedProject);
-			if (scopedProject.error) {
+			const scopedProject = resolveWriteProject(c, requestedProject ?? undefined);
+			if (scopedProject.error !== undefined) {
 				return c.json({ error: scopedProject.error }, 403);
 			}
-			const project = scopedProject.project ?? null;
+			const project = scopedProject.project.value;
 			const cwd = parseOptionalString(body.cwd);
 
 			const sessionId = body.sessionKey ?? `compaction:${now}`;
@@ -1618,7 +1624,7 @@ function registerCompactionComplete(app: Hono): void {
 					agentId,
 					sessionKey: body.sessionKey ?? null,
 					harness: body.harness,
-					project,
+					project: scopedProject.project,
 					summary,
 					summaryId,
 					now,

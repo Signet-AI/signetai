@@ -24,6 +24,7 @@ import { canonicalTranscriptPath } from "./transcript-jsonl";
 import { writeSummaryArtifact } from "./memory-lineage";
 import { normalizeSessionTranscript } from "./transcript-normalization";
 import { redactTranscriptFileBatch } from "./session-transcript-files";
+import { WriteProject } from "./write-project";
 
 let root = "";
 beforeEach(() => {
@@ -549,7 +550,7 @@ test("compaction summaries isolate agents sharing a key and timestamp", async ()
 				agentId,
 				sessionKey: "shared-compaction",
 				harness: "codex",
-				project: null,
+				project: WriteProject.fromSource(null),
 				summary: agentId,
 				summaryId: `memory-${agentId}`,
 				now,
