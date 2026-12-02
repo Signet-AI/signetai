@@ -55,10 +55,9 @@ describe("DaemonManager dual-mode regressions (#606 / PR #615)", () => {
 		mock.restore();
 	});
 	test("spawnBundled passes synchronous fd, not lazy WriteStream (regression for #606 fd race)", async () => {
-		let fetchCallCount = 0;
+		let spawned = false;
 		globalThis.fetch = async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
-			fetchCallCount += 1;
-			if (fetchCallCount <= 1) throw new Error("ECONNREFUSED");
+			if (!spawned) throw new Error("ECONNREFUSED");
 			return healthyFetchResponse();
 		};
 		const fs = await import("node:fs");
@@ -77,7 +76,10 @@ describe("DaemonManager dual-mode regressions (#606 / PR #615)", () => {
 		spyOn(fs, "mkdirSync").mockReturnValue(undefined);
 		const cp = await import("node:child_process");
 		const fakeChild = makeFakeChild();
-		const spawnSpy = spyOn(cp, "spawn").mockReturnValue(fakeChild);
+		const spawnSpy = spyOn(cp, "spawn").mockImplementation(() => {
+			spawned = true;
+			return fakeChild;
+		});
 		const manager = makeDaemonManager("/tmp/signet-workspace");
 		await manager.ensureStarted();
 		expect(spawnSpy).toHaveBeenCalledTimes(1);
@@ -99,10 +101,9 @@ describe("DaemonManager dual-mode regressions (#606 / PR #615)", () => {
 		openSyncSpy.mockRestore();
 	});
 	test("spawnBundled writes daemon logs under runtime/ on a v2 workspace", async () => {
-		let fetchCallCount = 0;
+		let spawned = false;
 		globalThis.fetch = async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
-			fetchCallCount += 1;
-			if (fetchCallCount <= 1) throw new Error("ECONNREFUSED");
+			if (!spawned) throw new Error("ECONNREFUSED");
 			return healthyFetchResponse();
 		};
 		const fs = await import("node:fs");
@@ -123,7 +124,10 @@ describe("DaemonManager dual-mode regressions (#606 / PR #615)", () => {
 			return undefined;
 		}) as typeof fs.mkdirSync);
 		const cp = await import("node:child_process");
-		spyOn(cp, "spawn").mockReturnValue(makeFakeChild());
+		spyOn(cp, "spawn").mockImplementation(() => {
+			spawned = true;
+			return makeFakeChild();
+		});
 		const manager = makeDaemonManager("/tmp/signet-workspace");
 		await manager.ensureStarted();
 
@@ -144,11 +148,40 @@ describe("DaemonManager dual-mode regressions (#606 / PR #615)", () => {
 		expect(manager.daemonMode).toBe("attached");
 		expect(status.runtime).toBe("bun-js");
 	});
+	test("ensureStarted attaches to a migrating daemon without spawning and waits for readiness", async () => {
+		const migrating = {
+			status: "migrating",
+			pid: 42,
+			agentsDir: "/tmp/signet-workspace",
+			db: false,
+			dbOwner: { migration: { version: 191, name: "hook-finalization", completedOperations: 0 } },
+		};
+		let readinessChecks = 0;
+		globalThis.fetch = async (input: RequestInfo | URL): Promise<Response> => {
+			const path = new URL(String(input)).pathname;
+			if (path === "/health") {
+				readinessChecks += 1;
+				if (readinessChecks > 3) return Response.json({ ...HEALTHY_PAYLOAD, status: "healthy", db: true });
+				return Response.json(migrating, { status: 503 });
+			}
+			migrating.dbOwner.migration.completedOperations += 1;
+			return Response.json(migrating);
+		};
+		const cp = await import("node:child_process");
+		const spawnSpy = spyOn(cp, "spawn");
+		const manager = makeDaemonManager("/tmp/signet-workspace");
+		expect(await manager.status()).toMatchObject({ running: true, ready: false, phase: "migrating" });
+		const phases: string[] = [];
+		const status = await manager.ensureStarted({ onPhase: (state) => phases.push(state.phase) });
+		expect(spawnSpy).not.toHaveBeenCalled();
+		expect(phases).toContain("migrating");
+		expect(status).toMatchObject({ running: true, ready: true, phase: "ready", mode: "attached", owned: false });
+	});
+
 	test("ensureStarted spawns bundled when probe fails", async () => {
-		let fetchCallCount = 0;
+		let spawned = false;
 		globalThis.fetch = async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
-			fetchCallCount += 1;
-			if (fetchCallCount <= 1) throw new Error("ECONNREFUSED");
+			if (!spawned) throw new Error("ECONNREFUSED");
 			return healthyFetchResponse();
 		};
 
@@ -159,7 +192,10 @@ describe("DaemonManager dual-mode regressions (#606 / PR #615)", () => {
 
 		const cp = await import("node:child_process");
 		const fakeChild = makeFakeChild();
-		const spawnSpy = spyOn(cp, "spawn").mockReturnValue(fakeChild);
+		const spawnSpy = spyOn(cp, "spawn").mockImplementation(() => {
+			spawned = true;
+			return fakeChild;
+		});
 		const manager = makeDaemonManager("/tmp/signet-workspace");
 		const status = await manager.ensureStarted();
 		expect(spawnSpy).toHaveBeenCalledTimes(1);

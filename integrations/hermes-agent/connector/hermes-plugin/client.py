@@ -186,10 +186,20 @@ class SignetClient:
     def _delete(self, path, *, timeout=_TIMEOUT_SECS, extra_headers=None):
         return self._call("DELETE", path, timeout=timeout, extra_headers=extra_headers)
 
+    def daemon_state(self) -> str:
+        """Return ready, starting, migrating, or down from the public readiness and liveness probes."""
+        if self.request_result("GET", "/health", timeout=2).get("ok"):
+            return "ready"
+        live = self.request_result("GET", "/health/live", timeout=2)
+        if not live.get("ok"):
+            return "down"
+        data = live.get("data")
+        status = data.get("status") if isinstance(data, dict) else None
+        return "migrating" if status == "migrating" else "starting"
+
     def is_available(self) -> bool:
-        """Check if the Signet daemon is reachable. No credentials needed."""
-        result = self._get("/health", timeout=2)
-        return result is not None
+        """Check if the Signet daemon process is alive. No credentials needed."""
+        return self.daemon_state() != "down"
 
     def session_start(
         self,

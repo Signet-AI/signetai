@@ -44,6 +44,8 @@ export interface CanonicalTranscriptRecord {
 	readonly source_format: TranscriptSourceFormat;
 	readonly source_path?: string;
 	readonly source_sha256: string;
+	readonly synthetic?: "capture_gap";
+	readonly capture_id?: string;
 }
 
 export interface TranscriptSessionKeyClassification {
@@ -111,6 +113,7 @@ type SessionIdentityFields = Pick<CanonicalTranscriptRecord, "agent_id" | "harne
 
 interface SessionSeqEntry extends SessionIdentityFields {
 	readonly lastSeq: number;
+	readonly lastCapturedAt: string;
 }
 
 interface SessionSeqIndex {
@@ -340,7 +343,12 @@ function recordId(record: Omit<CanonicalTranscriptRecord, "id">): string {
 	).slice(0, 32);
 }
 
-function makeRecord(input: TranscriptIdentity, turn: TranscriptTurn, seq: number): CanonicalTranscriptRecord | null {
+function makeRecord(
+	input: TranscriptIdentity,
+	turn: TranscriptTurn,
+	seq: number,
+	gapCaptureId?: string,
+): CanonicalTranscriptRecord | null {
 	const content = cleanTurnContent(turn.content);
 	if (content.length === 0) return null;
 	const withoutId = {
@@ -357,6 +365,7 @@ function makeRecord(input: TranscriptIdentity, turn: TranscriptTurn, seq: number
 		source_format: input.sourceFormat,
 		...(input.sourcePath ? { source_path: input.sourcePath } : {}),
 		source_sha256: sha256(content),
+		...(gapCaptureId ? { synthetic: "capture_gap" as const, capture_id: gapCaptureId } : {}),
 	};
 	return { ...withoutId, id: recordId(withoutId) };
 }
@@ -653,13 +662,15 @@ function fileSignature(path: string): { readonly ino: number; readonly size: num
 
 function recordSessionSeq(entries: Map<string, SessionSeqEntry>, record: CanonicalTranscriptRecord): void {
 	const key = recordSeqCacheKey(record);
-	const previous = entries.get(key)?.lastSeq ?? 0;
+	const previous = entries.get(key);
+	const capturedAt = typeof record.captured_at === "string" ? record.captured_at : "";
 	entries.set(key, {
 		agent_id: record.agent_id,
 		harness: record.harness,
 		session_key: record.session_key,
 		session_id: record.session_id,
-		lastSeq: Math.max(previous, record.seq),
+		lastSeq: Math.max(previous?.lastSeq ?? 0, record.seq),
+		lastCapturedAt: previous && previous.lastCapturedAt > capturedAt ? previous.lastCapturedAt : capturedAt,
 	});
 }
 
@@ -713,12 +724,31 @@ async function appendIndexedRecords(
 	if (signature) sessionSeqIndexes.set(path, { ...signature, entries });
 }
 
+function sameSessionKey(record: SessionIdentityFields, input: TranscriptIdentity): boolean {
+	const sessionKey = input.sessionKey?.trim() || null;
+	return (
+		sessionKey !== null &&
+		record.session_key === sessionKey &&
+		record.agent_id === (input.agentId.trim() || "default") &&
+		record.harness === sanitizeHarnessPath(input.harness)
+	);
+}
+
 function lastSessionSeq(entries: ReadonlyMap<string, SessionSeqEntry>, input: TranscriptIdentity): number {
 	let last = entries.get(sessionSeqCacheKey(input))?.lastSeq ?? 0;
 	for (const entry of entries.values()) {
-		if (sameSession(entry, input)) last = Math.max(last, entry.lastSeq);
+		if (sameSession(entry, input) || sameSessionKey(entry, input)) last = Math.max(last, entry.lastSeq);
 	}
 	return last;
+}
+
+function latestSessionCapture(entries: ReadonlyMap<string, SessionSeqEntry>, input: TranscriptIdentity): string {
+	let latest = "";
+	for (const entry of entries.values()) {
+		if ((sameSession(entry, input) || sameSessionKey(entry, input)) && entry.lastCapturedAt > latest)
+			latest = entry.lastCapturedAt;
+	}
+	return latest;
 }
 
 function hasTrailingTurns(
@@ -808,9 +838,12 @@ export async function readCanonicalTranscriptSessionKeys(input: {
 }
 
 export function canonicalSessionText(
-	records: ReadonlyArray<Pick<CanonicalTranscriptRecord, "role" | "content">>,
+	records: ReadonlyArray<Pick<CanonicalTranscriptRecord, "role" | "content" | "synthetic">>,
 ): string {
-	return records.map((record) => `${ROLE_PREFIX[record.role]}${record.content}`).join("\n");
+	return records
+		.filter((record) => record.synthetic === undefined)
+		.map((record) => `${ROLE_PREFIX[record.role]}${record.content}`)
+		.join("\n");
 }
 
 const ROLE_PREFIX: Readonly<Record<TranscriptRole, string>> = {
@@ -844,6 +877,7 @@ async function partitionSessionLines(
 				isTranscriptRole(parsed.role) &&
 				sameSession(parsed as CanonicalTranscriptRecord, input)
 			) {
+				if (parsed.synthetic !== undefined) continue;
 				existingSessionTurns.push({
 					role: parsed.role,
 					content: cleanTurnContent(parsed.content),
@@ -976,18 +1010,86 @@ export function writeCanonicalTranscriptSnapshot(
 }
 
 export interface CanonicalTurnGap {
+	readonly id: string;
 	readonly marker: string;
 	readonly capturedAt: string;
 	readonly turns: readonly TranscriptTurn[];
 }
 
-async function fillGapRecords(
+type GapResolution = "filled" | "superseded" | "missing";
+
+export interface SessionTextRebuild {
+	readonly from: string;
+	readonly to: string;
+}
+
+async function scanGapPosition(
 	path: string,
 	input: TranscriptIdentity,
 	marker: string,
 	turns: readonly TranscriptTurn[],
-): Promise<boolean> {
-	if (!existsSync(path)) return false;
+	after: string | undefined,
+): Promise<{ readonly marker: boolean; readonly presentLater: boolean; readonly rebuild: SessionTextRebuild }> {
+	let found = false;
+	const later: CanonicalTranscriptRecord[] = [];
+	const sequence: (Pick<CanonicalTranscriptRecord, "role" | "content"> | null)[] = [];
+	const lines = createInterface({
+		input: createReadStream(path, { encoding: "utf8" }),
+		crlfDelay: Number.POSITIVE_INFINITY,
+	});
+	try {
+		for await (const line of lines) {
+			if (line.trim().length === 0) continue;
+			const record = parseRecords(line)[0];
+			if (!record || !(sameSession(record, input) || sameSessionKey(record, input))) continue;
+			if (record.content === marker) {
+				found = true;
+				sequence.push(null);
+				continue;
+			}
+			if (record.synthetic !== undefined) continue;
+			sequence.push(record);
+			if (after !== undefined && record.captured_at > after) later.push(record);
+		}
+	} finally {
+		lines.close();
+	}
+	const presentLater =
+		turns.length > 0 &&
+		later.some((_, start) =>
+			turns.every(
+				(turn, index) =>
+					later[start + index]?.role === turn.role && later[start + index]?.content === cleanTurnContent(turn.content),
+			),
+		);
+	let filled = 0;
+	const rebuilt = sequence.flatMap((record) => {
+		if (record) return [record];
+		if (presentLater) return [];
+		const turn = turns[filled++];
+		return turn ? [{ role: turn.role, content: cleanTurnContent(turn.content) }] : [];
+	});
+	return {
+		marker: found,
+		presentLater,
+		rebuild: {
+			from: canonicalSessionText(sequence.filter((record) => record !== null)),
+			to: canonicalSessionText(rebuilt),
+		},
+	};
+}
+
+async function resolveGapRecords(
+	path: string,
+	input: TranscriptIdentity & { readonly replay?: boolean },
+	marker: string,
+	turns: readonly TranscriptTurn[],
+): Promise<{ readonly outcome: GapResolution; readonly rebuild?: SessionTextRebuild }> {
+	if (!existsSync(path)) return { outcome: "missing" };
+	const position = await scanGapPosition(path, input, marker, turns, input.replay ? input.capturedAt : undefined);
+	if (position.presentLater && !position.marker) return { outcome: "superseded" };
+	if (!position.marker) return { outcome: "missing" };
+	const drop = position.presentLater;
 	const tmpPath = `${path}.fill-tmp`;
 	const handle = await open(tmpPath, "w");
 	let closed = false;
@@ -1009,10 +1111,15 @@ async function fillGapRecords(
 			for await (const line of lines) {
 				if (line.trim().length === 0) continue;
 				const record = parseRecords(line)[0];
-				const turn =
-					record && filled < turns.length && record.content === marker && sameSession(record, input)
-						? turns[filled]
-						: undefined;
+				const gap =
+					record !== undefined &&
+					record.content === marker &&
+					(sameSession(record, input) || sameSessionKey(record, input));
+				if (gap && drop) {
+					filled++;
+					continue;
+				}
+				const turn = gap && filled < turns.length ? turns[filled] : undefined;
 				const next = record && turn ? makeRecord({ ...input, capturedAt: record.captured_at }, turn, record.seq) : null;
 				if (record && turn && !next) throw new Error("Live turn gap cannot be filled with an empty turn");
 				if (next) filled++;
@@ -1021,8 +1128,8 @@ async function fillGapRecords(
 		} finally {
 			lines.close();
 		}
-		if (filled === 0) return false;
-		if (filled !== turns.length) throw new Error("Live turn gap does not match the turns that fill it");
+		if (filled === 0) return { outcome: "missing" };
+		if (!drop && filled !== turns.length) throw new Error("Live turn gap does not match the turns that fill it");
 		await handle.write(pending);
 		await handle.sync();
 		await handle.close();
@@ -1030,28 +1137,41 @@ async function fillGapRecords(
 		await rename(tmpPath, path);
 		renamed = true;
 		sessionSeqIndexes.delete(path);
-		return true;
+		return drop ? { outcome: "superseded" } : { outcome: "filled", rebuild: position.rebuild };
 	} finally {
 		if (!closed) await handle.close();
 		if (!renamed) await rm(tmpPath, { force: true });
 	}
 }
 
-export function appendCanonicalTranscriptTurns(
+export type CanonicalLiveTurnAppend = "appended" | "filled" | "superseded" | "unchanged";
+
+export async function appendCanonicalTranscriptTurns(
+	input: Parameters<typeof appendCanonicalLiveTurns>[0],
+	options?: { readonly timeoutMs?: number; readonly lockHeld?: boolean },
+): Promise<boolean> {
+	const { outcome } = await appendCanonicalLiveTurns(input, options);
+	return outcome === "appended" || outcome === "filled";
+}
+
+export function appendCanonicalLiveTurns(
 	input: TranscriptIdentity & {
 		readonly turns: readonly TranscriptTurn[];
 		readonly exact?: boolean;
+		readonly replay?: boolean;
 		readonly gaps?: readonly CanonicalTurnGap[];
 		readonly gapMarker?: string;
-		readonly fillGap?: boolean;
 	},
 	options?: { readonly timeoutMs?: number; readonly lockHeld?: boolean },
-): Promise<boolean> {
+): Promise<{ readonly outcome: CanonicalLiveTurnAppend; readonly rebuild?: SessionTextRebuild }> {
 	const turns = input.turns.filter((turn) => cleanTurnContent(turn.content).length > 0);
-	if (turns.length === 0) return Promise.resolve(false);
+	if (turns.length === 0) return Promise.resolve({ outcome: "unchanged" });
 	if (input.exact && !input.capturedAt) throw new Error("Exact live turn replay requires a capture time");
 	const path = canonicalTranscriptPath(input.basePath, input.harness);
-	const write = async (): Promise<boolean> => {
+	const write = async (): Promise<{
+		readonly outcome: CanonicalLiveTurnAppend;
+		readonly rebuild?: SessionTextRebuild;
+	}> => {
 		const tail = readTailRecords(
 			path,
 			tailScanBytes([
@@ -1060,11 +1180,20 @@ export function appendCanonicalTranscriptTurns(
 			]),
 		);
 		const session = tail.filter((record) => sameSession(record, input));
+		const entries = await loadSessionSeqIndex(path);
+		const outOfOrder =
+			input.replay === true &&
+			input.capturedAt !== undefined &&
+			latestSessionCapture(entries, input) > input.capturedAt &&
+			!hasTrailingTurns(tail, input, turns, input.exact === true);
 		const marker = input.gapMarker;
-		if (marker && (input.fillGap || session.some((record) => record.content === marker))) {
-			const filled = await fillGapRecords(path, input, marker, turns);
-			await syncPath(dirname(path));
-			return filled;
+		if (marker && (outOfOrder || session.some((record) => record.content === marker))) {
+			const resolved = await resolveGapRecords(path, input, marker, turns);
+			if (resolved.outcome !== "missing") {
+				await syncPath(dirname(path));
+				return { outcome: resolved.outcome, rebuild: resolved.rebuild };
+			}
+			if (!outOfOrder) return { outcome: "unchanged" };
 		}
 		const gaps = (input.gaps ?? []).filter(
 			(gap) =>
@@ -1077,21 +1206,21 @@ export function appendCanonicalTranscriptTurns(
 		);
 		const appended = !hasTrailingTurns(tail, input, turns, input.exact === true);
 		if (gaps.length > 0 || appended) {
-			const entries = await loadSessionSeqIndex(path);
-			let seq = lastSessionSeq(entries, input);
+			const current = await loadSessionSeqIndex(path);
+			let seq = lastSessionSeq(current, input);
 			const next = [
 				...gaps.flatMap((gap) =>
 					gap.turns.map((turn) =>
-						makeRecord({ ...input, capturedAt: gap.capturedAt }, { ...turn, content: gap.marker }, ++seq),
+						makeRecord({ ...input, capturedAt: gap.capturedAt }, { ...turn, content: gap.marker }, ++seq, gap.id),
 					),
 				),
 				...(appended ? turns.map((turn) => makeRecord(input, turn, ++seq)) : []),
 			].filter((record): record is CanonicalTranscriptRecord => record !== null);
-			await appendIndexedRecords(path, entries, next);
+			await appendIndexedRecords(path, current, next);
 		}
 		await syncPath(path);
 		await syncPath(dirname(path));
-		return appended;
+		return { outcome: appended ? "appended" : "unchanged" };
 	};
 	return withTranscriptFileLock(path, write, options);
 }

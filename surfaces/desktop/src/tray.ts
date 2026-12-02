@@ -153,7 +153,9 @@ export class DesktopTray {
 				? `Signet v${update.version ?? "unknown"} — Running${modeLabel}`
 				: update.kind === "error"
 					? `Signet — Error: ${update.message ?? "unknown"}`
-					: "Signet — Stopped",
+					: update.kind === "starting"
+						? `Signet — ${update.message ?? "Daemon starting"}`
+						: "Signet — Stopped",
 		);
 		if (process.platform === "darwin") {
 			this.#tray.setTitle(
@@ -177,8 +179,13 @@ export class DesktopTray {
 						{ label: `Health: ${update.health_status ?? "unknown"}`, enabled: false },
 						...(this.#signedOut ? [{ label: "Signed out: run signet login on this machine", enabled: false }] : []),
 					]
-				: update.kind === "error"
-					? [{ label: update.message ?? "Daemon error", enabled: false }]
+				: update.kind === "error" || update.kind === "starting"
+					? [
+							{
+								label: update.message ?? (update.kind === "error" ? "Daemon error" : "Daemon starting"),
+								enabled: false,
+							},
+						]
 					: [{ label: "Daemon stopped", enabled: false }]),
 			{ type: "separator" },
 			{ label: "Open Dashboard", click: this.#openDashboard },
@@ -188,7 +195,11 @@ export class DesktopTray {
 			{ type: "separator" },
 			{ label: "Recent Memories", submenu: recentMenu(this.#snapshot?.recentMemories ?? []) },
 			{ type: "separator" },
-			{ label: "Start Daemon", enabled: !running, click: () => void this.#daemon.start().then(() => this.poll()) },
+			{
+				label: "Start Daemon",
+				enabled: !running && update.kind !== "starting",
+				click: () => void this.#daemon.start().then(() => this.poll()),
+			},
 			{
 				label: "Restart Daemon",
 				enabled: ownsBundled,
@@ -202,11 +213,14 @@ export class DesktopTray {
 	}
 
 	async #state(): Promise<DaemonState> {
-		const health = await this.#daemon.probe();
-		if (!health) {
+		const status = await this.#daemon.status();
+		if (!status.ready) {
 			this.#snapshot = null;
-			return { kind: "stopped" };
+			return status.running
+				? { kind: "starting", message: `Daemon ${status.phaseDetail ?? status.phase}` }
+				: { kind: "stopped" };
 		}
+		const health = { version: status.version ?? "unknown", pid: status.pid ?? 0, uptime: status.uptime ?? 0 };
 
 		const { access, memories, diagnostics, embeddings } = await readTray(this.#daemon.baseUrl, this.credential);
 		this.#signedOut = access.kind === "signed-out";

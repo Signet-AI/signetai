@@ -1,7 +1,8 @@
 import { withSessionArtifactLease, SessionArtifactLeaseTimeoutError } from "./session-artifact-lease";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { resolveDefaultBasePath } from "@signet/core";
+import { attemptAsync, resolveDefaultBasePath } from "@signet/core";
+import { logger } from "./logger";
 import {
 	rememberTranscriptLifecycleSequence,
 	withTranscriptLifecycleIntents,
@@ -23,6 +24,7 @@ import { computeContent } from "./content-compute-client";
 import { bypassSession, unbypassSession } from "./session-tracker";
 import type { writeTranscriptAudit } from "./transcript-audit";
 import {
+	appendCanonicalLiveTurns,
 	appendCanonicalTranscriptTurns,
 	type writeCanonicalTranscriptSnapshot,
 	appendCanonicalTranscriptSnapshotIfMissing,
@@ -207,6 +209,21 @@ export class TranscriptCapturePendingError extends Error {
 	}
 }
 
+export class TranscriptCaptureDeferredError extends Error {
+	readonly captured = "pending";
+	readonly jobId: string;
+	constructor(jobId: string, cause: unknown) {
+		super(
+			`Live turn ${jobId} is durable in the canonical transcript; its projection is queued for the capture worker`,
+			{
+				cause,
+			},
+		);
+		this.name = "TranscriptCaptureDeferredError";
+		this.jobId = jobId;
+	}
+}
+
 interface CaptureOptions {
 	readonly signal?: AbortSignal;
 }
@@ -353,6 +370,7 @@ async function commitLiveTurns(
 	const sessionKey = capture.input.sessionKey;
 	if (!sessionKey) throw new Error("Live capture projection requires a session");
 	const owner = await getDbOwnerForAccessor(accessor);
+	let appended = false;
 	try {
 		const plan = await dbOwnerPlanLiveTurn(
 			owner,
@@ -361,17 +379,19 @@ async function commitLiveTurns(
 		);
 		if (plan.waiting && projection.commit)
 			throw new TranscriptCapturePendingError("An earlier live turn of this session is still queued");
-		const changed = await appendCanonicalTranscriptTurns(
+		const { outcome, rebuild } = await appendCanonicalLiveTurns(
 			{
 				...capture.input,
+				replay: projection.commit !== undefined,
 				gaps: plan.gaps,
 				gapMarker: plan.marker,
-				fillGap: plan.fill !== null,
 			},
 			{ lockHeld: true },
 		);
+		appended = true;
+		const superseded = outcome === "superseded";
 		const present =
-			!changed &&
+			outcome === "unchanged" &&
 			capture.input.exact !== true &&
 			(await getStoredSessionTranscriptInfoAsync(sessionKey, capture.input.agentId, accessor))?.content.endsWith(
 				projection.transcript,
@@ -397,20 +417,36 @@ async function commitLiveTurns(
 					capturedAt: at,
 				},
 				present,
-				gaps: plan.gaps.map((gap) => ({ id: gap.id, text: gap.text })),
-				fill: plan.fill,
+				superseded,
+				rebuild: outcome === "filled" ? (rebuild ?? null) : null,
 			},
 			{ operation: "transcript-capture.commit-turn" },
 		);
 		return true;
 	} catch (error) {
-		if (!projection.commit)
+		if (projection.commit) throw error;
+		if (!appended) {
 			await dbOwnerCaptureTransition(
 				owner,
 				{ action: "abandon-turn", job: commit },
 				{ operation: "transcript-capture.abandon-turn" },
 			);
-		throw error;
+			throw error;
+		}
+		const deferred = await attemptAsync(() =>
+			dbOwnerCaptureTransition(
+				owner,
+				{ action: "defer-turn", job: commit, at: new Date().toISOString() },
+				{ operation: "transcript-capture.defer-turn" },
+			),
+		);
+		if (deferred === 0) throw error;
+		if (deferred === undefined)
+			logger.warn("transcripts", "Live turn stays processing until the next boot recovers it", {
+				jobId: commit.id,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		throw new TranscriptCaptureDeferredError(commit.id, error);
 	}
 }
 

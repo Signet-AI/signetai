@@ -175,7 +175,12 @@ describe("session transcript live turns", () => {
 
 	const author = { userId: null, credential: "system" } as const;
 
-	function stop(sessionKey: string, harness: string, project: string | null, message: string): Promise<boolean> {
+	function stop(
+		sessionKey: string,
+		harness: string,
+		project: string | null,
+		message: string,
+	): Promise<boolean | "pending"> {
 		return appendCanonicalLiveAssistantTurn({
 			basePath: dir,
 			agentId: "agent-a",
@@ -294,7 +299,7 @@ describe("session transcript live turns", () => {
 		}
 	});
 
-	it("fails the Stop without overwriting the row when the store read fails", async () => {
+	it("keeps the Stop pending without overwriting the row when the store read fails", async () => {
 		const accessor = init();
 		await upsertSessionTranscriptAsync("live-session", "User: first", "claude-code", "/repo", "agent-a");
 		const { dbOwnerQuery, ownerStatement } = await import("./db-owner-runtime");
@@ -305,7 +310,7 @@ describe("session transcript live turns", () => {
 			});
 		await rename("content", "unavailable_content");
 		try {
-			await expect(stop("live-session", "claude-code", "/repo", "second")).rejects.toThrow("no such column: content");
+			expect(await stop("live-session", "claude-code", "/repo", "second")).toBe("pending");
 		} finally {
 			await rename("unavailable_content", "content");
 		}

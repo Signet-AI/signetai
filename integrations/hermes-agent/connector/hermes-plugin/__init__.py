@@ -918,8 +918,15 @@ class SignetMemoryProvider(MemoryProvider):
         agent_id = self._client.agent_id
         self._agent_id = agent_id
 
-        if not self._client.is_available():
+        daemon_state = self._client.daemon_state()
+        if daemon_state == "down":
             logger.debug("Signet daemon not reachable at %s", self._client.base_url)
+        elif daemon_state != "ready":
+            logger.info(
+                "Signet daemon at %s is %s; memory resumes when it is ready",
+                self._client.base_url,
+                "migrating the database" if daemon_state == "migrating" else "starting",
+            )
 
         next_session_key = session_id or "hermes-default"
         if self._session_key and self._session_key != next_session_key:

@@ -378,6 +378,13 @@ export interface HealthResponse {
 	readonly agentsDir: string;
 }
 
+export interface LivenessResponse {
+	readonly status: "healthy" | "starting" | "migrating" | "failed" | "shutting_down";
+	readonly pid: number;
+	readonly agentsDir?: string;
+	readonly db?: false;
+}
+
 export interface StatusResponse {
 	readonly status: string;
 	readonly version: string;

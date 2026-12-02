@@ -1,4 +1,4 @@
-import { spawnSyncHidden as spawnSync } from "@signet/core";
+import { attemptAsync, spawnSyncHidden as spawnSync } from "@signet/core";
 import { createHash } from "node:crypto";
 import {
 	closeSync,
@@ -1459,15 +1459,28 @@ function probeHermesProvider(hermesRepo: string): HermesProbeResult {
 	return { ok: false, toolNames: [], error: errors.join("; ") || "No Python interpreter found" };
 }
 
-async function checkDaemon(daemonUrl: string): Promise<{ ok: boolean; detail: string }> {
+async function checkDaemon(daemonUrl: string): Promise<{ ok: boolean; pending: boolean; detail: string }> {
 	const baseUrl = trimTrailingSlashes(daemonUrl);
+	let transport: NodeTransport | undefined;
 	try {
-		const transport = new NodeTransport(await resolveTarget({ flagUrl: baseUrl }));
+		transport = new NodeTransport(await resolveTarget({ flagUrl: baseUrl }));
 		await transport.get("/health", undefined, { timeoutMs: 1000 });
-		return { ok: true, detail: `${baseUrl}/health returned HTTP 200` };
+		return { ok: true, pending: false, detail: `${baseUrl}/health returned HTTP 200` };
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
-		return { ok: false, detail: `${baseUrl}/health unreachable: ${msg}` };
+		const resolved = transport;
+		const live = resolved
+			? await attemptAsync(() =>
+					resolved.get<{ readonly status?: unknown }>("/health/live", undefined, { timeoutMs: 1000 }),
+				)
+			: undefined;
+		if (live)
+			return {
+				ok: false,
+				pending: true,
+				detail: `${baseUrl} is alive and ${live.status === "migrating" ? "migrating the database" : "starting"}; it is not ready yet`,
+			};
+		return { ok: false, pending: false, detail: `${baseUrl}/health unreachable: ${msg}` };
 	}
 }
 
@@ -1893,7 +1906,11 @@ export async function diagnoseHermesIntegration(opts?: {
 		label: "Signet daemon",
 		ok: daemon.ok,
 		detail: daemon.detail,
-		fix: daemon.ok ? undefined : "Run `signet daemon start`, then retry `signet doctor hermes`.",
+		fix: daemon.ok
+			? undefined
+			: daemon.pending
+				? "Wait for the daemon to finish starting, then retry `signet doctor hermes`. Do not restart it while it migrates."
+				: "Run `signet daemon start`, then retry `signet doctor hermes`.",
 	});
 	checks.push({
 		id: "provider-config",

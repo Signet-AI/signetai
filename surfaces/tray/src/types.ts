@@ -27,6 +27,7 @@ export type DaemonState =
 			readonly ingestionRate: number | null;
 	  }
 	| { readonly kind: "stopped" }
+	| { readonly kind: "starting"; readonly message: string }
 	| { readonly kind: "error"; readonly message: string };
 
 export interface TrayRecentMemory {
@@ -37,7 +38,7 @@ export interface TrayRecentMemory {
 }
 
 export interface TrayUpdate {
-	readonly kind: "running" | "stopped" | "error";
+	readonly kind: "running" | "starting" | "stopped" | "error";
 	readonly version?: string;
 	readonly health_score?: number | null;
 	readonly health_status?: string | null;

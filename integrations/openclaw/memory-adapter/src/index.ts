@@ -17,6 +17,7 @@ import {
 	wrapMemoryContext,
 } from "@signet/core";
 import type { RecallPayload, RecallRow } from "@signet/core";
+import { describeDaemonPhase, probeDaemonHealth } from "@signet/core/daemon-health";
 import { SignetApiError, SignetUnauthorizedError, SignetTimeoutError, SignetResponseError } from "@signet/sdk";
 import { hookLifecycle } from "./hook-lifecycle.js";
 import { resolveTarget, NodeTransport } from "@signet/sdk/node";
@@ -312,11 +313,21 @@ async function daemonFetchResult<T>(
 }
 
 export async function isDaemonRunning(daemonUrl = DEFAULT_DAEMON_URL): Promise<boolean> {
-	return (await daemonFetchResult(daemonUrl, "/health", { timeout: 1000 })).ok;
+	return (await probeDaemonHealth(daemonUrl, { timeoutMs: 1000 })).kind !== "down";
 }
-async function getDaemonPid(daemonUrl: string, signal?: AbortSignal): Promise<number | null> {
-	const result = await daemonFetchResult<{ pid?: number }>(daemonUrl, "/health", { timeout: 1000, signal });
-	return result.ok && typeof result.data.pid === "number" ? result.data.pid : null;
+interface DaemonHealth {
+	readonly pid: number | null;
+	readonly ready: boolean;
+	readonly phase: string | null;
+}
+async function getDaemonHealth(daemonUrl: string, signal?: AbortSignal): Promise<DaemonHealth> {
+	const state = await probeDaemonHealth(daemonUrl, { timeoutMs: 1000, signal });
+	if (state.kind === "down") return { pid: null, ready: false, phase: null };
+	return {
+		pid: state.pid,
+		ready: state.kind === "ready",
+		phase: state.kind === "ready" ? null : describeDaemonPhase(state),
+	};
 }
 function staticFallback(reason: "offline" | "timeout" = "offline"): SessionStartResult | null {
 	const dir = process.env.SIGNET_PATH ?? resolveWorkspacePath().path;
@@ -1227,11 +1238,14 @@ const signetPlugin = {
 			}
 			const startupHealth =
 				mode === "full"
-					? getDaemonPid(daemonUrl, healthController.signal).then(async (pid) => {
+					? getDaemonHealth(daemonUrl, healthController.signal).then(async (health) => {
 							if (healthController.signal.aborted) return;
-							daemonReachable = pid !== null;
-							knownPid = pid;
-							if (!daemonReachable) {
+							daemonReachable = health.ready;
+							knownPid = health.pid;
+							if (!daemonReachable && health.phase) {
+								healthError = `daemon at ${daemonUrl} is ${health.phase}; memory hooks resume when it is ready`;
+								api.logger.info(`signet-memory: ${healthError}`);
+							} else if (!daemonReachable) {
 								healthError = `daemon unreachable at ${daemonUrl}; memory hooks are disabled until Signet is healthy`;
 								api.logger.warn(
 									`signet-memory: daemon unreachable at ${daemonUrl}. Memory hooks are disabled until daemon health recovers; run \`signet status\` or \`signet doctor\` for diagnostics.`,
@@ -2078,15 +2092,19 @@ const signetPlugin = {
 					healthTimer = setInterval(() => {
 						if (healthTask || healthController.signal.aborted) return;
 						healthTask = (async () => {
-							const pid = await getDaemonPid(daemonUrl, healthController.signal);
+							const health = await getDaemonHealth(daemonUrl, healthController.signal);
 							if (healthController.signal.aborted) return;
-							const ok = pid !== null;
+							const ok = health.ready;
+							const pid = health.pid;
 							if (ok !== daemonReachable) {
 								daemonReachable = ok;
 								if (ok) {
 									healthError = null;
 									api.logger.info("signet-memory: daemon reconnected");
 									await sendHeartbeat();
+								} else if (health.phase) {
+									healthError = `daemon at ${daemonUrl} is ${health.phase}; memory hooks resume when it is ready`;
+									api.logger.info(`signet-memory: ${healthError}`);
 								} else {
 									healthError = `daemon became unreachable at ${daemonUrl}; memory hooks are disabled`;
 									api.logger.warn(

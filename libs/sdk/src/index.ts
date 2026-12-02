@@ -32,6 +32,7 @@ import type {
 	HarnessListResponse,
 	HarnessRegenerateResponse,
 	HealthResponse,
+	LivenessResponse,
 	HistoryResponse,
 	IdentityResponse,
 	JobStatus,
@@ -347,6 +348,10 @@ export class SignetClient extends SignetClientHelpers {
 
 	async health(control?: RequestControl): Promise<HealthResponse> {
 		return this.transport.get<HealthResponse>("/health", undefined, control);
+	}
+
+	async live(control?: RequestControl): Promise<LivenessResponse> {
+		return this.transport.get<LivenessResponse>("/health/live", undefined, control);
 	}
 
 	async status(control?: RequestControl): Promise<StatusResponse> {
@@ -841,6 +846,7 @@ export type {
 	HarnessListResponse,
 	HarnessRegenerateResponse,
 	HealthResponse,
+	LivenessResponse,
 	HistoryEvent,
 	HistoryResponse,
 	IdentityResponse,

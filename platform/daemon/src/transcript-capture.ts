@@ -1,8 +1,16 @@
 import { stripInternalMemoryContext } from "@signet/core";
 import { randomUUID } from "node:crypto";
 import { getDbAccessor } from "./db-accessor";
-import { enqueueTranscriptCaptureJob, scheduleLiveSessionIndex } from "./transcript-capture-worker";
-import { captureTranscriptOwned, type TranscriptCaptureInput } from "./session-transcript-lifecycle";
+import {
+	enqueueTranscriptCaptureJob,
+	nudgeTranscriptCaptureWorker,
+	scheduleLiveSessionIndex,
+} from "./transcript-capture-worker";
+import {
+	captureTranscriptOwned,
+	TranscriptCaptureDeferredError,
+	type TranscriptCaptureInput,
+} from "./session-transcript-lifecycle";
 import type { WriteAuthor } from "./auth/audit-owner";
 import { ensureCanonicalTranscriptHistory } from "./session-transcripts";
 import { computeContent } from "./content-compute-client";
@@ -125,7 +133,7 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 	readonly project?: string | null;
 	readonly message: string;
 	readonly author?: WriteAuthor;
-}): Promise<boolean> {
+}): Promise<boolean | "pending"> {
 	const capturedAt = new Date().toISOString();
 	await ensureCanonicalTranscriptHistory(params.basePath, params.agentId);
 	const appended = await captureTranscriptOwned({
@@ -143,6 +151,10 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 				: undefined,
 			turns: [{ role: "assistant", content: stripInternalMemoryContext(params.message) }],
 		},
+	}).catch((error: unknown) => {
+		if (!(error instanceof TranscriptCaptureDeferredError)) throw error;
+		nudgeTranscriptCaptureWorker(getDbAccessor());
+		return "pending" as const;
 	});
 	if (params.author) scheduleLiveSessionIndex(getDbAccessor());
 	return appended;

@@ -1,11 +1,20 @@
 import { spawnHidden as spawn, spawnSyncHidden as spawnSync, type ChildProcess } from "@signet/core";
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { LOOPBACK_HOST, resolveWorkspaceLayout } from "@signet/core";
+import {
+	type DaemonHealthState,
+	LOOPBACK_HOST,
+	type LiveDaemonHealthState,
+	describeDaemonPhase,
+	probeDaemonHealth,
+	resolveWorkspaceLayout,
+	waitForDaemonReadiness,
+} from "@signet/core";
 import { type WorkspaceMismatch, healthWorkspaceMismatch } from "./daemon-workspace.js";
 import { bunPath, daemonEntry, daemonRoot } from "./paths.js";
 
 export type DaemonMode = "attached" | "bundled" | "none";
+export type DesktopDaemonPhase = "ready" | "starting" | "migrating" | "failed" | "shutting_down" | "stopped";
 export type DaemonStartupErrorCode = "bundled-runtime-enoent" | "bundled-spawn-failed";
 
 export interface HealthStatus {
@@ -18,6 +27,9 @@ export interface HealthStatus {
 
 export interface DesktopDaemonStatus {
 	readonly running: boolean;
+	readonly ready: boolean;
+	readonly phase: DesktopDaemonPhase;
+	readonly phaseDetail: string | null;
 	readonly owned: boolean;
 	readonly mode: DaemonMode;
 	readonly pid: number | null;
@@ -48,15 +60,6 @@ function readPort(): number {
 	return Number.isFinite(parsed) && parsed > 0 && parsed < 65536 ? parsed : 3850;
 }
 
-function controllerSignal(ms: number): { readonly signal: AbortSignal; readonly cancel: () => void } {
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), ms);
-	return {
-		signal: controller.signal,
-		cancel: () => clearTimeout(timer),
-	};
-}
-
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -67,6 +70,16 @@ function numberOrNull(value: unknown): number | null {
 
 function stringOrNull(value: unknown): string | null {
 	return typeof value === "string" ? value : null;
+}
+
+function healthStatusOf(state: LiveDaemonHealthState): HealthStatus {
+	return {
+		version: stringOrNull(state.body.version) ?? "unknown",
+		pid: state.pid ?? 0,
+		uptime: numberOrNull(state.body.uptime) ?? 0,
+		runtime: stringOrNull(state.body.runtime),
+		agentsDir: state.agentsDir,
+	};
 }
 
 function terminateChildProcess(child: ChildProcess): void {
@@ -107,37 +120,28 @@ export class DaemonManager {
 	}
 
 	async probe(timeoutMs = 1200): Promise<HealthStatus | null> {
-		const health = await this.#probeRaw(timeoutMs);
-		const mismatch = health ? healthWorkspaceMismatch(this.#workspacePath, health.agentsDir) : null;
-		this.#lastMismatch = mismatch;
-		return mismatch ? null : health;
+		const state = await this.#probeState(timeoutMs);
+		return state.kind === "ready" ? healthStatusOf(state) : null;
 	}
 
-	async #probeRaw(timeoutMs = 1200): Promise<HealthStatus | null> {
-		const { signal, cancel } = controllerSignal(timeoutMs);
-		try {
-			const response = await fetch(`${this.baseUrl}/health`, { signal });
-			if (!response.ok) return null;
-			const data = (await response.json()) as Record<string, unknown>;
-			const pid = numberOrNull(data.pid);
-			return {
-				version: stringOrNull(data.version) ?? "unknown",
-				pid: pid ?? 0,
-				uptime: numberOrNull(data.uptime) ?? 0,
-				runtime: stringOrNull(data.runtime),
-				agentsDir: stringOrNull(data.agentsDir),
-			};
-		} catch {
-			return null;
-		} finally {
-			cancel();
-		}
+	async #probeState(timeoutMs = 1200): Promise<DaemonHealthState> {
+		const state = await probeDaemonHealth(this.baseUrl, { timeoutMs });
+		const mismatch = state.kind === "down" ? null : healthWorkspaceMismatch(this.#workspacePath, state.agentsDir);
+		this.#lastMismatch = mismatch;
+		return mismatch ? { kind: "down" } : state;
 	}
 
 	async status(): Promise<DesktopDaemonStatus> {
-		const health = await this.probe();
+		return this.#statusOf(await this.#probeState());
+	}
+
+	#statusOf(state: DaemonHealthState): DesktopDaemonStatus {
+		const health = state.kind === "down" ? null : healthStatusOf(state);
 		return {
-			running: health !== null,
+			running: state.kind !== "down",
+			ready: state.kind === "ready",
+			phase: state.kind === "down" ? "stopped" : state.kind,
+			phaseDetail: state.kind === "down" || state.kind === "ready" ? null : describeDaemonPhase(state),
 			owned: this.#owned,
 			mode: this.#mode,
 			pid: health?.pid ?? null,
@@ -152,9 +156,12 @@ export class DaemonManager {
 			startupErrorCode: this.#startupError?.code ?? null,
 		};
 	}
-	async ensureStarted(): Promise<DesktopDaemonStatus> {
+
+	async ensureStarted(
+		options: { readonly onPhase?: (status: DesktopDaemonStatus) => void } = {},
+	): Promise<DesktopDaemonStatus> {
 		if (this.#startPromise) return this.#startPromise;
-		this.#startPromise = this.#ensureStarted();
+		this.#startPromise = this.#ensureStarted(options.onPhase);
 		try {
 			return await this.#startPromise;
 		} finally {
@@ -162,9 +169,9 @@ export class DaemonManager {
 		}
 	}
 
-	async #ensureStarted(): Promise<DesktopDaemonStatus> {
-		const raw = await this.#probeRaw(500);
-		const mismatch = raw ? healthWorkspaceMismatch(this.#workspacePath, raw.agentsDir) : null;
+	async #ensureStarted(onPhase?: (status: DesktopDaemonStatus) => void): Promise<DesktopDaemonStatus> {
+		const first = await probeDaemonHealth(this.baseUrl, { timeoutMs: 500 });
+		const mismatch = first.kind === "down" ? null : healthWorkspaceMismatch(this.#workspacePath, first.agentsDir);
 		this.#lastMismatch = mismatch;
 
 		if (mismatch) {
@@ -174,21 +181,39 @@ export class DaemonManager {
 			);
 		}
 
-		if (raw) {
+		if (first.kind !== "down") {
 			this.#owned = false;
 			this.#mode = "attached";
 			this.#startupError = null;
-			return this.status();
+			return this.#awaitReady(onPhase);
 		}
 		if (!this.#child) this.#spawnBundled();
 		for (let i = 0; i < 60; i += 1) {
 			if (this.#startupError) throw new Error(this.#startupError.message);
-			const health = await this.probe(500);
-			if (health) return this.status();
+			const state = await this.#probeState(500);
+			if (state.kind !== "down") return this.#awaitReady(onPhase);
 			await sleep(250);
 		}
 		if (this.#startupError) throw new Error(this.#startupError.message);
-		throw new Error("Bundled daemon failed to start within 15 seconds");
+		throw new Error("Bundled daemon did not answer its liveness check within 15 seconds");
+	}
+
+	async #awaitReady(onPhase?: (status: DesktopDaemonStatus) => void): Promise<DesktopDaemonStatus> {
+		const result = await waitForDaemonReadiness({
+			probe: async () => {
+				if (this.#startupError) throw new Error(this.#startupError.message);
+				return this.#probeState(1200);
+			},
+			onState: (state: LiveDaemonHealthState) => onPhase?.(this.#statusOf(state)),
+			downGraceMs: 5_000,
+		});
+		if (result.kind === "ready") return this.#statusOf(result.state);
+		if (result.kind === "down") throw new Error("Signet daemon stopped answering its liveness check while starting");
+		if (result.kind === "stalled")
+			throw new Error(
+				`Signet daemon is still ${describeDaemonPhase(result.state)} and has reported no progress for ${Math.round(result.stalledMs / 60_000)} minutes. Check the daemon logs.`,
+			);
+		throw new Error(`Signet daemon ${describeDaemonPhase(result.state)}. Check the daemon logs.`);
 	}
 
 	async start(): Promise<DesktopDaemonStatus> {
@@ -196,8 +221,8 @@ export class DaemonManager {
 	}
 
 	async stop(): Promise<DesktopDaemonStatus> {
-		const health = await this.probe();
-		if (!health) {
+		const state = await this.#probeState();
+		if (state.kind === "down") {
 			this.#owned = false;
 			this.#mode = "none";
 			return this.status();
@@ -212,7 +237,7 @@ export class DaemonManager {
 		}
 
 		for (let i = 0; i < 30; i += 1) {
-			if (!(await this.probe(300))) break;
+			if ((await this.#probeState(300)).kind === "down") break;
 			await sleep(100);
 		}
 

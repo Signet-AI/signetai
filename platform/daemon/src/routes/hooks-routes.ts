@@ -946,16 +946,15 @@ function registerStop(app: Hono): void {
 					return c.json({ recorded: false, bypassed: true } satisfies StopResponse);
 				}
 
-				return c.json(
-					await handleStop({
-						author: c.get("author"),
-						harness,
-						sessionKey,
-						agentId,
-						cwd: project.project,
-						lastAssistantMessage,
-					}),
-				);
+				const stopped = await handleStop({
+					author: c.get("author"),
+					harness,
+					sessionKey,
+					agentId,
+					cwd: project.project,
+					lastAssistantMessage,
+				});
+				return c.json(stopped, stopped.captured === "pending" ? 202 : 200);
 			} catch (e) {
 				if (isRetryableWritePressure(e)) {
 					logger.warn("hooks", "Stop hook deferred by write pressure; caller should retry", {

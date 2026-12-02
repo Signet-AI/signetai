@@ -19,7 +19,8 @@ import { DbOwnerCancelledError, DbOwnerDeadlineError } from "./db-owner-client";
 import { getDbOwnerForAccessor } from "./db-owner-runtime";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "./memory-lineage";
 import { requeueDeadJobsInTx } from "./repair-actions";
-import { upsertSessionTranscriptAsync } from "./session-transcripts";
+import { readEpisodicTranscript } from "./episodic-sources";
+import { markSessionTranscriptCompletedInTx, upsertSessionTranscriptAsync } from "./session-transcripts";
 import { reportStartupGrace, resetPressureState } from "./system-pressure";
 import {
 	appendCanonicalLiveAssistantTurn,
@@ -29,6 +30,7 @@ import {
 } from "./transcript-capture";
 import {
 	enqueueTranscriptCaptureJob,
+	countStuckLiveTurnSessions,
 	getTranscriptCaptureJobStatus,
 	getTranscriptCaptureStatus,
 	cleanupTranscriptCaptureStorage,
@@ -974,6 +976,204 @@ describe("transcript capture worker", () => {
 		]);
 	});
 
+	it("a quarantined prompt requeued after its session ended does not duplicate the ended transcript", async () => {
+		expect(await prompt("ended-held", "Opening question.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const held = await prompt("ended-held", "HELD question.");
+		if (!held) throw new Error("Prompt evidence was not admitted");
+		for (let crash = 0; crash < 2; crash++) {
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
+				).run(held);
+				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
+			});
+		}
+		expect(liveJob(held)?.status).toBe("quarantined");
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			await reply("ended-held");
+			expect(await prompt("ended-held", "Later question.")).toBeTruthy();
+			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "ended-held");
+		} finally {
+			await worker.stop();
+		}
+		const sessionRecords = () =>
+			readFileSync(join(dir, "memory/codex/transcripts/transcript.jsonl"), "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line))
+				.filter((record) => record.session_key === "ended-held")
+				.map((record) => [record.seq, record.role, record.content]);
+		const ended =
+			"User: Opening question.\nUser: HELD question.\nAssistant: Reply in ended-held.\nUser: Later question.\nAssistant: Final reply.";
+		await Bun.sleep(5);
+		const end = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: "ended-held",
+			sessionId: "ended-held",
+			project: "/repo",
+			transcript: ended,
+			basePath: dir,
+			capturedAt: new Date().toISOString(),
+			endedAt: new Date().toISOString(),
+		});
+		if (!end) throw new Error("expected session-end capture");
+		for (let run = 0; run < 4; run++) await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		expect((await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", end))?.status).toBe("completed");
+		const endedStore = storedTranscript("ended-held");
+		const endedRecords = sessionRecords();
+		expect(endedRecords.filter(([, , content]) => content === "HELD question.")).toHaveLength(1);
+		const requeued = getDbAccessor().withWriteTx((db) =>
+			requeueDeadJobsInTx(
+				db,
+				{ reason: "test", actor: "operator", actorType: "operator" },
+				{ tables: ["capture"], ids: [held] },
+			),
+		);
+		expect(requeued).toMatchObject({ capturesAffected: 1 });
+		for (let run = 0; run < 4; run++) await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		expect(liveJob(held)).toBeNull();
+		expect(storedTranscript("ended-held")).toEqual(endedStore);
+		expect(storedTranscript("ended-held")?.content.match(/HELD question\./g)).toHaveLength(1);
+		expect(sessionRecords()).toEqual(endedRecords);
+	}, 30_000);
+
+	it("a quarantined prompt requeued after its session ended fills its gap in place", async () => {
+		expect(await prompt("ended-gap", "Opening question.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const held = await prompt("ended-gap", "HELD question.");
+		if (!held) throw new Error("Prompt evidence was not admitted");
+		for (let crash = 0; crash < 2; crash++) {
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
+				).run(held);
+				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
+			});
+		}
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			await reply("ended-gap");
+			expect(await prompt("ended-gap", "Later question.")).toBeTruthy();
+			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "ended-gap");
+		} finally {
+			await worker.stop();
+		}
+		const completedAt = new Date().toISOString();
+		getDbAccessor().withWriteTx((db) => markSessionTranscriptCompletedInTx(db, "ended-gap", "agent-a", completedAt));
+		const requeued = getDbAccessor().withWriteTx((db) =>
+			requeueDeadJobsInTx(
+				db,
+				{ reason: "test", actor: "operator", actorType: "operator" },
+				{ tables: ["capture"], ids: [held] },
+			),
+		);
+		expect(requeued).toMatchObject({ capturesAffected: 1 });
+		for (let run = 0; run < 4; run++) await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		expect(liveJob(held)).toBeNull();
+		expect(storedTranscript("ended-gap")).toEqual({
+			content: "User: Opening question.\nUser: HELD question.\nAssistant: Reply in ended-gap.\nUser: Later question.",
+		});
+		const completed = getDbAccessor().withReadDb((db) =>
+			db
+				.prepare("SELECT completed_at FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+				.get("agent-a", "ended-gap"),
+		);
+		expect(completed).toEqual({ completed_at: completedAt });
+		const records = readFileSync(join(dir, "memory/codex/transcripts/transcript.jsonl"), "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.filter((record) => record.session_key === "ended-gap")
+			.map((record) => [record.seq, record.role, record.content]);
+		expect(records).toEqual([
+			[1, "user", "Opening question."],
+			[2, "user", "HELD question."],
+			[3, "assistant", "Reply in ended-gap."],
+			[4, "user", "Later question."],
+		]);
+	}, 30_000);
+
+	it("stuck live turns do not consume the live-turn caps and surface as a stuck session", async () => {
+		for (let turn = 0; turn < 32; turn++) expect(await prompt("stuck-cap", `Stuck question ${turn}.`)).toBeTruthy();
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"UPDATE transcript_capture_jobs SET status = 'quarantined', attempts = 2 WHERE session_key = 'stuck-cap' AND source_identity LIKE 'live-turns:%'",
+			).run();
+		});
+		const later = await prompt("stuck-cap", "Question after the stuck turns.");
+		expect(later).toBeTruthy();
+		expect(await countStuckLiveTurnSessions(getDbAccessor(), "agent-a")).toBe(1);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "stuck-cap");
+			expect(await reply("stuck-cap")).toBe(true);
+		} finally {
+			await worker.stop();
+		}
+		expect(storedTranscript("stuck-cap")).toEqual({
+			content: "User: Question after the stuck turns.\nAssistant: Reply in stuck-cap.",
+		});
+		expect(await countStuckLiveTurnSessions(getDbAccessor(), "agent-a")).toBe(1);
+	}, 30_000);
+
+	it("a stop whose commit fails after its JSONL append stays pending and lands once, in order", async () => {
+		expect(await prompt("stop-commit-fails", "Question before the failed commit.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const original = owner.submit.bind(owner);
+		let failed = 0;
+		const submit = spyOn(owner, "submit").mockImplementation(
+			(request: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
+				if (
+					failed === 0 &&
+					request.kind === "transcript_capture_transition" &&
+					request.input.action === "commit-turn"
+				) {
+					failed++;
+					throw new Error("owner deadline after the JSONL append");
+				}
+				return original(request, options);
+			},
+		);
+		let result: Awaited<ReturnType<typeof reply>>;
+		try {
+			result = await reply("stop-commit-fails");
+		} finally {
+			submit.mockRestore();
+		}
+		expect(result).toBe("pending");
+		const rows = getDbAccessor().withReadDb((db) =>
+			db
+				.prepare(
+					"SELECT status, attempts FROM transcript_capture_jobs WHERE session_key = ? AND source_identity LIKE 'live-turns:%'",
+				)
+				.all("stop-commit-fails"),
+		);
+		expect(rows).toEqual([{ status: "pending", attempts: 0 }]);
+		expect(await prompt("stop-commit-fails", "Question after the failed commit.")).toBeTruthy();
+		for (let run = 0; run < 4; run++) await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		expect(storedTranscript("stop-commit-fails")).toEqual({
+			content:
+				"User: Question before the failed commit.\nAssistant: Reply in stop-commit-fails.\nUser: Question after the failed commit.",
+		});
+		expect(promptThenReply("stop-commit-fails")).toEqual([
+			["user", "Question before the failed commit."],
+			["assistant", "Reply in stop-commit-fails."],
+			["user", "Question after the failed commit."],
+		]);
+		const intents = getDbAccessor().withReadDb((db) =>
+			db
+				.prepare(
+					"SELECT COUNT(*) AS rows FROM transcript_capture_jobs WHERE session_key = ? AND source_identity LIKE 'live-turns:%'",
+				)
+				.get("stop-commit-fails"),
+		);
+		expect(intents).toEqual({ rows: 0 });
+	});
+
 	it("a stop that dies after its JSONL append is recovered into the session store exactly once", async () => {
 		expect(await prompt("assistant-crash", "Question before the crash.")).toBeTruthy();
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
@@ -988,7 +1188,7 @@ describe("transcript capture worker", () => {
 			},
 		);
 		try {
-			await expect(reply("assistant-crash")).rejects.toThrow("daemon killed");
+			expect(await reply("assistant-crash")).toBe("pending");
 		} finally {
 			submit.mockRestore();
 		}
@@ -1041,7 +1241,7 @@ describe("transcript capture worker", () => {
 			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "held-turn");
 			const gap = `[signet: turn not captured (capture ${held})]`;
 			expect(storedTranscript("held-turn")).toEqual({
-				content: `User: Opening question.\nUser: ${gap}\nAssistant: Reply in held-turn.\nUser: Later question.`,
+				content: "User: Opening question.\nAssistant: Reply in held-turn.\nUser: Later question.",
 			});
 			expect(promptThenReply("held-turn")).toEqual([
 				["user", "Opening question."],
@@ -1049,6 +1249,36 @@ describe("transcript capture worker", () => {
 				["assistant", "Reply in held-turn."],
 				["user", "Later question."],
 			]);
+			const gapRecords = readFileSync(join(dir, "memory/codex/transcripts/transcript.jsonl"), "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line))
+				.filter((record) => record.session_key === "held-turn" && record.content === gap);
+			expect(gapRecords).toMatchObject([{ seq: 2, role: "user", synthetic: "capture_gap", capture_id: held }]);
+			const indexed = getDbAccessor().withReadDb((db) => {
+				const tables = db
+					.prepare(
+						"SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'session_transcripts_fts%' AND sql LIKE '%fts5%'",
+					)
+					.all() as { name: string }[];
+				return tables.reduce(
+					(hits, { name }) =>
+						hits +
+						((
+							db
+								.prepare(`SELECT COUNT(*) AS hits FROM "${name}" WHERE "${name}" MATCH ?`)
+								.get('"turn not captured"') as {
+								hits: number;
+							}
+						).hits ?? 0),
+					0,
+				);
+			});
+			expect(indexed).toBe(0);
+			const dreamingInput = getDbAccessor().withReadDb((db) => readEpisodicTranscript(db, "agent-a", "held-turn"));
+			expect(dreamingInput?.content).toBe(
+				"User: Opening question.\nAssistant: Reply in held-turn.\nUser: Later question.",
+			);
 			const requeued = getDbAccessor().withWriteTx((db) =>
 				requeueDeadJobsInTx(
 					db,
