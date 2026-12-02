@@ -450,3 +450,8 @@ header.header button[data-open-modal] > kbd kbd {
 		display: none !important;
 	}
 }
+
+:root[data-theme="light"] .theme-dark,
+:root[data-theme="dark"] .theme-light {
+	display: none;
+}

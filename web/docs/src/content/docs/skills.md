@@ -13,7 +13,7 @@ The current `signet skill` command set is intentionally small:
 # List installed skills
 signet skill list
 
-# Search installed skills and the registry
+# Search installed skills and GitHub
 signet skill search browser
 
 # Install a registry entry or an owner/repository reference
@@ -31,7 +31,11 @@ signet skill uninstall browser-use
 
 ## Install and search behavior
 
-When the daemon is available, list, show, install, and remove use its skills API. When the daemon is unavailable, the CLI can list local directories, show local `SKILL.md` files, install through the configured skills runner, and search local plus public registry results. Registry results are discovery aids: inspect the source before installing an unfamiliar skill.
+When the daemon is running, list, show, install, and uninstall go through its skills API. When it isn't, the CLI lists and shows local skill directories, removes them directly, and installs by running the `skills` package runner with `--global`. That runner installs to its own global skills folder, which is not your workspace if you set a custom `SIGNET_WORKSPACE`.
+
+`signet skill search` matches installed skills by name and description, then searches public GitHub repositories for agent skills, sorted by stars. It does not use the daemon's skills catalog, even though its help text says "skills.sh registry" ([#2336](https://github.com/Signet-AI/signetai/issues/2336)). Search results are discovery aids: read the source before installing an unfamiliar skill.
+
+The dashboard's Skills page lists installed skills and shows each `SKILL.md`; it does not install or remove them.
 
 ```text
 $SIGNET_WORKSPACE/skills/

@@ -28,7 +28,7 @@ This is the important architectural boundary:
 - The daemon owns validation, scope, mutation, and audit behavior.
 - No LLM call runs inside a write-locked transaction.
 
-For the storage lifecycle and search path, see [Memory System](/memory/). For
+For the storage lifecycle and search path, see [Memory and recall](/memory/). For
 worker startup and retired workers, see [Workers and maintenance](/pipeline/workers-maintenance/).
 
 ## The old extraction and decision worker is retired
