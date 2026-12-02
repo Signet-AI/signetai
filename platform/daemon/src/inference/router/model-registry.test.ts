@@ -53,7 +53,10 @@ describe("static model registry", () => {
 
 	it("keeps catalog presets present in the bundled SDK registries", () => {
 		const codexOnly = new Set(["gpt-5.5", "gpt-5.3-codex-spark"]);
-		const localOnly = new Set(["local-model"]);
+		const exempt: Readonly<Record<string, ReadonlySet<string>>> = {
+			codex: codexOnly,
+			"openai-compatible": new Set(["local-model"]),
+		};
 		for (const [provider, sdkProvider, prefix] of [
 			["codex", "openai-codex", ""],
 			["anthropic", "anthropic", ""],
@@ -68,7 +71,7 @@ describe("static model registry", () => {
 			);
 			const missing = presets
 				.map((preset) => preset.value.slice(prefix.length))
-				.filter((id) => !available.has(id) && !codexOnly.has(id) && !localOnly.has(id));
+				.filter((id) => !available.has(id) && !exempt[provider]?.has(id));
 			expect(missing).toEqual([]);
 		}
 		expect(PIPELINE_MODEL_CATALOG.codex.map((preset) => preset.value)).toEqual(expect.arrayContaining([...codexOnly]));
