@@ -5,10 +5,6 @@ import type {
 } from "../../../../../../platform/daemon/src/operator-settings-contract";
 import { AddSecretDialog } from "@/components/secrets/add-secret-dialog";
 import {
-	OrganizationConvertSlot,
-	ORGANIZATION_CONVERT_AVAILABLE,
-} from "@/components/settings/organization-convert-slot";
-import {
 	SettingInput,
 	SettingNumber,
 	SettingRow,
@@ -49,11 +45,6 @@ export function GeneralPage({ title, description }: { readonly title: string; re
 					</OrgQuery>
 				)}
 			</OrgQuery>
-			{ORGANIZATION_CONVERT_AVAILABLE && (
-				<SettingsGroup title="Turn this Signet into an organization">
-					<OrganizationConvertSlot />
-				</SettingsGroup>
-			)}
 		</>
 	);
 }

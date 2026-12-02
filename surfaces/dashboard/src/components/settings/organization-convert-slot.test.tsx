@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { CONVERT_COMMAND, ConvertToOrganizationSection } from "./organization-convert";
+import { CONVERT_COMMAND, OrganizationConvertSlot } from "./organization-convert-slot";
 
 describe("convert to organization settings", () => {
 	test("points the local owner at the host command and the revert window", () => {
-		const html = renderToStaticMarkup(createElement(ConvertToOrganizationSection));
+		const html = renderToStaticMarkup(createElement(OrganizationConvertSlot));
 		expect(html).toContain("Turn this Signet into an organization");
 		expect(html).toContain(CONVERT_COMMAND);
 		expect(html).toContain("signet org convert --revert");
