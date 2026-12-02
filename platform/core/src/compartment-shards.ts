@@ -314,8 +314,9 @@ export function cachedStatement(db: Pick<MigrationDb, "prepare">, sql: string): 
 		statements = new Map();
 		cachedStatements.set(db, statements);
 	}
-	const hit = statements.get(sql);
+	const cached = statements.get(sql);
 	statements.delete(sql);
+	const hit = cached && !ftsFinalized(cached) ? cached : undefined;
 	const statement = hit ?? db.prepare(sql);
 	statements.set(sql, statement);
 	for (const [key, evicted] of statements) {
