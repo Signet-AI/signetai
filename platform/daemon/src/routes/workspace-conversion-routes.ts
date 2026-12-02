@@ -56,8 +56,8 @@ export function registerWorkspaceConversionRoutes(
 	app.get(
 		"/api/org/convert",
 		handler(async (c) => {
-			await admit(c, "control");
 			const latest = await readLatestConversionJob();
+			await admit(c, latest ? "control" : "prepare");
 			if (!latest) return c.json({ conversion: null });
 			const job = await conversionStatus(latest.id);
 			return c.json({ conversion: job ? conversionView(job, authMode()) : null });
