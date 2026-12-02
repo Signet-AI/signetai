@@ -1,5 +1,6 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, expect, test } from "bun:test";
+import { CSRF_COOKIE_HEADER, authCookieNames } from "@signet/core/auth-cookies";
 import { SignetTransport, type RequestControl, sleep } from "../transport.js";
 import {
 	SignetApiError,
@@ -174,24 +175,34 @@ test("convenience calls honor whole-call deadline including retry waits", async 
 	expect(calls).toBe(1);
 });
 
-test("cookie mode includes credentials and reads current CSRF cookie", async () => {
+test("cookie mode learns this instance's CSRF cookie name and ignores other instances", async () => {
 	const original = globalThis.fetch;
-	const received: RequestInit[] = [];
+	const received: { url: string; init: RequestInit }[] = [];
+	const ours = authCookieNames("0123456789abcdef", false).csrf;
+	const theirs = authCookieNames("fedcba9876543210", false).csrf;
 	Object.defineProperty(globalThis, "document", {
 		configurable: true,
-		value: { cookie: "other=1; signet_csrf=csrf%20value" },
+		value: { cookie: `other=1; signet_csrf=legacy; ${theirs}=foreign; ${ours}=csrf%20value` },
 	});
 	globalThis.fetch = Object.assign(
-		async (_url: unknown, init?: RequestInit) => {
-			received.push(init ?? {});
-			return Response.json({});
+		async (url: unknown, init?: RequestInit) => {
+			received.push({ url: String(url), init: init ?? {} });
+			return Response.json({}, { headers: { [CSRF_COOKIE_HEADER]: ours } });
 		},
 		{ preconnect: original.preconnect },
 	);
 	try {
-		await new SignetTransport({ baseUrl: "https://signet.example", cookieAuth: true }).post("/mutate", {});
-		expect(received[0]?.credentials).toBe("include");
-		expect(new Headers(received[0]?.headers).get("x-signet-csrf")).toBe("csrf value");
+		const transport = new SignetTransport({ baseUrl: "https://signet.example", cookieAuth: true });
+		await transport.post("/mutate", {});
+		await transport.post("/mutate", {});
+		expect(received.map((entry) => entry.url)).toEqual([
+			"https://signet.example/api/auth/methods",
+			"https://signet.example/mutate",
+			"https://signet.example/mutate",
+		]);
+		expect(received.every((entry) => entry.init.credentials === "include")).toBe(true);
+		expect(new Headers(received[1]?.init.headers).get("x-signet-csrf")).toBe("csrf value");
+		expect(new Headers(received[2]?.init.headers).get("x-signet-csrf")).toBe("csrf value");
 	} finally {
 		globalThis.fetch = original;
 		Reflect.deleteProperty(globalThis, "document");

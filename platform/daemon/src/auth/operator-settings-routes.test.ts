@@ -39,9 +39,9 @@ async function claim() {
 	admin =
 		res.headers
 			.getSetCookie()
-			.find((cookie) => cookie.startsWith("signet_session="))
+			.find((cookie) => /^signet_session_[0-9a-f]{16}=/.test(cookie))
 			?.split(";")[0]
-			?.slice("signet_session=".length) ?? "";
+			?.replace(/^[^=]*=/, "") ?? "";
 	result.accessToken = admin;
 	return result;
 }
@@ -62,9 +62,9 @@ async function member(username: string) {
 	const token =
 		accepted.headers
 			.getSetCookie()
-			.find((value) => value.startsWith("signet_session="))
+			.find((value) => /^signet_session_[0-9a-f]{16}=/.test(value))
 			?.split(";")[0]
-			?.slice("signet_session=".length) ?? "";
+			?.replace(/^[^=]*=/, "") ?? "";
 	const identity = await (await call("/api/auth/whoami", "GET", undefined, token)).json();
 	return { token, userId: identity.user.id, agentId: identity.agents.defaultWrite };
 }

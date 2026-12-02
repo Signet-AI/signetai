@@ -22,8 +22,8 @@ test("a real organization daemon scopes HTTP and MCP recall before ranking", asy
 		const claimed = success(claim, "claim isolated recall organization");
 		const sessionCookie = browser(claim)
 			.cookie?.split("; ")
-			.find((value) => value.startsWith("signet_session="));
-		const credential = { bearer: text(sessionCookie?.slice("signet_session=".length)) };
+			.find((value) => /^signet_session_[0-9a-f]{16}=/.test(value));
+		const credential = { bearer: text(sessionCookie?.replace(/^[^=]*=/, "")) };
 		const userId = text(record(claimed.user).id);
 		success(
 			await request(daemon.origin, `/api/org/users/${userId}`, credential, "PATCH", { compliance: true }),

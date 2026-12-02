@@ -12,6 +12,8 @@ import { ensureSetupToken, organizationQuery, statement } from "./organization-s
 import { generateSecret } from "./tokens";
 import { PERMISSIONS, type Permission } from "./types";
 import { WriteProject } from "../write-project";
+import { CSRF_COOKIE_HEADER, authCookieNames } from "@signet/core/auth-cookies";
+import { authCookieSuffix } from "./cookies";
 
 let dir = "";
 let app: Hono;
@@ -42,9 +44,9 @@ async function claim() {
 	admin =
 		res.headers
 			.getSetCookie()
-			.find((cookie) => cookie.startsWith("signet_session="))
+			.find((cookie) => /^(__Host-)?signet_session_[0-9a-f]{16}=/.test(cookie))
 			?.split(";")[0]
-			?.slice("signet_session=".length) ?? "";
+			?.replace(/^[^=]*=/, "") ?? "";
 	result.accessToken = admin;
 	return result;
 }
@@ -65,9 +67,9 @@ async function member(username: string) {
 	const token =
 		accepted.headers
 			.getSetCookie()
-			.find((value) => value.startsWith("signet_session="))
+			.find((value) => /^signet_session_[0-9a-f]{16}=/.test(value))
 			?.split(";")[0]
-			?.slice("signet_session=".length) ?? "";
+			?.replace(/^[^=]*=/, "") ?? "";
 	const identity = await (await call("/api/auth/whoami", "GET", undefined, token)).json();
 	return { token, userId: identity.user.id, agentId: identity.agents.defaultWrite };
 }
@@ -152,9 +154,9 @@ describe("organization HTTP flows", () => {
 					bearer =
 						exchanged.headers
 							.getSetCookie()
-							.find((cookie) => cookie.startsWith("signet_session="))
+							.find((cookie) => /^signet_session_[0-9a-f]{16}=/.test(cookie))
 							?.split(";")[0]
-							?.slice("signet_session=".length) ?? "";
+							?.replace(/^[^=]*=/, "") ?? "";
 				}
 			}
 			const isAdmin = permissions.includes("admin");
@@ -325,9 +327,9 @@ describe("organization HTTP flows", () => {
 					bearer =
 						exchanged.headers
 							.getSetCookie()
-							.find((cookie) => cookie.startsWith("signet_session="))
+							.find((cookie) => /^signet_session_[0-9a-f]{16}=/.test(cookie))
 							?.split(";")[0]
-							?.slice("signet_session=".length) ?? "";
+							?.replace(/^[^=]*=/, "") ?? "";
 				}
 			}
 			const statuses = [];
@@ -673,7 +675,7 @@ describe("organization HTTP flows", () => {
 		expect((await (await call("/api/auth/whoami", "GET", undefined, bob.token)).json()).user.id).toBe(bob.userId);
 		const confirmed = await call("/api/auth/handoff/redeem", "POST", { code: handoff.code, confirm: true }, bob.token);
 		expect(confirmed.status).toBe(200);
-		expect(confirmed.headers.getSetCookie().some((value) => value.startsWith("signet_session="))).toBe(true);
+		expect(confirmed.headers.getSetCookie().some((value) => /^signet_session_[0-9a-f]{16}=/.test(value))).toBe(true);
 		expect((await confirmed.json()).user.displayName).toBe("Admin");
 	});
 
@@ -713,9 +715,9 @@ describe("organization HTTP flows", () => {
 		const derived =
 			exchanged.headers
 				.getSetCookie()
-				.find((cookie) => cookie.startsWith("signet_session="))
+				.find((cookie) => /^signet_session_[0-9a-f]{16}=/.test(cookie))
 				?.split(";")[0]
-				?.slice("signet_session=".length) ?? "";
+				?.replace(/^[^=]*=/, "") ?? "";
 		const handoff = await (await call("/api/auth/handoff", "POST", {}, derived)).json();
 		const { organizationWrite } = await import("./organization-store");
 		await organizationWrite([
@@ -1880,9 +1882,9 @@ describe("organization HTTP flows", () => {
 		const derivedSession =
 			exchanged.headers
 				.getSetCookie()
-				.find((cookie) => cookie.startsWith("signet_session="))
+				.find((cookie) => /^signet_session_[0-9a-f]{16}=/.test(cookie))
 				?.split(";")[0]
-				?.slice("signet_session=".length) ?? "";
+				?.replace(/^[^=]*=/, "") ?? "";
 		expect((await call("/api/logs", "GET", undefined, derivedSession)).status).toBe(403);
 		expect((await call("/api/logs/stream", "GET", undefined, derivedSession)).status).toBe(403);
 		expect((await call("/api/logs?limit=501")).status).toBe(400);
@@ -2688,9 +2690,9 @@ describe("organization HTTP flows", () => {
 		const memberToken =
 			accepted.headers
 				.getSetCookie()
-				.find((value) => value.startsWith("signet_session="))
+				.find((value) => /^signet_session_[0-9a-f]{16}=/.test(value))
 				?.split(";")[0]
-				?.slice("signet_session=".length) ?? "";
+				?.replace(/^[^=]*=/, "") ?? "";
 		expect(
 			(
 				await call(
@@ -2717,7 +2719,7 @@ describe("organization HTTP flows", () => {
 		expect(
 			redeemed.headers
 				.getSetCookie()
-				.some((value) => value.startsWith("signet_session=") && value.includes("HttpOnly")),
+				.some((value) => /^signet_session_[0-9a-f]{16}=/.test(value) && value.includes("HttpOnly")),
 		).toBe(true);
 		expect(await redeemed.json()).not.toHaveProperty("accessToken");
 		expect((await call("/api/auth/handoff/redeem", "POST", { code: handoff.code, confirm: true }, "")).status).toBe(
@@ -3060,10 +3062,11 @@ describe("organization HTTP flows", () => {
 		const cookies = response.headers.getSetCookie();
 		expect(
 			cookies.some(
-				(value) => value.startsWith("__Host-signet_session=") && value.includes("Secure") && value.includes("Path=/"),
+				(value) =>
+					/^__Host-signet_session_[0-9a-f]{16}=/.test(value) && value.includes("Secure") && value.includes("Path=/"),
 			),
 		).toBe(true);
-		expect(cookies.some((value) => value.startsWith("__Host-signet_csrf="))).toBe(true);
+		expect(cookies.some((value) => /^__Host-signet_csrf_[0-9a-f]{16}=/.test(value))).toBe(true);
 	});
 
 	test("R12 non HTTP public URLs are rejected", async () => {
@@ -3591,7 +3594,7 @@ describe("organization HTTP flows", () => {
 		expect(
 			response.headers
 				.getSetCookie()
-				.some((cookie) => cookie.startsWith("signet_session=") && cookie.includes("HttpOnly")),
+				.some((cookie) => /^signet_session_[0-9a-f]{16}=/.test(cookie) && cookie.includes("HttpOnly")),
 		).toBe(true);
 	});
 	test("admin shared-key issuance does not require joining the owning group", async () => {
@@ -3663,9 +3666,9 @@ describe("organization HTTP flows", () => {
 		const alice = await accepted.json();
 		alice.accessToken = accepted.headers
 			.getSetCookie()
-			.find((cookie) => cookie.startsWith("signet_session="))
+			.find((cookie) => /^signet_session_[0-9a-f]{16}=/.test(cookie))
 			?.split(";")[0]
-			?.slice("signet_session=".length);
+			?.replace(/^[^=]*=/, "");
 		const started = await call(
 			"/api/auth/device/start",
 			"POST",
@@ -3828,4 +3831,134 @@ test("effective access reports only the target user's direct and group classific
 	await organizationWrite([statement("DELETE FROM group_members WHERE group_id='grp_access'")]);
 	const revoked = await (await call(`/api/org/access/${root.user.id}`)).json();
 	expect(revoked.readableClassifications.map((item: { id: string }) => item.id)).toEqual(["cls_direct"]);
+});
+describe("instance-scoped browser cookies", () => {
+	const origin = "http://127.0.0.1:3871";
+	type Instance = { readonly app: Hono; readonly names: ReturnType<typeof authCookieNames> };
+	function instance(): Instance {
+		const secret = generateSecret();
+		const other = new Hono();
+		other.use("*", createIdentityMiddleware(config, secret));
+		registerOrganizationRoutes(other, config, dir);
+		other.delete("/api/test-empty", (c) => c.json({ written: true }));
+		return { app: other, names: authCookieNames(authCookieSuffix(secret) ?? "", false) };
+	}
+	function setCookies(response: Response): Map<string, string> {
+		return new Map(
+			response.headers.getSetCookie().map((value) => {
+				const pair = value.split(";")[0] ?? "";
+				const index = pair.indexOf("=");
+				return [pair.slice(0, index), pair.slice(index + 1)] as const;
+			}),
+		);
+	}
+	function request(
+		target: Instance,
+		path: string,
+		init: { method?: string; cookie?: string; csrf?: string; body?: unknown },
+	) {
+		return target.app.request(`${origin}${path}`, {
+			method: init.method ?? "GET",
+			headers: {
+				"content-type": "application/json",
+				origin,
+				...(init.cookie ? { cookie: init.cookie } : {}),
+				...(init.csrf ? { "x-signet-csrf": init.csrf } : {}),
+			},
+			...(init.body ? { body: JSON.stringify(init.body) } : {}),
+		});
+	}
+	async function signIn(target: Instance) {
+		const response = await request(target, "/api/auth/login", {
+			method: "POST",
+			body: { username: "admin", password: "test password" },
+		});
+		expect(response.status).toBe(200);
+		expect(response.headers.get(CSRF_COOKIE_HEADER)).toBe(target.names.csrf);
+		const set = setCookies(response);
+		expect([...set.keys()].sort()).toEqual([target.names.csrf, target.names.session].sort());
+		const session = set.get(target.names.session) ?? "";
+		const csrf = decodeURIComponent(set.get(target.names.csrf) ?? "");
+		return {
+			session,
+			csrf,
+			cookie: `${target.names.session}=${session}; ${target.names.csrf}=${encodeURIComponent(csrf)}`,
+		};
+	}
+	async function authenticated(target: Instance, cookie: string): Promise<boolean> {
+		const response = await request(target, "/api/auth/whoami", { cookie });
+		expect(response.status).toBe(200);
+		return (await response.json()).authenticated === true;
+	}
+	test("each instance names its session and CSRF cookies from its own secret", async () => {
+		await claim();
+		const a = instance();
+		const b = instance();
+		expect(a.names.session).not.toBe(b.names.session);
+		expect(a.names.csrf).not.toBe(b.names.csrf);
+		expect(a.names.session).not.toBe("signet_session");
+		expect(instance().names.session).not.toBe(a.names.session);
+		expect(authCookieSuffix(Buffer.from("fixed secret"))).toBe(authCookieSuffix(Buffer.from("fixed secret")));
+		expect(authCookieSuffix(null)).toBeNull();
+		const signedIn = await signIn(a);
+		expect(await authenticated(a, signedIn.cookie)).toBe(true);
+		expect(await authenticated(b, signedIn.cookie)).toBe(false);
+		expect(
+			(await request(b, "/api/test-empty", { method: "DELETE", cookie: signedIn.cookie, csrf: signedIn.csrf })).status,
+		).toBe(401);
+	});
+	test("cookie writes keep the CSRF double submit under scoped names", async () => {
+		await claim();
+		const a = instance();
+		const signedIn = await signIn(a);
+		expect((await request(a, "/api/test-empty", { method: "DELETE", cookie: signedIn.cookie })).status).toBe(403);
+		expect(
+			(await request(a, "/api/test-empty", { method: "DELETE", cookie: signedIn.cookie, csrf: "wrong" })).status,
+		).toBe(403);
+		expect(
+			(await request(a, "/api/test-empty", { method: "DELETE", cookie: signedIn.cookie, csrf: signedIn.csrf })).status,
+		).toBe(200);
+	});
+	test("legacy unscoped cookies are ignored and left alone", async () => {
+		await claim();
+		const a = instance();
+		const signedIn = await signIn(a);
+		const legacy = `signet_session=${signedIn.session}; signet_csrf=${encodeURIComponent(signedIn.csrf)}`;
+		const whoami = await request(a, "/api/auth/whoami", { cookie: legacy });
+		expect(whoami.status).toBe(200);
+		expect((await whoami.json()).authenticated).toBe(false);
+		expect(whoami.headers.getSetCookie()).toEqual([]);
+		expect(
+			(await request(a, "/api/test-empty", { method: "DELETE", cookie: legacy, csrf: signedIn.csrf })).status,
+		).toBe(401);
+	});
+	test("another instance's session under this instance's cookie name is rejected by the session table", async () => {
+		await claim();
+		const a = instance();
+		const signedIn = await signIn(a);
+		const [, sessionId = "", secret = ""] = /^sig_ses_ses_([a-f0-9]{32})_(.+)$/.exec(signedIn.session) ?? [];
+		expect(sessionId).toHaveLength(32);
+		for (const token of [`sig_ses_ses_${"0".repeat(32)}_${secret}`, `sig_ses_ses_${sessionId}_${"A".repeat(43)}`]) {
+			const cookie = `${a.names.session}=${token}; ${a.names.csrf}=${encodeURIComponent(signedIn.csrf)}`;
+			const response = await request(a, "/api/auth/profile", { cookie });
+			expect(response.status).toBe(401);
+			expect(await response.json()).toMatchObject({ reason: "invalid_credential" });
+			expect((await request(a, "/api/test-empty", { method: "DELETE", cookie, csrf: signedIn.csrf })).status).toBe(401);
+		}
+	});
+	test("sign-out clears only this instance's cookies", async () => {
+		await claim();
+		const a = instance();
+		const b = instance();
+		const first = await signIn(a);
+		const second = await signIn(b);
+		const both = `${first.cookie}; ${second.cookie}`;
+		const out = await request(b, "/api/auth/logout", { method: "POST", cookie: both, csrf: second.csrf, body: {} });
+		expect(out.status).toBe(200);
+		const cleared = out.headers.getSetCookie();
+		expect(cleared.map((value) => value.split("=")[0]).sort()).toEqual([b.names.csrf, b.names.session].sort());
+		expect(cleared.every((value) => /Max-Age=0/.test(value))).toBe(true);
+		expect(await authenticated(a, both)).toBe(true);
+		expect((await request(b, "/api/auth/profile", { cookie: second.cookie })).status).toBe(401);
+	});
 });

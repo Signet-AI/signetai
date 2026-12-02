@@ -1,4 +1,5 @@
 import { DASHBOARD_HANDOFF_PARAM } from "../../../../libs/sdk/src/dashboard-handoff";
+import { CSRF_COOKIE_HEADER, isCsrfCookieName, readCookie } from "@signet/core/auth-cookies";
 import { useSyncExternalStore } from "react";
 export const TOKEN_KEY = "signet-token";
 
@@ -151,6 +152,7 @@ export async function confirmDashboardHandoff(): Promise<void> {
 }
 
 let legacyToken: string | null = null;
+let csrfCookieName: string | null = null;
 
 export function readToken(): string | null {
 	return legacyToken;
@@ -163,14 +165,8 @@ function writeToken(token: string | null): void {
 export function authHeaders(): HeadersInit {
 	const token = readToken();
 	if (token) return { Authorization: `Bearer ${token}` };
-	if (typeof document === "undefined") return {};
-	const cookies = new Map(
-		document.cookie.split("; ").map((entry) => {
-			const index = entry.indexOf("=");
-			return [entry.slice(0, index), entry.slice(index + 1)];
-		}),
-	);
-	const csrf = cookies.get("__Host-signet_csrf") ?? cookies.get("signet_csrf");
+	if (typeof document === "undefined" || !csrfCookieName) return {};
+	const csrf = readCookie(document.cookie, csrfCookieName);
 	return csrf ? { "x-signet-csrf": csrf } : {};
 }
 
@@ -221,7 +217,11 @@ export function sessionFetch(path: string, init: RequestInit = {}): Promise<Resp
 	new Headers(init.headers).forEach((value, key) => {
 		headers.set(key, value);
 	});
-	return fetch(path, { ...init, credentials: "same-origin", headers });
+	return fetch(path, { ...init, credentials: "same-origin", headers }).then((response) => {
+		const name = response.headers.get(CSRF_COOKIE_HEADER);
+		if (name && isCsrfCookieName(name)) csrfCookieName = name;
+		return response;
+	});
 }
 
 async function request(

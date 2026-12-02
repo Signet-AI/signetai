@@ -1,4 +1,5 @@
 import { attemptAsync } from "@signet/core/attempt";
+import { CSRF_COOKIE_HEADER, isCsrfCookieName, readCookie } from "@signet/core/auth-cookies";
 import {
 	SignetError,
 	SignetCredentialError,
@@ -116,6 +117,7 @@ export class SignetTransport {
 	private readonly baseUrl: string;
 	private readonly retries: number;
 	private readonly retryDelayMs: number;
+	private csrfCookieName: string | null = null;
 	constructor(
 		private readonly config: TransportConfig,
 		private readonly retryTiming: RetryTiming = { now: () => performance.now(), sleep },
@@ -133,6 +135,11 @@ export class SignetTransport {
 		if (!Number.isFinite(this.retryDelayMs) || this.retryDelayMs < 0 || this.retryDelayMs * 4 > 2_147_483_647)
 			throw new RangeError("retryDelayMs exceeds timer range");
 		this.baseUrl = validateBaseUrl(config.baseUrl);
+	}
+
+	private learnCsrfCookie(response: Response): void {
+		const name = response.headers.get(CSRF_COOKIE_HEADER);
+		if (name && isCsrfCookieName(name)) this.csrfCookieName = name;
 	}
 
 	private async credential(signal: AbortSignal): Promise<string | null> {
@@ -202,15 +209,22 @@ export class SignetTransport {
 						else headers.delete("authorization");
 					}
 					if (this.config.cookieAuth) {
+						if (!this.csrfCookieName && !["GET", "HEAD", "OPTIONS"].includes(method))
+							this.learnCsrfCookie(
+								await abortable(
+									(this.config.fetch ?? fetch)(`${this.baseUrl}/api/auth/methods`, {
+										credentials: "include",
+										redirect: "error",
+										signal: scope.signal,
+									}),
+									scope.signal,
+								),
+							);
 						const csrf =
-							typeof document === "undefined"
+							typeof document === "undefined" || !this.csrfCookieName
 								? undefined
-								: document.cookie
-										.split(";")
-										.map((v) => v.trim())
-										.find((v) => v.startsWith("signet_csrf="))
-										?.slice(12);
-						if (csrf) headers.set("x-signet-csrf", decodeURIComponent(csrf));
+								: readCookie(document.cookie, this.csrfCookieName);
+						if (csrf) headers.set("x-signet-csrf", csrf);
 						else headers.delete("x-signet-csrf");
 					}
 					checkDeadline();
@@ -226,6 +240,7 @@ export class SignetTransport {
 						}),
 						scope.signal,
 					);
+					if (this.config.cookieAuth) this.learnCsrfCookie(response);
 					retryAfterMs =
 						response.status === 429 || response.status === 503
 							? retryAfterDelay(response.headers.get("retry-after"))

@@ -22,7 +22,8 @@ import {
 } from "./agent-access";
 import { isSignetApiKey, verifyApiKey } from "./api-keys";
 import type { AuthConfig } from "./config";
-import { authCookies } from "./cookies";
+import { CSRF_COOKIE_HEADER } from "@signet/core/auth-cookies";
+import { authCookieSuffix, authCookies } from "./cookies";
 import { createAuthMiddleware, isAuthOpenPath, isLoopbackRequest } from "./middleware";
 import {
 	activeUser,
@@ -76,6 +77,7 @@ async function withIdentityBody(c: Context, next: Next): Promise<Response | unde
 }
 export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | null): MiddlewareHandler {
 	const legacy = createAuthMiddleware(config, secret, verifyApiKey);
+	const cookieSuffix = authCookieSuffix(secret);
 	const ipLimits = new AuthRateLimiter(60_000, 20),
 		pairLimits = new AuthRateLimiter(60_000, 5),
 		deviceLimits = new AuthRateLimiter(60_000, 20),
@@ -178,9 +180,10 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 				if (response) c.res = response;
 			});
 		c.set("organization", org);
+		if (cookieSuffix) c.header(CSRF_COOKIE_HEADER, authCookies(c).csrf);
 		const open = isAuthOpenPath(c.req.path);
 		const bearer = c.req.header("authorization");
-		const cookie = !bearer ? getCookie(c, authCookies(c).session) : undefined;
+		const cookie = !bearer && cookieSuffix ? getCookie(c, authCookies(c).session) : undefined;
 		const token = bearer?.startsWith("Bearer ") ? bearer.slice(7) : cookie;
 		if (cookie && !token?.startsWith("sig_ses_")) return failure(c, new IdentityError(401, "invalid_credential"));
 		const osIdentity = localTransportIdentity();
@@ -436,9 +439,12 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 			return failure(c, error);
 		}
 	};
-	return (c, next) =>
-		withCredentialAuthority(
-			config.mode === "team" ? (c.req.header("authorization") ?? getCookie(c, authCookies(c).session)) : undefined,
+	return (c, next) => {
+		c.set("authCookieSuffix", cookieSuffix);
+		return withCredentialAuthority(
+			config.mode === "team"
+				? (c.req.header("authorization") ?? (cookieSuffix ? getCookie(c, authCookies(c).session) : undefined))
+				: undefined,
 			async () => {
 				const result = await resolveIdentity(c, () => withoutCredentialAuthority(next));
 				const identity = localTransportIdentity();
@@ -457,6 +463,7 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 				return result;
 			},
 		);
+	};
 }
 export function failure(c: Context, error: IdentityError): Response {
 	c.set("authFailureReason", error.reason);

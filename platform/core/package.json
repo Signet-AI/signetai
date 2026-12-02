@@ -51,6 +51,10 @@
 			"import": "./dist/attempt.js",
 			"types": "./dist/attempt.d.ts"
 		},
+		"./auth-cookies": {
+			"import": "./dist/auth-cookies.js",
+			"types": "./dist/auth-cookies.d.ts"
+		},
 		"./daemon-health": {
 			"import": "./dist/daemon-health.js",
 			"types": "./dist/daemon-health.d.ts"
@@ -62,7 +66,7 @@
 		"!dist/**/__tests__/**"
 	],
 	"scripts": {
-		"build": "bun build ./src/index.ts ./src/pipeline-providers.ts ./src/llm-model-catalog.ts ./src/secrets-keyring-child.ts ./src/secrets-keyring.ts ./src/daemon-url.ts ./src/local-endpoint.ts --outdir ./dist --target node --external better-sqlite3 --external @napi-rs/keyring && bun build ./src/recall.ts ./src/assistant-chat.ts ./src/telemetry-consent.ts ./src/attempt.ts ./src/daemon-health.ts ./src/remember.ts --outdir ./dist --target browser && bun run build:types",
+		"build": "bun build ./src/index.ts ./src/pipeline-providers.ts ./src/llm-model-catalog.ts ./src/secrets-keyring-child.ts ./src/secrets-keyring.ts ./src/daemon-url.ts ./src/local-endpoint.ts --outdir ./dist --target node --external better-sqlite3 --external @napi-rs/keyring && bun build ./src/recall.ts ./src/assistant-chat.ts ./src/telemetry-consent.ts ./src/attempt.ts ./src/daemon-health.ts ./src/remember.ts ./src/auth-cookies.ts --outdir ./dist --target browser && bun run build:types",
 		"build:types": "tsc --emitDeclarationOnly --declaration --outDir dist",
 		"dev": "bun --watch src/index.ts",
 		"test": "bun test",
