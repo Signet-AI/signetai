@@ -315,6 +315,10 @@ export async function commitConversion(plan: CommitPlan): Promise<void> {
 				[claimant.id, claimant.username, claimant.email, claimant.displayName, claimant.passwordHash, now, now],
 			),
 			statement(
+				`INSERT OR IGNORE INTO agents (id,name,read_policy,created_at,updated_at) SELECT agent_id,agent_id,'isolated',?,? FROM (${EVIDENCE_TABLES.map((table) => `SELECT DISTINCT agent_id FROM ${table}`).join(" UNION ")}) WHERE agent_id IS NOT NULL AND agent_id<>''`,
+				[now, now],
+			),
+			statement(
 				"UPDATE agents SET kind='personal',owner_user_id=?,owner_group_id=NULL,updated_at=? WHERE archived_at IS NULL",
 				[claimant.id, now],
 			),

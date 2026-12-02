@@ -16,6 +16,7 @@ import {
 	memoryMarker,
 	personalDaemon,
 	researchMarker,
+	scratchMarker,
 	seedPersonalWorkspace,
 	socketRequest,
 	soulMarker,
@@ -26,7 +27,15 @@ import {
 } from "./conversion-support";
 import { record, request, success } from "./http";
 
-const hiddenMarkers = [memoryMarker, researchMarker, documentMarker, transcriptMarker, soulMarker, userMarker];
+const hiddenMarkers = [
+	memoryMarker,
+	researchMarker,
+	scratchMarker,
+	documentMarker,
+	transcriptMarker,
+	soulMarker,
+	userMarker,
+];
 
 test("a personal workspace converts in place: private by default, harnesses keep capturing, members see nothing", async () => {
 	const daemon = await personalDaemon();
@@ -35,6 +44,7 @@ test("a personal workspace converts in place: private by default, harnesses keep
 		const workspace = daemon.workspace;
 		const db = new Database(resolveWorkspaceLayout(workspace).database);
 		db.query("UPDATE memories SET agent_id='' WHERE content LIKE ?").run(`%${researchMarker}%`);
+		db.query("DELETE FROM agents WHERE id='scratchpad'").run();
 		db.close();
 		const refused = await convert(daemon);
 		expect(refused.code).not.toBe(0);
@@ -100,6 +110,8 @@ test("a personal workspace converts in place: private by default, harnesses keep
 		expect(bodyText(mine)).toContain("quokkaAfter");
 		const research = await request(daemon.origin, "/api/memories?limit=100&agent_id=research", alice);
 		expect(bodyText(research)).toContain(researchMarker);
+		const scratch = await request(daemon.origin, "/api/memories?limit=100&agent_id=scratchpad", alice);
+		expect(bodyText(scratch)).toContain(scratchMarker);
 		const aliceStart = await request(daemon.origin, "/api/hooks/session-start", alice, "POST", {
 			agentId: "default",
 			sessionKey: "alice-identity",

@@ -13,6 +13,7 @@ export const soulMarker = "claimantSoulMarkerQuokka";
 export const userMarker = "claimantUserMarkerQuokka";
 export const memoryMarker = "personalMemoryMarkerQuokka";
 export const researchMarker = "researchMemoryMarkerQuokka";
+export const scratchMarker = "unregisteredAgentMarkerQuokka";
 export const documentMarker = "personalDocumentMarkerQuokka";
 export const transcriptMarker = "personalTranscriptMarkerQuokka";
 export const password = "correct horse battery staple quokka";
@@ -44,6 +45,7 @@ export async function seedPersonalWorkspace(daemon: OrgDaemon): Promise<void> {
 	for (const [agentId, content] of [
 		["default", `Owner prefers dark roast ${memoryMarker}.`],
 		["research", `Research finding ${researchMarker} is 4100.`],
+		["scratchpad", `Unregistered agent note ${scratchMarker}.`],
 	] as const)
 		success(
 			await request(daemon.origin, "/api/memory/remember", {}, "POST", { agentId, content }),
