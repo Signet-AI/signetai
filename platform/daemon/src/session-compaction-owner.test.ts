@@ -7,6 +7,7 @@ import { createDbOwnerClient } from "./db-owner-client";
 import { closeDbAccessor, getDbAccessor, initDbAccessor, prepareTypedStatement } from "./db-accessor";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "./session-transcript-lifecycle";
 import { upsertSessionTranscriptAsync } from "./session-transcripts";
+import { WriteProject } from "./write-project";
 
 let root = "";
 let app: Hono;
@@ -126,7 +127,7 @@ describe("compaction summary commits through the database owner process", () => 
 						agentId: "agent-a",
 						sessionKey,
 						harness: "claude-code",
-						project: null,
+						project: WriteProject.fromSource("atlas").toOwnerMessage(),
 						summary: `owner summary ${summaryId}`,
 						summaryId,
 						now: new Date().toISOString(),
@@ -144,7 +145,28 @@ describe("compaction summary commits through the database owner process", () => 
 			await owner.start();
 			await owner.initialize(ownerRoot);
 			expect(await commit("owner-key", "m1")).toBe(true);
-			expect(await count("SELECT COUNT(*) AS n FROM memories WHERE id = 'm1'")).toEqual({ n: 1 });
+			expect(await count("SELECT COUNT(*) AS n FROM memories WHERE id = 'm1' AND project = 'atlas'")).toEqual({ n: 1 });
+			for (const project of ["atlas", null, { value: "atlas" }]) {
+				const unresolved = JSON.parse(
+					JSON.stringify({
+						author: { userId: null, credential: "system" },
+						agentId: "agent-a",
+						sessionKey: "owner-key",
+						harness: "claude-code",
+						project,
+						summary: "unresolved summary",
+						summaryId: "unresolved",
+						now: new Date().toISOString(),
+					}),
+				);
+				await expect(
+					owner.submit(
+						{ kind: "session_compaction_summary", input: unresolved },
+						{ operation: "test.compaction", lane: "write", deadlineMs: 5000 },
+					).result,
+				).rejects.toThrow("write_project_unresolved");
+			}
+			expect(await count("SELECT COUNT(*) AS n FROM memories WHERE id = 'unresolved'")).toEqual({ n: 0 });
 			expect(await count("SELECT COUNT(*) AS n FROM session_summaries WHERE content = 'owner summary m1'")).toEqual({
 				n: 1,
 			});

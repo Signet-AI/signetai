@@ -62,7 +62,7 @@ import {
 	transcriptTextToTurns,
 } from "./transcript-jsonl";
 import { normalizeSessionTranscript } from "./transcript-normalization";
-import { requireWriteProject, type WriteProject } from "./write-project";
+import { WriteProject, type WriteProjectMessage } from "./write-project";
 
 interface EvidenceTurn {
 	readonly role: string;
@@ -156,16 +156,10 @@ export function filterTranscriptRecordsInDb(
 		.join("\n");
 }
 
-export async function commitCompactionSummary(
-	accessor: DbAccessor,
-	input: Omit<CompactionSummaryInput, "project"> & { readonly project: WriteProject },
-): Promise<boolean> {
-	const project = requireWriteProject(input.project).value;
-	return await dbOwnerCommitCompactionSummary(
-		await getDbOwnerForAccessor(accessor),
-		{ ...input, project },
-		{ operation: "hooks.session-summary.memory.write" },
-	);
+export async function commitCompactionSummary(accessor: DbAccessor, input: CompactionSummaryInput): Promise<boolean> {
+	return await dbOwnerCommitCompactionSummary(await getDbOwnerForAccessor(accessor), input, {
+		operation: "hooks.session-summary.memory.write",
+	});
 }
 
 export interface CompactionSummaryInput {
@@ -173,11 +167,15 @@ export interface CompactionSummaryInput {
 	readonly agentId: string;
 	readonly sessionKey: string | null;
 	readonly harness: string;
-	readonly project: string | null;
+	readonly project: WriteProject;
 	readonly summary: string;
 	readonly summaryId: string;
 	readonly now: string;
 	readonly capturedAt?: string;
+}
+
+export interface CompactionSummaryOwnerInput extends Omit<CompactionSummaryInput, "project"> {
+	readonly project: WriteProjectMessage;
 }
 
 export async function sessionFinalizerAuthor(
@@ -225,7 +223,8 @@ export function writeSessionCheckpointInTx(db: WriteDb, params: WriteCheckpointP
 	)`).run(params.sessionKey, params.agentId, maxPerSession);
 }
 
-export function commitCompactionSummaryInTx(db: WriteDb, input: CompactionSummaryInput): boolean {
+export function commitCompactionSummaryInTx(db: WriteDb, input: CompactionSummaryOwnerInput): boolean {
+	const project = WriteProject.fromOwnerMessage(input.project).value;
 	if (
 		!admitSessionTranscriptInDb(db, {
 			agentId: input.agentId,
@@ -264,7 +263,7 @@ export function commitCompactionSummaryInTx(db: WriteDb, input: CompactionSummar
 		input.harness,
 		"system",
 		`session,summary,${input.harness}`,
-		input.project,
+		project,
 		input.agentId,
 		input.now,
 		input.now,
@@ -288,7 +287,7 @@ export function commitCompactionSummaryInTx(db: WriteDb, input: CompactionSummar
 		) VALUES (?, ?, 0, 'session', ?, ?, ?, ?, ?, ?, ?, 'compaction', ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,token_count=excluded.token_count,latest_at=excluded.latest_at,compartment_id=excluded.compartment_id,author_user_id=excluded.author_user_id`,
 	).run(
 		nodeId,
-		input.project,
+		project,
 		input.summary,
 		Math.ceil(input.summary.length / 4),
 		input.now,
@@ -313,7 +312,7 @@ export function commitCompactionSummaryInTx(db: WriteDb, input: CompactionSummar
 		nodeId,
 		content: input.summary,
 		latestAt: input.now,
-		project: input.project,
+		project,
 		sessionKey: input.sessionKey,
 		sourceType: "compaction",
 		sourceRef: input.sessionKey,

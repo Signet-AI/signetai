@@ -393,6 +393,11 @@ describe("memory-creating write route inventory", () => {
 			["db-owner-protocol.ts", "db-owner-runtime.ts", "db-owner-worker.ts"].sort(),
 		);
 		expect(filesMatching(sources, /\bnew WriteProject\b/)).toEqual(["write-project.ts"]);
+		expect(filesMatching(sources, /\btoOwnerMessage\b/)).toEqual(["db-owner-runtime.ts", "write-project.ts"].sort());
+		expect(filesMatching(sources, /\bfromOwnerMessage\b/)).toEqual(
+			["session-transcripts.ts", "write-project.ts"].sort(),
+		);
+		expect(filesMatching(sources, /\bresolved_write_project\b/)).toEqual(["write-project.ts"]);
 		expect(filesMatching(sources, /\bfromPrincipal\b/)).toEqual(
 			[...Object.keys(principalProjects), "write-project.ts"].sort(),
 		);
