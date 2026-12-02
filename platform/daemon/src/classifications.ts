@@ -255,6 +255,8 @@ export async function executeClassificationJob(
 			}
 			const failure = error instanceof Error ? error : new Error(String(error));
 			const recorded = errorResult.parse(await request({ op: "record-error", jobId, error: failure.message }));
+			if (failure.message === "job_not_pending" && (recorded.status === "complete" || recorded.status === "cancelled"))
+				return;
 			if (recorded.status === "running" && recorded.failures < 5) {
 				logger.warn("startup-recovery", "Classification batch failed; retrying its durable cursor", {
 					jobId,
