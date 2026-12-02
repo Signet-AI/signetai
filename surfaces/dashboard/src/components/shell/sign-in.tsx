@@ -10,7 +10,16 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
-import { AUTH_PRIMARY, AuthCard, AuthInput, AuthLink, AuthMessage, AuthScreen, organizationContext } from "./auth-card";
+import {
+	AUTH_PRIMARY,
+	AuthCard,
+	AuthInput,
+	AuthLink,
+	AuthMessage,
+	AuthScreen,
+	organizationContext,
+	UsernameInput,
+} from "./auth-card";
 import {
 	type Session,
 	type SignInResult,
@@ -104,10 +113,9 @@ function SignInForm({ session }: { session: SignedOut }) {
 					/>
 				) : (
 					<>
-						<AuthInput
+						<UsernameInput
 							id="signet-sign-in-username"
-							label="Username"
-							autoComplete="username"
+							validate={false}
 							value={username}
 							onChange={(event) => setUsername(event.target.value)}
 							required

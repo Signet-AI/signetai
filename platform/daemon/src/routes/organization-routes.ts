@@ -17,7 +17,9 @@ import { z } from "zod";
 import type { AuthConfig } from "../auth/config";
 import { authCookies, sessionCookies } from "../auth/cookies";
 import { failure } from "../auth/identity-middleware";
-import { hybridProxyDetected } from "../auth/middleware";
+import { hybridProxyDetected, isLoopbackRequest } from "../auth/middleware";
+import { userInfo } from "node:os";
+import { attempt, suggestUsername } from "@signet/core";
 import { oidcCallback, oidcStart } from "../auth/oidc";
 import { operatorRestartCapabilities, restartOrganization } from "../operator-restart";
 import { startOperatorJob } from "../operator-jobs";
@@ -200,10 +202,13 @@ export function registerOrganizationRoutes(
 		if (getConfig().mode !== "team") return next();
 		return endpoint(async (c) => {
 			const org = await readOrganization();
+			const hostAccount =
+				org.claimed_at === null && isLoopbackRequest(c) ? (attempt(() => userInfo().username) ?? null) : null;
 			return c.json({
 				mode: "team",
 				organization: { name: org.name, claimed: org.claimed_at !== null },
 				providers: operations.authProviders(org),
+				...(hostAccount ? { suggestedUsername: suggestUsername(hostAccount), suggestedDisplayName: hostAccount } : {}),
 			});
 		})(c, next);
 	});

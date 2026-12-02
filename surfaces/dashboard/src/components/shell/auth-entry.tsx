@@ -1,3 +1,4 @@
+import { usernameProblem } from "@signet/core/username";
 import { attempt } from "@signet/core/attempt";
 import { type FormEvent, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -11,7 +12,17 @@ import {
 	type DashboardHandoffConfirmation,
 	type SignInProvider,
 } from "@/lib/session";
-import { AUTH_PRIMARY, AuthCard, AuthInput, AuthLink, AuthMessage, AuthScreen, organizationContext } from "./auth-card";
+import {
+	AUTH_PRIMARY,
+	AuthCard,
+	AuthInput,
+	AuthLink,
+	AuthMessage,
+	AuthScreen,
+	DisplayNameInput,
+	organizationContext,
+	UsernameInput,
+} from "./auth-card";
 import { usePanelQuery } from "@/lib/use-panel-query";
 
 export function authEntryKind(path: string, mode: string): "claim" | "invite" | "device" | null {
@@ -180,8 +191,23 @@ export function ClaimPage() {
 	const [password, setPassword] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	useEffect(() => {
+		let active = true;
+		void getJSONResult<{ suggestedUsername?: string; suggestedDisplayName?: string }>("/api/auth/methods").then(
+			(result) => {
+				if (!active || !result.data) return;
+				const suggestion = result.data;
+				setUsername((current) => current || suggestion.suggestedUsername || "");
+				setDisplayName((current) => current || suggestion.suggestedDisplayName || "");
+			},
+		);
+		return () => {
+			active = false;
+		};
+	}, []);
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
+		if (usernameProblem(username.trim())) return;
 		setBusy(true);
 		setError(null);
 		const response = await getJSONResult("/api/org/claim", {
@@ -190,7 +216,7 @@ export function ClaimPage() {
 			body: JSON.stringify({
 				setupToken: token,
 				organizationName,
-				admin: { username, displayName, ...(email ? { email } : {}), password },
+				admin: { username: username.trim(), displayName, ...(email ? { email } : {}), password },
 			}),
 		});
 		if (response.error) {
@@ -230,22 +256,18 @@ export function ClaimPage() {
 						required
 					/>
 					<div className="grid gap-4 sm:grid-cols-2">
-						<AuthInput
-							id="auth-displayName"
-							name="displayName"
-							label="Your name"
-							autoComplete="name"
-							value={displayName}
-							onChange={(event) => setDisplayName(event.target.value)}
-							required
-						/>
-						<AuthInput
+						<UsernameInput
 							id="auth-username"
 							name="username"
-							label="Username"
-							autoComplete="username"
 							value={username}
 							onChange={(event) => setUsername(event.target.value)}
+							required
+						/>
+						<DisplayNameInput
+							id="auth-displayName"
+							name="displayName"
+							value={displayName}
+							onChange={(event) => setDisplayName(event.target.value)}
 							required
 						/>
 					</div>
@@ -353,7 +375,7 @@ export function InvitationPage({ providers = [] }: { readonly providers?: readon
 		const response = await getJSONResult<{ ssoStartPath?: string }>("/api/auth/invites/accept", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ token, username, displayName, ...(!withSso ? { password } : {}) }),
+			body: JSON.stringify({ token, username: username.trim(), displayName, ...(!withSso ? { password } : {}) }),
 		});
 		if (response.error) {
 			setBusy(false);
@@ -424,22 +446,18 @@ export function InvitationPage({ providers = [] }: { readonly providers?: readon
 					}}
 				>
 					<div className="grid gap-4 sm:grid-cols-2">
-						<AuthInput
-							id="auth-displayName"
-							name="displayName"
-							label="Your name"
-							autoComplete="name"
-							value={displayName}
-							onChange={(event) => setDisplayName(event.target.value)}
-							required
-						/>
-						<AuthInput
+						<UsernameInput
 							id="auth-username"
 							name="username"
-							label="Username"
-							autoComplete="username"
 							value={username}
 							onChange={(event) => setUsername(event.target.value)}
+							required
+						/>
+						<DisplayNameInput
+							id="auth-displayName"
+							name="displayName"
+							value={displayName}
+							onChange={(event) => setDisplayName(event.target.value)}
 							required
 						/>
 					</div>
@@ -462,7 +480,7 @@ export function InvitationPage({ providers = [] }: { readonly providers?: readon
 							type="button"
 							variant="outline"
 							className={AUTH_PRIMARY}
-							disabled={busy || !username.trim() || !displayName.trim()}
+							disabled={busy || Boolean(usernameProblem(username.trim())) || !displayName.trim()}
 							onClick={() => void accept(true)}
 						>
 							{sso.label ?? "Continue with SSO"}
