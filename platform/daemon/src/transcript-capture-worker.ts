@@ -343,7 +343,9 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 					(julianday(updated_at) - 2440587.5) * 86400000.0 + CASE WHEN ended_at IS NULL THEN ? ELSE ? END,
 					(julianday(created_at) - 2440587.5) * 86400000.0 + ?) - ?) ELSE 0 END AS defer_ms
 				 FROM transcript_capture_jobs
-				 WHERE status IN ('pending', 'failed') AND attempts < max_attempts
+				 WHERE (status = 'pending' OR (status = 'failed' AND (${CRASH_MARKER_SQL}
+				   OR (julianday('now') - julianday(updated_at)) * 86400000.0 >= MIN(60000, 1000 << MIN(attempts, 6)))))
+				   AND attempts < max_attempts
 				   AND id NOT IN (SELECT value FROM json_each(?))
 				   AND NOT (${LIVE_TURNS_RANGE_SQL} AND EXISTS (
 				     SELECT 1 FROM transcript_capture_jobs earlier
@@ -763,8 +765,13 @@ async function runTranscriptCaptureOnceInternal(
 					if (lockContended(error)) return await contended();
 					contendedJobs.get(dbAccessor)?.delete(job.id);
 					await markFailed(dbAccessor, job, error);
-					if (error instanceof CanonicalTranscriptMismatchError) return true;
-					throw error;
+					logger.warn("transcripts", "Transcript capture job failed; other captures continue", {
+						jobId: job.id,
+						attempts: job.attempts,
+						maxAttempts: job.maxAttempts,
+						error: error instanceof Error ? error.message : String(error),
+					});
+					return true;
 				}
 				return true;
 			},

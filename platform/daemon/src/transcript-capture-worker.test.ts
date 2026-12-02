@@ -972,10 +972,26 @@ describe("transcript capture worker", () => {
 			},
 		);
 		try {
-			await expect(runTranscriptCaptureOnce(getDbAccessor(), dir)).rejects.toThrow("commit failed");
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		} finally {
 			submit.mockRestore();
 		}
+		expect(
+			getDbAccessor().withReadDb((db) =>
+				db
+					.prepare(
+						"SELECT status, error FROM transcript_capture_jobs WHERE session_key = 'repeat' AND status = 'failed'",
+					)
+					.all(),
+			),
+		).toEqual([{ status: "failed", error: "commit failed after the JSONL append" }]);
+		getDbAccessor().withWriteTx((db) =>
+			db
+				.prepare(
+					"UPDATE transcript_capture_jobs SET updated_at = '2000-01-01T00:00:00.000Z' WHERE session_key = 'repeat' AND status = 'failed'",
+				)
+				.run(),
+		);
 		for (let run = 0; run < 3; run++) await runTranscriptCaptureOnce(getDbAccessor(), dir);
 		expect(storedTranscript("repeat")).toEqual({ content: "User: continue\nUser: continue" });
 		expect(promptThenReply("repeat")).toEqual([
@@ -2499,4 +2515,42 @@ describe("transcript capture worker", () => {
 			reserved: { bytes: 0 },
 		});
 	});
+	it("a failing live turn does not stall other sessions' captures", async () => {
+		const target = (sessionKey: string) => ({
+			author: { userId: null, credential: "local" },
+			basePath: dir,
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey,
+			project: null,
+		});
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO session_transcripts(session_key,content,harness,agent_id,created_at,speaker_user_id) VALUES('conflicted','','codex','agent-a','2026-06-20T10:00:00.000Z','usr_someone_else')",
+			).run();
+		});
+		const failing = await enqueueLivePromptCapture({ ...target("conflicted"), userMessage: "Refused by the speaker." });
+		if (!failing) throw new Error("Failing prompt was not admitted");
+		const healthy = await enqueueLivePromptCapture({ ...target("healthy"), userMessage: "The healthy session." });
+		if (!healthy) throw new Error("Healthy prompt was not admitted");
+		const stored = () =>
+			getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = 'healthy'")
+					.get(),
+			);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			const deadline = Date.now() + 5_000;
+			while (!(await stored()) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+			expect(await stored()).toEqual({ content: "User: The healthy session." });
+			expect(
+				await getDbAccessor().withReadDbAsync((db) =>
+					db.prepare("SELECT status, attempts FROM transcript_capture_jobs WHERE id = ?").get(failing),
+				),
+			).toEqual({ status: "failed", attempts: 1 });
+		} finally {
+			await worker.stop();
+		}
+	}, 20_000);
 });
