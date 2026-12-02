@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Plus } from "@/components/mingcute-icons";
 import { StatusLabel } from "@/components/dashboard/heading";
 import { SettingsGroup } from "@/components/settings/controls";
@@ -206,6 +206,12 @@ function AllKeysGroup({ organization }: { readonly organization: string }) {
 	const people = usePanelQuery<{ users: readonly { id: string; display_name: string }[] }>("/api/org/users");
 	const agents = usePanelQuery<{ agents: readonly OrganizationAgent[] }>("/api/agents");
 	const all = usePanelQuery<{ keys: readonly OrganizationKey[] }>("/api/org/keys");
+	const [listVersion, setListVersion] = useState(0);
+	const refreshAll = all.refresh;
+	const refreshKeys = useCallback(() => {
+		refreshAll();
+		setListVersion((value) => value + 1);
+	}, [refreshAll]);
 	const harnesses = useMemo(
 		() => [...new Set((all.result?.data?.keys ?? []).flatMap((key) => (key.harness ? [key.harness] : [])))].sort(),
 		[all.result],
@@ -268,10 +274,10 @@ function AllKeysGroup({ organization }: { readonly organization: string }) {
 					))}
 				</NativeSelect>
 			</SettingsToolbar>
-			{jobId && <TrackedJob id={jobId} onComplete={all.refresh} />}
+			{jobId && <TrackedJob id={jobId} onComplete={refreshKeys} />}
 			<ErrorLine error={error} />
 			<OrgQuery<{ keys: readonly OrganizationKey[] }>
-				key={jobId ?? "keys"}
+				key={`${jobId ?? "keys"}:${listVersion}`}
 				path={`/api/org/keys?${query}`}
 				empty={(data) => data.keys.length === 0}
 				emptyMessage="No keys match these filters."
@@ -328,7 +334,7 @@ function AllKeysGroup({ organization }: { readonly organization: string }) {
 				open={issuing}
 				onClose={() => {
 					setIssuing(false);
-					all.refresh();
+					refreshKeys();
 				}}
 				agents={(agents.result?.data?.agents ?? []).filter((item) => item.kind === "team" && !item.archivedAt)}
 				permissions={permissions}
