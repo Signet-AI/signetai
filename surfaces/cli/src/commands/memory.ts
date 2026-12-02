@@ -141,7 +141,11 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 			}
 
 			const result = parseRememberResponse(data);
-			const label = result.deduped ? "Already saved" : "Saved";
+			const label = !result.deduped
+				? "Saved"
+				: !result.chunked && result.replayMismatch
+					? "Already saved; the stored memory differs from this request"
+					: "Already saved";
 			if (result.chunked) {
 				spinner.succeed(`${label} ${result.chunk_count} chunks: ${chalk.cyan(result.group_id)}`);
 				for (const id of result.ids) console.log(`  ${chalk.cyan(id)}`);
