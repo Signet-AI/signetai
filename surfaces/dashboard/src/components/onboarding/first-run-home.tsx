@@ -38,7 +38,7 @@ export function useOrganizationSetupChecklist(whoami: Whoami | null): SetupCheck
 			title: "Invite people",
 			summary: "Create one-time invitation links for your team.",
 			done: known(invites, (data) => data.invites.length > 0),
-			onOpen: open("people"),
+			onOpen: () => openSettings("people", "invite"),
 		},
 		{
 			id: "provider",

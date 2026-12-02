@@ -222,19 +222,27 @@ export function InviteDialog({
 
 export function PeoplePage({ title, description }: { readonly title: string; readonly description: string }) {
 	const { settingsDetail, openSettings } = useView();
-	if (settingsDetail)
+	if (settingsDetail && settingsDetail !== "invite")
 		return <PersonDetail key={settingsDetail} userId={settingsDetail} onBack={() => openSettings("people")} />;
-	return <PeopleList title={title} description={description} />;
+	return <PeopleList title={title} description={description} invite={settingsDetail === "invite"} />;
 }
 
-function PeopleList({ title, description }: { readonly title: string; readonly description: string }) {
+function PeopleList({
+	title,
+	description,
+	invite,
+}: {
+	readonly title: string;
+	readonly description: string;
+	readonly invite: boolean;
+}) {
 	const whoami = useWhoami();
 	const { openSettings } = useView();
 	const [q, setQ] = useState("");
 	const [status, setStatus] = useState("");
 	const [role, setRole] = useState("");
 	const [group, setGroup] = useState("");
-	const [inviting, setInviting] = useState(false);
+	const [inviting, setInviting] = useState(invite);
 	const [generation, setGeneration] = useState(0);
 	const groups = usePanelQuery<{ groups: readonly OrganizationGroup[] }>("/api/org/groups");
 	const query = new URLSearchParams();
@@ -310,7 +318,14 @@ function PeopleList({ title, description }: { readonly title: string; readonly d
 				</SettingsGroup>
 			)}
 			<PendingInvites key={generation} />
-			<InviteDialog open={inviting} onClose={() => setInviting(false)} onInvited={() => setGeneration((n) => n + 1)} />
+			<InviteDialog
+				open={inviting}
+				onClose={() => {
+					setInviting(false);
+					if (invite) openSettings("people");
+				}}
+				onInvited={() => setGeneration((n) => n + 1)}
+			/>
 		</>
 	);
 }
