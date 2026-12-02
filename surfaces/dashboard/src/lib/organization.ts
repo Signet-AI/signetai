@@ -28,7 +28,18 @@ export function organizationSections(organization: boolean, role: string, compli
 	return [
 		"teams",
 		...(role === "admin"
-			? ["users", "org-teams", "org-agents", "roles", "access", "org-keys", "authentication", "audit", "health"]
+			? [
+					"organization",
+					"users",
+					"org-teams",
+					"org-agents",
+					"roles",
+					"access",
+					"org-keys",
+					"authentication",
+					"audit",
+					"health",
+				]
 			: compliance
 				? ["access", "audit"]
 				: []),

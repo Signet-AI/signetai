@@ -3,6 +3,7 @@ import { OrganizationUpgrade } from "@/components/organization/upgrade";
 import { RemoteHostFeaturesContent, type RemoteHostFeatures } from "@/components/organization/remote-features";
 import { AgentsContent } from "@/components/organization/agents";
 import { AuthenticationContent } from "@/components/organization/authentication";
+import { OrganizationGeneralSection } from "@/components/organization/general";
 import { ClassificationsContent } from "@/components/organization/classifications";
 import { Action, Choice, TextField, displayLabel } from "@/components/organization/controls";
 import { type AuditPage, AuditContent, HealthContent, KeysContent } from "@/components/organization/operations";
@@ -27,6 +28,7 @@ import { useAgentContext } from "@/lib/agent-context";
 
 export const ORGANIZATION_NAV = [
 	{ id: "teams", label: "My teams", group: "Teams" },
+	{ id: "organization", label: "General", group: "Organization" },
 	{ id: "users", label: "Users", group: "Organization" },
 	{ id: "org-teams", label: "Teams", group: "Organization" },
 	{ id: "org-agents", label: "Agents", group: "Organization" },
@@ -86,6 +88,7 @@ export function OrganizationSection({ section }: { section: OrganizationSectionI
 	if (!allowed)
 		return <Panel result={{ data: null, error: "Requires the admin role.", status: 403 }}>{() => null}</Panel>;
 	const permissions = session.kind === "signed-in" ? (session.permissions ?? []) : [];
+	if (section === "organization") return <OrganizationGeneralSection />;
 	if (section === "roles") return <RolesMatrix />;
 	if (section === "users") return <UsersSection />;
 	if (section === "teams" || section === "org-teams")
