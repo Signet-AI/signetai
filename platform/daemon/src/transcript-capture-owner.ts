@@ -563,6 +563,7 @@ export interface CaptureGeneration {
 }
 export type CaptureTransitionInput =
 	| { readonly action: "recover"; readonly at: string }
+	| { readonly action: "cleanup"; readonly at: string }
 	| { readonly action: "release"; readonly job: CaptureGeneration; readonly at: string }
 	| { readonly action: "settle"; readonly idleBefore?: string }
 	| { readonly action: "quarantined"; readonly agentId: string | null }
@@ -725,6 +726,11 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 		recoverInterruptedCaptures(db, input.at);
 		return settleCompletedUploads(db);
 	}
+	if (input.action === "cleanup")
+		return prepareTypedStatement<{ id: string }>(
+			db,
+			"UPDATE transcript_capture_jobs SET transcript = '', raw_transcript = NULL, updated_at = ? WHERE status = 'completed' AND (length(CAST(transcript AS BLOB)) > 0 OR raw_transcript IS NOT NULL) RETURNING id",
+		).all(input.at).length;
 	if (input.action === "settle") {
 		if (input.idleBefore) {
 			const heads = prepareTypedStatement<{ agent_id: string; session_key: string }>(

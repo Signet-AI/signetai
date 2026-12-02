@@ -862,13 +862,85 @@ describe("transcript capture worker", () => {
 			);
 		});
 
-		expect(await cleanupTranscriptCaptureStorage(getDbAccessor(), dir)).toMatchObject({ clearedRows: 1 });
+		expect(await cleanupTranscriptCaptureStorage(getDbAccessor())).toMatchObject({ clearedRows: 1 });
 		expect(
 			getDbAccessor().withReadDb((db) =>
 				db.prepare("SELECT transcript, raw_transcript FROM transcript_capture_jobs WHERE id = ?").get(id),
 			),
 		).toEqual({ transcript: "", raw_transcript: null });
 	});
+
+	it("boot keeps queued and quarantined prompt payloads until each turn commits", async () => {
+		const { DEFAULT_RETENTION, runRetentionSweepOnce } = await import("./pipeline/retention-worker");
+		for (const sessionKey of ["kept", "kept-quarantined"]) {
+			expect(await prompt(sessionKey, `First prompt in ${sessionKey}.`)).toBeTruthy();
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		}
+		const queued = await prompt("kept", "Second prompt survives restart.");
+		const held = await prompt("kept-quarantined", "Quarantined prompt keeps its evidence.");
+		if (!queued || !held) throw new Error("Prompt evidence was not admitted");
+		for (let crash = 0; crash < 2; crash++) {
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
+				).run(held);
+				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
+			});
+		}
+		const payload = (id: string) =>
+			getDbAccessor().withReadDb((db) =>
+				db
+					.prepare("SELECT status, transcript, raw_transcript AS raw FROM transcript_capture_jobs WHERE id = ?")
+					.get(id),
+			) as { status: string; transcript: string; raw: string | null };
+		const before = { queued: payload(queued), held: payload(held) };
+		expect(before.queued.status).toBe("pending");
+		expect(before.held.status).toBe("quarantined");
+		expect(before.queued.raw).toContain("Second prompt survives restart.");
+		expect(before.held.raw).toContain("Quarantined prompt keeps its evidence.");
+		for (let boot = 0; boot < 3; boot++) {
+			await closeDbAccessor();
+			initDbAccessor(join(dir, "memory/memories.db"));
+			reportStartupGrace(60_000);
+			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+			await worker.stop();
+			resetPressureState();
+			expect({ queued: payload(queued), held: payload(held) }).toEqual(before);
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare("UPDATE transcript_capture_jobs SET updated_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").run(held);
+			});
+			await runRetentionSweepOnce(getDbAccessor(), {
+				...DEFAULT_RETENTION,
+				completedJobRetentionMs: 0,
+				deadJobRetentionMs: 0,
+			});
+			expect(payload(held)).toMatchObject({ status: "quarantined", raw: before.held.raw });
+		}
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(storedTranscript("kept")).toEqual({
+			content: "User: First prompt in kept.\nUser: Second prompt survives restart.",
+		});
+		expect(promptThenReply("kept")).toEqual([
+			["user", "First prompt in kept."],
+			["user", "Second prompt survives restart."],
+		]);
+		const requeued = getDbAccessor().withWriteTx((db) =>
+			requeueDeadJobsInTx(
+				db,
+				{ reason: "test", actor: "operator", actorType: "operator" },
+				{ tables: ["capture"], ids: [held] },
+			),
+		);
+		expect(requeued).toMatchObject({ capturesAffected: 1 });
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(storedTranscript("kept-quarantined")).toEqual({
+			content: "User: First prompt in kept-quarantined.\nUser: Quarantined prompt keeps its evidence.",
+		});
+		expect(promptThenReply("kept-quarantined")).toEqual([
+			["user", "First prompt in kept-quarantined."],
+			["user", "Quarantined prompt keeps its evidence."],
+		]);
+	}, 30_000);
 
 	it("writes canonical JSONL and indexed database evidence without normal Markdown copies", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
