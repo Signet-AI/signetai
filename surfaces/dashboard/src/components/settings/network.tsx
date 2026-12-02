@@ -5,6 +5,10 @@ import { api } from "@/lib/api";
 import { useAsync } from "@/lib/use-async";
 
 import { SettingRow, SettingValue, SettingsGroup } from "./controls";
+export function listenPortLabel(port: unknown): string {
+	return typeof port === "number" && Number.isInteger(port) && port > 0 ? String(port) : "Unavailable";
+}
+
 export function NetworkSection({ sync }: { readonly sync?: ReactNode }) {
 	const status = useAsync(() => api.getStatus(), { key: "status" }).data;
 	const store = useAgentConfig();
@@ -12,10 +16,7 @@ export function NetworkSection({ sync }: { readonly sync?: ReactNode }) {
 		<div className="flex flex-col gap-3">
 			<SettingsGroup title="Daemon">
 				<SettingRow title="Listen port" desc="Port the local daemon serves the dashboard and API on.">
-					<SettingValue
-						value={typeof status?.port === "number" ? String(status.port) : "Unavailable"}
-						sub="localhost"
-					/>
+					<SettingValue value={listenPortLabel(status?.port)} sub="localhost" />
 				</SettingRow>
 				<SettingRow title="Bind address" desc="Restrict the daemon to a specific interface.">
 					<SettingValue value={status?.bindHost ?? "127.0.0.1"} />
