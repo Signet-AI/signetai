@@ -34,6 +34,7 @@ import { resolveTemporalRecall as scopedResolveTemporalRecall } from "./temporal
 import { txIngestEnvelope } from "./transactions";
 import { type LocalScopeHint, withLocalReadScope } from "./test-support/local-read-scope";
 import type { TemporalRecallParams } from "./temporal-recall";
+import { WriteProject } from "./write-project";
 
 type ScopedResolveTemporalRecallRest =
 	Parameters<typeof scopedResolveTemporalRecall> extends [unknown, ...infer Rest] ? Rest : never;
@@ -1465,7 +1466,7 @@ describe("ontology proposals", () => {
 				contentHash: "aggregate-snapshot",
 				who: "signet",
 				why: "aggregate recall",
-				project: null,
+				project: WriteProject.fromSource(null),
 				importance: 0.7,
 				type: "semantic",
 				tags: "aggregate,recall",

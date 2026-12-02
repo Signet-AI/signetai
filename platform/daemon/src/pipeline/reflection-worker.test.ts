@@ -17,6 +17,7 @@ import {
 	startReflectionWorker,
 	todayDateInTimeZone,
 } from "./reflection-worker";
+import { WriteProject } from "../write-project";
 
 let dir: string;
 const previousSignetPath = process.env.SIGNET_PATH;
@@ -65,7 +66,7 @@ function seedMemory(
 			contentHash: opts.hash ?? `worker-test-${agentId}`,
 			who: "tester",
 			why: "test-seed",
-			project: null,
+			project: WriteProject.fromSource(null),
 			importance: 0.5,
 			type: "fact",
 			tags: "test",

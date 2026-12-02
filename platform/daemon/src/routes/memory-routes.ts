@@ -1514,11 +1514,10 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				return c.json({ error: scopeDecision.reason ?? "scope violation" }, 403);
 			}
 		}
-		if (c.get("organization")) {
-			const writeProject = resolveWriteProject(c, parseOptionalString(body.project));
-			if (writeProject.error) return c.json({ error: writeProject.error }, 403);
-			body = { ...body, project: writeProject.project };
-		}
+		const resolvedWriteProject = resolveWriteProject(c, parseOptionalString(body.project));
+		if (resolvedWriteProject.error !== undefined) return c.json({ error: resolvedWriteProject.error }, 403);
+		const writeProject = resolvedWriteProject.project;
+		body = { ...body, project: writeProject.value ?? undefined };
 		const enforcedProject =
 			auth?.claims && auth.claims.role !== "admin" ? parseOptionalString(auth.claims.scope?.project) : undefined;
 		const mutationScope: MemoryMutationScope | Response = c.get("organization")
@@ -1717,7 +1716,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 							contentHash: plan.normalized.contentHash,
 							who,
 							why: pinned ? "explicit-critical" : "explicit",
-							project,
+							project: writeProject,
 							importance,
 							type: plan.memType,
 							tags: tags ?? null,
@@ -1915,6 +1914,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				if (byIdempotencyKey && dedupeScope.author.userId !== null)
 					return {
 						deduped: true as const,
+						replay: true,
 						row: {
 							...byIdempotencyKey,
 							type: memType,
@@ -1924,7 +1924,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 							content: normalizedContent.storageContent,
 						},
 					};
-				if (byIdempotencyKey) return { deduped: true as const, row: byIdempotencyKey };
+				if (byIdempotencyKey) return { deduped: true as const, replay: true, row: byIdempotencyKey };
 				const byHash = getScopedContentHashDedupeRow(db, contentHash, dedupeScope);
 				if (byHash) return { deduped: true as const, row: byHash };
 				txIngestEnvelope(db, {
@@ -1936,7 +1936,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					contentHash,
 					who,
 					why: pinned ? "explicit-critical" : "explicit",
-					project,
+					project: writeProject,
 					importance,
 					type: memType,
 					tags: tags ?? null,
@@ -2001,15 +2001,16 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 			if (result.deduped) {
 				c.header("x-signet-operation-skipped", "1");
-				await runWriteTxAsync(getDbAccessor(), (db) =>
-					txInsertMemoryTemporalEdges({
-						db,
-						memoryId: result.row.id,
-						agentId: result.row.agentId,
-						inputs: temporalInputs.inputs ?? [],
-						now,
-					}),
-				);
+				if (!("replay" in result))
+					await runWriteTxAsync(getDbAccessor(), (db) =>
+						txInsertMemoryTemporalEdges({
+							db,
+							memoryId: result.row.id,
+							agentId: result.row.agentId,
+							inputs: temporalInputs.inputs ?? [],
+							now,
+						}),
+					);
 				recordFirstUseTelemetry("remember");
 				return c.json({
 					id: result.row.id,
@@ -3422,6 +3423,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					}
 				}
 			}
+			const aggregateWrite = aggregateSaveRequested ? resolveWriteProject(c, parseOptionalString(body.project)) : null;
+			if (aggregateWrite?.error !== undefined) return c.json({ error: aggregateWrite.error }, 403);
 
 			recordRecallAttempt(recallSurface);
 			recallAttempted = true;
@@ -3451,6 +3454,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				body.aggregate === true
 					? await aggregateRecallFn(params, cfg, {
 							author: c.get("author"),
+							writeProject: aggregateWrite?.project ?? null,
 							router: getInferenceRouterOrNullFn(),
 							embedFn: recallAttributedEmbedFn(fetchEmbeddingFn, agentId, recordRouteOperationFailure(c)),
 						})
@@ -3842,7 +3846,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			c,
 			parseOptionalString(body.project) ?? parseOptionalString(metadataRecord?.project),
 		);
-		if (scopedProject.error) return c.json({ error: scopedProject.error }, 403);
+		if (scopedProject.error !== undefined) return c.json({ error: scopedProject.error }, 403);
+		const documentProject = scopedProject.project.value;
 		await ensureAgentRegistered(scopedAgent.agentId);
 		const metadataJson = documentMetadataJson(body.metadata);
 		const author = requireWriteAuthor(c.get("author"));
@@ -3853,7 +3858,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const id = crypto.randomUUID();
 			const now = new Date().toISOString();
 
-			const resolved = await resolveRouteReadScope(c, { project: scopedProject.project });
+			const resolved = await resolveRouteReadScope(c, { project: documentProject ?? undefined });
 			if (resolved instanceof Response) return resolved;
 			const documentAccess = readScopeSql("d", resolved.scope, {
 				visibility: null,
@@ -3881,7 +3886,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					).all(
 						sourceUrl,
 						scopedAgent.agentId,
-						scopedProject.project ?? null,
+						documentProject,
 						compartment.id,
 						compartment.exists ? 1 : 0,
 						...documentAccess.args,
@@ -3908,7 +3913,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					(body.connector_id as string | undefined) ?? null,
 					metadataJson,
 					scopedAgent.agentId,
-					scopedProject.project ?? null,
+					documentProject,
 					now,
 					now,
 					author.userId,

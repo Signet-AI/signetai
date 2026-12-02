@@ -24,6 +24,7 @@ import {
 import { purgeSourceOwnedRows } from "./source-purge";
 import { indexExternalMemoryArtifact } from "./memory-lineage";
 import { txIngestEnvelope } from "./transactions";
+import { WriteProject } from "./write-project";
 
 it("routes transcript source purge through the DB owner boundary", () => {
 	const source = readFileSync(new URL("./source-purge.ts", import.meta.url), "utf8");
@@ -498,7 +499,7 @@ describe("source artifact graph structure", () => {
 				contentHash: "semantic-attribute:derived-claim",
 				who: "dreaming",
 				why: "Derived semantic attribute",
-				project: null,
+				project: WriteProject.fromSource(null),
 				importance: 0.5,
 				type: "semantic",
 				tags: "semantic,attribute",

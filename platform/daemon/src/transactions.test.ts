@@ -12,6 +12,7 @@ import {
 	txRecoverMemory,
 	txSupersedeMemory,
 } from "./transactions";
+import { WriteProject } from "./write-project";
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -39,7 +40,7 @@ function insertMemory(
 		contentHash: input.contentHash,
 		who: "test",
 		why: "test",
-		project: "unit-test",
+		project: WriteProject.fromSource("unit-test"),
 		importance: 0.6,
 		type: input.type ?? "fact",
 		tags: "alpha,beta",
@@ -887,5 +888,37 @@ describe("transactions: autonomous force-delete policy gate", () => {
 		expect(history.actor_type).toBe("harness");
 		expect(history.session_id).toBe("sess-123");
 		expect(history.request_id).toBe("req-456");
+	});
+});
+
+describe("transactions: memory write project", () => {
+	it("refuses an envelope whose project was not resolved by the write-project owner", () => {
+		const db = new Database(":memory:");
+		try {
+			runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+			const forged = JSON.parse(
+				JSON.stringify({
+					author: { userId: "alice", credential: "key:test" },
+					agentId: "default",
+					id: "forged-project",
+					content: "forged project write",
+					contentHash: "forged-project-hash",
+					who: "test",
+					why: "test",
+					project: "allowed",
+					importance: 0.5,
+					type: "fact",
+					tags: null,
+					pinned: 0,
+					sourceType: "unit-test",
+					sourceId: null,
+					createdAt: new Date().toISOString(),
+				}),
+			);
+			expect(() => txIngestEnvelope(asWriteDb(db), forged)).toThrow("write_project_unresolved");
+			expect(db.prepare("SELECT COUNT(*) AS n FROM memories WHERE id='forged-project'").get()).toEqual({ n: 0 });
+		} finally {
+			db.close();
+		}
 	});
 });

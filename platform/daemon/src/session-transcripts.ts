@@ -63,6 +63,7 @@ import {
 	transcriptTextToTurns,
 } from "./transcript-jsonl";
 import { normalizeSessionTranscript } from "./transcript-normalization";
+import { requireWriteProject, type WriteProject } from "./write-project";
 
 interface EvidenceTurn {
 	readonly role: string;
@@ -156,10 +157,16 @@ export function filterTranscriptRecordsInDb(
 		.join("\n");
 }
 
-export async function commitCompactionSummary(accessor: DbAccessor, input: CompactionSummaryInput): Promise<boolean> {
-	return await dbOwnerCommitCompactionSummary(await getDbOwnerForAccessor(accessor), input, {
-		operation: "hooks.session-summary.memory.write",
-	});
+export async function commitCompactionSummary(
+	accessor: DbAccessor,
+	input: Omit<CompactionSummaryInput, "project"> & { readonly project: WriteProject },
+): Promise<boolean> {
+	const project = requireWriteProject(input.project).value;
+	return await dbOwnerCommitCompactionSummary(
+		await getDbOwnerForAccessor(accessor),
+		{ ...input, project },
+		{ operation: "hooks.session-summary.memory.write" },
+	);
 }
 
 export interface CompactionSummaryInput {

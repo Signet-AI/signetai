@@ -14,6 +14,7 @@ import { isPipelineTimeout, recordPipelineError } from "../pipeline-error";
 import { normalizePipelineCause, type PipelineCauseFamily, recordPipelineOperation } from "../pipeline-operation";
 import { isSystemPressureHigh } from "../system-pressure";
 import { txIngestEnvelope } from "../transactions";
+import { WriteProject } from "../write-project";
 import { fetchUrlContent } from "./url-fetcher";
 
 async function writeTx<T>(accessor: DbAccessor, fn: (db: WriteDb) => T): Promise<T> {
@@ -428,7 +429,7 @@ async function processDocument(
 					contentHash: normalized.contentHash,
 					who: docId,
 					why: "document_ingest",
-					project: documentScope.project,
+					project: WriteProject.fromSource(documentScope.project),
 					importance: 0.3,
 					type: "document_chunk",
 					tags: title ? `document:${title}` : null,

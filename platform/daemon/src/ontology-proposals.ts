@@ -51,6 +51,7 @@ import { readScopeSql } from "./read-scope";
 import { dbOwnerQuery, DB_OWNER_READ_DEADLINE_MS } from "./db-owner-runtime";
 import { type MemoryTemporalEdgeInput, txInsertMemoryTemporalEdges } from "./temporal-edges";
 import { insertHistoryEvent, txForgetMemory, txIngestEnvelope, txSupersedeMemory } from "./transactions";
+import { WriteProject } from "./write-project";
 
 type OntologyPartitionRef = string | { readonly compartment_id: number | null };
 
@@ -1164,7 +1165,7 @@ function materializeAttributeMemoryInTx(
 			contentHash: `semantic-attribute:${input.attributeId}`,
 			who: input.actor,
 			why: input.proposal.rationale || null,
-			project: null,
+			project: WriteProject.fromSource(null),
 			importance: input.importance,
 			type: "semantic",
 			tags: "semantic,attribute",

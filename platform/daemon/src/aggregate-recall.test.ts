@@ -16,15 +16,19 @@ import { getOrCreateInferenceRouter, resetInferenceRouterForTests } from "./infe
 import { loadMemoryConfig } from "./memory-config";
 import type { RecallParams, RecallResponse, RecallResult } from "./memory-search";
 import { txIngestEnvelope } from "./transactions";
+import { WriteProject } from "./write-project";
 import { type LocalScopeHint, withLocalReadScope } from "./test-support/local-read-scope";
 
-type ScopedAggregateRecallRest =
-	Parameters<typeof scopedAggregateRecall> extends [unknown, ...infer Rest] ? Rest : never;
+type ScopedAggregateRecallDeps = Parameters<typeof scopedAggregateRecall>[2];
 function aggregateRecall(
 	params: Omit<RecallParams, "readScope"> & LocalScopeHint,
-	...rest: ScopedAggregateRecallRest
+	cfg: Parameters<typeof scopedAggregateRecall>[1],
+	deps: Omit<ScopedAggregateRecallDeps, "writeProject"> & Partial<Pick<ScopedAggregateRecallDeps, "writeProject">>,
 ): ReturnType<typeof scopedAggregateRecall> {
-	return scopedAggregateRecall(withLocalReadScope(params), ...rest);
+	return scopedAggregateRecall(withLocalReadScope(params), cfg, {
+		writeProject: WriteProject.fromPrincipal(params.project),
+		...deps,
+	});
 }
 
 const originalFetch = globalThis.fetch;
@@ -33,7 +37,7 @@ const originalOpenAiApiKey = process.env.OPENAI_API_KEY;
 function row(
 	id: string,
 	content: string,
-	opts: { readonly visibility?: string | null; readonly scope?: string | null } = {},
+	opts: { readonly visibility?: string | null; readonly scope?: string | null; readonly project?: string | null } = {},
 ): RecallResult {
 	const now = "2026-05-20T12:00:00.000Z";
 	return {
@@ -888,6 +892,36 @@ memory:
 		expect(count.n).toBe(0);
 	});
 
+	it("saves only into the resolved write project and never beyond the evidence projects", async () => {
+		const run = (query: string, writeProject: WriteProject | null, evidence: readonly RecallResult[]) =>
+			aggregateRecall({ query, aggregate: true, agentId: "agent-a", readPolicy: "isolated" }, loadMemoryConfig(dir), {
+				author: { userId: "alice", credential: "key:test" },
+				writeProject,
+				router: new StaticRouter("Aggregate answer about the allowed project evidence."),
+				embedFn: async () => null,
+				hybridRecall: async (input: RecallParams) => response(input.query, evidence),
+			});
+		const allowed = row("mem-1", "Allowed project evidence", { project: "allowed" });
+		const unscoped = row("mem-2", "Unscoped evidence");
+		const bound = await run("bound write", WriteProject.fromPrincipal("allowed"), [allowed]);
+		expect(bound.aggregate?.saved).toBe(true);
+		const saved = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT project, visibility FROM memories WHERE id=?").get(bound.aggregate?.savedMemoryId ?? ""),
+		);
+		expect(saved).toEqual({ project: "allowed", visibility: "global" });
+		const mixed = await run("mixed write", WriteProject.fromPrincipal("allowed"), [allowed, unscoped]);
+		expect(mixed.aggregate).toMatchObject({ saved: false, savedMemoryId: null });
+		expect(mixed.results[0]?.content).toBe("Aggregate answer about the allowed project evidence.");
+		const unresolved = await run("unresolved write", null, [allowed]);
+		expect(unresolved.aggregate).toMatchObject({ saved: false, savedMemoryId: null });
+		const unrestricted = await run("unrestricted write", WriteProject.fromPrincipal(undefined), [allowed, unscoped]);
+		expect(unrestricted.aggregate?.saved).toBe(true);
+		const rows = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT project FROM memories WHERE source_type='aggregate-recall' ORDER BY project").all(),
+		);
+		expect(rows).toEqual([{ project: null }, { project: "allowed" }]);
+	});
+
 	it("saves ontology claim evidence links without memory-only provenance links", async () => {
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare(
@@ -1305,7 +1339,8 @@ memory:
 				router: new StaticRouter(),
 				embedFn: async () => null,
 				idFactory: () => "aggregate-conflict",
-				hybridRecall: async (input: RecallParams) => response(input.query, [row("mem-1", "First evidence")]),
+				hybridRecall: async (input: RecallParams) =>
+					response(input.query, [row("mem-1", "First evidence", { project: "current-project" })]),
 			},
 		);
 
@@ -1364,7 +1399,8 @@ memory:
 				router: new StaticRouter(),
 				embedFn: async () => null,
 				idFactory: () => "aggregate-visible-conflict",
-				hybridRecall: async (input: RecallParams) => response(input.query, [row("mem-1", "First evidence")]),
+				hybridRecall: async (input: RecallParams) =>
+					response(input.query, [row("mem-1", "First evidence", { project: "current-project" })]),
 			},
 		);
 
@@ -1440,7 +1476,8 @@ memory:
 				router: new StaticRouter(),
 				embedFn: async () => null,
 				idFactory: () => "aggregate-idempotency-safe",
-				hybridRecall: async (input: RecallParams) => response(input.query, [row("mem-1", "First evidence")]),
+				hybridRecall: async (input: RecallParams) =>
+					response(input.query, [row("mem-1", "First evidence", { project: "current-project" })]),
 			},
 		);
 
@@ -1485,7 +1522,8 @@ memory:
 					router: new StaticRouter(),
 					embedFn: async () => null,
 					idFactory: () => `aggregate-race-${++nextId}`,
-					hybridRecall: async (input: RecallParams) => response(input.query, [row("mem-1", "First evidence")]),
+					hybridRecall: async (input: RecallParams) =>
+						response(input.query, [row("mem-1", "First evidence", { project: "current-project" })]),
 				},
 			);
 		const results = await Promise.all([recall(), recall()]);

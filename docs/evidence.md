@@ -97,7 +97,12 @@ cancel writes, how long it takes, or whether a restore job exists. A failed
 restore job fails the cancel instead of letting it report `cancelled`. The transition restores one bounded batch and hands the rest of the window
 to a resumable `supersede-restore` job, so a long-pending job cannot make the
 DB owner hold one long transaction. Org job reads expose only a done flag for
-these kinds; their counts and cursors span hidden rows. Detach metadata copies
+these kinds; their counts and cursors span hidden rows. The restore cursor and
+the "newest" order are `rowid`s. `VACUUM` (the one-time auto-vacuum conversion
+in `db-vacuum.ts`) renumbers rowids only in a table with neither an `INTEGER
+PRIMARY KEY` nor any index, which would make a resumed cursor skip rows. Every
+table has one; a schema test in `classification-inheritance.test.ts` fails if a
+table without either appears. Detach metadata copies
 the predecessor's reason and time onto the successor, so the read-pointer
 redactor nulls every field it derives from a pointer (`derivedFields` in
 `read-pointers.ts`) whenever that pointer is unreadable.

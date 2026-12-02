@@ -5,20 +5,38 @@ import { Glob } from "bun";
 import ts from "typescript";
 
 const routesRoot = import.meta.dir;
+const sourceRoot = join(import.meta.dir, "..");
 const methods = new Set(["post", "put", "patch"]);
-const memoryWrites =
-	/\btxIngestEnvelope\b|\benqueueDocumentIngestJob\b|\bimportDocument\b|INSERT INTO (?:memories|documents)\b/;
+const memoryInsert = /INSERT(?:\s+OR\s+\w+)?\s+INTO\s+"?memories"?(?=[\s(])/;
 
-const owners: Readonly<Record<string, string>> = {
-	"POST /api/memory/remember": "resolveWriteProject",
-	"POST /api/memory/save": "resolveWriteProject",
-	"POST /api/hook/remember": "resolveWriteProject",
-	"POST /api/documents": "resolveWriteProject",
+const rawMemoryInserts: Readonly<Record<string, string>> = {
+	"transactions.ts": "txIngestEnvelope, which takes a WriteProject",
+	"session-transcripts.ts":
+		"commitCompactionSummaryInTx, reached only through commitCompactionSummary, which takes a WriteProject",
 };
 
-const exempt: Readonly<Record<string, string>> = {
-	"POST /api/sources/import": "the import owner refuses project-bound actors with project_not_permitted",
+const principalProjects: Readonly<Record<string, string>> = {
+	"routes/utils.ts": "resolveWriteProject",
 };
+
+const sourceProjects: Readonly<Record<string, string>> = {
+	"pipeline/document-worker.ts": "document chunks keep the project the document row was written with",
+	"ontology-proposals.ts": "Dreaming attribute projections are agent-level ontology rows",
+	"reflection-owner.ts": "a reflection answer stays with its agent-level reflection",
+};
+
+async function productionSources(): Promise<ReadonlyMap<string, string>> {
+	const sources = new Map<string, string>();
+	for await (const file of new Glob("**/*.ts").scan({ cwd: sourceRoot })) {
+		if (/(?:\.test\.|\.bench\.|(?:^|\/)test-support\/|(?:^|\/)__tests__\/)/.test(file)) continue;
+		sources.set(file, await readFile(join(sourceRoot, file), "utf8"));
+	}
+	return sources;
+}
+
+function filesMatching(sources: ReadonlyMap<string, string>, pattern: RegExp): string[] {
+	return [...sources].flatMap(([file, text]) => (pattern.test(text) ? [file] : [])).sort();
+}
 
 interface Registration {
 	readonly signature: string;
@@ -90,15 +108,24 @@ async function writeRoutes(): Promise<readonly Registration[]> {
 }
 
 describe("memory-creating write route inventory", () => {
-	it("resolves the destination project of every principal memory write through the write-project owner", async () => {
-		const routes = await writeRoutes();
-		const writers = routes.filter((route) => memoryWrites.test(route.text)).map((route) => route.signature);
-		expect([...new Set(writers)].sort()).toEqual([...Object.keys(owners), ...Object.keys(exempt)].sort());
-		const unowned = routes
-			.filter((route) => route.signature in owners)
-			.filter((route) => !new RegExp(`\\b${owners[route.signature]}\\(`).test(route.text))
-			.map((route) => route.signature);
-		expect(unowned).toEqual([]);
+	it("creates memory rows only through owners that require a resolved write project", async () => {
+		const sources = await productionSources();
+		expect(sources.size).toBeGreaterThan(200);
+		expect(filesMatching(sources, memoryInsert)).toEqual(Object.keys(rawMemoryInserts).sort());
+		expect(filesMatching(sources, /\bcommitCompactionSummaryInTx\b/)).toEqual(
+			["db-owner-runtime.ts", "db-owner-worker.ts", "session-transcripts.ts"].sort(),
+		);
+		expect(filesMatching(sources, /\bnew WriteProject\b/)).toEqual(["write-project.ts"]);
+		expect(filesMatching(sources, /\bfromPrincipal\b/)).toEqual(
+			[...Object.keys(principalProjects), "write-project.ts"].sort(),
+		);
+		expect(filesMatching(sources, /\bfromSource\b/)).toEqual(
+			[...Object.keys(sourceProjects), "write-project.ts"].sort(),
+		);
+		const utils = sources.get("routes/utils.ts") ?? "";
+		expect(utils.match(/\bfromPrincipal\b/g)?.length).toBe(1);
+		const writeProjectOwner = utils.slice(utils.indexOf("export function resolveWriteProject("));
+		expect(writeProjectOwner.slice(0, writeProjectOwner.indexOf("\n}\n"))).toContain("WriteProject.fromPrincipal(");
 	});
 
 	it("routes every hook write through the session validator that applies the write-project rule", async () => {
