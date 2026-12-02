@@ -262,6 +262,10 @@ describe("createMcpServer", () => {
 		expect(capture.url).toBe("http://localhost:3850/api/org/agents/agent-purge/purge");
 		await callTool(server, "signet_org_access", { userId: "usr_alice" });
 		expect(capture.url).toBe("http://localhost:3850/api/org/access/usr_alice");
+		await callTool(server, "signet_org_access", { agentId: "agent-pay" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/agents/agent-pay/access");
+		await callTool(server, "signet_org_access", { userId: "usr_alice", agentId: "agent-pay" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/access/usr_alice/agents/agent-pay");
 		await callTool(server, "signet_org_job", { jobId: "job_123" });
 		expect(capture.url).toBe("http://localhost:3850/api/org/jobs/job_123");
 		mockFetch(202, { jobId: "job_classify" }, capture);

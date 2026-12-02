@@ -25,7 +25,9 @@ import {
 	organizationWrite,
 	readOrganization,
 	readUser,
+	requireVisibleAgent,
 	statement,
+	type UserRow,
 	userPrincipal,
 	userView,
 	visibleAgentSql,
@@ -197,21 +199,49 @@ export async function createAgent(p: Principal, input: unknown) {
 	if (p.role === "admin") requireAdmin(p);
 	else requireAuthority(p, "modify");
 	if (p.boundAgentId || p.allowedProjects) throw new IdentityError(403, "permission");
-	const data = z.object({ name: text, kind: z.enum(["personal", "team"]), ownerGroupId: text.optional() }).parse(input);
+	const data = z
+		.object({
+			name: text,
+			kind: z.enum(["personal", "team"]),
+			ownerGroupId: text.optional(),
+			newTeam: z
+				.object({ name: text, description: z.string().max(2048).optional() })
+				.strict()
+				.optional(),
+		})
+		.parse(input);
+	if (data.newTeam && (data.kind !== "team" || data.ownerGroupId))
+		throw new IdentityError(400, "invalid_request", "Choose an existing team or a new team, not both");
+	if (data.kind === "team" && !data.ownerGroupId && !data.newTeam)
+		throw new IdentityError(400, "team_required", "A team agent needs a team");
+	if (data.newTeam) requireAdmin(p);
 	const org = await readOrganization();
 	if (data.kind === "personal" && !org.personal_agents_self_service) throw new IdentityError(403, "org_policy");
-	if (data.kind === "team") await requireGroupOwnerOrAdmin(p, data.ownerGroupId);
+	if (data.kind === "team" && data.ownerGroupId) await requireGroupOwnerOrAdmin(p, data.ownerGroupId);
 	if (data.ownerGroupId) await group(p, data.ownerGroupId);
 	const agentId = `agent-${crypto.randomUUID().replaceAll("-", "")}`,
+		groupId = data.newTeam ? id("grp") : (data.ownerGroupId ?? null),
 		now = new Date().toISOString();
 	await organizationWrite([
+		...(data.newTeam
+			? [
+					statement("INSERT INTO groups (id,name,description,created_at,updated_at) VALUES (?,?,?,?,?)", [
+						groupId,
+						data.newTeam.name,
+						data.newTeam.description ?? null,
+						now,
+						now,
+					]),
+					auditStatement(p, "group.created", "group", groupId),
+				]
+			: []),
 		statement(
 			"INSERT INTO agents (id,name,kind,read_policy,owner_user_id,owner_group_id,created_at,updated_at) VALUES (?,?,?,'isolated',?,?,?,?)",
-			[agentId, data.name, data.kind, data.kind === "personal" ? p.userId : null, data.ownerGroupId ?? null, now, now],
+			[agentId, data.name, data.kind, data.kind === "personal" ? p.userId : null, groupId, now, now],
 		),
 		auditStatement(p, "agent.created", "agent", agentId),
 	]);
-	return { agentId };
+	return data.newTeam ? { agentId, groupId } : { agentId };
 }
 export async function updateAgent(p: Principal, agentId: string, input: unknown) {
 	const data = z
@@ -313,8 +343,227 @@ export async function mapAgent(p: Principal, agentId: string, input: unknown) {
 		command: { action: "map-agent", agentId, mapping },
 	});
 }
-export async function effectiveAccess(p: Principal, userId: string) {
+const MEMORY_PERMISSIONS: ReadonlySet<string> = new Set([
+	"remember",
+	"recall",
+	"modify",
+	"forget",
+	"recover",
+	"documents",
+]);
+function agentPermissions(role: UserRow["role"], compliance: number): string[] {
+	return [...rolePermissions(role, Boolean(compliance))].filter((permission) => MEMORY_PERMISSIONS.has(permission));
+}
+async function teamRef(groupId: string | null): Promise<{ id: string; name: string; managedBy: string } | null> {
+	if (!groupId) return null;
+	const row = await organizationQuery<{ id: string; name: string; managed_by: string } | null>(
+		statement("SELECT id,name,managed_by FROM groups WHERE id = ?", [groupId], "get"),
+	);
+	return row ? { id: row.id, name: row.name, managedBy: row.managed_by } : null;
+}
+function audienceAllowsUserSql(agentColumn: string, userColumn: string): string {
+	return `NOT EXISTS(SELECT 1 FROM classification_assignments ca WHERE ca.target_kind='agent' AND ca.target_id=${agentColumn} AND NOT EXISTS(SELECT 1 FROM classification_audience audience WHERE audience.classification_id=ca.classification_id AND ((audience.principal_kind='user' AND audience.principal_id=${userColumn}) OR (audience.principal_kind='group' AND audience.principal_id IN (SELECT group_id FROM group_members WHERE user_id=${userColumn})))))`;
+}
+type AgentRule = "everyone" | "owner" | "team" | "administrators" | "nobody";
+function agentRule(agent: AgentRecord, organizationAgentId: string): AgentRule {
+	if (agent.archived_at) return "nobody";
+	if (agent.kind === "organization" && agent.id === organizationAgentId) return "everyone";
+	if (agent.kind === "personal") return "owner";
+	if (agent.kind === "team") return "team";
+	return "administrators";
+}
+function requireInspector(p: Principal): void {
 	requireAuthority(p, "audit", p.role === "admin" || p.compliance);
+}
+async function agentClassifications(agentId: string) {
+	return organizationQuery<{ id: string; name: string }[]>(
+		statement(
+			"SELECT DISTINCT c.id,c.name FROM classification_assignments ca JOIN classifications c ON c.id=ca.classification_id WHERE ca.target_kind='agent' AND ca.target_id=? ORDER BY c.name",
+			[agentId],
+			"all",
+		),
+	);
+}
+export async function agentAccess(p: Principal, agentId: string) {
+	requireInspector(p);
+	const agent = await requireVisibleAgent(p, agentId);
+	const org = await readOrganization();
+	const rule = agentRule(agent, org.organization_agent_id);
+	const team = await teamRef(agent.owner_group_id);
+	const candidate =
+		rule === "everyone"
+			? { sql: "1=1", args: [] }
+			: rule === "owner"
+				? { sql: "u.id = ?", args: [agent.owner_user_id] }
+				: rule === "team"
+					? { sql: "m.group_id IS NOT NULL", args: [] }
+					: rule === "administrators"
+						? { sql: "u.role = 'admin'", args: [] }
+						: { sql: "0=1", args: [] };
+	const rows =
+		rule === "nobody"
+			? []
+			: await organizationQuery<
+					{
+						id: string;
+						username: string;
+						display_name: string;
+						role: UserRow["role"];
+						compliance: number;
+						team_role: string | null;
+					}[]
+				>(
+					statement(
+						`SELECT u.id,u.username,u.display_name,u.role,u.compliance,m.role AS team_role FROM users u LEFT JOIN group_members m ON m.user_id=u.id AND m.group_id=? WHERE u.status='active' AND ${candidate.sql} AND ${audienceAllowsUserSql("?", "u.id")} ORDER BY u.display_name,u.id LIMIT 1000`,
+						[agent.owner_group_id, ...candidate.args, agent.id],
+						"all",
+					),
+				);
+	const owner = rule === "owner" && agent.owner_user_id ? await readUser(agent.owner_user_id) : null;
+	return {
+		agent: {
+			id: agent.id,
+			name: agent.name,
+			kind: agent.kind,
+			archivedAt: agent.archived_at,
+			organization: agent.id === org.organization_agent_id,
+			ownerUserId: agent.owner_user_id,
+			ownerName: owner?.display_name ?? null,
+			ownerGroupId: agent.owner_group_id,
+		},
+		rule,
+		team: team ? { id: team.id, name: team.name, managedBy: team.managedBy } : null,
+		people: rows.map((row) => ({
+			userId: row.id,
+			username: row.username,
+			displayName: row.display_name,
+			role: row.role,
+			via: rule === "everyone" ? "organization" : rule === "administrators" ? "administrator" : rule,
+			...(rule === "team" && team ? { team: { id: team.id, name: team.name }, teamRole: row.team_role } : {}),
+			permissions: agentPermissions(row.role, row.compliance),
+		})),
+		classifications: await agentClassifications(agent.id),
+	};
+}
+export async function explainAccess(p: Principal, userId: string, agentId: string) {
+	requireInspector(p);
+	const agent = await requireVisibleAgent(p, agentId);
+	const u = await readUser(userId);
+	if (!u) throw new IdentityError(404, "not_found");
+	const org = await readOrganization();
+	const rule = agentRule(agent, org.organization_agent_id);
+	const team = await teamRef(agent.owner_group_id);
+	const teamView = team ? { id: team.id, name: team.name } : null;
+	const permissions = agentPermissions(u.role, u.compliance);
+	const who = u.display_name;
+	const answer = (allowed: boolean, reason: string, summary: string) => ({
+		user: userView(u),
+		agent: { id: agent.id, name: agent.name, kind: agent.kind },
+		allowed,
+		reason,
+		summary,
+		team: teamView,
+		permissions: allowed ? permissions : [],
+	});
+	if (agent.archived_at) return answer(false, "archived", `${agent.name} is archived. Nobody can use it.`);
+	if (u.status !== "active") return answer(false, "deactivated", `${who} is deactivated and cannot use any agent.`);
+	const target = await userPrincipal(u, { kind: "session", id: "access-inspector" }, null, null);
+	if (!canActAs(target, agent, org.organization_agent_id)) {
+		if (rule === "owner") {
+			const owner = agent.owner_user_id ? await readUser(agent.owner_user_id) : null;
+			return answer(
+				false,
+				"not_owner",
+				`${agent.name} is ${owner?.display_name ?? "another person"}'s personal agent. Only its owner can use it.`,
+			);
+		}
+		if (rule === "team")
+			return answer(
+				false,
+				"not_in_team",
+				team
+					? `${who} cannot use ${agent.name}. Add them to ${team.name} to give access.`
+					: `${who} cannot use ${agent.name}. It has no team.`,
+			);
+		return answer(false, "administrators_only", `Only administrators can use ${agent.name}.`);
+	}
+	const visible = visibleAgentSql(target);
+	const sees = await organizationQuery<{ id: string } | null>(
+		statement(`SELECT a.id FROM agents a WHERE a.id=? AND ${visible.sql}`, [agent.id, ...visible.args], "get"),
+	);
+	if (!sees) {
+		const labels = (await agentClassifications(agent.id)).map((item) => item.name).join(", ");
+		return answer(
+			false,
+			"classified",
+			`${who} cannot see ${agent.name}: it is classified ${labels || "for a restricted audience"} and they are not in its audience.`,
+		);
+	}
+	if (rule === "everyone")
+		return answer(true, "organization_agent", `Everyone in ${org.name ?? "the organization"} can use ${agent.name}.`);
+	if (rule === "owner") return answer(true, "personal_owner", `${agent.name} is ${who}'s personal agent.`);
+	if (rule === "team")
+		return answer(true, "team_member", `${who} can use ${agent.name} because they are in ${team?.name ?? "its team"}.`);
+	return answer(true, "administrator", `${who} can use ${agent.name} because they are an administrator.`);
+}
+async function teamAgentTarget(p: Principal, agentId: string) {
+	const agent = await requireVisibleAgent(p, agentId);
+	const org = await readOrganization();
+	const rule = agentRule(agent, org.organization_agent_id);
+	if (rule === "nobody") throw new IdentityError(409, "archived", "This agent is archived");
+	if (rule === "everyone")
+		throw new IdentityError(409, "everyone_has_access", "Everyone in the organization can already use this agent");
+	if (rule === "owner")
+		throw new IdentityError(
+			409,
+			"personal_agent",
+			"Only its owner can use a personal agent. Transfer it to a team to share it",
+		);
+	if (rule === "administrators")
+		throw new IdentityError(409, "administrators_only", "Only administrators can use this agent");
+	const team = await teamRef(agent.owner_group_id);
+	if (!team) throw new IdentityError(409, "team_required", "This team agent has no team");
+	await requireGroupOwnerOrAdmin(p, team.id, `Ask an owner of ${team.name}`);
+	if (team.managedBy === "idp") throw new IdentityError(409, "managed_by_idp");
+	const visible = visibleAgentSql(p);
+	const siblings = await organizationQuery<{ id: string; name: string }[]>(
+		statement(
+			`SELECT a.id,a.name FROM agents a WHERE a.owner_group_id=? AND a.id<>? AND a.archived_at IS NULL AND ${visible.sql} ORDER BY a.name LIMIT 1000`,
+			[team.id, agent.id, ...visible.args],
+			"all",
+		),
+	);
+	return { agent, team: { id: team.id, name: team.name }, siblings };
+}
+export async function grantAgentAccess(p: Principal, agentId: string, input: unknown) {
+	const data = z.object({ userId: text }).strict().parse(input);
+	const target = await teamAgentTarget(p, agentId);
+	const u = await readUser(data.userId);
+	if (u?.status !== "active") throw new IdentityError(404, "not_found");
+	await organizationWrite([
+		statement(
+			"INSERT INTO group_members (group_id,user_id,role,created_at) VALUES (?,?,'member',?) ON CONFLICT(group_id,user_id) DO NOTHING",
+			[target.team.id, u.id, new Date().toISOString()],
+		),
+		auditStatement(p, "agent.access_granted", "agent", target.agent.id, { userId: u.id, groupId: target.team.id }),
+	]);
+	return { granted: true, team: target.team, alsoGrants: target.siblings };
+}
+export async function revokeAgentAccess(p: Principal, agentId: string, userId: string) {
+	const target = await teamAgentTarget(p, agentId);
+	const member = await organizationQuery<{ role: string } | null>(
+		statement("SELECT role FROM group_members WHERE group_id=? AND user_id=?", [target.team.id, userId], "get"),
+	);
+	if (!member)
+		throw new IdentityError(409, "not_through_team", `This person does not have access through ${target.team.name}`);
+	await organizationWrite([
+		statement("DELETE FROM group_members WHERE group_id=? AND user_id=?", [target.team.id, userId]),
+		auditStatement(p, "agent.access_revoked", "agent", target.agent.id, { userId, groupId: target.team.id }),
+	]);
+	return { revoked: true, team: target.team, alsoRevokes: target.siblings };
+}
+export async function effectiveAccess(p: Principal, userId: string) {
+	requireInspector(p);
 	const u = await readUser(userId);
 	if (!u) throw new IdentityError(404, "not_found");
 	const target = await userPrincipal(u, { kind: "session", id: "access-inspector" }, null, null);
@@ -322,11 +571,24 @@ export async function effectiveAccess(p: Principal, userId: string) {
 	const rows = await organizationQuery<AgentRecord[]>(
 		statement(`SELECT a.* FROM agents a WHERE archived_at IS NULL AND ${visible.sql}`, visible.args, "all"),
 	);
+	const teams = new Map<string, { id: string; name: string }>();
+	for (const row of rows)
+		if (row.kind === "team" && row.owner_group_id && !teams.has(row.owner_group_id)) {
+			const team = await teamRef(row.owner_group_id);
+			if (team) teams.set(team.id, { id: team.id, name: team.name });
+		}
 	return {
 		user: userView(u),
 		role: u.role,
 		permissions: [...rolePermissions(u.role, Boolean(u.compliance))],
 		groups: target.groupIds,
+		teams: await organizationQuery<{ id: string; name: string; role: string; managedBy: string }[]>(
+			statement(
+				"SELECT g.id,g.name,m.role,g.managed_by AS managedBy FROM group_members m JOIN groups g ON g.id=m.group_id WHERE m.user_id=? ORDER BY g.name LIMIT 1000",
+				[u.id],
+				"all",
+			),
+		),
 		actAs:
 			u.status !== "active"
 				? []
@@ -343,6 +605,9 @@ export async function effectiveAccess(p: Principal, userId: string) {
 										: a.kind === "team"
 											? "group membership"
 											: "administrator",
+							...(a.kind === "team" && a.owner_group_id && teams.get(a.owner_group_id)
+								? { team: teams.get(a.owner_group_id) }
+								: {}),
 						})),
 		readableClassifications: await readableClassificationsFor(userId),
 	};

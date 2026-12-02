@@ -580,6 +580,26 @@ export function registerOrganizationRoutes(
 		active(async (c) => c.json(await admin.effectiveAccess(user(c), c.req.param("userId") ?? ""))),
 	);
 	app.get(
+		"/api/org/access/:userId/agents/:agentId",
+		active(async (c) =>
+			c.json(await admin.explainAccess(user(c), c.req.param("userId") ?? "", c.req.param("agentId") ?? "")),
+		),
+	);
+	app.get(
+		"/api/org/agents/:id/access",
+		active(async (c) => c.json(await admin.agentAccess(user(c), c.req.param("id") ?? ""))),
+	);
+	app.post(
+		"/api/org/agents/:id/access",
+		active(async (c) => c.json(await admin.grantAgentAccess(user(c), c.req.param("id") ?? "", await body(c)))),
+	);
+	app.delete(
+		"/api/org/agents/:id/access/:userId",
+		active(async (c) =>
+			c.json(await admin.revokeAgentAccess(user(c), c.req.param("id") ?? "", c.req.param("userId") ?? "")),
+		),
+	);
+	app.get(
 		"/api/org/settings",
 		active(async (c) => c.json(await admin.settings(user(c)))),
 	);
