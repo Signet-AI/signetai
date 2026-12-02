@@ -9,7 +9,7 @@ Organization mode adds individual identities to a daemon running in `team` mode.
 
 ## Choose a workspace
 
-Open Setup in the dashboard or desktop app to choose **Personal workspace**, **Join an organization**, or **Host an organization instance**. Personal workspace opens the existing nine-step personal flow. Joining shows `signet setup --join` for your own computer and an explicit link to your organization's instance. Hosting shows `signet setup --host` for the server, including the reverse-proxy warning. Neither option changes the local workspace from the browser.
+When you open Setup in the dashboard without having chosen a workspace in the CLI, its first screen asks whether you want a **Personal workspace**, to **Join an organization**, or to **Host an organization instance**. Personal workspace continues into the existing personal setup. Joining shows `signet setup --join` for your own computer and an explicit link to your organization's instance. Hosting shows `signet setup --host` for the server, including the reverse-proxy warning. Neither option changes the local workspace from the browser. `signet setup` already chose a personal workspace, so the setup page it opens starts at the personal setup directly.
 
 ## Claim a new organization
 
@@ -46,15 +46,15 @@ Use HTTPS for a network-facing server. Set `publicUrl` through `PATCH /api/org/s
 
 ## Operator bootstrap
 
-Run `signet setup --host --public-url https://memory.example.com` on the instance host, then open its setup URL from your own computer. Enter the one-time token and create the first administrator. The operator wizard configures the organization name and authentication choice, AI provider/model, embedding profile, organization instructions, optional teams/classifications, source defaults and sources, and invitations. It has no Harnesses or First memory step.
+Run `signet setup --host --public-url https://memory.example.com` on the instance host, then open its setup URL from your own computer. Enter the one-time token, the organization name, and the first administrator's name, username, email, and password. Claiming signs you in and opens Home. Keep the bootstrap password until SSO works.
 
-Keep the bootstrap password until SSO works, or expand the SSO controls to configure the existing authentication owner. Provider and embedding keys are stored in Secrets; the wizard accepts only secret names as references. Allow remote inference explicitly before sending organization evidence to a hosted provider. Inference can be deferred and embeddings can use keyword-only search. A saved embedding profile may still need the existing index transition before semantic search uses it.
+Home shows a **Set up** checklist for administrators: invite people, choose an AI provider, turn on single sign-on, create teams, add shared sources, and write organization instructions. Each item opens its Settings section, and is marked done from the instance's own data. Everything on the list is optional; an organization without an AI provider still has keyword search. Dismiss the checklist when you no longer need it.
 
-Organization instructions are saved as the instance's `AGENTS.md`, not a member's personal profile. Source defaults seed each source dialog; its agent/classification controls remain editable and the sources owner rechecks admission. Creating classifications requires compliance authority; admin status alone grants no classified access. Teams and sources may be left empty.
+Settings → **General** holds the organization name, organization instructions, AI provider, search-by-meaning profile, and shared-source defaults. Provider and embedding keys are stored in Secrets; these settings accept only secret names as references. Allow remote inference explicitly before sending organization evidence to a hosted provider. A saved embedding profile may still need the existing index transition before semantic search uses it. Organization instructions are saved as the instance's `AGENTS.md`, not a member's personal profile. Source defaults seed each source dialog; its agent/classification controls remain editable and the sources owner rechecks admission.
 
-Invitations are one-time links to copy and send yourself; Signet sends no email. Copying or leaving the invitation step clears the displayed link. Allowed SSO email domains support joining on first sign-in. Finishing setup writes durable completion and reads it back before opening the dashboard. Setup remains available to administrators later.
+The first time an administrator opens the dashboard after claiming, Signet records that the organization's first run finished and reads it back before showing Home. If that write fails, the dashboard says so and offers a retry instead of opening.
 
-The wizard uses `GET` and `PATCH /api/org/operator/settings`, not the unrestricted configuration-file interface. Only unrestricted administrator sessions can read or change this projection. Member, compliance-only, API-key and key-derived session credentials are rejected. Each successful read/update and denied authorization is audited without instruction text or secret values. Agents with an administrator session can use `signet_operator_settings_get` and `signet_operator_settings_set` through the same HTTP authorization.
+These settings use `GET` and `PATCH /api/org/operator/settings`, not the unrestricted configuration-file interface. Only unrestricted administrator sessions can read or change this projection. Member, compliance-only, API-key and key-derived session credentials are rejected. Each successful read/update and denied authorization is audited without instruction text or secret values. Agents with an administrator session can use `signet_operator_settings_get` and `signet_operator_settings_set` through the same HTTP authorization.
 
 ## Classified imports
 
@@ -74,17 +74,13 @@ Password accounts accept through `POST /api/auth/invites/accept`. An SSO-require
 
 ## Join from the dashboard
 
-Members see **What's shared** before the dashboard opens. Read the visibility explanation, check the acknowledgement, and continue. Signet records the acknowledgement through the daemon under your signed-in identity; a failed request leaves you on that screen. API keys and narrowed sessions cannot acknowledge it for you. The versioned audit record survives daemon restarts. If audit retention removes it, Signet asks again rather than assuming consent.
+Accepting an invitation asks for your name, a username, and a password, or offers your organization's SSO button when one is configured. Before the dashboard opens, members see one screen, **How sharing works**: where your sessions are written, what you read from, who can read your memories, and how classifications restrict access. Turn on the acknowledgement and continue. Signet records the acknowledgement through the daemon under your signed-in identity; a failed request leaves you on that screen. API keys and narrowed sessions cannot acknowledge it for you. The versioned audit record survives daemon restarts. If audit retention removes it, Signet asks again rather than assuming consent.
 
-Next, review your personal and team agents and your default reading agent. **About you** saves your name through your own profile and optional preferences as evidence in your own write agent, never in a workspace-wide `USER.md`. SSO-managed names remain read-only.
-
-Run the displayed `signet login` and `signet connect` commands on your own computer, then send a prompt from your harness. The connector step updates automatically when your first active connector key is used. Joining does not replace your local workspace or automatically copy personal memories. Choose the destination for each harness in the CLI; a harness connects to one daemon at a time.
-
-**First memory** is optional. Ask your connected harness to remember something and watch the new memory appear in the dashboard. This screen only reads your write agent; it does not create a sample memory for you. Continue to **Summary**, then open the dashboard. Members are not asked to configure organization providers or embeddings. Personal-mode onboarding is unchanged.
+Connecting a harness is not part of joining. Until your first connector key is used, Home shows **Connect a harness** under Needs attention. Run `signet login` and `signet connect` on your own computer, then send a prompt from your harness. Joining does not replace your local workspace or automatically copy personal memories. Choose the destination for each harness in the CLI; a harness connects to one daemon at a time. Your display name is in Settings → Profile. Members are not asked to configure organization providers or embeddings. Personal-mode onboarding is unchanged.
 
 ## Copy selected personal memories
 
-On the member onboarding **Summary**, optionally choose the `memories.jsonl` file from `signet --local export` on your own computer. The browser accepts at most 4 MiB and 1,000 records. Choose the original agent, select individual memories, and choose a destination classification. Nothing is selected by default.
+In Settings → **Data & files**, optionally choose the `memories.jsonl` file from `signet --local export` on your own computer. The browser accepts at most 4 MiB and 1,000 records. Choose the original agent, select individual memories, and choose a destination classification. Nothing is selected by default.
 
 **Preview selected copy** is a local dry run: it shows the selected records, evidence size, and your organization write agent without uploading anything. Changing the selection, original agent, or classification clears the preview. **Copy selected memories** then submits only that selection to the existing document importer. The daemon rechecks write scope and classification admission before creating evidence. Preview does not reserve access or promise a successful import.
 
