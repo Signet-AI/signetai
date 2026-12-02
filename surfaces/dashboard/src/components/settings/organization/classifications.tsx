@@ -14,6 +14,7 @@ import {
 	SettingsToolbar,
 } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
+import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -179,6 +180,7 @@ function ClassificationEditor({
 	const [appliers, setAppliers] = useState<readonly ClassificationPrincipal[]>(classification?.appliers ?? []);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
+	const [archiving, setArchiving] = useState(false);
 	const principalsKnown =
 		!classification || (classification.audience !== undefined && classification.appliers !== undefined);
 	const save = async (archive = false) => {
@@ -242,10 +244,7 @@ function ClassificationEditor({
 							size="compact"
 							className="settings-quiet-action mr-auto"
 							disabled={busy}
-							onClick={() => {
-								if (window.confirm(`Archive ${classification.name}? Existing assignments remain in force.`))
-									void save(true);
-							}}
+							onClick={() => setArchiving(true)}
 						>
 							Archive classification
 						</Button>
@@ -317,6 +316,28 @@ function ClassificationEditor({
 				</p>
 			)}
 			<ErrorLine error={error} />
+			<ConfirmationDialog
+				open={archiving}
+				onOpenChange={setArchiving}
+				title={`Archive ${classification?.name ?? "classification"}?`}
+				description="Existing assignments remain in force. It can no longer be applied to new material."
+				actions={
+					<>
+						<Button variant="outline" onClick={() => setArchiving(false)}>
+							Cancel
+						</Button>
+						<Button
+							variant="destructive"
+							onClick={() => {
+								setArchiving(false);
+								void save(true);
+							}}
+						>
+							Archive classification
+						</Button>
+					</>
+				}
+			/>
 		</FormDialog>
 	);
 }
