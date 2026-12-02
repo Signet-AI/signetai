@@ -62,7 +62,6 @@ test("a personal workspace converts in place: private by default, harnesses keep
 		expect(await readFile(join(workspace, "AGENTS.md"), "utf8")).toContain("Organization instructions");
 		expect(await readFile(join(workspace, "agent.yaml"), "utf8")).toContain("mode: team");
 
-		await daemon.restart();
 		const status = await waitConverted(daemon);
 		expect(status.labeling).toEqual({ done: true });
 		const health = record((await request(daemon.origin, "/health")).body);
@@ -171,7 +170,6 @@ test("revert inside the window restores personal mode with evidence captured aft
 		const before = evidenceRows(daemon);
 		const converted = await convert(daemon);
 		expect(converted.code, converted.stderr).toBe(0);
-		await daemon.restart();
 		await waitConverted(daemon);
 		const harness = { bearer: await connectorKey(daemon, "claude-code") };
 		success(
@@ -180,10 +178,9 @@ test("revert inside the window restores personal mode with evidence captured aft
 			}),
 			"capture after conversion",
 		);
-		const reverted = await cli(daemon, ["org", "convert", "--revert", "--no-restart", "--json"]);
+		const reverted = await cli(daemon, ["org", "convert", "--revert", "--json"]);
 		expect(reverted.code, reverted.stderr).toBe(0);
 		expect(await readFile(join(daemon.workspace, "agent.yaml"), "utf8")).toContain("mode: local");
-		await daemon.restart();
 		const health = record((await request(daemon.origin, "/health")).body);
 		expect(record(health.organizationMode)).toMatchObject({ requiresTeam: false, blocked: false });
 		expect(await readFile(join(daemon.workspace, "SOUL.md"), "utf8")).toContain(soulMarker);
@@ -240,7 +237,6 @@ test("an interrupted conversion resumes from every phase", async () => {
 
 		const resumed = await convert(daemon);
 		expect(resumed.code, resumed.stderr).toBe(0);
-		await daemon.restart();
 		const done = await waitConverted(daemon);
 		expect(done.phase).toBe("complete");
 		const keys = record(committed.body).keys;
@@ -283,7 +279,6 @@ test("a conversion interrupted after credentials are stored resumes to cutover",
 		expect(pending.phase).toBe("credentials_stored");
 		const resumed = await convert(daemon);
 		expect(resumed.code, resumed.stderr).toBe(0);
-		await daemon.restart();
 		await waitConverted(daemon);
 		const harness = { bearer: String(kept.secret) };
 		expect((await request(daemon.origin, "/api/memories?limit=1", harness)).status).toBe(200);

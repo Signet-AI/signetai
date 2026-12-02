@@ -158,7 +158,6 @@ export async function convert(daemon: OrgDaemon, extra: readonly string[] = []) 
 			"claude-code",
 			"--backup-root",
 			join(daemon.root, "backups"),
-			"--no-restart",
 			"--json",
 			"--non-interactive",
 			...extra,

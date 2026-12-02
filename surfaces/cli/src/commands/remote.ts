@@ -137,9 +137,9 @@ async function convertFirst(url: string, options: RemoteOptions, deps: RemoteCom
 		if (methods?.mode === "team" && methods.organization?.claimed === true) break;
 		if (Date.now() > deadline)
 			throw new RemoteSetupError(
-				"The conversion finished, but the daemon did not come back in organization mode. Run `signet daemon restart`, then `signet remote enable` again.",
+				"The conversion has not finished switching this Signet to organization mode. Check signet org convert --status, then run signet remote enable again.",
 				1,
-				"restart_pending",
+				"mode_pending",
 			);
 		await new Promise((resolve) => setTimeout(resolve, 500));
 	}

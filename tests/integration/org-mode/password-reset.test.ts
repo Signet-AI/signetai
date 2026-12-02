@@ -11,7 +11,6 @@ test("solo password reset works only on the private socket while one user exists
 	try {
 		const converted = await convert(daemon);
 		expect(converted.code, converted.stderr).toBe(0);
-		await daemon.restart();
 		await waitConverted(daemon);
 		const alice = await login(daemon, "alice");
 		expect((await request(daemon.origin, "/api/auth/sessions", alice)).status).toBe(200);

@@ -206,7 +206,6 @@ test("remote enable on a personal workspace chains convert, the host sign-in che
 					expect(options).toMatchObject({ passwordStdin: true, nonInteractive: true });
 					const converted = await convert(daemon);
 					expect(converted.code, converted.stderr).toBe(0);
-					await daemon.restart();
 				},
 			},
 		).catch((error: Error) => error);

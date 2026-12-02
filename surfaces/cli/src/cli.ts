@@ -867,7 +867,7 @@ Examples:
 
 registerOrganizationTarget(program, { configUrl: readDaemonUrlConfig(AGENTS_DIR) });
 registerOrganizationCommands(program, { configUrl: readDaemonUrlConfig(AGENTS_DIR) });
-registerOrganizationConvert(program, { restart: (workspace) => doRestart({ path: workspace }, daemonDeps) });
+registerOrganizationConvert(program);
 registerOrganizationPassword(program);
 registerCliPreAction(program, {
 	agentsDir: AGENTS_DIR,
@@ -1083,7 +1083,7 @@ registerAuthCommands(program, {
 });
 registerRemoteCommands(program, {
 	convert: async (options) => {
-		await convertWorkspace(options, { restart: (workspace) => doRestart({ path: workspace }, daemonDeps) });
+		await convertWorkspace(options);
 	},
 });
 registerConnectorCommands(program, {

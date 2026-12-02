@@ -52,7 +52,6 @@ test("failed labeling is reported honestly and signet org convert retries it wit
 		await seedPersonalWorkspace(daemon);
 		const converted = await convert(daemon);
 		expect(converted.code, converted.stderr).toBe(0);
-		await daemon.restart();
 		const done = await waitConverted(daemon);
 		const db = new Database(resolveWorkspaceLayout(daemon.workspace).database);
 		db.exec(
@@ -95,9 +94,8 @@ test("a relocation interrupted midway resumes and revert restores every identity
 		const resumed = await convert(daemon);
 		expect(resumed.code, resumed.stderr).toBe(0);
 		expect(await readFile(join(daemon.workspace, "agents/default/USER.md"), "utf8")).toContain(userMarker);
-		await daemon.restart();
 		await waitConverted(daemon);
-		const reverted = await cli(daemon, ["org", "convert", "--revert", "--no-restart", "--json"]);
+		const reverted = await cli(daemon, ["org", "convert", "--revert", "--json"]);
 		expect(reverted.code, reverted.stderr).toBe(0);
 		expect(await readFile(join(daemon.workspace, "SOUL.md"), "utf8")).toContain(soulMarker);
 		expect(await readFile(join(daemon.workspace, "USER.md"), "utf8")).toContain(userMarker);
@@ -114,7 +112,6 @@ test("revert stays refused after a second user joined and was deactivated", asyn
 		await seedPersonalWorkspace(daemon);
 		const converted = await convert(daemon);
 		expect(converted.code, converted.stderr).toBe(0);
-		await daemon.restart();
 		const status = await waitConverted(daemon);
 		const alice = await login(daemon, "alice");
 		await invite(daemon, alice, "bob", "member");
