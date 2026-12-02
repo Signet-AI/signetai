@@ -279,7 +279,6 @@ test("hybrid recall and prompt injection cannot observe hidden corpus mutations"
 					loadMemoryConfig: () => config,
 					fetchEmbedding: async () => Array.from(vector),
 					hybridRecall,
-					appendSessionTranscriptAsync: async () => {},
 					trackFtsHits: () => {},
 				},
 				{ readScope },

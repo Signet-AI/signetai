@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type DbAccessor, closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
 import {
-	appendSessionTranscriptAsync,
 	ensureCanonicalTranscriptHistory,
 	getStoredSessionTranscriptInfoAsync,
 	upsertSessionTranscriptAsync,
 } from "./session-transcripts";
+import { captureTranscriptOwned } from "./session-transcript-lifecycle";
+import { appendCanonicalLiveAssistantTurn } from "./transcript-capture";
+import { TRANSCRIPT_CAPTURE_SESSION_LIMIT } from "./transcript-capture-queue";
 import { canonicalTranscriptPath } from "./transcript-jsonl";
 
 let dir = "";
@@ -157,7 +159,7 @@ describe("canonical transcript backfill of legacy records", () => {
 	});
 });
 
-describe("session transcript live append", () => {
+describe("session transcript live turns", () => {
 	afterEach(async () => {
 		await closeDbAccessor();
 		if (dir) rmSync(dir, { recursive: true, force: true });
@@ -171,37 +173,67 @@ describe("session transcript live append", () => {
 		return getDbAccessor();
 	}
 
-	it("rejects a missing append author before transcript mutation", async () => {
-		const accessor = init();
-		const input = {
-			author: { userId: null, credential: "system" },
-			sessionKey: "missing-author",
+	const author = { userId: null, credential: "system" } as const;
+
+	function stop(sessionKey: string, harness: string, project: string | null, message: string): Promise<boolean> {
+		return appendCanonicalLiveAssistantTurn({
+			basePath: dir,
 			agentId: "agent-a",
-			harness: "codex",
-			project: null,
-			transcript: "Missing attribution",
-		};
-		Reflect.deleteProperty(input, "author");
-		await expect(appendSessionTranscriptAsync(input)).rejects.toThrow("explicit author");
+			harness,
+			sessionKey,
+			project,
+			message,
+			author,
+		});
+	}
+
+	function userTurn(sessionKey: string, harness: string, project: string | null, content: string) {
+		return {
+			kind: "turns",
+			input: {
+				basePath: dir,
+				agentId: "agent-a",
+				harness,
+				sessionKey,
+				project,
+				capturedAt: new Date().toISOString(),
+				sourceFormat: "live",
+				turns: [{ role: "user", content }],
+				projection: { author, transcript: `User: ${content}` },
+			},
+		} as const;
+	}
+
+	function jsonlRecords(harness: string): ReadonlyArray<string> {
+		const path = canonicalTranscriptPath(dir, harness);
+		if (!existsSync(path)) return [];
+		return readFileSync(path, "utf8")
+			.split(/\r?\n/)
+			.filter((line) => line.trim().length > 0);
+	}
+
+	it("rejects a live turn without an author before any transcript mutation", async () => {
+		const accessor = init();
+		const turn = userTurn("missing-author", "codex", null, "missing attribution");
+		Reflect.deleteProperty(turn.input.projection, "author");
+		await expect(captureTranscriptOwned(turn)).rejects.toThrow("explicit author");
 		expect(
 			await accessor.withReadDbAsync((db) =>
-				db.prepare("SELECT count(*) n FROM session_transcripts WHERE session_key='missing-author'").get(),
+				db
+					.prepare(
+						"SELECT (SELECT count(*) FROM session_transcripts WHERE session_key='missing-author') AS sessions, (SELECT count(*) FROM transcript_capture_jobs WHERE session_key='missing-author') AS jobs",
+					)
+					.get(),
 			),
-		).toEqual({ n: 0 });
+		).toEqual({ sessions: 0, jobs: 0 });
+		expect(jsonlRecords("codex").some((line) => line.includes("missing attribution"))).toBe(false);
 	});
 
-	it("appends to the stored row inside one write transaction", async () => {
+	it("appends a Stop to the stored row through the committed turn", async () => {
 		const accessor = init();
 		await upsertSessionTranscriptAsync("live-session", "User: first", "claude-code", "/repo", "agent-a");
 
-		await appendSessionTranscriptAsync({
-			author: { userId: null, credential: "system" },
-			sessionKey: "live-session",
-			agentId: "agent-a",
-			harness: "claude-code",
-			project: "/repo",
-			transcript: "Assistant: second",
-		});
+		expect(await stop("live-session", "claude-code", "/repo", "second")).toBe(true);
 
 		const stored = await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor);
 		expect(stored).toMatchObject({
@@ -211,7 +243,7 @@ describe("session transcript live append", () => {
 		});
 	});
 
-	it("writes upserts and concurrent appends through the database owner without a local write", async () => {
+	it("commits upserts and concurrent live turns through the database owner without a local write", async () => {
 		const accessor = init();
 		const { dbOwnerQuery, getDbOwner, ownerStatement } = await import("./db-owner-runtime");
 		await dbOwnerQuery(ownerStatement("SELECT 1", [], "get"), { operation: "test.transcript.owner.ready" });
@@ -225,20 +257,16 @@ describe("session transcript live append", () => {
 			expect(
 				await upsertSessionTranscriptAsync("owner-session", "User: first", "claude-code", "/repo", "agent-a"),
 			).toBe(true);
-			const replies = Array.from({ length: 8 }, (_, i) => `Assistant: concurrent ${i}`);
-			const append = (transcript: string) =>
-				appendSessionTranscriptAsync({
-					author: { userId: null, credential: "system" },
-					sessionKey: "owner-session",
-					agentId: "agent-a",
-					harness: "claude-code",
-					project: null,
-					transcript,
-				});
-			await Promise.all(replies.map(append));
-			await append("Assistant: retried");
-			await append("User: again");
-			await append("Assistant: retried");
+			const replies = Array.from({ length: 2 * TRANSCRIPT_CAPTURE_SESSION_LIMIT }, (_, i) => `concurrent ${i}`);
+			for (let offset = 0; offset < replies.length; offset += TRANSCRIPT_CAPTURE_SESSION_LIMIT) {
+				const batch = replies.slice(offset, offset + TRANSCRIPT_CAPTURE_SESSION_LIMIT);
+				expect(await Promise.all(batch.map((reply) => stop("owner-session", "claude-code", null, reply)))).toEqual(
+					batch.map(() => true),
+				);
+			}
+			expect(await stop("owner-session", "claude-code", null, "retried")).toBe(true);
+			expect(await captureTranscriptOwned(userTurn("owner-session", "claude-code", null, "again"))).toBe(true);
+			expect(await stop("owner-session", "claude-code", null, "retried")).toBe(true);
 			const row = await dbOwnerQuery<{ content: string; project: string; agent_id: string }>(
 				ownerStatement(
 					"SELECT content, project, agent_id FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
@@ -249,16 +277,24 @@ describe("session transcript live append", () => {
 			);
 			expect(row.agent_id).toBe("agent-a");
 			expect(row.project).toBe("/repo");
-			expect(row.content.split("\n").sort()).toEqual(
-				["User: first", ...replies, "Assistant: retried", "User: again", "Assistant: retried"].sort(),
+			const lines = row.content.split("\n");
+			expect([...lines].sort()).toEqual(
+				[
+					"User: first",
+					...replies.map((reply) => `Assistant: ${reply}`),
+					"Assistant: retried",
+					"User: again",
+					"Assistant: retried",
+				].sort(),
 			);
+			expect(lines.slice(-3)).toEqual(["Assistant: retried", "User: again", "Assistant: retried"]);
 			expect(local).not.toHaveBeenCalled();
 		} finally {
 			local.mockRestore();
 		}
 	});
 
-	it("fails the append without overwriting the row when the in-transaction read fails", async () => {
+	it("fails the Stop without overwriting the row when the store read fails", async () => {
 		const accessor = init();
 		await upsertSessionTranscriptAsync("live-session", "User: first", "claude-code", "/repo", "agent-a");
 		const { dbOwnerQuery, ownerStatement } = await import("./db-owner-runtime");
@@ -269,16 +305,7 @@ describe("session transcript live append", () => {
 			});
 		await rename("content", "unavailable_content");
 		try {
-			await expect(
-				appendSessionTranscriptAsync({
-					author: { userId: null, credential: "system" },
-					sessionKey: "live-session",
-					agentId: "agent-a",
-					harness: "claude-code",
-					project: "/repo",
-					transcript: "Assistant: second",
-				}),
-			).rejects.toThrow("no such column: content");
+			await expect(stop("live-session", "claude-code", "/repo", "second")).rejects.toThrow("no such column: content");
 		} finally {
 			await rename("unavailable_content", "content");
 		}
@@ -287,37 +314,23 @@ describe("session transcript live append", () => {
 		expect(stored?.content).toBe("User: first");
 	});
 
-	it("keeps the stored project when an append has no project", async () => {
+	it("keeps the stored project when a Stop has no project", async () => {
 		const accessor = init();
 		await upsertSessionTranscriptAsync("live-session", "User: first", "claude-code", "/repo", "agent-a");
 
-		await appendSessionTranscriptAsync({
-			author: { userId: null, credential: "system" },
-			sessionKey: "live-session",
-			agentId: "agent-a",
-			harness: "claude-code",
-			project: null,
-			transcript: "Assistant: second",
-		});
+		expect(await stop("live-session", "claude-code", null, "second")).toBe(true);
 
 		const stored = await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor);
 		expect(stored).toMatchObject({ content: "User: first\nAssistant: second", project: "/repo" });
 	});
 
-	it("appends to the exact session key without copying a row stored under an alias", async () => {
+	it("commits a Stop to the exact session key without copying a row stored under an alias", async () => {
 		const accessor = init();
 		const hyphenKey = "019f3a7a-218f-7000-b6a3-0dcc8801a625";
 		const colonKey = "019f3a7a-218f:7000:b6a3-0dcc8801a625";
 		await upsertSessionTranscriptAsync(hyphenKey, "User: first", "oh-my-pi", "/repo", "agent-a");
 
-		await appendSessionTranscriptAsync({
-			author: { userId: null, credential: "system" },
-			sessionKey: colonKey,
-			agentId: "agent-a",
-			harness: "oh-my-pi",
-			project: "/repo",
-			transcript: "Assistant: second",
-		});
+		expect(await stop(colonKey, "oh-my-pi", "/repo", "second")).toBe(true);
 
 		const rows = await accessor.withReadDbAsync(
 			(db) =>

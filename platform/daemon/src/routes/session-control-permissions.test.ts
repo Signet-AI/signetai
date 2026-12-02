@@ -490,11 +490,20 @@ describe("session control permissions in team mode", () => {
 		expect(await first.json()).toMatchObject({ status: "complete", generation: 1 });
 		await new Promise((resolve) => setTimeout(resolve, 2));
 		await updateTranscriptLifecycle({ agentId: "agent-a", sessionKey: "generation-retry", action: "start" });
-		await transcripts.appendSessionTranscriptAsync({
-			author: { userId: null, credential: "system" },
-			...sessionFixture("generation-retry"),
-			transcript: "User: current generation",
-		});
+		const { captureTranscriptOwned } = await import("../session-transcript-lifecycle");
+		expect(
+			await captureTranscriptOwned({
+				kind: "turns",
+				input: {
+					...sessionFixture("generation-retry"),
+					basePath: agentsDir,
+					capturedAt: new Date().toISOString(),
+					sourceFormat: "live",
+					turns: [{ role: "user", content: "current generation" }],
+					projection: { author: { userId: null, credential: "system" }, transcript: "User: current generation" },
+				},
+			}),
+		).toBe(true);
 		const before = await readOne("SELECT * FROM session_transcript_deletions WHERE session_key = 'generation-retry'");
 		const stale = await app.request(`${path}&generation=1`, { method: "DELETE", headers });
 		expect(stale.status).toBe(409);

@@ -982,11 +982,7 @@ describe("transcript capture worker", () => {
 		let killed = false;
 		const submit = spyOn(owner, "submit").mockImplementation(
 			(request: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
-				if (
-					request.kind === "transcript_capture_transition" &&
-					(request.input.action === "append-turn" || request.input.action === "commit-turn")
-				)
-					killed = true;
+				if (request.kind === "transcript_capture_transition" && request.input.action === "commit-turn") killed = true;
 				if (killed) throw new Error("daemon killed after the JSONL append");
 				return original(request, options);
 			},

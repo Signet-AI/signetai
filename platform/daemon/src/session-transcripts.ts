@@ -18,7 +18,6 @@ import {
 	dbOwnerSessionFinalizerAuthor,
 	dbOwnerCommitCompactionSummary,
 	dbOwnerWriteSessionTranscript,
-	dbOwnerCaptureTransition,
 	getDbOwnerForAccessor,
 } from "./db-owner-runtime";
 import { cancellableOwner, ownerReadAll, ownerReadOne } from "./db-owner-sql";
@@ -1668,27 +1667,6 @@ export async function upsertSessionTranscriptAsync(
 		});
 		return false;
 	}
-}
-
-export async function appendSessionTranscriptAsync(
-	input: {
-		readonly author: WriteAuthor;
-		readonly sessionKey: string;
-		readonly agentId: string;
-		readonly harness: string;
-		readonly project: string | null;
-		readonly transcript: string;
-	},
-	accessor: DbAccessor = getDbAccessor(),
-): Promise<void> {
-	const author = requireWriteAuthor(input.author);
-	const at = new Date().toISOString();
-	const written = await dbOwnerCaptureTransition(
-		await getDbOwnerForAccessor(accessor),
-		{ action: "append-turn", at, projection: { ...input, author, capturedAt: at } },
-		{ operation: "transcript-capture.append-turn" },
-	);
-	if (!written) throw new Error("Transcript append did not write a row");
 }
 
 async function writeSessionTranscriptAsync(

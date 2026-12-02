@@ -782,7 +782,6 @@ export type CaptureTransitionInput =
 			readonly gaps: readonly { readonly id: string; readonly text: string }[];
 			readonly fill: string | null;
 	  }
-	| { readonly action: "append-turn"; readonly at: string; readonly projection: SessionTranscriptWriteInput }
 	| {
 			readonly action: "complete";
 			readonly job: CaptureGeneration;
@@ -984,11 +983,6 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 			: 0;
 	}
 	if (input.action === "plan-turn") return planLiveTurnInDb(db, input);
-	if (input.action === "append-turn") {
-		if (writeSessionTranscriptRow(db, { ...input.projection, append: true }) !== "written") return 0;
-		markLiveSessionIndexInTx(db, input.projection, input.at, true);
-		return 1;
-	}
 	const job = input.job;
 	const params = [job.id, job.agentId, job.sourceSha256, job.sourceSizeBytes, job.sourceMtimeMs];
 	const match =
