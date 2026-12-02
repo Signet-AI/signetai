@@ -5,6 +5,7 @@ import { join, relative, resolve } from "node:path";
 const root = resolve(import.meta.dir, "../../../..");
 const scanned = [
 	"platform/daemon/src/auth",
+	"platform/daemon/src/mcp",
 	"platform/daemon/src/operator-jobs-owner.ts",
 	"platform/daemon/src/operator-settings.ts",
 	"platform/daemon/src/operator-jobs.ts",

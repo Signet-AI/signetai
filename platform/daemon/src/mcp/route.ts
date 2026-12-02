@@ -2,6 +2,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import type { Context } from "hono";
 import { z } from "zod";
 import { requirePermission } from "../auth";
+import { resolveReadAgent, type Result } from "../auth/agent-access";
 import { requireLocalHost } from "../host-route-guard";
 import { authConfig } from "../routes/state";
 import type { Hono } from "hono";
@@ -35,8 +36,8 @@ export interface McpWorkloadDiagnostics {
 	readonly maxInFlight: number;
 }
 
-export function getMcpWorkloadDiagnostics(agentId = "default"): McpWorkloadDiagnostics {
-	const scopedAgentId = agentId.trim() || "default";
+export function getMcpWorkloadDiagnostics(agentId: string): McpWorkloadDiagnostics {
+	const scopedAgentId = agentId.trim();
 	const now = Date.now();
 	let inFlight = 0;
 	let oldestAgeMs: number | null = null;
@@ -53,8 +54,15 @@ function requestedMcpAgentId(c: Context): string | undefined {
 	return c.req.query("agentId")?.trim() || c.req.header("x-signet-agent-id")?.trim() || undefined;
 }
 
-function resolveMcpWorkloadAgentId(c: Context): string {
-	return c.get("auth")?.claims?.scope.agent?.trim() || requestedMcpAgentId(c) || "default";
+const LOCAL_WORKLOAD_AGENT = "default";
+function resolveMcpWorkloadAgentId(c: Context): Result<string> {
+	const requested = requestedMcpAgentId(c);
+	if (c.get("organization")) {
+		const principal = c.get("principal");
+		if (!principal) return { ok: false, error: { status: 403, reason: "agent_required", error: "agent required" } };
+		return resolveReadAgent(principal, requested);
+	}
+	return { ok: true, value: c.get("auth")?.claims?.scope.agent?.trim() || requested || LOCAL_WORKLOAD_AGENT };
 }
 
 export function mountMcpRoute(app: Hono): void {
@@ -80,9 +88,15 @@ export function mountMcpRoute(app: Hono): void {
 		let transport: WebStandardStreamableHTTPServerTransport | null = null;
 		let server: Awaited<ReturnType<typeof createMcpServer>> | null = null;
 		try {
+			const workloadAgent = resolveMcpWorkloadAgentId(c);
+			if (!workloadAgent.ok)
+				return c.json(
+					{ error: workloadAgent.error.error, reason: workloadAgent.error.reason },
+					workloadAgent.error.status,
+				);
 			requestId = nextMcpRequestId++;
 			activeMcpRequests.set(requestId, {
-				agentId: resolveMcpWorkloadAgentId(c),
+				agentId: workloadAgent.value,
 				startedAt: Date.now(),
 			});
 			await mcpRequestGateForTests?.();
