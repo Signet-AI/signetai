@@ -100,6 +100,8 @@ export interface OrganizationRow {
 	oidc_json: string | null;
 	audit_retention_days: number;
 	public_url: string | null;
+	organization_agent_id: string;
+	conversion_job_id: string | null;
 }
 export interface UserRow {
 	id: string;
@@ -268,7 +270,7 @@ export async function bindAccess(p: Principal, u: UserRow | null, org: Organizat
 	bindPrincipalAccess(p, {
 		agentModel: org.agent_model,
 		personalAgentsSelfService: Boolean(org.personal_agents_self_service),
-		organizationAgentId: "default",
+		organizationAgentId: org.organization_agent_id,
 		personalAgentId: u?.personal_agent_id ?? null,
 		defaultReadAgentId: u?.default_read_agent_id ?? null,
 		agents,
@@ -555,7 +557,9 @@ export async function claimOrganization(input: z.infer<typeof claimSchema>, agen
 					now,
 				],
 			),
-			statement("UPDATE agents SET kind = 'organization' WHERE id = 'default'"),
+			statement(
+				"UPDATE agents SET kind = 'organization' WHERE id = (SELECT organization_agent_id FROM organization WHERE id = 1)",
+			),
 			...personalAgentStatements(userId, agentId, input.admin.displayName),
 			...material.statements,
 			auditStatement(null, "organization.claimed", "organization", "1", { userId }),

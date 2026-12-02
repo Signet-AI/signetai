@@ -21,9 +21,10 @@ export function displayLabel(value: string): string {
 }
 export function agentDisplayName(
 	agent: { readonly id: string; readonly name: string; readonly kind?: string } | undefined,
+	organizationAgentId: string | null,
 ): string {
 	if (!agent) return "Agent";
-	if (agent.id === "default") return "Organization memory";
+	if (agent.id === organizationAgentId) return "Organization memory";
 	return agent.name !== agent.id ? agent.name : `${displayLabel(agent.kind ?? "assistant")} agent`;
 }
 export function OrganizationBlock({

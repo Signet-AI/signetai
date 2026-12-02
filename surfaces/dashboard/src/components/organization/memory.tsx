@@ -133,7 +133,10 @@ export function OrganizationMemory() {
 							key: row.id,
 							title: row.content.slice(0, 180),
 							kind: row.type ?? "memory",
-							agent: agentDisplayName(agents.result?.data?.agents.find((agent) => agent.id === row.agent_id)),
+							agent: agentDisplayName(
+								agents.result?.data?.agents.find((agent) => agent.id === row.agent_id),
+								whoami?.organization.agentId ?? null,
+							),
 							author: row.authorUserId ? personName(row.authorUserId) : undefined,
 							authorUnavailable:
 								!!row.authorUserId && row.authorUserId !== whoami.user.id && person?.id !== row.authorUserId,

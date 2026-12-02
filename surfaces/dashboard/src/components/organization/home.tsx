@@ -3,12 +3,14 @@ import { SetupRow } from "@/components/home/setup-row";
 import { HomeSecretsPanel } from "@/components/home/secrets";
 import { OrganizationResource } from "@/views/organization";
 import { useView } from "@/lib/view-context";
+import { useWhoami } from "@/lib/session";
 import type { OrganizationAgent } from "@/lib/organization";
 import { agentDisplayName, displayLabel } from "./controls";
 import { OrganizationMemory } from "./memory";
 import { OrganizationSessions } from "./sessions";
 
 export function OrganizationHome() {
+	const organizationAgentId = useWhoami()?.organization.agentId ?? null;
 	const { openSettings, setView } = useView();
 	return (
 		<div className="home-dashboard">
@@ -69,7 +71,10 @@ export function OrganizationHome() {
 									<SetupRow
 										id="org-system-agents"
 										label="Agents"
-										summary={visible.map(agentDisplayName).join(", ") || "No available agents"}
+										summary={
+											visible.map((agent) => agentDisplayName(agent, organizationAgentId)).join(", ") ||
+											"No available agents"
+										}
 										count={visible.length}
 										onOpen={() => openSettings("teams")}
 									/>

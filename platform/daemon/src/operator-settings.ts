@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { formatYaml, parseRoutingConfig, parseSimpleYaml } from "@signet/core";
 import { z } from "zod";
 import { unrestrictedAdministratorSession, type Principal } from "./auth/principal";
-import { canActAs, principalAccess } from "./auth/agent-access";
+import { canActAs, organizationAgentOf, principalAccess } from "./auth/agent-access";
 import { requireAdmin } from "./auth/organization-operations";
 import { auditStatement, IdentityError, organizationWrite } from "./auth/organization-store";
 import { classificationRequest, importActor } from "./classifications";
@@ -70,7 +70,7 @@ async function instructions(workspace: string): Promise<string | null> {
 		await file.close();
 	}
 }
-function projection(root: Record<string, unknown>, text: string): OperatorSettings {
+function projection(root: Record<string, unknown>, text: string, organizationAgentId: string): OperatorSettings {
 	const inference = record(root.inference);
 	const reference = record(record(inference.workloads).memoryExtraction).target;
 	const [targetId, modelId] = typeof reference === "string" ? reference.split("/") : [];
@@ -101,16 +101,25 @@ function projection(root: Record<string, unknown>, text: string): OperatorSettin
 		}),
 		instructions: text,
 		sourcesDefaults: operatorSourceDefaultsSchema.parse(
-			setup.sourcesDefaults ?? { agentId: "default", classificationId: null },
+			setup.sourcesDefaults ?? { agentId: organizationAgentId, classificationId: null },
 		),
 		complete: setup.complete === true,
 	};
+}
+function requireOrganizationAgent(p: Principal): string {
+	const agentId = organizationAgentOf(p);
+	if (!agentId) throw new IdentityError(403, "org_policy");
+	return agentId;
 }
 export async function getOperatorSettings(p: Principal, workspace: string): Promise<OperatorSettings> {
 	await authorize(p);
 	if (pipelineTransition) throw new IdentityError(409, "config_transition");
 	const config = await readRuntimeConfigFile(workspace, true);
-	const result = projection(record(parseSimpleYaml(config.text)), (await instructions(workspace)) ?? "");
+	const result = projection(
+		record(parseSimpleYaml(config.text)),
+		(await instructions(workspace)) ?? "",
+		requireOrganizationAgent(p),
+	);
 	await organizationWrite([auditStatement(p, "operator.settings_read", "operator", "settings")]);
 	return result;
 }
@@ -183,7 +192,7 @@ export async function setOperatorSettings(p: Principal, workspace: string, raw: 
 			};
 		} else if (input.section === "sourcesDefaults") {
 			const agent = principalAccess(p)?.agents.find((item) => item.id === input.value.agentId);
-			if (!agent || !canActAs(p, agent)) throw new IdentityError(403, "agent_not_permitted");
+			if (!agent || !canActAs(p, agent, organizationAgentOf(p))) throw new IdentityError(403, "agent_not_permitted");
 			if (input.value.classificationId) {
 				const actor = importActor(p);
 				if (!actor) throw new IdentityError(403, "permission");
@@ -195,7 +204,7 @@ export async function setOperatorSettings(p: Principal, workspace: string, raw: 
 			if (Buffer.byteLength(input.value) > 65536) throw new IdentityError(413, "instructions_too_large");
 			nextInstructions = input.value;
 		} else root.organizationSetup = { ...record(root.organizationSetup), complete: true };
-		const next = projection(root, nextInstructions);
+		const next = projection(root, nextInstructions, requireOrganizationAgent(p));
 		const file = input.section === "instructions" ? join(workspace, "AGENTS.md") : previous.file;
 		const text = input.section === "instructions" ? nextInstructions : formatYaml(root);
 		await organizationWrite([

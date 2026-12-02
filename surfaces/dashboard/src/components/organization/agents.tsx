@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { displayLabel, agentDisplayName } from "./controls";
 import { getJSONResult } from "@/lib/api";
+import { useWhoami } from "@/lib/session";
 import type { OrganizationAgent, OrganizationGroup, OrganizationUser } from "@/lib/organization";
 import {
 	Action,
@@ -25,6 +26,7 @@ export function AgentsContent({
 	users: readonly OrganizationUser[];
 	refresh: () => void;
 }) {
+	const organizationAgentId = useWhoami()?.organization.agentId ?? null;
 	const [selected, setSelected] = useState<OrganizationAgent | null>(null);
 	const [name, setName] = useState("");
 	const [groupId, setGroupId] = useState("");
@@ -64,7 +66,7 @@ export function AgentsContent({
 		agent.archivedAt
 			? "Nobody"
 			: agent.kind === "organization"
-				? agent.id === "default"
+				? agent.id === organizationAgentId
 					? "Every active user"
 					: "Administrator · explicit target only"
 				: agent.kind === "team"
@@ -87,7 +89,7 @@ export function AgentsContent({
 											setNewOwner("");
 										}}
 									>
-										{agentDisplayName(agent)}
+										{agentDisplayName(agent, organizationAgentId)}
 									</Action>
 								</td>
 								<td className={cellClass}>
@@ -97,7 +99,7 @@ export function AgentsContent({
 								<td className={cellClass}>{owner(agent)}</td>
 								<td className={cellClass}>{writeAccess(agent)}</td>
 								<td className={cellClass}>
-									{!agent.archivedAt && agent.id !== "default" && (
+									{!agent.archivedAt && agent.id !== organizationAgentId && (
 										<Action
 											secondary
 											disabled={busy}
@@ -118,10 +120,10 @@ export function AgentsContent({
 					{agents.map((agent) => (
 						<article
 							key={agent.id}
-							aria-label={agentDisplayName(agent)}
+							aria-label={agentDisplayName(agent, organizationAgentId)}
 							className="flex min-w-0 flex-col gap-3 rounded-lg border p-4 text-small"
 						>
-							<h3 className="break-words font-medium">{agentDisplayName(agent)}</h3>
+							<h3 className="break-words font-medium">{agentDisplayName(agent, organizationAgentId)}</h3>
 							<dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2">
 								<dt className="text-muted-foreground">Owner</dt>
 								<dd className="break-words">{owner(agent)}</dd>
@@ -149,7 +151,7 @@ export function AgentsContent({
 			</OrganizationBlock>
 			{selected && (
 				<OrganizationBlock
-					title={agentDisplayName(selected)}
+					title={agentDisplayName(selected, organizationAgentId)}
 					description={`Owner: ${owner(selected)}. ${selected.canActAs ? "You may act as this agent." : "You cannot act as this agent."}`}
 				>
 					<ClassifyAction target={{ kind: "agent", id: selected.id, agentId: selected.id }} />

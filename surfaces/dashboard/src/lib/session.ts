@@ -24,7 +24,7 @@ export interface Identity {
 }
 
 export interface Whoami {
-	readonly organization: { readonly name: string; readonly agentModel: string };
+	readonly organization: { readonly name: string; readonly agentModel: string; readonly agentId: string };
 	readonly user: {
 		readonly id: string;
 		readonly username: string;
@@ -258,6 +258,7 @@ function readWhoami(value: Record<string, unknown>): Whoami | undefined {
 	if (!isRecord(organization) || !isRecord(user) || !isRecord(credential) || !isRecord(agents)) return;
 	const name = text(organization.name);
 	const agentModel = text(organization.agentModel);
+	const organizationAgentId = text(organization.agentId);
 	const id = text(user.id);
 	const username = text(user.username);
 	const displayName = text(user.displayName);
@@ -265,7 +266,18 @@ function readWhoami(value: Record<string, unknown>): Whoami | undefined {
 	const credentialId = text(credential.id);
 	const kind = text(credential.kind);
 	const defaultRead = text(agents.defaultRead);
-	if (!name || !agentModel || !id || !username || !displayName || !role || !credentialId || !kind || !defaultRead)
+	if (
+		!name ||
+		!agentModel ||
+		!organizationAgentId ||
+		!id ||
+		!username ||
+		!displayName ||
+		!role ||
+		!credentialId ||
+		!kind ||
+		!defaultRead
+	)
 		return;
 	const groups = Array.isArray(user.groups)
 		? user.groups.flatMap((group: unknown) => {
@@ -279,7 +291,7 @@ function readWhoami(value: Record<string, unknown>): Whoami | undefined {
 			})
 		: [];
 	return {
-		organization: { name, agentModel },
+		organization: { name, agentModel, agentId: organizationAgentId },
 		user: {
 			id,
 			username,

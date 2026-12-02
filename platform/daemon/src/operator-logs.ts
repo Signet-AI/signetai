@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { canActAs, principalAccess } from "./auth/agent-access";
+import { canActAs, organizationAgentOf, principalAccess } from "./auth/agent-access";
 import { IdentityError } from "./auth/organization-store";
 import { operatorActor, operatorRequest } from "./operator-jobs";
 import { type Principal, unrestrictedAdministratorSession } from "./auth/principal";
@@ -49,7 +49,7 @@ function visible(entry: LogEntry, access: LogAccess, p: Principal): boolean {
 	const subject = entry.subject;
 	if (subject) {
 		const agent = principalAccess(p)?.agents.find((agent) => agent.id === subject.agentId);
-		if (!agent || !canActAs({ ...p, groupIds: access.groupIds }, agent)) return false;
+		if (!agent || !canActAs({ ...p, groupIds: access.groupIds }, agent, organizationAgentOf(p))) return false;
 		return (
 			subject.compartmentId === null ||
 			(typeof subject.compartmentId === "number" &&

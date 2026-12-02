@@ -50,7 +50,7 @@ export interface UpgradePreview {
 	readonly agents: readonly UpgradeAgentChange[];
 	readonly keys: readonly UpgradeKeyChange[];
 	readonly legacyKeyDeadline: string;
-	readonly organizationAgentId: "default";
+	readonly organizationAgentId: string;
 	readonly evidencePolicy: "preserve-agent-ids-and-evidence";
 	readonly retainedStorePolicy: string;
 }
@@ -80,7 +80,7 @@ export const upgradePreviewSchema = z.object({
 		)
 		.max(UPGRADE_KEY_LIMIT),
 	legacyKeyDeadline: z.iso.datetime(),
-	organizationAgentId: z.literal("default"),
+	organizationAgentId: z.string().min(1).max(200),
 	evidencePolicy: z.literal("preserve-agent-ids-and-evidence"),
 	retainedStorePolicy: z.literal(ORGANIZATION_RETAINED_STORE_POLICY),
 });

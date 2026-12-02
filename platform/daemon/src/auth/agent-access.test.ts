@@ -50,8 +50,8 @@ describe("organization act-as boundary", () => {
 		} as const;
 		const migrated = { ...org, agents: [...agents, retained] };
 		const admin: Principal = { ...user, role: "admin" };
-		expect(canActAs(user, retained)).toBe(false);
-		expect(canActAs(admin, retained)).toBe(true);
+		expect(canActAs(user, retained, "default")).toBe(false);
+		expect(canActAs(admin, retained, "default")).toBe(true);
 		expect(resolveWriteAgent(user, retained.id, migrated)).toMatchObject({ ok: false });
 		expect(resolveWriteAgent(admin, retained.id, migrated)).toEqual({ ok: true, value: retained.id });
 		expect(resolveWriteAgent(admin, undefined, { ...migrated, agentModel: "single" })).toEqual({
@@ -75,6 +75,7 @@ describe("organization act-as boundary", () => {
 					credential: { kind: "api_key", id: "old-key" },
 				},
 				retained,
+				"default",
 			),
 		).toBe(false);
 	});
@@ -105,13 +106,16 @@ describe("organization act-as boundary", () => {
 			expect(organizationReadRequest("POST", path)).toBe(false);
 	});
 	test("personal ownership, groups, legacy credentials and archived state are enforced", () => {
-		for (const agent of agents) expect(canActAs(user, agent)).toBe(["default", "alice", "eng"].includes(agent.id));
+		for (const agent of agents)
+			expect(canActAs(user, agent, "default")).toBe(["default", "alice", "eng"].includes(agent.id));
 		const legacy = agents[4];
 		if (!legacy) throw new Error("fixture missing");
-		expect(canActAs({ ...user, role: "admin" }, legacy)).toBe(true);
-		expect(canActAs({ ...user, boundAgentId: "old", credential: { kind: "api_key", id: "key_a" } }, legacy)).toBe(true);
-		expect(canActAs(user, { ...legacy, archived_at: "now" })).toBe(false);
-		expect(canActAs(localPrincipal(), legacy)).toBe(true);
+		expect(canActAs({ ...user, role: "admin" }, legacy, "default")).toBe(true);
+		expect(
+			canActAs({ ...user, boundAgentId: "old", credential: { kind: "api_key", id: "key_a" } }, legacy, "default"),
+		).toBe(true);
+		expect(canActAs(user, { ...legacy, archived_at: "now" }, "default")).toBe(false);
+		expect(canActAs(localPrincipal(), legacy, "default")).toBe(true);
 	});
 	test("unassigned legacy key bindings survive ownership mapping without granting another agent", () => {
 		const transitional: Principal = {
@@ -129,9 +133,9 @@ describe("organization act-as boundary", () => {
 		});
 		const bob = agents[2];
 		if (!bob) throw new Error("Missing fixture agent");
-		expect(canActAs({ ...transitional, credential: { kind: "token", id: "token" } }, bob)).toBe(false);
-		expect(canActAs({ ...transitional, kind: "user", userId: "usr_alice" }, bob)).toBe(false);
-		expect(canActAs(transitional, { ...bob, archived_at: "archived" })).toBe(false);
+		expect(canActAs({ ...transitional, credential: { kind: "token", id: "token" } }, bob, "default")).toBe(false);
+		expect(canActAs({ ...transitional, kind: "user", userId: "usr_alice" }, bob, "default")).toBe(false);
+		expect(canActAs(transitional, { ...bob, archived_at: "archived" }, "default")).toBe(false);
 	});
 	test("organization writes redirect to personal while reads default to organization", () => {
 		bindPrincipalAccess(user, org);
@@ -152,5 +156,31 @@ describe("organization act-as boundary", () => {
 			error: { status: 400, reason: "agent_conflict" },
 		});
 		expect(reconcileAgentSources([undefined, "alice", "alice"])).toEqual({ ok: true, value: "alice" });
+	});
+	test("a converted instance uses its organization agent column, never the private default agent", () => {
+		const converted = [
+			{ id: "default", kind: "personal", owner_user_id: "usr_alice", owner_group_id: null, archived_at: null },
+			{ id: "organization", kind: "organization", owner_user_id: null, owner_group_id: null, archived_at: null },
+			{ id: "bob", kind: "personal", owner_user_id: "usr_bob", owner_group_id: null, archived_at: null },
+		] as const;
+		const bob = { ...user, userId: "usr_bob" };
+		const settings = {
+			...org,
+			organizationAgentId: "organization",
+			personalAgentId: "bob",
+			defaultReadAgentId: null,
+			agents: converted,
+		};
+		bindPrincipalAccess(bob, settings);
+		expect(resolveReadAgent(bob, undefined)).toEqual({ ok: true, value: "organization" });
+		expect(resolveWriteAgent(bob, undefined, settings)).toEqual({ ok: true, value: "bob" });
+		expect(resolveWriteAgent(bob, "default", settings)).toMatchObject({
+			ok: false,
+			error: { reason: "agent_not_permitted" },
+		});
+		expect(canActAs(bob, converted[0], "organization")).toBe(false);
+		expect(canActAs(bob, converted[1], "organization")).toBe(true);
+		expect(canActAs(bob, converted[1], "default")).toBe(false);
+		expect(canActAs(bob, converted[1], null)).toBe(false);
 	});
 });

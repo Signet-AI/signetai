@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { getDesktopBridge } from "@/lib/desktop";
+import { useWhoami } from "@/lib/session";
 import { Panel } from "@/components/shell/panel";
 import { Button } from "@/components/ui/button";
 import {
@@ -494,6 +495,7 @@ export function AccessContent({
 	groups?: readonly OrganizationGroup[];
 	agents?: readonly OrganizationAgent[];
 }) {
+	const organizationAgentId = useWhoami()?.organization.agentId ?? null;
 	const why = (row: EffectiveAccess["actAs"][number]) => {
 		if (row.why === "active user") return "Every active user can act as the organization agent";
 		if (row.why === "personal owner") return "Owns this personal agent";
@@ -528,7 +530,12 @@ export function AccessContent({
 									{rows.map((agent) => (
 										<tr key={agent.agentId} className={rowClass}>
 											<td className={cellClass}>
-												<div>{agentDisplayName(agents.find((item) => item.id === agent.agentId))}</div>
+												<div>
+													{agentDisplayName(
+														agents.find((item) => item.id === agent.agentId),
+														organizationAgentId,
+													)}
+												</div>
 												<div className="break-all text-xs text-muted-foreground">{agent.agentId}</div>
 											</td>
 											<td className={cellClass}>{displayLabel(agent.kind)}</td>
@@ -541,7 +548,10 @@ export function AccessContent({
 								{rows.map((agent) => (
 									<li key={agent.agentId} className="py-4">
 										<p className="m-0 text-small font-medium">
-											{agentDisplayName(agents.find((item) => item.id === agent.agentId))}
+											{agentDisplayName(
+												agents.find((item) => item.id === agent.agentId),
+												organizationAgentId,
+											)}
 										</p>
 										<p className="m-0 mt-1 break-all text-xs text-muted-foreground">{agent.agentId}</p>
 										<dl className="mt-3 grid grid-cols-2 gap-2 text-small">

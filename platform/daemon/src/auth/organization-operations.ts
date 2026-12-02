@@ -298,7 +298,7 @@ export async function whoami(p: Principal | undefined, org: OrganizationRow, hyb
 		mode: "team",
 		effectiveAccess: Boolean(p),
 		accessMode: p ? "authenticated" : "none",
-		organization: { name: org.name, agentModel: org.agent_model },
+		organization: { name: org.name, agentModel: org.agent_model, agentId: org.organization_agent_id },
 		user: u ? { ...userView(u), groups } : null,
 		credential: p
 			? {
@@ -313,8 +313,11 @@ export async function whoami(p: Principal | undefined, org: OrganizationRow, hyb
 		permissions: p ? [...p.permissions] : [],
 		agents: {
 			defaultRead:
-				visibleDefault(p?.boundAgentId ?? u?.default_read_agent_id ?? "default") ?? visibleDefault("default"),
-			defaultWrite: visibleDefault(org.agent_model === "personal" ? (u?.personal_agent_id ?? null) : "default"),
+				visibleDefault(p?.boundAgentId ?? u?.default_read_agent_id ?? org.organization_agent_id) ??
+				visibleDefault(org.organization_agent_id),
+			defaultWrite: visibleDefault(
+				org.agent_model === "personal" ? (u?.personal_agent_id ?? null) : org.organization_agent_id,
+			),
 		},
 		hybridProxyDetected,
 		providers: authProviders(org),

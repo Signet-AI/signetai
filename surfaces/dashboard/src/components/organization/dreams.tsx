@@ -5,6 +5,7 @@ import { Panel } from "@/components/shell/panel";
 import { MarkdownSummary } from "@/components/dreams/summary";
 import { usePanelQuery } from "@/lib/use-panel-query";
 import { useAgentContext } from "@/lib/agent-context";
+import { useWhoami } from "@/lib/session";
 import type { DreamPass, DreamToolCall } from "@/lib/api";
 import { ClassificationBadges, type ClassificationLabel } from "@/components/shell/attribution";
 import type { OrganizationAgent } from "@/lib/organization";
@@ -52,7 +53,8 @@ function EvidenceValue({ value, depth = 0 }: { value: unknown; depth?: number })
 	return <span className="text-muted-foreground">Not recorded</span>;
 }
 export function OrganizationDreams() {
-	const agentId = useAgentContext();
+	const organizationAgentId = useWhoami()?.organization.agentId ?? null;
+	const agentId = useAgentContext() ?? organizationAgentId;
 	const [query, setQuery] = useState("");
 	const [author, setAuthor] = useState("");
 	const [team, setTeam] = useState("");
@@ -62,7 +64,7 @@ export function OrganizationDreams() {
 		if (agentId) setSelected(null);
 	}, [agentId]);
 	const status = usePanelQuery<{ passes: readonly ReviewedPass[] }>(
-		`/api/dream/status?agentId=${encodeURIComponent(agentId ?? "default")}`,
+		agentId ? `/api/dream/status?agentId=${encodeURIComponent(agentId)}` : null,
 	);
 	const agents = usePanelQuery<{ agents: readonly OrganizationAgent[] }>("/api/agents");
 	const passes = status.result?.data?.passes ?? [];
@@ -147,7 +149,7 @@ export function OrganizationDreams() {
 											) : null}
 										</>
 									),
-									agent: agentId === "default" ? "Organization scope" : (agent?.name ?? "Selected scope"),
+									agent: agentId === organizationAgentId ? "Organization scope" : (agent?.name ?? "Selected scope"),
 									onOpen: () => setSelected(pass),
 								}))}
 							/>
@@ -159,7 +161,7 @@ export function OrganizationDreams() {
 						<p className="text-xs text-muted-foreground">{selected.id}</p>
 						{selected.summary && <MarkdownSummary text={selected.summary} />}
 						<OrganizationResource<{ items: readonly DreamToolCall[] }>
-							path={`/api/dream/passes/${encodeURIComponent(selected.id)}/tools?agentId=${encodeURIComponent(agentId ?? "default")}`}
+							path={`/api/dream/passes/${encodeURIComponent(selected.id)}/tools?agentId=${encodeURIComponent(agentId ?? "")}`}
 							empty={(data) => !data.items.length}
 						>
 							{(data) => (

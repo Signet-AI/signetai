@@ -36,7 +36,7 @@ if (!process.env.SIGNET_ORG_SESSION_CHILD) {
 							authenticated,
 							effectiveAccess: authenticated,
 							accessMode: authenticated ? "authenticated" : "none",
-							organization: { name: "Acme", agentModel: "personal" },
+							organization: { name: "Acme", agentModel: "personal", agentId: "default" },
 							user: authenticated
 								? {
 										id: "usr_alice",

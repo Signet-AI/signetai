@@ -31,7 +31,10 @@ export function OrganizationSessions() {
 								title: `${displayLabel(session.harness)} session`,
 								identifier: session.sessionKey,
 								kind: "session",
-								agent: agentDisplayName(agents.result?.data?.agents.find((agent) => agent.id === session.agentId)),
+								agent: agentDisplayName(
+									agents.result?.data?.agents.find((agent) => agent.id === session.agentId),
+									whoami.organization.agentId,
+								),
 								author:
 									session.speakerUserId === whoami.user.id
 										? whoami.user.displayName

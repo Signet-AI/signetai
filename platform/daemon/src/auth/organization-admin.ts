@@ -9,7 +9,7 @@ import { audienceSubjectFromPrincipal, inFlightClassificationSql, resolveReadSco
 import { dbOwnerOrganizationPurgePlan } from "../db-owner-runtime";
 import type { DbOwnerStatement } from "../db-owner-protocol";
 import { logger } from "../logger";
-import { type AgentRecord, canActAs } from "./agent-access";
+import { type AgentRecord, canActAs, organizationAgentOf } from "./agent-access";
 import {
 	requireAuthority,
 	requireGroupOwnerOrAdmin,
@@ -180,15 +180,16 @@ export async function agents(p: Principal) {
 	const rows = await organizationQuery<NamedAgent[]>(
 		statement(`SELECT a.* FROM agents a WHERE ${visible.sql} ORDER BY name LIMIT 1000`, visible.args, "all"),
 	);
+	const organizationAgentId = (await readOrganization()).organization_agent_id;
 	return {
 		agents: rows.map((a) => ({
 			id: a.id,
-			name: a.kind === "organization" && a.id !== "default" ? `${a.name} (imported)` : a.name,
+			name: a.kind === "organization" && a.id !== organizationAgentId ? `${a.name} (imported)` : a.name,
 			kind: a.kind,
 			ownerUserId: a.owner_user_id,
 			ownerGroupId: a.owner_group_id,
 			archivedAt: a.archived_at,
-			canActAs: canActAs(p, a),
+			canActAs: canActAs(p, a, organizationAgentId),
 		})),
 	};
 }
@@ -239,7 +240,10 @@ export async function updateAgent(p: Principal, agentId: string, input: unknown)
 			throw new IdentityError(403, "not_owner", "Only the owner can rename a personal agent");
 	}
 	if (data.ownerUserId && data.ownerGroupId) throw new IdentityError(400, "invalid_transfer");
-	if (agentId === "default" && (data.archived || data.ownerUserId || data.ownerGroupId))
+	if (
+		agentId === (await readOrganization()).organization_agent_id &&
+		(data.archived || data.ownerUserId || data.ownerGroupId)
+	)
 		throw new IdentityError(403, "org_policy");
 	if (data.ownerUserId) await activeTarget(data.ownerUserId);
 	if (data.ownerGroupId) await group(p, data.ownerGroupId);
@@ -299,7 +303,8 @@ export async function mapAgent(p: Principal, agentId: string, input: unknown) {
 		})
 		.strict()
 		.parse(input);
-	if (data.kind === "organization" && agentId !== "default") throw new IdentityError(403, "org_policy");
+	if (data.kind === "organization" && agentId !== (await readOrganization()).organization_agent_id)
+		throw new IdentityError(403, "org_policy");
 	const { upgradeMappingSchema } = await import("../organization-upgrade-contract");
 	const mapping = upgradeMappingSchema.parse({ ...data, agentId });
 	return operatorRequest<{ ok: boolean }>({
@@ -326,7 +331,7 @@ export async function effectiveAccess(p: Principal, userId: string) {
 			u.status !== "active"
 				? []
 				: rows
-						.filter((a) => canActAs(target, a))
+						.filter((a) => canActAs(target, a, organizationAgentOf(p)))
 						.map((a) => ({
 							agentId: a.id,
 							kind: a.kind,

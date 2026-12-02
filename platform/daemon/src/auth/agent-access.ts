@@ -65,13 +65,17 @@ function denied(reason: string, status: 400 | 403 | 404 = 403): Result<never> {
 	return { ok: false, error: { status, reason, error: reason.replaceAll("_", " ") } };
 }
 
+export function organizationAgentOf(p: Principal): string | null {
+	return access.get(p)?.organizationAgentId ?? null;
+}
 export function canActAs(
 	p: Pick<Principal, "kind" | "role" | "credential" | "boundAgentId" | "userId" | "groupIds">,
 	agent: AgentRecord,
+	organizationAgentId: string | null,
 ): boolean {
 	if (agent.archived_at) return false;
 	if (p.kind === "local") return true;
-	if (agent.kind === "organization" && agent.id !== "default") return p.kind === "user" && p.role === "admin";
+	if (agent.kind === "organization" && agent.id !== organizationAgentId) return p.kind === "user" && p.role === "admin";
 	if (p.kind === "legacy" && p.credential.kind === "api_key" && p.boundAgentId === agent.id) return true;
 	if (agent.kind === "legacy")
 		return p.role === "admin" || (p.credential.kind === "api_key" && p.boundAgentId === agent.id);
@@ -103,7 +107,7 @@ export function resolveWriteAgent(
 	if (!id) return denied("org_policy");
 	const agent = org.agents.find((a) => a.id === id);
 	if (!agent) return denied("not_found", 404);
-	if (!canActAs(p, agent)) return denied("agent_not_permitted");
+	if (!canActAs(p, agent, org.organizationAgentId)) return denied("agent_not_permitted");
 	if (agent.kind === "organization" && agent.id !== org.organizationAgentId) {
 		if (p.role !== "admin" || requested !== agent.id) return denied("agent_not_permitted");
 		return { ok: true, value: agent.id };
@@ -112,7 +116,8 @@ export function resolveWriteAgent(
 		if (!org.personalAgentId) return denied("org_policy");
 		id = org.personalAgentId;
 		const personal = org.agents.find((a) => a.id === id);
-		if (!personal || personal.kind !== "personal" || !canActAs(p, personal)) return denied("agent_not_permitted");
+		if (!personal || personal.kind !== "personal" || !canActAs(p, personal, org.organizationAgentId))
+			return denied("agent_not_permitted");
 	}
 	return { ok: true, value: id };
 }

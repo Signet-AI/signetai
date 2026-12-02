@@ -73,7 +73,7 @@ if (!process.env.SIGNET_SIGN_IN_FORM_CHILD) {
 			permissions: ["recall"],
 			expiresSoon: true,
 			whoami: {
-				organization: { name: "Acme", agentModel: "personal" },
+				organization: { name: "Acme", agentModel: "personal", agentId: "default" },
 				user: {
 					id: "usr_alice",
 					username: "alice",
@@ -109,7 +109,7 @@ if (!process.env.SIGNET_SIGN_IN_FORM_CHILD) {
 			permissions: ["recall"],
 			expiresSoon: true,
 			whoami: {
-				organization: { name: "Acme", agentModel: "personal" },
+				organization: { name: "Acme", agentModel: "personal", agentId: "default" },
 				user: {
 					id: "usr_alice",
 					username: "alice",
@@ -160,7 +160,7 @@ if (!process.env.SIGNET_SIGN_IN_FORM_CHILD) {
 			permissions: ["recall"],
 			expiresSoon: false,
 			whoami: {
-				organization: { name: "Acme", agentModel: "personal" },
+				organization: { name: "Acme", agentModel: "personal", agentId: "default" },
 				user: {
 					id: "usr_alice",
 					username: "alice",
