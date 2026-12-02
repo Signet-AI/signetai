@@ -4,6 +4,7 @@ import { installDemoApi } from "./demo";
 import { getDesktopBridge } from "./desktop";
 import { onboardingPreviewFetch, installOnboardingPreview } from "./onboarding-preview";
 import { type Session, authHeaders, can, currentSession, noteUnauthorized, sessionFetch } from "./session";
+import type { TranscriptCaptureCounts } from "./transcript-capture";
 
 export const onboardingPreview = import.meta.env.DEV && import.meta.env.VITE_ONBOARDING_PREVIEW === true;
 
@@ -429,6 +430,7 @@ export interface DaemonStatus {
 		workerRunning: boolean;
 		blockedBy?: "disabled" | "paused" | "frozen" | "no_provider" | null;
 	};
+	transcripts?: { capture?: TranscriptCaptureCounts };
 }
 
 export interface DashboardIdentity {

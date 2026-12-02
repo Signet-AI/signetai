@@ -251,6 +251,25 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		expect(element.querySelector("button, input, form, select")).toBeNull();
 	});
 
+	test("instance health counts stuck and quarantined transcript captures", async () => {
+		const { TranscriptCaptureContent } = await import("./oversight");
+		const element = await render(<TranscriptCaptureContent capture={{ quarantined: 1, stuckSessions: 3 }} />);
+		const text = element.textContent ?? "";
+		expect(text).toContain("Stuck sessions");
+		expect(text).toContain("3 sessions have turns that weren't captured");
+		expect(text).toContain("Quarantined captures");
+		expect(text).toContain("1 quarantined");
+		expect(element.querySelector("button, input, form, select")).toBeNull();
+	});
+
+	test("instance health says plainly when no capture is stuck", async () => {
+		const { TranscriptCaptureContent } = await import("./oversight");
+		const element = await render(<TranscriptCaptureContent capture={{ quarantined: 0, stuckSessions: 0 }} />);
+		const text = element.textContent ?? "";
+		expect(text).toContain("No stuck sessions");
+		expect(text).not.toContain("weren't captured");
+	});
+
 	test("session lengths are human durations and keep an unusual saved value", async () => {
 		const { durationOptions, humanDuration, SESSION_DURATIONS } = await import("./security");
 		expect(humanDuration(604_800)).toBe("1 week");

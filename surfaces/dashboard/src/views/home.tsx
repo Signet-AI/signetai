@@ -13,6 +13,12 @@ import { useOrganizationAgents } from "@/components/shell/attribution";
 import { type HarnessConnector, type SignetSource, api, getJSONResult, viewsAllAgents } from "@/lib/api";
 import { type Whoami, useSession, useWhoami } from "@/lib/session";
 import { useSetupChecklist } from "@/lib/setup-checklist";
+import {
+	STUCK_CAPTURE_DETAIL,
+	type TranscriptCaptureCounts,
+	stuckCaptureTitle,
+	stuckSessionCount,
+} from "@/lib/transcript-capture";
 import { useView } from "@/lib/view-context";
 import { useAsync } from "@/lib/use-async";
 import { cn } from "@/lib/utils";
@@ -99,6 +105,11 @@ function LocalSystem({ status, sourcesQuery }: { status: DaemonStatusQuery; sour
 			<NeedsAttention
 				setupNeeded={!connected}
 				waitingForProvider={status.data?.dreaming?.enabled === true && status.data.dreaming.blockedBy === "no_provider"}
+				stuckCaptures={{
+					count: stuckSessionCount(status.data?.transcripts?.capture),
+					action: "Logs",
+					section: "logs",
+				}}
 				sources={sources}
 				connectors={harnessesQuery.data?.error ? undefined : harnessesQuery.data?.data?.connectors}
 				onShowSource={(id) => setSourceFocus({ id, at: Date.now() })}
@@ -160,6 +171,15 @@ function OrganizationSystem({
 	const deviceKeys = (devices.data ?? []).flatMap((device) => device.keys).filter((key) => !key.revoked_at);
 	const harnesses = Array.from(new Set(deviceKeys.flatMap((key) => (key.harness ? [harnessLabel(key.harness)] : []))));
 	const actingAgents = (agents ?? []).filter((agent) => agent.canActAs && !agent.archivedAt);
+	const admin = whoami.user.role === "admin";
+	const capture = useAsync(
+		async () =>
+			admin
+				? ((await getJSONResult<{ capture?: TranscriptCaptureCounts }>("/api/diagnostics/transcripts")).data?.capture ??
+					null)
+				: null,
+		{ key: `transcript-capture:${admin ? "admin" : "none"}`, intervalMs: 60_000 },
+	);
 
 	return (
 		<section className="home-system" aria-labelledby="system-title">
@@ -177,6 +197,7 @@ function OrganizationSystem({
 					onAction: () => openSettings("devices"),
 				}}
 				waitingForProvider={status.data?.dreaming?.enabled === true && status.data.dreaming.blockedBy === "no_provider"}
+				stuckCaptures={{ count: stuckSessionCount(capture.data), action: "Details", section: "health" }}
 				sources={sources}
 				onShowSource={(id) => setSourceFocus({ id, at: Date.now() })}
 				onSourcesChanged={sourcesQuery.refresh}
@@ -233,6 +254,7 @@ function NeedsAttention({
 	setupNeeded,
 	setupItem,
 	waitingForProvider,
+	stuckCaptures,
 	sources,
 	connectors,
 	onShowSource,
@@ -241,6 +263,7 @@ function NeedsAttention({
 	setupNeeded: boolean;
 	setupItem?: SetupAttention;
 	waitingForProvider: boolean;
+	stuckCaptures: { readonly count: number; readonly action: string; readonly section: "logs" | "health" };
 	sources?: readonly SignetSource[];
 	connectors?: readonly HarnessConnector[];
 	onShowSource: (id: string) => void;
@@ -264,6 +287,7 @@ function NeedsAttention({
 	const count =
 		(setupNeeded ? 1 : 0) +
 		(waitingForProvider ? 1 : 0) +
+		(stuckCaptures.count > 0 ? 1 : 0) +
 		sourceIssues.length +
 		connectorIssues.length +
 		suggestions.length +
@@ -294,6 +318,15 @@ function NeedsAttention({
 						detail="Dreaming needs a model to organize what Signet captures. It starts on its own once one is connected."
 						action="Connect"
 						onAction={() => openSettings("inference")}
+					/>
+				)}
+				{stuckCaptures.count > 0 && (
+					<AttentionItem
+						tone="warn"
+						title={stuckCaptureTitle(stuckCaptures.count)}
+						detail={STUCK_CAPTURE_DETAIL}
+						action={stuckCaptures.action}
+						onAction={() => openSettings(stuckCaptures.section)}
 					/>
 				)}
 				{sourceIssues.map(({ source, issue }) =>

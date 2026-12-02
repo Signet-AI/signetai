@@ -17,6 +17,12 @@ import { Input, NativeSelect, SearchField } from "@/components/ui/field";
 import { dashboardFetch } from "@/lib/api";
 import type { OrganizationAgent, OrganizationGroup, OrganizationSettings, OrganizationUser } from "@/lib/organization";
 import { useWhoami } from "@/lib/session";
+import {
+	STUCK_CAPTURE_DETAIL,
+	type TranscriptCaptureCounts,
+	stuckCaptureTitle,
+	stuckSessionCount,
+} from "@/lib/transcript-capture";
 import { usePanelQuery } from "@/lib/use-panel-query";
 import { roleLabel } from "./account";
 import { permissionLabel } from "./people";
@@ -516,12 +522,36 @@ export function HealthPage({ title, description }: { readonly title: string; rea
 		<>
 			<SettingsHeader title={title} description={description} />
 			<OrgQuery<Record<string, unknown>> path="/api/status">{(status) => <HealthContent status={status} />}</OrgQuery>
+			<OrgQuery<{ readonly capture: TranscriptCaptureCounts }> path="/api/diagnostics/transcripts">
+				{(diagnostics) => <TranscriptCaptureContent capture={diagnostics.capture} />}
+			</OrgQuery>
 			{whoami?.user.role === "admin" && (
 				<OrgQuery<RemoteHostFeatures> path="/api/org/remote-features">
 					{(policy) => <RemoteHostFeaturesContent features={policy.features} />}
 				</OrgQuery>
 			)}
 		</>
+	);
+}
+
+export function TranscriptCaptureContent({ capture }: { readonly capture: TranscriptCaptureCounts }) {
+	const stuck = stuckSessionCount(capture);
+	const quarantined = typeof capture.quarantined === "number" ? capture.quarantined : 0;
+	return (
+		<SettingsGroup aria-label="Transcript capture">
+			<GroupLabel>Transcript capture</GroupLabel>
+			<SettingRow title="Stuck sessions" desc={stuck > 0 ? STUCK_CAPTURE_DETAIL : undefined}>
+				<StatusLabel tone={stuck > 0 ? "warn" : "ok"}>
+					{stuck > 0 ? stuckCaptureTitle(stuck) : "No stuck sessions"}
+				</StatusLabel>
+			</SettingRow>
+			<SettingRow
+				title="Quarantined captures"
+				desc="Captures that crashed the daemon twice wait for an operator retry."
+			>
+				<StatusLabel tone={quarantined > 0 ? "warn" : "ok"}>{`${quarantined} quarantined`}</StatusLabel>
+			</SettingRow>
+		</SettingsGroup>
 	);
 }
 

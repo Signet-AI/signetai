@@ -195,6 +195,37 @@ test("does not ask for a provider when Dreaming is blocked by the pipeline or tu
 	statusPayload = { agentId: null };
 });
 
+test("lists sessions whose live turns are stuck uncaptured", async () => {
+	harnessPayload = { harnesses: [], configuredHarnesses: ["codex"] };
+	statusPayload = {
+		agentId: null,
+		transcripts: { capture: { pending: 0, failed: 0, dead: 0, quarantined: 0, stuckSessions: 2, processing: 0 } },
+	};
+	const [container, root] = await renderHome();
+	try {
+		for (let attempt = 0; attempt < 50 && !container.textContent?.includes("weren't captured"); attempt += 1) {
+			await act(async () => {
+				await flush();
+			});
+		}
+		const item = [...container.querySelectorAll(".home-attention-item")].find((element) =>
+			element.textContent?.includes("2 sessions have turns that weren't captured"),
+		);
+		expect(item?.textContent).toContain("New turns are still recorded");
+		const logs = [...(item?.querySelectorAll("button") ?? [])].find((button) => button.textContent === "Logs");
+		expect(logs).toBeDefined();
+		await act(async () => {
+			logs?.click();
+			await flush();
+		});
+		expect(window.location.hash).toContain("logs");
+	} finally {
+		statusPayload = { agentId: null };
+		await unmountHome(root);
+		container.remove();
+	}
+});
+
 test("a failed connector refresh does not invite repair of an existing connection", async () => {
 	harnessPayload = { harnesses: [], connectors: [], configuredHarnesses: ["codex"] };
 	const [container, root] = await renderHome();
