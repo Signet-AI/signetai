@@ -1914,6 +1914,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				if (byIdempotencyKey && dedupeScope.author.userId !== null)
 					return {
 						deduped: true as const,
+						replay: true,
 						row: {
 							...byIdempotencyKey,
 							type: memType,
@@ -1923,7 +1924,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 							content: normalizedContent.storageContent,
 						},
 					};
-				if (byIdempotencyKey) return { deduped: true as const, row: byIdempotencyKey };
+				if (byIdempotencyKey) return { deduped: true as const, replay: true, row: byIdempotencyKey };
 				const byHash = getScopedContentHashDedupeRow(db, contentHash, dedupeScope);
 				if (byHash) return { deduped: true as const, row: byHash };
 				txIngestEnvelope(db, {
@@ -2000,15 +2001,16 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 			if (result.deduped) {
 				c.header("x-signet-operation-skipped", "1");
-				await runWriteTxAsync(getDbAccessor(), (db) =>
-					txInsertMemoryTemporalEdges({
-						db,
-						memoryId: result.row.id,
-						agentId: result.row.agentId,
-						inputs: temporalInputs.inputs ?? [],
-						now,
-					}),
-				);
+				if (!("replay" in result))
+					await runWriteTxAsync(getDbAccessor(), (db) =>
+						txInsertMemoryTemporalEdges({
+							db,
+							memoryId: result.row.id,
+							agentId: result.row.agentId,
+							inputs: temporalInputs.inputs ?? [],
+							now,
+						}),
+					);
 				recordFirstUseTelemetry("remember");
 				return c.json({
 					id: result.row.id,

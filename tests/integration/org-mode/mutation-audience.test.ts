@@ -572,6 +572,44 @@ test("an idempotent retry returns its author's original write after classificati
 		const other = await remember(bob);
 		expect(other.id).not.toBe(first.id);
 		expect(other.deduped).toBeUndefined();
+		const temporalBody = {
+			...body,
+			content: "Idempotent temporal retry evidence",
+			idempotencyKey: "retry-key-temporal",
+			validFrom: "2026-01-01T00:00:00.000Z",
+			validUntil: "2027-01-01T00:00:00.000Z",
+			observedAt: "2026-01-02T00:00:00.000Z",
+		};
+		const rememberTemporal = async (extra: object = {}) =>
+			await request(daemon.origin, "/api/memory/remember", alice.connector, "POST", { ...temporalBody, ...extra });
+		const temporalFirst = record(success(await rememberTemporal(), "temporal remember"));
+		const temporalRetried = record(success(await rememberTemporal(), "temporal retry"));
+		expect(temporalRetried.id).toBe(temporalFirst.id);
+		await changeClassification(fixture, "apply", text(temporalFirst.id), alice.agentId);
+		const edgesFor = (id: string) => {
+			const edgeDb = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+			try {
+				return edgeDb
+					.query("SELECT facet,start_at,end_at,provenance_json FROM temporal_edges WHERE subject_id=? ORDER BY facet")
+					.all(id);
+			} finally {
+				edgeDb.close();
+			}
+		};
+		const edgesBefore = edgesFor(text(temporalFirst.id));
+		expect(edgesBefore.length).toBeGreaterThan(0);
+		for (const extra of [
+			{},
+			{
+				validFrom: "1999-01-01T00:00:00.000Z",
+				validUntil: "1999-02-01T00:00:00.000Z",
+				sourceCreatedAt: "1999-01-01T00:00:00.000Z",
+			},
+		]) {
+			const replay = await rememberTemporal(extra);
+			expect({ status: replay.status, body: replay.body }).toEqual({ status: 200, body: temporalRetried });
+		}
+		expect(edgesFor(text(temporalFirst.id))).toEqual(edgesBefore);
 		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
 		try {
 			expect(
