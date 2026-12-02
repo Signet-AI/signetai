@@ -129,6 +129,7 @@ describe("constrained operator settings", () => {
 			embedding,
 			instructions: "Use reproducible examples.",
 			sourcesDefaults: { agentId: "default", classificationId: null },
+			trustedProxies: [],
 			complete: true,
 		});
 		expect(readFileSync(join(dir, "AGENTS.md"), "utf8")).toBe("Use reproducible examples.");
