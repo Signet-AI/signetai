@@ -48,6 +48,7 @@ import {
 	legacyKeyPlan,
 	readConversionJob,
 	readOpenConversionJob,
+	rearmLabeling,
 	recordConversionError,
 	revertWindowOpen,
 	revokeUnacknowledgedKeys,
@@ -477,7 +478,10 @@ export async function resumeConversionAfterBoot(): Promise<void> {
 	if (!job) return;
 	if (job.progress.phase === "cutover" || job.progress.phase === "labeling") {
 		const classification = job.progress.classificationId;
-		if (classification) await runLabeling(job.id, classification);
+		if (!classification) return;
+		if ((await rearmLabeling(classification)) > 0)
+			logger.warn("auth", "Retrying private labeling jobs that failed before this restart", { jobId: job.id });
+		await runLabeling(job.id, classification);
 	}
 }
 

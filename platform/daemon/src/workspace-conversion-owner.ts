@@ -428,6 +428,17 @@ export async function labelingState(classificationId: string): Promise<{ pending
 	);
 }
 
+export async function rearmLabeling(classificationId: string): Promise<number> {
+	const rows = await organizationWrite([
+		statement(
+			`UPDATE org_jobs SET status=CASE WHEN started_at IS NULL THEN 'pending' ELSE 'running' END,error=NULL,finished_at=NULL,progress_json=CASE WHEN json_valid(progress_json) THEN json_remove(progress_json,'$.failures') ELSE progress_json END WHERE kind IN ${LABELING_KINDS} AND status='failed' AND json_extract(params_json,'$.id')=? RETURNING id`,
+			[classificationId],
+			"all",
+		),
+	]);
+	const rearmed = rows[0];
+	return Array.isArray(rearmed) ? rearmed.length : 0;
+}
 export async function labelingJobIds(classificationId: string, remove: boolean): Promise<string[]> {
 	const rows = await organizationQuery<{ id: string }[]>(
 		statement(
