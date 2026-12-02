@@ -409,6 +409,8 @@
 	.home-brief-pager { display: flex; align-items: center; gap: 4px; }
 	.home-brief-pager > span { min-width: 6ch; text-align: center; }
 	.home-recent-list { max-block-size: 316px; overflow-y: auto; overflow-x: hidden; padding-inline: 10px; margin-inline: -10px; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--foreground) 18%, transparent) transparent; }
+	.home-recent-list > * { flex-shrink: 0; }
+	.home-filter-popover .home-source-filter { width: 100%; }
 	.home-recent-list[data-at-end="false"] { -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(180deg, #000 calc(100% - 36px), transparent); }
 	.home-recent > div:nth-child(2) { gap: 16px; margin-top: 14px; }
 	.home-recent input { font-size: var(--text-small); }

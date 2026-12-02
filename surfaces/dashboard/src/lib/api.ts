@@ -556,6 +556,9 @@ export interface Memory {
 	source_type?: string | null;
 	pinned: 0 | 1;
 	type: string;
+	agent_id?: string;
+	authorUserId?: string | null;
+	classifications?: readonly { readonly id: string; readonly name: string }[];
 }
 
 export interface MemoryTimelineBucket {
@@ -851,6 +854,9 @@ export interface DreamPass {
 	error: string | null;
 	policyHash: string | null;
 	policySource: "default" | "custom" | null;
+	agentId?: string;
+	team?: { readonly id: string; readonly name: string } | null;
+	classifications?: readonly { readonly id: string; readonly name: string }[];
 }
 
 export interface DreamPassPolicy {
@@ -1208,13 +1214,26 @@ export const api = {
 			return { ok: false, status: 0, passId: null, error: "daemon unreachable" };
 		}
 	},
-	getMemories: (opts: { limit?: number; offset?: number; type?: string; agentId?: string } = {}) => {
+	getMemories: (
+		opts: {
+			limit?: number;
+			offset?: number;
+			type?: string;
+			agentId?: string;
+			author?: string;
+			team?: string;
+			classification?: string;
+		} = {},
+	) => {
 		const p = new URLSearchParams();
 		const agentId = memoryViewAgent(opts.agentId);
 		if (agentId) p.set("agentId", agentId);
 		if (opts.limit) p.set("limit", String(opts.limit));
 		if (opts.offset) p.set("offset", String(opts.offset));
 		if (opts.type) p.set("type", opts.type);
+		if (opts.author) p.set("author", opts.author);
+		if (opts.team) p.set("team", opts.team);
+		if (opts.classification) p.set("classification", opts.classification);
 		const qs = p.toString();
 		return getJSON<{ memories: Memory[]; stats: MemoryStats }>(`/api/memories${qs ? `?${qs}` : ""}`);
 	},
