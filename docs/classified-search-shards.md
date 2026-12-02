@@ -116,3 +116,14 @@ every keyword write with `table ... already exists`. Agent purge
 (`platform/daemon/src/agent-removal.ts`) therefore leaves `fts_shard_keys` out
 of its generic `agent_id` sweep and drops the agent's partitions through the
 owner.
+
+Every distinct admission fingerprint (agent, visibility, project, compartments,
+in-flight jobs) creates one of those tables with its FTS5 shadow tables.
+SQLite's DDL scans the whole schema, and the new schema makes every cached
+statement on the connection recompile, so creating a partition costs time that
+grows with the partitions already present: about 2 ms at 500 and 12 ms at 2,500
+under Bun 1.4, against 0.6 and 4.5 ms for bare FTS5 tables. A write batch that
+introduces N new fingerprints therefore costs O(N²): 2,500 memories in 2,500
+distinct projects took 16 s, against 0.6 s in one project. Writes into existing
+partitions do not pay it. A fixture that needs many rows should not give each
+row its own project unless partition creation is what it measures.
