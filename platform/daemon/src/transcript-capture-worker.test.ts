@@ -237,9 +237,17 @@ describe("transcript capture worker", () => {
 				fail = reject;
 			});
 			gates.push({ open });
+			const settled = handle.result.then(
+				() => undefined,
+				(error: unknown) => error,
+			);
 			return {
 				...handle,
-				result: gate.then(() => handle.result),
+				result: gate.then(async () => {
+					const error = await settled;
+					if (error !== undefined) throw error;
+					return handle.result;
+				}),
 				cancel: () => {
 					handle.cancel();
 					fail(new DbOwnerCancelledError(handle.job.id));
