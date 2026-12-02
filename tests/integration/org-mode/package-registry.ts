@@ -20,6 +20,7 @@ export async function packageRegistry(root: string) {
 		const manifest: unknown = JSON.parse(await readFile(join(source, "package.json"), "utf8"));
 		if (!isJsonObject(manifest) || typeof manifest.name !== "string" || typeof manifest.version !== "string")
 			throw new Error("Package fixture requires a named, versioned manifest");
+		if (source === plugin) await runPrepack(source, join(directory, "pack-home"));
 		const before = new Set(await readdir(directory));
 		const child = Bun.spawn(["npm", "pack", source, "--ignore-scripts", "--pack-destination", directory], {
 			env: buildHermeticEnvironment({ PATH: process.env.PATH }, join(directory, "pack-home")),
@@ -34,6 +35,7 @@ export async function packageRegistry(root: string) {
 			throw new Error("Package manager did not create one tarball");
 		if (basename(filename) !== filename) throw new Error("Package tarball escaped fixture directory");
 		const tarball = join(directory, filename);
+		if (source === plugin) await requirePackedEntry(tarball, manifest);
 		const integrity = `sha512-${createHash("sha512")
 			.update(await readFile(tarball))
 			.digest("base64")}`;
@@ -68,4 +70,25 @@ export async function packageRegistry(root: string) {
 		},
 	});
 	return { origin: server.url.origin, requested, stop: () => server.stop(true) };
+}
+
+async function runPrepack(source: string, home: string): Promise<void> {
+	const child = Bun.spawn(["npm", "run", "prepack"], {
+		cwd: source,
+		env: buildHermeticEnvironment({ PATH: process.env.PATH }, home),
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+	if ((await child.exited) !== 0)
+		throw new Error(`Building ${source} before packing failed, as release prepack would:\n${out}\n${err}`);
+}
+
+async function requirePackedEntry(tarball: string, manifest: Record<string, unknown>): Promise<void> {
+	const main = typeof manifest.main === "string" ? manifest.main.replace(/^\.\//, "") : "index.js";
+	const child = Bun.spawn(["tar", "-tzf", tarball], { stdout: "pipe", stderr: "pipe" });
+	const [listing, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+	if ((await child.exited) !== 0) throw new Error(`Listing fixture tarball failed: ${err}`);
+	if (!listing.split("\n").includes(`package/${main}`))
+		throw new Error(`Packed ${String(manifest.name)} lacks its entry ${main}; its build did not produce dist`);
 }
