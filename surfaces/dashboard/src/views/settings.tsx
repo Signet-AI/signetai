@@ -7,6 +7,7 @@ import { SecretsSection } from "@/components/settings/secrets";
 import { AdvancedSection } from "@/components/settings/advanced";
 import { InferenceSection } from "@/components/settings/inference";
 import { NetworkSection } from "@/components/settings/network";
+import { ConvertToOrganizationSection } from "@/components/settings/organization-convert";
 import { WorkspaceSettingsSection } from "@/components/workspace/workspace-settings-section";
 import type { SettingsSection } from "@/lib/settings-sections";
 import { ORGANIZATION_NAV, OrganizationSection } from "@/views/organization";
@@ -83,6 +84,14 @@ const NAV: {
 		adminOnly: true,
 	},
 	{
+		id: "organization",
+		label: "Organization",
+		icon: Globe,
+		group: "Workspace",
+		keywords: "organization team invite people share convert",
+		adminOnly: true,
+	},
+	{
 		id: "logs",
 		label: "Logs",
 		icon: SquareTerminal,
@@ -120,7 +129,7 @@ export function SettingsView() {
 	const search = query.trim().toLowerCase();
 	const visible = NAV.filter(
 		(item) =>
-			(!whoami || item.id !== "api-keys") &&
+			(!whoami || (item.id !== "api-keys" && item.id !== "organization")) &&
 			`${item.label} ${item.keywords} ${whoami && item.id === "connectors" ? "devices" : ""}`
 				.toLowerCase()
 				.includes(search),
@@ -232,6 +241,7 @@ export function SettingsView() {
 									{section === "logs" && <LogsSection />}
 									{section === "advanced" && <AdvancedSection />}
 									{section === "licenses" && <LicensesSection />}
+									{section === "organization" && !whoami && <ConvertToOrganizationSection />}
 								</>
 							)}
 						</div>

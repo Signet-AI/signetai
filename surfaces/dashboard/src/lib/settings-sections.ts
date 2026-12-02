@@ -8,6 +8,7 @@ export const SETTINGS_SECTIONS = [
 	"logs",
 	"advanced",
 	"licenses",
+	"organization",
 	"teams",
 	"users",
 	"org-teams",
