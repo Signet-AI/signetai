@@ -73,6 +73,7 @@ beforeEach(async () => {
 	(await import("./organization-upgrade")).startOrganizationUpgradeRuntime();
 });
 afterEach(async () => {
+	(await import("./auth/organization-mode-guard")).setOrganizationRequiresTeam(false);
 	await (await import("./organization-upgrade")).stopOrganizationUpgradeRuntime();
 	await closeDbOwner();
 	await closeDbAccessor();
