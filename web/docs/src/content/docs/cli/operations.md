@@ -34,6 +34,21 @@ signet org convert --revert [--no-restart] [--json]
 
 The command snapshots the workspace, commits the conversion, stores your login and one connector key per harness before switching to team mode, and restarts the daemon. Rerun it to continue an interrupted conversion. `--non-interactive` requires `--password-stdin`; there is no password argument. See [Convert a personal workspace](/organization/#convert-a-personal-workspace) for what changes and when revert is allowed.
 
+While private labeling is still running, rerunning `signet org convert` prints how many of your agents are labeled. If labeling failed, it shows the failure and retries the failed agents without restarting the daemon. `--json` returns the conversion status, including `labeling.pending`, `labeling.failed`, `labeling.complete`, and `labeling.errors`.
+
+`--harness name=agent` binds that harness's connector key to the agent. When a harness is bound to only one agent, its key is stored under the harness's own name, so the harness picks it up without `signet connect`. When one harness is bound to several agents, only the `default` agent's key uses the plain name; the others are stored as `name.agent`, and harnesses do not read those yet.
+
+## `signet org password reset`
+
+Resets your organization password from the machine Signet runs on, for when you are the organization's only user and have lost the password.
+
+```bash
+signet org password reset                   # prompts twice, input hidden
+printf '%s' "$PW" | signet org password reset --password-stdin --non-interactive
+```
+
+The request goes over the private local socket and is accepted only from your OS user. It is refused over TCP (`host_operation_local_only`) and once any second account exists (`password_reset_requires_single_user`); in that case another administrator resets it. A reset signs out every browser session, keeps CLI and desktop sessions and connector keys, and is recorded in the audit log as `user.password_reset`.
+
 ## `signet status`
 
 Show daemon liveness and readiness, Dreaming and extraction state, the memory-job
