@@ -70,7 +70,6 @@ if (!process.env.SIGNET_OPERATOR_UI_CHILD) {
 		complete = false;
 		failComplete = false;
 		writes.length = 0;
-		localStorage.clear();
 	});
 	afterAll(() => {
 		globalThis.fetch = originalFetch;
@@ -104,34 +103,22 @@ if (!process.env.SIGNET_OPERATOR_UI_CHILD) {
 		};
 		return { element, root, click };
 	};
-	test("O1 lands on Home after claim and records first-run completion without a wizard", async () => {
-		const { element, root } = await mount();
-		try {
-			expect(element.textContent).toBe("Home with setup checklist");
-			expect(writes).toEqual([{ path: "/api/org/operator/settings", body: { section: "complete", value: true } }]);
-			expect(complete).toBe(true);
-		} finally {
-			await act(async () => root.unmount());
-			element.remove();
-		}
-	});
-	test("O1 keeps the gate closed and says so when completion is not recorded", async () => {
+	test("first run keeps the invite step open and says so when completion is not recorded", async () => {
 		failComplete = true;
 		const { element, root, click } = await mount();
 		try {
-			expect(element.textContent).toContain("Setup is not finished");
+			await click("Open dashboard");
 			expect(element.textContent).toContain("Operator settings are unavailable");
 			expect(element.textContent).not.toContain("Home with setup checklist");
 			failComplete = false;
-			await click("Retry");
+			await click("Open dashboard");
 			expect(element.textContent).toBe("Home with setup checklist");
 		} finally {
 			await act(async () => root.unmount());
 			element.remove();
 		}
 	});
-	test("O2 shows one invite interstitial, then records completion and opens Home", async () => {
-		localStorage.setItem("signet.designVariant.operatorOnboarding", "O2");
+	test("first run shows one invite interstitial, then records completion and opens Home", async () => {
 		const { element, root, click } = await mount();
 		try {
 			expect(element.querySelector("h1")?.textContent).toBe("Invite your team");

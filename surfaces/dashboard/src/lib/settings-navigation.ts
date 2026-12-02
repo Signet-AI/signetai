@@ -1,6 +1,5 @@
 import type { SettingsSection } from "./settings-sections";
 
-export type SettingsVariant = "S1" | "S2";
 export type SettingsScope = "personal" | "organization";
 export type SettingsAccess = "everyone" | "admin" | "oversight" | "compliance";
 
@@ -10,7 +9,6 @@ export interface OrganizationNavEntry {
 	readonly description: string;
 	readonly keywords: string;
 	readonly access: SettingsAccess;
-	readonly group: "Account" | "Workspace" | "Organization" | "Compliance" | "System";
 	readonly scope: SettingsScope;
 	readonly scopeGroup: string;
 	readonly multiUserOnly?: boolean;
@@ -23,7 +21,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Your name and how other people see you.",
 		keywords: "account name email username role teams",
 		access: "everyone",
-		group: "Account",
 		scope: "personal",
 		scopeGroup: "Account",
 	},
@@ -33,7 +30,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Computers, browsers and connector keys signed in as you.",
 		keywords: "devices sessions connectors harness keys revoke sign out",
 		access: "everyone",
-		group: "Account",
 		scope: "personal",
 		scopeGroup: "Account",
 	},
@@ -43,7 +39,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Keys for scripts and tools that act on your behalf.",
 		keywords: "api keys tokens personal shared bots ci revoke",
 		access: "everyone",
-		group: "Account",
 		scope: "personal",
 		scopeGroup: "Account",
 	},
@@ -53,7 +48,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Personal agents that you own and write to.",
 		keywords: "agents personal rename create",
 		access: "everyone",
-		group: "Account",
 		scope: "personal",
 		scopeGroup: "Account",
 	},
@@ -63,7 +57,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Where memory is stored, what has been imported, and the sources it reads.",
 		keywords: "storage files import sources copy personal memories recovery",
 		access: "everyone",
-		group: "Workspace",
 		scope: "personal",
 		scopeGroup: "Workspace",
 	},
@@ -73,7 +66,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "The AI provider and search profile this instance uses.",
 		keywords: "models providers embeddings search ai",
 		access: "admin",
-		group: "Workspace",
 		scope: "organization",
 		scopeGroup: "Server",
 	},
@@ -83,7 +75,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Credentials stored on this instance. Values are never shown again.",
 		keywords: "password keys credentials vault 1password",
 		access: "admin",
-		group: "Workspace",
 		scope: "organization",
 		scopeGroup: "Server",
 	},
@@ -93,7 +84,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "How this instance is reached and synced.",
 		keywords: "daemon port address sync",
 		access: "admin",
-		group: "Workspace",
 		scope: "organization",
 		scopeGroup: "Server",
 	},
@@ -103,7 +93,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Your organization's name, instructions and agent model.",
 		keywords: "organization name instructions agents.md agent model convert",
 		access: "admin",
-		group: "Organization",
 		scope: "organization",
 		scopeGroup: "Organization",
 	},
@@ -113,7 +102,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Everyone who can sign in, and pending invitations.",
 		keywords: "users people invite roles permissions offboard members",
 		access: "admin",
-		group: "Organization",
 		scope: "organization",
 		scopeGroup: "Organization",
 		multiUserOnly: true,
@@ -124,7 +112,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Groups of people that share team agents and classifications.",
 		keywords: "teams groups members owners team agents",
 		access: "everyone",
-		group: "Organization",
 		scope: "organization",
 		scopeGroup: "Organization",
 		multiUserOnly: true,
@@ -135,7 +122,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Every agent in the organization, who owns it, and who may act as it.",
 		keywords: "agents owners transfer archive upgrade team shared",
 		access: "admin",
-		group: "Organization",
 		scope: "organization",
 		scopeGroup: "Organization",
 	},
@@ -145,7 +131,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "How people sign in and how long their sessions last.",
 		keywords: "sso oidc login password sessions authentication domains",
 		access: "admin",
-		group: "Organization",
 		scope: "organization",
 		scopeGroup: "Organization",
 	},
@@ -155,7 +140,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Labels that limit who can read the material they are applied to.",
 		keywords: "classifications audience compliance labels purge",
 		access: "compliance",
-		group: "Compliance",
 		scope: "organization",
 		scopeGroup: "Compliance",
 		multiUserOnly: true,
@@ -166,7 +150,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "What one person can read and which agents they may act as.",
 		keywords: "access permissions act as audit",
 		access: "oversight",
-		group: "Compliance",
 		scope: "organization",
 		scopeGroup: "Compliance",
 		multiUserOnly: true,
@@ -177,7 +160,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Sign-ins, credential changes and organization operations.",
 		keywords: "audit log events export retention",
 		access: "oversight",
-		group: "Compliance",
 		scope: "organization",
 		scopeGroup: "Compliance",
 	},
@@ -187,7 +169,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Status of this instance and the server tasks it allows remotely.",
 		keywords: "health status version server tasks remote features",
 		access: "admin",
-		group: "System",
 		scope: "organization",
 		scopeGroup: "Server",
 	},
@@ -197,7 +178,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Recent daemon log output.",
 		keywords: "logs telemetry events",
 		access: "admin",
-		group: "System",
 		scope: "organization",
 		scopeGroup: "Server",
 	},
@@ -207,7 +187,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Pipeline, Dreaming and recall tuning for this instance.",
 		keywords: "pipeline dreaming recall privacy telemetry tokens extraction",
 		access: "admin",
-		group: "System",
 		scope: "organization",
 		scopeGroup: "Server",
 	},
@@ -217,7 +196,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		description: "Open-source software included in Signet.",
 		keywords: "licenses attribution dependencies about",
 		access: "everyone",
-		group: "System",
 		scope: "personal",
 		scopeGroup: "About",
 	},
@@ -236,13 +214,12 @@ export interface SettingsNavGroup {
 
 export interface SettingsNavigation {
 	readonly groups: readonly SettingsNavGroup[];
-	readonly scope: SettingsScope | null;
+	readonly scope: SettingsScope;
 	readonly scopes: readonly SettingsScope[];
 	readonly inviteEntry: boolean;
 }
 
-const S1_GROUPS = ["Account", "Workspace", "Organization", "Compliance", "System"] as const;
-const S2_GROUPS: Readonly<Record<SettingsScope, readonly string[]>> = {
+const SCOPE_GROUPS: Readonly<Record<SettingsScope, readonly string[]>> = {
 	personal: ["Account", "Workspace", "About"],
 	organization: ["Organization", "Compliance", "Server"],
 };
@@ -262,7 +239,6 @@ export function visibleOrganizationSettings(user: SettingsNavUser): readonly Org
 
 export function organizationSettingsNavigation(input: {
 	readonly user: SettingsNavUser;
-	readonly variant: SettingsVariant;
 	readonly section: SettingsSection;
 	readonly search: string;
 	readonly scope?: SettingsScope;
@@ -271,24 +247,12 @@ export function organizationSettingsNavigation(input: {
 	const search = input.search.trim().toLowerCase();
 	const matches = allowed.filter((entry) => `${entry.label} ${entry.keywords}`.toLowerCase().includes(search));
 	const inviteEntry = input.user.singleUser && input.user.admin;
-	const organizationLabel = input.user.singleUser ? "Your Signet" : "Organization";
-	if (input.variant === "S1") {
-		return {
-			groups: S1_GROUPS.map((group) => ({
-				label: group === "Organization" ? organizationLabel : group,
-				items: matches.filter((entry) => entry.group === group),
-			})).filter((group) => group.items.length > 0),
-			scope: null,
-			scopes: [],
-			inviteEntry,
-		};
-	}
 	const scopes = (["personal", "organization"] as const).filter((scope) =>
 		allowed.some((entry) => entry.scope === scope),
 	);
 	const scope = input.scope ?? allowed.find((entry) => entry.id === input.section)?.scope ?? scopes[0] ?? "personal";
 	const inScope = search ? matches : matches.filter((entry) => entry.scope === scope);
-	const order = search ? [...S2_GROUPS.personal, ...S2_GROUPS.organization] : S2_GROUPS[scope];
+	const order = search ? [...SCOPE_GROUPS.personal, ...SCOPE_GROUPS.organization] : SCOPE_GROUPS[scope];
 	return {
 		groups: order
 			.map((group) => ({ label: group, items: inScope.filter((entry) => entry.scopeGroup === group) }))
@@ -303,7 +267,7 @@ export function firstOrganizationSection(user: SettingsNavUser, scope?: Settings
 	const visible = visibleOrganizationSettings(user);
 	if (!scope && user.singleUser && visible.some((entry) => entry.id === "devices")) return "devices";
 	if (!scope) return visible[0]?.id ?? "profile";
-	const navigation = organizationSettingsNavigation({ user, variant: "S2", section: "profile", search: "", scope });
+	const navigation = organizationSettingsNavigation({ user, section: "profile", search: "", scope });
 	return navigation.groups[0]?.items[0]?.id ?? "profile";
 }
 

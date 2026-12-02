@@ -21,7 +21,6 @@ import {
 	organizationSettingsNavigation,
 	visibleOrganizationSettings,
 } from "@/lib/settings-navigation";
-import { useDesignVariant } from "@/lib/design-variants";
 import { type Whoami, useCan, useWhoami } from "@/lib/session";
 import { useView } from "@/lib/view-context";
 import { OrganizationSettingsPage } from "@/views/organization-settings";
@@ -264,7 +263,6 @@ function navUser(whoami: Whoami, admin: boolean): SettingsNavUser {
 function OrganizationSettingsView({ whoami }: { readonly whoami: Whoami }) {
 	const { settingsSection: section, openSettings } = useView();
 	const admin = useCan("admin");
-	const variant = useDesignVariant("settings") === "S2" ? "S2" : "S1";
 	const [query, setQuery] = useState("");
 	const [scope, setScope] = useState<SettingsScope | undefined>();
 	const [inviting, setInviting] = useState(false);
@@ -278,7 +276,6 @@ function OrganizationSettingsView({ whoami }: { readonly whoami: Whoami }) {
 	});
 	const navigation = organizationSettingsNavigation({
 		user,
-		variant,
 		section,
 		search: query,
 		scope: scope && entry?.scope !== scope ? scope : undefined,
@@ -286,10 +283,10 @@ function OrganizationSettingsView({ whoami }: { readonly whoami: Whoami }) {
 	const scopeLabel = (value: SettingsScope) =>
 		value === "personal" ? "Personal" : user.singleUser ? "Your Signet" : whoami.organization.name;
 	return (
-		<section className="settings-page" aria-label="Settings" data-settings-variant={variant}>
+		<section className="settings-page" aria-label="Settings">
 			<div className="settings-workspace">
 				<nav aria-label="Settings sections" className="settings-section-nav">
-					{navigation.scope && navigation.scopes.length > 1 && (
+					{navigation.scopes.length > 1 && (
 						<fieldset className="settings-scope" aria-label="Settings scope">
 							{navigation.scopes.map((value) => (
 								<button

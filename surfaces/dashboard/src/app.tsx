@@ -1,4 +1,4 @@
-import { Activity, lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import { Activity, type ReactNode, useEffect, useRef, useState } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SidebarNav, useSidebarOpen } from "@/components/shell/navigation";
@@ -30,13 +30,6 @@ import { useCurrentOrganizationSetupChecklist } from "@/components/onboarding/fi
 import { provideSetupChecklist } from "@/lib/setup-checklist";
 
 provideSetupChecklist(useCurrentOrganizationSetupChecklist);
-
-const DesignVariantsPanel =
-	import.meta.env.VITE_DESIGN_VARIANTS === "1"
-		? lazy(() =>
-				import("@/components/shell/design-variants-panel").then((module) => ({ default: module.DesignVariantsPanel })),
-			)
-		: null;
 
 export function App() {
 	const session = useSession();
@@ -71,11 +64,6 @@ export function App() {
 				</>
 			)}
 			<Toaster />
-			{DesignVariantsPanel && (
-				<Suspense fallback={null}>
-					<DesignVariantsPanel />
-				</Suspense>
-			)}
 		</TooltipProvider>
 	);
 }
