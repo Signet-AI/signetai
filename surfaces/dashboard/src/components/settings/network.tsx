@@ -12,7 +12,10 @@ export function NetworkSection({ sync }: { readonly sync?: ReactNode }) {
 		<div className="flex flex-col gap-3">
 			<SettingsGroup title="Daemon">
 				<SettingRow title="Listen port" desc="Port the local daemon serves the dashboard and API on.">
-					<SettingValue value={String(status?.port ?? "3850")} sub="localhost" />
+					<SettingValue
+						value={typeof status?.port === "number" ? String(status.port) : "Unavailable"}
+						sub="localhost"
+					/>
 				</SettingRow>
 				<SettingRow title="Bind address" desc="Restrict the daemon to a specific interface.">
 					<SettingValue value={status?.bindHost ?? "127.0.0.1"} />

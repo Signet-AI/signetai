@@ -4,6 +4,8 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { isTailnetAddress } from "../../../platform/core/src/network";
 import { OrgDaemon } from "./daemon";
+import { record, request } from "./http";
+import { claimSolo } from "./remote-fixture";
 
 function lanAddress(): string | undefined {
 	return Object.values(networkInterfaces())
@@ -30,6 +32,19 @@ test("health reports the loopback listener it actually bound", async () => {
 		await daemon.dispose();
 	}
 }, 30_000);
+
+test("organization status reports the port the daemon listens on", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		expect(daemon.port).not.toBe(3850);
+		const { bearer } = await claimSolo(daemon);
+		const status = await request(daemon.origin, "/api/status", { bearer });
+		expect(status.status).toBe(200);
+		expect(record(status.body).port).toBe(daemon.port);
+	} finally {
+		await daemon.dispose();
+	}
+}, 60_000);
 
 test("team-mode tailscale never listens on the wildcard or a LAN address", async () => {
 	const lan = lanAddress();

@@ -402,6 +402,7 @@ export function registerPipelineRoutes(app: Hono): void {
 				...operatorRestartCapabilities(),
 				status: "running",
 				version: CURRENT_VERSION,
+				port: PORT,
 				runtime: DAEMON_RUNTIME,
 				auth: { hybridProxyDetected },
 				audit: { dropped: auditRuntimeStatus().dropped },
