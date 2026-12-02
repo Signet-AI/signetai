@@ -186,12 +186,17 @@ if (!process.env.SIGNET_SIGN_IN_FORM_CHILD) {
 		);
 		await wait(50);
 		expect(Array.from(document.querySelectorAll('[role="menuitem"]'), (item) => item.textContent)).toEqual([
-			"My account",
-			"Devices and connectors",
+			"Profile",
+			"Devices & sessions",
+			"API keys",
+			"My agents",
 			"Sign out of this browser",
 			"Sign out everywhere",
 		]);
 		expect(document.querySelectorAll('[role="separator"]').length).toBe(2);
+		expect(
+			Array.from(document.querySelectorAll('[role="menuitem"][href]'), (item) => item.getAttribute("href")),
+		).toEqual(["#settings/profile", "#settings/devices", "#settings/api-keys", "#settings/my-agents"]);
 		expect(document.querySelector('[data-variant="destructive"]')?.textContent).toBe("Sign out everywhere");
 	});
 

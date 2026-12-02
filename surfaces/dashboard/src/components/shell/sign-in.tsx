@@ -22,6 +22,7 @@ import {
 	signOut,
 } from "@/lib/session";
 import heroBackground from "@/assets/hero-bg.avif";
+import { ACCOUNT_SETTINGS_LINKS } from "@/lib/settings-navigation";
 
 type SignedOut = Extract<Session, { kind: "signed-out" }>;
 
@@ -344,12 +345,11 @@ export function SessionChip({ session }: { session: Session }) {
 				{whoami && (
 					<>
 						<DropdownMenuSeparator />
-						<DropdownMenuItem asChild>
-							<a href="#account">My account</a>
-						</DropdownMenuItem>
-						<DropdownMenuItem asChild>
-							<a href="#account/devices">Devices and connectors</a>
-						</DropdownMenuItem>
+						{ACCOUNT_SETTINGS_LINKS.map((link) => (
+							<DropdownMenuItem key={link.href} asChild>
+								<a href={link.href}>{link.label}</a>
+							</DropdownMenuItem>
+						))}
 					</>
 				)}
 				<DropdownMenuSeparator />
