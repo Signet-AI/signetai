@@ -5,7 +5,7 @@ import { Panel } from "@/components/shell/panel";
 import { SearchField } from "@/components/ui/field";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { usePanelQuery } from "@/lib/use-panel-query";
-import type { LookupPerson } from "./user-lookup";
+import type { LookupPerson } from "@/components/settings/organization/person-picker";
 
 export interface AuthorOption {
 	readonly value: string;

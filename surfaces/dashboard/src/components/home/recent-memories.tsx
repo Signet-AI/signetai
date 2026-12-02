@@ -1,6 +1,6 @@
 import { ClassifyAction } from "@/components/organization/classifications";
 import { AuthorFilter, FilterSelect, FilterToolbar } from "@/components/organization/filters";
-import type { LookupPerson } from "@/components/organization/user-lookup";
+import type { LookupPerson } from "@/components/settings/organization/person-picker";
 import { ClassificationBadges, type DescribeAttribution, useAttribution } from "@/components/shell/attribution";
 import { TextPageControls } from "@/components/dashboard/pagination";
 import { LoadingRows } from "@/components/ui/skeleton";

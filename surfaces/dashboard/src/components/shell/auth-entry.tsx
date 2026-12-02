@@ -1,9 +1,6 @@
 import { attempt } from "@signet/core/attempt";
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
-import { SignetMark } from "@/components/icons";
+import { type FormEvent, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/field";
-import { PageHeading } from "@/components/dashboard/heading";
 import { Panel } from "@/components/shell/panel";
 import { getJSONResult } from "@/lib/api";
 import {
@@ -22,81 +19,6 @@ export function authEntryKind(path: string, mode: string): "claim" | "invite" | 
 	if (path === "/auth/setup" || path === "/auth/claim") return "claim";
 	if (path === "/auth/invite" || path.startsWith("/auth/invite/")) return "invite";
 	return path === "/auth/device" ? "device" : null;
-}
-
-export function AuthPage({
-	title,
-	description,
-	organizationName,
-	instanceOrigin = typeof location === "undefined" ? "" : location.origin,
-	children,
-}: {
-	readonly title: string;
-	readonly description: string;
-	readonly organizationName?: string;
-	readonly instanceOrigin?: string;
-	readonly children?: ReactNode;
-}) {
-	return (
-		<section className="settings-page">
-			{organizationName && (
-				<header className="flex shrink-0 items-center gap-2.5">
-					<SignetMark className="h-6 w-5 shrink-0" aria-label="Signet" />
-					<span className="text-[15px] font-medium tracking-tight">Signet</span>
-				</header>
-			)}
-			<div className="mx-auto flex w-full max-w-xl flex-col gap-6 overflow-auto p-6">
-				<PageHeading
-					className="h-auto"
-					title={title}
-					description={
-						organizationName ? (
-							<>
-								<span className="inline-block rounded-full border px-2.5 py-0.5 text-xs text-muted-foreground">
-									{organizationName} · {instanceOrigin}
-								</span>
-								<span className="mt-3 block text-small">{description}</span>
-							</>
-						) : (
-							description
-						)
-					}
-				/>
-				{children}
-			</div>
-		</section>
-	);
-}
-
-export function AuthField({
-	label,
-	name,
-	type = "text",
-	value,
-	onChange,
-	required = true,
-}: {
-	readonly label: string;
-	readonly name: string;
-	readonly type?: string;
-	readonly value: string;
-	readonly onChange: (value: string) => void;
-	readonly required?: boolean;
-}) {
-	return (
-		<label htmlFor={`auth-${name}`} className="flex flex-col gap-1.5 text-small">
-			{label}
-			<Input
-				id={`auth-${name}`}
-				name={name}
-				type={type}
-				value={value}
-				required={required}
-				autoComplete={type === "password" ? "new-password" : "off"}
-				onChange={(event) => onChange(event.target.value)}
-			/>
-		</label>
-	);
 }
 
 export function DashboardHandoffPage({ handoff }: { readonly handoff: DashboardHandoffConfirmation }) {
