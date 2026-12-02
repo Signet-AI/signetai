@@ -120,6 +120,9 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 	const preservedCompletedAt =
 		source && (!input.upload || existing?.ended_at !== null) ? scalarString(existing?.completed_at) : null;
 
+	const capturedAt = input.liveCaptureId
+		? distinctLiveCaptureTime(db, input.agentId, input.sessionKey, input.capturedAt)
+		: input.capturedAt;
 	if (existing?.id) {
 		db.prepare(
 			`UPDATE transcript_capture_jobs
@@ -144,7 +147,7 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 			sourceSha256,
 			source?.sizeBytes ?? null,
 			source?.mtimeMs ?? null,
-			input.capturedAt,
+			capturedAt,
 			input.endedAt,
 			maxAttempts,
 			preservedCompletedAt,
@@ -174,13 +177,21 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 		sourceSha256,
 		source?.sizeBytes ?? null,
 		source?.mtimeMs ?? null,
-		input.capturedAt,
+		capturedAt,
 		input.endedAt,
 		maxAttempts,
 		createdAt,
 		createdAt,
 	);
 	return resolvedId;
+}
+function distinctLiveCaptureTime(db: WriteDb, agentId: string, sessionKey: string | null, capturedAt: string): string {
+	const latest = prepareTypedStatement<{ captured_at: string | null }>(
+		db,
+		"SELECT MAX(captured_at) AS captured_at FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IS ? AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;'",
+	).get(agentId, sessionKey)?.captured_at;
+	if (!latest || latest < capturedAt) return capturedAt;
+	return new Date(Date.parse(latest) + 1).toISOString();
 }
 export class TranscriptSessionClosedError extends Error {
 	readonly code = "session_closed";

@@ -725,12 +725,16 @@ function hasTrailingTurns(
 	records: readonly CanonicalTranscriptRecord[],
 	input: TranscriptIdentity,
 	turns: readonly TranscriptTurn[],
+	exact: boolean,
 ): boolean {
 	const relevant = records.filter((record) => sameSession(record, input));
 	if (relevant.length < turns.length) return false;
 	const tail = relevant.slice(-turns.length);
 	return turns.every(
-		(turn, index) => tail[index]?.role === turn.role && tail[index]?.content === cleanTurnContent(turn.content),
+		(turn, index) =>
+			tail[index]?.role === turn.role &&
+			tail[index]?.content === cleanTurnContent(turn.content) &&
+			(!exact || tail[index]?.captured_at === input.capturedAt),
 	);
 }
 
@@ -972,14 +976,15 @@ export function writeCanonicalTranscriptSnapshot(
 }
 
 export function appendCanonicalTranscriptTurns(
-	input: TranscriptIdentity & { readonly turns: readonly TranscriptTurn[] },
+	input: TranscriptIdentity & { readonly turns: readonly TranscriptTurn[]; readonly exact?: boolean },
 	options?: { readonly timeoutMs?: number; readonly lockHeld?: boolean },
 ): Promise<boolean> {
 	const turns = input.turns.filter((turn) => cleanTurnContent(turn.content).length > 0);
 	if (turns.length === 0) return Promise.resolve(false);
+	if (input.exact && !input.capturedAt) throw new Error("Exact live turn replay requires a capture time");
 	const path = canonicalTranscriptPath(input.basePath, input.harness);
 	const write = async (): Promise<boolean> => {
-		const appended = !hasTrailingTurns(readTailRecords(path, tailScanBytes(turns)), input, turns);
+		const appended = !hasTrailingTurns(readTailRecords(path, tailScanBytes(turns)), input, turns, input.exact === true);
 		if (appended) {
 			const entries = await loadSessionSeqIndex(path);
 			let seq = lastSessionSeq(entries, input);

@@ -567,6 +567,7 @@ async function processTranscriptCaptureJob(
 				capturedAt: job.capturedAt,
 				sourceFormat: "live",
 				turns: capture.turns,
+				exact: true,
 				projection: { author: capture.author, transcript: job.transcript, commit: captureGeneration(job) },
 			},
 		});

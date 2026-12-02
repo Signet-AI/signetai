@@ -322,6 +322,7 @@ async function projectCanonicalCapture(
 		if (!capture.input.sessionKey) throw new Error("Live capture projection requires a session");
 		const present =
 			!changed &&
+			capture.input.exact !== true &&
 			(
 				await getStoredSessionTranscriptInfoAsync(capture.input.sessionKey, capture.input.agentId, accessor)
 			)?.content.endsWith(projection.transcript) === true;

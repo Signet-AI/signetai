@@ -942,6 +942,38 @@ describe("transcript capture worker", () => {
 		]);
 	}, 30_000);
 
+	it("records two identical prompts in a row as two turns and replays a failed commit once", async () => {
+		expect(await prompt("repeat", "continue")).toBeTruthy();
+		expect(await prompt("repeat", "continue")).toBeTruthy();
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const original = owner.submit.bind(owner);
+		let failed = 0;
+		const submit = spyOn(owner, "submit").mockImplementation(
+			(request: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
+				if (
+					failed === 0 &&
+					request.kind === "transcript_capture_transition" &&
+					request.input.action === "commit-turn"
+				) {
+					failed++;
+					throw new Error("commit failed after the JSONL append");
+				}
+				return original(request, options);
+			},
+		);
+		try {
+			await expect(runTranscriptCaptureOnce(getDbAccessor(), dir)).rejects.toThrow("commit failed");
+		} finally {
+			submit.mockRestore();
+		}
+		for (let run = 0; run < 3; run++) await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		expect(storedTranscript("repeat")).toEqual({ content: "User: continue\nUser: continue" });
+		expect(promptThenReply("repeat")).toEqual([
+			["user", "continue"],
+			["user", "continue"],
+		]);
+	});
+
 	it("writes canonical JSONL and indexed database evidence without normal Markdown copies", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			agentId: "agent-a",
