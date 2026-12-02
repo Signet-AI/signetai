@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { Database } from "bun:sqlite";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import {
@@ -25,7 +25,7 @@ import {
 	waitConverted,
 	cli,
 } from "./conversion-support";
-import { record, request, success } from "./http";
+import { record, request, success, until } from "./http";
 
 const hiddenMarkers = [
 	memoryMarker,
@@ -293,3 +293,75 @@ test("a conversion interrupted after credentials are stored resumes to cutover",
 	}
 	expect(daemon.child).toBeUndefined();
 }, 600_000);
+
+test("a live turn still queued at conversion commits as the claimant's evidence after cutover", async () => {
+	const daemon = await personalDaemon();
+	try {
+		const sessionKey = "queued-at-conversion";
+		const jsonl = join(resolveWorkspaceLayout(daemon.workspace).transcripts, "claude-code", "transcript.jsonl");
+		await mkdir(dirname(jsonl), { recursive: true });
+		await mkdir(`${jsonl}.lock`);
+		await writeFile(
+			join(`${jsonl}.lock`, "owner.json"),
+			JSON.stringify({ pid: process.pid, token: "held-by-test", created_at: new Date().toISOString() }),
+		);
+		const prompt = async (auth: { bearer?: string }, message: string) =>
+			success(
+				await request(daemon.origin, "/api/hooks/user-prompt-submit", auth, "POST", {
+					agentId: "default",
+					sessionKey,
+					harness: "claude-code",
+					userMessage: message,
+					prompt: message,
+				}),
+				"prompt",
+			);
+		const queued = record(await prompt({}, "localQueuedTurnQuokka before conversion"));
+		expect(queued.warnings).toBeUndefined();
+		const pending = () => {
+			const db = new Database(resolveWorkspaceLayout(daemon.workspace).database, { readonly: true });
+			try {
+				return db
+					.query(
+						"SELECT status FROM transcript_capture_jobs WHERE session_key=? AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;'",
+					)
+					.all(sessionKey);
+			} finally {
+				db.close();
+			}
+		};
+		expect(pending()).toHaveLength(1);
+		const converted = await convert(daemon);
+		expect(converted.code, converted.stderr).toBe(0);
+		await daemon.restart();
+		await waitConverted(daemon);
+		const harness = { bearer: await connectorKey(daemon, "claude-code") };
+		await prompt(harness, "claimantTurnQuokka after conversion");
+		await rm(`${jsonl}.lock`, { recursive: true, force: true });
+		const content = () => {
+			const db = new Database(resolveWorkspaceLayout(daemon.workspace).database, { readonly: true });
+			try {
+				const row = db
+					.query<{ content: string; speaker_user_id: string | null }, [string]>(
+						"SELECT content,speaker_user_id FROM session_transcripts WHERE agent_id='default' AND session_key=?",
+					)
+					.get(sessionKey);
+				return row ?? { content: "", speaker_user_id: null };
+			} finally {
+				db.close();
+			}
+		};
+		await until(
+			async () => content().content.includes("claimantTurnQuokka"),
+			"both turns committed after cutover",
+			60_000,
+		);
+		const stored = content().content;
+		expect(stored.indexOf("localQueuedTurnQuokka")).toBeGreaterThanOrEqual(0);
+		expect(stored.indexOf("localQueuedTurnQuokka")).toBeLessThan(stored.indexOf("claimantTurnQuokka"));
+		expect(stored).not.toContain("turn not captured");
+		expect(pending()).toEqual([]);
+	} finally {
+		await daemon.dispose();
+	}
+}, 300_000);

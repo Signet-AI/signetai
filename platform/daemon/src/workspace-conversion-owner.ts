@@ -379,6 +379,10 @@ export async function commitConversion(plan: CommitPlan): Promise<void> {
 				now,
 				now,
 			]),
+			statement(
+				"UPDATE transcript_capture_jobs SET raw_transcript=json_set(raw_transcript,'$.author',json_object('userId',?,'credential',?)) WHERE source_identity >= 'live-turns:' AND source_identity < 'live-turns;' AND json_valid(raw_transcript) AND json_type(raw_transcript,'$.author.userId')='null'",
+				[claimant.id, `conversion:${plan.jobId}`],
+			),
 			...plan.sessionStatements,
 			...plan.keyStatements,
 			auditStatement(null, "organization.claimed", "organization", "1", {
