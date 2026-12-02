@@ -19,6 +19,7 @@ mock.module("../../platform/core/dist/index", () => ({
 	},
 }));
 const { txIngestEnvelope } = await import("../../platform/daemon/src/transactions");
+const { WriteProject } = await import("../../platform/daemon/src/write-project");
 const { writeSessionTranscriptRow } = await import("../../platform/daemon/src/session-transcripts");
 const root = await mkdtemp(join(tmpdir(), "signet-bench-benchmark-"));
 process.env.SIGNET_PATH = root;
@@ -66,7 +67,7 @@ try {
 							contentHash: `bench-hash-${i}`,
 							who: "bench",
 							why: null,
-							project: null,
+							project: WriteProject.fromSource(null),
 							importance: 0.5,
 							type: "fact",
 							tags: null,
