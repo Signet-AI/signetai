@@ -80,23 +80,21 @@ function SignInForm({ session }: { session: SignedOut }) {
 	const message = waiting > 0 ? `Too many attempts. Try again in ${waiting}s.` : (error ?? session.reason);
 	return (
 		<form className="flex flex-col gap-5" onSubmit={submit} aria-label="Sign in to Signet">
-			<div className="flex flex-col items-center gap-3 text-center">
-				<h1 className="m-0 text-[28px] leading-[1.1] font-medium tracking-[-0.035em]">
-					{session.expired ? "Sign in again" : "Sign in to Signet"}
-				</h1>
-				<p className="m-0 rounded-full border px-2.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-					{session.organizationName
+			<AuthHeading
+				title={session.expired ? "Sign in again" : "Sign in to Signet"}
+				target={
+					session.organizationName
 						? `${session.organizationName} · ${typeof location === "undefined" ? "" : location.origin}`
-						: describeTarget(session.mode)}
-				</p>
-			</div>
+						: describeTarget(session.mode)
+				}
+			/>
 			{message && (
 				<p role="alert" className="m-0 text-center text-[13px] text-destructive">
 					{message}
 				</p>
 			)}
 			{providers.map((provider) => (
-				<Button key={provider.id} asChild variant="outline">
+				<Button key={provider.id} asChild variant="outline" className="h-9 w-full rounded-full">
 					<a href={provider.startPath}>{provider.label ?? "Continue with SSO"}</a>
 				</Button>
 			))}
@@ -173,7 +171,10 @@ function SignInForm({ session }: { session: SignedOut }) {
 				</p>
 			)}
 			{!session.expired && session.mode === "team" && !session.organizationName && (
-				<a className="text-center text-small underline" href="/auth/setup">
+				<a
+					className="self-center text-[13px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+					href="/auth/setup"
+				>
 					Claim a new organization
 				</a>
 			)}
@@ -186,7 +187,17 @@ function SignInForm({ session }: { session: SignedOut }) {
 	);
 }
 
-function FormField({ id, label, hint, children }: { id: string; label: string; hint?: string; children: ReactNode }) {
+export function FormField({
+	id,
+	label,
+	hint,
+	children,
+}: {
+	id: string;
+	label: string;
+	hint?: string;
+	children: ReactNode;
+}) {
 	return (
 		<div className="flex flex-col gap-1.5">
 			<label htmlFor={id} className="text-[13px] font-medium">
@@ -203,7 +214,7 @@ const HERO_SHADE = [
 	"linear-gradient(90deg, rgba(4, 15, 26, 0.25) 0%, rgba(4, 15, 26, 0) 40%)",
 ].join(", ");
 
-export function SignInScreen({ session }: { session: SignedOut }) {
+export function AuthScreen({ children }: { children: ReactNode }) {
 	return (
 		<div className="grid h-full min-h-0 overflow-auto bg-background text-foreground lg:grid-cols-2">
 			<div className="flex flex-col p-6 md:p-10">
@@ -212,9 +223,7 @@ export function SignInScreen({ session }: { session: SignedOut }) {
 					<span className="text-[15px] font-medium tracking-tight">Signet</span>
 				</div>
 				<div className="flex flex-1 items-center justify-center py-10">
-					<div className="w-full max-w-[340px]">
-						<SignInForm session={session} />
-					</div>
+					<div className="w-full max-w-[340px]">{children}</div>
 				</div>
 			</div>
 			<div className="hidden p-3 lg:block">
@@ -237,13 +246,33 @@ export function SignInScreen({ session }: { session: SignedOut }) {
 	);
 }
 
+export function AuthHeading({ title, target, description }: { title: string; target?: string; description?: string }) {
+	return (
+		<div className="flex flex-col items-center gap-3 text-center">
+			<h1 className="m-0 text-[28px] leading-[1.1] font-medium tracking-[-0.035em]">{title}</h1>
+			{target && (
+				<p className="m-0 rounded-full border px-2.5 py-0.5 font-mono text-[11px] text-muted-foreground">{target}</p>
+			)}
+			{description && <p className="m-0 text-[13px] text-muted-foreground">{description}</p>}
+		</div>
+	);
+}
+
+export function SignInScreen({ session }: { session: SignedOut }) {
+	return (
+		<AuthScreen>
+			<SignInForm session={session} />
+		</AuthScreen>
+	);
+}
+
 export function SignInDialog({ session }: { session: SignedOut }) {
 	return (
 		<DialogPrimitive.Root open>
 			<DialogPrimitive.Portal>
-				<DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50" />
+				<DialogPrimitive.Overlay data-slot="dialog-overlay" className="fixed inset-0 z-50 bg-black/50" />
 				<DialogPrimitive.Content
-					className="fixed top-1/2 left-1/2 z-50 w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-lg border bg-background p-6 shadow-lg outline-none sm:max-w-[360px]"
+					className="fixed top-1/2 left-1/2 z-50 w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-[16px] border bg-card p-7 outline-none sm:max-w-[380px]"
 					onEscapeKeyDown={(event) => event.preventDefault()}
 					onPointerDownOutside={(event) => event.preventDefault()}
 					aria-describedby={undefined}
