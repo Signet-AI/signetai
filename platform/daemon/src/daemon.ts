@@ -2544,6 +2544,7 @@ async function main() {
 					? "failed"
 					: "starting";
 		const readable = c.req.method === "GET" && diagnosticPaths.has(c.req.path);
+		const answers = readable && (c.req.path === "/health/live" || c.req.path === "/api/status");
 		return c.json(
 			{
 				status,
@@ -2553,7 +2554,7 @@ async function main() {
 				dbOwner: health,
 				...(readable ? {} : { error: "database_initializing" }),
 			},
-			readable && c.req.path !== "/health/ready" ? 200 : 503,
+			answers ? 200 : 503,
 		);
 	});
 	const bindingInfo = await new Promise<{ address: string; port: number }>((resolve, reject) => {

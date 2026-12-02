@@ -15,6 +15,10 @@ No authentication required. Legacy health check retained for backward
 compatibility. New integrations should prefer `GET /health/live` for liveness
 and `GET /health/ready` for readiness.
 
+While the daemon is still starting or migrating, `/health` returns 503 with
+`status` `starting` or `migrating`, `db: false`, `pid`, and `agentsDir`. It
+returns 200 only once application routes serve requests.
+
 Database readiness does not imply that deferred workers have registered.
 `workers.dreaming.registered` becomes `true` when the pipeline owner registers
 Dreaming, including when automatic passes are disabled. It reports registration,
