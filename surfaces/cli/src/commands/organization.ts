@@ -118,6 +118,12 @@ export function registerOrganizationCommands(program: Command, deps: AuthCommand
 				}),
 			),
 		);
+	standard(users.command("invites").description("List invitations")).action(
+		run((transport) => transport.get("/api/org/invites")),
+	);
+	standard(users.command("uninvite <invite>").description("Revoke an invitation")).action(
+		run((transport, _opts, args) => transport.request("DELETE", `/api/org/invites/${encoded(args)}`)),
+	);
 	standard(users.command("role <user> <role>")).action(
 		run((transport, _opts, args) =>
 			transport.request("PATCH", `/api/org/users/${encoded(args)}`, { body: { role: args[1] } }),

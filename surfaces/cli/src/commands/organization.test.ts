@@ -230,6 +230,8 @@ test("team, agent and access commands are thin transports over the daemon operat
 			["org", "access", "explain", "usr_bob", "agent-pay"],
 			["org", "access", "grant", "usr_bob", "agent-pay"],
 			["org", "access", "revoke", "usr_bob", "agent-pay"],
+			["org", "users", "invites"],
+			["org", "users", "uninvite", "inv_1"],
 		]) {
 			const program = new Command();
 			registerOrganizationCommands(program, {
@@ -256,6 +258,8 @@ test("team, agent and access commands are thin transports over the daemon operat
 			{ path: "/api/org/access/usr_bob/agents/agent-pay", method: "GET", body: null },
 			{ path: "/api/org/agents/agent-pay/access", method: "POST", body: { userId: "usr_bob" } },
 			{ path: "/api/org/agents/agent-pay/access/usr_bob", method: "DELETE", body: null },
+			{ path: "/api/org/invites", method: "GET", body: null },
+			{ path: "/api/org/invites/inv_1", method: "DELETE", body: null },
 		]);
 	} finally {
 		server.stop(true);
