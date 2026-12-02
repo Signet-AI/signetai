@@ -20,7 +20,7 @@ This prints the detected GPU, the installed runtime files, and the runtimes conf
 | `signet accelerate cpu` | Embeddings and the cross-encoder on the native CPU runtime | The native ONNX runtime for your platform, a few tens of MB, checked against pinned hashes |
 | `signet accelerate cuda` | The cross-encoder on an NVIDIA GPU; embeddings on the native CPU runtime | The native runtime plus the ONNX Runtime CUDA provider and the CUDA 12 and cuDNN 9 libraries it needs, about 2.9 GB, fetched from NuGet and PyPI and checked against pinned hashes. Linux x64 with NVIDIA driver 525 or newer. |
 | `signet accelerate metal` | The cross-encoder on an Apple silicon GPU; embeddings on the native CPU runtime | Only the native runtime; its macOS build includes the Metal provider |
-| `signet accelerate off` | Everything on WebAssembly again | Nothing |
+| `signet accelerate off` | The cross-encoder and the built-in embedding model on WebAssembly again | Nothing |
 
 Only the built-in local embedding model moves to the native runtime. If you use Ollama, OpenAI, llama.cpp, or another embedding provider, `accelerate` leaves it alone and says so.
 
@@ -32,7 +32,7 @@ signet restart
 signet accelerate verify
 ```
 
-`verify` runs a recall against the running daemon and waits up to `--timeout` seconds (default 120, minimum 5) for the cross-encoder to answer on the configured device. It needs at least one memory that matches its test query. When recall comes back empty, it reports "not verified" and exits with status 1: the runtime wasn't checked, not proven broken. Save a memory and try again.
+`verify` runs a recall against the running daemon and waits up to `--timeout` seconds (default 120, minimum 5) for the cross-encoder to answer on the configured device. It searches for `signet accelerate verification`, so it needs at least one memory that matches that text, for example one saved with `signet remember "signet accelerate verification test"`. When recall comes back empty, it reports "not verified" and exits with status 1: the runtime wasn't checked, not proven broken. Save a memory and try again.
 
 If the native, CUDA, or Metal worker can't start, recall falls back to the default runtime and the daemon log says why.
 

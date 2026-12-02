@@ -43,7 +43,7 @@ A recall hit from a chunk looks like this:
 ```bash
 signet sources add github --repo Signet-AI/signetai --name "Signet GitHub"
 signet sources add github --repo Signet-AI/signetai --token-ref GITHUB_TOKEN --resource-type issues --resource-type discussions
-signet sources add github --repo Signet-AI/* --resource-type docs --doc-path "docs/**/*.md" --max-items 50
+signet sources add github --repo 'Signet-AI/*' --resource-type docs --doc-path "docs/**/*.md" --max-items 50
 ```
 
 Without `--token-ref`, a GitHub source indexes what the REST API serves without a token: issues, pull requests, and selected Markdown docs, with comments. Discussions use the GraphQL API and need a token. Other flags: `--state` filters issues and pull requests by state, `--label` filters by label, and `--no-include-comments` skips comments.
@@ -174,7 +174,7 @@ The daemon answers in one of three ways:
 
 Neither client shows a pending removal yet. The dashboard drops the row as soon as the daemon accepts the request ([#2339](https://github.com/Signet-AI/signetai/issues/2339)). The CLI reports success for a pending removal, and when the daemon answers with any error, including `409`, it deletes the source settings locally and warns that nothing was purged ([#2330](https://github.com/Signet-AI/signetai/issues/2330)).
 
-Start the daemon before you remove a source. If the daemon isn't running, the CLI removes the settings only and leaves the indexed rows in the database. Running `remove` again later can't purge them, because the daemon no longer knows the source; add the source again with the same settings, then remove it with the daemon running.
+Start the daemon before you remove a source. If the daemon isn't running, the CLI removes the settings only and leaves the indexed rows in the database. Running `remove` again later can't purge them, because the daemon no longer knows the source. For a connector source, add it again with the same settings (its ID comes from them), then remove it with the daemon running.
 
 ## Permissions
 

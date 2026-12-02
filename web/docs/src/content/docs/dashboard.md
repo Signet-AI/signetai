@@ -147,7 +147,7 @@ Open `#setup` to run the walkthrough. Its steps are **Welcome**, **How it works*
 
 ## How the dashboard refreshes
 
-Each page polls the daemon while it is visible and stops when the tab or window is hidden. Most panels keep their last good result when you switch pages and refresh in the background. If refreshes fail, the top bar shows **Updates unavailable**. This cache lives in memory for the current page load only and is cleared when the daemon rejects your session.
+Each page polls the daemon while it is visible and stops when the tab or window is hidden. Skills is the exception: it loads once, so reload the page after installing or removing a skill from the CLI. Most panels keep their last good result when you switch pages and refresh in the background. If refreshes fail, the top bar shows **Updates unavailable**. This cache lives in memory for the current page load only and is cleared when the daemon rejects your session.
 
 ## When the dashboard is missing
 

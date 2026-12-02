@@ -54,7 +54,7 @@ Recall gathers candidates from several channels at once:
 - **Meaning**, by comparing embeddings. When the vector extension is unavailable, Signet compares against the newest 10,000 vectors only, and marks the result `meta.vectorCompleteness: "recent-window"` when older vectors were left out.
 - **The knowledge graph**, by matching entity, aspect, and claim paths and walking links from entities named in the query.
 
-It merges these, keeps only what the caller may see, reranks the top candidates with a small local model, and returns the best results. To make reranking faster, see [Speed up recall](/recall-acceleration/). The details of ranking are in [Pipeline and storage](/architecture/pipeline-storage/#knowledge-graph-and-retrieval).
+It merges these, keeps only what the caller may see, reranks the top candidates (with a small local model by default, or your LLM if you configure that), and returns the best results. To make reranking faster, see [Speed up recall](/recall-acceleration/). The details of ranking are in [Pipeline and storage](/architecture/pipeline-storage/#knowledge-graph-and-retrieval).
 
 ### Who can see what
 
@@ -86,7 +86,8 @@ To delete, use the MCP tool `memory_forget`, `POST /api/memory/forget`, or `DELE
 Recover a deleted memory within 30 days:
 
 ```bash
-curl -X POST http://127.0.0.1:3850/api/memory/<id>/recover \
+MEMORY_ID="the-deleted-memory-id"   # returned by the forget or delete request
+curl -X POST "http://127.0.0.1:3850/api/memory/$MEMORY_ID/recover" \
   -H 'Content-Type: application/json' \
   -d '{"reason": "deleted by mistake"}'
 ```

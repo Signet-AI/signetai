@@ -2,7 +2,7 @@
 
 ## Candidates are authorized before content is read
 
-Vector search and graph traversal can return memory IDs outside the caller's view, because neither channel can apply every agent, project, and scope filter in SQL. Recall re-queries those IDs through the shared visibility filter before any stage reads memory content, sends text to a model, builds a summary, or updates access counts. A new recall stage that only produces IDs and scores may run earlier; a stage that touches content must run after the check.
+Vector search and graph traversal can return memory IDs outside the caller's view, because neither channel can apply every agent, project, and scope filter in SQL. Recall re-queries those IDs through the shared visibility filter before any stage reads memory content, sends text to a model, builds a summary, or updates access counts. The structured-path candidate query reads entity attribute content earlier, but it applies the same filter in SQL and returns only IDs and scores. A new stage that only produces IDs and scores may run before the check; a stage that reads content must apply the same filter in SQL or run after it.
 
 Why: high-recall channels are deliberately broad. Reading content first would leak other agents' memories into reranker prompts, summaries, and access statistics even when the final result list is filtered.
 
