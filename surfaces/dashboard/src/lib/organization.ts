@@ -23,8 +23,14 @@ export function rolePermissions(role: OrganizationRole): readonly string[] {
 	return role === "operator" ? operator : [...operator, "admin", "audit"];
 }
 
-export function organizationSections(organization: boolean, role: string, compliance: boolean): readonly string[] {
+export function organizationSections(
+	organization: boolean,
+	role: string,
+	compliance: boolean,
+	solo: boolean,
+): readonly string[] {
 	if (!organization) return [];
+	if (solo && role === "admin") return ["invite", "org-agents", "org-keys", "authentication", "audit", "health"];
 	return [
 		"teams",
 		...(role === "admin"

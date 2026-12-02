@@ -9,9 +9,18 @@ import {
 
 describe("organization controls", () => {
 	test("local mode never exposes organization sections", () => {
-		expect(organizationSections(false, "admin", true)).toEqual([]);
-		expect(organizationSections(true, "member", false)).toEqual(["teams"]);
-		expect(organizationSections(true, "readonly", true)).toContain("classifications");
+		expect(organizationSections(false, "admin", true, false)).toEqual([]);
+		expect(organizationSections(true, "member", false, false)).toEqual(["teams"]);
+		expect(organizationSections(true, "readonly", true, false)).toContain("classifications");
+	});
+	test("a single-user instance hides teams, classifications and invites behind Invite people", () => {
+		const solo = organizationSections(true, "admin", true, true);
+		expect(solo[0]).toBe("invite");
+		for (const hidden of ["teams", "org-teams", "users", "roles", "access", "classifications"])
+			expect(solo).not.toContain(hidden);
+		const shared = organizationSections(true, "admin", true, false);
+		expect(shared).not.toContain("invite");
+		for (const shown of ["teams", "users", "org-teams", "classifications"]) expect(shared).toContain(shown);
 	});
 	test("offboarding requires the exact displayed name and a preview", () => {
 		const plan = { userId: "usr_bob", mode: "transfer", transferTo: "usr_alice", counts: { memories: 2 } } as const;

@@ -24,7 +24,7 @@ export interface Identity {
 }
 
 export interface Whoami {
-	readonly organization: { readonly name: string; readonly agentModel: string };
+	readonly organization: { readonly name: string; readonly agentModel: string; readonly solo: boolean };
 	readonly user: {
 		readonly id: string;
 		readonly username: string;
@@ -279,7 +279,7 @@ function readWhoami(value: Record<string, unknown>): Whoami | undefined {
 			})
 		: [];
 	return {
-		organization: { name, agentModel },
+		organization: { name, agentModel, solo: organization.solo === true },
 		user: {
 			id,
 			username,

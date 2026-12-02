@@ -12,6 +12,7 @@ import { ProfileFields } from "@/components/settings/profile-fields";
 import { useSession, useWhoami, refreshSession, useCan } from "@/lib/session";
 
 const SECTIONS = ["Profile", "Sessions", "Devices and connectors", "Personal API keys", "My agents"] as const;
+const SOLO_SECTIONS = ["Devices and connectors", "Profile", "Sessions", "Personal API keys", "My agents"] as const;
 type Section = (typeof SECTIONS)[number];
 interface KeyRecord {
 	readonly id: string;
@@ -43,10 +44,12 @@ async function revoke(path: string, refresh: () => void) {
 
 export function AccountView() {
 	const whoami = useWhoami();
-	const readSection = (): Section => (location.hash === "#account/devices" ? "Devices and connectors" : "Profile");
-	const [section, setSection] = useState<Section>(readSection);
+	const solo = whoami?.organization.solo === true;
+	const [section, setSection] = useState<Section>(() =>
+		location.hash === "#account/devices" || solo ? "Devices and connectors" : "Profile",
+	);
 	useEffect(() => {
-		const update = () => setSection(readSection());
+		const update = () => setSection(location.hash === "#account/devices" ? "Devices and connectors" : "Profile");
 		window.addEventListener("hashchange", update);
 		return () => window.removeEventListener("hashchange", update);
 	}, []);
@@ -64,19 +67,21 @@ export function AccountView() {
 					/>
 					<div className="settings-nav-groups">
 						<section className="settings-nav-group">
-							<h3 className="settings-nav-group-label">My account</h3>
+							<h3 className="settings-nav-group-label">{solo ? "Your Signet" : "My account"}</h3>
 							<div className="settings-group-items">
-								{SECTIONS.filter((item) => item.toLowerCase().includes(query.toLowerCase())).map((item) => (
-									<button
-										key={item}
-										type="button"
-										className="settings-section-link"
-										aria-current={section === item ? "page" : undefined}
-										onClick={() => setSection(item)}
-									>
-										{item}
-									</button>
-								))}
+								{(solo ? SOLO_SECTIONS : SECTIONS)
+									.filter((item) => item.toLowerCase().includes(query.toLowerCase()))
+									.map((item) => (
+										<button
+											key={item}
+											type="button"
+											className="settings-section-link"
+											aria-current={section === item ? "page" : undefined}
+											onClick={() => setSection(item)}
+										>
+											{item}
+										</button>
+									))}
 							</div>
 						</section>
 					</div>
@@ -86,14 +91,14 @@ export function AccountView() {
 						<div className="settings-content">
 							<h2 className="settings-title">{section}</h2>
 							<p className="text-small text-muted-foreground">
-								{whoami.organization.name} · {location.origin}
+								{solo ? "Your Signet" : whoami.organization.name} · {location.origin}
 							</p>
 							{section === "Profile" ? (
 								<Profile />
 							) : section === "Sessions" ? (
 								<Sessions />
 							) : section === "Devices and connectors" ? (
-								<Devices />
+								<Devices solo={solo} />
 							) : section === "Personal API keys" ? (
 								<PersonalKeys />
 							) : (
@@ -278,7 +283,7 @@ function KeyRows({ keys, refresh }: { readonly keys: readonly KeyRecord[]; reado
 	);
 }
 
-function Devices() {
+function Devices({ solo }: { readonly solo: boolean }) {
 	const { result, refresh } = usePanelQuery<{
 		devices: readonly {
 			id: string;
@@ -290,11 +295,19 @@ function Devices() {
 			keys: readonly KeyRecord[];
 		}[];
 	}>("/api/auth/devices");
-	const commands = `signet login --url ${location.origin}\nsignet connect <harness>`;
+	const commands = solo
+		? `signet setup --join ${location.origin}\nsignet connect <harness>`
+		: `signet login --url ${location.origin}\nsignet connect <harness>`;
 	return (
 		<div className="flex flex-col gap-6">
 			<div className="flex flex-col gap-3 rounded-lg border p-4">
-				<h2 className="m-0 text-body font-medium">Connect a harness</h2>
+				<h2 className="m-0 text-body font-medium">{solo ? "Use Signet on another device" : "Connect a harness"}</h2>
+				{solo && (
+					<p className="m-0 text-small text-muted-foreground">
+						Other devices sign in as you. Run these on the other device, then approve the sign-in here or with your
+						password. Revoke a lost device below.
+					</p>
+				)}
 				<pre className="m-0 overflow-x-auto text-small">{commands}</pre>
 				<Button
 					variant="outline"

@@ -26,6 +26,7 @@ import { usePanelQuery } from "@/lib/use-panel-query";
 import { useAgentContext } from "@/lib/agent-context";
 
 export const ORGANIZATION_NAV = [
+	{ id: "invite", label: "Invite people", group: "Your Signet" },
 	{ id: "teams", label: "My teams", group: "Teams" },
 	{ id: "users", label: "Users", group: "Organization" },
 	{ id: "org-teams", label: "Teams", group: "Organization" },
@@ -82,12 +83,13 @@ export function OrganizationSection({ section }: { section: OrganizationSectionI
 	const allowed =
 		section === "teams" ||
 		section === "classifications" ||
+		(section === "invite" && admin) ||
 		(section === "access" || section === "audit" ? admin || whoami.user.compliance : admin);
 	if (!allowed)
 		return <Panel result={{ data: null, error: "Requires the admin role.", status: 403 }}>{() => null}</Panel>;
 	const permissions = session.kind === "signed-in" ? (session.permissions ?? []) : [];
 	if (section === "roles") return <RolesMatrix />;
-	if (section === "users") return <UsersSection />;
+	if (section === "users" || section === "invite") return <UsersSection />;
 	if (section === "teams" || section === "org-teams")
 		return (
 			<TeamsSection

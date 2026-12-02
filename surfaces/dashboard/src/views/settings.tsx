@@ -112,7 +112,12 @@ export function SettingsView() {
 	const isAdmin = useCan("admin");
 	const whoami = useWhoami();
 	const organizationNav = ORGANIZATION_NAV.filter((item) =>
-		organizationSections(Boolean(whoami), whoami?.user.role ?? "", whoami?.user.compliance ?? false).includes(item.id),
+		organizationSections(
+			Boolean(whoami),
+			whoami?.user.role ?? "",
+			whoami?.user.compliance ?? false,
+			whoami?.organization.solo ?? false,
+		).includes(item.id),
 	);
 	const orgCurrent = ORGANIZATION_NAV.find((item) => item.id === section);
 	const current = NAV.find((n) => n.id === section);
@@ -163,9 +168,11 @@ export function SettingsView() {
 								</section>
 							);
 						})}
-						{(["Teams", "Organization", "Compliance"] as const).map((group) => {
+						{(["Your Signet", "Teams", "Organization", "Compliance"] as const).map((group) => {
 							const items = organizationNav.filter(
-								(item) => item.group === group && item.label.toLowerCase().includes(search),
+								(item) =>
+									(whoami?.organization.solo ? "Your Signet" : item.group) === group &&
+									item.label.toLowerCase().includes(search),
 							);
 							return items.length ? (
 								<section className="settings-nav-group" key={group} aria-label={group}>
