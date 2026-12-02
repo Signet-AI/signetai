@@ -135,10 +135,10 @@ if (!process.env.SIGNET_UPGRADE_UI_TEST_CHILD) {
 			expect(element.textContent).toContain("Organization");
 			expect(element.textContent).toContain("Administrator · explicit target only");
 			expect(element.textContent).not.toContain("Every active user");
-			const card = element.querySelector('article[aria-label="Original (imported)"]');
-			expect(card).not.toBeNull();
-			expect(card?.textContent).toContain("OwnerOrganization");
-			expect(card?.textContent).toContain("Write accessAdministrator · explicit target only");
+			const row = element.querySelector('button[aria-label="Manage Original (imported)"]')?.closest("li");
+			expect(row).not.toBeNull();
+			expect(row?.textContent).toContain("Owner Organization");
+			expect(row?.textContent).toContain("Administrator · explicit target only");
 		} finally {
 			await act(async () => root.unmount());
 			element.remove();
@@ -181,8 +181,8 @@ if (!process.env.SIGNET_UPGRADE_UI_TEST_CHILD) {
 				[...element.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Confirm upgrade")
 					?.disabled,
 			).toBe(true);
-			const checkbox = element.querySelector<HTMLInputElement>('input[type="checkbox"]');
-			await act(async () => checkbox?.click());
+			const reviewed = element.querySelector<HTMLButtonElement>('button[role="switch"]');
+			await act(async () => reviewed?.click());
 			await click("Confirm upgrade");
 			expect(requests).toContainEqual({
 				path: "/api/org/upgrade/job-upgrade/confirm",

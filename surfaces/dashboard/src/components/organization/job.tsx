@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
+import { StatusLabel, type StatusTone } from "@/components/dashboard/heading";
+import { Button } from "@/components/ui/button";
 import { getJSONResult } from "@/lib/api";
 import { type OrganizationJob, terminalJob } from "@/lib/organization";
-import { Action, Message, OrganizationBlock } from "./controls";
+
+const LABELS: Readonly<Record<OrganizationJob["status"], { readonly text: string; readonly tone: StatusTone }>> = {
+	complete: { text: "Completed", tone: "ok" },
+	pending: { text: "Queued", tone: "neutral" },
+	running: { text: "In progress…", tone: "neutral" },
+	failed: { text: "Failed", tone: "error" },
+	cancelled: { text: "Cancelled", tone: "warn" },
+};
 
 export function TrackedJob({ id, onComplete }: { id: string; onComplete?: () => void }) {
 	const [job, setJob] = useState<OrganizationJob | null>(null);
@@ -36,28 +45,29 @@ export function TrackedJob({ id, onComplete }: { id: string; onComplete?: () => 
 			if (timer) clearTimeout(timer);
 		};
 	}, [id, attempt, onComplete]);
+	const label = job ? LABELS[job.status] : { text: "Checking progress…", tone: "neutral" as const };
+	const message = error ?? job?.error ?? null;
 	return (
-		<OrganizationBlock title="Tracked job">
-			<p role="status" data-job-status={job?.status ?? "checking"}>
-				{job
-					? job.status === "complete"
-						? "Completed"
-						: job.status === "pending"
-							? "Queued"
-							: job.status === "running"
-								? "In progress…"
-								: job.status === "failed"
-									? "Failed"
-									: "Cancelled"
-					: "Checking progress…"}
-			</p>
-			<p className="m-0 break-all text-xs text-muted-foreground">Job reference: {id}</p>
-			<Message error={error ?? job?.error ?? null} />
-			{error && (
-				<Action secondary onClick={() => setAttempt((value) => value + 1)}>
-					Retry job status
-				</Action>
+		<section aria-label="Tracked job" className="settings-reveal">
+			<div className="flex items-center justify-between gap-3">
+				<p className="m-0 text-body font-medium text-[var(--home-title)]">Tracked job</p>
+				<p role="status" data-job-status={job?.status ?? "checking"} className="m-0">
+					<StatusLabel tone={label.tone}>{label.text}</StatusLabel>
+				</p>
+			</div>
+			<p className="m-0 break-all font-mono text-[11px] text-[var(--home-meta)]">Job reference: {id}</p>
+			{message && (
+				<p role="alert" className="m-0 text-small text-destructive">
+					{message}
+				</p>
 			)}
-		</OrganizationBlock>
+			{error && (
+				<div>
+					<Button variant="outline" size="compact" onClick={() => setAttempt((value) => value + 1)}>
+						Retry job status
+					</Button>
+				</div>
+			)}
+		</section>
 	);
 }

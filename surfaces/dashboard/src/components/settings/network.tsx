@@ -1,10 +1,11 @@
+import type { ReactNode } from "react";
 import { ConfigFields } from "./config-fields";
 import { useAgentConfig } from "@/lib/agent-config";
 import { api } from "@/lib/api";
 import { useAsync } from "@/lib/use-async";
 
 import { SettingRow, SettingValue, SettingsGroup } from "./controls";
-export function NetworkSection() {
+export function NetworkSection({ sync }: { readonly sync?: ReactNode }) {
 	const status = useAsync(() => api.getStatus(), { key: "status" }).data;
 	const store = useAgentConfig();
 	return (
@@ -20,25 +21,27 @@ export function NetworkSection() {
 					<SettingValue value={status?.networkMode ?? "local"} />
 				</SettingRow>
 			</SettingsGroup>
-			<SettingsGroup title="Sync">
-				<ConfigFields
-					store={store}
-					fields={[
-						{
-							kind: "toggle",
-							path: ["git", "enabled"],
-							title: "Cloud sync",
-							desc: "Encrypted backup of memories, ontology, and skills.",
-						},
-						{
-							kind: "toggle",
-							path: ["git", "autoCommit"],
-							title: "Auto-commit changes",
-							desc: "Debounced git commits on workspace file changes.",
-						},
-					]}
-				/>
-			</SettingsGroup>
+			{sync ?? (
+				<SettingsGroup title="Sync">
+					<ConfigFields
+						store={store}
+						fields={[
+							{
+								kind: "toggle",
+								path: ["git", "enabled"],
+								title: "Cloud sync",
+								desc: "Encrypted backup of memories, ontology, and skills.",
+							},
+							{
+								kind: "toggle",
+								path: ["git", "autoCommit"],
+								title: "Auto-commit changes",
+								desc: "Debounced git commits on workspace file changes.",
+							},
+						]}
+					/>
+				</SettingsGroup>
+			)}
 		</div>
 	);
 }

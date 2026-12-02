@@ -1,0 +1,300 @@
+import { spawnSync } from "node:child_process";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import { act, type ReactNode } from "react";
+import { installDashboardDomGlobals } from "@/test/dom-globals";
+
+if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
+	test("organization settings browser fixture", () => {
+		const child = spawnSync(process.execPath, ["test", import.meta.filename], {
+			env: { ...process.env, SIGNET_SETTINGS_ORG_TEST_CHILD: "1", TZ: "UTC" },
+			encoding: "utf8",
+			timeout: 30_000,
+		});
+		expect(child.status, child.stdout + child.stderr).toBe(0);
+	}, 35_000);
+} else {
+	const dom = new Window({ url: "http://localhost/" });
+	const originalFetch = globalThis.fetch;
+	const posts: FormData[] = [];
+	let createRoot: typeof import("react-dom/client").createRoot;
+	let mounted: { unmount: () => void; element: HTMLElement } | null = null;
+	let restore = () => {};
+	beforeAll(async () => {
+		restore = installDashboardDomGlobals(dom);
+		Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+		for (const key of Object.getOwnPropertyNames(dom))
+			if (!(key in globalThis)) Reflect.set(globalThis, key, Reflect.get(dom, key));
+		({ createRoot } = await import("react-dom/client"));
+		globalThis.fetch = async (input, init) => {
+			const path = String(input);
+			if (path === "/api/auth/whoami") return Response.json({ mode: "local", effectiveAccess: true });
+			if (path === "/api/classifications") return Response.json([]);
+			if (path.startsWith("/api/agents")) return Response.json({ agents: [] });
+			if (path.startsWith("/api/sources/import?")) {
+				if (!(init?.body instanceof FormData)) throw new Error("Missing import form");
+				posts.push(init.body);
+				return Response.json(
+					{ imported: 1, failed: 0, files: [{ status: "imported", sourceId: "copied-evidence" }] },
+					{ status: 201 },
+				);
+			}
+			throw new Error(`Unexpected request ${path}`);
+		};
+	});
+	afterEach(async () => {
+		const current = mounted;
+		mounted = null;
+		if (current) {
+			await act(async () => current.unmount());
+			current.element.remove();
+		}
+	});
+	afterAll(() => {
+		globalThis.fetch = originalFetch;
+		restore();
+		dom.close();
+	});
+	const render = async (node: ReactNode) => {
+		const element = document.createElement("div");
+		document.body.append(element);
+		const root = createRoot(element);
+		mounted = { unmount: () => root.unmount(), element };
+		await act(async () => root.render(node));
+		return element;
+	};
+	const page = () => document.body.textContent ?? "";
+	const button = (text: string) =>
+		[...document.body.querySelectorAll("button")].find((item) => item.textContent?.trim() === text);
+
+	test("shared-agent keys use access presets and stay browser-only on desktop", async () => {
+		const { SharedKeyDialog } = await import("./api-keys");
+		Object.defineProperty(window, "signetDesktop", { configurable: true, value: { openExternal: async () => {} } });
+		await render(<SharedKeyDialog open onClose={() => {}} agents={[]} permissions={["recall", "remember"]} />);
+		expect(page()).toContain("Create keys from the browser dashboard or the CLI");
+		expect(button("Issue key")).toBeUndefined();
+		await act(async () => mounted?.unmount());
+		mounted = null;
+		Object.defineProperty(window, "signetDesktop", { configurable: true, value: undefined });
+		await render(<SharedKeyDialog open onClose={() => {}} agents={[]} permissions={["recall", "remember"]} />);
+		expect(button("Issue key")).toBeDefined();
+		const options = [...document.body.querySelectorAll("#shared-key-access option")].map(
+			(option) => option.textContent,
+		);
+		expect(options).toEqual(["Read only", "Read and write memories"]);
+		expect(document.body.querySelector('input[type="checkbox"]')).toBeNull();
+	});
+
+	test("an empty team directory explains the team-owner path", async () => {
+		const { TeamDirectory } = await import("./teams");
+		const element = await render(<TeamDirectory groups={[]} onSelect={() => {}} />);
+		expect(element.textContent).toContain("Create a team, add members, then create a team agent");
+		expect(element.textContent).toContain("organization administrator");
+		expect(element.querySelector("table")).toBeNull();
+	});
+
+	test("a populated team directory is one row per team that opens the team", async () => {
+		const { TeamDirectory } = await import("./teams");
+		const opened: string[] = [];
+		const element = await render(
+			<TeamDirectory
+				groups={[{ id: "eng", name: "Engineering", description: "Product development", managed_by: "signet" }]}
+				onSelect={(id) => opened.push(id)}
+			/>,
+		);
+		expect(element.textContent).toContain("Engineering");
+		expect(element.textContent).not.toContain("Create a team, add members");
+		await act(async () => element.querySelector<HTMLButtonElement>('button[aria-label="Open Engineering"]')?.click());
+		expect(opened).toEqual(["eng"]);
+	});
+
+	test("team owners can create a team agent while ordinary members cannot", async () => {
+		const { TeamContent } = await import("./teams");
+		const group = { id: "eng", name: "Engineering", description: null, managed_by: "signet" as const, members: [] };
+		const view = (canManage: boolean) => (
+			<TeamContent
+				group={group}
+				agents={[]}
+				classifications={[]}
+				canManage={canManage}
+				admin={false}
+				permissions={["remember", "recall"]}
+				refresh={() => {}}
+			/>
+		);
+		await render(view(true));
+		expect(button("Create team agent")).toBeDefined();
+		await act(async () => button("Create team agent")?.click());
+		expect(document.body.querySelector("#team-agent-name")).not.toBeNull();
+		await act(async () => mounted?.unmount());
+		mounted = null;
+		await render(view(false));
+		expect(button("Create team agent")).toBeUndefined();
+	});
+
+	test("people rows use one actions menu and never repeat a matching handle", async () => {
+		const { UsersContent } = await import("./people");
+		for (const email of [null, "bob@example.com"]) {
+			const element = await render(
+				<UsersContent
+					users={[
+						{
+							id: "usr_bob",
+							username: "bob",
+							displayName: "bob",
+							email,
+							role: "member",
+							compliance: false,
+							status: "active",
+						},
+					]}
+					refresh={() => {}}
+				/>,
+			);
+			expect(element.querySelector('button[aria-label="Actions for bob"]')).not.toBeNull();
+			expect(element.querySelector(".settings-item-title")?.textContent).toBe("bob");
+			expect(element.querySelector(".settings-item-meta")?.textContent ?? null).toBe(email);
+			expect(element.textContent).toContain("Member");
+			await act(async () => mounted?.unmount());
+			mounted = null;
+		}
+	});
+
+	test("effective access explains every act-as grant in plain language", async () => {
+		const { AccessContent } = await import("./oversight");
+		const element = await render(
+			<AccessContent
+				access={{
+					user: {
+						id: "usr_alice",
+						username: "alice",
+						displayName: "Alice",
+						email: null,
+						role: "member",
+						compliance: false,
+						status: "active",
+					},
+					role: "member",
+					permissions: ["recall"],
+					groups: ["grp_eng"],
+					actAs: [
+						{ agentId: "agent_eng", kind: "team", why: "group membership" },
+						{ agentId: "default", kind: "organization", why: "active user" },
+						{ agentId: "personal", kind: "personal", why: "personal owner" },
+						{ agentId: "admin-team", kind: "team", why: "administrator" },
+					],
+					readableClassifications: [],
+				}}
+				groups={[{ id: "grp_eng", name: "Engineering", description: null, managed_by: "signet" }]}
+				agents={[
+					{
+						id: "agent_eng",
+						name: "Engineering assistant",
+						kind: "team",
+						ownerUserId: null,
+						ownerGroupId: "grp_eng",
+						archivedAt: null,
+						canActAs: true,
+					},
+				]}
+			/>,
+		);
+		const text = element.textContent ?? "";
+		expect(text).toContain("Engineering assistant");
+		expect(text).toContain("Engineering");
+		expect(text).toContain("Member of team Engineering");
+		expect(text).toContain("Every active user can act as the organization agent");
+		expect(text).toContain("Owns this personal agent");
+		expect(text).toContain("Administrator");
+		expect(text).toContain("No classifications you can see.");
+	});
+
+	test("offboarding impact and the role matrix use plain labels and no inputs", async () => {
+		const { OffboardingImpact, RolesMatrix } = await import("./people");
+		const impact = await render(
+			<OffboardingImpact
+				plan={{
+					userId: "usr_bob",
+					mode: "keep",
+					transferTo: null,
+					counts: { memories: 2, transcripts: 1, keys: 3, sessions: 4 },
+				}}
+			/>,
+		);
+		for (const label of ["Memories", "Transcripts", "API keys", "Active sessions"])
+			expect(impact.textContent).toContain(label);
+		expect(impact.textContent).not.toContain("userId");
+		await act(async () => mounted?.unmount());
+		mounted = null;
+		const matrix = await render(<RolesMatrix />);
+		expect(matrix.textContent).toContain("Compliance adds");
+		expect(matrix.textContent).toContain("Classify");
+		expect(matrix.querySelector("input")).toBeNull();
+	});
+
+	test("the server task policy is readable but has no dashboard mutation controls", async () => {
+		const { RemoteHostFeaturesContent } = await import("./oversight");
+		const element = await render(
+			<RemoteHostFeaturesContent
+				features={[
+					{ name: "git.sync", allowed: true },
+					{ name: "plugins.manage", allowed: false },
+				]}
+			/>,
+		);
+		const text = element.textContent ?? "";
+		expect(text).toContain("git.sync");
+		expect(text).toContain("Allowed remotely");
+		expect(text).toContain("plugins.manage");
+		expect(text).toContain("Server only");
+		expect(text).toContain("Changed on the server");
+		expect(element.querySelector("button, input, form, select")).toBeNull();
+	});
+
+	test("session lengths are human durations and keep an unusual saved value", async () => {
+		const { durationOptions, humanDuration, SESSION_DURATIONS } = await import("./security");
+		expect(humanDuration(604_800)).toBe("1 week");
+		expect(humanDuration(43_200)).toBe("12 hours");
+		expect(humanDuration(31_536_000)).toBe("1 year");
+		const options = durationOptions(SESSION_DURATIONS, 5400);
+		expect(options.find((option) => option.value === "5400")?.label).toBe("90 minutes");
+		expect(options.every((option) => !/seconds/.test(option.label))).toBe(true);
+	});
+
+	test("personal memory copy previews locally and uploads only the selected evidence", async () => {
+		const { PersonalMemoryCopyDialog } = await import("./data");
+		await render(<PersonalMemoryCopyDialog agentId="personal-alice" onClose={() => {}} />);
+		const input = document.body.querySelector('input[type="file"]');
+		expect(input).not.toBeNull();
+		const exportText = [
+			{ id: "one", agent_id: "local-agent", content: "Share only this", who: "Alice" },
+			{ id: "two", agent_id: "local-agent", content: "Never share this" },
+		]
+			.map((row) => JSON.stringify(row))
+			.join("\n");
+		Object.defineProperty(input, "files", { configurable: true, value: [new File([exportText], "memories.jsonl")] });
+		await act(async () => {
+			input?.dispatchEvent(new dom.Event("change", { bubbles: true }));
+		});
+		await act(async () => {
+			await Bun.sleep(10);
+		});
+		expect(posts).toHaveLength(0);
+		const toggle = document.body.querySelector<HTMLButtonElement>('button[role="switch"]');
+		expect(toggle).not.toBeNull();
+		await act(async () => toggle?.click());
+		await act(async () => button("Preview selected copy")?.click());
+		expect(posts).toHaveLength(0);
+		expect(page()).toContain("Dry run");
+		expect(page()).toContain("Share only this");
+		await act(async () => button("Copy selected memories")?.click());
+		expect(posts).toHaveLength(1);
+		const file = posts[0]?.get("files");
+		if (!(file instanceof File)) throw new Error("No evidence file");
+		const evidence = await file.text();
+		expect(evidence).toContain('"who":"Alice"');
+		expect(evidence).toContain('"id":"one"');
+		expect(evidence).not.toContain("Never share this");
+		expect(page()).toContain("Evidence copied");
+	});
+}

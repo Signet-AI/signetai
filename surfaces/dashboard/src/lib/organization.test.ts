@@ -1,18 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import {
-	classificationImpact,
-	offboardingRequest,
-	organizationSections,
-	rolePermissions,
-	terminalJob,
-} from "./organization";
+import { classificationImpact, offboardingRequest, rolePermissions, terminalJob } from "./organization";
 
 describe("organization controls", () => {
-	test("local mode never exposes organization sections", () => {
-		expect(organizationSections(false, "admin", true)).toEqual([]);
-		expect(organizationSections(true, "member", false)).toEqual(["teams"]);
-		expect(organizationSections(true, "readonly", true)).toContain("classifications");
-	});
 	test("offboarding requires the exact displayed name and a preview", () => {
 		const plan = { userId: "usr_bob", mode: "transfer", transferTo: "usr_alice", counts: { memories: 2 } } as const;
 		expect(offboardingRequest(plan, "Bob", "bob")).toBeNull();

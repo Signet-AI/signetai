@@ -1,0 +1,664 @@
+import { useState } from "react";
+import { Popover as PopoverPrimitive } from "radix-ui";
+import { Check, InfoIcon, Plus } from "@/components/mingcute-icons";
+import { StatusLabel } from "@/components/dashboard/heading";
+import { TrackedJob } from "@/components/organization/job";
+import { GroupLabel, SettingsGroup } from "@/components/settings/controls";
+import { DialogActions, FormDialog } from "@/components/settings/form-dialog";
+import {
+	ErrorLine,
+	Initials,
+	ItemCell,
+	SettingsHeader,
+	SettingsItem,
+	SettingsRows,
+	SettingsToolbar,
+	relativeTime,
+} from "@/components/settings/rows";
+import { Button } from "@/components/ui/button";
+import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Field, Input, NativeSelect, SearchField } from "@/components/ui/field";
+import { getDesktopBridge } from "@/lib/desktop";
+import {
+	ORGANIZATION_PERMISSIONS,
+	ORGANIZATION_ROLES,
+	type OffboardingPlan,
+	type OrganizationGroup,
+	type OrganizationUser,
+	type OrganizationUserRow,
+	offboardingRequest,
+	organizationUser,
+	rolePermissions,
+} from "@/lib/organization";
+import { usePanelQuery } from "@/lib/use-panel-query";
+import { roleLabel } from "./account";
+import { OrgQuery, SecretReveal, sendJSON } from "./shared";
+
+const PERMISSION_LABELS: Readonly<Record<string, string>> = {
+	remember: "Remember",
+	recall: "Recall",
+	modify: "Modify",
+	forget: "Forget",
+	recover: "Recover",
+	documents: "Documents",
+	connectors: "Connectors",
+	diagnostics: "Diagnostics",
+	analytics: "Analytics",
+	admin: "Administer",
+	audit: "Audit",
+	classify: "Classify",
+};
+export function permissionLabel(permission: string): string {
+	return PERMISSION_LABELS[permission] ?? permission;
+}
+
+export function RolesMatrix() {
+	return (
+		<div className="flex flex-col gap-2">
+			<p className="m-0 text-small font-medium text-[var(--home-title)]">Built-in roles</p>
+			<table className="w-full text-left text-small">
+				<thead>
+					<tr className="border-b">
+						<th scope="col" className="py-1.5 pr-3 font-medium text-[var(--home-secondary)]">
+							Permission
+						</th>
+						{ORGANIZATION_ROLES.map((role) => (
+							<th key={role} scope="col" className="px-1.5 py-1.5 text-center font-medium text-[var(--home-secondary)]">
+								{roleLabel(role)}
+							</th>
+						))}
+					</tr>
+				</thead>
+				<tbody>
+					{ORGANIZATION_PERMISSIONS.map((permission) => (
+						<tr key={permission} className="h-7 border-b last:border-0">
+							<th scope="row" className="pr-3 font-normal text-[var(--home-body)]">
+								{permissionLabel(permission)}
+							</th>
+							{ORGANIZATION_ROLES.map((role) => (
+								<td key={role} className="text-center">
+									{rolePermissions(role).includes(permission) ? (
+										<Check className="inline size-3.5" aria-label="Granted" />
+									) : (
+										<span className="sr-only">Not granted</span>
+									)}
+								</td>
+							))}
+						</tr>
+					))}
+				</tbody>
+			</table>
+			<p className="m-0 settings-row-description">
+				Read-only. Compliance adds classify and audit; it never grants access to content outside an audience.
+			</p>
+		</div>
+	);
+}
+
+function RolesPopover() {
+	return (
+		<PopoverPrimitive.Root>
+			<PopoverPrimitive.Trigger asChild>
+				<Button variant="ghost" size="compact" aria-label="Roles and permissions">
+					<InfoIcon aria-hidden="true" /> Roles
+				</Button>
+			</PopoverPrimitive.Trigger>
+			<PopoverPrimitive.Portal>
+				<PopoverPrimitive.Content
+					align="end"
+					sideOffset={6}
+					className="z-50 w-[420px] max-w-[calc(100vw-24px)] rounded-[12px] border bg-popover p-4 text-popover-foreground shadow-lg"
+				>
+					<RolesMatrix />
+				</PopoverPrimitive.Content>
+			</PopoverPrimitive.Portal>
+		</PopoverPrimitive.Root>
+	);
+}
+
+interface InviteRow {
+	readonly id: string;
+	readonly email: string | null;
+	readonly role: string;
+	readonly created_at: string;
+	readonly expires_at: string;
+	readonly used_at: string | null;
+}
+
+function expiresIn(value: string): string {
+	const days = Math.ceil((new Date(value).getTime() - Date.now()) / 86_400_000);
+	return days <= 1 ? "Expires within a day" : `Expires in ${days} days`;
+}
+
+export function InviteDialog({
+	open,
+	onClose,
+	onInvited,
+}: {
+	readonly open: boolean;
+	readonly onClose: () => void;
+	readonly onInvited?: () => void;
+}) {
+	const [email, setEmail] = useState("");
+	const [role, setRole] = useState("member");
+	const [invite, setInvite] = useState<string | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+	const close = () => {
+		setInvite(null);
+		setEmail("");
+		setError(null);
+		onClose();
+	};
+	const create = async () => {
+		setBusy(true);
+		setError(null);
+		const result = await sendJSON<{ inviteUrl: string }>("/api/org/invites", "POST", {
+			email: email || undefined,
+			role,
+			groupIds: [],
+		});
+		setBusy(false);
+		setError(result.error);
+		setInvite(result.data?.inviteUrl ?? null);
+		if (result.data) onInvited?.();
+	};
+	const desktop = Boolean(getDesktopBridge());
+	return (
+		<FormDialog
+			open={open}
+			title="Invite people"
+			onClose={close}
+			busy={busy}
+			onSubmit={() => void create()}
+			footer={
+				invite || desktop ? (
+					<DialogActions cancel="Done" onCancel={close} />
+				) : (
+					<DialogActions onCancel={close} busy={busy} submit={busy ? "Creating…" : "Create invitation"} />
+				)
+			}
+		>
+			{desktop ? (
+				<p className="m-0 settings-row-description">Create invitations from the browser dashboard or the CLI</p>
+			) : invite ? (
+				<SecretReveal
+					title="This invitation is shown once. Copy it now."
+					value={invite}
+					label="Invitation link"
+					note="Send it to the person you're inviting. It expires in 7 days and works once."
+				/>
+			) : (
+				<>
+					<Field label="Email" htmlFor="invite-email" hint="Optional. Only this address can accept it.">
+						<Input
+							id="invite-email"
+							type="email"
+							value={email}
+							autoFocus
+							onChange={(event) => setEmail(event.target.value)}
+						/>
+					</Field>
+					<Field label="Role" htmlFor="invite-role">
+						<NativeSelect id="invite-role" value={role} onChange={(event) => setRole(event.target.value)}>
+							{ORGANIZATION_ROLES.map((value) => (
+								<option key={value} value={value}>
+									{roleLabel(value)}
+								</option>
+							))}
+						</NativeSelect>
+					</Field>
+				</>
+			)}
+			<ErrorLine error={error} />
+		</FormDialog>
+	);
+}
+
+export function PeoplePage({ title, description }: { readonly title: string; readonly description: string }) {
+	const [q, setQ] = useState("");
+	const [status, setStatus] = useState("");
+	const [role, setRole] = useState("");
+	const [group, setGroup] = useState("");
+	const [inviting, setInviting] = useState(false);
+	const [generation, setGeneration] = useState(0);
+	const groups = usePanelQuery<{ groups: readonly OrganizationGroup[] }>("/api/org/groups");
+	const query = new URLSearchParams();
+	for (const [key, value] of Object.entries({ q, status, role, group })) if (value) query.set(key, value);
+	return (
+		<>
+			<SettingsHeader title={title} description={description} action={<RolesPopover />} />
+			<SettingsToolbar
+				end={
+					<Button size="compact" onClick={() => setInviting(true)}>
+						<Plus aria-hidden="true" /> Invite people
+					</Button>
+				}
+			>
+				<SearchField
+					aria-label="Search people"
+					placeholder="Search people"
+					value={q}
+					onChange={(event) => setQ(event.target.value)}
+				/>
+				<NativeSelect aria-label="Role" value={role} onChange={(event) => setRole(event.target.value)}>
+					<option value="">All roles</option>
+					{ORGANIZATION_ROLES.map((value) => (
+						<option key={value} value={value}>
+							{roleLabel(value)}
+						</option>
+					))}
+				</NativeSelect>
+				<NativeSelect aria-label="Status" value={status} onChange={(event) => setStatus(event.target.value)}>
+					<option value="">All statuses</option>
+					<option value="active">Active</option>
+					<option value="deactivated">Deactivated</option>
+				</NativeSelect>
+				<NativeSelect aria-label="Team" value={group} onChange={(event) => setGroup(event.target.value)}>
+					<option value="">All teams</option>
+					{groups.result?.data?.groups.map((team) => (
+						<option key={team.id} value={team.id}>
+							{team.name}
+						</option>
+					))}
+				</NativeSelect>
+			</SettingsToolbar>
+			<SettingsGroup aria-label="People">
+				<OrgQuery<{ users: readonly OrganizationUserRow[] }>
+					path={`/api/org/users?${query}`}
+					empty={(data) => data.users.length === 0}
+					emptyMessage="No people match these filters."
+				>
+					{(data, refresh) => <UsersContent users={data.users.map(organizationUser)} refresh={refresh} />}
+				</OrgQuery>
+			</SettingsGroup>
+			<PendingInvites key={generation} />
+			<InviteDialog open={inviting} onClose={() => setInviting(false)} onInvited={() => setGeneration((n) => n + 1)} />
+		</>
+	);
+}
+
+function PendingInvites() {
+	const { result, refresh } = usePanelQuery<{ invites: readonly InviteRow[] }>("/api/org/invites");
+	const [revoking, setRevoking] = useState<InviteRow | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const now = new Date().toISOString();
+	const pending = (result?.data?.invites ?? []).filter((invite) => !invite.used_at && invite.expires_at > now);
+	if (!result?.data || pending.length === 0) return null;
+	return (
+		<SettingsGroup aria-label="Pending invitations">
+			<GroupLabel suffix={`· ${pending.length}`}>Pending invitations</GroupLabel>
+			<SettingsRows label="Pending invitations">
+				{pending.map((invite) => (
+					<SettingsItem
+						key={invite.id}
+						leading={<Initials name={invite.email ?? "?"} />}
+						title={invite.email ?? "Anyone with the link"}
+						meta={`${roleLabel(invite.role)} · ${expiresIn(invite.expires_at)}`}
+						actions={
+							<Button variant="outline" size="compact" onClick={() => setRevoking(invite)}>
+								Revoke
+							</Button>
+						}
+					/>
+				))}
+			</SettingsRows>
+			<ErrorLine error={error} />
+			<ConfirmationDialog
+				open={revoking !== null}
+				onOpenChange={(open) => {
+					if (!open) setRevoking(null);
+				}}
+				title="Revoke this invitation?"
+				description="The link stops working immediately."
+				actions={
+					<>
+						<Button variant="outline" onClick={() => setRevoking(null)}>
+							Cancel
+						</Button>
+						<Button
+							variant="destructive"
+							onClick={() => {
+								const target = revoking;
+								setRevoking(null);
+								if (target)
+									void sendJSON(`/api/org/invites/${encodeURIComponent(target.id)}`, "DELETE").then((response) => {
+										setError(response.error);
+										refresh();
+									});
+							}}
+						>
+							Revoke invitation
+						</Button>
+					</>
+				}
+			/>
+		</SettingsGroup>
+	);
+}
+
+function userContact(user: OrganizationUser): string {
+	return [user.username.toLowerCase() === user.displayName.toLowerCase() ? null : user.username, user.email]
+		.filter(Boolean)
+		.join(" · ");
+}
+
+export function UsersContent({ users, refresh }: { users: readonly OrganizationUser[]; refresh: () => void }) {
+	const [offboarding, setOffboarding] = useState<OrganizationUser | null>(null);
+	const [roleUser, setRoleUser] = useState<OrganizationUser | null>(null);
+	const [nextRole, setNextRole] = useState("member");
+	const [error, setError] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+	const update = async (user: OrganizationUser, newRole?: string) => {
+		setBusy(true);
+		const result = await sendJSON(
+			`/api/org/users/${encodeURIComponent(user.id)}${newRole ? "" : "/reactivate"}`,
+			newRole ? "PATCH" : "POST",
+			newRole ? { role: newRole } : {},
+		);
+		setBusy(false);
+		setError(result.error);
+		if (result.data) {
+			setRoleUser(null);
+			refresh();
+		}
+	};
+	return (
+		<>
+			<ErrorLine error={error} />
+			<SettingsRows label="People">
+				{users.map((user) => (
+					<SettingsItem
+						key={user.id}
+						leading={<Initials name={user.displayName} />}
+						title={user.displayName}
+						meta={userContact(user) || undefined}
+						cells={
+							<>
+								<ItemCell width={150}>
+									{roleLabel(user.role)}
+									{user.compliance ? " · Compliance" : ""}
+								</ItemCell>
+								<ItemCell width={120} optional>
+									{user.status !== "active" ? (
+										<StatusLabel tone="neutral">Deactivated</StatusLabel>
+									) : user.lastActiveAt ? (
+										`Active ${relativeTime(user.lastActiveAt)}`
+									) : (
+										"Not active yet"
+									)}
+								</ItemCell>
+							</>
+						}
+						actions={
+							<DropdownMenu>
+								<DropdownMenuTrigger asChild>
+									<Button variant="ghost" size="compact" aria-label={`Actions for ${user.displayName}`} disabled={busy}>
+										⋯
+									</Button>
+								</DropdownMenuTrigger>
+								<DropdownMenuContent align="end">
+									<DropdownMenuItem
+										onSelect={() => {
+											setRoleUser(user);
+											setNextRole(user.role);
+										}}
+									>
+										Change role…
+									</DropdownMenuItem>
+									{user.status === "active" ? (
+										<DropdownMenuItem variant="destructive" onSelect={() => setOffboarding(user)}>
+											Offboard…
+										</DropdownMenuItem>
+									) : (
+										<DropdownMenuItem onSelect={() => void update(user)}>Reactivate</DropdownMenuItem>
+									)}
+								</DropdownMenuContent>
+							</DropdownMenu>
+						}
+					/>
+				))}
+			</SettingsRows>
+			<FormDialog
+				open={roleUser !== null}
+				title={`Change ${roleUser?.displayName ?? "user"}'s role`}
+				onClose={() => setRoleUser(null)}
+				busy={busy}
+				onSubmit={() => {
+					if (roleUser) void update(roleUser, nextRole);
+				}}
+				footer={
+					<DialogActions
+						onCancel={() => setRoleUser(null)}
+						busy={busy}
+						disabled={nextRole === roleUser?.role}
+						submit="Confirm role change"
+					/>
+				}
+			>
+				<Field label="New role" htmlFor="change-role">
+					<NativeSelect id="change-role" value={nextRole} onChange={(event) => setNextRole(event.target.value)}>
+						{ORGANIZATION_ROLES.map((value) => (
+							<option key={value} value={value}>
+								{roleLabel(value)}
+							</option>
+						))}
+					</NativeSelect>
+				</Field>
+				<p className="m-0 settings-row-description">
+					Change from {roleLabel(roleUser?.role ?? "")} to {roleLabel(nextRole)}. This changes their organization
+					permissions.
+				</p>
+			</FormDialog>
+			{offboarding && (
+				<OffboardingDialog
+					user={offboarding}
+					users={users}
+					onClose={() => {
+						setOffboarding(null);
+						refresh();
+					}}
+				/>
+			)}
+		</>
+	);
+}
+
+const IMPACT_LABELS: Readonly<Record<string, string>> = {
+	memories: "Memories",
+	transcripts: "Transcripts",
+	keys: "API keys",
+	apiKeys: "API keys",
+	sessions: "Active sessions",
+	artifacts: "Source files",
+	documents: "Documents",
+	claims: "Derived claims",
+};
+
+export function OffboardingImpact({ plan }: { plan: OffboardingPlan }) {
+	return (
+		<dl className="m-0 flex flex-col">
+			{Object.entries(plan.counts).map(([kind, count]) => (
+				<div key={kind} className="flex h-9 items-center justify-between border-b text-small last:border-0">
+					<dt className="text-[var(--home-secondary)]">{IMPACT_LABELS[kind] ?? kind}</dt>
+					<dd className="m-0 tabular-nums text-[var(--home-title)]">{count.toLocaleString()}</dd>
+				</div>
+			))}
+		</dl>
+	);
+}
+
+function OffboardingDialog({
+	user,
+	users,
+	onClose,
+}: {
+	user: OrganizationUser;
+	users: readonly OrganizationUser[];
+	onClose: () => void;
+}) {
+	const [step, setStep] = useState(1);
+	const [mode, setMode] = useState("keep");
+	const [transferTo, setTransferTo] = useState("");
+	const [typed, setTyped] = useState("");
+	const [plan, setPlan] = useState<OffboardingPlan | null>(null);
+	const [jobId, setJobId] = useState<string | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+	const path = `/api/org/users/${encodeURIComponent(user.id)}/deactivate`;
+	const preview = async () => {
+		setBusy(true);
+		setError(null);
+		const result = await sendJSON<{ plan: OffboardingPlan }>(path, "POST", {
+			mode,
+			...(mode === "transfer" ? { transferTo } : {}),
+			dryRun: true,
+		});
+		setBusy(false);
+		setError(result.error);
+		setPlan(result.data?.plan ?? null);
+		if (result.data) setStep(2);
+	};
+	const confirm = async () => {
+		const body = offboardingRequest(plan, user.displayName, typed);
+		if (!body) return;
+		setBusy(true);
+		setError(null);
+		const result = await sendJSON<{ jobId: string }>(path, "POST", body);
+		setBusy(false);
+		setError(result.error);
+		setJobId(result.data?.jobId ?? null);
+	};
+	const destination = users.find((person) => person.id === transferTo)?.displayName ?? "the selected person";
+	const back = () => {
+		if (step > 1 && !jobId) setStep(step - 1);
+		else onClose();
+	};
+	return (
+		<FormDialog
+			open
+			title={`Offboard ${user.displayName}`}
+			onClose={onClose}
+			busy={busy}
+			onSubmit={() => {
+				if (jobId) return;
+				if (step === 1) void preview();
+				else if (step === 2) setStep(3);
+				else void confirm();
+			}}
+			footer={
+				jobId ? (
+					<DialogActions cancel="Close" onCancel={onClose} />
+				) : (
+					<>
+						<Button type="button" variant="ghost" size="compact" disabled={busy} onClick={back}>
+							{step > 1 ? "Back" : "Cancel"}
+						</Button>
+						<Button
+							type="submit"
+							size="compact"
+							variant={step === 3 ? "destructive" : "default"}
+							disabled={
+								busy ||
+								(step === 1 && mode === "transfer" && !transferTo) ||
+								(step === 3 && !offboardingRequest(plan, user.displayName, typed))
+							}
+						>
+							{step === 1 ? "Preview offboarding" : step === 2 ? "Continue" : `Offboard ${user.displayName}`}
+						</Button>
+					</>
+				)
+			}
+		>
+			<p className="m-0 font-mono text-[9.5px] uppercase tracking-[0.08em] text-muted-foreground">
+				{jobId
+					? "Follow the offboarding job to its durable result"
+					: `Step ${step} of 3 · ${step === 1 ? "Material handling" : step === 2 ? "Impact preview" : "Confirm"}`}
+			</p>
+			{jobId ? (
+				<TrackedJob id={jobId} />
+			) : step === 1 ? (
+				<>
+					<p className="m-0 settings-row-description">
+						Authorship is preserved when ownership is transferred. All active sessions and API keys will be revoked.
+					</p>
+					<Field label="Material handling" htmlFor="offboard-mode">
+						<NativeSelect
+							id="offboard-mode"
+							value={mode}
+							onChange={(event) => {
+								setMode(event.target.value);
+								setPlan(null);
+							}}
+						>
+							<option value="keep">Keep evidence and ownership</option>
+							<option value="transfer">Transfer agent ownership</option>
+							<option value="purge">Purge authored material</option>
+						</NativeSelect>
+					</Field>
+					{mode === "transfer" && (
+						<Field label="New agent owner" htmlFor="offboard-transfer">
+							<NativeSelect
+								id="offboard-transfer"
+								value={transferTo}
+								onChange={(event) => setTransferTo(event.target.value)}
+							>
+								<option value="">Select a person</option>
+								{users
+									.filter((person) => person.id !== user.id && person.status === "active")
+									.map((person) => (
+										<option key={person.id} value={person.id}>
+											{person.displayName}
+										</option>
+									))}
+							</NativeSelect>
+						</Field>
+					)}
+				</>
+			) : step === 2 && plan ? (
+				<>
+					<OffboardingImpact plan={plan} />
+					{plan.ownedAgents && plan.ownedAgents.length > 0 && (
+						<dl className="m-0 flex flex-col">
+							{plan.ownedAgents.map((agent) => (
+								<div key={agent.id} className="flex h-9 items-center justify-between border-b text-small last:border-0">
+									<dt className="text-[var(--home-secondary)]">{agent.name}</dt>
+									<dd className="m-0 text-[var(--home-title)]">{agent.transferTo?.displayName ?? "Unchanged"}</dd>
+								</div>
+							))}
+						</dl>
+					)}
+					<p className="m-0 settings-row-description">
+						{mode === "transfer"
+							? `Personal agents transfer to ${destination}. Authorship stays with ${user.displayName}.`
+							: mode === "purge"
+								? "Authored evidence and its derived state will be purged. Existing agent ownership is unchanged."
+								: "Evidence and agent ownership stay in place. The deactivated person can no longer act as their agents."}{" "}
+						API keys and active sessions are revoked, never transferred.
+					</p>
+				</>
+			) : (
+				<>
+					<p className="m-0 settings-row-description">
+						Offboarding prevents {user.displayName} from signing in. Revoked keys and sessions cannot be restored.
+					</p>
+					<Field label={`Type ${user.displayName} to confirm`} htmlFor="offboard-confirm">
+						<Input
+							id="offboard-confirm"
+							value={typed}
+							autoComplete="off"
+							onChange={(event) => setTyped(event.target.value)}
+						/>
+					</Field>
+				</>
+			)}
+			<ErrorLine error={error} />
+		</FormDialog>
+	);
+}

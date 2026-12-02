@@ -1,9 +1,8 @@
-import { Activity, useEffect, useRef, useState } from "react";
+import { Activity, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SidebarNav, useSidebarOpen } from "@/components/shell/navigation";
 import { SessionExpiryToast, SignInDialog, SignInScreen } from "@/components/shell/sign-in";
-import { AccountView } from "@/views/account";
 import {
 	ClaimPage,
 	InvitationPage,
@@ -27,6 +26,13 @@ import { OperatorOnboardingGate, OperatorSetup } from "@/components/onboarding/o
 import { OnboardingPage } from "@/components/onboarding/page";
 import { OnboardingEntry } from "@/components/onboarding/entry";
 import { MemberSetup, OrganizationOnboardingGate } from "@/components/onboarding/member";
+
+const DesignVariantsPanel =
+	import.meta.env.VITE_DESIGN_VARIANTS === "1"
+		? lazy(() =>
+				import("@/components/shell/design-variants-panel").then((module) => ({ default: module.DesignVariantsPanel })),
+			)
+		: null;
 
 export function App() {
 	const session = useSession();
@@ -59,6 +65,11 @@ export function App() {
 				</>
 			)}
 			<Toaster />
+			{DesignVariantsPanel && (
+				<Suspense fallback={null}>
+					<DesignVariantsPanel />
+				</Suspense>
+			)}
 		</TooltipProvider>
 	);
 }
@@ -89,7 +100,7 @@ function Shell() {
 					<SidebarNav open={sidebarOpen} />
 					<div
 						ref={contentRef}
-						className={`sig-content flex min-h-0 min-w-0 flex-1 flex-col ${view === "home" || view === "dreaming" || view === "board" || view === "settings" || view === "account" || view === "setup" ? "overflow-hidden" : "overflow-auto p-6"}`}
+						className={`sig-content flex min-h-0 min-w-0 flex-1 flex-col ${view === "home" || view === "dreaming" || view === "board" || view === "settings" || view === "setup" ? "overflow-hidden" : "overflow-auto p-6"}`}
 					>
 						{view === "setup" ? (
 							whoami?.user.role === "admin" ? (
@@ -134,9 +145,7 @@ function Shell() {
 
 function ViewSwitch({ view }: { view: ViewId }) {
 	const page =
-		view === "account" ? (
-			<AccountView />
-		) : view === "graph" ? (
+		view === "graph" ? (
 			<GraphView />
 		) : view === "dreaming" ? (
 			<DreamsView />

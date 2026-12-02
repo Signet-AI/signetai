@@ -9,7 +9,7 @@ import { OrganizationMemory } from "./memory";
 import { OrganizationSessions } from "./sessions";
 
 export function OrganizationHome() {
-	const { openSettings, setView } = useView();
+	const { openSettings } = useView();
 	return (
 		<div className="home-dashboard">
 			<div className="home-workspace">
@@ -54,10 +54,7 @@ export function OrganizationHome() {
 											) || "No connected harnesses"
 										}
 										count={keys.length}
-										onOpen={() => {
-											location.hash = "#account/devices";
-											setView("account");
-										}}
+										onOpen={() => openSettings("devices")}
 									/>
 								);
 							}}

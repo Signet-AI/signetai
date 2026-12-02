@@ -1,0 +1,430 @@
+import { useState } from "react";
+import { ArrowLeft, Department, Plus } from "@/components/mingcute-icons";
+import { StatusLabel } from "@/components/dashboard/heading";
+import { GroupLabel, SettingsGroup } from "@/components/settings/controls";
+import { DialogActions, FormDialog } from "@/components/settings/form-dialog";
+import {
+	ErrorLine,
+	GroupHead,
+	Initials,
+	ItemCell,
+	SettingsHeader,
+	SettingsItem,
+	SettingsRows,
+	SettingsToolbar,
+} from "@/components/settings/rows";
+import { Button } from "@/components/ui/button";
+import { Field, Input, NativeSelect, SearchField } from "@/components/ui/field";
+import type {
+	OrganizationAgent,
+	OrganizationClassification,
+	OrganizationGroup,
+	OrganizationMember,
+} from "@/lib/organization";
+import { useSession, useWhoami } from "@/lib/session";
+import { roleLabel } from "./account";
+import { SharedKeyDialog } from "./api-keys";
+import { type LookupPerson, PersonPicker } from "./person-picker";
+import { OrgQuery, sendJSON } from "./shared";
+
+export function TeamsPage({ title, description }: { readonly title: string; readonly description: string }) {
+	const whoami = useWhoami();
+	const session = useSession();
+	const [selected, setSelected] = useState<string | null>(null);
+	const [creating, setCreating] = useState(false);
+	const [search, setSearch] = useState("");
+	if (!whoami) return null;
+	const admin = whoami.user.role === "admin";
+	const permissions = session.kind === "signed-in" ? (session.permissions ?? []) : [];
+	const memberOf = whoami.user.groups.map((group) => group.id);
+	const owned = whoami.user.groups.filter((group) => group.role === "owner").map((group) => group.id);
+	return (
+		<OrgQuery<{ groups: readonly OrganizationGroup[] }> path="/api/org/groups">
+			{(data, refresh) => {
+				if (selected)
+					return (
+						<>
+							<Button variant="ghost" size="compact" className="mb-3 -ml-2.5" onClick={() => setSelected(null)}>
+								<ArrowLeft aria-hidden="true" /> {title}
+							</Button>
+							<OrgQuery<OrganizationGroup & { members: readonly OrganizationMember[] }>
+								path={`/api/org/groups/${encodeURIComponent(selected)}`}
+							>
+								{(group, reload) => (
+									<OrgQuery<{ agents: readonly OrganizationAgent[] }> path="/api/agents">
+										{(agents) => (
+											<OrgQuery<readonly OrganizationClassification[]> path="/api/classifications">
+												{(classifications) => (
+													<TeamContent
+														group={group}
+														agents={agents.agents}
+														classifications={classifications}
+														canManage={admin || owned.includes(group.id)}
+														admin={admin}
+														permissions={permissions}
+														refresh={reload}
+													/>
+												)}
+											</OrgQuery>
+										)}
+									</OrgQuery>
+								)}
+							</OrgQuery>
+						</>
+					);
+				const visible = data.groups.filter((group) => admin || memberOf.includes(group.id));
+				const needle = search.trim().toLowerCase();
+				return (
+					<>
+						<SettingsHeader
+							title={admin ? title : "My teams"}
+							description={admin ? description : "Teams you belong to, their members and team agents."}
+						/>
+						{(admin || visible.length > 0) && (
+							<SettingsToolbar
+								end={
+									admin && (
+										<Button size="compact" onClick={() => setCreating(true)}>
+											<Plus aria-hidden="true" /> Create team
+										</Button>
+									)
+								}
+							>
+								<SearchField
+									aria-label="Search teams"
+									placeholder="Search teams"
+									value={search}
+									onChange={(event) => setSearch(event.target.value)}
+								/>
+							</SettingsToolbar>
+						)}
+						<TeamDirectory
+							groups={visible.filter((group) =>
+								`${group.name} ${group.description ?? ""}`.toLowerCase().includes(needle),
+							)}
+							onSelect={setSelected}
+						/>
+						{admin && <CreateTeamDialog open={creating} onClose={() => setCreating(false)} onCreated={refresh} />}
+					</>
+				);
+			}}
+		</OrgQuery>
+	);
+}
+
+export function TeamDirectory({
+	groups,
+	onSelect,
+}: {
+	groups: readonly OrganizationGroup[];
+	onSelect: (id: string) => void;
+}) {
+	if (groups.length === 0)
+		return (
+			<SettingsGroup>
+				<GroupLabel>Get your team started</GroupLabel>
+				<p className="m-0 settings-row-description">
+					Create a team, add members, then create a team agent. Your organization administrator can create the team and
+					name its owners. Team owners can then manage membership and create a shared agent. If your organization uses
+					SSO group sync, your teams may appear here automatically.
+				</p>
+			</SettingsGroup>
+		);
+	return (
+		<SettingsRows label="Teams">
+			{groups.map((group) => (
+				<SettingsItem
+					key={group.id}
+					leading={
+						<span className="settings-item-icon">
+							<Department className="size-[18px]" aria-hidden="true" />
+						</span>
+					}
+					title={group.name}
+					meta={group.description ?? undefined}
+					cells={
+						<ItemCell width={190} optional>
+							{group.managed_by === "idp" ? "Managed by your identity provider" : "Managed in Signet"}
+						</ItemCell>
+					}
+					openLabel={`Open ${group.name}`}
+					onOpen={() => onSelect(group.id)}
+				/>
+			))}
+		</SettingsRows>
+	);
+}
+
+function CreateTeamDialog({
+	open,
+	onClose,
+	onCreated,
+}: {
+	readonly open: boolean;
+	readonly onClose: () => void;
+	readonly onCreated: () => void;
+}) {
+	const [name, setName] = useState("");
+	const [description, setDescription] = useState("");
+	const [error, setError] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+	const create = async () => {
+		setBusy(true);
+		const result = await sendJSON("/api/org/groups", "POST", { name, description });
+		setBusy(false);
+		setError(result.error);
+		if (result.data) {
+			setName("");
+			setDescription("");
+			onCreated();
+			onClose();
+		}
+	};
+	return (
+		<FormDialog
+			open={open}
+			title="Create a team"
+			onClose={onClose}
+			busy={busy}
+			onSubmit={() => void create()}
+			footer={<DialogActions onCancel={onClose} busy={busy} disabled={!name.trim()} submit="Create team" />}
+		>
+			<Field label="Team name" htmlFor="team-name">
+				<Input id="team-name" value={name} autoFocus onChange={(event) => setName(event.target.value)} />
+			</Field>
+			<Field label="Description" htmlFor="team-description" hint="Optional.">
+				<Input id="team-description" value={description} onChange={(event) => setDescription(event.target.value)} />
+			</Field>
+			<ErrorLine error={error} />
+		</FormDialog>
+	);
+}
+
+export function TeamContent({
+	group,
+	agents,
+	classifications,
+	canManage,
+	admin,
+	permissions,
+	refresh,
+}: {
+	group: OrganizationGroup & { readonly members: readonly OrganizationMember[] };
+	agents: readonly OrganizationAgent[];
+	classifications: readonly OrganizationClassification[];
+	canManage: boolean;
+	admin: boolean;
+	permissions: readonly string[];
+	refresh: () => void;
+}) {
+	const [adding, setAdding] = useState(false);
+	const [person, setPerson] = useState<LookupPerson | null>(null);
+	const [role, setRole] = useState("member");
+	const [creatingAgent, setCreatingAgent] = useState(false);
+	const [issuing, setIssuing] = useState(false);
+	const [teamAgentName, setTeamAgentName] = useState("");
+	const [error, setError] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+	const editable = canManage && group.managed_by !== "idp";
+	const member = async (id: string, add: boolean) => {
+		setBusy(true);
+		const result = await sendJSON(
+			`/api/org/groups/${encodeURIComponent(group.id)}/members/${encodeURIComponent(id)}`,
+			add ? "PUT" : "DELETE",
+			add ? { role } : undefined,
+		);
+		setBusy(false);
+		setError(result.error);
+		if (result.data) {
+			setAdding(false);
+			setPerson(null);
+			refresh();
+		}
+	};
+	const createAgent = async () => {
+		if (busy || !teamAgentName.trim()) return;
+		setBusy(true);
+		const result = await sendJSON("/api/agents", "POST", {
+			name: teamAgentName.trim(),
+			kind: "team",
+			ownerGroupId: group.id,
+		});
+		setBusy(false);
+		setError(result.error);
+		if (result.data) {
+			setTeamAgentName("");
+			setCreatingAgent(false);
+			refresh();
+		}
+	};
+	const teamAgents = agents.filter((agent) => agent.ownerGroupId === group.id);
+	const owned = classifications.filter((classification) =>
+		classification.audience?.some((principal) => principal.kind === "group" && principal.id === group.id),
+	);
+	return (
+		<>
+			<SettingsHeader
+				title={group.name}
+				description={
+					group.managed_by === "idp"
+						? "Membership is managed by your identity provider. Manual changes are unavailable."
+						: (group.description ?? "Members, team agents and classifications for this team.")
+				}
+			/>
+			<ErrorLine error={error} />
+			<SettingsGroup aria-label="Members">
+				<GroupHead
+					label={`Members · ${group.members.length}`}
+					action={
+						editable && (
+							<Button variant="outline" size="compact" onClick={() => setAdding(true)}>
+								Add member
+							</Button>
+						)
+					}
+				/>
+				<SettingsRows label="Members" empty="No members yet.">
+					{group.members.map((item) => (
+						<SettingsItem
+							key={item.id}
+							dense
+							leading={<Initials name={item.display_name} />}
+							title={item.display_name}
+							meta={item.username === item.display_name ? undefined : item.username}
+							cells={<ItemCell width={80}>{roleLabel(item.role)}</ItemCell>}
+							actions={
+								editable && (
+									<Button
+										variant="ghost"
+										size="compact"
+										className="settings-quiet-action"
+										disabled={busy}
+										onClick={() => void member(item.id, false)}
+									>
+										Remove
+									</Button>
+								)
+							}
+						/>
+					))}
+				</SettingsRows>
+			</SettingsGroup>
+			<SettingsGroup aria-label="Team agents">
+				<GroupHead
+					label="Team agents"
+					action={
+						canManage && (
+							<div className="flex gap-2">
+								{teamAgents.some((agent) => !agent.archivedAt) && (
+									<Button variant="outline" size="compact" onClick={() => setIssuing(true)}>
+										Issue shared-agent key
+									</Button>
+								)}
+								<Button variant="outline" size="compact" onClick={() => setCreatingAgent(true)}>
+									Create team agent
+								</Button>
+							</div>
+						)
+					}
+				/>
+				<SettingsRows
+					label="Team agents"
+					empty="No team agent yet. Add members, then create a shared agent for this team's sessions."
+				>
+					{teamAgents.map((agent) => (
+						<SettingsItem
+							key={agent.id}
+							dense
+							title={agent.name}
+							cells={
+								<span className="settings-item-cell">
+									{agent.archivedAt
+										? "Archived"
+										: agent.canActAs
+											? "You may act as this agent"
+											: "Team members may act as this agent"}
+								</span>
+							}
+						/>
+					))}
+				</SettingsRows>
+			</SettingsGroup>
+			<SettingsGroup aria-label="Team classifications">
+				<GroupLabel>Team classifications</GroupLabel>
+				<SettingsRows label="Team classifications" empty="No team audience definitions are available.">
+					{owned.map((classification) => (
+						<SettingsItem
+							key={classification.id}
+							dense
+							leading={<span className="settings-swatch" style={{ background: classification.color ?? undefined }} />}
+							title={classification.name}
+							cells={classification.archived_at ? <StatusLabel tone="neutral">Archived</StatusLabel> : undefined}
+						/>
+					))}
+				</SettingsRows>
+				{admin && (
+					<p className="m-0 pt-2 settings-row-description">
+						Identity-provider group mappings are configured in Security.
+					</p>
+				)}
+			</SettingsGroup>
+			<FormDialog
+				open={adding}
+				title={`Add a member to ${group.name}`}
+				onClose={() => setAdding(false)}
+				busy={busy}
+				onSubmit={() => {
+					if (person) void member(person.id, true);
+				}}
+				footer={
+					<DialogActions
+						onCancel={() => setAdding(false)}
+						busy={busy}
+						disabled={!person}
+						submit={person ? `Add ${person.displayName}` : "Add member"}
+					/>
+				}
+			>
+				<PersonPicker label="Find a person" onSelect={setPerson} onSearch={() => setPerson(null)} />
+				<Field label="Membership role" htmlFor="team-member-role">
+					<NativeSelect id="team-member-role" value={role} onChange={(event) => setRole(event.target.value)}>
+						<option value="member">Member</option>
+						<option value="owner">Owner</option>
+					</NativeSelect>
+				</Field>
+			</FormDialog>
+			<FormDialog
+				open={creatingAgent}
+				title="Create a team agent"
+				onClose={() => setCreatingAgent(false)}
+				busy={busy}
+				onSubmit={() => void createAgent()}
+				footer={
+					<DialogActions
+						onCancel={() => setCreatingAgent(false)}
+						busy={busy}
+						disabled={!teamAgentName.trim()}
+						submit="Create team agent"
+					/>
+				}
+			>
+				<Field label="Team agent name" htmlFor="team-agent-name">
+					<Input
+						id="team-agent-name"
+						value={teamAgentName}
+						autoFocus
+						onChange={(event) => setTeamAgentName(event.target.value)}
+					/>
+				</Field>
+			</FormDialog>
+			{canManage && (
+				<SharedKeyDialog
+					open={issuing}
+					onClose={() => setIssuing(false)}
+					agents={teamAgents.filter((agent) => !agent.archivedAt)}
+					permissions={permissions}
+				/>
+			)}
+		</>
+	);
+}
