@@ -393,7 +393,7 @@ export async function setupWizard(options: SetupWizardOptions, deps: SetupDeps):
 			"Another workspace is running at this address. Stop it or select its workspace before continuing setup.",
 		);
 	await promptTelemetryConsent(basePath);
-	const url = `${client.url}/#setup`;
+	const url = `${client.url}/#setup/personal`;
 	console.log(chalk.cyan(`  Continue setup: ${url}`));
 	console.log(chalk.dim("  Connect your provider, select a memory model, and test the connection."));
 	if (client.localWorkspace && isDesktopWorkspacePath(basePath)) {

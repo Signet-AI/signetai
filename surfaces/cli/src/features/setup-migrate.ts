@@ -605,7 +605,7 @@ export async function runExistingSetupWizard(
 				}
 			}
 			const destination = options?.nonInteractive === true ? "dashboard" : "setup";
-			const url = `${client.url}${destination === "setup" ? "/#setup" : ""}`;
+			const url = `${client.url}${destination === "setup" ? "/#setup/personal" : ""}`;
 			if (client.localWorkspace && isDesktopWorkspacePath(basePath)) {
 				await openDashboardWithDesktopFallback(url, destination);
 			} else {

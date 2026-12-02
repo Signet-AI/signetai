@@ -36,8 +36,6 @@ if (!process.env.SIGNET_MEMBER_ONBOARDING_TEST_CHILD) {
 	let OnboardingEntry: typeof import("./entry").OnboardingEntry;
 	const calls: string[] = [];
 	let failAcknowledgement = true;
-	let connectorUsed = false;
-	let firstMemory = false;
 	let completed = 0;
 	const bodies: Array<{ path: string; body: unknown }> = [];
 	beforeAll(async () => {
@@ -53,30 +51,6 @@ if (!process.env.SIGNET_MEMBER_ONBOARDING_TEST_CHILD) {
 			calls.push(`${init?.method ?? "GET"} ${path}`);
 			if (init?.body) bodies.push({ path, body: JSON.parse(String(init.body)) });
 			if (path === "/api/auth/whoami") return Response.json({ mode: "local", effectiveAccess: true });
-			if (path === "/api/classifications") return Response.json([]);
-			if (path === "/api/auth/profile")
-				return Response.json({ editableFields: ["displayName", "email"], user: whoami.user });
-			if (path === "/api/memory/remember") return Response.json({ id: "about-alice" });
-			if (path === "/api/auth/connector-keys")
-				return Response.json({
-					keys: [
-						{
-							id: "connector-alice",
-							harness: "codex",
-							last_used_at: connectorUsed ? new Date().toISOString() : null,
-							revoked_at: null,
-						},
-					],
-				});
-			if (path.startsWith("/api/memories?")) {
-				expect(path).toContain("agentId=personal-alice");
-				expect(path).toContain("author=alice");
-				return Response.json({
-					memories: firstMemory
-						? [{ id: "harness-first", content: "Remembered through my harness", created_at: new Date().toISOString() }]
-						: [],
-				});
-			}
 			if (path === "/api/auth/onboarding") {
 				if (!init?.method || init.method === "GET")
 					return Response.json({ version: "organization-visibility-v1", acknowledged: false, complete: false });
@@ -105,8 +79,6 @@ if (!process.env.SIGNET_MEMBER_ONBOARDING_TEST_CHILD) {
 	beforeEach(() => {
 		calls.length = 0;
 		bodies.length = 0;
-		connectorUsed = false;
-		firstMemory = false;
 		completed = 0;
 		failAcknowledgement = true;
 	});
@@ -114,30 +86,44 @@ if (!process.env.SIGNET_MEMBER_ONBOARDING_TEST_CHILD) {
 		globalThis.fetch = originalFetch;
 		dom.close();
 	});
-	test("three-way entry preserves the personal flow and keeps remote setup explicit", async () => {
+	const mount = () => {
 		const element = document.createElement("div");
 		document.body.append(element);
 		const root = createRoot(element);
+		const button = (text: string) =>
+			[...element.querySelectorAll("button")].find(
+				(item) =>
+					item.querySelector("strong")?.textContent === text || item.textContent?.replace("→", "").trim() === text,
+			);
 		const click = async (text: string) => {
-			const button = [...element.querySelectorAll("button")].find((item) => item.textContent?.trim() === text);
-			expect(button).toBeDefined();
-			await act(async () => button?.click());
+			const target = button(text);
+			expect(target, text).toBeDefined();
+			await act(async () => target?.click());
 		};
+		return { element, root, button, click };
+	};
+	test("three-way entry preserves the personal flow and keeps remote setup explicit", async () => {
+		const { element, root, click } = mount();
 		try {
-			await act(async () => root.render(<OnboardingEntry personal={<p>Unchanged nine-step personal flow</p>} />));
+			await act(async () => root.render(<OnboardingEntry personal={<p>Unchanged personal flow</p>} />));
+			expect(element.querySelector("section.onboarding")).not.toBeNull();
+			expect(element.querySelectorAll(".choice")).toHaveLength(3);
 			expect(element.textContent).toContain("Personal workspace");
 			expect(element.textContent).toContain("Join an organization");
 			expect(element.textContent).toContain("Host an organization instance");
 			await click("Join an organization");
+			await click("Continue");
 			expect(element.textContent).toContain("signet setup --join");
 			expect(element.textContent).toContain("Your local workspace is never replaced");
 			await click("Back");
 			await click("Host an organization instance");
+			await click("Continue");
 			expect(element.textContent).toContain("signet setup --host");
 			expect(element.textContent).toContain("hybrid");
 			await click("Back");
 			await click("Personal workspace");
-			expect(element.textContent).toBe("Unchanged nine-step personal flow");
+			await click("Continue");
+			expect(element.textContent).toBe("Unchanged personal flow");
 			expect(calls).toEqual([]);
 		} finally {
 			await act(async () => root.unmount());
@@ -145,14 +131,12 @@ if (!process.env.SIGNET_MEMBER_ONBOARDING_TEST_CHILD) {
 		}
 	});
 	test("local mode bypasses organization onboarding without making a request", async () => {
-		const element = document.createElement("div");
-		document.body.append(element);
-		const root = createRoot(element);
+		const { element, root } = mount();
 		try {
 			await act(async () =>
 				root.render(
 					<OrganizationOnboardingGate whoami={null}>
-						<p>Existing personal onboarding</p>
+						{(takeover) => takeover ?? <p>Existing personal onboarding</p>}
 					</OrganizationOnboardingGate>,
 				),
 			);
@@ -161,26 +145,19 @@ if (!process.env.SIGNET_MEMBER_ONBOARDING_TEST_CHILD) {
 			await act(async () =>
 				root.render(
 					<OrganizationOnboardingGate whoami={whoami}>
-						<p>Dashboard must wait</p>
+						{(takeover) => takeover ?? <p>Dashboard must wait</p>}
 					</OrganizationOnboardingGate>,
 				),
 			);
-			expect(element.textContent).toContain("What's shared");
+			expect(element.textContent).toContain("How sharing works in Acme");
 			expect(element.textContent).not.toContain("Dashboard must wait");
 		} finally {
 			await act(async () => root.unmount());
 			element.remove();
 		}
 	});
-	test("member profile is per-user and connector plus first-memory confirmation refresh live", async () => {
-		const element = document.createElement("div");
-		document.body.append(element);
-		const root = createRoot(element);
-		const click = async (text: string) => {
-			const button = [...element.querySelectorAll("button")].find((item) => item.textContent?.trim() === text);
-			expect(button, text).toBeDefined();
-			await act(async () => button?.click());
-		};
+	test("member first run is one sharing screen and never waits for a harness", async () => {
+		const { element, root, button, click } = mount();
 		try {
 			await act(async () =>
 				root.render(
@@ -193,95 +170,51 @@ if (!process.env.SIGNET_MEMBER_ONBOARDING_TEST_CHILD) {
 					/>,
 				),
 			);
-			await click("Continue");
-			expect(element.textContent).toContain("About you");
-			const preferences = element.querySelector("textarea");
-			expect(preferences).not.toBeNull();
-			await act(async () => {
-				Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")?.set?.call(
-					preferences,
-					"I prefer TypeScript",
-				);
-				preferences?.dispatchEvent(new dom.Event("input", { bubbles: true }));
-			});
-			await click("Save and continue");
-			expect(bodies).toContainEqual({
-				path: "/api/memory/remember",
-				body: { content: "I prefer TypeScript", agentId: "personal-alice", type: "fact" },
-			});
-			expect(element.textContent).toContain("Connect your harnesses");
-			expect(element.textContent).toContain("signet login");
-			expect(element.textContent).toContain("signet connect");
-			expect(
-				[...element.querySelectorAll("button")].find((button) => button.textContent === "Continue")?.disabled,
-			).toBe(true);
-			connectorUsed = true;
-			await act(async () => {
-				await Bun.sleep(2200);
-			});
-			expect(element.textContent).toContain("Connected");
-			await click("Continue");
-			expect(element.textContent).toContain("First memory");
-			expect(element.textContent).toContain("Skip for now");
-			expect(element.textContent).not.toContain("Remembered through my harness");
-			firstMemory = true;
-			await act(async () => {
-				await Bun.sleep(2200);
-			});
-			expect(element.textContent).toContain("Remembered through my harness");
-			await click("Continue");
-			expect(element.textContent).toContain("Summary");
-			expect(element.querySelector('section[aria-label="Copy personal memories"]')).not.toBeNull();
-			await click("Open dashboard");
+			expect(element.textContent).toContain("Engineering");
+			expect(element.textContent).not.toContain("HR");
+			for (const removed of ["About you", "Connect your harnesses", "First memory", "Summary", "signet connect"])
+				expect(element.textContent).not.toContain(removed);
+			expect(button("Continue to Acme")?.disabled).toBe(false);
+			await click("Continue to Acme");
 			expect(completed).toBe(1);
-			expect(bodies).toContainEqual({ path: "/api/auth/onboarding", body: { action: "complete" } });
+			expect(bodies).toEqual([{ path: "/api/auth/onboarding", body: { action: "complete" } }]);
+			expect(calls.some((call) => call.includes("connector-keys"))).toBe(false);
 		} finally {
 			await act(async () => root.unmount());
 			element.remove();
 		}
 	});
 	test("visibility acknowledgement cannot be skipped or accepted only in the browser", async () => {
-		const element = document.createElement("div");
-		document.body.append(element);
-		const root = createRoot(element);
-		const click = async (text: string) => {
-			const button = [...element.querySelectorAll("button")].find((item) => item.textContent?.trim() === text);
-			expect(button).toBeDefined();
-			await act(async () => {
-				button?.click();
-			});
-		};
+		const { element, root, button, click } = mount();
 		try {
 			await act(async () => {
 				root.render(
 					<MemberOnboarding
 						whoami={whoami}
 						status={{ version: "organization-visibility-v1", acknowledged: false, complete: false }}
-						onComplete={() => {}}
+						onComplete={() => {
+							completed++;
+						}}
 					/>,
 				);
 			});
-			expect(element.textContent).toContain("What's shared");
+			expect(element.textContent).toContain("How sharing works in Acme");
 			expect(element.textContent).toContain("The organization can read it unless it's hidden");
 			expect(element.textContent).not.toContain("Skip");
-			expect(calls).toEqual([]);
-			const next = [...element.querySelectorAll("button")].find((item) => item.textContent?.includes("I understand"));
-			expect(next?.disabled).toBe(true);
-			const checkbox = element.querySelector<HTMLInputElement>('input[type="checkbox"]');
-			expect(checkbox).not.toBeNull();
+			expect(button("Continue to Acme")?.disabled).toBe(true);
+			const toggle = element.querySelector<HTMLButtonElement>('button[role="switch"]');
+			expect(toggle).not.toBeNull();
 			await act(async () => {
-				checkbox?.click();
+				toggle?.click();
 			});
-			await click("I understand — continue");
+			await click("Continue to Acme");
 			expect(element.textContent).toContain("Cannot record acknowledgement");
-			expect(element.textContent).toContain("What's shared");
+			expect(completed).toBe(0);
+			expect(bodies.some((entry) => Reflect.get(Object(entry.body), "action") === "complete")).toBe(false);
 			failAcknowledgement = false;
-			await click("I understand — continue");
-			expect(element.textContent).toContain("Your agents");
-			expect(element.textContent).toContain("Engineering");
-			expect(element.textContent).not.toContain("HR");
-			expect(element.textContent).not.toContain("Connection");
-			expect(element.textContent).not.toContain("Search");
+			await click("Continue to Acme");
+			expect(completed).toBe(1);
+			expect(bodies.at(-1)).toEqual({ path: "/api/auth/onboarding", body: { action: "complete" } });
 		} finally {
 			await act(async () => root.unmount());
 			element.remove();

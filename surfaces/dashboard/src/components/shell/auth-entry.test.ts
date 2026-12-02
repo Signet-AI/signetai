@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { AuthPage, authEntryKind, DeviceApprovalResult, invitationContinuationHref } from "./auth-entry";
+import { AuthCard, AuthScreen, organizationContext } from "./auth-card";
+import { authEntryKind, DeviceApprovalResult, invitationContinuationHref, invitationSsoProvider } from "./auth-entry";
 
 test("invitation SSO accepts only the daemon's same-instance continuation route", () => {
 	expect(invitationContinuationHref("/api/auth/sso/start?continuation=one-use-code", "https://org.example")).toBe(
@@ -28,22 +29,34 @@ test("only approved desktop flows offer the secret-free Return to Signet link", 
 		expect(renderToStaticMarkup(createElement(DeviceApprovalResult, props))).not.toContain("signet://");
 });
 
-test("device header identifies the organization and instance", () => {
+test("auth card identifies the organization and instance under the Signet wordmark", () => {
 	const html = renderToStaticMarkup(
 		createElement(
-			AuthPage,
-			{
-				title: "Approve device sign-in",
-				description: "Review your device.",
-				organizationName: "Acme",
-				instanceOrigin: "https://org.example",
-			},
-			"Device details",
+			AuthScreen,
+			null,
+			createElement(
+				AuthCard,
+				{
+					title: "Approve device sign-in",
+					description: "Review your device.",
+					context: organizationContext("Acme", "https://org.example"),
+				},
+				"Device details",
+			),
 		),
 	);
-	expect(html).toContain("Acme");
-	expect(html).toContain("https://org.example");
-	expect(html).toContain('aria-label="Signet"');
+	expect(html).toContain("Acme · https://org.example");
+	expect(html).toContain("Signet");
+	expect(html).toContain("<h1");
+	expect(organizationContext(undefined)).toBeUndefined();
+});
+
+test("invitation offers an SSO button only for an enabled non-password provider", () => {
+	expect(invitationSsoProvider([{ id: "password", type: "password", enabled: true }])).toBeUndefined();
+	expect(invitationSsoProvider([{ id: "oidc", type: "oidc", enabled: false }])).toBeUndefined();
+	expect(invitationSsoProvider([{ id: "oidc", type: "oidc", enabled: true, label: "Company SSO" }])?.label).toBe(
+		"Company SSO",
+	);
 });
 
 test("uses the daemon's printed bootstrap URL and device approval URL", () => {

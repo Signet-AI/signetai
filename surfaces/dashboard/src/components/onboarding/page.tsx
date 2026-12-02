@@ -16,7 +16,8 @@ import {
 	type IdentityPresetName,
 } from "../../../../../platform/core/src/identity-spec";
 import { Monitor, FileText as Files, MessageCircle as MessagesSquare } from "@/components/mingcute-icons";
-import { SignetMark, sourceLogo } from "@/components/icons";
+import { sourceLogo } from "@/components/icons";
+import { OnboardingFrame } from "./frame";
 import { ConnectorLogo } from "@/components/connector-logo";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
@@ -576,710 +577,12 @@ export function OnboardingPage({
 					: "Save API key";
 
 	return (
-		<section className="onboarding" aria-label="Set up Signet">
-			<div className="onboarding-page">
-				<header className="top">
-					<div className="wordmark">
-						<SignetMark width={26} height={28} />
-						Signet
-					</div>
-					<ol className="step-trail" aria-label="Setup progress">
-						{STEPS.map((name, index) => (
-							<li key={name} aria-current={index === step ? "step" : undefined} data-complete={index < step}>
-								<span className="step-number">{index < step ? "✓" : String(index + 1).padStart(2, "0")}</span>
-								<span>{name}</span>
-							</li>
-						))}
-					</ol>
-				</header>
-				<div className="body">
-					{!store.ready || !status.data || !catalog.data ? (
-						<>
-							{heading("Getting ready", "Opening your workspace…", "Loading your settings and available connections.")}
-							<div className="failure" role="alert">
-								{store.error ??
-									(status.loading || catalog.loading
-										? ""
-										: "Could not load the daemon or provider catalog. Retry when Signet is available.")}
-							</div>
-							<button
-								type="button"
-								className="muted-link"
-								onClick={() => {
-									void store.reload();
-									void status.refresh();
-									void catalog.refresh();
-								}}
-							>
-								Retry
-							</button>
-						</>
-					) : (
-						<div className="scene" data-step={step} key={step}>
-							{step === 0 && (
-								<>
-									<div className="welcome-copy">
-										{heading(
-											`01 / ${String(STEPS.length).padStart(2, "0")}`,
-											"Your agents should remember you.",
-											"Keep your preferences, decisions, and context with you — even when the conversation or the agent changes.",
-										)}
-										<div className="memory-note">
-											A more
-											<br />
-											memorable you.
-										</div>
-									</div>
-									<MemoryArtwork stage={0} />
-								</>
-							)}
-							{step === 2 && (
-								<>
-									{heading(
-										"03 / Your agent",
-										"Create your first agent.",
-										"Your default agent’s memory and identity live in Signet, across connected tools. Identity files are added to their system prompts to set your agent’s rules, behavior, and what it knows about you.",
-									)}
-									{identity ? (
-										<IdentityStep value={identity} onChange={setIdentity} disabled={blocked} />
-									) : (
-										<p role="status">Loading identity files…</p>
-									)}
-									{identityFiles.error && (
-										<div className="failure" role="alert">
-											{identityFiles.error}
-											<button type="button" className="muted-link" onClick={() => void identityFiles.refresh()}>
-												Retry
-											</button>
-										</div>
-									)}
-								</>
-							)}
-							{step === 3 && (
-								<>
-									{heading(
-										"04 / Your harnesses",
-										"Where do you work?",
-										"Choose the agents to connect on the machine running Signet. Your existing instructions stay yours.",
-									)}
-									<div className="choices agent-choices">
-										{harnesses.data?.data?.harnesses.map((h) => (
-											<button
-												type="button"
-												key={h.id}
-												className={`choice ${selected.includes(h.id) ? "selected" : ""}`}
-												aria-pressed={selected.includes(h.id)}
-												disabled={busy}
-												onClick={() =>
-													setSelected((ids) => (ids.includes(h.id) ? ids.filter((id) => id !== h.id) : [...ids, h.id]))
-												}
-											>
-												<span className="app-icon">
-													<ConnectorLogo icon={h.icon} />
-												</span>
-												<span>
-													<strong>{h.name}</strong>
-												</span>
-												<span className="tick">{selected.includes(h.id) ? "✓" : ""}</span>
-											</button>
-										))}
-									</div>
-									{harnesses.data?.error && (
-										<div role="alert">
-											{harnesses.data.error}
-											<button type="button" onClick={() => void harnesses.refresh()}>
-												Retry
-											</button>
-										</div>
-									)}
-									<p className="fixture">Select the tools you use. You can connect more later.</p>
-								</>
-							)}
-							{step === 4 && (
-								<>
-									{heading(
-										"05 / Your connection",
-										"How should memory run?",
-										"Connect an AI provider to organize your memories. Use your subscription, an API key, or a local model.",
-									)}
-									{!provider ? (
-										<div className="choices connection-choices">
-											{["openai-codex", "anthropic", "openai-compatible"]
-												.filter((id) => id === "openai-compatible" || catalog.data?.providers.includes(id))
-												.map((id) => (
-													<button type="button" className="choice" key={id} onClick={() => chooseProvider(id)}>
-														<span className="app-icon">
-															{id === "openai-compatible" ? (
-																<Monitor size={24} />
-															) : (
-																<img src={`/logos/${id === "anthropic" ? "claude" : "openai"}.svg`} alt="" />
-															)}
-														</span>
-														<span>
-															<strong>{id === "openai-compatible" ? "Local model" : PROVIDER_NAMES[id]}</strong>
-															<small>
-																{id === "openai-compatible"
-																	? "Use Ollama, LM Studio, or another local server"
-																	: "Sign in with your subscription"}
-															</small>
-														</span>
-													</button>
-												))}
-											<div className="other-provider">
-												<label htmlFor="onboarding-provider">Use another provider</label>
-												<Select value="" onValueChange={chooseProvider}>
-													<SelectTrigger id="onboarding-provider" aria-label="Other provider" className="w-full">
-														<SelectValue placeholder="Choose a provider…" />
-													</SelectTrigger>
-													<SelectContent
-														position="popper"
-														align="start"
-														className="z-[60] max-h-64 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-													>
-														{catalog.data.providers.map((id) => (
-															<SelectItem key={id} value={id}>
-																{PROVIDER_NAMES[id] ?? id}
-															</SelectItem>
-														))}
-													</SelectContent>
-												</Select>
-											</div>
-										</div>
-									) : (
-										<div className="auth-card">
-											<div className="connection-heading">
-												{local ? (
-													<Monitor size={24} />
-												) : ["openai-codex", "openai", "anthropic"].includes(provider) ? (
-													<img
-														src={`/logos/${provider === "anthropic" ? "claude" : "openai"}.svg`}
-														alt=""
-														width={24}
-														height={24}
-													/>
-												) : null}
-												<strong>{providerName}</strong>
-												<button
-													type="button"
-													className="muted-link change-connection"
-													disabled={blocked}
-													onClick={() => chooseProvider("")}
-												>
-													Change
-												</button>
-											</div>
-											{!local && oauth && !connected && phase.kind !== "oauth-running" && (
-												<div className="connection-instruction">
-													<strong>Sign in to connect your account.</strong>
-													<p>We’ll open your browser. After signing in, return here to choose a model.</p>
-												</div>
-											)}
-											<div className="status">
-												{verified
-													? "Connection checked. Automatic memory started."
-													: connected
-														? "Saved credentials found. Test them, or sign in again below."
-														: local
-															? "Your model server runs on the same machine as Signet."
-															: "Relevant text will be sent to this provider to organize memory. Original evidence stays in your workspace."}
-											</div>
-											{oauth && connected && !blocked && (
-												<button type="button" className="muted-link" onClick={signIn}>
-													Sign in again
-												</button>
-											)}
-											{!local && !oauth && connected && !blocked && (
-												<button
-													type="button"
-													className="muted-link"
-													onClick={() => {
-														setConnected(false);
-														setVerified(false);
-													}}
-												>
-													Replace API key
-												</button>
-											)}
-											{!local && !oauth && !connected && (
-												<div className="connection-field">
-													<label htmlFor="onboarding-api-key">API key</label>
-													<input
-														id="onboarding-api-key"
-														className="memory-input"
-														type="password"
-														aria-label="Provider API key"
-														value={key}
-														onChange={(e) => setKey(e.target.value)}
-														autoComplete="off"
-													/>
-												</div>
-											)}
-											{(local || connected) && !verified && (
-												<div className="model-field">
-													<label htmlFor={local ? "onboarding-endpoint" : "onboarding-memory-model"}>
-														{local ? "Server address" : "Memory model"}
-													</label>
-													{local ? (
-														<>
-															<input
-																className="memory-input"
-																id="onboarding-endpoint"
-																aria-label="Model endpoint"
-																value={endpoint}
-																onChange={(e) => setEndpoint(e.target.value)}
-															/>
-															<label htmlFor="onboarding-model">Model name</label>
-															<input
-																className="memory-input"
-																id="onboarding-model"
-																aria-label="Model name"
-																value={model}
-																placeholder="Model name from your server"
-																onChange={(e) => setModel(e.target.value)}
-															/>
-														</>
-													) : (
-														<Select value={model} onValueChange={setModel}>
-															<SelectTrigger id="onboarding-memory-model" aria-label="Memory model" className="w-full">
-																<SelectValue placeholder="Choose a model…" />
-															</SelectTrigger>
-															<SelectContent
-																position="popper"
-																align="start"
-																className="z-[60] max-h-64 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-															>
-																{catalog.data.models[provider]?.map((m) => (
-																	<SelectItem key={m.id} value={m.id}>
-																		{m.name}
-																	</SelectItem>
-																))}
-															</SelectContent>
-														</Select>
-													)}
-												</div>
-											)}
-											{phase.kind === "oauth-running" && (
-												<div className="status" role="status">
-													{phase.progress ??
-														(phase.prompt
-															? ""
-															: phase.url || phase.deviceCode
-																? "Finish signing in in your browser."
-																: "Opening sign-in…")}
-													{safeOAuthHref(phase.url) && (
-														<a href={safeOAuthHref(phase.url) ?? undefined} target="_blank" rel="noreferrer">
-															{" "}
-															Open sign-in page
-														</a>
-													)}
-													{phase.deviceCode && (
-														<>
-															<p>{phase.deviceCode.userCode}</p>
-															<a
-																href={safeOAuthHref(phase.deviceCode.verificationUri) ?? undefined}
-																target="_blank"
-																rel="noreferrer"
-															>
-																Open verification page
-															</a>
-														</>
-													)}
-													{phase.prompt && (
-														<div>
-															<label htmlFor="onboarding-response">{phase.prompt.message}</label>
-															{phase.prompt.kind === "select" ? (
-																<div className="choices">
-																	{phase.prompt.options?.map((o) => (
-																		<button
-																			type="button"
-																			className="choice"
-																			key={o.id}
-																			onClick={() => void controller.answerPrompt(o.id)}
-																		>
-																			{o.label}
-																		</button>
-																	))}
-																</div>
-															) : (
-																<>
-																	<input
-																		id="onboarding-response"
-																		className="memory-input"
-																		value={prompt}
-																		onChange={(e) => setPrompt(e.target.value)}
-																		autoComplete="off"
-																	/>
-																	<button
-																		type="button"
-																		className="muted-link"
-																		onClick={() => {
-																			void controller.answerPrompt(prompt);
-																			setPrompt("");
-																		}}
-																	>
-																		Send response
-																	</button>
-																</>
-															)}
-														</div>
-													)}
-													<button type="button" className="muted-link" onClick={controller.cancelOAuth}>
-														Cancel sign-in
-													</button>
-												</div>
-											)}
-											{phase.kind === "error" && (
-												<div className="failure" role="alert">
-													{phase.message}
-												</div>
-											)}
-
-											{!verified && (connected || local) && (
-												<p className="fixture">
-													The test sends a short prompt. Enabling memory allows background processing; provider charges
-													may apply.
-												</p>
-											)}
-										</div>
-									)}
-								</>
-							)}
-							{step === 4 && (
-								<div className="dreaming-choice">
-									<div>
-										<strong>Dreaming</strong>
-										<p id="dreaming-provider-status">
-											{dreamingEnabled
-												? verified
-													? "On. Your connection is ready."
-													: "Organizes memory in the background. Starts after your connection passes its test."
-												: "Off. You can enable it later in Settings."}
-										</p>
-									</div>
-									<Switch
-										checked={dreamingEnabled}
-										disabled={busy || store.saving}
-										onCheckedChange={chooseDreaming}
-										aria-label="Enable Dreaming?"
-										aria-describedby="dreaming-provider-status"
-									/>
-								</div>
-							)}
-							{step === 5 && (
-								<>
-									{heading(
-										"06 / Bring your context",
-										sourceKind ? "Bring your context." : "You’re not starting from zero.",
-										sourceKind
-											? "Connect your source. Add more anytime."
-											: "Bring the notes and conversations you want your agents to remember.",
-									)}
-									{sourceKind ? (
-										<ConnectSourceDialog
-											open
-											embedded
-											initialKind={sourceKind}
-											onBusyChange={setSourceBusy}
-											onClose={() => setSourceKind(null)}
-											onConnected={() => {
-												void sources.refresh();
-												void imports.refresh();
-											}}
-										/>
-									) : (
-										<div className="choices">
-											{[
-												{ id: "obsidian", name: "Obsidian", description: "Connect a vault of notes" },
-												{
-													id: "transcripts",
-													name: "Agent transcripts",
-													description: "Bulk import conversation exports",
-												},
-												{
-													id: "files",
-													name: "Files and documents",
-													description: "Bring your existing reference material",
-												},
-											].map((item) => (
-												<button
-													type="button"
-													key={item.id}
-													className="choice"
-													onClick={() => {
-														if (item.id === "obsidian" || item.id === "transcripts" || item.id === "files")
-															setSourceKind(item.id);
-													}}
-												>
-													<span className="app-icon">
-														{item.id === "transcripts" ? (
-															<MessagesSquare size={22} />
-														) : item.id === "files" ? (
-															<Files size={22} />
-														) : (
-															sourceLogo(item.id, { width: 24, height: 24 })
-														)}
-													</span>
-													<span>
-														<strong>{item.name}</strong>
-														<small>{item.description}</small>
-													</span>
-												</button>
-											))}
-										</div>
-									)}
-									<div role="status" className="fixture">
-										{sources.data
-											? sources.data.sources.slice(-2).map((source) => (
-													<div key={source.id}>
-														{source.name}: {source.indexJob?.status ?? (source.enabled ? "registered" : "disabled")}
-														{source.indexJob?.error && ` — ${source.indexJob.error}`}
-														{(source.health?.failures?.total ?? 0) > 0 &&
-															` · ${source.health?.failures?.total} failures`}
-													</div>
-												))
-											: "Source status is unavailable. Check Sources before retrying an import."}
-										{imports.data?.error && <div>{imports.data.error}</div>}
-										{imports.data?.data?.imports.map((job) => (
-											<div key={job.id}>
-												Transcript import: {job.state} · {job.imported ?? 0} imported · {job.rejected ?? 0} rejected
-											</div>
-										))}
-									</div>
-									<p className="fixture">
-										Imports can continue in the background. Inspect progress, errors, or remove a source in Sources.
-									</p>
-								</>
-							)}
-							{step === 6 && (
-								<>
-									{heading(
-										"07 / Search by meaning",
-										"Find it, even in different words.",
-										"Embeddings help Signet find related memories by meaning, not just matching words. They power search and recall; they don’t write or change your memories.",
-									)}
-									{embedding && (
-										<EmbeddingStep
-											value={embedding}
-											onChange={(draft) => {
-												setEmbedding(draft);
-												setEmbeddingSaved(false);
-												setEmbeddingStatus(null);
-											}}
-											disabled={blocked}
-											hasKey={Boolean(store.aStr(["embedding", "api_key"]))}
-										/>
-									)}
-									{embedding?.provider !== "none" && (
-										<button
-											type="button"
-											className="muted-link"
-											disabled={blocked || !embedding}
-											onClick={checkEmbedding}
-										>
-											Save and check availability
-										</button>
-									)}
-									{embeddingStatus && (
-										<p className="fixture" role="status">
-											{embeddingStatus}
-										</p>
-									)}
-								</>
-							)}
-							{step === 1 && (
-								<>
-									{heading(
-										"02 / Memory in the background",
-										"Your context keeps growing.",
-										"Signet keeps memory and identity with your agent as you move between tools. Here’s what happens as you work.",
-									)}
-									<div className="setup-details">
-										<div>
-											<strong>Capture your context</strong>
-											<p>
-												Supported integrations capture conversations and provide memory tools. Connected sources bring
-												in your notes and documents. What happens automatically depends on the tool you connect.
-											</p>
-										</div>
-										<div>
-											<strong>Recall what matters</strong>
-											<p>
-												Connected tools can receive relevant memories and your identity instructions. You can inspect
-												remembered context and where it came from in Memory.
-											</p>
-										</div>
-										<div>
-											<strong>Let Dreaming maintain it</strong>
-											<p>
-												Dreaming works through evidence, connects related knowledge, and revisits contradictions.
-												Changes remain traceable to their sources; the original evidence stays intact.
-											</p>
-											<span className="setup-state">You’ll choose whether to enable Dreaming during setup.</span>
-										</div>
-									</div>
-								</>
-							)}
-							{step === 7 && (
-								<>
-									{heading(
-										"08 / A first memory",
-										"What should your agents know about you?",
-										"A preference, a project, or how you like to work. Start with one thing you’d rather not explain again.",
-									)}
-									<div className="chat">
-										{!memoryId ? (
-											<>
-												<input
-													className="memory-input first-memory"
-													placeholder="What’s one thing worth remembering?"
-													aria-label="Your first memory"
-													value={memory}
-													maxLength={240}
-													onChange={(e) => setMemory(e.target.value)}
-												/>
-												<div className="memory-examples">
-													{[
-														["How I like answers", "I prefer short answers with concrete examples."],
-														["How I work", "Explain the tradeoffs before recommending an approach."],
-													].map(([label, value]) => (
-														<button
-															type="button"
-															key={label}
-															onClick={() => {
-																setMemory(value ?? "");
-																document.querySelector<HTMLInputElement>('[aria-label="Your first memory"]')?.focus();
-															}}
-														>
-															{label}
-														</button>
-													))}
-												</div>
-												<p className="fixture">
-													This saves a real, private memory for {status.data.agentId}. You can inspect or delete it in
-													Memory.
-												</p>
-											</>
-										) : (
-											<>
-												<div className="status">Your memory was saved.</div>
-												{recalled && (
-													<>
-														<div className="bubble">{recalled.content}</div>
-														<div className="fixture">
-															Retrieved from the memory you saved. Your next agent conversation is a separate
-															integration check.
-														</div>
-													</>
-												)}
-											</>
-										)}
-									</div>
-								</>
-							)}
-							{step === 8 && (
-								<>
-									{heading("09 / Usage data", TELEMETRY_CONSENT_TITLE, TELEMETRY_CONSENT_BODY[0])}
-									<div>
-										{TELEMETRY_CONSENT_BODY.slice(1).map((paragraph) => (
-											<p key={paragraph}>{renderTelemetryParagraph(paragraph)}</p>
-										))}
-									</div>
-									<div className="choices agent-choices">
-										<button type="button" className="choice" disabled={blocked} onClick={() => chooseTelemetry(true)}>
-											<strong>Share usage data</strong>
-										</button>
-										<button type="button" className="choice" disabled={blocked} onClick={() => chooseTelemetry(false)}>
-											<strong>Don't share</strong>
-										</button>
-									</div>
-								</>
-							)}
-							{step === 9 && (
-								<>
-									{heading(
-										"Ready for your next conversation",
-										"Your setup, at a glance.",
-										"Your memory and identity stay in Signet, ready to carry into your next conversation.",
-									)}
-									<dl className="setup-summary">
-										<div>
-											<dt>Your agent</dt>
-											<dd>
-												{identity?.name || store.aStr(["agent", "name"])}
-												<small>
-													{identity?.managed ? "Identity managed in Signet" : "Identity managed in your tools"}
-												</small>
-											</dd>
-										</div>
-										<div>
-											<dt>Connected tools</dt>
-											<dd>
-												{selected.length
-													? selected
-															.map((id) => harnesses.data?.data?.harnesses.find((h) => h.id === id)?.name ?? id)
-															.join(", ")
-													: "None connected yet"}
-											</dd>
-										</div>
-										<div>
-											<dt>Background memory</dt>
-											<dd>
-												{verified ? `${providerName} · connection tested` : "Connection setup deferred"}
-												<small>
-													{dreamingEnabled
-														? verified
-															? "Dreaming enabled"
-															: "Dreaming requested; connection still needed"
-														: "Dreaming turned off"}
-												</small>
-											</dd>
-										</div>
-										<div>
-											<dt>Search</dt>
-											<dd>
-												{embeddingSaved
-													? embedding?.provider === "none"
-														? "Keyword search"
-														: `${embedding?.provider === "native" ? "Built-in local model" : embedding?.provider} · ${embedding?.model}`
-													: "Existing settings kept"}
-												<small>
-													{embedding?.provider === "none" && embeddingSaved
-														? "Search by meaning is turned off"
-														: (embeddingStatus ?? "Provider readiness has not been checked in this walkthrough")}
-												</small>
-											</dd>
-										</div>
-										<div>
-											<dt>Sources</dt>
-											<dd>
-												{sources.data
-													? `${sources.data.sources.filter((source) => source.enabled).length} enabled · ${sources.data.sources.length} registered`
-													: "Status unavailable"}
-												<small>Imports can continue in the background. See Sources on Home for progress.</small>
-											</dd>
-										</div>
-										<div>
-											<dt>First memory</dt>
-											<dd>
-												Saved and recalled<small>{recalled?.content}</small>
-											</dd>
-										</div>
-									</dl>
-									<p className="fixture">
-										You can change these choices in Settings. Start a new session in a connected tool and ask what it
-										remembers about you.
-									</p>
-								</>
-							)}
-						</div>
-					)}
-					{store.ready && status.data && catalog.data && (error || store.error) && (
-						<div className="failure" role="alert">
-							{error ?? store.error}
-						</div>
-					)}
-				</div>
-				<footer className="footer">
+		<OnboardingFrame
+			label="Set up Signet"
+			trail={STEPS}
+			current={step}
+			footer={
+				<>
 					<div className="footer-left">
 						<button
 							type="button"
@@ -1347,8 +650,686 @@ export function OnboardingPage({
 							<span aria-hidden="true">→</span>
 						</button>
 					)}
-				</footer>
-			</div>
-		</section>
+				</>
+			}
+		>
+			{!store.ready || !status.data || !catalog.data ? (
+				<>
+					{heading("Getting ready", "Opening your workspace…", "Loading your settings and available connections.")}
+					<div className="failure" role="alert">
+						{store.error ??
+							(status.loading || catalog.loading
+								? ""
+								: "Could not load the daemon or provider catalog. Retry when Signet is available.")}
+					</div>
+					<button
+						type="button"
+						className="muted-link"
+						onClick={() => {
+							void store.reload();
+							void status.refresh();
+							void catalog.refresh();
+						}}
+					>
+						Retry
+					</button>
+				</>
+			) : (
+				<div className="scene" data-step={step} key={step}>
+					{step === 0 && (
+						<>
+							<div className="welcome-copy">
+								{heading(
+									`01 / ${String(STEPS.length).padStart(2, "0")}`,
+									"Your agents should remember you.",
+									"Keep your preferences, decisions, and context with you — even when the conversation or the agent changes.",
+								)}
+								<div className="memory-note">
+									A more
+									<br />
+									memorable you.
+								</div>
+							</div>
+							<MemoryArtwork stage={0} />
+						</>
+					)}
+					{step === 2 && (
+						<>
+							{heading(
+								"03 / Your agent",
+								"Create your first agent.",
+								"Your default agent’s memory and identity live in Signet, across connected tools. Identity files are added to their system prompts to set your agent’s rules, behavior, and what it knows about you.",
+							)}
+							{identity ? (
+								<IdentityStep value={identity} onChange={setIdentity} disabled={blocked} />
+							) : (
+								<p role="status">Loading identity files…</p>
+							)}
+							{identityFiles.error && (
+								<div className="failure" role="alert">
+									{identityFiles.error}
+									<button type="button" className="muted-link" onClick={() => void identityFiles.refresh()}>
+										Retry
+									</button>
+								</div>
+							)}
+						</>
+					)}
+					{step === 3 && (
+						<>
+							{heading(
+								"04 / Your harnesses",
+								"Where do you work?",
+								"Choose the agents to connect on the machine running Signet. Your existing instructions stay yours.",
+							)}
+							<div className="choices agent-choices">
+								{harnesses.data?.data?.harnesses.map((h) => (
+									<button
+										type="button"
+										key={h.id}
+										className={`choice ${selected.includes(h.id) ? "selected" : ""}`}
+										aria-pressed={selected.includes(h.id)}
+										disabled={busy}
+										onClick={() =>
+											setSelected((ids) => (ids.includes(h.id) ? ids.filter((id) => id !== h.id) : [...ids, h.id]))
+										}
+									>
+										<span className="app-icon">
+											<ConnectorLogo icon={h.icon} />
+										</span>
+										<span>
+											<strong>{h.name}</strong>
+										</span>
+										<span className="tick">{selected.includes(h.id) ? "✓" : ""}</span>
+									</button>
+								))}
+							</div>
+							{harnesses.data?.error && (
+								<div role="alert">
+									{harnesses.data.error}
+									<button type="button" onClick={() => void harnesses.refresh()}>
+										Retry
+									</button>
+								</div>
+							)}
+							<p className="fixture">Select the tools you use. You can connect more later.</p>
+						</>
+					)}
+					{step === 4 && (
+						<>
+							{heading(
+								"05 / Your connection",
+								"How should memory run?",
+								"Connect an AI provider to organize your memories. Use your subscription, an API key, or a local model.",
+							)}
+							{!provider ? (
+								<div className="choices connection-choices">
+									{["openai-codex", "anthropic", "openai-compatible"]
+										.filter((id) => id === "openai-compatible" || catalog.data?.providers.includes(id))
+										.map((id) => (
+											<button type="button" className="choice" key={id} onClick={() => chooseProvider(id)}>
+												<span className="app-icon">
+													{id === "openai-compatible" ? (
+														<Monitor size={24} />
+													) : (
+														<img src={`/logos/${id === "anthropic" ? "claude" : "openai"}.svg`} alt="" />
+													)}
+												</span>
+												<span>
+													<strong>{id === "openai-compatible" ? "Local model" : PROVIDER_NAMES[id]}</strong>
+													<small>
+														{id === "openai-compatible"
+															? "Use Ollama, LM Studio, or another local server"
+															: "Sign in with your subscription"}
+													</small>
+												</span>
+											</button>
+										))}
+									<div className="other-provider">
+										<label htmlFor="onboarding-provider">Use another provider</label>
+										<Select value="" onValueChange={chooseProvider}>
+											<SelectTrigger id="onboarding-provider" aria-label="Other provider" className="w-full">
+												<SelectValue placeholder="Choose a provider…" />
+											</SelectTrigger>
+											<SelectContent
+												position="popper"
+												align="start"
+												className="z-[60] max-h-64 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+											>
+												{catalog.data.providers.map((id) => (
+													<SelectItem key={id} value={id}>
+														{PROVIDER_NAMES[id] ?? id}
+													</SelectItem>
+												))}
+											</SelectContent>
+										</Select>
+									</div>
+								</div>
+							) : (
+								<div className="auth-card">
+									<div className="connection-heading">
+										{local ? (
+											<Monitor size={24} />
+										) : ["openai-codex", "openai", "anthropic"].includes(provider) ? (
+											<img
+												src={`/logos/${provider === "anthropic" ? "claude" : "openai"}.svg`}
+												alt=""
+												width={24}
+												height={24}
+											/>
+										) : null}
+										<strong>{providerName}</strong>
+										<button
+											type="button"
+											className="muted-link change-connection"
+											disabled={blocked}
+											onClick={() => chooseProvider("")}
+										>
+											Change
+										</button>
+									</div>
+									{!local && oauth && !connected && phase.kind !== "oauth-running" && (
+										<div className="connection-instruction">
+											<strong>Sign in to connect your account.</strong>
+											<p>We’ll open your browser. After signing in, return here to choose a model.</p>
+										</div>
+									)}
+									<div className="status">
+										{verified
+											? "Connection checked. Automatic memory started."
+											: connected
+												? "Saved credentials found. Test them, or sign in again below."
+												: local
+													? "Your model server runs on the same machine as Signet."
+													: "Relevant text will be sent to this provider to organize memory. Original evidence stays in your workspace."}
+									</div>
+									{oauth && connected && !blocked && (
+										<button type="button" className="muted-link" onClick={signIn}>
+											Sign in again
+										</button>
+									)}
+									{!local && !oauth && connected && !blocked && (
+										<button
+											type="button"
+											className="muted-link"
+											onClick={() => {
+												setConnected(false);
+												setVerified(false);
+											}}
+										>
+											Replace API key
+										</button>
+									)}
+									{!local && !oauth && !connected && (
+										<div className="connection-field">
+											<label htmlFor="onboarding-api-key">API key</label>
+											<input
+												id="onboarding-api-key"
+												className="memory-input"
+												type="password"
+												aria-label="Provider API key"
+												value={key}
+												onChange={(e) => setKey(e.target.value)}
+												autoComplete="off"
+											/>
+										</div>
+									)}
+									{(local || connected) && !verified && (
+										<div className="model-field">
+											<label htmlFor={local ? "onboarding-endpoint" : "onboarding-memory-model"}>
+												{local ? "Server address" : "Memory model"}
+											</label>
+											{local ? (
+												<>
+													<input
+														className="memory-input"
+														id="onboarding-endpoint"
+														aria-label="Model endpoint"
+														value={endpoint}
+														onChange={(e) => setEndpoint(e.target.value)}
+													/>
+													<label htmlFor="onboarding-model">Model name</label>
+													<input
+														className="memory-input"
+														id="onboarding-model"
+														aria-label="Model name"
+														value={model}
+														placeholder="Model name from your server"
+														onChange={(e) => setModel(e.target.value)}
+													/>
+												</>
+											) : (
+												<Select value={model} onValueChange={setModel}>
+													<SelectTrigger id="onboarding-memory-model" aria-label="Memory model" className="w-full">
+														<SelectValue placeholder="Choose a model…" />
+													</SelectTrigger>
+													<SelectContent
+														position="popper"
+														align="start"
+														className="z-[60] max-h-64 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+													>
+														{catalog.data.models[provider]?.map((m) => (
+															<SelectItem key={m.id} value={m.id}>
+																{m.name}
+															</SelectItem>
+														))}
+													</SelectContent>
+												</Select>
+											)}
+										</div>
+									)}
+									{phase.kind === "oauth-running" && (
+										<div className="status" role="status">
+											{phase.progress ??
+												(phase.prompt
+													? ""
+													: phase.url || phase.deviceCode
+														? "Finish signing in in your browser."
+														: "Opening sign-in…")}
+											{safeOAuthHref(phase.url) && (
+												<a href={safeOAuthHref(phase.url) ?? undefined} target="_blank" rel="noreferrer">
+													{" "}
+													Open sign-in page
+												</a>
+											)}
+											{phase.deviceCode && (
+												<>
+													<p>{phase.deviceCode.userCode}</p>
+													<a
+														href={safeOAuthHref(phase.deviceCode.verificationUri) ?? undefined}
+														target="_blank"
+														rel="noreferrer"
+													>
+														Open verification page
+													</a>
+												</>
+											)}
+											{phase.prompt && (
+												<div>
+													<label htmlFor="onboarding-response">{phase.prompt.message}</label>
+													{phase.prompt.kind === "select" ? (
+														<div className="choices">
+															{phase.prompt.options?.map((o) => (
+																<button
+																	type="button"
+																	className="choice"
+																	key={o.id}
+																	onClick={() => void controller.answerPrompt(o.id)}
+																>
+																	{o.label}
+																</button>
+															))}
+														</div>
+													) : (
+														<>
+															<input
+																id="onboarding-response"
+																className="memory-input"
+																value={prompt}
+																onChange={(e) => setPrompt(e.target.value)}
+																autoComplete="off"
+															/>
+															<button
+																type="button"
+																className="muted-link"
+																onClick={() => {
+																	void controller.answerPrompt(prompt);
+																	setPrompt("");
+																}}
+															>
+																Send response
+															</button>
+														</>
+													)}
+												</div>
+											)}
+											<button type="button" className="muted-link" onClick={controller.cancelOAuth}>
+												Cancel sign-in
+											</button>
+										</div>
+									)}
+									{phase.kind === "error" && (
+										<div className="failure" role="alert">
+											{phase.message}
+										</div>
+									)}
+
+									{!verified && (connected || local) && (
+										<p className="fixture">
+											The test sends a short prompt. Enabling memory allows background processing; provider charges may
+											apply.
+										</p>
+									)}
+								</div>
+							)}
+						</>
+					)}
+					{step === 4 && (
+						<div className="dreaming-choice">
+							<div>
+								<strong>Dreaming</strong>
+								<p id="dreaming-provider-status">
+									{dreamingEnabled
+										? verified
+											? "On. Your connection is ready."
+											: "Organizes memory in the background. Starts after your connection passes its test."
+										: "Off. You can enable it later in Settings."}
+								</p>
+							</div>
+							<Switch
+								checked={dreamingEnabled}
+								disabled={busy || store.saving}
+								onCheckedChange={chooseDreaming}
+								aria-label="Enable Dreaming?"
+								aria-describedby="dreaming-provider-status"
+							/>
+						</div>
+					)}
+					{step === 5 && (
+						<>
+							{heading(
+								"06 / Bring your context",
+								sourceKind ? "Bring your context." : "You’re not starting from zero.",
+								sourceKind
+									? "Connect your source. Add more anytime."
+									: "Bring the notes and conversations you want your agents to remember.",
+							)}
+							{sourceKind ? (
+								<ConnectSourceDialog
+									open
+									embedded
+									initialKind={sourceKind}
+									onBusyChange={setSourceBusy}
+									onClose={() => setSourceKind(null)}
+									onConnected={() => {
+										void sources.refresh();
+										void imports.refresh();
+									}}
+								/>
+							) : (
+								<div className="choices">
+									{[
+										{ id: "obsidian", name: "Obsidian", description: "Connect a vault of notes" },
+										{
+											id: "transcripts",
+											name: "Agent transcripts",
+											description: "Bulk import conversation exports",
+										},
+										{
+											id: "files",
+											name: "Files and documents",
+											description: "Bring your existing reference material",
+										},
+									].map((item) => (
+										<button
+											type="button"
+											key={item.id}
+											className="choice"
+											onClick={() => {
+												if (item.id === "obsidian" || item.id === "transcripts" || item.id === "files")
+													setSourceKind(item.id);
+											}}
+										>
+											<span className="app-icon">
+												{item.id === "transcripts" ? (
+													<MessagesSquare size={22} />
+												) : item.id === "files" ? (
+													<Files size={22} />
+												) : (
+													sourceLogo(item.id, { width: 24, height: 24 })
+												)}
+											</span>
+											<span>
+												<strong>{item.name}</strong>
+												<small>{item.description}</small>
+											</span>
+										</button>
+									))}
+								</div>
+							)}
+							<div role="status" className="fixture">
+								{sources.data
+									? sources.data.sources.slice(-2).map((source) => (
+											<div key={source.id}>
+												{source.name}: {source.indexJob?.status ?? (source.enabled ? "registered" : "disabled")}
+												{source.indexJob?.error && ` — ${source.indexJob.error}`}
+												{(source.health?.failures?.total ?? 0) > 0 && ` · ${source.health?.failures?.total} failures`}
+											</div>
+										))
+									: "Source status is unavailable. Check Sources before retrying an import."}
+								{imports.data?.error && <div>{imports.data.error}</div>}
+								{imports.data?.data?.imports.map((job) => (
+									<div key={job.id}>
+										Transcript import: {job.state} · {job.imported ?? 0} imported · {job.rejected ?? 0} rejected
+									</div>
+								))}
+							</div>
+							<p className="fixture">
+								Imports can continue in the background. Inspect progress, errors, or remove a source in Sources.
+							</p>
+						</>
+					)}
+					{step === 6 && (
+						<>
+							{heading(
+								"07 / Search by meaning",
+								"Find it, even in different words.",
+								"Embeddings help Signet find related memories by meaning, not just matching words. They power search and recall; they don’t write or change your memories.",
+							)}
+							{embedding && (
+								<EmbeddingStep
+									value={embedding}
+									onChange={(draft) => {
+										setEmbedding(draft);
+										setEmbeddingSaved(false);
+										setEmbeddingStatus(null);
+									}}
+									disabled={blocked}
+									hasKey={Boolean(store.aStr(["embedding", "api_key"]))}
+								/>
+							)}
+							{embedding?.provider !== "none" && (
+								<button type="button" className="muted-link" disabled={blocked || !embedding} onClick={checkEmbedding}>
+									Save and check availability
+								</button>
+							)}
+							{embeddingStatus && (
+								<p className="fixture" role="status">
+									{embeddingStatus}
+								</p>
+							)}
+						</>
+					)}
+					{step === 1 && (
+						<>
+							{heading(
+								"02 / Memory in the background",
+								"Your context keeps growing.",
+								"Signet keeps memory and identity with your agent as you move between tools. Here’s what happens as you work.",
+							)}
+							<div className="setup-details">
+								<div>
+									<strong>Capture your context</strong>
+									<p>
+										Supported integrations capture conversations and provide memory tools. Connected sources bring in
+										your notes and documents. What happens automatically depends on the tool you connect.
+									</p>
+								</div>
+								<div>
+									<strong>Recall what matters</strong>
+									<p>
+										Connected tools can receive relevant memories and your identity instructions. You can inspect
+										remembered context and where it came from in Memory.
+									</p>
+								</div>
+								<div>
+									<strong>Let Dreaming maintain it</strong>
+									<p>
+										Dreaming works through evidence, connects related knowledge, and revisits contradictions. Changes
+										remain traceable to their sources; the original evidence stays intact.
+									</p>
+									<span className="setup-state">You’ll choose whether to enable Dreaming during setup.</span>
+								</div>
+							</div>
+						</>
+					)}
+					{step === 7 && (
+						<>
+							{heading(
+								"08 / A first memory",
+								"What should your agents know about you?",
+								"A preference, a project, or how you like to work. Start with one thing you’d rather not explain again.",
+							)}
+							<div className="chat">
+								{!memoryId ? (
+									<>
+										<input
+											className="memory-input first-memory"
+											placeholder="What’s one thing worth remembering?"
+											aria-label="Your first memory"
+											value={memory}
+											maxLength={240}
+											onChange={(e) => setMemory(e.target.value)}
+										/>
+										<div className="memory-examples">
+											{[
+												["How I like answers", "I prefer short answers with concrete examples."],
+												["How I work", "Explain the tradeoffs before recommending an approach."],
+											].map(([label, value]) => (
+												<button
+													type="button"
+													key={label}
+													onClick={() => {
+														setMemory(value ?? "");
+														document.querySelector<HTMLInputElement>('[aria-label="Your first memory"]')?.focus();
+													}}
+												>
+													{label}
+												</button>
+											))}
+										</div>
+										<p className="fixture">
+											This saves a real, private memory for {status.data.agentId}. You can inspect or delete it in
+											Memory.
+										</p>
+									</>
+								) : (
+									<>
+										<div className="status">Your memory was saved.</div>
+										{recalled && (
+											<>
+												<div className="bubble">{recalled.content}</div>
+												<div className="fixture">
+													Retrieved from the memory you saved. Your next agent conversation is a separate integration
+													check.
+												</div>
+											</>
+										)}
+									</>
+								)}
+							</div>
+						</>
+					)}
+					{step === 8 && (
+						<>
+							{heading("09 / Usage data", TELEMETRY_CONSENT_TITLE, TELEMETRY_CONSENT_BODY[0])}
+							<div>
+								{TELEMETRY_CONSENT_BODY.slice(1).map((paragraph) => (
+									<p key={paragraph}>{renderTelemetryParagraph(paragraph)}</p>
+								))}
+							</div>
+							<div className="choices agent-choices">
+								<button type="button" className="choice" disabled={blocked} onClick={() => chooseTelemetry(true)}>
+									<strong>Share usage data</strong>
+								</button>
+								<button type="button" className="choice" disabled={blocked} onClick={() => chooseTelemetry(false)}>
+									<strong>Don't share</strong>
+								</button>
+							</div>
+						</>
+					)}
+					{step === 9 && (
+						<>
+							{heading(
+								"Ready for your next conversation",
+								"Your setup, at a glance.",
+								"Your memory and identity stay in Signet, ready to carry into your next conversation.",
+							)}
+							<dl className="setup-summary">
+								<div>
+									<dt>Your agent</dt>
+									<dd>
+										{identity?.name || store.aStr(["agent", "name"])}
+										<small>{identity?.managed ? "Identity managed in Signet" : "Identity managed in your tools"}</small>
+									</dd>
+								</div>
+								<div>
+									<dt>Connected tools</dt>
+									<dd>
+										{selected.length
+											? selected
+													.map((id) => harnesses.data?.data?.harnesses.find((h) => h.id === id)?.name ?? id)
+													.join(", ")
+											: "None connected yet"}
+									</dd>
+								</div>
+								<div>
+									<dt>Background memory</dt>
+									<dd>
+										{verified ? `${providerName} · connection tested` : "Connection setup deferred"}
+										<small>
+											{dreamingEnabled
+												? verified
+													? "Dreaming enabled"
+													: "Dreaming requested; connection still needed"
+												: "Dreaming turned off"}
+										</small>
+									</dd>
+								</div>
+								<div>
+									<dt>Search</dt>
+									<dd>
+										{embeddingSaved
+											? embedding?.provider === "none"
+												? "Keyword search"
+												: `${embedding?.provider === "native" ? "Built-in local model" : embedding?.provider} · ${embedding?.model}`
+											: "Existing settings kept"}
+										<small>
+											{embedding?.provider === "none" && embeddingSaved
+												? "Search by meaning is turned off"
+												: (embeddingStatus ?? "Provider readiness has not been checked in this walkthrough")}
+										</small>
+									</dd>
+								</div>
+								<div>
+									<dt>Sources</dt>
+									<dd>
+										{sources.data
+											? `${sources.data.sources.filter((source) => source.enabled).length} enabled · ${sources.data.sources.length} registered`
+											: "Status unavailable"}
+										<small>Imports can continue in the background. See Sources on Home for progress.</small>
+									</dd>
+								</div>
+								<div>
+									<dt>First memory</dt>
+									<dd>
+										Saved and recalled<small>{recalled?.content}</small>
+									</dd>
+								</div>
+							</dl>
+							<p className="fixture">
+								You can change these choices in Settings. Start a new session in a connected tool and ask what it
+								remembers about you.
+							</p>
+						</>
+					)}
+				</div>
+			)}
+			{store.ready && status.data && catalog.data && (error || store.error) && (
+				<div className="failure" role="alert">
+					{error ?? store.error}
+				</div>
+			)}
+		</OnboardingFrame>
 	);
 }

@@ -1,3 +1,4 @@
+import { attempt } from "@signet/core/attempt";
 import { useSyncExternalStore } from "react";
 
 export const DESIGN_VARIANTS = {
@@ -9,19 +10,19 @@ export const DESIGN_VARIANT_KEYS: readonly DesignVariantKey[] = ["settings", "op
 
 const EVENT = "signet:design-variant";
 
-function storageKey(key: DesignVariantKey): string {
+export function designVariantStorageKey(key: DesignVariantKey): string {
 	return `signet.designVariant.${key}`;
 }
 
 export function designVariant(key: DesignVariantKey): string {
 	const { recommended, options } = DESIGN_VARIANTS[key];
-	if (typeof localStorage === "undefined") return recommended;
-	const stored = localStorage.getItem(storageKey(key));
+	const stored =
+		typeof localStorage === "undefined" ? null : attempt(() => localStorage.getItem(designVariantStorageKey(key)));
 	return options.find((option) => option === stored) ?? recommended;
 }
 
 export function setDesignVariant(key: DesignVariantKey, value: string): void {
-	localStorage.setItem(storageKey(key), value);
+	localStorage.setItem(designVariantStorageKey(key), value);
 	window.dispatchEvent(new Event(EVENT));
 }
 

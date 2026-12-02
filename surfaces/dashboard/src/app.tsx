@@ -1,4 +1,4 @@
-import { Activity, lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Activity, lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SidebarNav, useSidebarOpen } from "@/components/shell/navigation";
@@ -26,6 +26,10 @@ import { OperatorOnboardingGate, OperatorSetup } from "@/components/onboarding/o
 import { OnboardingPage } from "@/components/onboarding/page";
 import { OnboardingEntry } from "@/components/onboarding/entry";
 import { MemberSetup, OrganizationOnboardingGate } from "@/components/onboarding/member";
+import { useCurrentOrganizationSetupChecklist } from "@/components/onboarding/first-run-home";
+import { provideSetupChecklist } from "@/lib/setup-checklist";
+
+provideSetupChecklist(useCurrentOrganizationSetupChecklist);
 
 const DesignVariantsPanel =
 	import.meta.env.VITE_DESIGN_VARIANTS === "1"
@@ -46,7 +50,7 @@ export function App() {
 			) : session.kind === "checking" ? null : entry === "claim" ? (
 				<ClaimPage />
 			) : entry === "invite" ? (
-				<InvitationPage />
+				<InvitationPage providers={session.kind === "signed-out" ? session.providers : []} />
 			) : session.kind === "signed-out" && !session.expired ? (
 				<SignInScreen session={session} />
 			) : (
@@ -55,9 +59,11 @@ export function App() {
 						<DeviceApprovalPage />
 					) : (
 						<OperatorOnboardingGate whoami={whoami}>
-							<OrganizationOnboardingGate whoami={whoami}>
-								<Shell key={whoami?.user.id} />
-							</OrganizationOnboardingGate>
+							{(operatorStep) => (
+								<OrganizationOnboardingGate whoami={whoami}>
+									{(memberStep) => <Shell key={whoami?.user.id} takeover={operatorStep ?? memberStep} />}
+								</OrganizationOnboardingGate>
+							)}
 						</OperatorOnboardingGate>
 					)}
 					{session.kind === "signed-out" && <SignInDialog session={session} />}
@@ -74,13 +80,13 @@ export function App() {
 	);
 }
 
-function Shell() {
+function Shell({ takeover }: { readonly takeover: ReactNode | null }) {
 	const whoami = useWhoami();
 	useSettingsHotkey();
 	useAgentContext();
 	const { view, setView, setSetupComplete } = useView();
 	const contentRef = useRef<HTMLDivElement>(null);
-	const [personalSetup, setPersonalSetup] = useState(false);
+	const [personalSetup, setPersonalSetup] = useState(() => location.hash !== "#setup");
 	const [sidebarOpen, toggleSidebar] = useSidebarOpen();
 	useEffect(() => {
 		contentRef.current?.scrollTo({ top: 0 });
@@ -100,9 +106,11 @@ function Shell() {
 					<SidebarNav open={sidebarOpen} />
 					<div
 						ref={contentRef}
-						className={`sig-content flex min-h-0 min-w-0 flex-1 flex-col ${view === "home" || view === "dreaming" || view === "board" || view === "settings" || view === "setup" ? "overflow-hidden" : "overflow-auto p-6"}`}
+						className={`sig-content flex min-h-0 min-w-0 flex-1 flex-col ${takeover || view === "home" || view === "dreaming" || view === "board" || view === "settings" || view === "setup" ? "overflow-hidden" : "overflow-auto p-6"}`}
 					>
-						{view === "setup" ? (
+						{takeover ? (
+							takeover
+						) : view === "setup" ? (
 							whoami?.user.role === "admin" ? (
 								<OperatorSetup
 									organizationName={whoami.organization.name}
@@ -138,7 +146,7 @@ function Shell() {
 					</div>
 				</div>
 			</main>
-			{view !== "setup" && <TelemetryConsentDialog />}
+			{view !== "setup" && !takeover && <TelemetryConsentDialog />}
 		</div>
 	);
 }

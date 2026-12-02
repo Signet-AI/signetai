@@ -1673,7 +1673,7 @@ describe("interactive onboarding", () => {
 				detectExistingSetup: () => ({ ...fakeDetection(root), agentYaml: true }),
 			});
 			await setupWizard({}, deps);
-			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup`);
+			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup/personal`);
 			expect(parseSimpleYaml(readFileSync(join(root, "agent.yaml"), "utf8"))).toEqual({
 				...parseSimpleYaml(config),
 				memory: { pipelineV2: { telemetryEnabled: false } },
@@ -1778,7 +1778,7 @@ describe("first-run setup migration onboarding handoff", () => {
 			await setupWizard({}, deps);
 
 			expect(confirm).toHaveBeenCalledWith({ message: "Open the dashboard?", default: true });
-			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup`);
+			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup/personal`);
 		} finally {
 			confirm.mockRestore();
 			open.mockRestore();
@@ -1958,7 +1958,7 @@ describe("fresh interactive dashboard setup", () => {
 			expect(existsSync(join(basePath, "harnesses"))).toBe(false);
 			expect(existsSync(join(basePath, ".git"))).toBe(false);
 			expect(readdirSync(join(basePath, "skills"))).toEqual([]);
-			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup`);
+			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup/personal`);
 		} finally {
 			open.mockRestore();
 			server.stop(true);
@@ -2003,7 +2003,7 @@ describe("fresh interactive dashboard setup", () => {
 			const config = parseSimpleYaml(readFileSync(join(basePath, "agent.yaml"), "utf8"));
 			expect(config.agent).toBeDefined();
 			expect(gitInit).not.toHaveBeenCalled();
-			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup`);
+			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup/personal`);
 		} finally {
 			open.mockRestore();
 			server.stop(true);
@@ -2059,7 +2059,7 @@ describe("fresh interactive dashboard setup", () => {
 			expect(existsSync(join(snapshotPath, "agent.yaml"))).toBe(true);
 			expect(existsSync(join(snapshotPath, "data", "signet.db"))).toBe(true);
 			expect(existsSync(join(basePath, "AGENTS.md"))).toBe(false);
-			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup`);
+			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup/personal`);
 		} finally {
 			open.mockRestore();
 			server.stop(true);

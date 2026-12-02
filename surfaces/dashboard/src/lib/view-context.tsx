@@ -19,6 +19,7 @@ function routeFromHash(): { view: ViewId; settingsSection?: SettingsSection } | 
 	if (typeof window === "undefined") return null;
 	const raw = window.location.hash.replace(/^#\/?/, "").trim();
 	if (raw === "memory") return { view: "graph" };
+	if (raw === "setup/personal") return { view: "setup" };
 	if (raw === "account") return { view: "settings", settingsSection: "profile" };
 	if (raw === "account/devices") return { view: "settings", settingsSection: "devices" };
 	if (raw === "settings" || raw.startsWith("settings/")) {

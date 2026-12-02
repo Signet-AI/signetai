@@ -1,11 +1,10 @@
 import { attempt } from "@signet/core/attempt";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { SignetMark } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { PageHeading } from "@/components/dashboard/heading";
 import { Panel } from "@/components/shell/panel";
-import { AuthHeading, AuthScreen, FormField } from "@/components/shell/sign-in";
 import { getJSONResult } from "@/lib/api";
 import {
 	refreshSession,
@@ -13,7 +12,9 @@ import {
 	confirmDashboardHandoff,
 	cancelDashboardHandoff,
 	type DashboardHandoffConfirmation,
+	type SignInProvider,
 } from "@/lib/session";
+import { AUTH_PRIMARY, AuthCard, AuthInput, AuthLink, AuthMessage, AuthScreen, organizationContext } from "./auth-card";
 import { usePanelQuery } from "@/lib/use-panel-query";
 
 export function authEntryKind(path: string, mode: string): "claim" | "invite" | "device" | null {
@@ -101,29 +102,29 @@ export function AuthField({
 export function DashboardHandoffPage({ handoff }: { readonly handoff: DashboardHandoffConfirmation }) {
 	const whoami = useWhoami();
 	return (
-		<AuthPage
-			title={`Continue as ${handoff.userName} at ${handoff.instance}?`}
-			description="Review this sign-in link before continuing."
-			organizationName={handoff.organizationName}
-			instanceOrigin={handoff.instance}
-		>
-			{whoami && whoami.user.id !== handoff.userId && (
-				<p role="alert">
-					You are currently signed in as {whoami.user.displayName}. Continuing replaces this browser session. Confirm
-					only if you intended to switch accounts.
-				</p>
-			)}
-			<p>No session changes until you choose Continue.</p>
-			{handoff.error && <p role="alert">{handoff.error}</p>}
-			<div className="flex flex-wrap gap-3">
-				<Button disabled={handoff.busy} onClick={() => void confirmDashboardHandoff()}>
-					{handoff.busy ? "Continuing…" : "Continue"}
-				</Button>
-				<Button variant="outline" disabled={handoff.busy} onClick={cancelDashboardHandoff}>
-					Cancel
-				</Button>
-			</div>
-		</AuthPage>
+		<AuthScreen>
+			<AuthCard
+				title={`Continue as ${handoff.userName}?`}
+				description="Review this sign-in link before continuing. No session changes until you choose Continue."
+				context={organizationContext(handoff.organizationName, handoff.instance)}
+			>
+				{whoami && whoami.user.id !== handoff.userId && (
+					<AuthMessage tone="error">
+						You are currently signed in as {whoami.user.displayName}. Continuing replaces this browser session. Confirm
+						only if you intended to switch accounts.
+					</AuthMessage>
+				)}
+				{handoff.error && <AuthMessage tone="error">{handoff.error}</AuthMessage>}
+				<div className="flex flex-col gap-2">
+					<Button className={AUTH_PRIMARY} disabled={handoff.busy} onClick={() => void confirmDashboardHandoff()}>
+						{handoff.busy ? "Continuing…" : "Continue"}
+					</Button>
+					<Button variant="ghost" className={AUTH_PRIMARY} disabled={handoff.busy} onClick={cancelDashboardHandoff}>
+						Cancel
+					</Button>
+				</div>
+			</AuthCard>
+		</AuthScreen>
 	);
 }
 
@@ -132,11 +133,11 @@ type DeviceDecision = { readonly client: "cli" | "desktop"; readonly decision: "
 export function DeviceApprovalResult({ client, decision }: DeviceDecision) {
 	return (
 		<div className="flex flex-col gap-4">
-			<p role="status" className="m-0 rounded-lg border px-4 py-3 text-center text-[13px]">
+			<AuthMessage tone="status">
 				{decision === "approve" ? "Sign-in approved. Return to your device." : "Sign-in denied. No access was granted."}
-			</p>
+			</AuthMessage>
 			{client === "desktop" && decision === "approve" && (
-				<Button asChild className="h-9 w-full rounded-full">
+				<Button asChild className={AUTH_PRIMARY}>
 					<a href="signet://auth/complete">Return to Signet</a>
 				</Button>
 			)}
@@ -173,89 +174,77 @@ export function DeviceApprovalPage() {
 	};
 	return (
 		<AuthScreen>
-			<div className="flex flex-col gap-5">
-				<AuthHeading
-					title="Approve device sign-in"
-					target={whoami ? `${whoami.organization.name} · ${location.origin}` : undefined}
-					description="Only approve a code from a device you are signing in on."
-				/>
+			<AuthCard
+				title="Approve device sign-in"
+				description="Only approve a code from a device you are signing in on."
+				context={organizationContext(whoami?.organization.name)}
+			>
 				{done ? (
 					<DeviceApprovalResult {...done} />
-				) : (
-					<>
-						<form
-							className="flex flex-col gap-4"
-							onSubmit={(event) => {
-								event.preventDefault();
-								setLookup(code.trim().toUpperCase());
-								refresh();
-							}}
-						>
-							<FormField id="auth-userCode" label="Code from your terminal">
-								<Input
-									id="auth-userCode"
-									name="userCode"
-									className="h-9 font-mono text-[13px] uppercase tracking-[0.12em]"
-									autoComplete="off"
-									spellCheck={false}
-									value={code}
-									onChange={(event) => setCode(event.target.value)}
-									required
-								/>
-							</FormField>
-							{!result?.data && (
-								<Button type="submit" className="h-9 w-full rounded-full">
-									Review device
-								</Button>
-							)}
-						</form>
-						{error && (
-							<p role="alert" className="m-0 text-center text-[13px] text-destructive">
-								{error}
-							</p>
-						)}
-						{lookup && (
-							<Panel result={result} onRetry={refresh}>
-								{(device) => (
-									<div className="flex flex-col gap-4">
-										<p className="m-0 text-[13px]">
-											Requested by a device calling itself <strong className="font-medium">{device.deviceName}</strong>.
-										</p>
-										<dl className="m-0 grid grid-cols-[96px_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg border px-4 py-3 text-[13px]">
-											<dt className="text-muted-foreground">Client</dt>
-											<dd className="m-0">{device.client === "desktop" ? "Signet desktop" : "Signet CLI"}</dd>
-											<dt className="text-muted-foreground">Platform</dt>
-											<dd className="m-0">{device.platform ?? "Unavailable"}</dd>
-											<dt className="text-muted-foreground">Requested</dt>
-											<dd className="m-0">{new Date(device.createdAt).toLocaleString()}</dd>
-										</dl>
-										<p className="m-0 text-small text-muted-foreground">
-											Device name, client, and platform are self-declared, not verified by Signet.
-										</p>
-										<div className="flex gap-2">
-											<Button
-												disabled={busy}
-												variant="outline"
-												className="h-9 flex-1 rounded-full"
-												onClick={() => void decide("deny")}
-											>
-												Deny
-											</Button>
-											<Button
-												disabled={busy}
-												className="h-9 flex-1 rounded-full"
-												onClick={() => void decide("approve")}
-											>
-												Approve
-											</Button>
-										</div>
+				) : lookup ? (
+					<Panel result={result} onRetry={refresh}>
+						{(device) => (
+							<div className="flex flex-col gap-4">
+								<dl className="m-0 flex flex-col divide-y border-y text-body">
+									<div className="flex items-baseline justify-between gap-4 py-2.5">
+										<dt className="text-muted-foreground">Device</dt>
+										<dd className="m-0 truncate font-medium">{device.deviceName}</dd>
 									</div>
-								)}
-							</Panel>
+									<div className="flex items-baseline justify-between gap-4 py-2.5">
+										<dt className="text-muted-foreground">Client</dt>
+										<dd className="m-0">{device.client}</dd>
+									</div>
+									<div className="flex items-baseline justify-between gap-4 py-2.5">
+										<dt className="text-muted-foreground">Platform</dt>
+										<dd className="m-0">{device.platform ?? "Unavailable"}</dd>
+									</div>
+									<div className="flex items-baseline justify-between gap-4 py-2.5">
+										<dt className="text-muted-foreground">Requested</dt>
+										<dd className="m-0">{new Date(device.createdAt).toLocaleString()}</dd>
+									</div>
+								</dl>
+								<p className="m-0 text-small text-muted-foreground">
+									Requested by a device calling itself {device.deviceName}. The client, device name, and platform are
+									self-declared, not verified by Signet.
+								</p>
+								{error && <AuthMessage tone="error">{error}</AuthMessage>}
+								<div className="flex flex-col gap-2">
+									<Button className={AUTH_PRIMARY} disabled={busy} onClick={() => void decide("approve")}>
+										Approve
+									</Button>
+									<Button variant="ghost" className={AUTH_PRIMARY} disabled={busy} onClick={() => void decide("deny")}>
+										Deny
+									</Button>
+								</div>
+							</div>
 						)}
-					</>
+					</Panel>
+				) : (
+					<form
+						className="flex flex-col gap-4"
+						onSubmit={(event) => {
+							event.preventDefault();
+							setLookup(code.trim().toUpperCase());
+							refresh();
+						}}
+					>
+						<AuthInput
+							id="auth-user-code"
+							name="userCode"
+							label="Code from your terminal"
+							autoComplete="off"
+							spellCheck={false}
+							value={code}
+							onChange={(event) => setCode(event.target.value)}
+							required
+						/>
+						{error && <AuthMessage tone="error">{error}</AuthMessage>}
+						<Button type="submit" className={AUTH_PRIMARY}>
+							Review device
+						</Button>
+					</form>
 				)}
-			</div>
+			</AuthCard>
 		</AuthScreen>
 	);
 }
@@ -269,7 +258,6 @@ export function ClaimPage() {
 	const [password, setPassword] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [done, setDone] = useState(false);
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
 		setBusy(true);
@@ -283,57 +271,88 @@ export function ClaimPage() {
 				admin: { username, displayName, ...(email ? { email } : {}), password },
 			}),
 		});
-		setBusy(false);
-		if (response.error) setError(response.error);
-		else {
-			setToken("");
-			setPassword("");
-			setDone(true);
-			await refreshSession();
+		if (response.error) {
+			setBusy(false);
+			setError(response.error);
+			return;
 		}
+		setToken("");
+		setPassword("");
+		history.replaceState(null, "", "/");
+		await refreshSession();
 	};
 	return (
-		<AuthPage
-			title="Claim your organization"
-			description="Use the one-time setup token printed by the daemon. Keep your bootstrap password, or configure SSO after claiming."
-		>
-			{done ? (
-				<>
-					<p role="status">Organization claimed. Your administrator session is ready.</p>
-					<Button asChild>
-						<a href="/">Open dashboard</a>
-					</Button>
-				</>
-			) : (
+		<AuthScreen footer={<AuthLink href="/">Sign in instead</AuthLink>}>
+			<AuthCard
+				title="Create your organization"
+				description="Enter the setup token printed by your server, then create the first administrator."
+			>
 				<form className="flex flex-col gap-4" onSubmit={submit}>
-					<AuthField name="setupToken" label="Setup token" type="password" value={token} onChange={setToken} />
-					<AuthField
+					<AuthInput
+						id="auth-setupToken"
+						name="setupToken"
+						label="Setup token"
+						type="password"
+						autoComplete="off"
+						value={token}
+						onChange={(event) => setToken(event.target.value)}
+						required
+					/>
+					<AuthInput
+						id="auth-organizationName"
 						name="organizationName"
 						label="Organization name"
+						autoComplete="organization"
 						value={organizationName}
-						onChange={setOrganizationName}
+						onChange={(event) => setOrganizationName(event.target.value)}
+						required
 					/>
-					<AuthField name="username" label="Administrator username" value={username} onChange={setUsername} />
-					<AuthField name="displayName" label="Your name" value={displayName} onChange={setDisplayName} />
-					<AuthField name="email" label="Email" type="email" value={email} onChange={setEmail} required={false} />
-					<AuthField
+					<div className="grid gap-4 sm:grid-cols-2">
+						<AuthInput
+							id="auth-displayName"
+							name="displayName"
+							label="Your name"
+							autoComplete="name"
+							value={displayName}
+							onChange={(event) => setDisplayName(event.target.value)}
+							required
+						/>
+						<AuthInput
+							id="auth-username"
+							name="username"
+							label="Username"
+							autoComplete="username"
+							value={username}
+							onChange={(event) => setUsername(event.target.value)}
+							required
+						/>
+					</div>
+					<AuthInput
+						id="auth-email"
+						name="email"
+						label="Email"
+						type="email"
+						autoComplete="email"
+						value={email}
+						onChange={(event) => setEmail(event.target.value)}
+					/>
+					<AuthInput
+						id="auth-password"
 						name="password"
-						label="Bootstrap password"
+						label="Password"
 						type="password"
+						autoComplete="new-password"
 						value={password}
-						onChange={setPassword}
+						onChange={(event) => setPassword(event.target.value)}
+						required
 					/>
-					{error && (
-						<p role="alert" className="text-small text-destructive">
-							{error}
-						</p>
-					)}
-					<Button type="submit" disabled={busy}>
-						{busy ? "Claiming…" : "Claim organization"}
+					{error && <AuthMessage tone="error">{error}</AuthMessage>}
+					<Button type="submit" disabled={busy} className={`mt-1 ${AUTH_PRIMARY}`}>
+						{busy ? "Creating…" : "Create organization"}
 					</Button>
 				</form>
-			)}
-		</AuthPage>
+			</AuthCard>
+		</AuthScreen>
 	);
 }
 
@@ -354,7 +373,23 @@ export function invitationContinuationHref(path: string, origin: string): string
 	return path;
 }
 
-export function InvitationPage() {
+export function invitationSsoProvider(providers: readonly SignInProvider[]): SignInProvider | undefined {
+	return providers.find((provider) => provider.enabled && provider.type !== "password");
+}
+
+async function lookupInvitation(
+	token: string,
+): Promise<{ readonly organization: string; readonly role: string } | { readonly error: string }> {
+	const response = await getJSONResult<{ organization: { name: string }; role: string }>("/api/auth/invites/lookup", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ token }),
+	});
+	if (response.error || !response.data) return { error: response.error ?? "Invitation unavailable." };
+	return { organization: response.data.organization.name, role: response.data.role };
+}
+
+export function InvitationPage({ providers = [] }: { readonly providers?: readonly SignInProvider[] }) {
 	const [token, setToken] = useState(() => {
 		const value = location.pathname.startsWith("/auth/invite/") ? location.pathname.slice("/auth/invite/".length) : "";
 		if (value) history.replaceState(null, "", "/auth/invite");
@@ -363,38 +398,50 @@ export function InvitationPage() {
 	const [username, setUsername] = useState("");
 	const [displayName, setDisplayName] = useState("");
 	const [password, setPassword] = useState("");
-	const [sso, setSso] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [organization, setOrganization] = useState<string | null>(null);
-	const [done, setDone] = useState(false);
-	const submit = async (event: FormEvent) => {
-		event.preventDefault();
+	const [invitation, setInvitation] = useState<{ organization: string; role: string } | null>(null);
+	const [initialToken] = useState(token);
+	const sso = invitationSsoProvider(providers);
+	useEffect(() => {
+		if (!initialToken) return;
+		let active = true;
+		setBusy(true);
+		void lookupInvitation(initialToken).then((result) => {
+			if (!active) return;
+			setBusy(false);
+			if ("error" in result) setError(result.error);
+			else setInvitation(result);
+		});
+		return () => {
+			active = false;
+		};
+	}, [initialToken]);
+	const review = async () => {
 		setBusy(true);
 		setError(null);
-		if (!organization) {
-			const response = await getJSONResult<{ organization: { name: string }; role: string }>(
-				"/api/auth/invites/lookup",
-				{ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) },
-			);
-			setBusy(false);
-			if (response.error || !response.data) setError(response.error ?? "Invitation unavailable.");
-			else setOrganization(response.data.organization.name);
-			return;
-		}
+		const result = await lookupInvitation(token);
+		setBusy(false);
+		if ("error" in result) setError(result.error);
+		else setInvitation(result);
+	};
+	const accept = async (withSso: boolean) => {
+		setBusy(true);
+		setError(null);
 		const response = await getJSONResult<{ ssoStartPath?: string }>("/api/auth/invites/accept", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ token, username, displayName, ...(!sso ? { password } : {}) }),
+			body: JSON.stringify({ token, username, displayName, ...(!withSso ? { password } : {}) }),
 		});
-		setBusy(false);
 		if (response.error) {
+			setBusy(false);
 			setError(response.error);
 			return;
 		}
 		if (response.data?.ssoStartPath) {
 			const path = invitationContinuationHref(response.data.ssoStartPath, location.origin);
 			if (!path) {
+				setBusy(false);
 				setError("The instance returned an unsafe SSO continuation. Request a new invitation.");
 				return;
 			}
@@ -405,59 +452,102 @@ export function InvitationPage() {
 		}
 		setToken("");
 		setPassword("");
-		setDone(true);
+		history.replaceState(null, "", "/");
 		await refreshSession();
 	};
+	if (!invitation)
+		return (
+			<AuthScreen footer={<AuthLink href="/">Sign in instead</AuthLink>}>
+				<AuthCard
+					title="Accept invitation"
+					description="Paste your invitation token. It is sent in a request body, never saved in your browser."
+				>
+					<form
+						className="flex flex-col gap-4"
+						onSubmit={(event) => {
+							event.preventDefault();
+							void review();
+						}}
+					>
+						<AuthInput
+							id="auth-inviteToken"
+							name="inviteToken"
+							label="Invitation token"
+							type="password"
+							autoComplete="off"
+							value={token}
+							onChange={(event) => setToken(event.target.value)}
+							required
+						/>
+						{error && <AuthMessage tone="error">{error}</AuthMessage>}
+						<Button type="submit" disabled={busy} className={`mt-1 ${AUTH_PRIMARY}`}>
+							{busy ? "Checking…" : "Review invitation"}
+						</Button>
+					</form>
+				</AuthCard>
+			</AuthScreen>
+		);
 	return (
-		<AuthPage
-			title={organization ? `Join ${organization}` : "Accept invitation"}
-			description="Paste your invitation token. It is sent in a request body, never saved in your browser."
-		>
-			{done ? (
-				<>
-					<p role="status">Invitation accepted.</p>
-					<Button asChild>
-						<a href="/">Open dashboard</a>
+		<AuthScreen footer={<AuthLink href="/">Sign in instead</AuthLink>}>
+			<AuthCard
+				title={`Join ${invitation.organization}`}
+				description={`You're invited as ${invitation.role === "admin" ? "an administrator" : `a ${invitation.role}`}. Create your account to continue.`}
+				context={organizationContext(invitation.organization)}
+			>
+				<form
+					className="flex flex-col gap-4"
+					onSubmit={(event) => {
+						event.preventDefault();
+						void accept(false);
+					}}
+				>
+					<div className="grid gap-4 sm:grid-cols-2">
+						<AuthInput
+							id="auth-displayName"
+							name="displayName"
+							label="Your name"
+							autoComplete="name"
+							value={displayName}
+							onChange={(event) => setDisplayName(event.target.value)}
+							required
+						/>
+						<AuthInput
+							id="auth-username"
+							name="username"
+							label="Username"
+							autoComplete="username"
+							value={username}
+							onChange={(event) => setUsername(event.target.value)}
+							required
+						/>
+					</div>
+					<AuthInput
+						id="auth-password"
+						name="password"
+						label="Choose a password"
+						type="password"
+						autoComplete="new-password"
+						value={password}
+						onChange={(event) => setPassword(event.target.value)}
+						required
+					/>
+					{error && <AuthMessage tone="error">{error}</AuthMessage>}
+					<Button type="submit" disabled={busy} className={`mt-1 ${AUTH_PRIMARY}`}>
+						{busy ? "Joining…" : "Accept invitation"}
 					</Button>
-				</>
-			) : (
-				<form className="flex flex-col gap-4" onSubmit={submit}>
-					<AuthField name="inviteToken" label="Invitation token" type="password" value={token} onChange={setToken} />
-					{organization && (
-						<>
-							<AuthField name="username" label="Username" value={username} onChange={setUsername} />
-							<AuthField name="displayName" label="Your name" value={displayName} onChange={setDisplayName} />
-							<label className="flex items-center gap-2 text-small">
-								<input type="checkbox" checked={sso} onChange={(event) => setSso(event.target.checked)} />
-								Continue with SSO
-							</label>
-							{!sso && (
-								<AuthField
-									name="password"
-									label="Choose a password"
-									type="password"
-									value={password}
-									onChange={setPassword}
-								/>
-							)}
-						</>
+					{sso && (
+						<Button
+							type="button"
+							variant="outline"
+							className={AUTH_PRIMARY}
+							disabled={busy || !username.trim() || !displayName.trim()}
+							onClick={() => void accept(true)}
+						>
+							{sso.label ?? "Continue with SSO"}
+						</Button>
 					)}
-					{error && (
-						<p role="alert" className="text-small text-destructive">
-							{error}
-						</p>
-					)}
-					<Button type="submit" disabled={busy}>
-						{busy
-							? "Checking…"
-							: organization
-								? sso
-									? "Continue with SSO"
-									: "Accept invitation"
-								: "Review invitation"}
-					</Button>
 				</form>
-			)}
-		</AuthPage>
+			</AuthCard>
+		</AuthScreen>
 	);
 }
