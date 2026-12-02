@@ -115,7 +115,7 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		expect(opened).toEqual(["eng"]);
 	});
 
-	test("team owners can create a team agent while ordinary members cannot", async () => {
+	test("team owners can create a team agent and only administrators rename or delete the team", async () => {
 		const { TeamContent } = await import("./teams");
 		const { ViewProvider } = await import("@/lib/view-context");
 		const group = { id: "eng", name: "Engineering", description: null, managed_by: "signet" as const, members: [] };
@@ -140,6 +140,23 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		mounted = null;
 		await render(view(false));
 		expect(button("Create team agent")).toBeUndefined();
+		expect(document.body.querySelector('button[aria-label="More actions for Engineering"]')).toBeNull();
+		await act(async () => mounted?.unmount());
+		mounted = null;
+		await render(
+			<ViewProvider>
+				<TeamContent
+					group={group}
+					agents={[]}
+					classifications={[]}
+					canManage
+					admin
+					permissions={["admin"]}
+					refresh={() => {}}
+				/>
+			</ViewProvider>,
+		);
+		expect(document.body.querySelector('button[aria-label="More actions for Engineering"]')).not.toBeNull();
 	});
 
 	test("people rows use one actions menu and never repeat a matching handle", async () => {

@@ -14,6 +14,13 @@ import {
 	SettingsToolbar,
 } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
+import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Field, Input, NativeSelect, SearchField } from "@/components/ui/field";
 import type {
 	OrganizationAgent,
@@ -234,6 +241,9 @@ export function TeamContent({
 	refresh: () => void;
 }) {
 	const { openSettings } = useView();
+	const [renaming, setRenaming] = useState(false);
+	const [deleting, setDeleting] = useState(false);
+	const [teamName, setTeamName] = useState(group.name);
 	const [adding, setAdding] = useState(false);
 	const [person, setPerson] = useState<LookupPerson | null>(null);
 	const [role, setRole] = useState("member");
@@ -286,6 +296,24 @@ export function TeamContent({
 					group.managed_by === "idp"
 						? "Membership is managed by your identity provider. Manual changes are unavailable."
 						: (group.description ?? "Members, team agents and classifications for this team.")
+				}
+				action={
+					admin &&
+					group.managed_by !== "idp" && (
+						<DropdownMenu>
+							<DropdownMenuTrigger asChild>
+								<Button variant="ghost" size="compact" aria-label={`More actions for ${group.name}`}>
+									⋯
+								</Button>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="end">
+								<DropdownMenuItem onSelect={() => setRenaming(true)}>Rename…</DropdownMenuItem>
+								<DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>
+									Delete team…
+								</DropdownMenuItem>
+							</DropdownMenuContent>
+						</DropdownMenu>
+					)
 				}
 			/>
 			<ErrorLine error={error} />
@@ -434,6 +462,70 @@ export function TeamContent({
 					/>
 				</Field>
 			</FormDialog>
+			<FormDialog
+				open={renaming}
+				title="Rename team"
+				onClose={() => setRenaming(false)}
+				busy={busy}
+				onSubmit={() => {
+					if (!teamName.trim() || teamName.trim() === group.name) return;
+					setBusy(true);
+					void sendJSON(`/api/org/groups/${encodeURIComponent(group.id)}`, "PATCH", { name: teamName.trim() }).then(
+						(result) => {
+							setBusy(false);
+							setError(result.error);
+							if (result.data) {
+								setRenaming(false);
+								refresh();
+							}
+						},
+					);
+				}}
+				footer={
+					<DialogActions
+						onCancel={() => setRenaming(false)}
+						busy={busy}
+						disabled={!teamName.trim() || teamName.trim() === group.name}
+						submit="Rename"
+					/>
+				}
+			>
+				<Field label="Team name" htmlFor="rename-team">
+					<Input id="rename-team" value={teamName} autoFocus onChange={(event) => setTeamName(event.target.value)} />
+				</Field>
+			</FormDialog>
+			<ConfirmationDialog
+				open={deleting}
+				onOpenChange={setDeleting}
+				title={`Delete ${group.name}?`}
+				description={
+					teamAgents.some((agent) => !agent.archivedAt)
+						? `Its ${group.members.length} members lose ${teamAgents
+								.filter((agent) => !agent.archivedAt)
+								.map((agent) => agent.name)
+								.join(", ")}. Nobody can use those agents until you move them to another team.`
+						: `Its ${group.members.length} members lose access to anything shared through this team.`
+				}
+				actions={
+					<>
+						<Button variant="outline" onClick={() => setDeleting(false)}>
+							Cancel
+						</Button>
+						<Button
+							variant="destructive"
+							onClick={() => {
+								setDeleting(false);
+								void sendJSON(`/api/org/groups/${encodeURIComponent(group.id)}`, "DELETE").then((result) => {
+									setError(result.error);
+									if (result.data) openSettings("teams");
+								});
+							}}
+						>
+							Delete team
+						</Button>
+					</>
+				}
+			/>
 			{canManage && (
 				<SharedKeyDialog
 					open={issuing}
