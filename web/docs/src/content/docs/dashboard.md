@@ -70,10 +70,10 @@ Expand **Sources** and choose **Connect a source** to open **Add a source**. It 
 
 Expand a source row to see its path, health, artifact and chunk counts, indexing progress, and last index time. Each row has:
 
-- **Re-index**, which resubmits the source's stored settings. It works for Obsidian, web, GitHub, Notion, and Discord sources. Imported files show the button too, but it fails with "re-index not supported for import" ([#2321](https://github.com/Signet-AI/signetai/issues/2321)).
+- **Re-index**, which sends the source's main settings again and queues indexing. It works for Obsidian, web, GitHub, and Notion sources. For Discord it currently resets channel filters, `since`, sync mode, and limits to defaults, and fails for desktop-cache sources ([#2337](https://github.com/Signet-AI/signetai/issues/2337)); re-add those from the CLI instead. Imported files show the button too, but it fails with "re-index not supported for import" ([#2321](https://github.com/Signet-AI/signetai/issues/2321)).
 - **Snapshot**, which downloads the source's artifacts as a JSON file.
-- **Remove**, which asks you to confirm with **Remove source**, then asks the daemon to purge the source. The daemon may report the purge as pending; see [Removing a source](/sources/#removing-a-source).
-- **Copy path**, and for Obsidian, **Choose vault folder** to point the source at a different folder.
+- **Remove**, which asks you to confirm with **Remove source**, then asks the daemon to purge the source. The row disappears even when the daemon is still cleaning up ([#2339](https://github.com/Signet-AI/signetai/issues/2339)); see [Removing a source](/sources/#removing-a-source).
+- **Copy path**, and for Obsidian, **Choose vault folder**. Choosing a different folder currently adds a second Obsidian source and leaves the original connected ([#2338](https://github.com/Signet-AI/signetai/issues/2338)); remove the old one if you meant to replace it.
 
 The connect forms cover the common case only. Discord filters, sync modes, cache paths, GitHub resource types, and item limits are set from the CLI or the API; see [Sources](/sources/).
 

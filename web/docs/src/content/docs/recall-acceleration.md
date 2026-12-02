@@ -11,7 +11,7 @@ Recall reranks its best candidates with a small local cross-encoder model. By de
 signet accelerate
 ```
 
-This prints the detected GPU and the runtimes recall is using now. `signet accelerate status` does the same; add `--json` for machine-readable output.
+This prints the detected GPU, the installed runtime files, and the runtimes configured in your workspace. It reads the configuration, not the running daemon, so after a change it shows the new settings before you restart, and it can't tell you whether the daemon fell back. Use `signet accelerate verify` for that. `signet accelerate status` does the same as `signet accelerate`; add `--json` for machine-readable output.
 
 ## Pick a runtime
 
@@ -32,7 +32,7 @@ signet restart
 signet accelerate verify
 ```
 
-`verify` runs a recall against the running daemon and waits up to `--timeout` seconds (default 120, minimum 5) for the cross-encoder to answer on the configured device. It needs at least one memory that matches its test query. An empty recall is reported as "not verified", which is not a failure; save a memory and try again.
+`verify` runs a recall against the running daemon and waits up to `--timeout` seconds (default 120, minimum 5) for the cross-encoder to answer on the configured device. It needs at least one memory that matches its test query. When recall comes back empty, it reports "not verified" and exits with status 1: the runtime wasn't checked, not proven broken. Save a memory and try again.
 
 If the native, CUDA, or Metal worker can't start, recall falls back to the default runtime and the daemon log says why.
 
@@ -76,6 +76,6 @@ The reranker lives under `memory.pipelineV2.reranker`:
 | `device` | `default` | `default`, `cpu`, `cuda`, `metal` | Where the cross-encoder runs |
 | `useExtractionModel` | `false` | | Rerank with your configured LLM instead. Errors from this reranker fail the recall. |
 
-The model loads in the background the first time recall needs it. While it is loading, busy, or slower than three quarters of `timeoutMs`, recall ranks that request by embeddings instead. Each recall response reports which reranker ran in `meta.reranker` (`cross-encoder`, `embedding`, `llm`, or `none`), the device, and the reason for any fallback.
+The model loads in the background the first time recall needs it. While it is loading, busy, or slower than three quarters of `timeoutMs`, recall ranks that request by embeddings instead. When recall reranks, its response includes `meta.reranker` with the reranker that ran (`cross-encoder`, `embedding`, `llm`, or `none`), the device for a successful cross-encoder run, and the reason for any fallback.
 
 See [Memory and recall](/memory/) for how reranking fits into recall.

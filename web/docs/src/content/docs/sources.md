@@ -63,7 +63,7 @@ Create an internal integration in Notion, store its token as a Signet secret, an
 On each sync:
 
 - An unchanged page is skipped. Signet treats Notion edit times as minute-precise, so it refetches a page edited in the same minute as the last fetch, and refetches when the rendered title or properties changed without an edit (formulas, rollups, person names).
-- Pages that stop appearing are removed after a complete listing. Signet first confirms a missing page is gone (`404` or trashed), up to 200 checks per sync, so a page edited mid-listing isn't dropped. Unconfirmed removals are kept and reported. Removed pages are soft-deleted and their content kept until the source itself is removed.
+- Pages that stop appearing are removed after a complete listing. Signet looks up a missing page before removing it, up to 200 lookups per sync, so a page edited mid-listing isn't dropped; it is removed when Notion reports it gone (`404` or trashed). When `--max-pages` cuts the listing short, pages well outside that window are removed without a lookup, and pages near its edge are removed if the lookup shows they still fall outside it. Unconfirmed removals are kept and reported. Removed pages are soft-deleted and their content kept until the source itself is removed.
 - A failed page fetch keeps the last indexed version. An incomplete listing skips removal.
 - Blocks Notion can't render as Markdown are fetched one at a time, 25 per page at first and up to 400 on later syncs. Blocks the integration can't serve (buttons, embeds, templates) become `[Unsupported Notion block: <type>]`. Blocks not yet retrieved become `[Missing Notion block: <type>]` and mark the page incomplete until a later sync fills them.
 - A sync stops early when Notion rejects the token, after five transient failures in a row, or after three hours. The next sync resumes with the pages not yet synced. Rate limits are retried with Notion's `Retry-After`.
@@ -125,7 +125,7 @@ The CLI creates the job, uploads each file in checksummed parts (resumable with 
 
 A job moves from `staging` to `queued` when started and `running` when the worker picks it up. It can be `paused`, and ends `completed`, `completed_with_rejections`, `cancelled`, or `failed`. A completed job has no pending lines; a cancelled or failed job can keep partial progress and pending lines. A daemon restart resumes from the last checkpoint without duplicating records. The status shows `total = imported + duplicate + rejected + pending`.
 
-Each committed batch asks Dreaming to read the new conversations. That request keeps scheduling passes until a pass that reads evidence starts after the batch committed. It resolves once every conversation in the batch has been reviewed, which can take a few passes when many imports are pending.
+When a file finishes, the import asks Dreaming to read its conversations. That request keeps scheduling passes until a pass that reads evidence starts after the import. It resolves once every imported conversation has been reviewed, which can take a few passes when many imports are pending. Records committed before a pause or failure are stored, but the Dreaming request is raised only when a file finishes.
 
 In the dashboard, the **Agent transcripts** import does the same and shows progress under **Settings → Data & files → File imports**.
 
@@ -172,7 +172,9 @@ The daemon answers in one of three ways:
 - `200` with `cleanupPending: true`, or `202` with `pending: true`: part of the cleanup is still running or will be retried. The source stays marked for deletion until it finishes.
 - `409`: the source is being indexed or removed already. Try again later.
 
-The dashboard shows these states. The CLI currently does not: it reports success for a pending removal, and when the daemon answers with any error, including `409`, it deletes the source settings locally and warns that nothing was purged ([#2330](https://github.com/Signet-AI/signetai/issues/2330)). If the daemon isn't running, the CLI removes the settings only; start the daemon and remove the source again to purge its rows.
+Neither client shows a pending removal yet. The dashboard drops the row as soon as the daemon accepts the request ([#2339](https://github.com/Signet-AI/signetai/issues/2339)). The CLI reports success for a pending removal, and when the daemon answers with any error, including `409`, it deletes the source settings locally and warns that nothing was purged ([#2330](https://github.com/Signet-AI/signetai/issues/2330)).
+
+Start the daemon before you remove a source. If the daemon isn't running, the CLI removes the settings only and leaves the indexed rows in the database. Running `remove` again later can't purge them, because the daemon no longer knows the source; add the source again with the same settings, then remove it with the daemon running.
 
 ## Permissions
 

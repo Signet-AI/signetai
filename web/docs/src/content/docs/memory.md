@@ -26,10 +26,10 @@ Agents do the same through the MCP tool `memory_store`, and programs through `PO
 When you save a memory:
 
 - It is written and added to the full-text index right away. The daemon then tries to embed it. If no embedding provider is available, the save still succeeds. The memory has no vector until `signet embed backfill` or background repair adds one, but keyword, hint, and graph search can still find it.
-- Text longer than 800 characters is split into chunks of about 600 characters, saved together as a group.
+- Text longer than 800 characters is split into chunks of about 600 characters, saved together as a group. Saves with structured fields are not split. The limits are `maxContentChars` and `chunkTargetChars` under `memory.pipelineV2.guardrails`.
 - If the same text was already saved for the same agent, project, scope, and visibility, Signet returns the existing memory instead of a copy. A repeated source ID or idempotency key does the same.
 - If you give no `type`, Signet picks one from keywords in the text (see [Memory types](#memory-types)).
-- Importance is a number from 0 to 1 and defaults to 0.8. The save route doesn't check the range yet ([#2334](https://github.com/Signet-AI/signetai/issues/2334)), so send values in that range. A `critical:` prefix pins the memory and sets importance to 1. A `[tag1,tag2]:` prefix sets tags. You can combine them: `critical: [project,auth]: never expose tokens`.
+- Importance is a number from 0 to 1. The API defaults to 0.8 and `signet remember` to 0.7; pass `--importance` to choose. The save route doesn't check the range yet ([#2334](https://github.com/Signet-AI/signetai/issues/2334)), so send values in that range. A `critical:` prefix pins the memory and sets importance to 1, unless the request gives an importance of its own, as `signet remember` always does; use `--critical --importance 1` from the CLI. A `[tag1,tag2]:` prefix sets tags. You can combine them: `critical: [project,auth]: never expose tokens`.
 
 A saved memory is evidence, so its content and type can't be changed later. [Dreaming](/pipeline/) reads new evidence in later passes and decides what claims to write; saving does not start any per-memory processing.
 
@@ -64,13 +64,13 @@ Within that view you can filter by `type`, `tags` (each comma-separated term mus
 
 ### What comes back
 
-- Up to `limit` results: 10 by default, 50 at most. Results below `min_score` (0.1 by default) are dropped.
-- Memory text in results is cut at 500 characters; `content_length` and `truncated` tell you when. Fetch the whole memory with `GET /api/memory/:id`.
+- Up to `limit` results: 10 by default, 50 at most. `min_score` (0.1 by default) filters keyword and vector matches before they are merged; it is not a floor on the final scores, which change during merging and reranking.
+- Memory text in results is cut at 500 characters by default (`recallTruncateChars` under `memory.pipelineV2.guardrails`); `content_length` and `truncated` tell you when. Fetch the whole memory with `GET /api/memory/:id`.
 - Some results are not saved memories. They carry `supplementary: true` and a `source` or `type` that says what they are: a chunk of a connected source with its `source_path`, a native memory file from a harness, an ontology claim, a decision's linked rationale, or an excerpt from one of the agent's own session transcripts. Transcript excerpts take at most `search.transcript_evidence_limit` slots (default 2, maximum 5, `0` turns them off) and are never read across agents.
 - Within one session, recall skips memories it already gave that session. Pass `includeRecalled: true` to get them again.
-- `meta` explains how the answer was produced: which reranker ran, vector completeness, and whether any channel failed (`meta.partial`).
+- `meta` explains how the answer was produced: `meta.partial` is set when keyword or graph search failed, `meta.vectorCompleteness` says how much of the vector index was searched, and `meta.reranker` says which reranker ran and why it fell back.
 
-Recall is built to degrade rather than fail. If embeddings, graph search, or the reranker break, you get results from the channels that still work, and `meta` says what was missing. A damaged database is different: recall returns `503` rather than a partial answer.
+Recall is built to degrade rather than fail. If embeddings, graph search, or the default reranker break, you get results from the channels that still work. Two cases fail instead: the LLM reranker (`useExtractionModel: true`) fails the recall when it errors, and a damaged database returns `503` rather than a partial answer.
 
 For full transcript search, use `signet session search` or the MCP tool `session_search`.
 

@@ -262,7 +262,9 @@ scores 1 and a hit first in one list scores 0.5, so BM25 and cosine magnitudes
 never compete on one scale. Hint, structured, and temporal evidence replace
 the fused score only when they are stronger. A hit found only through hints is
 capped at 0.75, which lets a hint rescue a memory whose words differ from the
-query without outranking direct evidence found by both lists. Source:
+query while staying below the strongest matches found by both lists. A hint can
+still outrank a lower-ranked dual-list hit: a hit 30th in both lists scores
+about 0.68. Source:
 `platform/daemon/src/recall/search/rank-fusion.ts` and
 `platform/daemon/src/recall/graph/structured-evidence.ts`.
 
