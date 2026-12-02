@@ -73,8 +73,11 @@ describe("organization settings navigation", () => {
 		const nav = organizationSettingsNavigation({ user: solo, variant: "S1", section: "profile", search: "" });
 		expect(nav.inviteEntry).toBe(true);
 		expect(nav.groups.map((group) => group.label)).toContain("Your Signet");
-		for (const hidden of ["people", "teams", "classifications"]) expect(ids(nav.groups)).not.toContain(hidden);
+		for (const hidden of ["people", "teams", "access", "classifications"])
+			expect(ids(nav.groups)).not.toContain(hidden);
 		expect(visibleOrganizationSettings(solo).map((entry) => entry.id)).toContain("general");
+		expect(firstOrganizationSection(solo)).toBe("devices");
+		expect(firstOrganizationSection(admin)).toBe("profile");
 		expect(
 			organizationSettingsNavigation({ user: admin, variant: "S1", section: "profile", search: "" }).inviteEntry,
 		).toBe(false);

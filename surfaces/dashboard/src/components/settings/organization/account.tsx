@@ -195,12 +195,19 @@ export function DevicesSection({ title, description }: { readonly title: string;
 	const sessions = usePanelQuery<{ sessions: readonly SessionRecord[] }>("/api/auth/sessions");
 	const [connect, setConnect] = useState(false);
 	const [confirm, setConfirm] = useState<{ path: string; name: string; refresh: () => void } | null>(null);
-	const commands = `signet login --url ${location.origin}\nsignet connect <harness>`;
+	const solo = whoami?.organization.solo === true;
+	const commands = solo
+		? `signet setup --join ${location.origin}\nsignet connect <harness>`
+		: `signet login --url ${location.origin}\nsignet connect <harness>`;
 	return (
 		<>
 			<SettingsHeader
-				title={title}
-				description={description}
+				title={solo ? "Use Signet on another device" : title}
+				description={
+					solo
+						? "Other devices sign in as you. Run the commands on the other device, then approve the sign-in here or with your password. Revoke a lost device below."
+						: description
+				}
 				action={
 					<Button size="compact" onClick={() => setConnect(true)}>
 						<Plus aria-hidden="true" /> Connect a device
@@ -280,7 +287,9 @@ export function DevicesSection({ title, description }: { readonly title: string;
 			</SettingsGroup>
 			<FormDialog open={connect} title="Connect a device" onClose={() => setConnect(false)}>
 				<p className="m-0 settings-row-description">
-					Run these on the other device. Signet opens a browser there so you can approve it.
+					{solo
+						? "Run these on the other device. It signs in as you after you approve it here or with your password."
+						: "Run these on the other device. Signet opens a browser there so you can approve it."}
 				</p>
 				<CommandBlock command={commands} label="Commands" />
 				<p className="m-0 settings-row-description">

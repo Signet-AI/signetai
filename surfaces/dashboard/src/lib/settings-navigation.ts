@@ -169,6 +169,7 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		group: "Compliance",
 		scope: "organization",
 		scopeGroup: "Compliance",
+		multiUserOnly: true,
 	},
 	{
 		id: "audit",
@@ -299,7 +300,9 @@ export function organizationSettingsNavigation(input: {
 }
 
 export function firstOrganizationSection(user: SettingsNavUser, scope?: SettingsScope): SettingsSection {
-	if (!scope) return visibleOrganizationSettings(user)[0]?.id ?? "profile";
+	const visible = visibleOrganizationSettings(user);
+	if (!scope && user.singleUser && visible.some((entry) => entry.id === "devices")) return "devices";
+	if (!scope) return visible[0]?.id ?? "profile";
 	const navigation = organizationSettingsNavigation({ user, variant: "S2", section: "profile", search: "", scope });
 	return navigation.groups[0]?.items[0]?.id ?? "profile";
 }
