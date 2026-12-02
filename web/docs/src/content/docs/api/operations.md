@@ -236,6 +236,16 @@ summary counts, missing transcript/summary artifact counts, and transcript audit
 log metadata. Agent-scoped requests do not expose legacy flat audit log counts
 because those filenames are not agent-scoped.
 
+In organization mode the daemon-wide totals are omitted
+(`status: "unavailable"`, `reason: "scoped_totals_omitted"`), but the response
+includes `agentId` and `capture.quarantined` for the selected agent. The count
+covers only captures the caller can read: those whose stored session transcript
+is in the caller's projects and classifications, plus captures of a session
+with no stored transcript yet in the caller's projects when the caller reads
+every classification. Retry them with the organization operator job
+`queue.requeue` and `options.tables: ["capture"]`, which applies the same
+scope.
+
 ### GET /api/diagnostics/workloads
 
 Returns bounded in-flight workload pressure for one resolved agent. The
