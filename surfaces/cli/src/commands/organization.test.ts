@@ -297,7 +297,7 @@ test("agent create refuses an ambiguous owner before calling the daemon", async 
 		expect(process.exitCode).toBe(1);
 	} finally {
 		process.stderr.write = originalWrite;
-		process.exitCode = originalExit;
+		process.exitCode = originalExit ?? 0;
 		server.stop(true);
 	}
 });
