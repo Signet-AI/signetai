@@ -27,6 +27,7 @@ import { OperatorOnboardingGate, OperatorSetup } from "@/components/onboarding/o
 import { OnboardingPage } from "@/components/onboarding/page";
 import { OnboardingEntry } from "@/components/onboarding/entry";
 import { MemberSetup, OrganizationOnboardingGate } from "@/components/onboarding/member";
+import { DesignVariantsPanel } from "@/components/design-variants-panel";
 
 export function App() {
 	const session = useSession();
@@ -59,6 +60,7 @@ export function App() {
 				</>
 			)}
 			<Toaster />
+			{import.meta.env.VITE_DESIGN_VARIANTS === "1" && <DesignVariantsPanel />}
 		</TooltipProvider>
 	);
 }
