@@ -296,196 +296,196 @@
     },
     {
       "path": "daemon.ts",
-      "line": 749,
+      "line": 755,
       "api": "existsSync",
       "source": "if (!existsSync(agentsMdPath)) return;",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 766,
+      "line": 772,
       "api": "existsSync",
       "source": "const existingFiles = files.filter((f) => existsSync(join(AGENTS_DIR, f.name)));",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 794,
+      "line": 800,
       "api": "existsSync",
       "source": "if (!existsSync(identityPath)) return \"\";",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 824,
+      "line": 830,
       "api": "existsSync",
       "source": "if (activeHarnesses.has(\"opencode\") && existsSync(opencodeDir)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 851,
+      "line": 857,
       "api": "existsSync",
       "source": "if (activeHarnesses.has(\"opencode\") && existsSync(opencodeDir)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 856,
+      "line": 862,
       "api": "existsSync",
       "source": "if (existsSync(geminiDir)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 860,
+      "line": 866,
       "api": "existsSync",
       "source": "if (existsSync(settingsPath)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 861,
+      "line": 867,
       "api": "readFileSync",
       "source": "const parsed = JSON.parse(readFileSync(settingsPath, \"utf8\"));",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 879,
+      "line": 885,
       "api": "existsSync",
       "source": "if (!existsSync(targetPath)) continue;",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 1433,
+      "line": 1439,
       "api": "existsSync",
       "source": "if (!existsSync(memoryDir)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 1801,
+      "line": 1807,
       "api": "existsSync",
       "source": "if (!existsSync(p)) continue;",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 1803,
+      "line": 1809,
       "api": "readFileSync",
       "source": "const yaml = parseSimpleYaml(readFileSync(p, \"utf-8\")) as Record<string, unknown>;",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 1847,
+      "line": 1853,
       "api": "existsSync",
       "source": "if (!existsSync(path)) continue;",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 1849,
+      "line": 1855,
       "api": "readFileSync",
       "source": "const routing = parseRoutingConfig(parseSimpleYaml(readFileSync(path, \"utf-8\")));",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2291,
+      "line": 2296,
       "api": "existsSync",
       "source": "if (existsSync(PID_FILE)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2293,
+      "line": 2298,
       "api": "unlinkSync",
       "source": "unlinkSync(PID_FILE);",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2473,
+      "line": 2478,
       "api": "mkdirSync",
       "source": "mkdirSync(DAEMON_DIR, { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2474,
+      "line": 2479,
       "api": "mkdirSync",
       "source": "mkdirSync(LOG_DIR, { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2475,
+      "line": 2480,
       "api": "mkdirSync",
       "source": "mkdirSync(dirname(MEMORY_DB), { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2681,
+      "line": 2708,
       "api": "existsSync",
       "source": "const workerPath = existsSync(bundled)",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2753,
+      "line": 2780,
       "api": "writeFileSync",
       "source": "writeFileSync(PID_FILE, process.pid.toString());",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3038,
+      "line": 3077,
       "api": "existsSync",
       "source": "isEnabled: async () => existsSync(enabledMarker),",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3040,
+      "line": 3079,
       "api": "mkdirSync",
       "source": "mkdirSync(layout.imports, { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3042,
+      "line": 3081,
       "api": "writeFileSync",
       "source": "writeFileSync(tmp, \"enabled\\n\", { mode: 0o600 });",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3043,
+      "line": 3082,
       "api": "renameSync",
       "source": "renameSync(tmp, enabledMarker);",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3474,
+      "line": 3513,
       "api": "existsSync",
       "source": "if (existsSync(healthStampPath)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3475,
+      "line": 3514,
       "api": "readFileSync",
       "source": "const prev = JSON.parse(readFileSync(healthStampPath, \"utf-8\"));",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3478,
+      "line": 3517,
       "api": "writeFileSync",
       "source": "writeFileSync(",
       "category": "hot-path"
@@ -761,7 +761,7 @@
     },
     {
       "path": "db-accessor.ts",
-      "line": 2821,
+      "line": 2841,
       "api": "withWriteTxAsync",
       "source": "return await accessor.withWriteTxAsync(fn, siteToken === undefined ? options : { ...options, siteToken });",
       "category": "hot-path"
@@ -817,70 +817,70 @@
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 161,
+      "line": 162,
       "api": "readFileSync",
       "source": "return readFileSync(cancellationRegistryPath, \"utf8\").includes(`${jobId}\\n`);",
       "category": "hot-path"
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 247,
+      "line": 257,
       "api": "writeFileSync",
       "source": "writeFileSync(startupStarted, \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 249,
+      "line": 259,
       "api": "existsSync",
       "source": "while (!existsSync(startupRelease)) Atomics.wait(signal, 0, 0, 5);",
       "category": "hot-path"
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 254,
+      "line": 264,
       "api": "existsSync",
       "source": "if (sqlitePath !== undefined && existsSync(sqlitePath) && typeof Database.setCustomSQLite === \"function\") {",
       "category": "hot-path"
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 297,
+      "line": 307,
       "api": "writeFileSync",
       "source": "if (commitMarker !== undefined) writeFileSync(commitMarker, commitPauseMs > 0 ? \"waiting\\n\" : \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 305,
+      "line": 315,
       "api": "writeFileSync",
       "source": "writeFileSync(commitMarker, \"completed\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 312,
+      "line": 322,
       "api": "existsSync",
       "source": "existsSync(commitResultGate)",
       "category": "hot-path"
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 314,
+      "line": 324,
       "api": "rmSync",
       "source": "rmSync(commitResultGate, { force: true });",
       "category": "hot-path"
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 316,
+      "line": 326,
       "api": "writeFileSync",
       "source": "if (commitMarker !== undefined) writeFileSync(commitMarker, \"result-wait\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 1198,
+      "line": 1219,
       "api": "withReadDbAsync",
       "source": "const embedding = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -888,7 +888,7 @@
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 1231,
+      "line": 1252,
       "api": "withReadDbAsync",
       "source": "return await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -896,21 +896,21 @@
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 1250,
+      "line": 1271,
       "api": "writeFileSync",
       "source": "writeFileSync(startedMarker, \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 1251,
+      "line": 1272,
       "api": "existsSync",
       "source": "while (!existsSync(releaseMarker)) await new Promise((resolve) => setTimeout(resolve, 5));",
       "category": "hot-path"
     },
     {
       "path": "db-owner-worker.ts",
-      "line": 1936,
+      "line": 1969,
       "api": "writeFileSync",
       "source": "if (activeFile) writeFileSync(activeFile, `${Date.now()}\\n`);",
       "category": "hot-path"
@@ -1349,28 +1349,28 @@
     },
     {
       "path": "hooks.ts",
-      "line": 509,
+      "line": 510,
       "api": "existsSync",
       "source": "if (!existsSync(getMemoryDbPath())) return undefined;",
       "category": "hot-path"
     },
     {
       "path": "hooks.ts",
-      "line": 586,
+      "line": 587,
       "api": "existsSync",
       "source": "if (!existsSync(getMemoryDbPath())) return [];",
       "category": "hot-path"
     },
     {
       "path": "hooks.ts",
-      "line": 809,
+      "line": 810,
       "api": "existsSync",
       "source": "if (req.sessionKey && existsSync(getMemoryDbPath())) {",
       "category": "hot-path"
     },
     {
       "path": "hooks.ts",
-      "line": 812,
+      "line": 813,
       "api": "withReadDbAsync",
       "source": "const block = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -1378,14 +1378,14 @@
     },
     {
       "path": "hooks.ts",
-      "line": 2356,
+      "line": 2357,
       "api": "existsSync",
       "source": "} else if (req.transcriptPath && existsSync(req.transcriptPath)) {",
       "category": "hot-path"
     },
     {
       "path": "hooks.ts",
-      "line": 2358,
+      "line": 2359,
       "api": "readFileSync",
       "source": "rawTranscript = readFileSync(req.transcriptPath, \"utf-8\");",
       "category": "hot-path"
@@ -1420,42 +1420,42 @@
     },
     {
       "path": "identity-context.ts",
-      "line": 177,
+      "line": 180,
       "api": "existsSync",
       "source": "if (identityMd && existsSync(identityMd)) {",
       "category": "hot-path"
     },
     {
       "path": "identity-context.ts",
-      "line": 179,
+      "line": 182,
       "api": "readFileSync",
       "source": "return parseIdentityMarkdown(readFileSync(identityMd, \"utf-8\"));",
       "category": "hot-path"
     },
     {
       "path": "identity-context.ts",
-      "line": 184,
+      "line": 187,
       "api": "existsSync",
       "source": "if (existsSync(agentYaml)) {",
       "category": "hot-path"
     },
     {
       "path": "identity-context.ts",
-      "line": 186,
+      "line": 189,
       "api": "readFileSync",
       "source": "const content = readFileSync(agentYaml, \"utf-8\");",
       "category": "hot-path"
     },
     {
       "path": "identity-context.ts",
-      "line": 199,
+      "line": 202,
       "api": "existsSync",
       "source": "if (existsSync(rootIdentityMd)) {",
       "category": "hot-path"
     },
     {
       "path": "identity-context.ts",
-      "line": 201,
+      "line": 204,
       "api": "readFileSync",
       "source": "return parseIdentityMarkdown(readFileSync(rootIdentityMd, \"utf-8\"));",
       "category": "hot-path"
@@ -1604,14 +1604,14 @@
     },
     {
       "path": "mcp-stdio-runtime.ts",
-      "line": 20,
+      "line": 21,
       "api": "existsSync",
       "source": "return isAbsolute(dir) && existsSync(dir) && statSync(dir).isDirectory();",
       "category": "hot-path"
     },
     {
       "path": "mcp-stdio-runtime.ts",
-      "line": 20,
+      "line": 21,
       "api": "statSync",
       "source": "return isAbsolute(dir) && existsSync(dir) && statSync(dir).isDirectory();",
       "category": "hot-path"
@@ -2983,35 +2983,35 @@
     },
     {
       "path": "restore-verification.ts",
-      "line": 199,
+      "line": 204,
       "api": "existsSync",
       "source": "!existsSync(input.snapshotRoot) ||",
       "category": "hot-path"
     },
     {
       "path": "restore-verification.ts",
-      "line": 200,
+      "line": 205,
       "api": "lstatSync",
       "source": "lstatSync(input.snapshotRoot).isSymbolicLink() ||",
       "category": "hot-path"
     },
     {
       "path": "restore-verification.ts",
-      "line": 201,
+      "line": 206,
       "api": "lstatSync",
       "source": "!lstatSync(input.snapshotRoot).isDirectory()",
       "category": "hot-path"
     },
     {
       "path": "restore-verification.ts",
-      "line": 283,
+      "line": 288,
       "api": "existsSync",
       "source": "if (existsSync(root)) await rm(root, { recursive: true, force: true });",
       "category": "hot-path"
     },
     {
       "path": "restore-verification.ts",
-      "line": 284,
+      "line": 289,
       "api": "existsSync",
       "source": "cleaned = childStopped && !existsSync(root);",
       "category": "hot-path"
@@ -3189,14 +3189,14 @@
     },
     {
       "path": "routes/hooks-routes.ts",
-      "line": 1586,
+      "line": 1585,
       "api": "existsSync",
       "source": "if (!existsSync(getCurrentMemoryDbPath())) {",
       "category": "hot-path"
     },
     {
       "path": "routes/hooks-routes.ts",
-      "line": 1593,
+      "line": 1592,
       "api": "withReadDb",
       "source": "getDbAccessor().withReadDb(",
       "category": "hot-path",
@@ -3282,7 +3282,7 @@
     },
     {
       "path": "routes/memory-routes.ts",
-      "line": 3689,
+      "line": 3739,
       "api": "withReadDbAsync",
       "source": "const index = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -3290,7 +3290,7 @@
     },
     {
       "path": "routes/memory-routes.ts",
-      "line": 3706,
+      "line": 3756,
       "api": "withReadDbAsync",
       "source": "const report = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -3326,7 +3326,7 @@
     },
     {
       "path": "routes/pipeline-routes.ts",
-      "line": 155,
+      "line": 159,
       "api": "withReadDb",
       "source": "return accessor.withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -3334,28 +3334,28 @@
     },
     {
       "path": "routes/pipeline-routes.ts",
-      "line": 433,
+      "line": 439,
       "api": "existsSync",
       "source": "if (existsSync(p)) {",
       "category": "hot-path"
     },
     {
       "path": "routes/pipeline-routes.ts",
-      "line": 434,
+      "line": 440,
       "api": "readFileSync",
       "source": "const yaml = parseSimpleYaml(readFileSync(p, \"utf-8\"));",
       "category": "hot-path"
     },
     {
       "path": "routes/pipeline-routes.ts",
-      "line": 479,
+      "line": 488,
       "api": "existsSync",
       "source": "memoryDb: existsSync(MEMORY_DB),",
       "category": "hot-path"
     },
     {
       "path": "routes/pipeline-routes.ts",
-      "line": 538,
+      "line": 547,
       "api": "readFileSync",
       "source": "soulContent = readFileSync(soulPath, \"utf-8\").slice(0, 500);",
       "category": "hot-path"
@@ -3743,21 +3743,21 @@
     },
     {
       "path": "routes/state.ts",
-      "line": 344,
+      "line": 345,
       "api": "existsSync",
       "source": "if (!existsSync(candidate)) continue;",
       "category": "hot-path"
     },
     {
       "path": "routes/state.ts",
-      "line": 346,
+      "line": 347,
       "api": "readFileSync",
       "source": "const raw = readFileSync(candidate, \"utf8\");",
       "category": "hot-path"
     },
     {
       "path": "routes/state.ts",
-      "line": 413,
+      "line": 414,
       "api": "withReadDb",
       "source": "const report = getDbAccessor().withReadDb(",
       "category": "hot-path",
@@ -4309,7 +4309,7 @@
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1155,
+      "line": 1154,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => tableExistsInDatabase(db, name), \"db:transcript.table.exists\");",
       "category": "hot-path",
@@ -4317,7 +4317,7 @@
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1164,
+      "line": 1163,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4325,28 +4325,28 @@
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1206,
+      "line": 1205,
       "api": "existsSync",
       "source": "if (!existsSync(memoryDir)) return 0;",
       "category": "hot-path"
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1212,
+      "line": 1211,
       "api": "readdirSync",
       "source": "const files = readdirSync(memoryDir).filter((name) => name.endsWith(\"--transcript.md\"));",
       "category": "hot-path"
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1216,
+      "line": 1215,
       "api": "readFileSync",
       "source": "const parsed = parseArtifactFrontmatter(readFileSync(path, \"utf8\"));",
       "category": "hot-path"
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1312,
+      "line": 1311,
       "api": "withReadDb",
       "source": "const rows = getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4354,35 +4354,35 @@
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1416,
+      "line": 1415,
       "api": "readFileSync",
       "source": "const parsed = JSON.parse(readFileSync(path, \"utf8\")) as { readonly agent_id?: unknown };",
       "category": "hot-path"
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1478,
+      "line": 1477,
       "api": "existsSync",
       "source": "if (existsSync(markerPath) && markerMatches(markerPath, agentId)) return null;",
       "category": "hot-path"
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1489,
+      "line": 1488,
       "api": "mkdirSync",
       "source": "mkdirSync(dirname(markerPath), { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1490,
+      "line": 1489,
       "api": "writeFileSync",
       "source": "writeFileSync(",
       "category": "hot-path"
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1507,
+      "line": 1506,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4390,7 +4390,7 @@
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1530,
+      "line": 1529,
       "api": "withWriteTx",
       "source": "return (accessor ?? getDbAccessor()).withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -4398,7 +4398,7 @@
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1724,
+      "line": 1723,
       "api": "withWriteTx",
       "source": "return (accessor ?? getDbAccessor()).withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -4406,7 +4406,7 @@
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1756,
+      "line": 1755,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4414,7 +4414,7 @@
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1855,
+      "line": 1854,
       "api": "withReadDbAsync",
       "source": "return await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -4422,7 +4422,7 @@
     },
     {
       "path": "session-transcripts.ts",
-      "line": 1968,
+      "line": 1967,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4430,7 +4430,7 @@
     },
     {
       "path": "session-transcripts.ts",
-      "line": 2001,
+      "line": 2000,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4595,7 +4595,7 @@
     },
     {
       "path": "transcript-capture-worker.ts",
-      "line": 1073,
+      "line": 1084,
       "api": "withReadDbAsync",
       "source": "return await dbAccessor.withReadDbAsync(",
       "category": "hot-path",
@@ -4603,42 +4603,42 @@
     },
     {
       "path": "transcript-health.ts",
-      "line": 47,
+      "line": 48,
       "api": "statSync",
       "source": "return statSync(path).mtime.toISOString();",
       "category": "hot-path"
     },
     {
       "path": "transcript-health.ts",
-      "line": 55,
+      "line": 56,
       "api": "existsSync",
       "source": "if (!existsSync(root)) return { latestLogs: 0, finalLogs: 0, newestAuditAt: null };",
       "category": "hot-path"
     },
     {
       "path": "transcript-health.ts",
-      "line": 60,
+      "line": 61,
       "api": "readdirSync",
       "source": "for (const entry of readdirSync(dir, { withFileTypes: true })) {",
       "category": "hot-path"
     },
     {
       "path": "transcript-health.ts",
-      "line": 79,
+      "line": 80,
       "api": "existsSync",
       "source": "return rel ? existsSync(join(basePath, currentArtifactRelativePath(version, rel))) : false;",
       "category": "hot-path"
     },
     {
       "path": "transcript-health.ts",
-      "line": 84,
+      "line": 85,
       "api": "readFileSync",
       "source": "const body = readFileSync(path, \"utf8\");",
       "category": "hot-path"
     },
     {
       "path": "transcript-health.ts",
-      "line": 104,
+      "line": 106,
       "api": "withReadDbAsync",
       "source": "const sessionStore = await dbAccessor.withReadDbAsync(",
       "category": "hot-path",
@@ -4646,7 +4646,7 @@
     },
     {
       "path": "transcript-health.ts",
-      "line": 122,
+      "line": 124,
       "api": "withReadDbAsync",
       "source": "const artifacts = await dbAccessor.withReadDbAsync(",
       "category": "hot-path",
@@ -4654,147 +4654,147 @@
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 422,
+      "line": 431,
       "api": "existsSync",
       "source": "if (!existsSync(path)) return [];",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 423,
+      "line": 432,
       "api": "statSync",
       "source": "const size = statSync(path).size;",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 448,
+      "line": 457,
       "api": "existsSync",
       "source": "if (!existsSync(path)) return;",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 449,
+      "line": 458,
       "api": "statSync",
       "source": "const size = statSync(path).size;",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 476,
+      "line": 485,
       "api": "mkdirSync",
       "source": "mkdirSync(dirname(path), { recursive: true });",
-      "category": "hot-path"
-    },
-    {
-      "path": "transcript-jsonl.ts",
-      "line": 510,
-      "api": "readFileSync",
-      "source": "const parsed = JSON.parse(readFileSync(join(path, \"owner.json\"), \"utf8\")) as { readonly pid?: unknown };",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
       "line": 519,
       "api": "readFileSync",
+      "source": "const parsed = JSON.parse(readFileSync(join(path, \"owner.json\"), \"utf8\")) as { readonly pid?: unknown };",
+      "category": "hot-path"
+    },
+    {
+      "path": "transcript-jsonl.ts",
+      "line": 528,
+      "api": "readFileSync",
       "source": "const parsed = JSON.parse(readFileSync(join(path, \"owner.json\"), \"utf8\")) as { readonly token?: unknown };",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 539,
+      "line": 548,
       "api": "statSync",
       "source": "return now - statSync(path).mtimeMs > LOCK_DEAD_OWNER_STALE_MS;",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 563,
+      "line": 572,
       "api": "mkdirSync",
       "source": "mkdirSync(lockPath);",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 564,
+      "line": 573,
       "api": "writeFileSync",
       "source": "writeFileSync(",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 577,
+      "line": 586,
       "api": "rmSync",
       "source": "rmSync(lockPath, { recursive: true, force: true });",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 587,
+      "line": 596,
       "api": "readFileSync",
       "source": "const parsed = JSON.parse(readFileSync(join(lockPath, \"owner.json\"), \"utf8\")) as { readonly token?: unknown };",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 592,
+      "line": 601,
       "api": "rmSync",
       "source": "rmSync(lockPath, { recursive: true, force: true });",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 601,
+      "line": 610,
       "api": "mkdirSync",
       "source": "mkdirSync(dirname(path), { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 649,
+      "line": 658,
       "api": "existsSync",
       "source": "if (!existsSync(path)) return null;",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 650,
+      "line": 659,
       "api": "statSync",
       "source": "const stat = statSync(path);",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 752,
+      "line": 782,
       "api": "existsSync",
       "source": "if (!existsSync(path)) {",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 990,
+      "line": 1088,
       "api": "existsSync",
-      "source": "if (!existsSync(path)) return false;",
+      "source": "if (!existsSync(path)) return { outcome: \"missing\" };",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 1128,
+      "line": 1257,
       "api": "existsSync",
       "source": "if (replacements.size === 0 || !existsSync(jsonlPath)) return Promise.resolve(0);",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 1212,
+      "line": 1341,
       "api": "renameSync",
       "source": "renameSync(tmpPath, jsonlPath);",
       "category": "hot-path"
     },
     {
       "path": "transcript-jsonl.ts",
-      "line": 1217,
+      "line": 1346,
       "api": "rmSync",
       "source": "rmSync(tmpPath, { force: true });",
       "category": "hot-path"
