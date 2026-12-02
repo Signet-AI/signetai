@@ -105,6 +105,9 @@ export async function resolveCliTarget(
 		localWorkspaceTargets.add(target);
 	return target;
 }
+function localDaemonOrigin(env: NodeJS.ProcessEnv): string {
+	return new URL(resolveSignetDaemonUrl({ env: { SIGNET_HOST: "127.0.0.1", SIGNET_PORT: env.SIGNET_PORT } })).origin;
+}
 export function localOnlyMessage(name: string): string {
 	return `This manages a local daemon. Your current target is \`${name}\` (remote). Pass \`--local\`, or run it on the instance host.`;
 }
@@ -249,6 +252,14 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 		if (options.nonInteractive && top.name() === "dashboard")
 			throw new SignetError("Browser opening is disabled by --non-interactive", "non_interactive");
 		selected = await resolveCliTarget({ ...options, url: options.join ?? options.url }, deps);
+		if (
+			selected.remote &&
+			!options.org &&
+			!options.join &&
+			!remoteCommands.has(path.join(" ")) &&
+			selected.origin === localDaemonOrigin(deps.env ?? process.env)
+		)
+			selected = await resolveCliTarget({ local: true }, deps);
 		workspace = resolve(command.optsWithGlobals<CliTargetOptions>().path ?? resolveDefaultBasePath());
 		selectedAgent = options.agent;
 		selectedSocket = options.socket;

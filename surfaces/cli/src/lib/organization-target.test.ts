@@ -1,7 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { Command } from "commander";
 import { createDaemonClient } from "./daemon.js";
-import { resolveCliTarget, localOnlyMessage, registerOrganizationTarget } from "./organization-target.js";
+import {
+	cliLocalWorkspace,
+	cliTarget,
+	resolveCliTarget,
+	localOnlyMessage,
+	registerOrganizationTarget,
+} from "./organization-target.js";
 
 afterEach(() => registerOrganizationTarget(new Command()));
 
@@ -44,6 +50,27 @@ test("local-only commands refuse remotely before running their action and --loca
 		else await expect(request).rejects.toThrow(localOnlyMessage("acme.example"));
 	}
 	expect(actions).toBe(1);
+});
+
+test("a signed-in login for this machine's daemon keeps host commands on the local workspace", async () => {
+	const ran: string[] = [];
+	for (const org of [false, true]) {
+		const program = new Command();
+		registerOrganizationTarget(program, {
+			env: { SIGNET_DAEMON_URL: "http://127.0.0.1:3850", SIGNET_API_KEY: "fixture" },
+		});
+		program.command("start").action(() => {
+			ran.push(cliLocalWorkspace() ? "local" : "remote");
+		});
+		program.command("recall").action(() => {
+			ran.push(cliTarget()?.remote ? "signed-in" : "anonymous");
+		});
+		const host = program.parseAsync([...(org ? ["--org"] : []), "start"], { from: "user" });
+		if (org) await expect(host).rejects.toThrow(localOnlyMessage("127.0.0.1"));
+		else await host;
+		await program.parseAsync(["recall"], { from: "user" });
+	}
+	expect(ran).toEqual(["local", "signed-in", "signed-in"]);
 });
 
 test("unknown and local workspace commands refuse remote targets by default", async () => {
@@ -102,6 +129,7 @@ test("every registered command is explicitly remote-capable or refuses before it
 	const paths = z.array(z.array(z.string())).parse(JSON.parse(output));
 	expect(paths.length).toBeGreaterThan(200);
 	const targetOwning = new Set([
+		"org convert",
 		"connect",
 		"disconnect",
 		"connector mcp",
