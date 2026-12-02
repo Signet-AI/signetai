@@ -474,7 +474,7 @@ export async function explainAccess(p: Principal, userId: string, agentId: strin
 			return answer(
 				false,
 				"not_owner",
-				`${agent.name} is ${owner?.display_name ?? "another person"}'s personal agent. Only its owner can use it.`,
+				`${who} cannot use ${agent.name}. It is ${owner?.display_name ?? "another person"}'s personal agent, and only its owner can use it.`,
 			);
 		}
 		if (rule === "team")

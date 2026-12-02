@@ -213,6 +213,9 @@ test("explain says in plain words why a person can or cannot use an agent", asyn
 	expect(everyone).toMatchObject({ allowed: true, reason: "organization_agent" });
 	const owner = await (await call(`/api/org/access/${bob.userId}/agents/${bob.agentId}`)).json();
 	expect(owner).toMatchObject({ allowed: true, reason: "personal_owner" });
+	const notOwner = await (await call(`/api/org/access/${carol.userId}/agents/${bob.agentId}`)).json();
+	expect(notOwner).toMatchObject({ allowed: false, reason: "not_owner" });
+	expect(notOwner.summary).toBe(`carol cannot use bob. It is bob's personal agent, and only its owner can use it.`);
 	const effective = await (await call(`/api/org/access/${bob.userId}`)).json();
 	expect(effective.teams).toEqual([{ id: payments.groupId, name: "Platform", role: "member", managedBy: "signet" }]);
 	expect(effective.actAs.find((row: { agentId: string }) => row.agentId === payments.agentId)).toMatchObject({
