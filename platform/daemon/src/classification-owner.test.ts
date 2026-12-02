@@ -854,3 +854,49 @@ test("classification owner prepares vector membership before publishing its read
 		db.close();
 	}
 });
+
+test("only the owner of an owner-private label may remove it from their own personal agent", () => {
+	const db = classificationFixture();
+	try {
+		db.exec("UPDATE agents SET kind='personal',owner_user_id='alice' WHERE id='default'");
+		const job = (actor: ClassificationActor, id: string, remove: boolean) => {
+			const queued = executeClassification(db, {
+				op: "enqueue",
+				actor,
+				id,
+				target: { kind: "agent", id: "default", agentId: "default" },
+				remove,
+			});
+			if (typeof queued !== "object" || queued === null || !("jobId" in queued) || typeof queued.jobId !== "string")
+				throw new Error("Job fixture failed");
+			executeClassification(db, { op: "execute", jobId: queued.jobId });
+		};
+		const create = (name: string) => {
+			const created = executeClassification(db, {
+				op: "create",
+				actor: compliance,
+				name,
+				color: null,
+				description: null,
+				audience: [{ kind: "user", id: "alice" }],
+				appliers: [],
+			});
+			if (typeof created !== "object" || created === null || !("id" in created) || typeof created.id !== "string")
+				throw new Error("Classification fixture failed");
+			return created.id;
+		};
+		const owned = create("Private (Alice)");
+		db.prepare("UPDATE classifications SET owner_user_id='alice' WHERE id=?").run(owned);
+		const shared = create("HR");
+		job(alice, owned, false);
+		job(alice, shared, false);
+		expect(() => job(bob, owned, true)).toThrow("not_found");
+		expect(() => job(alice, shared, true)).toThrow("permission");
+		job(alice, owned, true);
+		expect(
+			db.prepare("SELECT classification_id FROM classification_assignments WHERE target_kind='agent' ORDER BY 1").all(),
+		).toEqual([{ classification_id: shared }]);
+	} finally {
+		db.close();
+	}
+});
