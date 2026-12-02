@@ -3,7 +3,7 @@ export type DesktopDeepLinkDestination = "dashboard" | "setup" | "auth-complete"
 const DESKTOP_DEEP_LINK_SCHEME = "signet:";
 
 export function desktopDashboardUrl(destination: DesktopDeepLinkDestination): string {
-	return destination === "setup" ? "app://signet/#setup" : "app://signet/";
+	return destination === "setup" ? "app://signet/#setup/personal" : "app://signet/";
 }
 
 export function parseDesktopDeepLink(value: string): DesktopDeepLinkDestination | null {

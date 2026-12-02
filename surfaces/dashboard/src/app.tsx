@@ -71,7 +71,7 @@ function Shell() {
 	useAgentContext();
 	const { view, setView, setSetupComplete } = useView();
 	const contentRef = useRef<HTMLDivElement>(null);
-	const [personalSetup, setPersonalSetup] = useState(false);
+	const [personalSetup, setPersonalSetup] = useState(() => location.hash !== "#setup");
 	const [sidebarOpen, toggleSidebar] = useSidebarOpen();
 	useEffect(() => {
 		contentRef.current?.scrollTo({ top: 0 });

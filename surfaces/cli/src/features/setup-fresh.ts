@@ -423,7 +423,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		}
 
 		if (context.openDashboard) {
-			const url = `${createDaemonClient(deps.DEFAULT_PORT, context.basePath).url}/#setup`;
+			const url = `${createDaemonClient(deps.DEFAULT_PORT, context.basePath).url}/#setup/personal`;
 			if (!remoteDaemon && isDesktopWorkspacePath(context.basePath)) {
 				await openDashboardWithDesktopFallback(url, "setup");
 			} else {
