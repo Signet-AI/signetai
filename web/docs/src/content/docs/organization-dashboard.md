@@ -23,7 +23,7 @@ Offboarding and bulk key revocation return tracked jobs. Pending or running is n
 
 **All API keys** supports user, device, harness, and agent filters, bulk revocation, and scoped shared-agent issuing. **Authentication** configures OIDC, allowed email domains, group mappings, password policy, and session and connector-key lifetimes. Store an OIDC client secret in **Secrets**, then enter its secret name, never its value, in authentication settings. Copy the redirect URI into the identity provider.
 
-**Audit log** filters events by actor, action, target, and UTC time range. Export downloads NDJSON for the selected filters. Administrators can set retention; saving retention does not mean cleanup has already finished. **Instance health** displays daemon-reported signals, including hybrid-proxy warnings when available. Unreported capacity is unavailable, not healthy.
+**Audit log** filters events by actor, action, target, and UTC time range. Export downloads NDJSON for the selected filters. Administrators can set retention; saving retention does not mean cleanup has already finished. **Instance health** displays daemon-reported signals, including hybrid-proxy warnings when available, and transcript capture: how many sessions have 32 or more live turns that were not captured, and how many captures are quarantined. Unreported capacity is unavailable, not healthy. Stuck sessions also appear under **Needs attention** on Home for administrators; new turns in those sessions are still recorded.
 
 ## Reading shared memory
 
