@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createServer } from "node:net";
-import { assertHostPortAvailable, isHostDaemonReady, resolveHostOrigin } from "./host-target";
+import { assertHostPortAvailable, isHostDaemonReady, probeHostDaemon, resolveHostOrigin } from "./host-target";
 
 test("host listen origin resolves flag then port environment then URL then default", () => {
 	const env = { SIGNET_PORT: "43121", SIGNET_DAEMON_URL: "http://127.0.0.1:43122" };
@@ -49,6 +49,22 @@ test("host readiness requires database readiness and the launched PID and worksp
 		await expect(isHostDaemonReady(origin, process.pid, "/isolated/workspace")).rejects.toThrow("launched daemon PID");
 		health = { pid: process.pid, agentsDir: "/another/workspace", db: true };
 		await expect(isHostDaemonReady(origin, process.pid, "/isolated/workspace")).rejects.toThrow("workspace");
+	} finally {
+		await server.stop(true);
+	}
+});
+
+test("a migrating host daemon is live and not ready", async () => {
+	const body = { status: "migrating", pid: process.pid, agentsDir: "/isolated/workspace", db: false };
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: (request) => Response.json(body, { status: new URL(request.url).pathname === "/health" ? 503 : 200 }),
+	});
+	const origin = `http://127.0.0.1:${server.port}`;
+	try {
+		expect(await probeHostDaemon(origin, process.pid, "/isolated/workspace")).toMatchObject({ kind: "migrating" });
+		expect(await isHostDaemonReady(origin, process.pid, "/isolated/workspace")).toBe(false);
 	} finally {
 		await server.stop(true);
 	}

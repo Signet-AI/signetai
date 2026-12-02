@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { spawnHidden as spawn } from "@signet/core";
+import { probeDaemonHealth, spawnHidden as spawn, waitForDaemonReadiness } from "@signet/core";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
@@ -176,22 +176,27 @@ export interface DisposableRestoreResult extends RestoreVerificationResult {
 }
 
 async function waitForDaemonReady(child: ReturnType<typeof spawn>, port: number, root: string): Promise<void> {
+	const origin = `http://127.0.0.1:${port}`;
+	const exited = () => child.exitCode !== null || child.signalCode !== null;
+	let servingSince: number | null = null;
+	const probe = async () => {
+		if (exited()) throw new Error("daemon exited before readiness");
+		const state = await probeDaemonHealth(origin, { timeoutMs: 1000 });
+		if (state.kind !== "ready") return state;
+		const workspace = state.body.workspace;
+		const path = typeof workspace === "object" && workspace !== null && "path" in workspace ? workspace.path : null;
+		if (state.body.status === "healthy" && state.body.db === true && path === root) return state;
+		servingSince ??= Date.now();
+		if (Date.now() - servingSince > 5000) throw new Error("restored daemon serves but is not healthy on its workspace");
+		return { ...state, kind: "starting" as const };
+	};
 	const deadline = Date.now() + 5000;
-	let lastError: unknown;
-	while (Date.now() < deadline) {
-		if (child.exitCode !== null || child.signalCode !== null) throw new Error("daemon exited before readiness");
-		try {
-			const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) });
-			if (response.ok) {
-				const body = (await response.json()) as { status?: unknown; db?: unknown; workspace?: { path?: unknown } };
-				if (body.status === "healthy" && body.db === true && body.workspace?.path === root) return;
-			}
-		} catch (error) {
-			lastError = error;
-		}
+	while ((await probe()).kind === "down") {
+		if (Date.now() >= deadline) throw new Error("daemon did not answer its liveness check on dynamic port");
 		await sleep(50);
 	}
-	throw new Error(`daemon did not become ready on dynamic port${lastError ? `: ${String(lastError)}` : ""}`);
+	const result = await waitForDaemonReadiness({ probe, intervalMs: 50 });
+	if (result.kind !== "ready") throw new Error(`daemon did not become ready on dynamic port (${result.kind})`);
 }
 export async function executeDisposableRestore(input: DisposableRestoreInput): Promise<DisposableRestoreResult> {
 	if (

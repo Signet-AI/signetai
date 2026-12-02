@@ -55,6 +55,51 @@ class TransportTests(unittest.TestCase):
                 self.assertAlmostEqual(waits[0], 0.4)
 
 
+    def test_daemon_state_separates_liveness_from_readiness(self):
+        import client
+        phase = {"value": "migrating"}
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_GET(self):
+                ready = phase["value"] == "ready"
+                if self.path == "/health":
+                    status, body = (200, {"status": "healthy"}) if ready else (503, {"status": phase["value"], "db": False})
+                elif self.path == "/health/live":
+                    status, body = 200, {"status": "healthy" if ready else phase["value"]}
+                else:
+                    status, body = 404, {}
+                payload = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        class AbsentKeyring:
+            def get(self, *args): return None
+            def set(self, *args): return False
+        def resolve(**options): return transport.resolve_target(**options, keyring=AbsentKeyring())
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home, "SIGNET_DAEMON_URL": url}, clear=True), patch.object(client, "resolve_target", resolve):
+                signet = client.SignetClient(harness="hermes-agent")
+                self.assertEqual(signet.daemon_state(), "migrating")
+                self.assertTrue(signet.is_available())
+                phase["value"] = "starting"
+                self.assertEqual(signet.daemon_state(), "starting")
+                phase["value"] = "ready"
+                self.assertEqual(signet.daemon_state(), "ready")
+                server.shutdown()
+                server.server_close()
+                self.assertEqual(signet.daemon_state(), "down")
+                self.assertFalse(signet.is_available())
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_long_error_message_preserves_structured_reason(self):
         for status, reason in ((401, "expired"), (403, "permission")):
             error = transport._api_error(status, {"error": "x" * 8192, "reason": reason, "required": "audit"})

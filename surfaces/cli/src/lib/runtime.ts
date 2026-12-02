@@ -1,4 +1,9 @@
 import {
+	type DaemonHealthState,
+	describeDaemonPhase,
+	type LiveDaemonHealthState,
+	probeDaemonHealth,
+	waitForDaemonReadiness,
 	LAUNCHD_DAEMON_LABEL,
 	launchdDaemonLabel,
 	launchdDaemonLegacyPlistPath,
@@ -9,7 +14,7 @@ import {
 	type SpawnSyncReturns,
 } from "@signet/core";
 import { randomUUID } from "node:crypto";
-import { assertHostPortAvailable, isHostDaemonReady } from "./host-target.js";
+import { assertHostPortAvailable, probeHostDaemon } from "./host-target.js";
 import {
 	appendFileSync,
 	closeSync,
@@ -85,8 +90,20 @@ export function resolveDaemonProbeUrls(
 	return [primary, ipv6.toString().replace(/\/$/, "")];
 }
 
+export type DaemonHealthProbeStatus =
+	| "healthy"
+	| "degraded"
+	| "starting"
+	| "migrating"
+	| "start-failed"
+	| "shutting-down"
+	| "listener-unhealthy"
+	| "process-unhealthy"
+	| "stale-artifact"
+	| "absent";
+
 export interface DaemonHealthProbe {
-	readonly status: "healthy" | "degraded" | "listener-unhealthy" | "process-unhealthy" | "stale-artifact" | "absent";
+	readonly status: DaemonHealthProbeStatus;
 	readonly detail: string;
 	readonly url: string | null;
 	readonly listenerPresent: boolean;
@@ -673,6 +690,63 @@ async function buildUnreachableDaemonProbe(agentsDir: string): Promise<DaemonHea
 		stalePid: null,
 		lastExit,
 	};
+}
+
+function pendingDaemonProbe(baseUrl: string, state: LiveDaemonHealthState): DaemonHealthProbe {
+	const status =
+		state.kind === "migrating"
+			? "migrating"
+			: state.kind === "failed"
+				? "start-failed"
+				: state.kind === "shutting_down"
+					? "shutting-down"
+					: "starting";
+	return {
+		status,
+		detail: `Daemon at ${baseUrl} is alive and ${describeDaemonPhase(state)}; it serves requests once it is ready`,
+		url: baseUrl,
+		listenerPresent: true,
+		processPid: state.pid,
+		stalePid: null,
+	};
+}
+
+async function findPendingDaemon(): Promise<{ readonly url: string; readonly state: LiveDaemonHealthState } | null> {
+	const states = await Promise.all(
+		resolveDaemonProbeUrls().map(async (url) => ({ url, state: await probeDaemonHealth(url, { timeoutMs: 1200 }) })),
+	);
+	for (const { url, state } of states) if (state.kind !== "down" && state.kind !== "ready") return { url, state };
+	return null;
+}
+
+export async function waitForLocalDaemonReady(
+	probe: () => Promise<DaemonHealthState> = async () => {
+		const states = await Promise.all(
+			resolveDaemonProbeUrls().map((url) => probeDaemonHealth(url, { timeoutMs: 1200 })),
+		);
+		return (
+			states.find((state) => state.kind === "ready") ??
+			states.find((state) => state.kind !== "down") ?? { kind: "down" }
+		);
+	},
+	report: (line: string) => void = (line) => console.log(chalk.dim(`  ${line}`)),
+): Promise<boolean> {
+	const result = await waitForDaemonReadiness({
+		probe,
+		downGraceMs: 5_000,
+		onState: (state) => report(`Daemon is ${describeDaemonPhase(state)}; waiting until it is ready...`),
+	});
+	if (result.kind === "ready") return true;
+	if (result.kind === "down")
+		console.error(chalk.red("The daemon stopped answering its liveness check before it became ready."));
+	else if (result.kind === "stalled")
+		console.error(
+			chalk.red(
+				`The daemon is still ${describeDaemonPhase(result.state)} and reported no progress for ${Math.round(result.stalledMs / 60_000)} minutes. Check \`signet daemon logs\`.`,
+			),
+		);
+	else console.error(chalk.red(`The daemon ${describeDaemonPhase(result.state)}. Check \`signet daemon logs\`.`));
+	return false;
 }
 
 let reachableDaemonUrlsFlight: Promise<string[]> | null = null;
@@ -1338,10 +1412,13 @@ async function readDaemonStatus(): Promise<{
 		};
 	}
 
-	const probe = await buildUnreachableDaemonProbe(AGENTS_DIR);
+	const pending = await findPendingDaemon();
+	const probe = pending
+		? pendingDaemonProbe(pending.url, pending.state)
+		: await buildUnreachableDaemonProbe(AGENTS_DIR);
 	return {
 		running: false,
-		workspacePath: null,
+		workspacePath: pending?.state.agentsDir ?? null,
 		pid: probe.processPid,
 		uptime: null,
 		version: null,
@@ -2011,7 +2088,8 @@ export async function startDaemon(
 	const daemonProcess = await hasDaemonProcess(agentsDir);
 	if (target && daemonProcess) throw new Error("This workspace already owns a daemon; stop it before setup --host");
 	if (daemonRunning || daemonProcess) {
-		if (!runtimeRequested) return true;
+		if (!runtimeRequested) return daemonRunning ? await waitForLocalDaemonReady() : true;
+		if (daemonRunning && !(await waitForLocalDaemonReady())) return false;
 		const current = await getDaemonStatus();
 		if (current.running && current.runtime === runtime) return true;
 		if (!(await stopDaemon(agentsDir))) {
@@ -2235,15 +2313,15 @@ export async function startDaemon(
 			? record.pid
 			: null;
 	};
-	const probe = target
-		? async (): Promise<boolean> => {
-				const pid = ownedPid();
-				return pid === null ? false : await isHostDaemonReady(target.origin, pid, agentsDir);
-			}
-		: isDaemonRunning;
+	const hostState = async (): Promise<DaemonHealthState> => {
+		const pid = ownedPid();
+		return target && pid !== null ? await probeHostDaemon(target.origin, pid, agentsDir) : { kind: "down" };
+	};
+	const probe = target ? async (): Promise<boolean> => (await hostState()).kind !== "down" : isDaemonRunning;
 	let ready: boolean;
 	try {
 		ready = await waitForDaemonLiveness(deadline, () => procExited, sleep, Date.now, lifecycleProbe, probe);
+		if (ready) ready = await waitForLocalDaemonReady(target ? hostState : undefined);
 	} catch (error) {
 		const pid = ownedPid();
 		if (target && pid !== null) await stopManagedDaemonProcess(pid);

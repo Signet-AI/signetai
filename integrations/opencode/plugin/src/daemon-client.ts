@@ -64,10 +64,6 @@ async function daemonFetch<T>(
 	return res.data;
 }
 
-export async function isDaemonRunning(daemonUrl: string): Promise<boolean> {
-	return (await daemonFetchResult(daemonUrl, "/health", { timeout: 1000 })).ok;
-}
-
 export interface DaemonClient {
 	get<T>(path: string, timeout?: number): Promise<T | null>;
 	post<T>(path: string, body: unknown, timeout?: number): Promise<T | null>;

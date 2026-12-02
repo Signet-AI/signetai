@@ -212,6 +212,7 @@ describe("Hermes prompt recall timing", () => {
 		const out = py([
 			"class Broken(FakeClient):",
 			"    def is_available(self): return True",
+			'    def daemon_state(self): return "ready"',
 			"    def session_start(self, key, **kw): raise RuntimeError('transport failed')",
 			"sig.SignetClient = lambda **kw: Broken()",
 			"try:",

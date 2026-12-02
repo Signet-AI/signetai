@@ -1,3 +1,4 @@
+import { type DaemonHealthState, probeDaemonHealth } from "@signet/core";
 import { createServer } from "node:net";
 
 export function resolveHostOrigin(portFlag: string | undefined, env: NodeJS.ProcessEnv, defaultPort: number): string {
@@ -32,37 +33,16 @@ export async function assertHostPortAvailable(
 	});
 }
 
-function pendingConnection(value: unknown, depth = 0): boolean {
-	if (typeof value !== "object" || value === null) return false;
-	if ("name" in value && value.name === "TimeoutError") return true;
-	if (
-		"code" in value &&
-		(value.code === "ECONNREFUSED" || value.code === "ConnectionRefused" || value.code === "ECONNRESET")
-	)
-		return true;
-	return depth < 3 && "cause" in value && pendingConnection(value.cause, depth + 1);
-}
-
-export async function isHostDaemonReady(origin: string, pid: number, agentsDir: string): Promise<boolean> {
-	let response: Response;
-	try {
-		response = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(1200) });
-	} catch (error) {
-		if (pendingConnection(error)) return false;
-		throw error;
-	}
-	if (!response.ok) return false;
-	const health: unknown = await response.json();
-	if (
-		typeof health !== "object" ||
-		health === null ||
-		!("pid" in health) ||
-		health.pid !== pid ||
-		!("agentsDir" in health) ||
-		health.agentsDir !== agentsDir
-	)
+export async function probeHostDaemon(origin: string, pid: number, agentsDir: string): Promise<DaemonHealthState> {
+	const state = await probeDaemonHealth(origin, { timeoutMs: 1200 });
+	if (state.kind === "down") return state;
+	if (state.pid !== pid || state.agentsDir !== agentsDir)
 		throw new Error(
 			`Port ${new URL(origin).port || "80"} readiness does not match the launched daemon PID and workspace; choose --port <port>`,
 		);
-	return "db" in health && health.db === true;
+	return state.kind === "ready" && state.body.db !== true ? { ...state, kind: "starting" } : state;
+}
+
+export async function isHostDaemonReady(origin: string, pid: number, agentsDir: string): Promise<boolean> {
+	return (await probeHostDaemon(origin, pid, agentsDir)).kind === "ready";
 }

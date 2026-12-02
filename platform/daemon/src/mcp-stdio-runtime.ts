@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { probeDaemonHealth } from "@signet/core";
 import { createDreamingMcpServer } from "./mcp/dreaming-tools.js";
 import { createMcpServer } from "./mcp/tools.js";
 import { resolveMcpDaemonUrl } from "./mcp-stdio-url.js";
@@ -23,17 +24,11 @@ function isValidAgentsDir(dir: string): boolean {
 	}
 }
 
-async function resolveAgentsDir(daemonUrl: string): Promise<string | undefined> {
+export async function resolveAgentsDir(daemonUrl: string): Promise<string | undefined> {
 	if (!isLocalDaemonUrl(daemonUrl)) return undefined;
-	try {
-		const res = await fetch(`${daemonUrl}/health`, { signal: AbortSignal.timeout(3000) });
-		if (!res.ok) return undefined;
-		const data = (await res.json()) as Record<string, unknown>;
-		if (typeof data.agentsDir !== "string") return undefined;
-		if (!isValidAgentsDir(data.agentsDir)) return undefined;
-		return data.agentsDir;
-	} catch {}
-	return undefined;
+	const state = await probeDaemonHealth(daemonUrl, { timeoutMs: 3000 });
+	if (state.kind === "down" || state.agentsDir === null || !isValidAgentsDir(state.agentsDir)) return undefined;
+	return state.agentsDir;
 }
 
 export async function runMcpStdio(): Promise<void> {

@@ -121,7 +121,17 @@ interface DaemonStatus {
 		readonly checkedAt: string | null;
 	} | null;
 	readonly probe?: {
-		readonly status: "healthy" | "degraded" | "listener-unhealthy" | "process-unhealthy" | "stale-artifact" | "absent";
+		readonly status:
+			| "healthy"
+			| "degraded"
+			| "starting"
+			| "migrating"
+			| "start-failed"
+			| "shutting-down"
+			| "listener-unhealthy"
+			| "process-unhealthy"
+			| "stale-artifact"
+			| "absent";
 		readonly detail: string;
 		readonly url: string | null;
 		readonly listenerPresent: boolean;
@@ -395,7 +405,16 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 	} else {
 		const probe = report.daemon.probe;
 		const unresponsive = probe?.status === "listener-unhealthy" || probe?.status === "process-unhealthy";
-		if (unresponsive) {
+		const pending = probe?.status === "starting" || probe?.status === "migrating";
+		if (pending) {
+			console.log(`  ${chalk.yellow("◐")} Daemon ${chalk.yellow(probe.status)}`);
+			console.log(chalk.dim(`    ${probe.detail}`));
+		} else if (probe?.status === "start-failed" || probe?.status === "shutting-down") {
+			console.log(
+				`  ${chalk.red("○")} Daemon ${chalk.red(probe.status === "start-failed" ? "failed to start" : "shutting down")}`,
+			);
+			console.log(chalk.dim(`    ${probe.detail}`));
+		} else if (unresponsive) {
 			console.log(`  ${chalk.yellow("◐")} Daemon ${chalk.yellow("unresponsive")}`);
 			console.log(chalk.dim(`    ${probe.detail}`));
 			console.log(
@@ -778,6 +797,24 @@ function addDaemonProbeFindings(report: StatusReport, findings: DoctorFinding[])
 	const probe = report.daemon.probe;
 	if (!probe || probe.status === "healthy") return;
 	const logDir = daemonLogDirHint(report.basePath);
+
+	if (probe.status === "starting" || probe.status === "migrating") {
+		findings.push({
+			level: "warn",
+			message: `Daemon is ${probe.status === "migrating" ? "migrating the database" : "starting"} and not serving requests yet.`,
+			fix: "Wait for it to finish; `signet daemon status` shows its progress. Do not restart it while it migrates.",
+		});
+		return;
+	}
+
+	if (probe.status === "start-failed") {
+		findings.push({
+			level: "error",
+			message: "Daemon is alive but its database owner failed to start.",
+			fix: `Inspect ${join(logDir, "daemon.err.log")}, then run \`signet daemon restart\`.`,
+		});
+		return;
+	}
 
 	if (probe.status === "listener-unhealthy") {
 		findings.push({

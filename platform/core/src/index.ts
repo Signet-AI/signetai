@@ -223,6 +223,19 @@ export {
 export type { NetworkMode } from "./network";
 export { loadConfiguredHarnesses, parseHarnessList } from "./harness-config";
 export { resolveSignetDaemonUrl } from "./daemon-url";
+export {
+	DAEMON_READINESS_STALL_MS,
+	daemonProgressKey,
+	describeDaemonPhase,
+	probeDaemonHealth,
+	waitForDaemonReadiness,
+} from "./daemon-health";
+export type {
+	DaemonHealthState,
+	DaemonPhase,
+	DaemonReadinessResult,
+	LiveDaemonHealthState,
+} from "./daemon-health";
 export type { SignetDaemonUrlOptions } from "./daemon-url";
 export {
 	DAEMON_RUNTIME_ENV,

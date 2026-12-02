@@ -22,6 +22,7 @@ import { readPipelinePauseState, releaseOllamaModels, setPipelinePaused } from "
 
 interface DaemonStatus {
 	readonly running: boolean;
+	readonly probe?: { readonly status: string; readonly detail: string };
 	readonly pid: number | null;
 	readonly uptime: number | null;
 	readonly version: string | null;
@@ -93,7 +94,14 @@ export async function launchDashboard(options: PathOptions, deps: Deps): Promise
 		const before = await deps.getDaemonStatus();
 
 		if (!before.running) {
-			console.log(chalk.yellow("  Daemon is not running. Starting..."));
+			const pending = before.probe?.status === "starting" || before.probe?.status === "migrating";
+			console.log(
+				chalk.yellow(
+					pending
+						? `  ${before.probe?.detail ?? "Daemon is starting"}. Waiting...`
+						: "  Daemon is not running. Starting...",
+				),
+			);
 			const started = await deps.startDaemon(basePath);
 			const after = await deps.getDaemonStatus();
 

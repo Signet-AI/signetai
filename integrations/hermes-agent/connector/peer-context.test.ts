@@ -52,6 +52,7 @@ const PRELUDE = [
 	"    def notifications(self, key, hook, **kw):",
 	"        calls.append(['notify', kw.get('context')]); return {}",
 	"    def is_available(self): return True",
+	'    def daemon_state(self): return "ready"',
 	"p = sig.SignetMemoryProvider()",
 	"p._client = FakeClient()",
 	"p._agent_id = 'agent-a'",

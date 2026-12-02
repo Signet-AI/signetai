@@ -14,7 +14,8 @@ Object.defineProperty(migration, "up", {
 			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120000);
 			return;
 		}
-		for (let i = 0; i < 130; i++) {
+		const steps = Number(process.env.SIGNET_TEST_MIGRATION_STEPS ?? "130");
+		for (let i = 0; i < steps; i++) {
 			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
 			insert.run(i);
 		}
