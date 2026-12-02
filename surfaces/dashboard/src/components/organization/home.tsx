@@ -1,4 +1,5 @@
 import { PageHeading } from "@/components/dashboard/heading";
+import { OrganizationFirstRun } from "@/components/onboarding/first-run-home";
 import { SetupRow } from "@/components/home/setup-row";
 import { HomeSecretsPanel } from "@/components/home/secrets";
 import { OrganizationResource } from "@/views/organization";
@@ -27,6 +28,7 @@ export function OrganizationHome() {
 						level="h2"
 						description="Your visible sources, agents, and connected devices."
 					/>
+					<OrganizationFirstRun />
 					<div className="home-setup-list">
 						<OrganizationResource<{ sources: readonly { id: string; name: string }[] }> path="/api/sources">
 							{(data) => (
