@@ -14,6 +14,7 @@ test("new vectors inherit their memory label and profile rebuilds preserve shard
 	db.exec(
 		"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 	);
+	executeEmbeddingProjection(db, { store: "embeddings", projection: "vec_embeddings", ids: [], repair: true });
 	const actor: ClassificationActor = {
 		userId: "carol",
 		compliance: true,
