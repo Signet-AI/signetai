@@ -139,6 +139,7 @@ for (const stalled of [false, true]) {
 					expect(health.pid).toBe(fixture.child.pid);
 					expect(health.agentsDir).toBe(join(root, "workspace"));
 					if (health.status === "migrating") {
+						expect(response.status).toBe(503);
 						expect(health.db).toBe(false);
 						if (health.dbOwner?.migration?.name === "Pre-migration backup") {
 							expect(health.dbOwner.migration.version).toBe(LATEST_SCHEMA_VERSION);
@@ -206,3 +207,41 @@ for (const stalled of [false, true]) {
 		stalled ? 45000 : 90000,
 	);
 }
+
+test("real daemon reports /health ready only once application routes serve", async () => {
+	const root = mkdtempSync(join(tmpdir(), "signet-startup-"));
+	const fixture = await launchFixture(root, "startup-daemon.ts", 40000);
+	const starting: Array<{ health: number; live: number; status: string }> = [];
+	try {
+		let served = false;
+		while (!fixture.exited() && !served) {
+			let response: Response;
+			try {
+				response = await fetch(`${fixture.endpoint}/health`, { signal: AbortSignal.timeout(1000) });
+			} catch {
+				await Bun.sleep(20);
+				continue;
+			}
+			const health = startupHealth.parse(await response.json());
+			expect(health.pid).toBe(fixture.child.pid);
+			expect(health.agentsDir).toBe(join(root, "workspace"));
+			if (response.ok) {
+				const memories = await fetch(`${fixture.endpoint}/api/memories?limit=1`);
+				expect(memories.status, await memories.text()).toBe(200);
+				served = true;
+				break;
+			}
+			const live = await fetch(`${fixture.endpoint}/health/live`);
+			starting.push({ health: response.status, live: live.status, status: health.status });
+			await Bun.sleep(20);
+		}
+		expect(served, fixture.output()).toBe(true);
+		for (const sample of starting) {
+			expect(sample.health).toBe(503);
+			expect(sample.live).toBe(200);
+			expect(["starting", "migrating"]).toContain(sample.status);
+		}
+	} finally {
+		await fixture.close();
+	}
+}, 45000);
