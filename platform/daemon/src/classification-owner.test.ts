@@ -914,6 +914,106 @@ test("a second vector-staged classification waits for the projection instead of 
 	}
 });
 
+function vectorStagedFixture() {
+	const db = classificationFixture();
+	const extension = findSqliteVecExtension();
+	if (!extension) throw new Error("sqlite-vec required");
+	db.loadExtension(extension);
+	db.exec(
+		"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+	);
+	const enqueue = (name: string) => {
+		const classification = field(
+			executeClassification(db, {
+				op: "create",
+				actor: compliance,
+				name,
+				color: null,
+				description: null,
+				audience: [{ kind: "user", id: "alice" }],
+				appliers: [],
+			}),
+			"id",
+		);
+		return field(
+			executeClassification(db, {
+				op: "enqueue",
+				actor: compliance,
+				id: classification,
+				target: { kind: "agent", id: "default", agentId: "default" },
+				remove: false,
+			}),
+			"jobId",
+		);
+	};
+	const read = () =>
+		vectorSearchWithMetadata(db, new Float32Array([1, 0, 0]), {
+			limit: 2,
+			readScope: {
+				reach: { kind: "own", agentId: "default" },
+				projects: null,
+				compartments: [],
+				inFlightUserId: "bob",
+			},
+		}).results.map((row) => row.id);
+	const job = (jobId: string) => db.prepare("SELECT kind,status,error FROM org_jobs WHERE id=?").get(jobId);
+	const projection = () =>
+		db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection='vec_embeddings'").get();
+	return { db, enqueue, read, job, projection };
+}
+
+test("labeling several agents of an unprojected corpus completes every job", () => {
+	const { db } = vectorStagedFixture();
+	try {
+		const agents = ["default", "codex", "claude-code", "hermes-agent"];
+		db.exec("BEGIN");
+		for (const agent of agents.slice(1))
+			db.prepare(
+				"INSERT INTO agents(id,name,read_policy,kind,owner_user_id,created_at,updated_at) VALUES(?,?,'isolated','personal','alice','now','now')",
+			).run(agent, agent);
+		for (let i = 0; i < Number(process.env.SIGNET_TEST_LABELING_ROWS ?? 600); i++) {
+			const agent = agents[i % agents.length];
+			db.prepare(
+				"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by,visibility) VALUES(?,?,'fact',?,'now','now','test','global')",
+			).run(`bulk-${i}`, `bulk ${i}`, agent);
+			db.prepare(
+				"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES(?,?,'memory',?,?,3,'now',?,'chunk')",
+			).run(`vector-${i}`, `hash-${i}`, `bulk-${i}`, new Float32Array([1, i, 0]), agent);
+		}
+		db.exec("COMMIT");
+		const classification = field(
+			executeClassification(db, {
+				op: "create",
+				actor: compliance,
+				name: "Owner",
+				color: null,
+				description: null,
+				audience: [{ kind: "user", id: "alice" }],
+				appliers: [],
+			}),
+			"id",
+		);
+		const jobs = agents.map((agent) =>
+			field(
+				executeClassification(db, {
+					op: "enqueue",
+					actor: compliance,
+					id: classification,
+					target: { kind: "agent", id: agent, agentId: agent },
+					remove: false,
+				}),
+				"jobId",
+			),
+		);
+		const status = (jobId: string) => db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)?.status;
+		for (let turn = 0; turn < 20_000 && jobs.some((jobId) => status(jobId) !== "complete"); turn++)
+			for (const jobId of jobs) if (status(jobId) !== "complete") executeClassification(db, { op: "execute", jobId });
+		expect(jobs.map(status)).toEqual(["complete", "complete", "complete", "complete"]);
+	} finally {
+		db.close();
+	}
+}, 120_000);
+
 test("only the owner of an owner-private label may remove it from their own personal agent", () => {
 	const db = classificationFixture();
 	try {

@@ -775,7 +775,7 @@ test.each(["copying", "verify", "dirty"] as const)(
 						...query,
 						get(...args: unknown[]) {
 							const value = query.get(...args);
-							if (sql.includes(" fingerprint FROM (")) clock += 25;
+							if (sql.includes(" admission FROM (")) clock += 25;
 							return value;
 						},
 					};

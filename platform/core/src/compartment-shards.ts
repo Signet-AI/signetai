@@ -1116,17 +1116,19 @@ export function stepVectorAdmissionRepairInTx(
 		cursor = row.id;
 		updated++;
 		{
-			const fingerprint = vectorAdmissionFingerprint("r");
+			const applicable = `SELECT id FROM org_jobs WHERE (kind='classify' AND status IN ('pending','running','failed')) OR (kind='classify-preparing' AND id=(SELECT job_id FROM vector_shard_repairs WHERE projection='${base}'))`;
+			const admission = (alias: string) =>
+				`json_array(${alias}.agent_id,${alias}.visibility,${alias}.project,${alias}.compartment_id,${alias}.embedding_compartment_id,json((SELECT json_group_array(value) FROM (SELECT value FROM json_each(${alias}.in_flight_jobs) WHERE value IN (${applicable}) ORDER BY value))),${alias}.recall_kind)`;
 			const valid = db
-				.prepare(`SELECT ${fingerprint} fingerprint FROM (${vectorAdmissionRowsSql(store, "?", base)}) r`)
+				.prepare(`SELECT ${admission("r")} admission FROM (${vectorAdmissionRowsSql(store, "?", base)}) r`)
 				.get(row.id);
 			if (!valid) continue;
 			const projected = db
 				.prepare(
-					`SELECT k.fingerprint FROM vector_shard_members m JOIN vector_shard_keys k ON k.id=m.partition_id JOIN ${table}_rowids v ON v.id=json_array(m.embedding_id,m.generation) WHERE m.projection=? AND m.generation=? AND m.embedding_id=?`,
+					`SELECT ${admission("k")} admission FROM vector_shard_members m JOIN vector_shard_keys k ON k.id=m.partition_id JOIN ${table}_rowids v ON v.id=json_array(m.embedding_id,m.generation) WHERE m.projection=? AND m.generation=? AND m.embedding_id=?`,
 				)
 				.get(base, state.building_generation, row.id);
-			if (projected?.fingerprint !== valid.fingerprint) throw new Error("vector_repair_verification_failed");
+			if (projected?.admission !== valid.admission) throw new Error("vector_repair_verification_failed");
 		}
 	}
 	const phase = checkpointPage(cursor, updated, page.length) ? "prepared" : "verify";
