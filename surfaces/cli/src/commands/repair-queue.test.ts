@@ -129,7 +129,7 @@ describe("repair queue --tables validation", () => {
 				expect(error).toBeInstanceOf(CommanderError);
 				expect((error as CommanderError).exitCode).toBe(1);
 				expect((error as CommanderError).message).toContain(
-					'invalid --tables value "bogus"; expected memory or summary',
+					'invalid --tables value "bogus"; expected memory, summary or capture',
 				);
 			}
 			expect(apiCallCount).toBe(0);
