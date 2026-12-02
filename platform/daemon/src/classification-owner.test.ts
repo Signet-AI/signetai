@@ -9,6 +9,7 @@ import {
 	findSqliteVecExtension,
 	syncEmbeddingCompartment,
 	repairVectorAdmissionStepInTx,
+	resetVectorAdmissionProjection,
 	vectorSearchWithMetadata,
 	FTS_BASES,
 	repairFtsAdmissionStepInTx,
@@ -850,6 +851,64 @@ test("classification owner prepares vector membership before publishing its read
 			expect(read()).toEqual(["m"]);
 		}
 		expect(db.prepare("SELECT kind FROM org_jobs WHERE id=?").get(jobId)).toEqual({ kind: "classify" });
+	} finally {
+		db.close();
+	}
+});
+
+test("a second vector-staged classification waits for the projection instead of failing busy", () => {
+	const db = classificationFixture();
+	try {
+		const extension = findSqliteVecExtension();
+		if (!extension) throw new Error("sqlite-vec required");
+		db.loadExtension(extension);
+		db.exec(
+			"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+		);
+		repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
+		db.prepare(
+			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('vector','hash','memory','m',?,3,'now','default','chunk')",
+		).run(new Float32Array([1, 0, 0]));
+		syncEmbeddingCompartment(db, "embeddings", "vector");
+		for (const id of ["m2", "m3"])
+			db.prepare(
+				"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by,visibility) VALUES(?,?,'fact','default','now','now','test','global')",
+			).run(id, `bulk ${id}`);
+		const enqueue = (name: string) => {
+			const classification = field(
+				executeClassification(db, {
+					op: "create",
+					actor: compliance,
+					name,
+					color: null,
+					description: null,
+					audience: [{ kind: "user", id: "alice" }],
+					appliers: [],
+				}),
+				"id",
+			);
+			return field(
+				executeClassification(db, {
+					op: "enqueue",
+					actor: compliance,
+					id: classification,
+					target: { kind: "agent", id: "default", agentId: "default" },
+					remove: false,
+				}),
+				"jobId",
+			);
+		};
+		const state = (jobId: string) => db.prepare("SELECT kind,status,error FROM org_jobs WHERE id=?").get(jobId);
+		resetVectorAdmissionProjection(db, "vec_embeddings");
+		const first = enqueue("First");
+		const second = enqueue("Second");
+		for (let i = 0; i < 400; i++) {
+			for (const jobId of [first, second])
+				if (state(jobId)?.status !== "complete") executeClassification(db, { op: "execute", jobId });
+			if (state(first)?.status === "complete" && state(second)?.status === "complete") break;
+		}
+		expect(state(first)).toEqual({ kind: "classify", status: "complete", error: null });
+		expect(state(second)).toEqual({ kind: "classify", status: "complete", error: null });
 	} finally {
 		db.close();
 	}
