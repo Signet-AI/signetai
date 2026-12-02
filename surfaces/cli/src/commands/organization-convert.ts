@@ -127,6 +127,15 @@ async function readState(workspace: string): Promise<ClientState | null> {
 	};
 }
 
+export function harnessRegistryKey(
+	binding: { readonly harness: string; readonly agentId: string },
+	bindings: readonly { readonly harness: string; readonly agentId: string }[],
+	harnessKey: string,
+): string {
+	const shared = bindings.filter((entry) => entry.harness === binding.harness).length > 1;
+	return !shared || binding.agentId === "default" ? harnessKey : `${harnessKey}.${binding.agentId}`;
+}
+
 export function parseHarnessBindings(specs: readonly string[]): { harness: string; agentId: string }[] {
 	return specs.map((spec) => {
 		const [raw, agent] = spec.split("=", 2);
@@ -278,10 +287,7 @@ async function convert(options: ConvertOptions, deps: ConvertDeps): Promise<unkn
 			},
 			harnesses: bindings.map((binding) => ({
 				...binding,
-				registryKey:
-					binding.agentId === "default"
-						? connectorRegistryKey(binding.harness, undefined, env)
-						: `${connectorRegistryKey(binding.harness, undefined, env)}.${binding.agentId}`,
+				registryKey: harnessRegistryKey(binding, bindings, connectorRegistryKey(binding.harness, undefined, env)),
 			})),
 			legacyKeys: options.legacyKeys ?? "assign",
 			hostFeatures: options.hostFeature ?? [],
