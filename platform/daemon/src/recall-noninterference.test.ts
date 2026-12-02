@@ -4,9 +4,9 @@ import { compartmentFor, ensureCompartmentShards } from "@signet/core";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classify } from "./classifications";
+import { classificationRequest, classify, executeClassificationJob } from "./classifications";
 import { closeDbAccessor, initDbAccessor } from "./db-accessor";
-import { repairFtsAdmissionThroughOwner } from "./embedding-projection";
+import { repairFtsAdmissionThroughOwner, repairVectorAdmissionThroughOwner } from "./embedding-projection";
 import { ensureEmbeddingIndexState } from "./embedding-index-state";
 import { getDbOwner } from "./db-owner-runtime";
 import { constructContextBlocksViaOwner } from "./pipeline/context-construction";
@@ -118,10 +118,16 @@ test("keyword scores and ordering cannot observe another agent's corpus", async 
 	for (const hidden of [3, 300]) expect(await keywordObservation(hidden, true)).toEqual(baseline);
 });
 
-test("hybrid recall and prompt injection cannot observe hidden corpus mutations", async () => {
+async function openNoninterferenceWorkspace(maintained: boolean) {
 	const dir = mkdtempSync(join(tmpdir(), "signet-recall-noninterference-"));
 	const previous = process.env.SIGNET_PATH;
 	process.env.SIGNET_PATH = dir;
+	const close = async () => {
+		await closeDbAccessor();
+		if (previous === undefined) delete process.env.SIGNET_PATH;
+		else process.env.SIGNET_PATH = previous;
+		rmSync(dir, { recursive: true, force: true });
+	};
 	try {
 		mkdirSync(join(dir, "memory"));
 		writeFileSync(
@@ -237,6 +243,7 @@ test("hybrid recall and prompt injection cannot observe hidden corpus mutations"
 		seed("visible", null);
 		await repairFtsAdmissionThroughOwner(await getDbOwner());
 		setFtsIndexIncomplete(false);
+		if (maintained) await repairVectorAdmissionThroughOwner(await getDbOwner());
 		const outsider = await resolveReadScope(
 			{ reach: { kind: "own", agentId: "default" }, projects: null },
 			{ local: false, userId: "alice", groupIds: [] },
@@ -295,6 +302,17 @@ test("hybrid recall and prompt injection cannot observe hidden corpus mutations"
 				true,
 				outsider,
 			);
+		return { config, vector, seed, outsider, recall, prompt, constructed, close };
+	} catch (error) {
+		await close();
+		throw error;
+	}
+}
+
+test("hybrid recall and prompt injection cannot observe hidden corpus mutations", async () => {
+	const workspace = await openNoninterferenceWorkspace(true);
+	try {
+		const { vector, seed, outsider, recall, prompt, constructed } = workspace;
 		const before = {
 			recall: await recall(outsider),
 			keyword: await recall(outsider, true),
@@ -352,9 +370,95 @@ test("hybrid recall and prompt injection cannot observe hidden corpus mutations"
 		expect(audienceResults.some((r) => r.source_path === "hidden/native_memory.md")).toBe(true);
 		expect((await prompt(audience)).inject).toContain("hidden");
 	} finally {
-		await closeDbAccessor();
-		if (previous === undefined) delete process.env.SIGNET_PATH;
-		else process.env.SIGNET_PATH = previous;
-		rmSync(dir, { recursive: true, force: true });
+		await workspace.close();
 	}
 }, 60000);
+
+test("a hidden classification cannot build a missing vector projection", async () => {
+	const observe = async (classified: boolean) => {
+		const workspace = await openNoninterferenceWorkspace(false);
+		try {
+			const { vector, seed, outsider, recall, prompt, constructed } = workspace;
+			const compartment = getSyncDbAccessor().withWriteTx((db) => {
+				const id = compartmentFor(db, ["cls_recall_hr"]);
+				if (id === null) throw new Error("Missing fixture compartment");
+				ensureCompartmentShards(db, id, vector.length);
+				return id;
+			});
+			seed("hidden", compartment);
+			const projection = () =>
+				getSyncDbAccessor().withReadDb((db) => ({
+					repairs: db.prepare("SELECT * FROM vector_shard_repairs ORDER BY projection").all(),
+					tables: db
+						.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'vec_embeddings%admission%' ORDER BY name")
+						.all(),
+				}));
+			const snapshot = async () => {
+				const started = performance.now();
+				const outsiderRecall = await recall(outsider);
+				const recallMs = performance.now() - started;
+				return {
+					observed: {
+						recall: outsiderRecall,
+						keyword: await recall(outsider, true),
+						prompt: await prompt(outsider),
+						constructed: await constructed(),
+						projection: projection(),
+					},
+					recallMs,
+				};
+			};
+			const initial = await snapshot();
+			expect(initial.observed.recall.method).toBe("keyword");
+			let phases: string[] = [];
+			if (classified) {
+				const actor = {
+					userId: "carol",
+					groupIds: [],
+					local: false,
+					compliance: true,
+					boundAgentId: null,
+					allowedProjects: null,
+					credential: "session:fixture",
+				};
+				const { jobId } = await classificationRequest<{ jobId: string }>({
+					op: "enqueue",
+					id: "cls_recall_legal",
+					actor,
+					target: { kind: "memory", id: "hidden-memory", agentId: "default" },
+					remove: false,
+				});
+				for (let turn = 0; turn < 20; turn++) {
+					const result = await classificationRequest<{ status: string; phase?: string }>({ op: "execute", jobId });
+					phases.push(`${result.status}/${result.phase ?? ""}`);
+					if (result.status === "complete") break;
+				}
+				const waiting = await snapshot();
+				await repairVectorAdmissionThroughOwner(await getDbOwner());
+				const maintained = await snapshot();
+				if (phases.at(-1) !== "complete/") await executeClassificationJob(jobId);
+				const finished = await snapshot();
+				return { initial, waiting, maintained, finished, phases };
+			}
+			const waiting = await snapshot();
+			await repairVectorAdmissionThroughOwner(await getDbOwner());
+			const maintained = await snapshot();
+			const finished = await snapshot();
+			phases = [];
+			return { initial, waiting, maintained, finished, phases };
+		} finally {
+			await workspace.close();
+		}
+	};
+	const control = await observe(false);
+	const treated = await observe(true);
+	for (const point of ["initial", "waiting", "maintained"] as const)
+		expect(JSON.stringify(treated[point].observed)).toBe(JSON.stringify(control[point].observed));
+	const { projection: _treatedProjection, ...treatedFinished } = treated.finished.observed;
+	const { projection: _controlProjection, ...controlFinished } = control.finished.observed;
+	expect(JSON.stringify(treatedFinished)).toBe(JSON.stringify(controlFinished));
+	expect(new Set(treated.phases)).toEqual(new Set(["running/waiting-vector-projection"]));
+	expect(treated.waiting.observed.recall.method).toBe("keyword");
+	expect(treated.maintained.observed.recall.method).toBe("hybrid");
+	expect(treated.waiting.recallMs).toBeLessThan(control.waiting.recallMs * 5 + 250);
+}, 120000);

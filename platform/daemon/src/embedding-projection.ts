@@ -64,7 +64,7 @@ export async function repairFtsAdmissionThroughOwner(owner: DbOwnerClient, signa
 		if (!finished) throw new Error("fts_admission_repair_page_limit");
 	}
 }
-export async function repairVectorAdmissionThroughOwner(owner: DbOwnerClient): Promise<void> {
+export async function repairVectorAdmissionThroughOwner(owner: DbOwnerClient, signal?: AbortSignal): Promise<void> {
 	const deadline = Date.now() + 300_000;
 	for (const [projection, store] of [
 		["vec_embeddings", "embeddings"],
@@ -72,8 +72,9 @@ export async function repairVectorAdmissionThroughOwner(owner: DbOwnerClient): P
 	] as const) {
 		let finished = false;
 		for (let page = 0; page < 10_000; page++) {
+			signal?.throwIfAborted();
 			if (Date.now() > deadline) throw new Error("vector_admission_repair_deadline");
-			const result = await owner.submit<EmbeddingProjectionResult>(
+			const handle = owner.submit<EmbeddingProjectionResult>(
 				{ kind: "embedding_projection", request: { projection, store, ids: [], repair: true } },
 				{
 					operation: "embedding-index.repair-admission",
@@ -82,7 +83,16 @@ export async function repairVectorAdmissionThroughOwner(owner: DbOwnerClient): P
 					deadlineMs: 60_000,
 					estimatedWorkUnits: 100,
 				},
-			).result;
+			);
+			const cancel = () => handle.cancel();
+			signal?.addEventListener("abort", cancel, { once: true });
+			if (signal?.aborted) cancel();
+			let result: EmbeddingProjectionResult;
+			try {
+				result = await handle.result;
+			} finally {
+				signal?.removeEventListener("abort", cancel);
+			}
 			if (result.phase === "ready" || result.phase === "unavailable" || result.phase === "busy") {
 				finished = true;
 				break;

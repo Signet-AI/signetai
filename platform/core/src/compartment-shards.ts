@@ -1286,6 +1286,36 @@ export function publishVectorAdmissionRepairInTx(
 	prepareVectorAdmissionWriter(db, base, state.store);
 }
 
+export function vectorAdmissionProjectionReady(
+	db: MigrationDb,
+	base: VectorProjectionBase,
+	store: "embeddings" | "embeddings_staging",
+): boolean {
+	const schema = shardSchema(db);
+	if (!schema.tables.has("vector_shard_repairs")) return false;
+	const state = db
+		.prepare(
+			"SELECT phase,store,source_root,job_id,active_slot,active_generation FROM vector_shard_repairs WHERE projection=?",
+		)
+		.get(base);
+	if (
+		state?.phase !== "ready" ||
+		state.job_id !== null ||
+		state.store !== store ||
+		typeof state.active_generation !== "number" ||
+		state.active_generation < 1
+	)
+		return false;
+	if (
+		state.source_root !==
+		db.prepare("SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'").get(store)?.rootpage
+	)
+		return false;
+	const dimensions = schema.tables.get(base)?.match(/embedding\s+FLOAT\[(\d+)\]/i)?.[1];
+	const admission = schema.tables.get(`${base}__admission_${state.active_slot === 1 ? 1 : 0}`);
+	return dimensions !== undefined && admission?.match(/embedding\s+FLOAT\[(\d+)\]/i)?.[1] === dimensions;
+}
+
 export function repairVectorAdmissionStepInTx(
 	db: MigrationDb,
 	base: VectorProjectionBase,

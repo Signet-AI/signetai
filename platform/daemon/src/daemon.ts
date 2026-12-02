@@ -131,6 +131,10 @@ import { startDeferredRuntimeAfterDreaming } from "./dreaming-startup";
 import { fetchEmbedding } from "./embedding-fetch";
 import { type EmbeddingIndexMigrationHandle, startEmbeddingIndexMigration } from "./embedding-index-migration";
 import {
+	type VectorProjectionMaintenanceHandle,
+	startVectorProjectionMaintenance,
+} from "./vector-projection-maintenance";
+import {
 	type EmbeddingIndexStateRow,
 	parseEmbeddingIndexStateRow,
 	resolveActiveEmbeddingConfigFromState,
@@ -385,6 +389,7 @@ let dreamingWorkerHandle: DreamingWorkerHandle | null = null;
 let reflectionWorkerHandle: ReflectionWorkerHandle | null = null;
 let embeddingTrackerHandle: EmbeddingTrackerHandle | null = null;
 let embeddingIndexMigrationHandle: EmbeddingIndexMigrationHandle | null = null;
+let vectorProjectionMaintenanceHandle: VectorProjectionMaintenanceHandle | null = null;
 let vacuumConversionHandle: VacuumConversionHandle | null = null;
 let embeddingPromotionRestart: Promise<void> | null = null;
 let skillReconcilerHandle: ReturnType<typeof startReconciler> | null = null;
@@ -1729,6 +1734,10 @@ async function stopPipelineRuntime(): Promise<void> {
 		} catch {}
 		embeddingIndexMigrationHandle = null;
 	}
+	if (vectorProjectionMaintenanceHandle) {
+		await vectorProjectionMaintenanceHandle.stop();
+		vectorProjectionMaintenanceHandle = null;
+	}
 	if (sharedEmbeddingTrackerHandle) {
 		try {
 			await sharedEmbeddingTrackerHandle.stop();
@@ -2105,6 +2114,7 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 			error: error instanceof Error ? error.message : String(error),
 		});
 	}
+	if (dbOwnerClient) vectorProjectionMaintenanceHandle = startVectorProjectionMaintenance(dbOwnerClient);
 
 	if (memoryCfg.pipelineV2.reflections.enabled && !pipelinePaused) {
 		try {

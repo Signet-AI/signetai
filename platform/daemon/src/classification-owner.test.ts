@@ -903,6 +903,7 @@ test("a second vector-staged classification waits for the projection instead of 
 		const first = enqueue("First");
 		const second = enqueue("Second");
 		for (let i = 0; i < 400; i++) {
+			repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
 			for (const jobId of [first, second])
 				if (state(jobId)?.status !== "complete") executeClassification(db, { op: "execute", jobId });
 			if (state(first)?.status === "complete" && state(second)?.status === "complete") break;
@@ -959,17 +960,28 @@ function vectorStagedFixture() {
 	const job = (jobId: string) => db.prepare("SELECT kind,status,error FROM org_jobs WHERE id=?").get(jobId);
 	const projection = () =>
 		db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection='vec_embeddings'").get();
-	return { db, enqueue, read, job, projection };
+	const maintain = () => repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
+	return { db, enqueue, read, job, projection, maintain };
 }
 
-test("a vector-staged classification builds a missing projection before it publishes its fence", () => {
-	const { db, enqueue, read, job, projection } = vectorStagedFixture();
+test("a vector-staged classification waits for maintenance to build a missing projection", () => {
+	const { db, enqueue, read, job, projection, maintain } = vectorStagedFixture();
 	try {
 		db.prepare(
 			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('vector','hash','memory','m',?,3,'now','default','chunk')",
 		).run(new Float32Array([1, 0, 0]));
 		const jobId = enqueue("Unprojected");
 		expect(job(jobId)).toMatchObject({ kind: "classify-preparing" });
+		const marker = () => db.prepare("SELECT * FROM vector_shard_repairs ORDER BY projection").all();
+		const before = marker();
+		for (let i = 0; i < 50; i++)
+			expect(executeClassification(db, { op: "execute", jobId })).toEqual({
+				status: "running",
+				phase: "waiting-vector-projection",
+			});
+		expect(marker()).toEqual(before);
+		expect(job(jobId)).toMatchObject({ kind: "classify-preparing" });
+		for (let i = 0; i < 400 && maintain().phase !== "ready"; i++);
 		for (let i = 0; i < 400 && job(jobId)?.kind === "classify-preparing"; i++)
 			executeClassification(db, { op: "execute", jobId });
 		expect(job(jobId)).toMatchObject({ kind: "classify" });
@@ -981,7 +993,7 @@ test("a vector-staged classification builds a missing projection before it publi
 });
 
 test("labeling skips stale-dimension vectors instead of failing the projection rebuild", () => {
-	const { db, enqueue, job, projection } = vectorStagedFixture();
+	const { db, enqueue, job, projection, maintain } = vectorStagedFixture();
 	try {
 		db.prepare(
 			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('vector','hash','memory','m',?,3,'now','default','chunk')",
@@ -993,8 +1005,10 @@ test("labeling skips stale-dimension vectors instead of failing the projection r
 			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('stale','hash-old','memory','old',?,2,'now','default','chunk')",
 		).run(new Float32Array([1, 0]));
 		const jobId = enqueue("Stale");
-		for (let i = 0; i < 400 && job(jobId)?.status !== "complete"; i++)
+		for (let i = 0; i < 400 && job(jobId)?.status !== "complete"; i++) {
+			maintain();
 			executeClassification(db, { op: "execute", jobId });
+		}
 		expect(job(jobId)).toMatchObject({ kind: "classify", status: "complete" });
 		expect(projection()).toEqual({ phase: "ready", job_id: null });
 		expect(
@@ -1008,7 +1022,7 @@ test("labeling skips stale-dimension vectors instead of failing the projection r
 });
 
 test("labeling several agents of an unprojected corpus completes every job", () => {
-	const { db } = vectorStagedFixture();
+	const { db, maintain } = vectorStagedFixture();
 	try {
 		const agents = ["default", "codex", "claude-code", "hermes-agent"];
 		db.exec("BEGIN");
@@ -1051,8 +1065,10 @@ test("labeling several agents of an unprojected corpus completes every job", () 
 			),
 		);
 		const status = (jobId: string) => db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)?.status;
-		for (let turn = 0; turn < 20_000 && jobs.some((jobId) => status(jobId) !== "complete"); turn++)
+		for (let turn = 0; turn < 20_000 && jobs.some((jobId) => status(jobId) !== "complete"); turn++) {
+			maintain();
 			for (const jobId of jobs) if (status(jobId) !== "complete") executeClassification(db, { op: "execute", jobId });
+		}
 		expect(jobs.map(status)).toEqual(["complete", "complete", "complete", "complete"]);
 	} finally {
 		db.close();
