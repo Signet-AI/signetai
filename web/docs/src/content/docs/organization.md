@@ -11,6 +11,36 @@ Organization mode adds individual identities to a daemon running in `team` mode.
 
 Open Setup in the dashboard or desktop app to choose **Personal workspace**, **Join an organization**, or **Host an organization instance**. Personal workspace opens the existing nine-step personal flow. Joining shows `signet setup --join` for your own computer and an explicit link to your organization's instance. Hosting shows `signet setup --host` for the server, including the reverse-proxy warning. Neither option changes the local workspace from the browser.
 
+Already using Signet on your own machine? You can turn that personal workspace into an organization in place instead of starting over; see [Convert a personal workspace](#convert-a-personal-workspace). In the dashboard, **Settings → Organization** explains the steps and shows the command to run.
+
+## Convert a personal workspace
+
+`signet org convert` turns the personal workspace on this machine into an organization without moving or rewriting any of your memory. Run it in a terminal on the machine where Signet runs; the browser never starts a conversion.
+
+```bash
+signet org convert                      # asks for a password
+printf '%s' "$PW" | signet org convert --password-stdin --non-interactive
+signet org convert --harness claude-code codex=research
+signet org convert --revert             # back to personal mode, while you are the only user
+```
+
+What happens:
+
+1. A snapshot of the workspace is written outside it (`--backup-root` picks where). It is a disaster backstop, not the revert mechanism.
+2. You become the organization's first administrator. Every agent you already have, including `default`, becomes **your** personal agent and keeps its ID. A new, empty organization agent (usually `organization`) is created for shared memory.
+3. Everything you already had is labeled with an owner-only classification, **Private (your name)**. From the moment the conversion commits, nobody else, including other administrators, can read it, list those agents, or find them by ID. A background job then labels each row; invites wait until it finishes.
+4. The CLI stores a login for this machine and one connector key per harness (`--harness name` or `name=agent`, default: the harnesses in `agent.yaml`) before switching modes, so your harnesses keep capturing as you without being reinstalled. New captures still land in your private agents.
+5. Your root identity files (`SOUL.md`, `USER.md`, `IDENTITY.md`, `AGENTS.md` and the other identity files except `MEMORY.md`) move under `agents/default/`, so they are injected only into your own sessions. The root `AGENTS.md` becomes an empty organization instructions file.
+6. `auth.mode` becomes `team` and the CLI restarts the daemon (`--no-restart` leaves the restart to you).
+
+Rerunning `signet org convert` after an interruption continues from the recorded step. If the CLI stopped before it stored the new credentials, those credentials are revoked and you finish with `signet login` and `signet connect`. Conversion refuses to start while any memory, transcript, or artifact has no agent (`null_agent_rows`); attribute those rows first. Existing API keys are assigned to you (`--legacy-keys revoke` revokes them instead). Legacy signed tokens stop working.
+
+To share something later, remove the private label from one of your agents (as the label's owner you may), or copy selected memories into a shared agent with the personal-memory import. Labels cannot be removed from single memories inside a private agent.
+
+**Reverting.** While you are the only person who has ever had an account, `signet org convert --revert` returns to personal mode: credentials the conversion created are revoked and removed, labels are removed, agents become personal-workspace agents again, the organization agent is archived if it is empty, identity files move back (a file you edited since is kept beside the original as `*.after-conversion`), and `auth.mode` returns to `local`. Everything captured after the conversion stays. Once anyone else has joined, revert is refused with `conversion_has_members`; export your material or transfer the administrator role instead.
+
+A claimed organization never drops back to `local` or `hybrid` by editing `agent.yaml`: a live change is refused (`/health` reports `organizationMode.refusedMode`), and a daemon started that way serves only `/health` and the socket conversion routes, answering `503 organization_requires_team_mode` to everything else.
+
 ## Claim a new organization
 
 Set `auth.mode: team` in the server workspace's `agent.yaml` and start the daemon. An unclaimed team daemon prints a setup URL and a setup token. Keep the token private. Restarting an unclaimed daemon replaces its setup token.
@@ -106,7 +136,7 @@ Any member of a group may act through that group's team agent. Group owners may 
 
 The default agent model is `personal`:
 
-- Reads default to the organization agent.
+- Reads default to the organization agent. A new instance uses `default` as its organization agent; a converted personal workspace gets a separate organization agent, because `default` stays your private agent. `whoami` reports it as `organization.agentId`.
 - Writes default to your personal agent.
 - A write addressed to the organization agent is filed in your personal agent instead.
 - You may act through your personal agents and the team agents whose groups you belong to.
@@ -241,6 +271,8 @@ On Unix, the daemon also serves its routes through a private socket. Its directo
 
 The host CLI automatically uses an owned socket for its local workspace, including a workspace selected by `--path`. An explicit `--url`, `SIGNET_DAEMON_URL`, or configured daemon URL uses TCP instead; only an explicit `--socket` overrides that choice for a loopback target. Use `--local` when a remote organization is your usual target, `--socket <path>` to select a socket explicitly, or `--no-socket` to force TCP. Remote targets never use a local socket. `signet daemon status` reports the transport for an organization host. The socket is unavailable on Windows, so host tasks there require stopping the daemon. Signet does not substitute privileged TCP access.
 
+The socket refuses any request carrying `Forwarded`, `X-Forwarded-*`, `X-Real-IP`, or `Tailscale-*` headers with `403 proxied_local_socket`, so it can never be the target of a reverse proxy or `tailscale serve`. It also checks the connecting process's user (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS) and refuses any other user with `403 local_peer_refused`. The socket needs the Bun runtime the daemon ships with; elsewhere it reports itself unavailable instead of running without the check.
+
 Socket requests have the `local` principal and administrator permissions, with host operations enabled. Audit events record the OS uid and username. Agent-targeted operations still need `--agent <id>`; the host identity never becomes `default`. Content reads still enforce classifications. Being the server operator does not make the local identity an audience member.
 
 ### Allow a feature remotely
@@ -356,6 +388,8 @@ Open authentication mutations accept the daemon origin (including the browser-fa
 Open authentication endpoints are rate-limited by client address. Login allows five attempts per minute per username/client-address pair and 30 per username across clients. Device lookups and approvals also have signed-in limits. Configure `auth.trustedProxies` in `agent.yaml` with the IPs or CIDRs of your controlled proxies (empty by default). A trusted socket peer enables the rightmost untrusted `X-Forwarded-For` hop and forwarded protocol/host; otherwise these headers do not change addressing or origin, so clients share the proxy’s bucket. Require your proxy to replace incoming forwarding headers. Forwarded headers never restore loopback trust in hybrid mode. See [reverse proxy configuration](/auth/#reverse-proxies-and-browser-origins). Pending device flows are capped at 1,000 and expired flows are pruned. OIDC discovery is cached for five minutes.
 
 ## Upgrade an existing team workspace
+
+This section is about hybrid or team workspaces that already had API keys and agents when they were claimed. A personal workspace uses [`signet org convert`](#convert-a-personal-workspace) instead.
 
 Claiming does not delete or remap old data. In **Organization → Agents**, choose **Review upgrade**. Map existing agents to people, teams, or organization memory, assign or revoke unowned API keys, then set the legacy-key deadline. The daemon saves a dry run before anything changes. You can edit every mapping or cancel the draft until you confirm its exact revision. If the inventory changes, review a fresh revision rather than applying a stale plan.
 
@@ -475,9 +509,9 @@ change the daemon's listen port. Host setup creates a team-mode workspace withou
 installing harnesses, starts that workspace's daemon, and checks the public URL
 with its setup nonce. A mismatch or unreachable URL fails rather than silently
 configuring SSO and device-approval links for the wrong host. Before rerunning
-setup, stop that workspace's daemon through its service manager. Existing personal
-workspaces are not converted. Configure providers, embeddings, and shared sources
-after claiming.
+setup, stop that workspace's daemon through its service manager. `--host` refuses an
+existing personal workspace; use `signet org convert` for that. Configure providers,
+embeddings, and shared sources after claiming.
 
 The command prints a setup URL and the one-time setup token separately; the token
 is never put in the URL. A service-started daemon stores it in its private runtime

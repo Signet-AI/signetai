@@ -11,6 +11,7 @@ Setting up a daemon for several people? Start with [Organizations](/organization
 
 - **`local`**: no bearer credential is required. This is the default and should remain localhost-only.
 - **`team`**: every protected request requires a valid credential. Claimed organizations accept user sessions and owned API keys; browsers use session cookies with CSRF protection.
+- Once an organization is claimed, including by `signet org convert`, the daemon stays in `team` mode: an `agent.yaml` change to `local` or `hybrid` is refused while it runs, and a daemon started that way serves only `/health` and the socket conversion routes (`503 organization_requires_team_mode`). Only `signet org convert --revert` returns a converted workspace to `local`.
 - **`hybrid`**: direct localhost requests can proceed without a credential; remote requests require one. A request carrying `Forwarded`, any supported `X-Forwarded-*` header, or `X-Real-IP` never receives loopback trust. The daemon warns and exposes `hybridProxyDetected` through identity and status responses. Use team mode behind a reverse proxy.
 
 ## Organization sign-in
