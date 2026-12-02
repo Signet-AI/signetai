@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { repo, type OrgDaemon } from "./daemon";
 import { device } from "./fixture";
@@ -26,8 +28,11 @@ export async function claimSolo(daemon: OrgDaemon): Promise<{ admin: Credential;
 	return { admin, bearer: text(session.credential.bearer), userId: id(record(claimed.body).user) };
 }
 
+export const tailnetHost = "signet-host.tail-test.ts.net";
+
 export interface TlsProxy {
 	readonly origin: string;
+	readonly port: number;
 	readonly cert: string;
 	readonly requests: string[];
 	stop(): void;
@@ -55,7 +60,7 @@ export async function tlsProxy(daemon: OrgDaemon, name = "serve"): Promise<TlsPr
 			"-subj",
 			"/CN=localhost",
 			"-addext",
-			"subjectAltName=DNS:localhost,IP:127.0.0.1",
+			`subjectAltName=DNS:localhost,DNS:${tailnetHost},IP:127.0.0.1`,
 		],
 		{ stdout: "pipe", stderr: "pipe" },
 	);
@@ -85,7 +90,13 @@ export async function tlsProxy(daemon: OrgDaemon, name = "serve"): Promise<TlsPr
 			});
 		},
 	});
-	return { origin: `https://127.0.0.1:${server.port}`, cert, requests, stop: () => server.stop(true) };
+	return {
+		origin: `https://127.0.0.1:${server.port}`,
+		port: server.port ?? 0,
+		cert,
+		requests,
+		stop: () => server.stop(true),
+	};
 }
 
 export async function secureRequest(
@@ -109,3 +120,48 @@ export async function secureRequest(
 }
 
 export const cliEntry = join(repo, "surfaces/cli/src/cli.ts");
+
+export async function connectProxy(port: number): Promise<{ readonly url: string; stop(): void }> {
+	const server = createServer();
+	server.on("connect", (_request, client, head) => {
+		const upstream = connect(port, "127.0.0.1", () => {
+			client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+			upstream.write(head);
+			upstream.pipe(client);
+			client.pipe(upstream);
+		});
+		upstream.on("error", () => client.destroy());
+		client.on("error", () => upstream.destroy());
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const address = server.address();
+	assert(address && typeof address === "object");
+	return { url: `http://127.0.0.1:${address.port}`, stop: () => server.close() };
+}
+
+export async function fakeTailscale(
+	root: string,
+): Promise<{ readonly bin: string; readonly state: string; readonly log: string }> {
+	const bin = join(root, "fake-bin");
+	const state = join(root, "fake-tailscale-state.json");
+	const log = join(root, "fake-tailscale.log");
+	await mkdir(bin, { recursive: true });
+	await writeFile(
+		join(bin, "tailscale"),
+		[
+			"#!/bin/sh",
+			`state='${state}'`,
+			`echo "$*" >> '${log}'`,
+			'case "$*" in',
+			`  "status --json") printf '{"BackendState":"Running","Self":{"DNSName":"${tailnetHost}."}}' ;;`,
+			'  "serve status --json") if [ -f "$state" ]; then cat "$state"; else printf "{}"; fi ;;',
+			`  "serve --bg --https=443 "*) printf '{"TCP":{"443":{"HTTPS":true}},"Web":{"${tailnetHost}:443":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "$4" > "$state" ;;`,
+			'  "serve --https=443 off") printf "{}" > "$state" ;;',
+			'  *) echo "unexpected tailscale $*" >&2; exit 9 ;;',
+			"esac",
+			"",
+		].join("\n"),
+		{ mode: 0o755 },
+	);
+	return { bin, state, log };
+}

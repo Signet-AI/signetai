@@ -28,6 +28,7 @@ import {
 import { pipelineTransition, setPipelineTransition } from "./routes/state";
 import { publishRuntimeConfigFile, readRuntimeConfigFile } from "./runtime-config-file";
 import { hasSecret } from "./secrets";
+import { normalizeTrustedProxies } from "./auth/request-network";
 
 function record(value: unknown): Record<string, unknown> {
 	return value === undefined ? {} : z.record(z.string(), z.unknown()).parse(value);
@@ -104,6 +105,10 @@ function projection(root: Record<string, unknown>, text: string): OperatorSettin
 			setup.sourcesDefaults ?? { agentId: "default", classificationId: null },
 		),
 		complete: setup.complete === true,
+		trustedProxies: z
+			.array(z.string())
+			.catch([])
+			.parse(record(root.auth).trustedProxies ?? []),
 	};
 }
 export async function getOperatorSettings(p: Principal, workspace: string): Promise<OperatorSettings> {
@@ -194,6 +199,13 @@ export async function setOperatorSettings(p: Principal, workspace: string, raw: 
 		} else if (input.section === "instructions") {
 			if (Buffer.byteLength(input.value) > 65536) throw new IdentityError(413, "instructions_too_large");
 			nextInstructions = input.value;
+		} else if (input.section === "trustedProxies") {
+			try {
+				normalizeTrustedProxies(input.value);
+			} catch {
+				throw new IdentityError(400, "invalid_trusted_proxies", "Use IP addresses or CIDRs for trusted proxies");
+			}
+			root.auth = { ...record(root.auth), trustedProxies: input.value };
 		} else root.organizationSetup = { ...record(root.organizationSetup), complete: true };
 		const next = projection(root, nextInstructions);
 		const file = input.section === "instructions" ? join(workspace, "AGENTS.md") : previous.file;
