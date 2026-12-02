@@ -18,6 +18,8 @@ import {
 	organizationWrite,
 	passwordHash,
 	newPasswordSchema,
+	usernameSchema,
+	displayNameSchema,
 	personalAgentStatements,
 	readBoundKey,
 	readOrganization,
@@ -256,7 +258,11 @@ export async function passwordLogin(input: unknown) {
 	const org = await readOrganization();
 	if (!org.password_login || org.require_sso) throw new IdentityError(403, "org_policy");
 	const user = await organizationQuery<UserRow | null>(
-		statement("SELECT * FROM users WHERE username = ?", [data.username], "get"),
+		statement(
+			"SELECT * FROM users WHERE username IN (?, ?) ORDER BY username = ? DESC LIMIT 1",
+			[data.username.trim(), data.username.trim().toLowerCase(), data.username.trim()],
+			"get",
+		),
 	);
 	const valid = await verifyUserPassword(data.password, user?.password_hash ?? null);
 	if (!user || !valid) throw new IdentityError(401, "invalid_credential");
@@ -735,8 +741,8 @@ export async function acceptInvite(input: unknown) {
 	const data = z
 		.object({
 			token: z.string().max(256),
-			username: text,
-			displayName: text,
+			username: usernameSchema,
+			displayName: displayNameSchema,
 			password: newPasswordSchema.optional(),
 		})
 		.parse(input);

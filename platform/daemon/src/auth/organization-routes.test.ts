@@ -862,6 +862,36 @@ describe("organization HTTP flows", () => {
 			await organizationQuery(statement("SELECT password_hash FROM users WHERE username='admin'", [], "get")),
 		).toEqual({ password_hash: legacy });
 	});
+	test("usernames follow one sign-in rule and sign-in ignores letter case", async () => {
+		for (const username of ["Admin", "first last", "-admin", "admin_1"]) {
+			const refused = await call(
+				"/api/org/claim",
+				"POST",
+				{
+					setupToken: setup,
+					organizationName: "Acme",
+					admin: { username, displayName: "Admin", password: "test password" },
+				},
+				"",
+			);
+			expect(refused.status, username).toBe(400);
+		}
+		await claim();
+		const invite = await (await call("/api/org/invites", "POST", { role: "member", groupIds: [] })).json();
+		const token = new URL(invite.inviteUrl).pathname.split("/").pop();
+		const accept = (username: string) =>
+			call(
+				"/api/auth/invites/accept",
+				"POST",
+				{ token, username, displayName: "Bea Smith", password: "twelve-chars" },
+				"",
+			);
+		expect((await accept("Bea Smith")).status).toBe(400);
+		expect((await accept("bea.smith")).status).toBe(200);
+		expect(
+			(await call("/api/auth/login", "POST", { username: "Bea.Smith", password: "twelve-chars" }, "")).status,
+		).toBe(200);
+	});
 	test("R5 logout reports zero revocations for a key credential", async () => {
 		await claim();
 		const key = await (

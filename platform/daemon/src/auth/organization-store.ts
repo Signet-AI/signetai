@@ -1,4 +1,4 @@
-import { attemptAsync, inFlightClassificationSql } from "@signet/core";
+import { attemptAsync, inFlightClassificationSql, USERNAME_PATTERN, USERNAME_RULE } from "@signet/core";
 import { logger } from "../logger";
 import { recordAuthObservation } from "./observations";
 import { publishSetupToken, removeSetupToken } from "./setup-token-file";
@@ -522,12 +522,14 @@ export async function prepareOrganizationBootstrap(raw: unknown) {
 	]);
 	return { prepared: true, publicUrl: url.origin };
 }
+export const usernameSchema = z.string().trim().regex(USERNAME_PATTERN, USERNAME_RULE);
+export const displayNameSchema = z.string().trim().min(1).max(128);
 export const claimSchema = z.object({
 	setupToken: z.string().min(20).max(256),
 	organizationName: z.string().trim().min(1).max(128),
 	admin: z.object({
-		username: z.string().trim().min(1).max(128),
-		displayName: z.string().min(1).max(128),
+		username: usernameSchema,
+		displayName: displayNameSchema,
 		email: z.email().optional(),
 		password: newPasswordSchema,
 	}),

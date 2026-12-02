@@ -2,6 +2,15 @@ export { readMemoriesFtsCanonicalRowCount } from "./fts-schema";
 export { renderResultAttribution } from "./result-attribution";
 export type { ResultAttribution, AttributionName } from "./result-attribution";
 export { attempt, attemptAsync } from "./attempt";
+export {
+	DISPLAY_NAME_HELP,
+	suggestUsername,
+	USERNAME_HELP,
+	USERNAME_MAX_LENGTH,
+	USERNAME_PATTERN,
+	USERNAME_RULE,
+	usernameProblem,
+} from "./username";
 export { Signet } from "./signet";
 export { inspectRootGit, managedGitignoreUpdate } from "./git-transition";
 export {
