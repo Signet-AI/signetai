@@ -126,10 +126,16 @@ function SecurityContent({
 					}
 				/>
 				<SettingRow title="Issuer" desc="Your identity provider's OpenID Connect issuer URL.">
-					<SettingInput value={issuer} onChange={setIssuer} placeholder="https://login.example.com" type="url" />
+					<SettingInput
+						label="Issuer"
+						value={issuer}
+						onChange={setIssuer}
+						placeholder="https://login.example.com"
+						type="url"
+					/>
 				</SettingRow>
 				<SettingRow title="Client ID">
-					<SettingInput value={clientId} onChange={setClientId} />
+					<SettingInput label="Client ID" value={clientId} onChange={setClientId} />
 				</SettingRow>
 				<SettingRow title="Client secret" desc="Stored in Secrets. Only its name is kept here.">
 					<SettingSelect
@@ -143,10 +149,10 @@ function SecurityContent({
 					/>
 				</SettingRow>
 				<SettingRow title="Group claim" desc="The ID token claim that lists a person's groups.">
-					<SettingInput value={groupClaim} onChange={setGroupClaim} />
+					<SettingInput label="Group claim" value={groupClaim} onChange={setGroupClaim} />
 				</SettingRow>
 				<SettingRow title="Allowed email domains" desc="Comma-separated. Leave empty to allow any domain.">
-					<SettingInput value={domains} onChange={setDomains} placeholder="example.com" />
+					<SettingInput label="Allowed email domains" value={domains} onChange={setDomains} placeholder="example.com" />
 				</SettingRow>
 				<div className="flex flex-col gap-2 pt-2">
 					<p className="m-0 settings-row-title">Redirect URI</p>

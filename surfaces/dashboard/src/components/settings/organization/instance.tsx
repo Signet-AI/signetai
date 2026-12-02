@@ -102,7 +102,7 @@ function GeneralContent({
 		<>
 			<SettingsGroup title="Organization">
 				<SettingRow title="Name" desc="Shown in the dashboard, invitations and sign-in.">
-					<SettingInput value={name} onChange={setName} />
+					<SettingInput label="Name" value={name} onChange={setName} />
 				</SettingRow>
 				<SettingRow
 					title="Agent model"
@@ -268,13 +268,18 @@ function InferenceContent({
 				{inference.provider !== "none" && (
 					<>
 						<SettingRow title="Model">
-							<SettingInput value={inference.model} onChange={(model) => setInference({ ...inference, model })} />
+							<SettingInput
+								label="Model"
+								value={inference.model}
+								onChange={(model) => setInference({ ...inference, model })}
+							/>
 						</SettingRow>
 						<SettingRow
 							title="Endpoint"
 							desc={inference.provider === "openai-compatible" ? "Required." : "Optional. Leave empty for the default."}
 						>
 							<SettingInput
+								label="Endpoint"
 								value={inference.endpoint ?? ""}
 								placeholder="https://"
 								onChange={(endpoint) => setInference({ ...inference, endpoint: endpoint || null })}
@@ -315,7 +320,11 @@ function InferenceContent({
 				{embedding.provider !== "none" && (
 					<>
 						<SettingRow title="Model">
-							<SettingInput value={embedding.model} onChange={(model) => setEmbedding({ ...embedding, model })} />
+							<SettingInput
+								label="Model"
+								value={embedding.model}
+								onChange={(model) => setEmbedding({ ...embedding, model })}
+							/>
 						</SettingRow>
 						<SettingRow title="Dimensions" desc="Must match the model's output size.">
 							<SettingNumber
@@ -328,6 +337,7 @@ function InferenceContent({
 						{embedding.provider !== "native" && (
 							<SettingRow title="Endpoint">
 								<SettingInput
+									label="Endpoint"
 									value={embedding.endpoint ?? ""}
 									placeholder="https://"
 									onChange={(endpoint) => setEmbedding({ ...embedding, endpoint: endpoint || null })}
