@@ -348,6 +348,7 @@ export function syncEmbeddingCompartment(
 	id: string,
 	projection?: "vec_embeddings" | "vec_embeddings_staging",
 	vector?: Float32Array,
+	staleDimensions: "reject" | "skip" = "reject",
 ): number {
 	inheritEmbeddingCompartment(db, store, id);
 	const columns = tableColumns(db, store);
@@ -383,6 +384,15 @@ export function syncEmbeddingCompartment(
 	const old = typeof previous === "number" ? `${base}__c${compartment(previous)}` : base;
 	if (schema.tables.has(old)) cachedStatement(db, `DELETE FROM ${old} WHERE id=?`).run(id);
 	if (row.vector === null && vector === undefined) return 0;
+	const payload = vector ?? row.vector;
+	const projectedDimensions = /embedding\s+FLOAT\[(\d+)\]/i.exec(schema.tables.get(base) ?? "")?.[1];
+	if (
+		staleDimensions === "skip" &&
+		projectedDimensions &&
+		ArrayBuffer.isView(payload) &&
+		payload.byteLength !== Number(projectedDimensions) * 4
+	)
+		return 0;
 	const target = c === null ? base : `${base}__c${c}`;
 	if (!schema.tables.has(target)) {
 		const definition = schema.tables.get(base);
@@ -948,6 +958,11 @@ export function stepVectorAdmissionRepairInTx(
 	const table = `${base}__admission_${state.job_id === null ? 1 - slot : slot}`;
 	const previous = `${base}__admission_${slot}`;
 	const fallback = shardSchema(db).tables.has(previous) ? previous : base;
+	const dimensions = /embedding\s+FLOAT\[(\d+)\]/i.exec(shardSchema(db).tables.get(base) ?? "")?.[1];
+	if (!dimensions) throw new Error("vector_projection_unavailable");
+	const vectorBytes = Number(dimensions) * 4;
+	const projectable = (rows: string) =>
+		`SELECT r.* FROM (${rows}) r JOIN ${store} _projectable ON _projectable.id=r.id WHERE length(_projectable.vector)=${vectorBytes}`;
 	db.exec("CREATE TEMP TABLE IF NOT EXISTS _vector_admission_wanted(id TEXT PRIMARY KEY)");
 	const enroll = (id: string): boolean => {
 		if (state.job_id === null) return false;
@@ -1026,6 +1041,7 @@ export function stepVectorAdmissionRepairInTx(
 				generation,
 				true,
 				fallback,
+				vectorBytes,
 			),
 		);
 		const member = cachedStatement(
@@ -1033,7 +1049,10 @@ export function stepVectorAdmissionRepairInTx(
 			"SELECT 1 found FROM vector_shard_members WHERE projection=? AND generation=? AND embedding_id=?",
 		).get(base, state.building_generation, id);
 		if (!member) {
-			const valid = cachedStatement(db, `SELECT 1 found FROM (${vectorAdmissionRowsSql(store, "?", base)})`).get(id);
+			const valid = cachedStatement(
+				db,
+				`SELECT 1 found FROM (${projectable(vectorAdmissionRowsSql(store, "?", base))})`,
+			).get(id);
 			if (valid) throw new Error("vector_repair_payload_missing");
 			cachedStatement(db, "INSERT OR IGNORE INTO vector_shard_unresolved VALUES(?,?,?)").run(
 				base,
@@ -1156,7 +1175,7 @@ export function stepVectorAdmissionRepairInTx(
 				`json_array(${alias}.agent_id,${alias}.visibility,${alias}.project,${alias}.compartment_id,${alias}.embedding_compartment_id,json((SELECT json_group_array(value) FROM (SELECT value FROM json_each(${alias}.in_flight_jobs) WHERE value IN (${applicable}) ORDER BY value))),${alias}.recall_kind)`;
 			const valid = cachedStatement(
 				db,
-				`SELECT ${admission("r")} admission FROM (${vectorAdmissionRowsSql(store, "?", base)}) r`,
+				`SELECT ${admission("r")} admission FROM (${projectable(vectorAdmissionRowsSql(store, "?", base))}) r`,
 			).get(row.id);
 			if (!valid) continue;
 			const projected = cachedStatement(

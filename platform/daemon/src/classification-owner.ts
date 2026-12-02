@@ -634,7 +634,7 @@ function publishCompartment(db: MigrationDb, item: ContentRow, compartment: numb
 			item.row._classification_rowid,
 		);
 	if (item.table === "embeddings" || item.table === "embeddings_staging")
-		syncEmbeddingCompartment(db, item.table, item.key);
+		syncEmbeddingCompartment(db, item.table, item.key, undefined, undefined, "skip");
 	const memoryId = item.table === "memories" ? text(item.row.id) : null;
 	if (memoryId !== null && item.row.compartment_id !== compartment)
 		reconcileSupersedeAudienceInTx(db, memoryId, "classification");

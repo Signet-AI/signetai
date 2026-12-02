@@ -980,6 +980,33 @@ test("a vector-staged classification builds a missing projection before it publi
 	}
 });
 
+test("labeling skips stale-dimension vectors instead of failing the projection rebuild", () => {
+	const { db, enqueue, job, projection } = vectorStagedFixture();
+	try {
+		db.prepare(
+			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('vector','hash','memory','m',?,3,'now','default','chunk')",
+		).run(new Float32Array([1, 0, 0]));
+		db.prepare(
+			"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by,visibility) VALUES('old','old provider','fact','default','now','now','test','global')",
+		).run();
+		db.prepare(
+			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('stale','hash-old','memory','old',?,2,'now','default','chunk')",
+		).run(new Float32Array([1, 0]));
+		const jobId = enqueue("Stale");
+		for (let i = 0; i < 400 && job(jobId)?.status !== "complete"; i++)
+			executeClassification(db, { op: "execute", jobId });
+		expect(job(jobId)).toMatchObject({ kind: "classify", status: "complete" });
+		expect(projection()).toEqual({ phase: "ready", job_id: null });
+		expect(
+			db
+				.prepare("SELECT DISTINCT embedding_id FROM vector_shard_members WHERE projection='vec_embeddings' ORDER BY 1")
+				.all(),
+		).toEqual([{ embedding_id: "vector" }]);
+	} finally {
+		db.close();
+	}
+});
+
 test("labeling several agents of an unprojected corpus completes every job", () => {
 	const { db } = vectorStagedFixture();
 	try {
