@@ -1094,6 +1094,23 @@ export async function countStuckLiveTurnSessions(
 		{ operation: "transcript-capture.stuck-sessions", deadlineMs: 2_000 },
 	);
 }
+export const CAPTURE_WAITING_AFTER_MS = 120_000;
+export async function countWaitingTranscriptCaptures(
+	dbAccessor: DbAccessor,
+	agentId?: string | null,
+	readScope?: ReadScope,
+): Promise<number> {
+	return await dbOwnerCaptureTransition(
+		await getDbOwnerForAccessor(dbAccessor),
+		{
+			action: "waiting",
+			agentId: agentId ?? null,
+			olderThan: new Date(Date.now() - CAPTURE_WAITING_AFTER_MS).toISOString(),
+			readScope,
+		},
+		{ operation: "transcript-capture.waiting", deadlineMs: 2_000 },
+	);
+}
 export async function getTranscriptCaptureJobStatus(
 	dbAccessor: DbAccessor,
 	agentId: string,

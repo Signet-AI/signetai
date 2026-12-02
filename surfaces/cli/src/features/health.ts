@@ -86,6 +86,7 @@ interface DaemonStatus {
 		readonly dead: number;
 		readonly quarantined?: number;
 		readonly stuckSessions?: number;
+		readonly waiting?: number;
 	} | null;
 	readonly health?: {
 		readonly score: number | null;
@@ -373,6 +374,13 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 				console.log(
 					chalk.yellow(
 						`      ${stuckSessions} session${stuckSessions === 1 ? " has" : "s have"} 32 or more live turns that were not captured. New turns are still recorded after them; requeue or inspect the stuck captures.`,
+					),
+				);
+			const waiting = transcripts.waiting ?? 0;
+			if (waiting > 0)
+				console.log(
+					chalk.yellow(
+						`      ${waiting} capture${waiting === 1 ? " has" : "s have"} waited more than two minutes. They are recorded and will be written in order once capture catches up.`,
 					),
 				);
 		}

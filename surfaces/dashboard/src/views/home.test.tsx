@@ -226,6 +226,36 @@ test("lists sessions whose live turns are stuck uncaptured", async () => {
 	}
 });
 
+test("lists captures that have waited more than two minutes", async () => {
+	harnessPayload = { harnesses: [], configuredHarnesses: ["codex"] };
+	statusPayload = {
+		agentId: null,
+		transcripts: {
+			capture: { pending: 7, failed: 0, dead: 0, quarantined: 0, stuckSessions: 0, waiting: 7, processing: 0 },
+		},
+	};
+	const [container, root] = await renderHome();
+	try {
+		for (
+			let attempt = 0;
+			attempt < 50 && !container.textContent?.includes("waited more than two minutes");
+			attempt += 1
+		) {
+			await act(async () => {
+				await flush();
+			});
+		}
+		const item = [...container.querySelectorAll(".home-attention-item")].find((element) =>
+			element.textContent?.includes("7 captures have waited more than two minutes"),
+		);
+		expect(item?.textContent).toContain("written to your transcripts in order");
+	} finally {
+		statusPayload = { agentId: null };
+		await unmountHome(root);
+		container.remove();
+	}
+});
+
 test("a failed connector refresh does not invite repair of an existing connection", async () => {
 	harnessPayload = { harnesses: [], connectors: [], configuredHarnesses: ["codex"] };
 	const [container, root] = await renderHome();

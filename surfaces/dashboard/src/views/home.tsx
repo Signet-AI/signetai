@@ -16,8 +16,12 @@ import { useSetupChecklist } from "@/lib/setup-checklist";
 import {
 	STUCK_CAPTURE_DETAIL,
 	type TranscriptCaptureCounts,
+	WAITING_CAPTURE_DETAIL,
 	stuckCaptureTitle,
 	stuckSessionCount,
+	sumCaptureCounts,
+	waitingCaptureCount,
+	waitingCaptureTitle,
 } from "@/lib/transcript-capture";
 import { useView } from "@/lib/view-context";
 import { useAsync } from "@/lib/use-async";
@@ -110,6 +114,7 @@ function LocalSystem({ status, sourcesQuery }: { status: DaemonStatusQuery; sour
 					action: "Logs",
 					section: "logs",
 				}}
+				waitingCaptures={waitingCaptureCount(status.data?.transcripts?.capture)}
 				sources={sources}
 				connectors={harnessesQuery.data?.error ? undefined : harnessesQuery.data?.data?.connectors}
 				onShowSource={(id) => setSourceFocus({ id, at: Date.now() })}
@@ -172,13 +177,24 @@ function OrganizationSystem({
 	const harnesses = Array.from(new Set(deviceKeys.flatMap((key) => (key.harness ? [harnessLabel(key.harness)] : []))));
 	const actingAgents = (agents ?? []).filter((agent) => agent.canActAs && !agent.archivedAt);
 	const admin = whoami.user.role === "admin";
+	const captureAgents = actingAgents.map((agent) => agent.id);
 	const capture = useAsync(
 		async () =>
-			admin
-				? ((await getJSONResult<{ capture?: TranscriptCaptureCounts }>("/api/diagnostics/transcripts")).data?.capture ??
-					null)
+			admin && captureAgents.length > 0
+				? sumCaptureCounts(
+						await Promise.all(
+							captureAgents.map(
+								async (agentId) =>
+									(
+										await getJSONResult<{ capture?: TranscriptCaptureCounts }>(
+											`/api/diagnostics/transcripts?agentId=${encodeURIComponent(agentId)}`,
+										)
+									).data?.capture ?? null,
+							),
+						),
+					)
 				: null,
-		{ key: `transcript-capture:${admin ? "admin" : "none"}`, intervalMs: 60_000 },
+		{ key: `transcript-capture:${admin ? captureAgents.join(",") : "none"}`, intervalMs: 60_000 },
 	);
 
 	return (
@@ -198,6 +214,7 @@ function OrganizationSystem({
 				}}
 				waitingForProvider={status.data?.dreaming?.enabled === true && status.data.dreaming.blockedBy === "no_provider"}
 				stuckCaptures={{ count: stuckSessionCount(capture.data), action: "Details", section: "health" }}
+				waitingCaptures={waitingCaptureCount(capture.data)}
 				sources={sources}
 				onShowSource={(id) => setSourceFocus({ id, at: Date.now() })}
 				onSourcesChanged={sourcesQuery.refresh}
@@ -255,6 +272,7 @@ function NeedsAttention({
 	setupItem,
 	waitingForProvider,
 	stuckCaptures,
+	waitingCaptures = 0,
 	sources,
 	connectors,
 	onShowSource,
@@ -264,6 +282,7 @@ function NeedsAttention({
 	setupItem?: SetupAttention;
 	waitingForProvider: boolean;
 	stuckCaptures: { readonly count: number; readonly action: string; readonly section: "logs" | "health" };
+	waitingCaptures?: number;
 	sources?: readonly SignetSource[];
 	connectors?: readonly HarnessConnector[];
 	onShowSource: (id: string) => void;
@@ -288,6 +307,7 @@ function NeedsAttention({
 		(setupNeeded ? 1 : 0) +
 		(waitingForProvider ? 1 : 0) +
 		(stuckCaptures.count > 0 ? 1 : 0) +
+		(waitingCaptures > 0 ? 1 : 0) +
 		sourceIssues.length +
 		connectorIssues.length +
 		suggestions.length +
@@ -325,6 +345,15 @@ function NeedsAttention({
 						tone="warn"
 						title={stuckCaptureTitle(stuckCaptures.count)}
 						detail={STUCK_CAPTURE_DETAIL}
+						action={stuckCaptures.action}
+						onAction={() => openSettings(stuckCaptures.section)}
+					/>
+				)}
+				{waitingCaptures > 0 && (
+					<AttentionItem
+						tone="warn"
+						title={waitingCaptureTitle(waitingCaptures)}
+						detail={WAITING_CAPTURE_DETAIL}
 						action={stuckCaptures.action}
 						onAction={() => openSettings(stuckCaptures.section)}
 					/>

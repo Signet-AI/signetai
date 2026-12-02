@@ -198,6 +198,7 @@ interface DaemonInstance {
 		readonly dead: number;
 		readonly quarantined: number;
 		readonly stuckSessions: number;
+		readonly waiting: number;
 	} | null;
 	readonly health: {
 		readonly score: number | null;
@@ -832,6 +833,7 @@ async function getDaemonInstances(): Promise<DaemonInstance[]> {
 								dead?: number;
 								quarantined?: number;
 								stuckSessions?: number;
+								waiting?: number;
 							};
 						};
 					};
@@ -924,6 +926,7 @@ async function getDaemonInstances(): Promise<DaemonInstance[]> {
 									dead: typeof transcripts.dead === "number" ? transcripts.dead : 0,
 									quarantined: typeof transcripts.quarantined === "number" ? transcripts.quarantined : 0,
 									stuckSessions: typeof transcripts.stuckSessions === "number" ? transcripts.stuckSessions : 0,
+									waiting: typeof transcripts.waiting === "number" ? transcripts.waiting : 0,
 								}
 							: null,
 						health,

@@ -1839,6 +1839,43 @@ describe("transcript capture worker", () => {
 		).toBe(0);
 	});
 
+	it("counts captures still waiting after two minutes only in sessions the reader can see", async () => {
+		const { countWaitingTranscriptCaptures } = await import("./transcript-capture-worker");
+		expect(await prompt("waiting-stored", "Stored opening turn.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const stored = await prompt("waiting-stored", "Waiting in a stored session.");
+		const fresh = await prompt("waiting-fresh", "Waiting before any stored turn.");
+		const recent = await prompt("waiting-recent", "Admitted a moment ago.");
+		if (!stored || !fresh || !recent) throw new Error("Prompt evidence was not admitted");
+		const label = getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE transcript_capture_jobs SET created_at = '2026-01-01T00:00:00.000Z' WHERE id IN (?, ?)").run(
+				stored,
+				fresh,
+			);
+			const created = db
+				.prepare("INSERT INTO compartments(key, created_at) VALUES ('waiting-stored', '2026-01-01') RETURNING id")
+				.get() as { id: number };
+			db.prepare("UPDATE session_transcripts SET compartment_id = ? WHERE session_key = 'waiting-stored'").run(
+				created.id,
+			);
+			return created.id;
+		});
+		const scope = (compartments: "all" | number[], projects: string[] | null) =>
+			({ reach: { kind: "own", agentId: "agent-a" }, projects, compartments }) as const;
+		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a")).toBe(2);
+		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a", scope("all", null))).toBe(2);
+		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a", scope("all", ["/elsewhere"]))).toBe(0);
+		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a", scope([label], null))).toBe(1);
+		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a", scope([label + 1], null))).toBe(0);
+		expect(
+			await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a", {
+				reach: { kind: "own", agentId: "agent-b" },
+				projects: null,
+				compartments: "all",
+			}),
+		).toBe(0);
+	});
+
 	it("a clean completion resets the consecutive crash count", async () => {
 		const input = {
 			agentId: "agent-a",

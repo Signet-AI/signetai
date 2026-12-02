@@ -760,6 +760,12 @@ export type CaptureTransitionInput =
 	| { readonly action: "settle"; readonly idleBefore?: string }
 	| { readonly action: "quarantined"; readonly agentId: string | null; readonly readScope?: ReadScope }
 	| { readonly action: "stuck-sessions"; readonly agentId: string | null; readonly readScope?: ReadScope }
+	| {
+			readonly action: "waiting";
+			readonly agentId: string | null;
+			readonly olderThan: string;
+			readonly readScope?: ReadScope;
+	  }
 	| { readonly action: "open-turn"; readonly at: string; readonly intent: LiveTurnIntent }
 	| { readonly action: "abandon-turn"; readonly job: CaptureGeneration }
 	| { readonly action: "defer-turn"; readonly job: CaptureGeneration; readonly at: string }
@@ -882,6 +888,20 @@ function countQuarantinedCapturesInDb(db: WriteDb, agentId: string | null, scope
 		).get(agentId, agentId, ...readable.args)?.count ?? 0
 	);
 }
+function countWaitingCapturesInDb(
+	db: WriteDb,
+	agentId: string | null,
+	olderThan: string,
+	scope: ReadScope | undefined,
+): number {
+	const readable = readableCaptureSql(scope);
+	return (
+		prepareTypedStatement<{ count: number }>(
+			db,
+			`SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE (status = 'processing' OR (status IN ('pending', 'failed') AND attempts < max_attempts)) AND created_at < ? AND NOT (${LIVE_INDEX_RANGE_SQL}) AND (? IS NULL OR agent_id = ?)${readable.sql}`,
+		).get(olderThan, agentId, agentId, ...readable.args)?.count ?? 0
+	);
+}
 export interface QuarantinedCaptureFilter {
 	readonly dryRun: boolean;
 	readonly maxBatch: number;
@@ -971,6 +991,7 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 	}
 	if (input.action === "quarantined") return countQuarantinedCapturesInDb(db, input.agentId, input.readScope);
 	if (input.action === "stuck-sessions") return countStuckLiveTurnSessionsInDb(db, input.agentId, input.readScope);
+	if (input.action === "waiting") return countWaitingCapturesInDb(db, input.agentId, input.olderThan, input.readScope);
 	if (input.action === "open-turn") return openLiveTurnInTx(db, input.intent, input.at);
 	if (input.action === "session-pending") {
 		const target = input.clear ? clearTargetInDb(db, input.agentId, input.sessionKey, input.clear) : null;
