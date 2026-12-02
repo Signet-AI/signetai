@@ -506,6 +506,12 @@ or start local services. An existing workspace `daemon.url` remains readable for
 compatibility until a client target is saved. Flags and environment credentials
 still take precedence.
 
+### A Signet for one person
+
+An organization with exactly one active user and no pending invitation is a single-user Signet. `whoami` reports `organization.solo: true`, and the dashboard and desktop show **Your Signet**: Account opens on **Devices and connectors**, and teams, users, roles, access and classifications stay behind **Invite people** until you invite someone. They come back as soon as an invitation is pending or a second person joins, and fold away again when that invitation is revoked or the person is deactivated.
+
+To use it from your other devices, run `signet remote enable` on the instance host. It adds a `tailscale serve` HTTPS handler for the loopback daemon (or uses `--public-url` for your own HTTPS proxy), sets `auth.trustedProxies` to loopback, verifies the public URL with a one-time nonce through `POST /api/org/public-url/verify` and `/confirm`, and prints `signet setup --join https://<host>.<tailnet>.ts.net` for the other device. On a workspace that is still in local mode it changes nothing and prints the `signet org convert` command instead. `signet remote disable` removes only Signet's serve handler and clears the public URL. See [Use Signet from another device](/getting-started/setup/#use-signet-from-another-device).
+
 ## Permanently purging an agent
 
 Archive with `signet agent remove <agent>` first. Then an unrestricted admin can

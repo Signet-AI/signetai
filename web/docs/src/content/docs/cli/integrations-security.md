@@ -158,6 +158,16 @@ prints the URL without opening a browser. The login store saves the refresh
 credential privately; it is never printed. `whoami` reports identity, target URL,
 and credential source, not credential contents. Local mode needs no login.
 
+## `signet remote`
+
+```bash
+signet remote enable
+signet remote enable --public-url https://signet.example.com
+signet remote disable
+```
+
+Run these on the machine that hosts Signet, after `signet login --url http://127.0.0.1:3850`. `enable` requires a claimed instance; on a personal workspace in local mode it changes nothing, prints `signet org convert`, and exits 2. It then adds a `tailscale serve --bg --https=443 http://127.0.0.1:<port>` handler (never Funnel, and never over another app's handler), sets `auth.trustedProxies` to loopback, verifies the HTTPS URL with a one-time nonce, and prints the `signet setup --join` command for your other device. `--public-url` skips Tailscale and verifies your own HTTPS reverse proxy instead. `disable` removes only Signet's serve handler and clears the public URL. Both commands are safe to repeat, and `--json` prints the result. Exit codes: 2 when the workspace must be converted or claimed first, 3 when this machine is not signed in, 1 for any other failure.
+
 ## `signet connect`, `signet disconnect`, and `signet connector`
 
 ```bash
