@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { logger } from "./logger";
 import { markSessionTranscriptCompletedInTx } from "./session-transcripts";
+import { latestQueuedLiveTurnSessionInDb } from "./transcript-capture-owner";
 
 export interface ClearSessionStartRequest {
 	readonly harness: string;
@@ -45,6 +46,7 @@ function getClearRecoveryTranscriptTarget(
 	| {
 			readonly sessionKey: string;
 			readonly transcript: string;
+			readonly updatedAt?: string;
 	  }
 	| undefined {
 	const columns = tableColumns(db, "session_transcripts");
@@ -59,7 +61,7 @@ function getClearRecoveryTranscriptTarget(
 	const timestampExpr = columns.has("updated_at") ? "COALESCE(updated_at, created_at)" : "created_at";
 	const row = db
 		.prepare(
-			`SELECT session_key, content
+			`SELECT session_key, content, ${timestampExpr} AS updated_at
 			 FROM session_transcripts
 			 WHERE agent_id = ?
 			   AND (? = '' OR harness = ?)
@@ -69,16 +71,40 @@ function getClearRecoveryTranscriptTarget(
 			 LIMIT 1`,
 		)
 		.get(agentId, req.harness, req.harness, req.project ?? "", req.project ?? "") as
-		| { session_key: string; content: string }
+		| { session_key: string; content: string; updated_at: string }
 		| undefined;
 	if (!row || row.content.trim().length === 0) return undefined;
-	return { sessionKey: row.session_key, transcript: row.content };
+	return { sessionKey: row.session_key, transcript: row.content, updatedAt: row.updated_at };
+}
+
+export async function resolveClearRecoveryTarget(
+	req: ClearSessionStartRequest,
+	agentId: string,
+): Promise<string | undefined> {
+	const sessionKey = req.sessionKey?.trim();
+	if (!sessionKey) return undefined;
+	return await getDbAccessor().withReadDbAsync(
+		(db) => {
+			const stored = getClearRecoveryTranscriptTarget(db, req, sessionKey, agentId);
+			if (stored?.sessionKey === sessionKey) return sessionKey;
+			const queued = latestQueuedLiveTurnSessionInDb(db, {
+				agentId,
+				harness: req.harness,
+				project: req.project ?? "",
+				exclude: sessionKey,
+			});
+			if (!queued || (stored?.updatedAt !== undefined && stored.updatedAt >= queued.at)) return stored?.sessionKey;
+			return queued.sessionKey;
+		},
+		{ siteToken: "db:session-end.recovery.clear-target" },
+	);
 }
 
 export async function recoverMissingSessionEndOnClearStart(
 	req: ClearSessionStartRequest,
 	agentId: string,
 	completedAt: string,
+	targetSessionKey: string | undefined,
 ): Promise<string | undefined> {
 	const sessionKey = req.sessionKey?.trim();
 	if (!sessionKey) return undefined;
@@ -88,6 +114,7 @@ export async function recoverMissingSessionEndOnClearStart(
 			(db) => {
 				const target = getClearRecoveryTranscriptTarget(db, req, sessionKey, agentId);
 				if (!target) return { skipped: "no-stored-transcript" as const };
+				if (target.sessionKey !== targetSessionKey) return { skipped: "target-changed" as const };
 				const completed = markSessionTranscriptCompletedInTx(db, target.sessionKey, agentId, completedAt);
 				if (!completed) {
 					return { skipped: "already-completed" as const, recoveredSessionKey: target.sessionKey };

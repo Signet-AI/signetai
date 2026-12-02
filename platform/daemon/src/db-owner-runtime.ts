@@ -697,9 +697,23 @@ export async function dbOwnerQuery(statement: DbOwnerStatement, options: DbOwner
 
 export async function dbOwnerCaptureTransition(
 	owner: DbOwnerClient,
-	input: import("./transcript-capture-owner").CaptureTransitionInput,
+	input: Exclude<
+		import("./transcript-capture-owner").CaptureTransitionInput,
+		import("./transcript-capture-owner").LiveTurnPlanInput
+	>,
 	options: DbOwnerSqlOptions,
 ): Promise<number> {
+	return submitWithAdmission(
+		owner,
+		{ kind: "transcript_capture_transition", input },
+		{ ...options, lane: "write", estimatedWorkUnits: 4096 },
+	);
+}
+export async function dbOwnerPlanLiveTurn(
+	owner: DbOwnerClient,
+	input: import("./transcript-capture-owner").LiveTurnPlanInput,
+	options: DbOwnerSqlOptions,
+): Promise<import("./transcript-capture-owner").LiveTurnPlan> {
 	return submitWithAdmission(
 		owner,
 		{ kind: "transcript_capture_transition", input },

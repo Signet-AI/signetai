@@ -10,7 +10,12 @@ import { DbOwnerCancelledError, DbOwnerDeadlineError } from "./db-owner-client";
 import { dbOwnerEnqueueTranscriptCapture, dbOwnerCaptureTransition, getDbOwnerForAccessor } from "./db-owner-runtime";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-transcript-uploads";
 export { TranscriptCaptureBacklogFullError } from "./transcript-capture-owner";
-import { CRASH_MARKER_SQL, LIVE_INDEX_IDENTITY_PREFIX, LIVE_INDEX_RANGE_SQL } from "./transcript-capture-owner";
+import {
+	CRASH_MARKER_SQL,
+	LIVE_INDEX_IDENTITY_PREFIX,
+	LIVE_INDEX_RANGE_SQL,
+	LIVE_TURNS_RANGE_SQL,
+} from "./transcript-capture-owner";
 import { logger } from "./logger";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import { isNoiseSession } from "./session-noise";
@@ -339,6 +344,16 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 				 FROM transcript_capture_jobs
 				 WHERE status IN ('pending', 'failed') AND attempts < max_attempts
 				   AND id NOT IN (SELECT value FROM json_each(?))
+				   AND NOT (${LIVE_TURNS_RANGE_SQL} AND EXISTS (
+				     SELECT 1 FROM transcript_capture_jobs earlier
+				     WHERE earlier.agent_id = transcript_capture_jobs.agent_id
+				       AND earlier.session_key IS transcript_capture_jobs.session_key
+				       AND earlier.source_identity >= 'live-turns:' AND earlier.source_identity < 'live-turns;'
+				       AND earlier.id <> transcript_capture_jobs.id
+				       AND (earlier.created_at < transcript_capture_jobs.created_at
+				         OR (earlier.created_at = transcript_capture_jobs.created_at AND earlier.id < transcript_capture_jobs.id))
+				       AND (earlier.status = 'processing'
+				         OR (earlier.status IN ('pending', 'failed') AND earlier.attempts < earlier.max_attempts))))
 				 ORDER BY defer_ms ASC, created_at ASC
 				 LIMIT 1`,
 			)
@@ -807,9 +822,9 @@ function nextCaptureSettle(dbAccessor: DbAccessor): {
 export async function waitForPendingPromptCaptures(
 	accessor: DbAccessor,
 	agentId: string,
-	sessionKey: string,
-	clear?: { readonly harness: string; readonly project?: string },
+	sessions: string | readonly string[],
 ): Promise<void> {
+	const sessionKeys = typeof sessions === "string" ? [sessions] : sessions;
 	const waitUntil = Date.now() + SESSION_BARRIER_MS - SESSION_BARRIER_FINAL_CHECK_MS;
 	const owner = await getDbOwnerForAccessor(accessor);
 	for (;;) {
@@ -819,7 +834,7 @@ export async function waitForPendingPromptCaptures(
 		try {
 			const pending = await dbOwnerCaptureTransition(
 				owner,
-				{ action: "session-pending", agentId, sessionKey, clear },
+				{ action: "session-pending", agentId, sessionKeys },
 				{
 					operation: "transcript-capture.session-barrier",
 					deadlineMs: final ? SESSION_BARRIER_FINAL_CHECK_MS : remaining,

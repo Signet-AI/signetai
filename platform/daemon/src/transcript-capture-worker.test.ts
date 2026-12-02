@@ -1021,6 +1021,69 @@ describe("transcript capture worker", () => {
 		expect(intents).toEqual({ rows: 0 });
 	}, 20_000);
 
+	it("a quarantined prompt releases its session barrier and keeps its place for an operator retry", async () => {
+		expect(await prompt("held-turn", "Opening question.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const held = await prompt("held-turn", "HELD question.");
+		if (!held) throw new Error("Prompt evidence was not admitted");
+		for (let crash = 0; crash < 2; crash++) {
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
+				).run(held);
+				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
+			});
+		}
+		expect(liveJob(held)?.status).toBe("quarantined");
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			const started = performance.now();
+			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "held-turn");
+			expect(performance.now() - started).toBeLessThan(1_000);
+			await reply("held-turn");
+			expect(await prompt("held-turn", "Later question.")).toBeTruthy();
+			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "held-turn");
+			const gap = `[signet: turn not captured (capture ${held})]`;
+			expect(storedTranscript("held-turn")).toEqual({
+				content: `User: Opening question.\nUser: ${gap}\nAssistant: Reply in held-turn.\nUser: Later question.`,
+			});
+			expect(promptThenReply("held-turn")).toEqual([
+				["user", "Opening question."],
+				["user", gap],
+				["assistant", "Reply in held-turn."],
+				["user", "Later question."],
+			]);
+			const requeued = getDbAccessor().withWriteTx((db) =>
+				requeueDeadJobsInTx(
+					db,
+					{ reason: "test", actor: "operator", actorType: "operator" },
+					{ tables: ["capture"], ids: [held] },
+				),
+			);
+			expect(requeued).toMatchObject({ capturesAffected: 1 });
+			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "held-turn");
+			expect(await waitFor(() => liveJob(held) === null, 5_000)).toBe(true);
+			expect(storedTranscript("held-turn")).toEqual({
+				content: "User: Opening question.\nUser: HELD question.\nAssistant: Reply in held-turn.\nUser: Later question.",
+			});
+			expect(promptThenReply("held-turn")).toEqual([
+				["user", "Opening question."],
+				["user", "HELD question."],
+				["assistant", "Reply in held-turn."],
+				["user", "Later question."],
+			]);
+			const seqs = readFileSync(join(dir, "memory/codex/transcripts/transcript.jsonl"), "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line))
+				.filter((record) => record.session_key === "held-turn")
+				.map((record) => record.seq);
+			expect(seqs).toEqual([1, 2, 3, 4]);
+		} finally {
+			await worker.stop();
+		}
+	}, 20_000);
+
 	it("writes canonical JSONL and indexed database evidence without normal Markdown copies", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			agentId: "agent-a",

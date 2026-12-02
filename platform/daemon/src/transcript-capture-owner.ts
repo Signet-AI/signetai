@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import type { WriteDb } from "./db-accessor";
 import { prepareTypedStatement } from "./db-accessor";
+import { attempt } from "@signet/core";
 import {
 	markSessionTranscriptCompletedInTx,
 	admitSessionTranscriptInDb,
@@ -612,6 +613,119 @@ function markLiveSessionIndexInTx(db: WriteDb, target: LiveIndexTarget, at: stri
 		at,
 	);
 }
+export const LIVE_TURNS_RANGE_SQL = "source_identity >= 'live-turns:' AND source_identity < 'live-turns;'";
+export const PROGRESSING_LIVE_TURN_SQL =
+	"(status = 'processing' OR (status IN ('pending', 'failed') AND attempts < max_attempts))";
+type LiveTurnRole = "user" | "assistant" | "unknown";
+interface LiveTurn {
+	readonly role: LiveTurnRole;
+	readonly content: string;
+}
+export interface LiveTurnPlanInput {
+	readonly action: "plan-turn";
+	readonly agentId: string;
+	readonly jobId: string;
+	readonly turns: readonly LiveTurn[];
+}
+export interface LiveTurnGap {
+	readonly id: string;
+	readonly capturedAt: string;
+	readonly marker: string;
+	readonly text: string;
+	readonly turns: readonly LiveTurn[];
+}
+export interface LiveTurnPlan {
+	readonly waiting: boolean;
+	readonly gaps: readonly LiveTurnGap[];
+	readonly marker: string;
+	readonly fill: string | null;
+	readonly own: string;
+}
+export function latestQueuedLiveTurnSessionInDb(
+	db: Parameters<typeof prepareTypedStatement>[0],
+	input: { readonly agentId: string; readonly harness: string; readonly project: string; readonly exclude: string },
+): { readonly sessionKey: string; readonly at: string } | undefined {
+	const row = prepareTypedStatement<{ session_key: string; created_at: string }>(
+		db,
+		`SELECT session_key, created_at FROM transcript_capture_jobs
+		 WHERE agent_id = ? AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL}
+		   AND (? = '' OR harness = ?) AND (? = '' OR project = ?)
+		   AND session_key IS NOT NULL AND session_key <> ?
+		 ORDER BY created_at DESC LIMIT 1`,
+	).get(input.agentId, input.harness, input.harness, input.project, input.project, input.exclude);
+	return row ? { sessionKey: row.session_key, at: row.created_at } : undefined;
+}
+export function liveTurnGapMarker(id: string): string {
+	return `[signet: turn not captured (capture ${id})]`;
+}
+function liveTurnGapText(turns: readonly LiveTurn[], marker: string): string {
+	return turns.map((turn) => `${turn.role === "assistant" ? "Assistant" : "User"}: ${marker}`).join("\n");
+}
+function liveTurnsOf(raw: string | null): readonly LiveTurn[] {
+	const parsed: unknown = raw ? attempt(() => JSON.parse(raw)) : null;
+	if (typeof parsed !== "object" || parsed === null || !("turns" in parsed) || !Array.isArray(parsed.turns))
+		return [{ role: "user", content: "" }];
+	const turns = parsed.turns.flatMap((turn: unknown): LiveTurn[] =>
+		typeof turn === "object" &&
+		turn !== null &&
+		"role" in turn &&
+		(turn.role === "user" || turn.role === "assistant") &&
+		"content" in turn &&
+		typeof turn.content === "string"
+			? [{ role: turn.role, content: turn.content }]
+			: [],
+	);
+	return turns.length > 0 ? turns : [{ role: "user", content: "" }];
+}
+function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
+	const self = prepareTypedStatement<{ session_key: string | null; created_at: string }>(
+		db,
+		"SELECT session_key, created_at FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
+	).get(input.jobId, input.agentId);
+	if (!self) throw new Error("Transcript capture lease was lost before its turn committed");
+	const earlier = prepareTypedStatement<{
+		id: string;
+		status: string;
+		attempts: number;
+		max_attempts: number;
+		captured_at: string;
+		raw_transcript: string | null;
+	}>(
+		db,
+		`SELECT id, status, attempts, max_attempts, captured_at, raw_transcript FROM transcript_capture_jobs
+		 WHERE agent_id = ? AND session_key IS ? AND ${LIVE_TURNS_RANGE_SQL} AND id <> ?
+		   AND (created_at < ? OR (created_at = ? AND id < ?))
+		 ORDER BY created_at ASC, id ASC LIMIT 64`,
+	).all(input.agentId, self.session_key, input.jobId, self.created_at, self.created_at, input.jobId);
+	const progressing = (row: (typeof earlier)[number]) =>
+		row.status === "processing" ||
+		((row.status === "pending" || row.status === "failed") && row.attempts < row.max_attempts);
+	const marker = liveTurnGapMarker(input.jobId);
+	const own = liveTurnGapText(input.turns, marker);
+	const found = prepareTypedStatement<{ found: number }>(
+		db,
+		"SELECT instr(content, ?) AS found FROM session_transcripts WHERE agent_id = ? AND session_key IS ?",
+	).get(own, input.agentId, self.session_key);
+	return {
+		waiting: earlier.some(progressing),
+		gaps: earlier
+			.filter((row) => !progressing(row))
+			.map((row) => {
+				const turns = liveTurnsOf(row.raw_transcript);
+				const gapMarker = liveTurnGapMarker(row.id);
+				return {
+					id: row.id,
+					capturedAt: row.captured_at,
+					marker: gapMarker,
+					text: liveTurnGapText(turns, gapMarker),
+					turns,
+				};
+			}),
+		marker,
+		own,
+		fill: found && found.found > 0 ? own : null,
+	};
+}
 export interface CaptureGeneration {
 	readonly id: string;
 	readonly agentId: string;
@@ -630,15 +744,18 @@ export type CaptureTransitionInput =
 	| {
 			readonly action: "session-pending";
 			readonly agentId: string;
-			readonly sessionKey: string;
-			readonly clear?: { readonly harness: string; readonly project?: string };
+			readonly sessionKeys: readonly string[];
 	  }
+	| LiveTurnPlanInput
 	| {
 			readonly action: "commit-turn";
 			readonly job: CaptureGeneration;
 			readonly at: string;
 			readonly index: LiveIndexTarget & { readonly answered: boolean };
-			readonly projection: SessionTranscriptWriteInput | null;
+			readonly projection: SessionTranscriptWriteInput;
+			readonly present: boolean;
+			readonly gaps: readonly { readonly id: string; readonly text: string }[];
+			readonly fill: string | null;
 	  }
 	| { readonly action: "append-turn"; readonly at: string; readonly projection: SessionTranscriptWriteInput }
 	| {
@@ -781,7 +898,13 @@ export function requeueQuarantinedCapturesInTx(
 	).all(at, JSON.stringify(selected)).length;
 	return { affected, preview: [], totalMatching };
 }
-export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTransitionInput): number {
+export function transitionTranscriptCaptureInTx(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan;
+export function transitionTranscriptCaptureInTx(
+	db: WriteDb,
+	input: Exclude<CaptureTransitionInput, LiveTurnPlanInput>,
+): number;
+export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTransitionInput): number | LiveTurnPlan;
+export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTransitionInput): number | LiveTurnPlan {
 	if (input.action === "recover") {
 		recoverInterruptedCaptures(db, input.at);
 		return settleCompletedUploads(db);
@@ -809,22 +932,14 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 	}
 	if (input.action === "quarantined") return countQuarantinedCapturesInDb(db, input.agentId);
 	if (input.action === "open-turn") return openLiveTurnInTx(db, input.intent, input.at);
-	if (input.action === "session-pending") {
+	if (input.action === "session-pending")
 		return prepareTypedStatement<{ id: string }>(
 			db,
-			`SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND (session_key = ? OR (? = 1 AND (? = '' OR harness = ?) AND (? = '' OR project = ?))) AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;' AND status <> 'completed' AND NOT (status = 'processing' AND attempts = 0) LIMIT 1`,
-		).get(
-			input.agentId,
-			input.sessionKey,
-			input.clear ? 1 : 0,
-			input.clear?.harness ?? "",
-			input.clear?.harness ?? "",
-			input.clear?.project ?? "",
-			input.clear?.project ?? "",
-		)
+			`SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IN (SELECT value FROM json_each(?)) AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL} AND NOT (status = 'processing' AND attempts = 0) LIMIT 1`,
+		).get(input.agentId, JSON.stringify(input.sessionKeys))
 			? 1
 			: 0;
-	}
+	if (input.action === "plan-turn") return planLiveTurnInDb(db, input);
 	if (input.action === "append-turn") {
 		if (writeSessionTranscriptRow(db, { ...input.projection, append: true }) !== "written") return 0;
 		markLiveSessionIndexInTx(db, input.projection, input.at, true);
@@ -842,7 +957,29 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 			? 1
 			: 0;
 	if (input.action === "commit-turn") {
-		if (input.projection && writeSessionTranscriptRow(db, { ...input.projection, append: true }) !== "written")
+		const stored =
+			prepareTypedStatement<{ content: string }>(
+				db,
+				"SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+			).get(input.projection.agentId, input.projection.sessionKey)?.content ?? "";
+		const exists = prepareTypedStatement<{ id: string }>(
+			db,
+			"SELECT id FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
+		);
+		const gaps = input.gaps
+			.filter((gap) => !stored.includes(gap.text) && exists.get(gap.id, job.agentId))
+			.map((gap) => gap.text);
+		const fill = input.fill !== null && stored.includes(input.fill) ? input.fill : null;
+		const own = fill || input.present ? [] : [input.projection.transcript];
+		if (
+			(fill || gaps.length > 0 || own.length > 0) &&
+			writeSessionTranscriptRow(db, {
+				...input.projection,
+				transcript: [...gaps, ...own].join("\n"),
+				append: true,
+				...(fill ? { replace: { from: fill, to: input.projection.transcript } } : {}),
+			}) !== "written"
+		)
 			throw new Error("Transcript append did not write a row");
 		const committed = prepareTypedStatement<{ id: string }>(
 			db,

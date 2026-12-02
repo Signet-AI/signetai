@@ -1545,6 +1545,7 @@ export type SessionTranscriptWriteInput = Omit<SessionTranscriptUpsertOptions, "
 	readonly capturedAt?: string;
 	readonly sameProjectOnly?: boolean;
 	readonly append?: boolean;
+	readonly replace?: { readonly from: string; readonly to: string };
 };
 
 export function writeSessionTranscriptRow(
@@ -1553,7 +1554,7 @@ export function writeSessionTranscriptRow(
 ): "written" | "skipped" | "conflict" {
 	const { sessionKey, harness, project, agentId, capturedAt } = input;
 	const transcript = input.append ? input.transcript : filterTranscriptRecordsInDb(db, input);
-	if (sessionKey.trim().length === 0 || transcript.trim().length === 0) return "skipped";
+	if (sessionKey.trim().length === 0 || (transcript.trim().length === 0 && !input.replace)) return "skipped";
 	if (!tableExistsInDatabase(db, "session_transcripts")) return "skipped";
 	if (!admitSessionTranscriptInDb(db, { ...input, live: input.append === true })) return "skipped";
 	if (input.sameProjectOnly) {
@@ -1564,8 +1565,10 @@ export function writeSessionTranscriptRow(
 			.get(sessionKey, agentId) as { project: string } | null | undefined;
 		if (owner != null && owner.project !== (project ?? "")) return "conflict";
 	}
-	const existing =
+	const stored =
 		input.append || input.preserveExistingContent ? readExactTranscriptContent(db, sessionKey, agentId) : undefined;
+	const replace = input.replace;
+	const existing = replace && stored ? stored.replace(replace.from, () => replace.to) : stored;
 	const retainedTranscript = input.append
 		? [existing?.trimEnd(), transcript.trim()].filter((part) => part && part.trim().length > 0).join("\n")
 		: mergeTranscriptContent(existing ?? "", transcript);

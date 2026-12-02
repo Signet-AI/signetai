@@ -109,7 +109,11 @@ import {
 	queueCheckpointWrite,
 	writeCheckpointAsync,
 } from "./session-checkpoints";
-import { deriveSessionEndFallbackId, recoverMissingSessionEndOnClearStart } from "./session-end-recovery";
+import {
+	deriveSessionEndFallbackId,
+	recoverMissingSessionEndOnClearStart,
+	resolveClearRecoveryTarget,
+} from "./session-end-recovery";
 import {
 	clearSessionEndTelemetry,
 	hasSessionEndTelemetry,
@@ -672,12 +676,19 @@ export async function handleSessionStart(
 
 	if (isClearSessionStart(req)) {
 		const sessionKey = req.sessionKey?.trim();
+		const target = await resolveClearRecoveryTarget(req, agentId);
 		if (sessionKey)
-			await waitForPendingPromptCaptures(getDbAccessor(), agentId, sessionKey, {
-				harness: req.harness,
-				project: req.project,
-			});
-		const recoveredSessionEnd = await recoverMissingSessionEndOnClearStart(req, agentId, new Date().toISOString());
+			await waitForPendingPromptCaptures(
+				getDbAccessor(),
+				agentId,
+				target && target !== sessionKey ? [sessionKey, target] : [sessionKey],
+			);
+		const recoveredSessionEnd = await recoverMissingSessionEndOnClearStart(
+			req,
+			agentId,
+			new Date().toISOString(),
+			target,
+		);
 		clearSessionStartDedupe(req);
 		clearSessionEndTelemetry({
 			agentId,
