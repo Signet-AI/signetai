@@ -305,7 +305,7 @@ export function NewAgentDialog({
 				</Field>
 			)}
 			<p className="m-0 settings-row-description">
-				Everyone already shares the {organizationName} organization agent, so it needs no team.
+				Everyone in {organizationName} already shares the organization agent. It needs no team.
 			</p>
 			<ErrorLine error={error} />
 		</FormDialog>
@@ -808,7 +808,7 @@ function CheckAccess({ agentId }: { readonly agentId: string }) {
 
 export function AccessAnswer({ explanation }: { readonly explanation: AccessExplanation }) {
 	return (
-		<div className="flex items-start gap-3 pt-3" role="status">
+		<div className="flex items-center gap-3 pt-3" role="status">
 			<StatusLabel tone={explanation.allowed ? "ok" : "neutral"}>
 				{explanation.allowed ? "Can use" : "Cannot use"}
 			</StatusLabel>

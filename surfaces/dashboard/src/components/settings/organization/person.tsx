@@ -169,9 +169,8 @@ export function PersonContent({
 			/>
 			<ErrorLine error={error} />
 			<SettingsGroup aria-label="Role">
-				<GroupHead label="Role" />
-				<SettingRow title={roleLabel(access.role)} desc={roleCopy(access.role)}>
-					<span />
+				<SettingRow title="Role" desc={roleCopy(access.role)}>
+					<SettingValue value={roleLabel(access.role)} />
 				</SettingRow>
 				{person.compliance && (
 					<SettingRow title="Compliance" desc={COMPLIANCE_COPY}>
