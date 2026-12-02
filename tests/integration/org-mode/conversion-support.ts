@@ -171,8 +171,11 @@ export async function waitConverted(daemon: OrgDaemon): Promise<Record<string, u
 	let latest: Record<string, unknown> = {};
 	await until(
 		async () => {
-			const reply = await socketRequest(daemon, "/api/org/convert");
-			latest = record(record(reply.body).conversion);
+			const reply = await socketRequest(daemon, "/api/org/convert").catch(() => null);
+			if (reply?.status !== 200 || typeof reply.body !== "object" || reply.body === null) return false;
+			const conversion = Reflect.get(reply.body, "conversion");
+			if (typeof conversion !== "object" || conversion === null) return false;
+			latest = record(conversion);
 			return latest.phase === "complete";
 		},
 		"conversion labeling completes",
