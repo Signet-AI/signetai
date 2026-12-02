@@ -396,6 +396,28 @@ test("queued and quarantined live prompts keep their evidence across restarts an
 		}
 		await releaseLock();
 		await daemon.start();
+		const diagnostics = (credential: typeof user.session, agentId: string) =>
+			request(daemon.origin, `/api/diagnostics/transcripts?agentId=${agentId}`, credential);
+		const own = success(await diagnostics(user.session, user.agentId), "quarantine status for the agent owner");
+		expect(record(own.capture).quarantined).toBe(1);
+		const member = fixture.user("alice");
+		for (const agentId of [user.agentId, member.agentId]) {
+			const denied = await diagnostics(member.session, agentId);
+			expect(denied.status).toBe(403);
+			expect(record(denied.body).required).toBe("diagnostics");
+		}
+		expect(
+			record(success(await diagnostics(fixture.admin, user.agentId), "quarantine status for another admin").capture)
+				.quarantined,
+		).toBe(1);
+		success(
+			await request(
+				daemon.origin,
+				`/api/sessions/quarantine-session/transcript?agent_id=${user.agentId}`,
+				fixture.admin,
+			),
+			"the counted session is readable by that admin",
+		);
 		const retry = success(
 			await request(daemon.origin, "/api/org/operator/jobs", user.session, "POST", {
 				action: "queue.requeue",

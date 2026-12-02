@@ -5,6 +5,7 @@ import { realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor, WriteDb } from "./db-accessor";
+import type { ReadScope } from "./read-scope";
 import { runWriteTxAsync } from "./db-accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "./db-owner-client";
 import { dbOwnerEnqueueTranscriptCapture, dbOwnerCaptureTransition, getDbOwnerForAccessor } from "./db-owner-runtime";
@@ -1056,10 +1057,11 @@ export async function getTranscriptCaptureStatus(
 export async function countQuarantinedTranscriptCaptures(
 	dbAccessor: DbAccessor,
 	agentId?: string | null,
+	readScope?: ReadScope,
 ): Promise<number> {
 	return await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
-		{ action: "quarantined", agentId: agentId ?? null },
+		{ action: "quarantined", agentId: agentId ?? null, readScope },
 		{ operation: "transcript-capture.quarantined", deadlineMs: 2_000 },
 	);
 }

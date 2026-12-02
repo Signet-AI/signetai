@@ -1550,6 +1550,45 @@ describe("transcript capture worker", () => {
 		expect(stored.content).toContain("later turn");
 	});
 
+	it("counts and requeues quarantined captures only in sessions the reader can see", async () => {
+		const { countQuarantinedTranscriptCaptures } = await import("./transcript-capture-worker");
+		expect(await prompt("scoped-quarantine", "Stored opening turn.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const stored = await prompt("scoped-quarantine", "Quarantined in a stored session.");
+		const fresh = await prompt("scoped-fresh", "Quarantined before any stored turn.");
+		if (!stored || !fresh) throw new Error("Prompt evidence was not admitted");
+		const label = getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE transcript_capture_jobs SET status = 'quarantined' WHERE id IN (?, ?)").run(stored, fresh);
+			const created = db
+				.prepare("INSERT INTO compartments(key, created_at) VALUES ('scoped-quarantine', '2026-01-01') RETURNING id")
+				.get() as { id: number };
+			db.prepare("UPDATE session_transcripts SET compartment_id = ? WHERE session_key = 'scoped-quarantine'").run(
+				created.id,
+			);
+			return created.id;
+		});
+		const scope = (compartments: "all" | number[], projects: string[] | null) =>
+			({ reach: { kind: "own", agentId: "agent-a" }, projects, compartments }) as const;
+		const ctx = { reason: "test", actor: "operator", actorType: "operator" as const };
+		const visible = async (readScope: ReturnType<typeof scope>) => ({
+			count: await countQuarantinedTranscriptCaptures(getDbAccessor(), "agent-a", readScope),
+			preview: getDbAccessor().withWriteTx((db) =>
+				requeueDeadJobsInTx(db, ctx, { tables: ["capture"], dryRun: true, readScope }),
+			).totalMatching,
+		});
+		expect(await visible(scope("all", null))).toEqual({ count: 2, preview: 2 });
+		expect(await visible(scope("all", ["/elsewhere"]))).toEqual({ count: 0, preview: 0 });
+		expect(await visible(scope([label], null))).toEqual({ count: 1, preview: 1 });
+		expect(await visible(scope([label + 1], null))).toEqual({ count: 0, preview: 0 });
+		expect(
+			await countQuarantinedTranscriptCaptures(getDbAccessor(), "agent-a", {
+				reach: { kind: "own", agentId: "agent-b" },
+				projects: null,
+				compartments: "all",
+			}),
+		).toBe(0);
+	});
+
 	it("a clean completion resets the consecutive crash count", async () => {
 		const input = {
 			agentId: "agent-a",

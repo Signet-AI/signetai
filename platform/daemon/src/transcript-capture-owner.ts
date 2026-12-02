@@ -3,6 +3,7 @@ import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import type { WriteDb } from "./db-accessor";
 import { prepareTypedStatement } from "./db-accessor";
 import { attempt } from "@signet/core";
+import { readScopeSql, type ReadScope } from "./read-scope";
 import {
 	markSessionTranscriptCompletedInTx,
 	admitSessionTranscriptInDb,
@@ -738,7 +739,7 @@ export type CaptureTransitionInput =
 	| { readonly action: "cleanup"; readonly at: string }
 	| { readonly action: "release"; readonly job: CaptureGeneration; readonly at: string }
 	| { readonly action: "settle"; readonly idleBefore?: string }
-	| { readonly action: "quarantined"; readonly agentId: string | null }
+	| { readonly action: "quarantined"; readonly agentId: string | null; readonly readScope?: ReadScope }
 	| { readonly action: "open-turn"; readonly at: string; readonly intent: LiveTurnIntent }
 	| { readonly action: "abandon-turn"; readonly job: CaptureGeneration }
 	| {
@@ -837,12 +838,27 @@ function recoverInterruptedCaptures(db: WriteDb, at: string): void {
 		if (rows.length < RECOVER_BATCH) return;
 	}
 }
-function countQuarantinedCapturesInDb(db: WriteDb, agentId: string | null): number {
+function readableCaptureSql(scope: ReadScope | undefined): { readonly sql: string; readonly args: unknown[] } {
+	if (!scope) return { sql: "", args: [] };
+	const stored = readScopeSql("t", scope, { visibility: null, memory: null, session: "session_key", source: null });
+	const session =
+		"FROM session_transcripts t WHERE t.agent_id = transcript_capture_jobs.agent_id AND t.session_key = transcript_capture_jobs.session_key";
+	const own = scope.reach.kind === "own" ? scope.reach.agentId : scope.reach.kind === "all" ? null : undefined;
+	if (scope.compartments !== "all" || own === undefined)
+		return { sql: ` AND EXISTS (SELECT 1 ${session}${stored.sql})`, args: stored.args };
+	const projects = scope.projects ? JSON.stringify(scope.projects) : null;
+	return {
+		sql: ` AND (EXISTS (SELECT 1 ${session}${stored.sql}) OR (NOT EXISTS (SELECT 1 ${session}) AND (? IS NULL OR agent_id = ?) AND (? IS NULL OR project IN (SELECT value FROM json_each(?)))))`,
+		args: [...stored.args, own, own, projects, projects],
+	};
+}
+function countQuarantinedCapturesInDb(db: WriteDb, agentId: string | null, scope: ReadScope | undefined): number {
+	const readable = readableCaptureSql(scope);
 	return (
 		prepareTypedStatement<{ count: number }>(
 			db,
-			"SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE status = 'quarantined' AND (? IS NULL OR agent_id = ?)",
-		).get(agentId, agentId)?.count ?? 0
+			`SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE status = 'quarantined' AND (? IS NULL OR agent_id = ?)${readable.sql}`,
+		).get(agentId, agentId, ...readable.args)?.count ?? 0
 	);
 }
 export interface QuarantinedCaptureFilter {
@@ -853,6 +869,7 @@ export interface QuarantinedCaptureFilter {
 	readonly projects?: readonly string[] | null;
 	readonly olderThan?: string;
 	readonly errorPattern?: string;
+	readonly readScope?: ReadScope;
 }
 export function requeueQuarantinedCapturesInTx(
 	db: WriteDb,
@@ -864,7 +881,7 @@ export function requeueQuarantinedCapturesInTx(
 		AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))
 		AND (? IS NULL OR project IN (SELECT value FROM json_each(?)))
 		AND (? IS NULL OR updated_at < ?)
-		AND (? IS NULL OR error LIKE ?)`;
+		AND (? IS NULL OR error LIKE ?)${readableCaptureSql(filter.readScope).sql}`;
 	const ids = filter.ids?.length ? JSON.stringify(filter.ids) : null;
 	const projects = filter.projects ? JSON.stringify(filter.projects) : null;
 	const pattern = filter.errorPattern ? `%${filter.errorPattern}%` : null;
@@ -879,6 +896,7 @@ export function requeueQuarantinedCapturesInTx(
 		filter.olderThan ?? null,
 		pattern,
 		pattern,
+		...readableCaptureSql(filter.readScope).args,
 	];
 	const totalMatching =
 		prepareTypedStatement<{ count: number }>(
@@ -930,7 +948,7 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 		}
 		return settleCompletedUploads(db);
 	}
-	if (input.action === "quarantined") return countQuarantinedCapturesInDb(db, input.agentId);
+	if (input.action === "quarantined") return countQuarantinedCapturesInDb(db, input.agentId, input.readScope);
 	if (input.action === "open-turn") return openLiveTurnInTx(db, input.intent, input.at);
 	if (input.action === "session-pending")
 		return prepareTypedStatement<{ id: string }>(
