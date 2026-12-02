@@ -1,3 +1,4 @@
+import { attemptAsync } from "@signet/core/attempt";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import type { Command } from "commander";
 import { SignetApiError, SignetTransport, SignetUnauthorizedError } from "../../../../libs/sdk/src/index.js";
@@ -161,9 +162,9 @@ export async function disableRemote(deps: RemoteCommandDeps = {}) {
 	await requireClaimed(url);
 	const { transport } = await session(url, deps);
 	const run = deps.tailscale ?? tailscaleRunner("tailscale", env);
-	const host = await tailnetHost(run).catch(() => null);
+	const host = await attemptAsync(() => tailnetHost(run));
 	const serve =
-		host === null ? "unavailable" : await disableServe(run, host, `http://127.0.0.1:${new URL(url).port || "80"}`);
+		host === undefined ? "unavailable" : await disableServe(run, host, `http://127.0.0.1:${new URL(url).port || "80"}`);
 	await transport.del("/api/org/public-url");
 	return { enabled: false, serve, publicUrl: null };
 }

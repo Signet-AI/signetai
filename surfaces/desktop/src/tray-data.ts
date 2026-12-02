@@ -1,3 +1,5 @@
+import { attemptAsync } from "@signet/core/attempt";
+
 export type TrayAccess =
 	| { readonly kind: "open" }
 	| { readonly kind: "signed-in"; readonly token: string }
@@ -17,20 +19,14 @@ export function record(value: unknown): Record<string, unknown> | null {
 }
 
 async function read(url: string, timeoutMs: number, token: string | null): Promise<unknown> {
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), timeoutMs);
-	try {
-		const response = await fetch(url, {
-			signal: controller.signal,
+	const response = await attemptAsync(() =>
+		fetch(url, {
+			signal: AbortSignal.timeout(timeoutMs),
 			headers: token ? { authorization: `Bearer ${token}` } : {},
-		});
-		if (!response.ok) return null;
-		return await response.json();
-	} catch {
-		return null;
-	} finally {
-		clearTimeout(timer);
-	}
+		}),
+	);
+	if (!response?.ok) return null;
+	return (await attemptAsync(() => response.json())) ?? null;
 }
 
 export async function trayAccess(
@@ -40,7 +36,7 @@ export async function trayAccess(
 ): Promise<TrayAccess> {
 	const methods = record(await read(`${baseUrl}/api/auth/methods`, timeoutMs, null));
 	if (methods?.mode !== "team") return { kind: "open" };
-	const token = await credential().catch(() => null);
+	const token = await attemptAsync(credential);
 	return token ? { kind: "signed-in", token } : { kind: "signed-out" };
 }
 
