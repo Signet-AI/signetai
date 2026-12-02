@@ -42,7 +42,13 @@ interface ConversionView {
 	readonly phase: string;
 	readonly status: string;
 	readonly restartRequired: boolean;
-	readonly labeling: { readonly done: boolean };
+	readonly labeling: {
+		readonly done: boolean;
+		readonly pending?: number;
+		readonly failed?: number;
+		readonly complete?: number;
+		readonly errors?: readonly string[];
+	};
 	readonly error: string | null;
 	readonly changedFiles?: readonly string[];
 }
@@ -255,6 +261,27 @@ async function convert(options: ConvertOptions, deps: ConvertDeps): Promise<unkn
 				print(`Kept edited identity files beside the originals: ${reverted.changedFiles.join(", ")}`);
 		}
 		return reverted;
+	}
+	if (current && current.status === "running" && current.phase === "labeling") {
+		const path = `/api/org/convert/${encodeURIComponent(current.jobId)}`;
+		const status =
+			current.error === "labeling_failed"
+				? await host.post<ConversionView & { rearmed: number }>(`${path}/labeling/retry`, {})
+				: await host.get<ConversionView>(path);
+		if (!options.json) {
+			const labeling = status.labeling;
+			const total = (labeling.complete ?? 0) + (labeling.pending ?? 0) + (labeling.failed ?? 0);
+			print(
+				labeling.done
+					? "Private labels are applied."
+					: `Private labeling is still running: ${labeling.complete ?? 0} of ${total} agents done. Nothing is visible to anyone else meanwhile, and invitations stay closed until it finishes.`,
+			);
+			if ("rearmed" in status && status.rearmed > 0)
+				print(
+					`Retrying ${status.rearmed} labeling job${status.rearmed === 1 ? "" : "s"} that failed (${current.labeling.errors?.join(", ") || "see signet logs"}).`,
+				);
+		}
+		return status;
 	}
 	let jobId: string;
 	let phase: string;

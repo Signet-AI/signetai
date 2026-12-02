@@ -523,6 +523,7 @@
 		"POST /api/org/convert/:id/ack": "records",
 		"POST /api/org/convert/:id/commit": "records",
 		"POST /api/org/convert/:id/cutover": "records",
+		"POST /api/org/convert/:id/labeling/retry": "records",
 		"POST /api/org/convert/:id/revert": "records",
 		"POST /api/org/convert/prepare": "records"
 	}

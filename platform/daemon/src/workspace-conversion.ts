@@ -45,6 +45,7 @@ import {
 	LOCAL_DEFAULT_AGENT,
 	labelingJobIds,
 	labelingState,
+	type LabelingState,
 	legacyKeyPlan,
 	readConversionJob,
 	readOpenConversionJob,
@@ -131,7 +132,7 @@ function emptyProgress(snapshot: string): ConversionProgress {
 	};
 }
 
-export function conversionView(job: ConversionJob, authMode: string) {
+export function conversionView(job: ConversionJob, authMode: string, labeling: LabelingState | null = null) {
 	const phase = job.progress.phase;
 	return {
 		jobId: job.id,
@@ -139,7 +140,7 @@ export function conversionView(job: ConversionJob, authMode: string) {
 		status: job.status,
 		phase,
 		organizationAgentId: job.progress.organizationAgentId,
-		labeling: { done: phase === "complete" },
+		labeling: { done: phase === "complete", ...(labeling ?? {}) },
 		restartRequired:
 			((phase === "cutover" || phase === "labeling" || phase === "complete") && authMode !== "team") ||
 			(phase === "reverted" && authMode === "team"),
@@ -151,6 +152,17 @@ export function conversionView(job: ConversionJob, authMode: string) {
 export async function conversionStatus(jobId: string) {
 	await settleConversion(jobId);
 	return readConversionJob(jobId);
+}
+
+export async function conversionStatusView(jobId: string, authMode: string) {
+	const job = await conversionStatus(jobId);
+	if (!job) return null;
+	const classification = job.progress.classificationId;
+	const labeling =
+		classification && (job.progress.phase === "cutover" || job.progress.phase === "labeling")
+			? await labelingState(classification)
+			: null;
+	return conversionView(job, authMode, labeling);
 }
 
 export function controlTokenMatches(job: ConversionJob, token: string | undefined): boolean {
@@ -317,13 +329,30 @@ export async function commitWorkspaceConversion(agentsDir: string, authMode: str
 	};
 }
 
+const labelingRuns = new Set<string>();
 async function runLabeling(jobId: string, classificationId: string): Promise<void> {
-	const ran = await attemptAsync(async () => {
-		for (const labelJob of await labelingJobIds(classificationId, false)) await executeClassificationJob(labelJob);
-		return true;
-	});
-	if (!ran) logger.warn("auth", "Conversion labeling paused; restart recovery resumes it", { jobId });
-	await attemptAsync(() => settleConversion(jobId));
+	if (labelingRuns.has(classificationId)) return;
+	labelingRuns.add(classificationId);
+	try {
+		const ran = await attemptAsync(async () => {
+			for (const labelJob of await labelingJobIds(classificationId, false)) await executeClassificationJob(labelJob);
+			return true;
+		});
+		if (!ran) logger.warn("auth", "Conversion labeling paused; signet org convert retries it", { jobId });
+		await attemptAsync(() => settleConversion(jobId));
+	} finally {
+		labelingRuns.delete(classificationId);
+	}
+}
+
+export async function retryLabeling(jobId: string, authMode: string) {
+	const job = fresh(await readConversionJob(jobId), ["cutover", "labeling"]);
+	const classification = job.progress.classificationId;
+	if (!classification) throw new IdentityError(409, "conversion_phase");
+	const rearmed = await rearmLabeling(classification, jobId);
+	void runLabeling(jobId, classification);
+	const view = await conversionStatusView(jobId, authMode);
+	return { ...view, rearmed };
 }
 
 export async function acknowledgeConversion(jobId: string, raw: unknown) {
@@ -479,7 +508,7 @@ export async function resumeConversionAfterBoot(): Promise<void> {
 	if (job.progress.phase === "cutover" || job.progress.phase === "labeling") {
 		const classification = job.progress.classificationId;
 		if (!classification) return;
-		if ((await rearmLabeling(classification)) > 0)
+		if ((await rearmLabeling(classification, job.id)) > 0)
 			logger.warn("auth", "Retrying private labeling jobs that failed before this restart", { jobId: job.id });
 		await runLabeling(job.id, classification);
 	}

@@ -9,10 +9,10 @@ import {
 	acknowledgeConversion,
 	commitWorkspaceConversion,
 	controlTokenMatches,
-	conversionStatus,
-	conversionView,
+	conversionStatusView,
 	cutoverConversion,
 	prepareConversion,
+	retryLabeling,
 	revertConversion,
 } from "../workspace-conversion";
 import { readConversionJob, readLatestConversionJob } from "../workspace-conversion-owner";
@@ -59,8 +59,7 @@ export function registerWorkspaceConversionRoutes(
 			const latest = await readLatestConversionJob();
 			await admit(c, latest ? "control" : "prepare");
 			if (!latest) return c.json({ conversion: null });
-			const job = await conversionStatus(latest.id);
-			return c.json({ conversion: job ? conversionView(job, authMode()) : null });
+			return c.json({ conversion: await conversionStatusView(latest.id, authMode()) });
 		}),
 	);
 	app.get(
@@ -68,9 +67,9 @@ export function registerWorkspaceConversionRoutes(
 		handler(async (c) => {
 			const jobId = c.req.param("id") ?? "";
 			await admit(c, "control", jobId);
-			const job = await conversionStatus(jobId);
-			if (!job) throw new IdentityError(404, "not_found");
-			return c.json(conversionView(job, authMode()));
+			const view = await conversionStatusView(jobId, authMode());
+			if (!view) throw new IdentityError(404, "not_found");
+			return c.json(view);
 		}),
 	);
 	app.post(
@@ -107,6 +106,14 @@ export function registerWorkspaceConversionRoutes(
 			const jobId = c.req.param("id") ?? "";
 			await admit(c, "control", jobId);
 			return c.json(await cutoverConversion(agentsDir, jobId));
+		}),
+	);
+	app.post(
+		"/api/org/convert/:id/labeling/retry",
+		handler(async (c) => {
+			const jobId = c.req.param("id") ?? "";
+			await admit(c, "control", jobId);
+			return c.json(await retryLabeling(jobId, authMode()));
 		}),
 	);
 	app.post(
