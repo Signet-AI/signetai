@@ -24,7 +24,9 @@ import {
 	stuckSessionCount,
 } from "@/lib/transcript-capture";
 import { usePanelQuery } from "@/lib/use-panel-query";
+import { type AccessExplanation, type ActAsRow, actAsReason, memoryAbility, roleCopy } from "@/lib/organization-access";
 import { roleLabel } from "./account";
+import { AccessAnswer } from "./agents";
 import { permissionLabel } from "./people";
 import { type LookupPerson, PersonPicker } from "./person-picker";
 import { OrgQuery, type RemoteHostFeatures, sendJSON } from "./shared";
@@ -34,7 +36,8 @@ export interface EffectiveAccess {
 	readonly role: string;
 	readonly permissions: readonly string[];
 	readonly groups: readonly string[];
-	readonly actAs: readonly { agentId: string; kind: string; why: string }[];
+	readonly teams?: readonly { id: string; name: string; role: string; managedBy: string }[];
+	readonly actAs: readonly ActAsRow[];
 	readonly readableClassifications: readonly { id: string; name: string; why?: string }[];
 }
 
@@ -63,22 +66,6 @@ export function AccessPage({ title, description }: { readonly title: string; rea
 	);
 }
 
-export function accessReason(
-	row: EffectiveAccess["actAs"][number],
-	agents: readonly OrganizationAgent[],
-	groups: readonly OrganizationGroup[],
-): string {
-	if (row.why === "active user") return "Every active user can act as the organization agent";
-	if (row.why === "personal owner") return "Owns this personal agent";
-	if (row.why === "administrator") return "Administrator";
-	if (row.why === "group membership") {
-		const owner = agents.find((agent) => agent.id === row.agentId)?.ownerGroupId;
-		const team = groups.find((group) => group.id === owner);
-		return team ? `Member of team ${team.name}` : "Member of the owning team";
-	}
-	return "Access granted by the daemon";
-}
-
 export function AccessContent({
 	access,
 	groups = [],
@@ -88,8 +75,16 @@ export function AccessContent({
 	groups?: readonly OrganizationGroup[];
 	agents?: readonly OrganizationAgent[];
 }) {
-	const organizationAgentId = useWhoami()?.organization.agentId ?? null;
+	const whoami = useWhoami();
+	const organizationAgentId = whoami?.organization.agentId ?? null;
+	const organizationName = whoami?.organization.name ?? "the organization";
+	const [agentId, setAgentId] = useState("");
 	const teams = access.groups.map((id) => groups.find((group) => group.id === id)?.name ?? "Team").join(", ");
+	const name = (id: string) =>
+		agentDisplayName(
+			agents.find((item) => item.id === id),
+			organizationAgentId,
+		);
 	return (
 		<>
 			<SettingsGroup aria-label={access.user.displayName}>
@@ -100,36 +95,50 @@ export function AccessContent({
 						<p className="m-0 text-small text-[var(--home-secondary)]">{access.user.email ?? access.user.username}</p>
 					</div>
 				</div>
-				<SettingRow title="Role">
+				<SettingRow title="Role" desc={roleCopy(access.role)}>
 					<SettingValue value={roleLabel(access.role)} />
 				</SettingRow>
-				<SettingRow title="Teams">
+				<SettingRow title="Teams" desc="Teams decide which shared agents someone can use.">
 					<SettingValue value={teams || "None"} />
 				</SettingRow>
-				<SettingRow title="Permissions" desc={access.permissions.map(permissionLabel).join(", ") || "None"}>
-					<SettingValue value={`${access.permissions.length} from role and compliance`} />
+				<SettingRow title="Can do" desc={access.permissions.map(permissionLabel).join(", ") || "Nothing"}>
+					<SettingValue value={memoryAbility(access.permissions)} />
 				</SettingRow>
 			</SettingsGroup>
-			<SettingsGroup aria-label="May act as">
-				<GroupLabel suffix={`· ${access.actAs.length}`}>May act as</GroupLabel>
-				<SettingsRows label="May act as" empty="No agents available.">
+			<SettingsGroup aria-label="Check one agent">
+				<GroupLabel>Check one agent</GroupLabel>
+				<NativeSelect aria-label="Agent to check" value={agentId} onChange={(event) => setAgentId(event.target.value)}>
+					<option value="">Choose an agent</option>
+					{agents.map((agent) => (
+						<option key={agent.id} value={agent.id}>
+							{name(agent.id)}
+						</option>
+					))}
+				</NativeSelect>
+				{agentId && (
+					<OrgQuery<AccessExplanation>
+						path={`/api/org/access/${encodeURIComponent(access.user.id)}/agents/${encodeURIComponent(agentId)}`}
+					>
+						{(explanation) => <AccessAnswer explanation={explanation} />}
+					</OrgQuery>
+				)}
+			</SettingsGroup>
+			<SettingsGroup aria-label="Agents they can use">
+				<GroupLabel suffix={`· ${access.actAs.length}`}>Agents they can use</GroupLabel>
+				<SettingsRows label="Agents they can use" empty="No agents available.">
 					{access.actAs.map((row) => (
 						<SettingsItem
 							key={row.agentId}
 							dense
-							title={agentDisplayName(
-								agents.find((item) => item.id === row.agentId),
-								organizationAgentId,
-							)}
-							meta={<span className="font-mono">{row.agentId}</span>}
-							cells={
-								<>
-									<ItemCell width={90} optional>
-										{row.kind === "organization" ? "Organization" : row.kind === "team" ? "Team" : "Personal"}
-									</ItemCell>
-									<ItemCell width={290}>{accessReason(row, agents, groups)}</ItemCell>
-								</>
+							title={name(row.agentId)}
+							meta={
+								row.kind === "organization"
+									? "Organization agent"
+									: row.kind === "team"
+										? "Team agent"
+										: "Personal agent"
 							}
+							cells={<ItemCell width={290}>{actAsReason(row, organizationName)}</ItemCell>}
 						/>
 					))}
 				</SettingsRows>

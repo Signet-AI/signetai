@@ -22,7 +22,7 @@ import type {
 	OrganizationMember,
 } from "@/lib/organization";
 import { useSession, useWhoami } from "@/lib/session";
-import { roleLabel } from "./account";
+import { useView } from "@/lib/view-context";
 import { SharedKeyDialog } from "./api-keys";
 import { type LookupPerson, PersonPicker } from "./person-picker";
 import { OrgQuery, sendJSON } from "./shared";
@@ -30,8 +30,10 @@ import { OrgQuery, sendJSON } from "./shared";
 export function TeamsPage({ title, description }: { readonly title: string; readonly description: string }) {
 	const whoami = useWhoami();
 	const session = useSession();
-	const [selected, setSelected] = useState<string | null>(null);
-	const [creating, setCreating] = useState(false);
+	const { settingsDetail, openSettings } = useView();
+	const selected = settingsDetail === "new" ? null : settingsDetail;
+	const setSelected = (id: string | null) => openSettings("teams", id ?? undefined);
+	const [creating, setCreating] = useState(settingsDetail === "new");
 	const [search, setSearch] = useState("");
 	if (!whoami) return null;
 	const admin = whoami.user.role === "admin";
@@ -104,7 +106,19 @@ export function TeamsPage({ title, description }: { readonly title: string; read
 							)}
 							onSelect={setSelected}
 						/>
-						{admin && <CreateTeamDialog open={creating} onClose={() => setCreating(false)} onCreated={refresh} />}
+						{admin && (
+							<CreateTeamDialog
+								open={creating}
+								onClose={() => {
+									setCreating(false);
+									if (settingsDetail === "new") openSettings("teams");
+								}}
+								onCreated={(id) => {
+									refresh();
+									setSelected(id);
+								}}
+							/>
+						)}
 					</>
 				);
 			}}
@@ -122,11 +136,11 @@ export function TeamDirectory({
 	if (groups.length === 0)
 		return (
 			<SettingsGroup>
-				<GroupLabel>Get your team started</GroupLabel>
+				<GroupLabel>No teams yet</GroupLabel>
 				<p className="m-0 settings-row-description">
-					Create a team, add members, then create a team agent. Your organization administrator can create the team and
-					name its owners. Team owners can then manage membership and create a shared agent. If your organization uses
-					SSO group sync, your teams may appear here automatically.
+					Create a team, add members, then create a team agent. Everyone in a team can use its agents. Your organization
+					administrator can create the team and name its owners; team owners then manage membership and agents. If your
+					organization uses SSO group sync, teams may appear here automatically.
 				</p>
 			</SettingsGroup>
 		);
@@ -162,7 +176,7 @@ function CreateTeamDialog({
 }: {
 	readonly open: boolean;
 	readonly onClose: () => void;
-	readonly onCreated: () => void;
+	readonly onCreated: (id: string) => void;
 }) {
 	const [name, setName] = useState("");
 	const [description, setDescription] = useState("");
@@ -170,14 +184,16 @@ function CreateTeamDialog({
 	const [busy, setBusy] = useState(false);
 	const create = async () => {
 		setBusy(true);
-		const result = await sendJSON("/api/org/groups", "POST", { name, description });
+		const result = await sendJSON<{ id: string }>("/api/org/groups", "POST", {
+			name: name.trim(),
+			...(description.trim() ? { description: description.trim() } : {}),
+		});
 		setBusy(false);
 		setError(result.error);
 		if (result.data) {
 			setName("");
 			setDescription("");
-			onCreated();
-			onClose();
+			onCreated(result.data.id);
 		}
 	};
 	return (
@@ -217,6 +233,7 @@ export function TeamContent({
 	permissions: readonly string[];
 	refresh: () => void;
 }) {
+	const { openSettings } = useView();
 	const [adding, setAdding] = useState(false);
 	const [person, setPerson] = useState<LookupPerson | null>(null);
 	const [role, setRole] = useState("member");
@@ -291,7 +308,9 @@ export function TeamContent({
 							leading={<Initials name={item.display_name} />}
 							title={item.display_name}
 							meta={item.username === item.display_name ? undefined : item.username}
-							cells={<ItemCell width={80}>{roleLabel(item.role)}</ItemCell>}
+							cells={<ItemCell width={90}>{item.role === "owner" ? "Team owner" : "Member"}</ItemCell>}
+							openLabel={admin ? `Open ${item.display_name}` : undefined}
+							onOpen={admin ? () => openSettings("people", item.id) : undefined}
 							actions={
 								editable && (
 									<Button
@@ -338,13 +357,11 @@ export function TeamContent({
 							title={agent.name}
 							cells={
 								<span className="settings-item-cell">
-									{agent.archivedAt
-										? "Archived"
-										: agent.canActAs
-											? "You may act as this agent"
-											: "Team members may act as this agent"}
+									{agent.archivedAt ? "Archived" : `Everyone in ${group.name} can use it`}
 								</span>
 							}
+							openLabel={admin ? `Open ${agent.name}` : undefined}
+							onOpen={admin ? () => openSettings("org-agents", agent.id) : undefined}
 						/>
 					))}
 				</SettingsRows>

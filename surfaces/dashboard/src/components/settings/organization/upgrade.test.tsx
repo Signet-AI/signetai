@@ -132,13 +132,11 @@ if (!process.env.SIGNET_UPGRADE_UI_TEST_CHILD) {
 				),
 			);
 			expect(element.textContent).toContain("Original (imported)");
-			expect(element.textContent).toContain("Organization");
-			expect(element.textContent).toContain("Administrator · explicit target only");
-			expect(element.textContent).not.toContain("Every active user");
-			const row = element.querySelector('button[aria-label="Manage Original (imported)"]')?.closest("li");
+			expect(element.textContent).toContain("Organization agent");
+			expect(element.textContent).not.toContain("Everyone in");
+			const row = element.querySelector('button[aria-label="Open Original (imported)"]')?.closest("li");
 			expect(row).not.toBeNull();
-			expect(row?.textContent).toContain("Owner Organization");
-			expect(row?.textContent).toContain("Administrator · explicit target only");
+			expect(row?.textContent).toContain("Administrators only");
 		} finally {
 			await act(async () => root.unmount());
 			element.remove();

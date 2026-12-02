@@ -15,7 +15,13 @@ const VIEW_LABELS: Record<ViewId, string> = {
 	settings: "Settings",
 	setup: "Setup",
 };
-function routeFromHash(): { view: ViewId; settingsSection?: SettingsSection } | null {
+interface Route {
+	readonly view: ViewId;
+	readonly settingsSection?: SettingsSection;
+	readonly settingsDetail?: string;
+}
+
+function routeFromHash(): Route | null {
 	if (typeof window === "undefined") return null;
 	const raw = window.location.hash.replace(/^#\/?/, "").trim();
 	if (raw === "memory") return { view: "graph" };
@@ -23,7 +29,13 @@ function routeFromHash(): { view: ViewId; settingsSection?: SettingsSection } | 
 	if (raw === "account") return { view: "settings", settingsSection: "profile" };
 	if (raw === "account/devices") return { view: "settings", settingsSection: "devices" };
 	if (raw === "settings" || raw.startsWith("settings/")) {
-		return { view: "settings", settingsSection: settingsSection(raw.split("/")[1]) ?? "network" };
+		const [, section, detail] = raw.split("/");
+		const resolved = settingsSection(section);
+		return {
+			view: "settings",
+			settingsSection: resolved ?? "network",
+			...(resolved && detail ? { settingsDetail: decodeURIComponent(detail) } : {}),
+		};
 	}
 	return raw in VIEW_LABELS ? { view: raw as ViewId } : null;
 }
@@ -34,7 +46,8 @@ interface ViewCtx {
 	setSetupComplete: (complete: boolean) => void;
 	label: (v: ViewId) => string;
 	settingsSection: SettingsSection;
-	openSettings: (section?: SettingsSection) => void;
+	settingsDetail: string | null;
+	openSettings: (section?: SettingsSection, detail?: string) => void;
 	connectSourceRequested: boolean;
 	requestConnectSource: () => void;
 	clearConnectSource: () => void;
@@ -45,33 +58,38 @@ interface ViewCtx {
 const Ctx = createContext<ViewCtx | null>(null);
 
 export function ViewProvider({ children }: { children: ReactNode }) {
-	const [route, setRoute] = useState(() => routeFromHash() ?? { view: "home" as ViewId });
+	const [route, setRoute] = useState<Route>(() => routeFromHash() ?? { view: "home" });
 	const view = route.view;
 	const settingsSection = route.settingsSection ?? "network";
+	const settingsDetail = route.settingsDetail ?? null;
 	const [connectSourceRequested, setConnectSourceRequested] = useState(false);
 	const [chatOpen, setChatOpen] = useState(false);
 	const setupComplete = useRef(false);
-	const [pendingRoute, setPendingRoute] = useState<{ view: ViewId; settingsSection?: SettingsSection } | null>(null);
-	const commitRoute = useCallback((next: ViewId, section?: SettingsSection) => {
+	const [pendingRoute, setPendingRoute] = useState<Route | null>(null);
+	const commitRoute = useCallback((next: ViewId, section?: SettingsSection, detail?: string) => {
 		const canonical = next === "memory" ? "graph" : next;
-		setRoute({ view: canonical, settingsSection: section });
-		const hash = canonical === "settings" ? `#settings/${section ?? "network"}` : `#${canonical}`;
+		const settingsDetail = canonical === "settings" ? detail : undefined;
+		setRoute({ view: canonical, settingsSection: section, ...(settingsDetail ? { settingsDetail } : {}) });
+		const hash =
+			canonical === "settings"
+				? `#settings/${section ?? "network"}${settingsDetail ? `/${encodeURIComponent(settingsDetail)}` : ""}`
+				: `#${canonical}`;
 		if (typeof window !== "undefined" && window.location.hash !== hash) history.replaceState(null, "", hash);
 	}, []);
 	const navigate = useCallback(
-		(next: ViewId, section?: SettingsSection) => {
+		(next: ViewId, section?: SettingsSection, detail?: string) => {
 			if (view === "setup" && next !== "setup" && !setupComplete.current) {
-				setPendingRoute({ view: next, settingsSection: section });
+				setPendingRoute({ view: next, settingsSection: section, ...(detail ? { settingsDetail: detail } : {}) });
 				return;
 			}
 			if (next === "setup" && view !== "setup") setupComplete.current = false;
-			commitRoute(next, section);
+			commitRoute(next, section, detail);
 		},
 		[view, commitRoute],
 	);
 	const setView = useCallback((next: ViewId) => navigate(next, settingsSection), [navigate, settingsSection]);
 	const openSettings = useCallback(
-		(section?: SettingsSection) => navigate("settings", section ?? settingsSection),
+		(section?: SettingsSection, detail?: string) => navigate("settings", section ?? settingsSection, detail),
 		[navigate, settingsSection],
 	);
 
@@ -82,7 +100,7 @@ export function ViewProvider({ children }: { children: ReactNode }) {
 				if (view === "setup" && next.view !== "setup" && !setupComplete.current) {
 					history.replaceState(null, "", "#setup");
 					setPendingRoute(next);
-				} else navigate(next.view, next.settingsSection);
+				} else navigate(next.view, next.settingsSection, next.settingsDetail);
 			}
 			if (window.location.hash === "#memory") history.replaceState(null, "", "#graph");
 		};
@@ -102,6 +120,7 @@ export function ViewProvider({ children }: { children: ReactNode }) {
 				setSetupComplete,
 				label: (v) => VIEW_LABELS[v],
 				settingsSection,
+				settingsDetail,
 				openSettings,
 				connectSourceRequested,
 				requestConnectSource: () => {
@@ -129,7 +148,8 @@ export function ViewProvider({ children }: { children: ReactNode }) {
 						</Button>
 						<Button
 							onClick={() => {
-								if (pendingRoute) commitRoute(pendingRoute.view, pendingRoute.settingsSection);
+								if (pendingRoute)
+									commitRoute(pendingRoute.view, pendingRoute.settingsSection, pendingRoute.settingsDetail);
 								setPendingRoute(null);
 							}}
 						>
