@@ -75,7 +75,7 @@ Expand a source row to see its path, health, artifact and chunk counts, indexing
 - **Remove**, which asks you to confirm with **Remove source**, then asks the daemon to purge the source. The row disappears even when the daemon is still cleaning up ([#2339](https://github.com/Signet-AI/signetai/issues/2339)); see [Removing a source](/sources/#removing-a-source).
 - **Copy path**, and for Obsidian, **Choose vault folder**. Choosing a different folder currently adds a second Obsidian source and leaves the original connected ([#2338](https://github.com/Signet-AI/signetai/issues/2338)); remove the old one if you meant to replace it.
 
-The connect forms cover the common case only. Discord filters, sync modes, cache paths, GitHub resource types, and item limits are set from the CLI or the API; see [Sources](/sources/).
+The connect forms cover the common case only. Discord filters, sync modes, cache paths, GitHub resource types, and item limits are set from the CLI or the API; see [Sources](/sources/) and the [Discord source API](/api/documents-sources/#post-api-sources-discord).
 
 Progress for transcript import jobs is under **Settings → Data & files → File imports**: each job's state and imported, duplicate, rejected, and pending counts, and per-file states when you expand it. It refreshes every 5 seconds. The dashboard has no pause, resume, retry, or cancel buttons for these jobs; use `signet sources imports` for that.
 
