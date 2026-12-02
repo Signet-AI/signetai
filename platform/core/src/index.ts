@@ -214,13 +214,16 @@ export type { CredentialKind, CredentialSpan } from "./credential-detection";
 export {
 	LOOPBACK_HOST,
 	NETWORK_MODES,
+	isLoopbackBind,
+	isTailnetAddress,
 	normalizeLoopbackHost,
 	normalizeNetworkMode,
 	networkModeFromBindHost,
+	planListenAddresses,
 	readNetworkMode,
 	resolveNetworkBinding,
 } from "./network";
-export type { NetworkMode } from "./network";
+export type { ListenPlan, ListenStatus, NetworkMode } from "./network";
 export { loadConfiguredHarnesses, parseHarnessList } from "./harness-config";
 export { resolveSignetDaemonUrl } from "./daemon-url";
 export type { SignetDaemonUrlOptions } from "./daemon-url";

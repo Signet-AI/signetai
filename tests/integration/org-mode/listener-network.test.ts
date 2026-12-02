@@ -1,7 +1,55 @@
 import { expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
+import { isTailnetAddress } from "../../../platform/core/src/network";
 import { OrgDaemon } from "./daemon";
+
+function lanAddress(): string | undefined {
+	return Object.values(networkInterfaces())
+		.flatMap((entries) => entries ?? [])
+		.find((entry) => !entry.internal && entry.family === "IPv4" && !isTailnetAddress(entry.address))?.address;
+}
+
+async function reachable(url: string): Promise<boolean> {
+	try {
+		const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
+		await response.text();
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+test("health reports the loopback listener it actually bound", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const health = await (await fetch(`${daemon.origin}/health`)).json();
+		expect(health.binding).toEqual({ addresses: ["127.0.0.1"], status: "loopback", reason: null });
+	} finally {
+		await daemon.dispose();
+	}
+}, 30_000);
+
+test("team-mode tailscale never listens on the wildcard or a LAN address", async () => {
+	const lan = lanAddress();
+	expect(lan).toBeString();
+	const daemon = await OrgDaemon.create(async (host) => {
+		delete host.env.SIGNET_BIND;
+		const path = join(host.workspace, "agent.yaml");
+		await writeFile(path, `${await readFile(path, "utf8")}network:\n  mode: tailscale\n`);
+	});
+	try {
+		const health = await (await fetch(`${daemon.origin}/health`)).json();
+		expect(health.binding.addresses).not.toContain("0.0.0.0");
+		expect(health.binding.addresses[0]).toBe("127.0.0.1");
+		expect(["tailnet", "unavailable"]).toContain(health.binding.status);
+		for (const address of health.binding.addresses.slice(1)) expect(isTailnetAddress(address)).toBe(true);
+		expect(await reachable(`http://${lan}:${daemon.port}/health/live`)).toBe(false);
+	} finally {
+		await daemon.dispose();
+	}
+}, 30_000);
 
 test("daemon listener separates trusted forwarded clients and honors HTTPS origin", async () => {
 	const daemon = await OrgDaemon.create(async (host) => {

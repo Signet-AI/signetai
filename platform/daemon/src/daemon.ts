@@ -53,6 +53,7 @@ import {
 	stopOrganizationRuntime,
 } from "./auth/organization-runtime";
 import { bindWithRetry } from "./bind-with-retry";
+import { internalSelfHost, planDaemonListen } from "./listen-plan";
 import {
 	migrateConfig,
 	migrateEmbeddingBaseUrl,
@@ -271,12 +272,13 @@ import {
 	authConfig,
 	authSecret,
 	BIND_HOST,
+	BIND_OVERRIDE,
 	bindAbort,
+	CONFIGURED_NETWORK_MODE,
 	CURRENT_VERSION,
 	DAEMON_DIR,
 	DAEMON_RUNTIME,
 	HOST,
-	INTERNAL_SELF_HOST,
 	invalidateDiagnosticsCache,
 	LOG_DIR,
 	MEMORY_DB,
@@ -367,7 +369,7 @@ import { MigrationControlBoundary } from "./workspace-writer-barrier";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-let httpServer: Server | null = null;
+const httpServers: Server[] = [];
 let localEndpoint: Awaited<ReturnType<typeof bindLocalEndpoint>> | null = null;
 let dbOwnerClient: DbOwnerClient | null = null;
 let dbOwnerMaintenanceHandle: DbOwnerMaintenance | null = null;
@@ -1325,7 +1327,7 @@ async function ingestMemoryMarkdown(filePath: string): Promise<number> {
 		}
 
 		try {
-			const response = await fetchInternal(`http://${INTERNAL_SELF_HOST}:${PORT}/api/memory/remember`, {
+			const response = await fetchInternal(`http://${internalSelfHost()}:${PORT}/api/memory/remember`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
@@ -1933,7 +1935,7 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 							inferenceAvailable: async (agentId) =>
 								(await router.explain({ agentId, operation: "memory_extraction" })).ok,
 							acpxMcp: {
-								daemonUrl: `http://${INTERNAL_SELF_HOST}:${PORT}`,
+								daemonUrl: `http://${internalSelfHost()}:${PORT}`,
 								authorizationTokenForAgent: (agentId) =>
 									authSecret
 										? createToken(
@@ -2145,10 +2147,9 @@ async function cleanup() {
 		await localEndpoint.close();
 		localEndpoint = null;
 	}
-	if (httpServer) {
-		if (await closeSignetHttpServer(httpServer)) logger.warn("daemon", "HTTP server drain timed out, forcing close");
-		httpServer = null;
-	}
+	const closing = httpServers.splice(0);
+	if ((await Promise.all(closing.map((server) => closeSignetHttpServer(server)))).some(Boolean))
+		logger.warn("daemon", "HTTP server drain timed out, forcing close");
 	await stopAuthObservations();
 	if (authConfig.mode === "team") {
 		try {
@@ -2557,26 +2558,36 @@ async function main() {
 			answers ? 200 : 503,
 		);
 	});
-	const bindingInfo = await new Promise<{ address: string; port: number }>((resolve, reject) => {
-		bindWithRetry({
-			port: PORT,
-			hostname: BIND_HOST,
-			signal: bindAbort.signal,
-			maxDelayMs: BIND_MAX_DELAY_MS,
-			baseDelayMs: BIND_RETRY_BASE_MS,
-			createServer: () =>
-				createSignetHttpServer({
-					fetch: (request, env) => (bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env)),
-					hostname: BIND_HOST,
-					createServer: nodeCreateServer,
+	const listen = planDaemonListen(CONFIGURED_NETWORK_MODE, BIND_OVERRIDE, authConfig.mode);
+	if (listen.status === "loopback" || listen.status === "tailnet")
+		logger.info("daemon", "Listen addresses planned", { ...listen });
+	else logger.warn("daemon", "Listen addresses planned", { ...listen });
+	const bindings = await Promise.all(
+		listen.addresses.map(
+			(address) =>
+				new Promise<{ address: string; port: number }>((resolve, reject) => {
+					bindWithRetry({
+						port: PORT,
+						hostname: address,
+						signal: bindAbort.signal,
+						maxDelayMs: BIND_MAX_DELAY_MS,
+						baseDelayMs: BIND_RETRY_BASE_MS,
+						createServer: () =>
+							createSignetHttpServer({
+								fetch: (request, env) =>
+									bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env),
+								hostname: address,
+								createServer: nodeCreateServer,
+							}),
+						onBound: (server) => {
+							httpServers.push(server);
+						},
+						onListening: resolve,
+						onFatalError: reject,
+					});
 				}),
-			onBound: (server) => {
-				httpServer = server;
-			},
-			onListening: resolve,
-			onFatalError: reject,
-		});
-	});
+		),
+	);
 	const retainedMigrationBackupPath = pendingMigrationBackupPath(MEMORY_DB);
 	let retainedMigrationCorrupt = false;
 	let retainedMigrationStatus: string | null = null;
@@ -2973,7 +2984,6 @@ async function main() {
 					...process.env,
 					SIGNET_PORT: String(PORT),
 					SIGNET_HOST: HOST,
-					SIGNET_BIND: BIND_HOST,
 					SIGNET_PATH: AGENTS_DIR,
 					SIGNET_DAEMON_ENTRYPOINT: "1",
 				},
@@ -3700,7 +3710,10 @@ async function main() {
 	}
 
 	bootstrapComplete = true;
-	onListening(bindingInfo);
+	const [primary, ...secondary] = bindings;
+	if (!primary) throw new Error("Daemon has no listen address");
+	for (const binding of secondary) logger.info("daemon", "Server listening", binding);
+	onListening(primary);
 }
 
 function isMainEntrypoint(): boolean {
