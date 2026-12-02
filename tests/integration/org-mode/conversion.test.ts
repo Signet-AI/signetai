@@ -128,6 +128,13 @@ test("a personal workspace converts in place: private by default, harnesses keep
 			const hidden = await request(daemon.origin, "/api/memories?limit=100&agent_id=default", outsider);
 			const absent = await request(daemon.origin, "/api/memories?limit=100&agent_id=missing-agent", outsider);
 			expect(hidden.status).toBe(absent.status);
+			expect(hidden.body).toEqual(absent.body);
+			for (const agent of ["default", "research", "scratchpad"]) {
+				const byId = await request(daemon.origin, `/api/agents/${agent}`, outsider);
+				const missing = await request(daemon.origin, "/api/agents/missing-agent", outsider);
+				expect(byId.status).toBe(404);
+				expect(byId.body).toEqual(missing.body);
+			}
 			for (const path of ["/api/memories?limit=200", "/api/memory/search?q=quokka&limit=50"]) {
 				const reply = await request(daemon.origin, path, outsider);
 				for (const marker of hiddenMarkers) expect(bodyText(reply)).not.toContain(marker);
