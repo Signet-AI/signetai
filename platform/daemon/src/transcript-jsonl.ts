@@ -725,12 +725,16 @@ function hasTrailingTurns(
 	records: readonly CanonicalTranscriptRecord[],
 	input: TranscriptIdentity,
 	turns: readonly TranscriptTurn[],
+	exact: boolean,
 ): boolean {
 	const relevant = records.filter((record) => sameSession(record, input));
 	if (relevant.length < turns.length) return false;
 	const tail = relevant.slice(-turns.length);
 	return turns.every(
-		(turn, index) => tail[index]?.role === turn.role && tail[index]?.content === cleanTurnContent(turn.content),
+		(turn, index) =>
+			tail[index]?.role === turn.role &&
+			tail[index]?.content === cleanTurnContent(turn.content) &&
+			(!exact || tail[index]?.captured_at === input.capturedAt),
 	);
 }
 
@@ -971,21 +975,118 @@ export function writeCanonicalTranscriptSnapshot(
 	return withTranscriptFileLock(path, write, options);
 }
 
+export interface CanonicalTurnGap {
+	readonly marker: string;
+	readonly capturedAt: string;
+	readonly turns: readonly TranscriptTurn[];
+}
+
+async function fillGapRecords(
+	path: string,
+	input: TranscriptIdentity,
+	marker: string,
+	turns: readonly TranscriptTurn[],
+): Promise<boolean> {
+	if (!existsSync(path)) return false;
+	const tmpPath = `${path}.fill-tmp`;
+	const handle = await open(tmpPath, "w");
+	let closed = false;
+	let renamed = false;
+	let filled = 0;
+	let pending = "";
+	const emit = async (line: string): Promise<void> => {
+		pending += `${line}\n`;
+		if (pending.length < SNAPSHOT_WRITE_CHUNK_CHARS) return;
+		await handle.write(pending);
+		pending = "";
+	};
+	try {
+		const lines = createInterface({
+			input: createReadStream(path, { encoding: "utf8" }),
+			crlfDelay: Number.POSITIVE_INFINITY,
+		});
+		try {
+			for await (const line of lines) {
+				if (line.trim().length === 0) continue;
+				const record = parseRecords(line)[0];
+				const turn =
+					record && filled < turns.length && record.content === marker && sameSession(record, input)
+						? turns[filled]
+						: undefined;
+				const next = record && turn ? makeRecord({ ...input, capturedAt: record.captured_at }, turn, record.seq) : null;
+				if (record && turn && !next) throw new Error("Live turn gap cannot be filled with an empty turn");
+				if (next) filled++;
+				await emit(next ? serializeRecord(next) : line);
+			}
+		} finally {
+			lines.close();
+		}
+		if (filled === 0) return false;
+		if (filled !== turns.length) throw new Error("Live turn gap does not match the turns that fill it");
+		await handle.write(pending);
+		await handle.sync();
+		await handle.close();
+		closed = true;
+		await rename(tmpPath, path);
+		renamed = true;
+		sessionSeqIndexes.delete(path);
+		return true;
+	} finally {
+		if (!closed) await handle.close();
+		if (!renamed) await rm(tmpPath, { force: true });
+	}
+}
+
 export function appendCanonicalTranscriptTurns(
-	input: TranscriptIdentity & { readonly turns: readonly TranscriptTurn[] },
+	input: TranscriptIdentity & {
+		readonly turns: readonly TranscriptTurn[];
+		readonly exact?: boolean;
+		readonly gaps?: readonly CanonicalTurnGap[];
+		readonly gapMarker?: string;
+		readonly fillGap?: boolean;
+	},
 	options?: { readonly timeoutMs?: number; readonly lockHeld?: boolean },
 ): Promise<boolean> {
 	const turns = input.turns.filter((turn) => cleanTurnContent(turn.content).length > 0);
 	if (turns.length === 0) return Promise.resolve(false);
+	if (input.exact && !input.capturedAt) throw new Error("Exact live turn replay requires a capture time");
 	const path = canonicalTranscriptPath(input.basePath, input.harness);
 	const write = async (): Promise<boolean> => {
-		const appended = !hasTrailingTurns(readTailRecords(path, tailScanBytes(turns)), input, turns);
-		if (appended) {
+		const tail = readTailRecords(
+			path,
+			tailScanBytes([
+				...turns,
+				...(input.gaps ?? []).flatMap((gap) => gap.turns.map(() => ({ role: "user" as const, content: gap.marker }))),
+			]),
+		);
+		const session = tail.filter((record) => sameSession(record, input));
+		const marker = input.gapMarker;
+		if (marker && (input.fillGap || session.some((record) => record.content === marker))) {
+			const filled = await fillGapRecords(path, input, marker, turns);
+			await syncPath(dirname(path));
+			return filled;
+		}
+		const gaps = (input.gaps ?? []).filter(
+			(gap) =>
+				!session.some(
+					(record) =>
+						record.content === gap.marker ||
+						(record.captured_at === gap.capturedAt &&
+							gap.turns.some((turn) => cleanTurnContent(turn.content) === record.content)),
+				),
+		);
+		const appended = !hasTrailingTurns(tail, input, turns, input.exact === true);
+		if (gaps.length > 0 || appended) {
 			const entries = await loadSessionSeqIndex(path);
 			let seq = lastSessionSeq(entries, input);
-			const next = turns
-				.map((turn) => makeRecord(input, turn, ++seq))
-				.filter((record): record is CanonicalTranscriptRecord => record !== null);
+			const next = [
+				...gaps.flatMap((gap) =>
+					gap.turns.map((turn) =>
+						makeRecord({ ...input, capturedAt: gap.capturedAt }, { ...turn, content: gap.marker }, ++seq),
+					),
+				),
+				...(appended ? turns.map((turn) => makeRecord(input, turn, ++seq)) : []),
+			].filter((record): record is CanonicalTranscriptRecord => record !== null);
 			await appendIndexedRecords(path, entries, next);
 		}
 		await syncPath(path);

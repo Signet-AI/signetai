@@ -255,6 +255,13 @@ automatically, its staged transcript is kept, and `error` starts with
 `crashed_daemon`. An administrator retries it with the queue `requeue` action
 and `tables: ["capture"]`.
 
+A live prompt or Stop turn that is quarantined, or whose retries are
+exhausted, does not block later turns of its session. The transcript records
+`[signet: turn not captured (capture <id>)]` at its place, and a retried
+capture replaces that line with the turn in the same position. Queued and
+quarantined turns keep their text across restarts until they commit, an
+operator retries them, or the session is deleted.
+
 ### POST /api/hooks/session-end/uploads
 
 Declares remote session-end evidence that exceeds the 4 MiB inline capture

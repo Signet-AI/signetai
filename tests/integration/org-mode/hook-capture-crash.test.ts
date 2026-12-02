@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -291,6 +292,275 @@ test("stopping the daemon while a capture waits for its source lock is prompt an
 		await until(async () => (await job()).status === "completed", "capture after the lock is released", 60_000);
 		expect(stored()).toEqual({ status: "completed", attempts: 1, error: null });
 	} finally {
+		await daemon.dispose();
+	}
+}, 300_000);
+
+test("queued and quarantined live prompts keep their evidence across restarts and commit once in order", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("audra");
+		const dbPath = join(daemon.workspace, "data/signet.db");
+		const query = <T>(sql: string, ...args: string[]): T[] => {
+			const db = new Database(dbPath, { readonly: true });
+			try {
+				return db.query<T, string[]>(sql).all(...args);
+			} finally {
+				db.close();
+			}
+		};
+		const jsonl = join(resolveWorkspaceLayout(daemon.workspace).transcripts, "codex", "transcript.jsonl");
+		const holdCanonicalLock = async () => {
+			await mkdir(`${jsonl}.lock`, { recursive: true });
+			await writeFile(
+				join(`${jsonl}.lock`, "owner.json"),
+				JSON.stringify({ pid: process.pid, token: "held-by-test", created_at: new Date().toISOString() }),
+			);
+			return () => rm(`${jsonl}.lock`, { recursive: true, force: true });
+		};
+		const prompt = async (sessionKey: string, userMessage: string) =>
+			success(
+				await request(daemon.origin, "/api/hooks/user-prompt-submit", user.connector, "POST", {
+					agentId: user.agentId,
+					sessionKey,
+					harness: "codex",
+					userMessage,
+				}),
+				`prompt ${userMessage}`,
+			);
+		const stored = (sessionKey: string) =>
+			query<{ content: string }>("SELECT content FROM session_transcripts WHERE session_key = ?", sessionKey)[0]
+				?.content;
+		const turns = async (sessionKey: string) =>
+			(await readFile(jsonl, "utf8"))
+				.trim()
+				.split("\n")
+				.map((line) => record(JSON.parse(line)))
+				.filter((line) => line.session_key === sessionKey)
+				.map((line) => line.content);
+		const live = (marker: string) =>
+			query<{ id: string; status: string; attempts: number; raw: number | null }>(
+				"SELECT id, status, attempts, length(raw_transcript) AS raw FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%' AND instr(raw_transcript, ?) > 0",
+				marker,
+			)[0];
+
+		for (const sessionKey of ["restart-session", "quarantine-session"]) {
+			await prompt(sessionKey, `First prompt in ${sessionKey}.`);
+			await until(async () => stored(sessionKey) !== undefined, `${sessionKey} first prompt stored`, 30_000);
+		}
+
+		let releaseLock = await holdCanonicalLock();
+		await prompt("restart-session", "SECONDMARK survives a restart.");
+		await until(async () => live("SECONDMARK") !== undefined, "second prompt admitted", 10_000);
+		await daemon.stop();
+		expect(live("SECONDMARK")).toMatchObject({ status: "pending", attempts: 0 });
+		const queuedBytes = live("SECONDMARK")?.raw;
+		expect(queuedBytes).toBeGreaterThan(0);
+		await releaseLock();
+		await daemon.start();
+		await until(
+			async () => stored("restart-session")?.includes("SECONDMARK") === true,
+			"restarted prompt committed",
+			60_000,
+		);
+		expect(stored("restart-session")).toBe(
+			"User: First prompt in restart-session.\nUser: SECONDMARK survives a restart.",
+		);
+		expect(await turns("restart-session")).toEqual([
+			"First prompt in restart-session.",
+			"SECONDMARK survives a restart.",
+		]);
+		expect(live("SECONDMARK")).toBeUndefined();
+
+		releaseLock = await holdCanonicalLock();
+		await prompt("quarantine-session", "HELDMARK keeps its evidence.");
+		let crashes = 0;
+		for (let attempt = 0; crashes < 2 && attempt < 20; attempt++) {
+			if (!daemon.child) await daemon.start();
+			await until(async () => live("HELDMARK")?.status === "processing", "held prompt processing", 60_000);
+			const pid = daemon.child?.pid;
+			assert(pid);
+			process.kill(pid, "SIGKILL");
+			await daemon.stop();
+			if (live("HELDMARK")?.status === "processing") crashes++;
+		}
+		expect(crashes).toBe(2);
+		const heldBytes = live("HELDMARK")?.raw;
+		expect(heldBytes).toBeGreaterThan(0);
+		for (let boot = 0; boot < 3; boot++) {
+			await daemon.start();
+			await until(async () => live("HELDMARK")?.status === "quarantined", "held prompt quarantined", 30_000);
+			await daemon.stop();
+			expect(live("HELDMARK")).toMatchObject({ status: "quarantined", attempts: 2, raw: heldBytes });
+		}
+		await releaseLock();
+		await daemon.start();
+		const diagnostics = (credential: typeof user.session, agentId: string) =>
+			request(daemon.origin, `/api/diagnostics/transcripts?agentId=${agentId}`, credential);
+		const own = success(await diagnostics(user.session, user.agentId), "quarantine status for the agent owner");
+		expect(record(own.capture).quarantined).toBe(1);
+		const member = fixture.user("alice");
+		for (const agentId of [user.agentId, member.agentId]) {
+			const denied = await diagnostics(member.session, agentId);
+			expect(denied.status).toBe(403);
+			expect(record(denied.body).required).toBe("diagnostics");
+		}
+		expect(
+			record(success(await diagnostics(fixture.admin, user.agentId), "quarantine status for another admin").capture)
+				.quarantined,
+		).toBe(1);
+		success(
+			await request(
+				daemon.origin,
+				`/api/sessions/quarantine-session/transcript?agent_id=${user.agentId}`,
+				fixture.admin,
+			),
+			"the counted session is readable by that admin",
+		);
+		const retry = success(
+			await request(daemon.origin, "/api/org/operator/jobs", user.session, "POST", {
+				action: "queue.requeue",
+				agentId: user.agentId,
+				options: { dryRun: false, tables: ["capture"] },
+			}),
+			"operator capture retry",
+		);
+		await until(
+			async () =>
+				success(await request(daemon.origin, `/api/org/jobs/${text(retry.jobId)}`, user.session), "retry job")
+					.status === "complete",
+			"operator retry job",
+			30_000,
+		);
+		await until(
+			async () => stored("quarantine-session")?.includes("HELDMARK") === true,
+			"requeued prompt committed",
+			60_000,
+		);
+		expect(stored("quarantine-session")).toBe(
+			"User: First prompt in quarantine-session.\nUser: HELDMARK keeps its evidence.",
+		);
+		expect(await turns("quarantine-session")).toEqual([
+			"First prompt in quarantine-session.",
+			"HELDMARK keeps its evidence.",
+		]);
+	} finally {
+		await daemon.dispose();
+	}
+}, 600_000);
+
+test("a Stop killed while appending its reply is recorded once after restart", async () => {
+	const daemon = await OrgDaemon.create();
+	const path = join(resolveWorkspaceLayout(daemon.workspace).transcripts, "codex", "transcript.jsonl");
+	let writer: FileHandle | undefined;
+	let prefix = "";
+	const restore = async () => {
+		if (!writer) return;
+		const file = writer;
+		writer = undefined;
+		try {
+			await rm(path);
+			await writeFile(path, prefix);
+		} finally {
+			await file.close();
+		}
+	};
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("audra");
+		const dbPath = join(daemon.workspace, "data/signet.db");
+		const stored = () => {
+			const db = new Database(dbPath, { readonly: true });
+			try {
+				return db
+					.query<{ content: string }, [string]>("SELECT content FROM session_transcripts WHERE session_key = ?")
+					.get("killed-stop")?.content;
+			} finally {
+				db.close();
+			}
+		};
+		const intents = () => {
+			const db = new Database(dbPath, { readonly: true });
+			try {
+				return db
+					.query<{ status: string; attempts: number }, []>(
+						"SELECT status, attempts FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%'",
+					)
+					.all();
+			} finally {
+				db.close();
+			}
+		};
+		success(
+			await request(daemon.origin, "/api/hooks/user-prompt-submit", user.connector, "POST", {
+				agentId: user.agentId,
+				sessionKey: "killed-stop",
+				harness: "codex",
+				userMessage: "Question before the killed Stop.",
+			}),
+			"prompt",
+		);
+		await until(async () => stored() !== undefined, "prompt stored", 30_000);
+		success(
+			await request(daemon.origin, "/api/hooks/stop", user.connector, "POST", {
+				agentId: user.agentId,
+				sessionKey: "warmup",
+				harness: "codex",
+				lastAssistantMessage: "Warmup evidence.",
+			}),
+			"warm canonical history",
+		);
+		prefix = await readFile(path, "utf8");
+		await rm(path);
+		const fifo = Bun.spawn(["mkfifo", "-m", "600", path], { stderr: "pipe" });
+		assert.equal(await fifo.exited, 0, await new Response(fifo.stderr).text());
+		writer = await open(path, constants.O_RDWR | constants.O_NONBLOCK);
+		await writer.write(prefix);
+		const reply = `KILLEDREPLY ${"r".repeat(200_000)}`;
+		const stopped = request(daemon.origin, "/api/hooks/stop", user.connector, "POST", {
+			agentId: user.agentId,
+			sessionKey: "killed-stop",
+			harness: "codex",
+			lastAssistantMessage: reply,
+		}).catch((error: unknown) => error);
+		await until(
+			async () => {
+				try {
+					const owner = record(JSON.parse(await readFile(join(`${path}.lock`, "owner.json"), "utf8")));
+					return owner.pid === daemon.child?.pid;
+				} catch (error) {
+					if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+					throw error;
+				}
+			},
+			"Stop holds the canonical transcript lock",
+			10_000,
+		);
+		await Bun.sleep(300);
+		const pid = daemon.child?.pid;
+		assert(pid);
+		process.kill(pid, "SIGKILL");
+		await daemon.stop();
+		await stopped;
+		await rm(`${path}.lock`, { recursive: true, force: true });
+		await restore();
+		await daemon.start();
+		await until(async () => stored()?.includes("KILLEDREPLY") === true, "killed Stop recovered", 60_000);
+		expect(stored()).toBe(`User: Question before the killed Stop.\nAssistant: ${reply}`);
+		const lines = (await readFile(path, "utf8"))
+			.trim()
+			.split("\n")
+			.map((line) => record(JSON.parse(line)))
+			.filter((line) => line.session_key === "killed-stop")
+			.map((line) => [line.role, line.content]);
+		expect(lines).toEqual([
+			["user", "Question before the killed Stop."],
+			["assistant", reply],
+		]);
+		expect(intents()).toEqual([]);
+	} finally {
+		await restore();
 		await daemon.dispose();
 	}
 }, 300_000);

@@ -675,7 +675,7 @@ export async function handleSessionStart(
 		if (sessionKey)
 			await waitForPendingPromptCaptures(getDbAccessor(), agentId, sessionKey, {
 				harness: req.harness,
-				project: req.project,
+				project: req.project ?? "",
 			});
 		const recoveredSessionEnd = await recoverMissingSessionEndOnClearStart(req, agentId, new Date().toISOString());
 		clearSessionStartDedupe(req);

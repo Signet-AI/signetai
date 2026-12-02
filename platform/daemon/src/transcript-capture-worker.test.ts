@@ -862,13 +862,227 @@ describe("transcript capture worker", () => {
 			);
 		});
 
-		expect(await cleanupTranscriptCaptureStorage(getDbAccessor(), dir)).toMatchObject({ clearedRows: 1 });
+		expect(await cleanupTranscriptCaptureStorage(getDbAccessor())).toMatchObject({ clearedRows: 1 });
 		expect(
 			getDbAccessor().withReadDb((db) =>
 				db.prepare("SELECT transcript, raw_transcript FROM transcript_capture_jobs WHERE id = ?").get(id),
 			),
 		).toEqual({ transcript: "", raw_transcript: null });
 	});
+
+	it("boot keeps queued and quarantined prompt payloads until each turn commits", async () => {
+		const { DEFAULT_RETENTION, runRetentionSweepOnce } = await import("./pipeline/retention-worker");
+		for (const sessionKey of ["kept", "kept-quarantined"]) {
+			expect(await prompt(sessionKey, `First prompt in ${sessionKey}.`)).toBeTruthy();
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		}
+		const queued = await prompt("kept", "Second prompt survives restart.");
+		const held = await prompt("kept-quarantined", "Quarantined prompt keeps its evidence.");
+		if (!queued || !held) throw new Error("Prompt evidence was not admitted");
+		for (let crash = 0; crash < 2; crash++) {
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
+				).run(held);
+				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
+			});
+		}
+		const payload = (id: string) =>
+			getDbAccessor().withReadDb((db) =>
+				db
+					.prepare("SELECT status, transcript, raw_transcript AS raw FROM transcript_capture_jobs WHERE id = ?")
+					.get(id),
+			) as { status: string; transcript: string; raw: string | null };
+		const before = { queued: payload(queued), held: payload(held) };
+		expect(before.queued.status).toBe("pending");
+		expect(before.held.status).toBe("quarantined");
+		expect(before.queued.raw).toContain("Second prompt survives restart.");
+		expect(before.held.raw).toContain("Quarantined prompt keeps its evidence.");
+		for (let boot = 0; boot < 3; boot++) {
+			await closeDbAccessor();
+			initDbAccessor(join(dir, "memory/memories.db"));
+			reportStartupGrace(60_000);
+			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+			await worker.stop();
+			resetPressureState();
+			expect({ queued: payload(queued), held: payload(held) }).toEqual(before);
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare("UPDATE transcript_capture_jobs SET updated_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").run(held);
+			});
+			await runRetentionSweepOnce(getDbAccessor(), {
+				...DEFAULT_RETENTION,
+				completedJobRetentionMs: 0,
+				deadJobRetentionMs: 0,
+			});
+			expect(payload(held)).toMatchObject({ status: "quarantined", raw: before.held.raw });
+		}
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(storedTranscript("kept")).toEqual({
+			content: "User: First prompt in kept.\nUser: Second prompt survives restart.",
+		});
+		expect(promptThenReply("kept")).toEqual([
+			["user", "First prompt in kept."],
+			["user", "Second prompt survives restart."],
+		]);
+		const requeued = getDbAccessor().withWriteTx((db) =>
+			requeueDeadJobsInTx(
+				db,
+				{ reason: "test", actor: "operator", actorType: "operator" },
+				{ tables: ["capture"], ids: [held] },
+			),
+		);
+		expect(requeued).toMatchObject({ capturesAffected: 1 });
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(storedTranscript("kept-quarantined")).toEqual({
+			content: "User: First prompt in kept-quarantined.\nUser: Quarantined prompt keeps its evidence.",
+		});
+		expect(promptThenReply("kept-quarantined")).toEqual([
+			["user", "First prompt in kept-quarantined."],
+			["user", "Quarantined prompt keeps its evidence."],
+		]);
+	}, 30_000);
+
+	it("records two identical prompts in a row as two turns and replays a failed commit once", async () => {
+		expect(await prompt("repeat", "continue")).toBeTruthy();
+		expect(await prompt("repeat", "continue")).toBeTruthy();
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const original = owner.submit.bind(owner);
+		let failed = 0;
+		const submit = spyOn(owner, "submit").mockImplementation(
+			(request: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
+				if (
+					failed === 0 &&
+					request.kind === "transcript_capture_transition" &&
+					request.input.action === "commit-turn"
+				) {
+					failed++;
+					throw new Error("commit failed after the JSONL append");
+				}
+				return original(request, options);
+			},
+		);
+		try {
+			await expect(runTranscriptCaptureOnce(getDbAccessor(), dir)).rejects.toThrow("commit failed");
+		} finally {
+			submit.mockRestore();
+		}
+		for (let run = 0; run < 3; run++) await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		expect(storedTranscript("repeat")).toEqual({ content: "User: continue\nUser: continue" });
+		expect(promptThenReply("repeat")).toEqual([
+			["user", "continue"],
+			["user", "continue"],
+		]);
+	});
+
+	it("a stop that dies after its JSONL append is recovered into the session store exactly once", async () => {
+		expect(await prompt("assistant-crash", "Question before the crash.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const original = owner.submit.bind(owner);
+		let killed = false;
+		const submit = spyOn(owner, "submit").mockImplementation(
+			(request: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
+				if (
+					request.kind === "transcript_capture_transition" &&
+					(request.input.action === "append-turn" || request.input.action === "commit-turn")
+				)
+					killed = true;
+				if (killed) throw new Error("daemon killed after the JSONL append");
+				return original(request, options);
+			},
+		);
+		try {
+			await expect(reply("assistant-crash")).rejects.toThrow("daemon killed");
+		} finally {
+			submit.mockRestore();
+		}
+		expect(promptThenReply("assistant-crash")).toEqual([
+			["user", "Question before the crash."],
+			["assistant", "Reply in assistant-crash."],
+		]);
+		await closeDbAccessor();
+		initDbAccessor(join(dir, "memory/memories.db"));
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			const expected = "User: Question before the crash.\nAssistant: Reply in assistant-crash.";
+			expect(await waitFor(() => storedTranscript("assistant-crash")?.content === expected, 3_000)).toBe(true);
+		} finally {
+			await worker.stop();
+		}
+		expect(promptThenReply("assistant-crash")).toEqual([
+			["user", "Question before the crash."],
+			["assistant", "Reply in assistant-crash."],
+		]);
+		const intents = getDbAccessor().withReadDb((db) =>
+			db
+				.prepare("SELECT COUNT(*) AS rows FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%'")
+				.get(),
+		) as { rows: number } | null;
+		expect(intents).toEqual({ rows: 0 });
+	}, 20_000);
+
+	it("a quarantined prompt releases its session barrier and keeps its place for an operator retry", async () => {
+		expect(await prompt("held-turn", "Opening question.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const held = await prompt("held-turn", "HELD question.");
+		if (!held) throw new Error("Prompt evidence was not admitted");
+		for (let crash = 0; crash < 2; crash++) {
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
+				).run(held);
+				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
+			});
+		}
+		expect(liveJob(held)?.status).toBe("quarantined");
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			const started = performance.now();
+			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "held-turn");
+			expect(performance.now() - started).toBeLessThan(1_000);
+			await reply("held-turn");
+			expect(await prompt("held-turn", "Later question.")).toBeTruthy();
+			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "held-turn");
+			const gap = `[signet: turn not captured (capture ${held})]`;
+			expect(storedTranscript("held-turn")).toEqual({
+				content: `User: Opening question.\nUser: ${gap}\nAssistant: Reply in held-turn.\nUser: Later question.`,
+			});
+			expect(promptThenReply("held-turn")).toEqual([
+				["user", "Opening question."],
+				["user", gap],
+				["assistant", "Reply in held-turn."],
+				["user", "Later question."],
+			]);
+			const requeued = getDbAccessor().withWriteTx((db) =>
+				requeueDeadJobsInTx(
+					db,
+					{ reason: "test", actor: "operator", actorType: "operator" },
+					{ tables: ["capture"], ids: [held] },
+				),
+			);
+			expect(requeued).toMatchObject({ capturesAffected: 1 });
+			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "held-turn");
+			expect(await waitFor(() => liveJob(held) === null, 5_000)).toBe(true);
+			expect(storedTranscript("held-turn")).toEqual({
+				content: "User: Opening question.\nUser: HELD question.\nAssistant: Reply in held-turn.\nUser: Later question.",
+			});
+			expect(promptThenReply("held-turn")).toEqual([
+				["user", "Opening question."],
+				["user", "HELD question."],
+				["assistant", "Reply in held-turn."],
+				["user", "Later question."],
+			]);
+			const seqs = readFileSync(join(dir, "memory/codex/transcripts/transcript.jsonl"), "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line))
+				.filter((record) => record.session_key === "held-turn")
+				.map((record) => record.seq);
+			expect(seqs).toEqual([1, 2, 3, 4]);
+		} finally {
+			await worker.stop();
+		}
+	}, 20_000);
 
 	it("writes canonical JSONL and indexed database evidence without normal Markdown copies", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
@@ -1334,6 +1548,45 @@ describe("transcript capture worker", () => {
 			db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get("poison"),
 		) as { content: string };
 		expect(stored.content).toContain("later turn");
+	});
+
+	it("counts and requeues quarantined captures only in sessions the reader can see", async () => {
+		const { countQuarantinedTranscriptCaptures } = await import("./transcript-capture-worker");
+		expect(await prompt("scoped-quarantine", "Stored opening turn.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const stored = await prompt("scoped-quarantine", "Quarantined in a stored session.");
+		const fresh = await prompt("scoped-fresh", "Quarantined before any stored turn.");
+		if (!stored || !fresh) throw new Error("Prompt evidence was not admitted");
+		const label = getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE transcript_capture_jobs SET status = 'quarantined' WHERE id IN (?, ?)").run(stored, fresh);
+			const created = db
+				.prepare("INSERT INTO compartments(key, created_at) VALUES ('scoped-quarantine', '2026-01-01') RETURNING id")
+				.get() as { id: number };
+			db.prepare("UPDATE session_transcripts SET compartment_id = ? WHERE session_key = 'scoped-quarantine'").run(
+				created.id,
+			);
+			return created.id;
+		});
+		const scope = (compartments: "all" | number[], projects: string[] | null) =>
+			({ reach: { kind: "own", agentId: "agent-a" }, projects, compartments }) as const;
+		const ctx = { reason: "test", actor: "operator", actorType: "operator" as const };
+		const visible = async (readScope: ReturnType<typeof scope>) => ({
+			count: await countQuarantinedTranscriptCaptures(getDbAccessor(), "agent-a", readScope),
+			preview: getDbAccessor().withWriteTx((db) =>
+				requeueDeadJobsInTx(db, ctx, { tables: ["capture"], dryRun: true, readScope }),
+			).totalMatching,
+		});
+		expect(await visible(scope("all", null))).toEqual({ count: 2, preview: 2 });
+		expect(await visible(scope("all", ["/elsewhere"]))).toEqual({ count: 0, preview: 0 });
+		expect(await visible(scope([label], null))).toEqual({ count: 1, preview: 1 });
+		expect(await visible(scope([label + 1], null))).toEqual({ count: 0, preview: 0 });
+		expect(
+			await countQuarantinedTranscriptCaptures(getDbAccessor(), "agent-a", {
+				reach: { kind: "own", agentId: "agent-b" },
+				projects: null,
+				compartments: "all",
+			}),
+		).toBe(0);
 	});
 
 	it("a clean completion resets the consecutive crash count", async () => {

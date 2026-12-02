@@ -1746,6 +1746,67 @@ describe("direct transcript regressions", () => {
 		}
 	});
 
+	test.serial(
+		"clear waits only for the session it completes, not a stalled prompt elsewhere in the project",
+		async () => {
+			createMemoryDb([]);
+			const author = { userId: null, credential: "local" } as const;
+			const project = "/home/user/clear-scope";
+			const open = async (sessionKey: string) => {
+				await handleUserPromptSubmit({
+					author,
+					harness: "claude-code",
+					sessionKey,
+					project,
+					userPrompt: `Open ${sessionKey}.`,
+				});
+				await waitForPendingPromptCaptures(getDbAccessor(), "default", sessionKey);
+				await new Promise<void>((resolve) => setTimeout(resolve, 5));
+			};
+			await open("clear-scope-a");
+			const { enqueueLivePromptCapture } = await import("./transcript-capture");
+			const stalled = await enqueueLivePromptCapture({
+				author,
+				basePath: TEST_DIR,
+				agentId: "default",
+				harness: "claude-code",
+				sessionKey: "clear-scope-a",
+				project,
+				userMessage: "Stalled prompt in another session.",
+			});
+			if (!stalled) throw new Error("Prompt evidence was not admitted");
+			getSyncDbAccessor().withWriteTx((db) => {
+				db.prepare("UPDATE transcript_capture_jobs SET status = 'processing', attempts = 1 WHERE id = ?").run(stalled);
+			});
+			await new Promise<void>((resolve) => setTimeout(resolve, 5));
+			await open("clear-scope-b");
+			const started = performance.now();
+			await handleSessionStart({
+				author,
+				harness: "claude-code",
+				sessionKey: "clear-scope-c",
+				project,
+				source: "clear",
+			});
+			expect(performance.now() - started).toBeLessThan(1_500);
+			const db = openTestDb();
+			try {
+				const completed = db
+					.prepare("SELECT session_key, completed_at IS NOT NULL AS done FROM session_transcripts ORDER BY session_key")
+					.all();
+				expect(completed).toEqual([
+					{ session_key: "clear-scope-a", done: 0 },
+					{ session_key: "clear-scope-b", done: 1 },
+				]);
+			} finally {
+				db.close();
+				getSyncDbAccessor().withWriteTx((write) => {
+					write.prepare("DELETE FROM transcript_capture_jobs WHERE id = ?").run(stalled);
+				});
+			}
+		},
+	);
+
 	test.serial("predictive context honors shared visibility from completed transcripts", async () => {
 		const project = "/tmp/shared-prediction";
 		createMemoryDb([

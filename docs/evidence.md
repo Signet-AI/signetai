@@ -130,11 +130,25 @@ A capture attempt stopped by our own stop signal releases its lease back to `pen
 
 A row still `processing` at boot had no clean release, so the daemon was killed or crashed while it ran. Recovery charges that attempt and records the consecutive crash count in `error` as `crashed_daemon (n/2)`. The count lives in `error` rather than a column to avoid a migration. Leases, clean releases and new source generations preserve the marker; a completion or a real failure overwrites it. The second consecutive crash, or a crash on the last allowed attempt, sets `quarantined`. Never retry a quarantined row automatically: without the bound, a capture that kills the daemon crash-loops it for every harness. `quarantined` is outside every lease, upload settlement and retention path, so its staged evidence stays until an operator requeues it (`requeue` with the `capture` table) or the session is deleted. Enqueuing a new generation of the same source leaves the row quarantined. The boot path cannot tell the OOM killer from an operator `kill -9`, so both count.
 
-Owner: `platform/daemon/src/transcript-capture-owner.ts` (recovery, quarantine, requeue), `platform/daemon/src/transcript-capture-worker.ts` (lease and release).
+A capture row's `transcript` and `raw_transcript` are the only durable copy of a live turn until it commits, and of any inline snapshot until it completes. Boot cleanup therefore clears payloads of `completed` rows only. Retention purges `completed` and `dead` rows after their windows and never touches `pending`, `processing`, `failed` or `quarantined` rows; deleting a session removes its rows with the rest of its evidence.
+
+Owner: `platform/daemon/src/transcript-capture-owner.ts` (recovery, quarantine, requeue, cleanup), `platform/daemon/src/transcript-capture-worker.ts` (lease and release).
+
+## Live turns commit in capture order; a stuck turn leaves a gap
+
+Every live turn is a `live-turns:` capture row before its JSONL append. A prompt is enqueued by the prompt hook and committed by the worker. A Stop records its intent under the canonical lock (`open-turn`, a row that is already `processing` with no attempt charged), appends, and commits in the same request. Both commit through `commit-turn`, which writes the session transcript, deletes the row and marks the live index in one transaction. A crash between the JSONL append and that transaction leaves the row `processing`, so boot recovery turns it into a retry; a Stop that fails without crashing abandons its intent (`abandon-turn`) and returns the error, so the harness retry stays the only replay.
+
+The worker leases a live turn only when no earlier row of the same session can still make progress (`processing`, or `pending`/`failed` with attempts left), so a session's turns commit in creation order. Rows that cannot make progress (`quarantined`, `dead`, `failed` with no attempts left) do not hold later turns. The next commit in the session writes a durable gap at the stuck turn's position instead: one JSONL record per turn of the stuck row, with its role, its capture time and the content `[signet: turn not captured (capture <id>)]`, and the same lines in the session transcript. When an operator requeues a quarantined row, its commit fills that position: the JSONL records are rewritten in place with the real turns and the same `seq`, and the session-transcript lines are replaced. A `dead` row is not requeued, so its gap stays.
+
+The session barrier counts only rows that can still make progress, in exactly the sessions the caller names. A Stop waits for its own session and ignores the intent its own request is writing. A clear boundary waits for its new session and for the one session it is about to complete: the stored or queued session with the most recent activity in that harness and project. It never waits for other sessions.
+
+Replay dedupe: a prompt row replays only when the session's trailing JSONL records carry its own capture time, which the capture owner keeps distinct within a session, so two identical prompts in a row are two turns. A Stop keeps content dedupe, because the harness may resend the same reply. Both look only at the last 256 KiB of the shared harness JSONL; a replay after more than that much other traffic appends the turn again. Gap fills scan the whole file.
+
+Owner: `platform/daemon/src/transcript-capture-owner.ts` (`open-turn`, `plan-turn`, `commit-turn`, `abandon-turn`, `session-pending`), `platform/daemon/src/session-transcript-lifecycle.ts` (`commitLiveTurns`), `platform/daemon/src/transcript-jsonl.ts` (gap records and fills), `platform/daemon/src/transcript-capture-worker.ts` (per-session lease order).
 
 ## Live sessions are indexed when they go idle, not per prompt
 
-A live prompt job commits its turn in one owner transaction (`commit-turn`): the session transcript append, the deletion of the job row, and an upsert of the session's live-index row. A Stop's assistant append (`append-turn`) upserts the same row in its transaction. The session barrier counts only unfinished `live-turns:` rows, so a Stop, a session-end assistant append and a clear boundary wait for the prompt turn's commit and never for an index.
+A live turn's `commit-turn` transaction upserts the session's live-index row. The session barrier counts only unfinished `live-turns:` rows, so a Stop, a session-end assistant append and a clear boundary wait for the prompt turn's commit and never for an index.
 
 The live-index row (`source_identity = 'live-index:<sessionKey>'`, one per agent and session) is the durable record that the stored transcript has turns the search index does not. The capture worker leases it only after the session has been quiet for `LIVE_INDEX_IDLE_MS` after an assistant reply, `LIVE_INDEX_UNANSWERED_MS` after a prompt without one, or `LIVE_INDEX_MAX_WAIT_MS` after its first unindexed turn, and then indexes the stored transcript once for all the turns it covers. Because the row is durable, a restart or crash re-leases it; leases, crash counting, quarantine and operator requeue are the capture jobs' own.
 
@@ -142,7 +156,7 @@ Trap: a turn can commit while the row is being indexed, after the index read the
 
 Trap: a session-end capture indexes the session from its own snapshot. A live-index pass that ran after it would replace that artifact with the stored live transcript and drop its end time, which per-prompt indexing never did because prompt jobs were always older. Completing a capture that indexed the session deletes the live-index row when its last turn predates that capture's lease.
 
-Owner: `platform/daemon/src/transcript-capture-owner.ts` (`commit-turn`, `append-turn`, `session-pending`, `complete`), `platform/daemon/src/transcript-capture-worker.ts` (lease eligibility and wake-up).
+Owner: `platform/daemon/src/transcript-capture-owner.ts` (`commit-turn`, `session-pending`, `complete`), `platform/daemon/src/transcript-capture-worker.ts` (lease eligibility and wake-up).
 
 ## Live turns pass one admission, under the canonical lock
 

@@ -367,7 +367,17 @@ export function registerPipelineRoutes(app: Hono): void {
 		return requirePermission("diagnostics", authConfig)(c, next);
 	});
 	app.get("/api/diagnostics/transcripts", async (c) => {
-		if (c.get("organization")) return c.json(scopedTotalsUnavailable);
+		if (c.get("organization")) {
+			const scoped = await resolveScopedDreamRead(c);
+			if ("error" in scoped) return c.json({ error: scoped.error }, scoped.status);
+			return c.json({
+				...scopedTotalsUnavailable,
+				agentId: scoped.agentId,
+				capture: {
+					quarantined: await countQuarantinedTranscriptCaptures(getDbAccessor(), scoped.agentId, scoped.readScope),
+				},
+			});
+		}
 		const requestedAgentId = c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id");
 		const scopedAgent = resolveScopedAgentId(c, requestedAgentId, resolveDaemonAgentId());
 		if (scopedAgent.error) {

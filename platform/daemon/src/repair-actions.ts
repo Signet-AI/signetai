@@ -3010,6 +3010,7 @@ function quarantinedCaptureFilter(
 				? new Date(Date.now() - options.olderThanMs).toISOString()
 				: undefined,
 		errorPattern: options.errorPattern,
+		readScope: options.readScope,
 	};
 }
 

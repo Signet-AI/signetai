@@ -1,17 +1,22 @@
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
-import { existsSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor, WriteDb } from "./db-accessor";
+import type { ReadScope } from "./read-scope";
 import { runWriteTxAsync } from "./db-accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "./db-owner-client";
 import { dbOwnerEnqueueTranscriptCapture, dbOwnerCaptureTransition, getDbOwnerForAccessor } from "./db-owner-runtime";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-transcript-uploads";
 export { TranscriptCaptureBacklogFullError } from "./transcript-capture-owner";
-import { CRASH_MARKER_SQL, LIVE_INDEX_IDENTITY_PREFIX, LIVE_INDEX_RANGE_SQL } from "./transcript-capture-owner";
+import {
+	CRASH_MARKER_SQL,
+	LIVE_INDEX_IDENTITY_PREFIX,
+	LIVE_INDEX_RANGE_SQL,
+	LIVE_TURNS_RANGE_SQL,
+} from "./transcript-capture-owner";
 import { logger } from "./logger";
 import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import { isNoiseSession } from "./session-noise";
@@ -340,6 +345,16 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 				 FROM transcript_capture_jobs
 				 WHERE status IN ('pending', 'failed') AND attempts < max_attempts
 				   AND id NOT IN (SELECT value FROM json_each(?))
+				   AND NOT (${LIVE_TURNS_RANGE_SQL} AND EXISTS (
+				     SELECT 1 FROM transcript_capture_jobs earlier
+				     WHERE earlier.agent_id = transcript_capture_jobs.agent_id
+				       AND earlier.session_key IS transcript_capture_jobs.session_key
+				       AND earlier.source_identity >= 'live-turns:' AND earlier.source_identity < 'live-turns;'
+				       AND earlier.id <> transcript_capture_jobs.id
+				       AND (earlier.created_at < transcript_capture_jobs.created_at
+				         OR (earlier.created_at = transcript_capture_jobs.created_at AND earlier.id < transcript_capture_jobs.id))
+				       AND (earlier.status = 'processing'
+				         OR (earlier.status IN ('pending', 'failed') AND earlier.attempts < earlier.max_attempts))))
 				 ORDER BY defer_ms ASC, created_at ASC
 				 LIMIT 1`,
 			)
@@ -568,6 +583,7 @@ async function processTranscriptCaptureJob(
 				capturedAt: job.capturedAt,
 				sourceFormat: "live",
 				turns: capture.turns,
+				exact: capture.turns.some((turn) => turn.role === "user"),
 				projection: { author: capture.author, transcript: job.transcript, commit: captureGeneration(job) },
 			},
 		});
@@ -704,49 +720,13 @@ async function markFailed(dbAccessor: DbAccessor, job: TranscriptCaptureJobRow, 
 
 export async function cleanupTranscriptCaptureStorage(
 	dbAccessor: DbAccessor,
-	basePath: string,
-): Promise<{ readonly clearedRows: number; readonly retainedBytes: number }> {
-	const rows = await dbAccessor.withReadDbAsync(
-		async (db) =>
-			db
-				.prepare(
-					`SELECT id, transcript_path, agent_id, session_key,
-						length(CAST(transcript AS BLOB)) + length(CAST(COALESCE(raw_transcript, '') AS BLOB)) AS bytes,
-						EXISTS (
-							SELECT 1 FROM session_transcripts st
-							WHERE st.agent_id = transcript_capture_jobs.agent_id
-							  AND st.session_key = transcript_capture_jobs.session_key
-						) AS has_session_source
-					 FROM transcript_capture_jobs
-					 WHERE length(CAST(transcript AS BLOB)) + length(CAST(COALESCE(raw_transcript, '') AS BLOB)) > 0`,
-				)
-				.all() as Array<{
-				id: string;
-				transcript_path: string | null;
-				agent_id: string;
-				session_key: string | null;
-				bytes: number;
-				has_session_source: number;
-			}>,
-		{ siteToken: "db:transcript.capture.cleanup" },
-	);
-	const clearIds = rows
-		.filter((row) => {
-			const path = row.transcript_path;
-			return Boolean(row.has_session_source) || Boolean(path && (existsSync(path) || existsSync(join(basePath, path))));
-		})
-		.map((row) => row.id);
-	if (clearIds.length > 0) {
-		await runWriteTxAsync(dbAccessor, (db) => {
-			const clear = db.prepare(
-				"UPDATE transcript_capture_jobs SET transcript = '', raw_transcript = NULL, updated_at = ? WHERE id = ?",
-			);
-			for (const id of clearIds) clear.run(nowIso(), id);
-		});
-	}
+): Promise<{ readonly clearedRows: number }> {
 	return {
-		clearedRows: clearIds.length,
-		retainedBytes: rows.filter((row) => !clearIds.includes(row.id)).reduce((sum, row) => sum + row.bytes, 0),
+		clearedRows: await dbOwnerCaptureTransition(
+			await getDbOwnerForAccessor(dbAccessor),
+			{ action: "cleanup", at: nowIso() },
+			{ operation: "transcript-capture.cleanup" },
+		),
 	};
 }
 
@@ -844,7 +824,7 @@ export async function waitForPendingPromptCaptures(
 	accessor: DbAccessor,
 	agentId: string,
 	sessionKey: string,
-	clear?: { readonly harness: string; readonly project?: string },
+	clear?: { readonly harness: string; readonly project: string },
 ): Promise<void> {
 	const waitUntil = Date.now() + SESSION_BARRIER_MS - SESSION_BARRIER_FINAL_CHECK_MS;
 	const owner = await getDbOwnerForAccessor(accessor);
@@ -914,12 +894,11 @@ export async function startTranscriptCaptureWorker(
 		{ action: "recover", at: nowIso() },
 		{ operation: "transcript-capture.recover" },
 	);
-	const cleanup = await cleanupTranscriptCaptureStorage(dbAccessor, basePath);
+	const cleanup = await cleanupTranscriptCaptureStorage(dbAccessor);
 	const auditCleanup = await pruneTranscriptAudit(basePath);
 	if (cleanup.clearedRows > 0 || auditCleanup.removedFiles > 0) {
 		logger.info("transcripts", "Transcript capture storage cleanup completed", {
 			clearedRows: cleanup.clearedRows,
-			retainedBytes: cleanup.retainedBytes,
 			auditFilesRemoved: auditCleanup.removedFiles,
 			auditBytesRemoved: auditCleanup.removedBytes,
 		});
@@ -1078,10 +1057,11 @@ export async function getTranscriptCaptureStatus(
 export async function countQuarantinedTranscriptCaptures(
 	dbAccessor: DbAccessor,
 	agentId?: string | null,
+	readScope?: ReadScope,
 ): Promise<number> {
 	return await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
-		{ action: "quarantined", agentId: agentId ?? null },
+		{ action: "quarantined", agentId: agentId ?? null, readScope },
 		{ operation: "transcript-capture.quarantined", deadlineMs: 2_000 },
 	);
 }
