@@ -30,6 +30,7 @@ import { loadMemoryConfigFromText } from "./memory-config";
 import { readRemoteHostFeaturesFile, replaceRemoteHostFeaturesFile } from "./operator-settings";
 import { applyOrganizationMode, type OrganizationMode } from "./organization-mode-transition";
 import { publishRuntimeConfigFile, readRuntimeConfigFile } from "./runtime-config-file";
+import { createConversionSnapshot } from "./workspace-snapshot";
 import {
 	abandonPreparedConversion,
 	advanceConversion,
@@ -71,13 +72,17 @@ export const harnessBindingSchema = z
 		agentId: z.string().min(1).max(200),
 	})
 	.strict();
-export const prepareSchema = z.object({ snapshot: z.string().min(1).max(4096) }).strict();
+export const prepareSchema = z
+	.object({ snapshot: z.string().min(1).max(4096).optional(), backupRoot: z.string().min(1).max(4096).optional() })
+	.strict()
+	.refine((input) => !(input.snapshot && input.backupRoot), "Pass a snapshot or a backup root, not both");
 export const commitSchema = claimSchema
 	.extend({
 		harnesses: z.array(harnessBindingSchema).max(32).default([]),
 		legacyKeys: z.enum(["assign", "revoke"]).default("assign"),
 		hostFeatures: z.array(hostFeatureSchema).max(32).default([]),
 		deviceName: z.string().trim().min(1).max(128).default("Host CLI"),
+		client: z.enum(["cli", "browser"]).default("cli"),
 	})
 	.strict();
 export const acknowledgeSchema = z
@@ -142,6 +147,7 @@ export function conversionView(job: ConversionJob, authMode: string, labeling: L
 		status: job.status,
 		phase,
 		organizationAgentId: job.progress.organizationAgentId,
+		snapshot: job.progress.snapshot,
 		labeling: { done: phase === "complete", ...(labeling ?? {}) },
 		mode: authMode,
 		modeApplied: !(
@@ -173,12 +179,20 @@ export function controlTokenMatches(job: ConversionJob, token: string | undefine
 	return Boolean(token && matchesHash(token, job.progress.controlTokenHash));
 }
 
-export async function prepareConversion(agentsDir: string, authMode: string, raw: unknown) {
+export async function prepareConversion(
+	agentsDir: string,
+	authMode: string,
+	raw: unknown,
+	options: { readonly browser?: boolean } = {},
+) {
 	const input = prepareSchema.parse(raw);
+	if (options.browser && (input.snapshot || input.backupRoot))
+		throw new IdentityError(400, "invalid_request", "The dashboard always snapshots to the default location");
 	if (authMode !== "local")
 		throw new IdentityError(409, "conversion_requires_local_mode", "Conversion starts from a local workspace");
 	const open = await readOpenConversionJob();
-	if (open && open.progress.phase !== "prepared") return { jobId: open.id, phase: open.progress.phase, resumed: true };
+	if (open && open.progress.phase !== "prepared")
+		return { jobId: open.id, phase: open.progress.phase, resumed: true, snapshot: open.progress.snapshot };
 	const organization = await readOrganization();
 	if (organization.claimed_at) throw new IdentityError(409, "org_policy", "This Signet is already an organization");
 	const inventory = await conversionInventory();
@@ -188,13 +202,16 @@ export async function prepareConversion(agentsDir: string, authMode: string, raw
 			"null_agent_rows",
 			`${inventory.nullAgentRows} rows have no agent; attribute them with an audited repair before converting`,
 		);
-	const snapshot = await verifySnapshot(agentsDir, input.snapshot);
+	const snapshot = await verifySnapshot(
+		agentsDir,
+		input.snapshot ?? (await createConversionSnapshot(agentsDir, input.backupRoot)),
+	);
 	if (open) await abandonPreparedConversion(open.id);
 	const jobId = id("job");
 	await createConversionJob(jobId, emptyProgress(snapshot), inventory);
 	const setupToken = await ensureSetupToken(agentsDir);
 	if (!setupToken) throw new IdentityError(409, "org_policy");
-	return { jobId, phase: "prepared" as const, resumed: false, inventory, setupToken };
+	return { jobId, phase: "prepared" as const, resumed: false, snapshot, inventory, setupToken };
 }
 
 async function uniqueAgentId(): Promise<string> {
@@ -232,14 +249,17 @@ export async function commitWorkspaceConversion(agentsDir: string, authMode: str
 			throw new IdentityError(400, "conversion_agent_unknown", `Unknown agent ${binding.agentId}`);
 	if (new Set(input.harnesses.map((binding) => binding.registryKey)).size !== input.harnesses.length)
 		throw new IdentityError(400, "conversion_harness_duplicate");
+	const browser = input.client === "browser";
+	if (browser && input.harnesses.length > 0)
+		throw new IdentityError(400, "invalid_request", "Connect harnesses with signet connect after converting");
 	const claimantId = id("usr");
-	const deviceId = id("dev");
+	const deviceId = browser ? null : id("dev");
 	const organizationAgentId = await uniqueAgentId();
 	const classification = {
 		id: id("cls"),
 		name: await uniqueClassificationName(input.admin.displayName),
 	};
-	const session = sessionMaterial(claimantId, "cli", deviceId, organization);
+	const session = sessionMaterial(claimantId, browser ? "browser" : "cli", deviceId, organization);
 	const expiresAt = new Date(Date.now() + organization.connector_key_ttl_seconds * 1000).toISOString();
 	const keys = await Promise.all(
 		input.harnesses.map(async (binding) => ({
@@ -309,7 +329,22 @@ export async function commitWorkspaceConversion(agentsDir: string, authMode: str
 	void runLabeling(jobId, classification.id);
 	const user = await readUser(claimantId);
 	if (!user) throw new Error("Conversion did not persist its claimant");
+	if (browser) {
+		await acknowledgeConversion(jobId, { keyIds: [], sessionStored: true });
+		const cutover = await cutoverConversion(agentsDir, jobId);
+		return {
+			jobId,
+			phase: cutover.phase,
+			client: "browser" as const,
+			organizationAgentId,
+			mode: cutover.mode,
+			modeApplied: cutover.modeApplied,
+			user: userView(user),
+			session: { accessToken: session.accessToken, csrf: session.csrf, accessExpiresAt: session.accessExpiresAt },
+		};
+	}
 	return {
+		client: "cli" as const,
 		jobId,
 		phase: "committed" as const,
 		controlToken,
@@ -561,6 +596,9 @@ async function restoreIdentityFiles(agentsDir: string, job: ConversionJob): Prom
 			}
 		}
 	}
+	const derived = join(agentDir, "workspace");
+	const derivedEntries = await attemptAsync(() => readdir(derived));
+	if (derivedEntries?.every((entry) => entry === "AGENTS.md")) await rm(derived, { recursive: true, force: true });
 	if ((await attemptAsync(() => readdir(agentDir)))?.length === 0) await rmdir(agentDir);
 	await rm(join(resolveWorkspaceLayout(agentsDir).runtime, "conversions", job.id), { recursive: true, force: true });
 	return changed;

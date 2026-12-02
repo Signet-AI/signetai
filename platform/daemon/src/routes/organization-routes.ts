@@ -15,7 +15,7 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import type { AuthConfig } from "../auth/config";
-import { authCookies } from "../auth/cookies";
+import { authCookies, sessionCookies } from "../auth/cookies";
 import { failure } from "../auth/identity-middleware";
 import { hybridProxyDetected } from "../auth/middleware";
 import { oidcCallback, oidcStart } from "../auth/oidc";
@@ -28,7 +28,6 @@ import {
 	prepareOrganizationBootstrap,
 	claimSchema,
 	IdentityError,
-	type OrganizationRow,
 	readOrganization,
 	issueKeyBrowserSession,
 	refreshSession,
@@ -47,31 +46,6 @@ function origin(c: Context): string {
 }
 async function body(c: Context): Promise<unknown> {
 	return jsonBody(c)();
-}
-function sessionCookies(
-	c: Context,
-	result: { accessToken?: string; csrf?: string | null; accessExpiresAt?: string },
-	org: OrganizationRow | null,
-) {
-	if (!result.accessToken || !result.csrf) return;
-	const maxAge = result.accessExpiresAt
-		? Math.max(0, Math.floor((Date.parse(result.accessExpiresAt) - Date.now()) / 1000))
-		: (org?.session_ttl_seconds ?? 604800);
-	const secure = new URL(c.req.url).protocol === "https:" || org?.public_url?.startsWith("https:") === true;
-	setCookie(c, authCookies(c).session, result.accessToken, {
-		httpOnly: true,
-		sameSite: "Lax",
-		path: "/",
-		secure,
-		maxAge,
-	});
-	setCookie(c, authCookies(c).csrf, result.csrf, {
-		httpOnly: false,
-		sameSite: "Lax",
-		path: "/",
-		secure,
-		maxAge,
-	});
 }
 function endpoint(fn: (c: Context) => Promise<Response>): MiddlewareHandler {
 	return async (c) => {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { DbOwnerStatement } from "./db-owner-protocol";
+import { dbOwnerQuery } from "./db-owner-runtime";
 import {
 	auditStatement,
 	IdentityError,
@@ -264,7 +265,7 @@ export interface CommitPlan {
 	};
 	readonly organizationAgentId: string;
 	readonly classification: { readonly id: string; readonly name: string };
-	readonly deviceId: string;
+	readonly deviceId: string | null;
 	readonly deviceName: string;
 	readonly sessionStatements: readonly DbOwnerStatement[];
 	readonly keyStatements: readonly DbOwnerStatement[];
@@ -377,14 +378,18 @@ export async function commitConversion(plan: CommitPlan): Promise<void> {
 				"UPDATE api_keys SET revoked_at=? WHERE id IN (SELECT value FROM json_each(?)) AND revoked_at IS NULL",
 				[now, JSON.stringify(plan.progress.revokedLegacyKeyIds)],
 			),
-			statement("INSERT INTO devices (id,user_id,name,platform,created_at,last_seen_at) VALUES (?,?,?,?,?,?)", [
-				plan.deviceId,
-				claimant.id,
-				plan.deviceName,
-				process.platform,
-				now,
-				now,
-			]),
+			...(plan.deviceId
+				? [
+						statement("INSERT INTO devices (id,user_id,name,platform,created_at,last_seen_at) VALUES (?,?,?,?,?,?)", [
+							plan.deviceId,
+							claimant.id,
+							plan.deviceName,
+							process.platform,
+							now,
+							now,
+						]),
+					]
+				: []),
 			...plan.sessionStatements,
 			...plan.keyStatements,
 			auditStatement(null, "organization.claimed", "organization", "1", {
@@ -424,14 +429,28 @@ export async function revokeUnacknowledgedKeys(
 	]);
 }
 
+export interface LabelingAgent {
+	readonly agentId: string;
+	readonly status: string;
+	readonly labeled: number;
+	readonly error: string | null;
+}
 export interface LabelingState {
 	readonly pending: number;
 	readonly failed: number;
 	readonly complete: number;
 	readonly errors: readonly string[];
+	readonly agents: readonly LabelingAgent[];
+}
+
+export async function snapshotDatabase(target: string): Promise<void> {
+	await dbOwnerQuery(
+		{ ...statement("VACUUM INTO ?", [target], "all"), readonly: true },
+		{ operation: "maintenance.conversion_snapshot", lane: "maintenance", deadlineMs: 600_000 },
+	);
 }
 export async function labelingState(classificationId: string): Promise<LabelingState> {
-	const [counts, errors] = await Promise.all([
+	const [counts, errors, agents] = await Promise.all([
 		organizationQuery<{ pending: number; failed: number; complete: number }>(
 			statement(
 				`SELECT coalesce(sum(status IN ('pending','running')),0) AS pending,coalesce(sum(status='failed'),0) AS failed,coalesce(sum(status='complete'),0) AS complete FROM org_jobs WHERE kind IN ${LABELING_KINDS} AND json_extract(params_json,'$.id')=?`,
@@ -446,8 +465,19 @@ export async function labelingState(classificationId: string): Promise<LabelingS
 				"all",
 			),
 		),
+		organizationQuery<{ agentId: string; status: string; labeled: number; error: string | null }[]>(
+			statement(
+				`SELECT json_extract(params_json,'$.target.agentId') AS agentId,status,coalesce(json_extract(progress_json,'$.updated'),0) AS labeled,error FROM org_jobs WHERE kind IN ${LABELING_KINDS} AND json_extract(params_json,'$.id')=? ORDER BY 1 LIMIT 200`,
+				[classificationId],
+				"all",
+			),
+		),
 	]);
-	return { ...counts, errors: errors.map((row) => row.error) };
+	return {
+		...counts,
+		errors: errors.map((row) => row.error),
+		agents: agents.map((row) => ({ ...row, agentId: String(row.agentId), labeled: Number(row.labeled) })),
+	};
 }
 
 export async function rearmLabeling(classificationId: string, conversionJobId: string): Promise<number> {

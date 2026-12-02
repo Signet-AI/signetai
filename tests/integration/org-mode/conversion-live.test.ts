@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
@@ -14,7 +15,7 @@ import {
 	waitConverted,
 } from "./conversion-support";
 import type { OrgDaemon } from "./daemon";
-import { record, request, success } from "./http";
+import { type Reply, record, request, success } from "./http";
 
 async function manualSnapshot(daemon: OrgDaemon): Promise<string> {
 	const snapshot = join(daemon.root, `snapshot-${crypto.randomUUID()}`);
@@ -75,6 +76,94 @@ test("an unsupervised daemon converts and reverts in process without a restart",
 			requiresTeam: false,
 			blocked: false,
 		});
+	} finally {
+		await daemon.dispose();
+	}
+	expect(daemon.child).toBeUndefined();
+}, 600_000);
+
+function cookies(reply: Reply): string {
+	return reply.headers
+		.getSetCookie()
+		.map((cookie) => cookie.split(";")[0])
+		.join("; ");
+}
+
+test("the dashboard converts from a loopback browser, lands signed in and reverts", async () => {
+	const daemon = await personalDaemon();
+	try {
+		await seedPersonalWorkspace(daemon);
+		const same = { origin: daemon.origin, "sec-fetch-site": "same-origin" };
+		const issued = await request(daemon.origin, "/api/org/convert/browser", {}, "GET", undefined, {
+			"sec-fetch-site": "same-origin",
+		});
+		expect(issued.status, bodyText(issued)).toBe(200);
+		const csrf = String(record(issued.body).csrf);
+		const jar = cookies(issued);
+		const browser = { ...same, cookie: jar, "x-signet-convert-csrf": csrf };
+
+		for (const [label, headers] of [
+			["foreign origin", { ...browser, origin: "http://evil.example", "sec-fetch-site": "cross-site" }],
+			["missing token", same],
+			["forwarded", { ...browser, "x-forwarded-for": "203.0.113.9" }],
+			["mismatched token", { ...browser, "x-signet-convert-csrf": "wrong" }],
+		] as const) {
+			const refused = await request(daemon.origin, "/api/org/convert/prepare", {}, "POST", {}, headers);
+			expect(refused.status, label).toBe(403);
+		}
+		const rebinding = await request(daemon.origin, "/api/org/convert/browser", {}, "GET", undefined, {
+			"sec-fetch-site": "same-origin",
+			host: "rebound.example",
+		});
+		expect(rebinding.status).toBe(403);
+		const rebound = await request(
+			daemon.origin,
+			"/api/org/convert/prepare",
+			{},
+			"POST",
+			{},
+			{
+				...browser,
+				host: "rebound.example",
+				origin: "http://rebound.example",
+			},
+		);
+		expect(rebound.status).toBe(403);
+
+		const prepared = await request(daemon.origin, "/api/org/convert/prepare", {}, "POST", {}, browser);
+		expect(prepared.status, bodyText(prepared)).toBe(200);
+		const preparedBody = record(prepared.body);
+		expect(String(preparedBody.snapshot)).toContain(join(".signet", "backups"));
+		expect(existsSync(join(String(preparedBody.snapshot), "agent.yaml"))).toBe(true);
+		const jobId = String(preparedBody.jobId);
+		const commit = (admin: Record<string, string>) =>
+			request(
+				daemon.origin,
+				`/api/org/convert/${jobId}/commit`,
+				{},
+				"POST",
+				{ setupToken: preparedBody.setupToken, organizationName: "Browser Co", admin },
+				browser,
+			);
+		const invalid = await commit({ username: "Alice Smith", displayName: "Alice", password });
+		expect(invalid.status).toBe(400);
+		const committed = await commit({ username: "alice", displayName: "Alice Smith", password });
+		expect(committed.status, bodyText(committed)).toBe(200);
+		expect(record(committed.body)).toMatchObject({ mode: "team", modeApplied: true, client: "browser" });
+		expect(bodyText(committed)).not.toContain("accessToken");
+		const session = { cookie: cookies(committed), csrf: String(record(committed.body).csrf) };
+		const whoami = record(success(await request(daemon.origin, "/api/auth/whoami", session), "whoami"));
+		expect(record(whoami.user)).toMatchObject({ username: "alice", displayName: "Alice Smith", role: "admin" });
+		const signedIn = { ...session, cookie: `${session.cookie}; ${jar}` };
+		const status = await request(daemon.origin, `/api/org/convert/${jobId}`, signedIn, "GET", undefined, same);
+		expect(status.status, bodyText(status)).toBe(200);
+		const anonymous = await request(daemon.origin, `/api/org/convert/${jobId}`, {}, "GET", undefined, same);
+		expect(anonymous.status).toBe(401);
+		await waitConverted(daemon);
+		const reverted = await request(daemon.origin, `/api/org/convert/${jobId}/revert`, signedIn, "POST", {}, same);
+		expect(reverted.status, bodyText(reverted)).toBe(200);
+		expect(record(reverted.body)).toMatchObject({ phase: "reverted", mode: "local", modeApplied: true });
+		expect(await mode(daemon)).toBe("local");
 	} finally {
 		await daemon.dispose();
 	}
