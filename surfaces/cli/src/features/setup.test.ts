@@ -1976,6 +1976,7 @@ describe("fresh interactive dashboard setup", () => {
 			port: 0,
 			fetch: () => Response.json({ agentsDir: basePath }),
 		});
+		const open = spyOn(openUrl, "openUrlWithFallback").mockResolvedValue(undefined);
 		const previousDaemonUrl = process.env.SIGNET_DAEMON_URL;
 		const previousTty = process.stdin.isTTY;
 		delete process.env.SIGNET_DAEMON_URL;
@@ -2002,7 +2003,9 @@ describe("fresh interactive dashboard setup", () => {
 			const config = parseSimpleYaml(readFileSync(join(basePath, "agent.yaml"), "utf8"));
 			expect(config.agent).toBeDefined();
 			expect(gitInit).not.toHaveBeenCalled();
+			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup`);
 		} finally {
+			open.mockRestore();
 			server.stop(true);
 			Object.defineProperty(process.stdin, "isTTY", { value: previousTty, configurable: true });
 			if (previousDaemonUrl === undefined) delete process.env.SIGNET_DAEMON_URL;
