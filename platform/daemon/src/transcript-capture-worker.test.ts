@@ -30,6 +30,7 @@ import {
 } from "./transcript-capture";
 import {
 	enqueueTranscriptCaptureJob,
+	countStuckLiveTurnSessions,
 	getTranscriptCaptureJobStatus,
 	getTranscriptCaptureStatus,
 	cleanupTranscriptCaptureStorage,
@@ -1093,6 +1094,29 @@ describe("transcript capture worker", () => {
 			[3, "assistant", "Reply in ended-gap."],
 			[4, "user", "Later question."],
 		]);
+	}, 30_000);
+
+	it("stuck live turns do not consume the live-turn caps and surface as a stuck session", async () => {
+		for (let turn = 0; turn < 32; turn++) expect(await prompt("stuck-cap", `Stuck question ${turn}.`)).toBeTruthy();
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"UPDATE transcript_capture_jobs SET status = 'quarantined', attempts = 2 WHERE session_key = 'stuck-cap' AND source_identity LIKE 'live-turns:%'",
+			).run();
+		});
+		const later = await prompt("stuck-cap", "Question after the stuck turns.");
+		expect(later).toBeTruthy();
+		expect(await countStuckLiveTurnSessions(getDbAccessor(), "agent-a")).toBe(1);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "stuck-cap");
+			expect(await reply("stuck-cap")).toBe(true);
+		} finally {
+			await worker.stop();
+		}
+		expect(storedTranscript("stuck-cap")).toEqual({
+			content: "User: Question after the stuck turns.\nAssistant: Reply in stuck-cap.",
+		});
+		expect(await countStuckLiveTurnSessions(getDbAccessor(), "agent-a")).toBe(1);
 	}, 30_000);
 
 	it("a stop whose commit fails after its JSONL append stays pending and lands once, in order", async () => {

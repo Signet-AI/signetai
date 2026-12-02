@@ -85,6 +85,7 @@ interface DaemonStatus {
 		readonly failed: number;
 		readonly dead: number;
 		readonly quarantined?: number;
+		readonly stuckSessions?: number;
 	} | null;
 	readonly health?: {
 		readonly score: number | null;
@@ -355,6 +356,13 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 				console.log(
 					chalk.dim(
 						"      Quarantined captures crashed the daemon twice and are kept, not retried. After fixing the cause, run `signet repair queue requeue --tables capture --apply`.",
+					),
+				);
+			const stuckSessions = transcripts.stuckSessions ?? 0;
+			if (stuckSessions > 0)
+				console.log(
+					chalk.yellow(
+						`      ${stuckSessions} session${stuckSessions === 1 ? " has" : "s have"} 32 or more live turns that were not captured. New turns are still recorded after them; requeue or inspect the stuck captures.`,
 					),
 				);
 		}

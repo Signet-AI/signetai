@@ -1065,6 +1065,17 @@ export async function countQuarantinedTranscriptCaptures(
 		{ operation: "transcript-capture.quarantined", deadlineMs: 2_000 },
 	);
 }
+export async function countStuckLiveTurnSessions(
+	dbAccessor: DbAccessor,
+	agentId?: string | null,
+	readScope?: ReadScope,
+): Promise<number> {
+	return await dbOwnerCaptureTransition(
+		await getDbOwnerForAccessor(dbAccessor),
+		{ action: "stuck-sessions", agentId: agentId ?? null, readScope },
+		{ operation: "transcript-capture.stuck-sessions", deadlineMs: 2_000 },
+	);
+}
 export async function getTranscriptCaptureJobStatus(
 	dbAccessor: DbAccessor,
 	agentId: string,

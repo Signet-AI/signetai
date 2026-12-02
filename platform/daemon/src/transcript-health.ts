@@ -5,13 +5,14 @@ import type { DbAccessor } from "./db-accessor";
 import {
 	type TranscriptCaptureStatusSummary,
 	countQuarantinedTranscriptCaptures,
+	countStuckLiveTurnSessions,
 	getTranscriptCaptureStatus,
 } from "./transcript-capture-worker";
 
 export interface TranscriptHealthReport {
 	readonly ok: boolean;
 	readonly agentId: string | null;
-	readonly capture: TranscriptCaptureStatusSummary & { readonly quarantined: number };
+	readonly capture: TranscriptCaptureStatusSummary & { readonly quarantined: number; readonly stuckSessions: number };
 	readonly sessionStore: {
 		readonly rows: number;
 		readonly oldestUpdatedAt: string | null;
@@ -100,6 +101,7 @@ export async function getTranscriptHealthReport(
 	const capture = {
 		...(await getTranscriptCaptureStatus(dbAccessor, agentId)),
 		quarantined: await countQuarantinedTranscriptCaptures(dbAccessor, agentId),
+		stuckSessions: await countStuckLiveTurnSessions(dbAccessor, agentId),
 	};
 	const sessionStore = await dbAccessor.withReadDbAsync(
 		async (db) => {

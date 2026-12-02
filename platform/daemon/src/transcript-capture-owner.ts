@@ -74,11 +74,7 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 	const { input, source, stored, sourceIdentity, sourceSha256, id, createdAt, maxAttempts } = prepared;
 	const rawTranscript = input.rawTranscript ?? null;
 	if (input.liveCaptureId) {
-		const pending = prepareTypedStatement<{ session_key: string }>(
-			db,
-			"SELECT session_key FROM transcript_capture_jobs WHERE agent_id = ? AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;' LIMIT 129",
-		).all(input.agentId);
-		if (pending.length >= 128 || pending.filter((row) => row.session_key === input.sessionKey).length >= 32)
+		if (liveTurnQueueFull(db, input.agentId, input.sessionKey))
 			throw new TranscriptCapturePressureError("transcript_capture_queue_full");
 	}
 	let resolvedId: string | null = id;
@@ -540,11 +536,7 @@ export interface LiveTurnIntent extends LiveIndexTarget {
 }
 const LIVE_TURN_MAX_ATTEMPTS = 5;
 function openLiveTurnInTx(db: WriteDb, intent: LiveTurnIntent, at: string): number {
-	const queued = prepareTypedStatement<{ session_key: string | null }>(
-		db,
-		"SELECT session_key FROM transcript_capture_jobs WHERE agent_id = ? AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;' LIMIT 129",
-	).all(intent.agentId);
-	if (queued.length >= 128 || queued.filter((row) => row.session_key === intent.sessionKey).length >= 32)
+	if (liveTurnQueueFull(db, intent.agentId, intent.sessionKey))
 		throw new TranscriptCapturePressureError("transcript_capture_queue_full");
 	if (
 		existingInlineBytes(db, null) + inlineBytes(intent.transcript, intent.rawTranscript) >
@@ -617,6 +609,27 @@ function markLiveSessionIndexInTx(db: WriteDb, target: LiveIndexTarget, at: stri
 export const LIVE_TURNS_RANGE_SQL = "source_identity >= 'live-turns:' AND source_identity < 'live-turns;'";
 export const PROGRESSING_LIVE_TURN_SQL =
 	"(status = 'processing' OR (status IN ('pending', 'failed') AND attempts < max_attempts))";
+export const LIVE_TURN_SESSION_LIMIT = 32;
+export const LIVE_TURN_AGENT_LIMIT = 128;
+function liveTurnQueueFull(db: WriteDb, agentId: string, sessionKey: string | null): boolean {
+	const queued = prepareTypedStatement<{ session_key: string | null }>(
+		db,
+		`SELECT session_key FROM transcript_capture_jobs WHERE agent_id = ? AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL} LIMIT ${LIVE_TURN_AGENT_LIMIT + 1}`,
+	).all(agentId);
+	return (
+		queued.length >= LIVE_TURN_AGENT_LIMIT ||
+		queued.filter((row) => row.session_key === sessionKey).length >= LIVE_TURN_SESSION_LIMIT
+	);
+}
+function countStuckLiveTurnSessionsInDb(db: WriteDb, agentId: string | null, scope: ReadScope | undefined): number {
+	const readable = readableCaptureSql(scope);
+	return (
+		prepareTypedStatement<{ count: number }>(
+			db,
+			`SELECT COUNT(*) AS count FROM (SELECT 1 FROM transcript_capture_jobs WHERE ${LIVE_TURNS_RANGE_SQL} AND NOT ${PROGRESSING_LIVE_TURN_SQL} AND (? IS NULL OR agent_id = ?)${readable.sql} GROUP BY agent_id, session_key HAVING COUNT(*) >= ${LIVE_TURN_SESSION_LIMIT})`,
+		).get(agentId, agentId, ...readable.args)?.count ?? 0
+	);
+}
 type LiveTurnRole = "user" | "assistant" | "unknown";
 interface LiveTurn {
 	readonly role: LiveTurnRole;
@@ -746,6 +759,7 @@ export type CaptureTransitionInput =
 	| { readonly action: "release"; readonly job: CaptureGeneration; readonly at: string }
 	| { readonly action: "settle"; readonly idleBefore?: string }
 	| { readonly action: "quarantined"; readonly agentId: string | null; readonly readScope?: ReadScope }
+	| { readonly action: "stuck-sessions"; readonly agentId: string | null; readonly readScope?: ReadScope }
 	| { readonly action: "open-turn"; readonly at: string; readonly intent: LiveTurnIntent }
 	| { readonly action: "abandon-turn"; readonly job: CaptureGeneration }
 	| { readonly action: "defer-turn"; readonly job: CaptureGeneration; readonly at: string }
@@ -956,6 +970,7 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 		return settleCompletedUploads(db);
 	}
 	if (input.action === "quarantined") return countQuarantinedCapturesInDb(db, input.agentId, input.readScope);
+	if (input.action === "stuck-sessions") return countStuckLiveTurnSessionsInDb(db, input.agentId, input.readScope);
 	if (input.action === "open-turn") return openLiveTurnInTx(db, input.intent, input.at);
 	if (input.action === "session-pending") {
 		const target = input.clear ? clearTargetInDb(db, input.agentId, input.sessionKey, input.clear) : null;

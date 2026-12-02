@@ -78,7 +78,11 @@ import { activeSessionCount, getBypassedSessionKeys, getSessionTrackerStats } fr
 import { getSseDiagnosticsSnapshot, openBoundedSse } from "../sse-stream.js";
 import { getWorkspaceStatusSummary } from "../status-summary.js";
 import { telemetryDisabledByEnv } from "../telemetry.js";
-import { countQuarantinedTranscriptCaptures, getTranscriptCaptureStatus } from "../transcript-capture-worker.js";
+import {
+	countQuarantinedTranscriptCaptures,
+	countStuckLiveTurnSessions,
+	getTranscriptCaptureStatus,
+} from "../transcript-capture-worker.js";
 import { getTranscriptHealthReport } from "../transcript-health.js";
 import { readWorkspaceLayoutStatus } from "../workspace-layout-upgrade";
 import { isRetryableWritePressure, WRITE_PRESSURE_RETRY_AFTER_SECONDS } from "../write-pressure";
@@ -375,6 +379,7 @@ export function registerPipelineRoutes(app: Hono): void {
 				agentId: scoped.agentId,
 				capture: {
 					quarantined: await countQuarantinedTranscriptCaptures(getDbAccessor(), scoped.agentId, scoped.readScope),
+					stuckSessions: await countStuckLiveTurnSessions(getDbAccessor(), scoped.agentId, scoped.readScope),
 				},
 			});
 		}
@@ -447,6 +452,7 @@ export function registerPipelineRoutes(app: Hono): void {
 					failed: number;
 					dead: number;
 					quarantined: number;
+					stuckSessions: number;
 					processing: number;
 			  }
 			| undefined;
@@ -457,6 +463,7 @@ export function registerPipelineRoutes(app: Hono): void {
 				failed: capture.failed,
 				dead: capture.dead,
 				quarantined: await countQuarantinedTranscriptCaptures(getDbAccessor(), resolveDaemonAgentId()),
+				stuckSessions: await countStuckLiveTurnSessions(getDbAccessor(), resolveDaemonAgentId()),
 				processing: capture.processing,
 			};
 		} catch {}
