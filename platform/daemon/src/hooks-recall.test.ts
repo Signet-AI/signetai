@@ -1075,7 +1075,7 @@ memory:
 		const owner = await import("./db-owner-runtime");
 		const transition = owner.dbOwnerCaptureTransition;
 		const write = spyOn(owner, "dbOwnerCaptureTransition").mockImplementation((client, input, options) =>
-			input.action === "append-turn" ? Promise.reject(failure) : transition(client, input, options),
+			input.action === "commit-turn" ? Promise.reject(failure) : transition(client, input, options),
 		);
 		try {
 			return await run();

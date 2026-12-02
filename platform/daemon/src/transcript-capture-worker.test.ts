@@ -974,6 +974,53 @@ describe("transcript capture worker", () => {
 		]);
 	});
 
+	it("a stop that dies after its JSONL append is recovered into the session store exactly once", async () => {
+		expect(await prompt("assistant-crash", "Question before the crash.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const original = owner.submit.bind(owner);
+		let killed = false;
+		const submit = spyOn(owner, "submit").mockImplementation(
+			(request: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
+				if (
+					request.kind === "transcript_capture_transition" &&
+					(request.input.action === "append-turn" || request.input.action === "commit-turn")
+				)
+					killed = true;
+				if (killed) throw new Error("daemon killed after the JSONL append");
+				return original(request, options);
+			},
+		);
+		try {
+			await expect(reply("assistant-crash")).rejects.toThrow("daemon killed");
+		} finally {
+			submit.mockRestore();
+		}
+		expect(promptThenReply("assistant-crash")).toEqual([
+			["user", "Question before the crash."],
+			["assistant", "Reply in assistant-crash."],
+		]);
+		await closeDbAccessor();
+		initDbAccessor(join(dir, "memory/memories.db"));
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			const expected = "User: Question before the crash.\nAssistant: Reply in assistant-crash.";
+			expect(await waitFor(() => storedTranscript("assistant-crash")?.content === expected, 3_000)).toBe(true);
+		} finally {
+			await worker.stop();
+		}
+		expect(promptThenReply("assistant-crash")).toEqual([
+			["user", "Question before the crash."],
+			["assistant", "Reply in assistant-crash."],
+		]);
+		const intents = getDbAccessor().withReadDb((db) =>
+			db
+				.prepare("SELECT COUNT(*) AS rows FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%'")
+				.get(),
+		) as { rows: number } | null;
+		expect(intents).toEqual({ rows: 0 });
+	}, 20_000);
+
 	it("writes canonical JSONL and indexed database evidence without normal Markdown copies", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			agentId: "agent-a",

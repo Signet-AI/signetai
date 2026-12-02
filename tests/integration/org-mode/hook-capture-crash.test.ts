@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -426,3 +427,118 @@ test("queued and quarantined live prompts keep their evidence across restarts an
 		await daemon.dispose();
 	}
 }, 600_000);
+
+test("a Stop killed while appending its reply is recorded once after restart", async () => {
+	const daemon = await OrgDaemon.create();
+	const path = join(resolveWorkspaceLayout(daemon.workspace).transcripts, "codex", "transcript.jsonl");
+	let writer: FileHandle | undefined;
+	let prefix = "";
+	const restore = async () => {
+		if (!writer) return;
+		const file = writer;
+		writer = undefined;
+		try {
+			await rm(path);
+			await writeFile(path, prefix);
+		} finally {
+			await file.close();
+		}
+	};
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("audra");
+		const dbPath = join(daemon.workspace, "data/signet.db");
+		const stored = () => {
+			const db = new Database(dbPath, { readonly: true });
+			try {
+				return db
+					.query<{ content: string }, [string]>("SELECT content FROM session_transcripts WHERE session_key = ?")
+					.get("killed-stop")?.content;
+			} finally {
+				db.close();
+			}
+		};
+		const intents = () => {
+			const db = new Database(dbPath, { readonly: true });
+			try {
+				return db
+					.query<{ status: string; attempts: number }, []>(
+						"SELECT status, attempts FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%'",
+					)
+					.all();
+			} finally {
+				db.close();
+			}
+		};
+		success(
+			await request(daemon.origin, "/api/hooks/user-prompt-submit", user.connector, "POST", {
+				agentId: user.agentId,
+				sessionKey: "killed-stop",
+				harness: "codex",
+				userMessage: "Question before the killed Stop.",
+			}),
+			"prompt",
+		);
+		await until(async () => stored() !== undefined, "prompt stored", 30_000);
+		success(
+			await request(daemon.origin, "/api/hooks/stop", user.connector, "POST", {
+				agentId: user.agentId,
+				sessionKey: "warmup",
+				harness: "codex",
+				lastAssistantMessage: "Warmup evidence.",
+			}),
+			"warm canonical history",
+		);
+		prefix = await readFile(path, "utf8");
+		await rm(path);
+		const fifo = Bun.spawn(["mkfifo", "-m", "600", path], { stderr: "pipe" });
+		assert.equal(await fifo.exited, 0, await new Response(fifo.stderr).text());
+		writer = await open(path, constants.O_RDWR | constants.O_NONBLOCK);
+		await writer.write(prefix);
+		const reply = `KILLEDREPLY ${"r".repeat(200_000)}`;
+		const stopped = request(daemon.origin, "/api/hooks/stop", user.connector, "POST", {
+			agentId: user.agentId,
+			sessionKey: "killed-stop",
+			harness: "codex",
+			lastAssistantMessage: reply,
+		}).catch((error: unknown) => error);
+		await until(
+			async () => {
+				try {
+					const owner = record(JSON.parse(await readFile(join(`${path}.lock`, "owner.json"), "utf8")));
+					return owner.pid === daemon.child?.pid;
+				} catch (error) {
+					if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+					throw error;
+				}
+			},
+			"Stop holds the canonical transcript lock",
+			10_000,
+		);
+		await Bun.sleep(300);
+		const pid = daemon.child?.pid;
+		assert(pid);
+		process.kill(pid, "SIGKILL");
+		await daemon.stop();
+		await stopped;
+		await rm(`${path}.lock`, { recursive: true, force: true });
+		await restore();
+		await daemon.start();
+		await until(async () => stored()?.includes("KILLEDREPLY") === true, "killed Stop recovered", 60_000);
+		expect(stored()).toBe(`User: Question before the killed Stop.\nAssistant: ${reply}`);
+		const lines = (await readFile(path, "utf8"))
+			.trim()
+			.split("\n")
+			.map((line) => record(JSON.parse(line)))
+			.filter((line) => line.session_key === "killed-stop")
+			.map((line) => [line.role, line.content]);
+		expect(lines).toEqual([
+			["user", "Question before the killed Stop."],
+			["assistant", reply],
+		]);
+		expect(intents()).toEqual([]);
+	} finally {
+		await restore();
+		await daemon.dispose();
+	}
+}, 300_000);

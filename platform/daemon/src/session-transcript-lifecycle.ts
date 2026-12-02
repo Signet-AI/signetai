@@ -1,4 +1,5 @@
 import { withSessionArtifactLease, SessionArtifactLeaseTimeoutError } from "./session-artifact-lease";
+import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { resolveDefaultBasePath } from "@signet/core";
 import {
@@ -9,11 +10,7 @@ import {
 import { getDbAccessor, type DbAccessor } from "./db-accessor";
 import { TranscriptCaptureQueue } from "./transcript-capture-queue";
 import { requireWriteAuthor, type WriteAuthor } from "./auth/audit-owner";
-import {
-	appendSessionTranscriptAsync,
-	upsertSessionTranscriptAsync,
-	getStoredSessionTranscriptInfoAsync,
-} from "./session-transcripts";
+import { upsertSessionTranscriptAsync, getStoredSessionTranscriptInfoAsync } from "./session-transcripts";
 import { indexCanonicalTranscriptJsonl } from "./memory-lineage";
 import { dbOwnerCaptureTransition, dbOwnerTranscriptOperation, getDbOwnerForAccessor } from "./db-owner-runtime";
 import type { CaptureGeneration } from "./transcript-capture-owner";
@@ -278,11 +275,7 @@ async function performCanonicalCapture(
 				const capture = admitted.capture;
 				if (capture.input.basePath !== input.input.basePath)
 					throw new Error("Transcript capture workspace changed under its lock");
-				if (capture.kind === "turns") {
-					const appended = await appendCanonicalTranscriptTurns(capture.input, { lockHeld: true });
-					const committed = await projectCanonicalCapture(capture, null, accessor, appended);
-					return appended || committed;
-				}
+				if (capture.kind === "turns") return await commitLiveTurns(capture, accessor);
 				if (capture.kind === "snapshot") {
 					const { text } = await computeContent({ op: "write-snapshot", input: capture.input }, signal);
 					if (text === null) return null;
@@ -305,6 +298,66 @@ async function performCanonicalCapture(
 		);
 	} catch (error) {
 		if (error instanceof TranscriptLockTimeoutError) throw new TranscriptCapturePendingError(error.message);
+		throw error;
+	}
+}
+
+async function openLiveTurn(
+	capture: Extract<CanonicalCapture, { readonly kind: "turns" }>,
+	accessor: DbAccessor,
+): Promise<CaptureGeneration | null> {
+	const projection = capture.input.projection;
+	if (!projection || projection.commit) return projection?.commit ?? null;
+	if (!capture.input.sessionKey) throw new Error("Live capture projection requires a session");
+	const author = requireWriteAuthor(projection.author);
+	const captureId = randomUUID();
+	const intent = {
+		id: `tcj_${captureId.replaceAll("-", "")}`,
+		agentId: capture.input.agentId,
+		harness: capture.input.harness,
+		sessionKey: capture.input.sessionKey,
+		project: capture.input.project ?? null,
+		sourceIdentity: `live-turns:${captureId}`,
+		sourceSha256: createHash("sha256").update(projection.transcript).digest("hex"),
+		transcript: projection.transcript,
+		rawTranscript: JSON.stringify({ schema: "signet.live-turns.v1", author, turns: capture.input.turns }),
+		capturedAt: capture.input.capturedAt ?? new Date().toISOString(),
+	};
+	const opened = await dbOwnerCaptureTransition(
+		await getDbOwnerForAccessor(accessor),
+		{ action: "open-turn", at: new Date().toISOString(), intent },
+		{ operation: "transcript-capture.open-turn" },
+	);
+	if (opened !== 1) throw new Error("Live turn intent was not recorded");
+	return {
+		id: intent.id,
+		agentId: intent.agentId,
+		sourceSha256: intent.sourceSha256,
+		sourceSizeBytes: null,
+		sourceMtimeMs: null,
+	};
+}
+
+async function commitLiveTurns(
+	capture: Extract<CanonicalCapture, { readonly kind: "turns" }>,
+	accessor: DbAccessor,
+): Promise<boolean> {
+	const projection = capture.input.projection;
+	const commit = await openLiveTurn(capture, accessor);
+	const opened = Boolean(projection && !projection.commit && commit);
+	const committing =
+		projection && commit ? { ...capture, input: { ...capture.input, projection: { ...projection, commit } } } : capture;
+	try {
+		const appended = await appendCanonicalTranscriptTurns(committing.input, { lockHeld: true });
+		const committed = await projectCanonicalCapture(committing, null, accessor, appended);
+		return appended || committed;
+	} catch (error) {
+		if (opened && commit)
+			await dbOwnerCaptureTransition(
+				await getDbOwnerForAccessor(accessor),
+				{ action: "abandon-turn", job: commit },
+				{ operation: "transcript-capture.abandon-turn" },
+			);
 		throw error;
 	}
 }
@@ -334,29 +387,27 @@ async function projectCanonicalCapture(
 			project: capture.input.project ?? null,
 			transcript: projection.transcript,
 		};
-		if (projection.commit) {
-			requireWriteAuthor(projection.author);
-			const at = new Date().toISOString();
-			await dbOwnerCaptureTransition(
-				await getDbOwnerForAccessor(accessor),
-				{
-					action: "commit-turn",
-					job: projection.commit,
-					at,
-					index: {
-						agentId: append.agentId,
-						sessionKey: append.sessionKey,
-						harness: append.harness,
-						project: append.project,
-					},
-					projection: present ? null : { ...append, capturedAt: at },
+		if (!projection.commit) throw new Error("Live turn projection requires a durable capture intent");
+		requireWriteAuthor(projection.author);
+		const at = new Date().toISOString();
+		await dbOwnerCaptureTransition(
+			await getDbOwnerForAccessor(accessor),
+			{
+				action: "commit-turn",
+				job: projection.commit,
+				at,
+				index: {
+					agentId: append.agentId,
+					sessionKey: append.sessionKey,
+					harness: append.harness,
+					project: append.project,
+					answered: capture.input.turns.at(-1)?.role === "assistant",
 				},
-				{ operation: "transcript-capture.commit-turn" },
-			);
-			return true;
-		}
-		if (!present) await appendSessionTranscriptAsync(append, accessor);
-		return false;
+				projection: present ? null : { ...append, capturedAt: at },
+			},
+			{ operation: "transcript-capture.commit-turn" },
+		);
+		return true;
 	}
 	{
 		const projection = capture.input.projection;
