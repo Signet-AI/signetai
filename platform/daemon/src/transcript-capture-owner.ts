@@ -632,15 +632,12 @@ export interface LiveTurnGap {
 	readonly id: string;
 	readonly capturedAt: string;
 	readonly marker: string;
-	readonly text: string;
 	readonly turns: readonly LiveTurn[];
 }
 export interface LiveTurnPlan {
 	readonly waiting: boolean;
 	readonly gaps: readonly LiveTurnGap[];
 	readonly marker: string;
-	readonly fill: string | null;
-	readonly own: string;
 }
 function latestQueuedLiveTurnSessionInDb(
 	db: Parameters<typeof prepareTypedStatement>[0],
@@ -682,19 +679,6 @@ function clearTargetInDb(
 export function liveTurnGapMarker(id: string): string {
 	return `[signet: turn not captured (capture ${id})]`;
 }
-function liveTurnGapText(turns: readonly LiveTurn[], marker: string): string {
-	return turns.map((turn) => `${turn.role === "assistant" ? "Assistant" : "User"}: ${marker}`).join("\n");
-}
-function liveTurnStoreReplacement(
-	stored: string,
-	gap: string,
-	turn: string | null,
-): { readonly from: string; readonly to: string } {
-	if (turn !== null) return { from: gap, to: turn };
-	if (stored.includes(`${gap}\n`)) return { from: `${gap}\n`, to: "" };
-	if (stored.includes(`\n${gap}`)) return { from: `\n${gap}`, to: "" };
-	return { from: gap, to: "" };
-}
 function liveTurnsOf(raw: string | null): readonly LiveTurn[] {
 	const parsed: unknown = raw ? attempt(() => JSON.parse(raw)) : null;
 	if (typeof parsed !== "object" || parsed === null || !("turns" in parsed) || !Array.isArray(parsed.turns))
@@ -734,30 +718,19 @@ function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
 	const progressing = (row: (typeof earlier)[number]) =>
 		row.status === "processing" ||
 		((row.status === "pending" || row.status === "failed") && row.attempts < row.max_attempts);
-	const marker = liveTurnGapMarker(input.jobId);
-	const own = liveTurnGapText(input.turns, marker);
-	const found = prepareTypedStatement<{ found: number }>(
-		db,
-		"SELECT instr(content, ?) AS found FROM session_transcripts WHERE agent_id = ? AND session_key IS ?",
-	).get(own, input.agentId, self.session_key);
 	return {
 		waiting: earlier.some(progressing),
 		gaps: earlier
 			.filter((row) => !progressing(row))
 			.map((row) => {
-				const turns = liveTurnsOf(row.raw_transcript);
-				const gapMarker = liveTurnGapMarker(row.id);
 				return {
 					id: row.id,
 					capturedAt: row.captured_at,
-					marker: gapMarker,
-					text: liveTurnGapText(turns, gapMarker),
-					turns,
+					marker: liveTurnGapMarker(row.id),
+					turns: liveTurnsOf(row.raw_transcript),
 				};
 			}),
-		marker,
-		own,
-		fill: found && found.found > 0 ? own : null,
+		marker: liveTurnGapMarker(input.jobId),
 	};
 }
 export interface CaptureGeneration {
@@ -791,8 +764,7 @@ export type CaptureTransitionInput =
 			readonly projection: SessionTranscriptWriteInput;
 			readonly present: boolean;
 			readonly superseded?: boolean;
-			readonly gaps: readonly { readonly id: string; readonly text: string }[];
-			readonly fill: string | null;
+			readonly rebuild: { readonly from: string; readonly to: string } | null;
 	  }
 	| {
 			readonly action: "complete";
@@ -1019,28 +991,16 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 			"SELECT content, completed_at FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
 		).get(input.projection.agentId, input.projection.sessionKey);
 		const stored = row?.content ?? "";
-		const exists = prepareTypedStatement<{ id: string }>(
-			db,
-			"SELECT id FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
-		);
-		const gaps = input.gaps
-			.filter((gap) => !stored.includes(gap.text) && exists.get(gap.id, job.agentId))
-			.map((gap) => gap.text);
-		const fill = input.fill !== null && stored.includes(input.fill) ? input.fill : null;
-		const replace = fill
-			? liveTurnStoreReplacement(stored, fill, input.superseded ? null : input.projection.transcript)
-			: null;
-		const own = fill || input.present || input.superseded ? [] : [input.projection.transcript];
+		const rebuild = input.rebuild !== null && input.rebuild.from === stored ? input.rebuild : null;
+		const own = rebuild || input.present || input.superseded ? [] : [input.projection.transcript];
 		if (
-			(replace || gaps.length > 0 || own.length > 0) &&
+			(rebuild || own.length > 0) &&
 			writeSessionTranscriptRow(db, {
 				...input.projection,
-				transcript: [...gaps, ...own].join("\n"),
+				transcript: own.join("\n"),
 				append: true,
-				...(replace ? { replace } : {}),
-				...(replace && own.length === 0 && gaps.length === 0 && row?.completed_at
-					? { completedAt: row.completed_at }
-					: {}),
+				...(rebuild ? { replace: { from: rebuild.from, to: rebuild.to } } : {}),
+				...(rebuild && row?.completed_at ? { completedAt: row.completed_at } : {}),
 			}) !== "written"
 		)
 			throw new Error("Transcript append did not write a row");

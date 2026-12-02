@@ -19,6 +19,7 @@ import { DbOwnerCancelledError, DbOwnerDeadlineError } from "./db-owner-client";
 import { getDbOwnerForAccessor } from "./db-owner-runtime";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "./memory-lineage";
 import { requeueDeadJobsInTx } from "./repair-actions";
+import { readEpisodicTranscript } from "./episodic-sources";
 import { markSessionTranscriptCompletedInTx, upsertSessionTranscriptAsync } from "./session-transcripts";
 import { reportStartupGrace, resetPressureState } from "./system-pressure";
 import {
@@ -1033,8 +1034,7 @@ describe("transcript capture worker", () => {
 		expect(requeued).toMatchObject({ capturesAffected: 1 });
 		for (let run = 0; run < 4; run++) await runTranscriptCaptureOnce(getDbAccessor(), dir);
 		expect(liveJob(held)).toBeNull();
-		const gapLine = `User: [signet: turn not captured (capture ${held})]\n`;
-		expect(storedTranscript("ended-held")).toEqual({ content: (endedStore?.content ?? "").replace(gapLine, "") });
+		expect(storedTranscript("ended-held")).toEqual(endedStore);
 		expect(storedTranscript("ended-held")?.content.match(/HELD question\./g)).toHaveLength(1);
 		expect(sessionRecords()).toEqual(endedRecords);
 	}, 30_000);
@@ -1217,7 +1217,7 @@ describe("transcript capture worker", () => {
 			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "held-turn");
 			const gap = `[signet: turn not captured (capture ${held})]`;
 			expect(storedTranscript("held-turn")).toEqual({
-				content: `User: Opening question.\nUser: ${gap}\nAssistant: Reply in held-turn.\nUser: Later question.`,
+				content: "User: Opening question.\nAssistant: Reply in held-turn.\nUser: Later question.",
 			});
 			expect(promptThenReply("held-turn")).toEqual([
 				["user", "Opening question."],
@@ -1225,6 +1225,36 @@ describe("transcript capture worker", () => {
 				["assistant", "Reply in held-turn."],
 				["user", "Later question."],
 			]);
+			const gapRecords = readFileSync(join(dir, "memory/codex/transcripts/transcript.jsonl"), "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line))
+				.filter((record) => record.session_key === "held-turn" && record.content === gap);
+			expect(gapRecords).toMatchObject([{ seq: 2, role: "user", synthetic: "capture_gap", capture_id: held }]);
+			const indexed = getDbAccessor().withReadDb((db) => {
+				const tables = db
+					.prepare(
+						"SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'session_transcripts_fts%' AND sql LIKE '%fts5%'",
+					)
+					.all() as { name: string }[];
+				return tables.reduce(
+					(hits, { name }) =>
+						hits +
+						((
+							db
+								.prepare(`SELECT COUNT(*) AS hits FROM "${name}" WHERE "${name}" MATCH ?`)
+								.get('"turn not captured"') as {
+								hits: number;
+							}
+						).hits ?? 0),
+					0,
+				);
+			});
+			expect(indexed).toBe(0);
+			const dreamingInput = getDbAccessor().withReadDb((db) => readEpisodicTranscript(db, "agent-a", "held-turn"));
+			expect(dreamingInput?.content).toBe(
+				"User: Opening question.\nAssistant: Reply in held-turn.\nUser: Later question.",
+			);
 			const requeued = getDbAccessor().withWriteTx((db) =>
 				requeueDeadJobsInTx(
 					db,

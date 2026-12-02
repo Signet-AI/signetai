@@ -379,13 +379,12 @@ async function commitLiveTurns(
 		);
 		if (plan.waiting && projection.commit)
 			throw new TranscriptCapturePendingError("An earlier live turn of this session is still queued");
-		const outcome = await appendCanonicalLiveTurns(
+		const { outcome, rebuild } = await appendCanonicalLiveTurns(
 			{
 				...capture.input,
 				replay: projection.commit !== undefined,
 				gaps: plan.gaps,
 				gapMarker: plan.marker,
-				fillGap: plan.fill !== null,
 			},
 			{ lockHeld: true },
 		);
@@ -419,8 +418,7 @@ async function commitLiveTurns(
 				},
 				present,
 				superseded,
-				gaps: superseded ? [] : plan.gaps.map((gap) => ({ id: gap.id, text: gap.text })),
-				fill: plan.fill,
+				rebuild: outcome === "filled" ? (rebuild ?? null) : null,
 			},
 			{ operation: "transcript-capture.commit-turn" },
 		);
