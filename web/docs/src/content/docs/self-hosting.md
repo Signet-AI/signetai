@@ -84,7 +84,7 @@ Use a service supervisor you already operate rather than copying an outdated uni
 
 ## Security checklist
 
-- Bind to loopback by default. Use `network.mode: tailscale` or an explicit `SIGNET_BIND` only for a trusted network design.
+- Bind to loopback by default. `network.mode: tailscale` and an explicit non-loopback `SIGNET_BIND` take effect only with `auth.mode: team`; other modes stay on loopback.
 - Use `auth.mode: team` for shared, proxied, or public access.
 - Use one named API key per connector or automation client, then revoke it when the client is retired.
 - Keep the workspace volume, `runtime/`, `data/`, and `.secrets/` private and backed up.

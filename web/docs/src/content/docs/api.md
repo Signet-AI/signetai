@@ -18,7 +18,8 @@ SIGNET_PORT  — override port (default: 3850)
 SIGNET_HOST  — daemon host for local calls (default: 127.0.0.1)
 SIGNET_BIND  — bind host override (defaults to the configured network mode:
                127.0.0.1 for localhost mode; for tailscale mode, loopback plus
-               tailnet addresses in team mode and 0.0.0.0 otherwise)
+               tailnet addresses in team mode; outside team mode any
+               non-loopback bind is refused and the daemon stays on 127.0.0.1)
 ```
 
 ### Request and response conventions
@@ -35,7 +36,7 @@ SIGNET_BIND  — bind host override (defaults to the configured network mode:
 
 The Unix private socket serves the same middleware and route stack as TCP. Its OS-user authority comes from the listener, never a request header. In claimed organizations it admits the `local` administrator principal, records uid and username in audit events, requires explicit agents for agent-targeted operations, and does not grant classification visibility. TCP cannot acquire this authority.
 
-`GET /health` and `GET /api/status` include `binding: { addresses, status, reason }`, the listen addresses the daemon planned at startup. `status` is `loopback`, `tailnet` (team mode with `network.mode: tailscale`: loopback plus tailnet addresses), `unavailable` (no tailnet address at startup, so loopback only, reason `no_tailnet_address`), or `open` (an explicit or wildcard bind; outside team mode the reason names the auth mode, such as `auth_mode_local`). `GET /health` includes `localEndpoint: { status: "available", path }` or `{ status: "unavailable", reason }`. The socket is unavailable on Windows, so host tasks there require stopping the daemon. There is no privileged TCP fallback.
+`GET /health` and `GET /api/status` include `binding: { addresses, status, reason }`, the listen addresses the daemon planned at startup. `status` is `loopback`, `tailnet` (team mode with `network.mode: tailscale`: loopback plus tailnet addresses), `unavailable` (no tailnet address at startup, so loopback only, reason `no_tailnet_address`), `open` (an explicit team-mode bind), or `refused` (a non-loopback bind outside team mode; the daemon stays on `127.0.0.1` and the reason names the auth mode, such as `auth_mode_local`). `GET /health` includes `localEndpoint: { status: "available", path }` or `{ status: "unavailable", reason }`. The socket is unavailable on Windows, so host tasks there require stopping the daemon. There is no privileged TCP fallback.
 
 ### GET /api/org/remote-features
 

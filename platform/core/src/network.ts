@@ -100,9 +100,7 @@ export function planListenAddresses(input: ListenInput): ListenPlan {
 		if (!tailnet.length) return { addresses: [LOOPBACK_HOST], status: "unavailable", reason: "no_tailnet_address" };
 		return { addresses: [LOOPBACK_HOST, ...tailnet], status: "tailnet", reason: null };
 	}
-	return {
-		addresses: [bind ?? "0.0.0.0"],
-		status: "open",
-		reason: input.authMode === "team" ? null : `auth_mode_${input.authMode}`,
-	};
+	if (input.authMode !== "team")
+		return { addresses: [LOOPBACK_HOST], status: "refused", reason: `auth_mode_${input.authMode}` };
+	return { addresses: [bind ?? "0.0.0.0"], status: "open", reason: null };
 }

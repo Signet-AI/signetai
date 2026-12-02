@@ -31,6 +31,26 @@ test("health reports the loopback listener it actually bound", async () => {
 	}
 }, 30_000);
 
+test("local-mode tailscale refuses the open bind and stays on loopback", async () => {
+	const lan = lanAddress();
+	expect(lan).toBeString();
+	const daemon = await OrgDaemon.create(async (host) => {
+		delete host.env.SIGNET_BIND;
+		const path = join(host.workspace, "agent.yaml");
+		await writeFile(
+			path,
+			`${(await readFile(path, "utf8")).replace("mode: team", "mode: local")}network:\n  mode: tailscale\n`,
+		);
+	});
+	try {
+		const health = await (await fetch(`${daemon.origin}/health`)).json();
+		expect(health.binding).toEqual({ addresses: ["127.0.0.1"], status: "refused", reason: "auth_mode_local" });
+		expect(await reachable(`http://${lan}:${daemon.port}/health/live`)).toBe(false);
+	} finally {
+		await daemon.dispose();
+	}
+}, 30_000);
+
 test("team-mode tailscale never listens on the wildcard or a LAN address", async () => {
 	const lan = lanAddress();
 	expect(lan).toBeString();

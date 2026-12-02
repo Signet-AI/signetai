@@ -111,6 +111,12 @@ release is upgraded after that daemon stops. After the upgrade, do not run an
 older release that predates layout support against the workspace. See
 [Workspace v2](/workspace-v2/) for the paths that move.
 
+## Network binding outside team mode
+
+Signet no longer listens beyond loopback unless `auth.mode` is `team`. Earlier releases bound `0.0.0.0` for `network.mode: tailscale` or a non-loopback `SIGNET_BIND` in `local` and `hybrid` modes, and `local` mode answered every request on every interface without a credential.
+
+After updating, such a daemon listens on `127.0.0.1` only, logs a warning, and reports `binding.status: "refused"` with reason `auth_mode_local` or `auth_mode_hybrid` in `/health`. Devices that reached it over the tailnet or LAN stop connecting. To keep using Signet from another device, make it a single-user instance and run `signet remote enable` (see [Use Signet from another device](/getting-started/setup/#use-signet-from-another-device)), or switch the deployment to `auth.mode: team`. The Docker image already writes `auth.mode: team` for a new workspace; a mounted workspace whose `agent.yaml` says `local` is affected.
+
 ## Rollback and incident handling
 
 If a release fails after a verified backup, stop the daemon, preserve logs and the workspace, and follow the deployment mechanism's rollback procedure. Restore private state only from a known-good backup. File deletion is not a migration strategy.

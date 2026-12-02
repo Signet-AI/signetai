@@ -9,7 +9,7 @@ Setting up a daemon for several people? Start with [Organizations](/organization
 
 ## Modes
 
-- **`local`**: no bearer credential is required. This is the default and should remain localhost-only.
+- **`local`**: no bearer credential is required. This is the default, and the daemon only listens on loopback in this mode.
 - **`team`**: every protected request requires a valid credential. Claimed organizations accept user sessions and owned API keys; browsers use session cookies with CSRF protection.
 - **`hybrid`**: direct localhost requests can proceed without a credential; remote requests require one. A request carrying `Forwarded`, any supported `X-Forwarded-*` header, or `X-Real-IP` never receives loopback trust. The daemon warns and exposes `hybridProxyDetected` through identity and status responses. Use team mode behind a reverse proxy.
 
@@ -89,9 +89,9 @@ The recommended way to reach a Signet from your other devices is `signet remote 
 `network.mode: tailscale` (a direct tailnet bind without HTTPS) behaves differently by auth mode:
 
 - In `team` mode, the daemon listens on loopback plus the addresses it finds in the tailnet ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`. It never binds `0.0.0.0` or a LAN address. If no tailnet address exists at startup it stays on loopback; restart after Tailscale connects. This works for the CLI and connectors over HTTP; use `tailscale serve` for browsers and the desktop app.
-- In `local` and `hybrid` modes it still binds `0.0.0.0`, which leaves an unauthenticated daemon on every interface. Do not do this; use team mode.
+- In `local` and `hybrid` modes the daemon refuses any non-loopback bind, from `network.mode: tailscale` or from `SIGNET_BIND`, because those modes admit requests without a credential. It listens on `127.0.0.1` and logs a warning.
 
-An explicit `SIGNET_BIND` is used as given. `/health` reports `binding: { addresses, status, reason }`, where `status` is `loopback`, `tailnet`, `open`, or `unavailable`.
+In team mode an explicit `SIGNET_BIND` is used as given. `/health` reports `binding: { addresses, status, reason }`, where `status` is `loopback`, `tailnet`, `open`, `unavailable`, or `refused` (reason `auth_mode_local` or `auth_mode_hybrid`).
 
 ## Legacy team configuration
 
