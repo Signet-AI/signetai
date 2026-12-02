@@ -69,7 +69,7 @@ export async function setupOrganizationHost(
 			config.auth.mode !== "team"
 		)
 			throw new SignetError(
-				"Refusing to convert an existing personal workspace to an organization",
+				"This is an existing personal workspace; run signet org convert to turn it into an organization",
 				"workspace_exists",
 			);
 	} else {

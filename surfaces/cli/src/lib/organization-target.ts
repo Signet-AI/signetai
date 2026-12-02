@@ -129,6 +129,7 @@ function registerTargetFlags(command: Command): void {
 	command.hook("preSubcommand", (_parent, child) => registerTargetFlags(child));
 }
 const targetOwningCommands = new Set([
+	"org convert",
 	"connect",
 	"disconnect",
 	"connector mcp",
