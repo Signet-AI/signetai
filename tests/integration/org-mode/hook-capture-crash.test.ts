@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
@@ -312,7 +312,19 @@ test("queued and quarantined live prompts keep their evidence across restarts an
 		};
 		const jsonl = join(resolveWorkspaceLayout(daemon.workspace).transcripts, "codex", "transcript.jsonl");
 		const holdCanonicalLock = async () => {
-			await mkdir(`${jsonl}.lock`, { recursive: true });
+			await mkdir(dirname(jsonl), { recursive: true });
+			await until(
+				() =>
+					mkdir(`${jsonl}.lock`).then(
+						() => true,
+						(error: unknown) => {
+							if (error instanceof Error && "code" in error && error.code === "EEXIST") return false;
+							throw error;
+						},
+					),
+				"canonical transcript lock acquired by the test",
+				10_000,
+			);
 			await writeFile(
 				join(`${jsonl}.lock`, "owner.json"),
 				JSON.stringify({ pid: process.pid, token: "held-by-test", created_at: new Date().toISOString() }),
