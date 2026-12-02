@@ -136,14 +136,14 @@ if (!process.env.SIGNET_FIRST_RUN_HOME_CHILD) {
 			second.element.remove();
 		}
 	});
-	test("a single-user Signet hides team setup until someone is invited", async () => {
+	test("a single-user Signet can set up teams before anyone is invited", async () => {
 		const solo: Whoami = { ...admin, organization: { ...admin.organization, solo: true } };
 		const { element, root } = await render(<Checklist whoami={solo} />);
 		try {
 			const titles = [...element.querySelectorAll("li")].map((item) => item.querySelector("p")?.textContent);
-			expect(titles).not.toContain("Create teams");
+			expect(titles).toContain("Create teams");
 			expect(titles).toContain("Invite people");
-			expect(element.textContent).toContain("1 of 5 done");
+			expect(element.textContent).toContain("2 of 6 done");
 		} finally {
 			await act(async () => root.unmount());
 			element.remove();

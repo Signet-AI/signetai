@@ -11,7 +11,6 @@ import {
 	ORGANIZATION_CONVERT_AVAILABLE,
 	OrganizationConvertSlot,
 } from "@/components/settings/organization-convert-slot";
-import { InviteDialog } from "@/components/settings/organization/people";
 import { WorkspaceSettingsSection } from "@/components/workspace/workspace-settings-section";
 import type { SettingsSection } from "@/lib/settings-sections";
 import {
@@ -44,7 +43,6 @@ import {
 	FileText,
 	ShieldCheck,
 	Tag,
-	UserAdd,
 	UserRound,
 	UserSecurity,
 	Users,
@@ -256,7 +254,6 @@ function navUser(whoami: Whoami, admin: boolean): SettingsNavUser {
 	return {
 		admin: admin && whoami.user.role === "admin",
 		compliance: whoami.user.compliance,
-		singleUser: whoami.organization.solo,
 	};
 }
 
@@ -265,13 +262,11 @@ function OrganizationSettingsView({ whoami }: { readonly whoami: Whoami }) {
 	const admin = useCan("admin");
 	const [query, setQuery] = useState("");
 	const [scope, setScope] = useState<SettingsScope | undefined>();
-	const [inviting, setInviting] = useState(false);
 	const user = navUser(whoami, admin);
 	const allowed = visibleOrganizationSettings(user);
 	const entry = allowed.find((item) => item.id === section);
 	useEffect(() => {
 		if (entry) return;
-		if (section === "people" && user.singleUser && user.admin) setInviting(true);
 		openSettings(section === "connectors" ? "devices" : firstOrganizationSection(user));
 	});
 	const navigation = organizationSettingsNavigation({
@@ -280,8 +275,7 @@ function OrganizationSettingsView({ whoami }: { readonly whoami: Whoami }) {
 		search: query,
 		scope: scope && entry?.scope !== scope ? scope : undefined,
 	});
-	const scopeLabel = (value: SettingsScope) =>
-		value === "personal" ? "Personal" : user.singleUser ? "Your Signet" : whoami.organization.name;
+	const scopeLabel = (value: SettingsScope) => (value === "personal" ? "Personal" : whoami.organization.name);
 	return (
 		<section className="settings-page" aria-label="Settings">
 			<div className="settings-workspace">
@@ -343,14 +337,6 @@ function OrganizationSettingsView({ whoami }: { readonly whoami: Whoami }) {
 							</p>
 						)}
 					</div>
-					{navigation.inviteEntry && (
-						<div className="settings-nav-footer">
-							<button type="button" className="settings-section-link w-full" onClick={() => setInviting(true)}>
-								<UserAdd className="size-[18px] shrink-0" aria-hidden="true" />
-								Invite people…
-							</button>
-						</div>
-					)}
 				</nav>
 
 				<div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -359,7 +345,6 @@ function OrganizationSettingsView({ whoami }: { readonly whoami: Whoami }) {
 					</div>
 				</div>
 			</div>
-			{navigation.inviteEntry && <InviteDialog open={inviting} onClose={() => setInviting(false)} />}
 		</section>
 	);
 }

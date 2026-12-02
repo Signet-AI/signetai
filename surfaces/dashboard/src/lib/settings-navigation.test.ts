@@ -7,9 +7,9 @@ import {
 } from "./settings-navigation";
 import { settingsSection } from "./settings-sections";
 
-const admin = { admin: true, compliance: false, singleUser: false };
-const member = { admin: false, compliance: false, singleUser: false };
-const compliance = { admin: false, compliance: true, singleUser: false };
+const admin = { admin: true, compliance: false };
+const member = { admin: false, compliance: false };
+const compliance = { admin: false, compliance: true };
 
 function ids(groups: readonly { readonly items: readonly { readonly id: string }[] }[]) {
 	return groups.flatMap((group) => group.items.map((item) => item.id));
@@ -55,20 +55,18 @@ describe("organization settings navigation", () => {
 		expect(ids(nav.groups)).toEqual(["security"]);
 	});
 
-	test("a single-user Signet hides people, teams and classifications behind an invite entry", () => {
-		const solo = { admin: true, compliance: true, singleUser: true };
-		const nav = organizationSettingsNavigation({ user: solo, section: "profile", search: "" });
-		expect(nav.inviteEntry).toBe(true);
-		for (const hidden of ["people", "teams", "access", "classifications"])
-			expect(ids(nav.groups)).not.toContain(hidden);
-		expect(visibleOrganizationSettings(solo).map((entry) => entry.id)).toContain("general");
-		expect(firstOrganizationSection(solo)).toBe("devices");
+	test("a single-user Signet keeps People, Teams, Agents and Access in reach", () => {
+		const organization = organizationSettingsNavigation({ user: admin, section: "people", search: "" });
+		for (const id of ["people", "teams", "org-agents", "access"]) expect(ids(organization.groups)).toContain(id);
+		expect(organization.groups.map((group) => group.label)).toEqual(["Organization", "Compliance", "Server"]);
 		expect(firstOrganizationSection(admin)).toBe("profile");
-		expect(organizationSettingsNavigation({ user: admin, section: "profile", search: "" }).inviteEntry).toBe(false);
+		expect(ids(organizationSettingsNavigation({ user: admin, section: "profile", search: "invite" }).groups)).toEqual([
+			"people",
+		]);
 	});
 
 	test("every settings item fits the shared section ids and has a one-sentence description", () => {
-		for (const entry of visibleOrganizationSettings({ admin: true, compliance: true, singleUser: false })) {
+		for (const entry of visibleOrganizationSettings({ admin: true, compliance: true })) {
 			expect(settingsSection(entry.id)).toBe(entry.id);
 			expect(entry.description.endsWith(".")).toBe(true);
 			expect(entry.label.length).toBeLessThanOrEqual(20);

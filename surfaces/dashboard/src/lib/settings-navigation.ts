@@ -11,7 +11,6 @@ export interface OrganizationNavEntry {
 	readonly access: SettingsAccess;
 	readonly scope: SettingsScope;
 	readonly scopeGroup: string;
-	readonly multiUserOnly?: boolean;
 }
 
 export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
@@ -99,28 +98,26 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 	{
 		id: "people",
 		label: "People",
-		description: "Everyone who can sign in, and pending invitations.",
-		keywords: "users people invite roles permissions offboard members",
+		description: "Everyone who can sign in, their roles, teams and the agents they can use.",
+		keywords: "users people invite roles permissions offboard members manage",
 		access: "admin",
 		scope: "organization",
 		scopeGroup: "Organization",
-		multiUserOnly: true,
 	},
 	{
 		id: "teams",
 		label: "Teams",
-		description: "Groups of people that share team agents and classifications.",
+		description: "Groups of people that share team agents and classified material.",
 		keywords: "teams groups members owners team agents",
 		access: "everyone",
 		scope: "organization",
 		scopeGroup: "Organization",
-		multiUserOnly: true,
 	},
 	{
 		id: "org-agents",
 		label: "Agents",
-		description: "Every agent in the organization, who owns it, and who may act as it.",
-		keywords: "agents owners transfer archive upgrade team shared",
+		description: "Every agent, who can use it, and why.",
+		keywords: "agents create new owners transfer archive upgrade team shared access",
 		access: "admin",
 		scope: "organization",
 		scopeGroup: "Organization",
@@ -142,17 +139,15 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		access: "compliance",
 		scope: "organization",
 		scopeGroup: "Compliance",
-		multiUserOnly: true,
 	},
 	{
 		id: "access",
-		label: "Effective access",
-		description: "What one person can read and which agents they may act as.",
-		keywords: "access permissions act as audit",
+		label: "Access",
+		description: "Check what someone can reach, and why.",
+		keywords: "access effective permissions act as explain why audit",
 		access: "oversight",
 		scope: "organization",
 		scopeGroup: "Compliance",
-		multiUserOnly: true,
 	},
 	{
 		id: "audit",
@@ -204,7 +199,6 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 export interface SettingsNavUser {
 	readonly admin: boolean;
 	readonly compliance: boolean;
-	readonly singleUser: boolean;
 }
 
 export interface SettingsNavGroup {
@@ -216,7 +210,6 @@ export interface SettingsNavigation {
 	readonly groups: readonly SettingsNavGroup[];
 	readonly scope: SettingsScope;
 	readonly scopes: readonly SettingsScope[];
-	readonly inviteEntry: boolean;
 }
 
 const SCOPE_GROUPS: Readonly<Record<SettingsScope, readonly string[]>> = {
@@ -232,9 +225,7 @@ export function settingsAllowed(entry: OrganizationNavEntry, user: SettingsNavUs
 }
 
 export function visibleOrganizationSettings(user: SettingsNavUser): readonly OrganizationNavEntry[] {
-	return ORGANIZATION_SETTINGS.filter(
-		(entry) => settingsAllowed(entry, user) && !(user.singleUser && entry.multiUserOnly),
-	);
+	return ORGANIZATION_SETTINGS.filter((entry) => settingsAllowed(entry, user));
 }
 
 export function organizationSettingsNavigation(input: {
@@ -246,7 +237,6 @@ export function organizationSettingsNavigation(input: {
 	const allowed = visibleOrganizationSettings(input.user);
 	const search = input.search.trim().toLowerCase();
 	const matches = allowed.filter((entry) => `${entry.label} ${entry.keywords}`.toLowerCase().includes(search));
-	const inviteEntry = input.user.singleUser && input.user.admin;
 	const scopes = (["personal", "organization"] as const).filter((scope) =>
 		allowed.some((entry) => entry.scope === scope),
 	);
@@ -259,13 +249,11 @@ export function organizationSettingsNavigation(input: {
 			.filter((group) => group.items.length > 0),
 		scope,
 		scopes,
-		inviteEntry,
 	};
 }
 
 export function firstOrganizationSection(user: SettingsNavUser, scope?: SettingsScope): SettingsSection {
 	const visible = visibleOrganizationSettings(user);
-	if (!scope && user.singleUser && visible.some((entry) => entry.id === "devices")) return "devices";
 	if (!scope) return visible[0]?.id ?? "profile";
 	const navigation = organizationSettingsNavigation({ user, section: "profile", search: "", scope });
 	return navigation.groups[0]?.items[0]?.id ?? "profile";
