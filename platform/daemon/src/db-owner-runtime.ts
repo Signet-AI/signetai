@@ -56,6 +56,7 @@ import { purgeSourceOwnedRowsInTx } from "./source-purge-tx";
 import { commitTranscriptImportBatchInTx, purgeTranscriptImportSourceInTx } from "./transcript-import-commit";
 import { applyVectorRepairBatch } from "./vector-repair-owner";
 import { MigrationControlBoundary } from "./workspace-writer-barrier";
+import { requireWriteProject } from "./write-project";
 
 let isolatedTestAccessor: DbAccessor | null = null;
 export function registerDbOwnerIsolatedTestAccessor(accessor: DbAccessor): void {
@@ -749,7 +750,10 @@ export async function dbOwnerCommitCompactionSummary(
 ): Promise<boolean> {
 	return await submitWithAdmission(
 		owner,
-		{ kind: "session_compaction_summary", input },
+		{
+			kind: "session_compaction_summary",
+			input: { ...input, project: requireWriteProject(input.project).toOwnerMessage() },
+		},
 		{ ...options, lane: "write", workloadClass: "foreground", estimatedWorkUnits: 1 },
 	);
 }

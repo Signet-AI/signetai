@@ -8,6 +8,7 @@ export interface SingleRememberResult {
 	readonly content?: string;
 	readonly embedded?: boolean;
 	readonly deduped?: boolean;
+	readonly replayMismatch?: boolean;
 }
 
 export interface ChunkedRememberResult {
@@ -61,5 +62,6 @@ export function parseRememberResponse(value: unknown): RememberResult {
 		importance: "importance" in value && typeof value.importance === "number" ? value.importance : undefined,
 		embedded: "embedded" in value && typeof value.embedded === "boolean" ? value.embedded : undefined,
 		deduped: "deduped" in value && value.deduped === true,
+		...("replayMismatch" in value && value.replayMismatch === true ? { replayMismatch: true } : {}),
 	};
 }

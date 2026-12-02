@@ -276,6 +276,28 @@ interface RememberDedupeRow {
 	readonly content: string;
 }
 
+type RememberReplayValues = Pick<RememberDedupeRow, "type" | "tags" | "pinned" | "importance" | "content">;
+
+function rememberReplayBody(id: string, stored: RememberReplayValues, requested: RememberReplayValues) {
+	const body = {
+		id,
+		type: stored.type,
+		tags: stored.tags || "",
+		pinned: Boolean(stored.pinned),
+		importance: stored.importance,
+		content: stored.content,
+		embedded: true,
+		deduped: true,
+	};
+	const mismatch =
+		stored.type !== requested.type ||
+		(stored.tags || "") !== (requested.tags || "") ||
+		Boolean(stored.pinned) !== Boolean(requested.pinned) ||
+		stored.importance !== requested.importance ||
+		stored.content !== requested.content;
+	return mismatch ? { ...body, replayMismatch: true } : body;
+}
+
 interface RememberDedupeIdRow {
 	readonly id: string;
 	readonly sourceId: string | null;
@@ -608,6 +630,48 @@ async function resolveMemoryReadScope(
 		sql: access.sql,
 		args: ownerReadArgs(access.args),
 	};
+}
+
+async function readMemoryInScope(
+	memoryId: string,
+	scope: MemoryReadScope,
+): Promise<Record<string, unknown> | undefined> {
+	return await dbOwnerQuery<Record<string, unknown> | undefined>(
+		{
+			sql: `SELECT m.id, m.content, m.author_user_id AS authorUserId, m.type, m.importance, m.tags, m.pinned, m.who, m.agent_id,
+			        m.source_id, m.source_type, m.source_path, m.runtime_path,
+			        m.idempotency_key, m.project, NULL AS session_id, m.confidence,
+			        m.access_count, m.last_accessed, m.is_deleted, m.deleted_at,
+			        m.extraction_status, m.embedding_model, m.version,
+			        m.memory_kind, m.created_at, m.updated_at, m.updated_by
+			 FROM memories m
+			 WHERE m.id = ?
+			   AND (m.is_deleted = 0 OR m.is_deleted IS NULL)${scope.sql}`,
+			params: [memoryId, ...scope.args],
+			result: "get",
+		},
+		{ operation: "memory.get", lane: "read", deadlineMs: 5_000, estimatedWorkUnits: 1 },
+	);
+}
+
+async function readReplayedMemory(
+	c: Context,
+	agentId: string,
+	memoryId: string,
+): Promise<RememberReplayValues | undefined> {
+	const scope = await resolveMemoryReadScope(c, { agentId });
+	if (scope instanceof Response) return undefined;
+	const row = await readMemoryInScope(memoryId, scope);
+	if (
+		!row ||
+		typeof row.type !== "string" ||
+		(typeof row.tags !== "string" && row.tags !== null) ||
+		typeof row.pinned !== "number" ||
+		typeof row.importance !== "number" ||
+		typeof row.content !== "string"
+	)
+		return undefined;
+	return { type: row.type, tags: row.tags, pinned: row.pinned, importance: row.importance, content: row.content };
 }
 
 function ownerParameters(values: readonly unknown[]): DbOwnerParameter[] {
@@ -1911,19 +1975,6 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				}
 
 				const byIdempotencyKey = getScopedIdempotencyDedupeRow(db, rowProvenance.idempotencyKey, dedupeScope);
-				if (byIdempotencyKey && dedupeScope.author.userId !== null)
-					return {
-						deduped: true as const,
-						replay: true,
-						row: {
-							...byIdempotencyKey,
-							type: memType,
-							tags: tags ?? null,
-							pinned,
-							importance,
-							content: normalizedContent.storageContent,
-						},
-					};
 				if (byIdempotencyKey) return { deduped: true as const, replay: true, row: byIdempotencyKey };
 				const byHash = getScopedContentHashDedupeRow(db, contentHash, dedupeScope);
 				if (byHash) return { deduped: true as const, row: byHash };
@@ -2012,6 +2063,20 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 						}),
 					);
 				recordFirstUseTelemetry("remember");
+				if ("replay" in result) {
+					const stored =
+						dedupeScope.author.userId === null ? result.row : await readReplayedMemory(c, agentId, result.row.id);
+					if (!stored) return c.json({ id: result.row.id, deduped: true });
+					return c.json(
+						rememberReplayBody(result.row.id, stored, {
+							type: memType,
+							tags: tags ?? null,
+							pinned,
+							importance,
+							content: normalizedContent.storageContent,
+						}),
+					);
+				}
 				return c.json({
 					id: result.row.id,
 					type: result.row.type,
@@ -2252,22 +2317,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const scope = await resolveMemoryReadScope(c);
 		if (scope instanceof Response) return scope;
-		const row = await dbOwnerQuery<Record<string, unknown> | undefined>(
-			{
-				sql: `SELECT m.id, m.content, m.author_user_id AS authorUserId, m.type, m.importance, m.tags, m.pinned, m.who, m.agent_id,
-				        m.source_id, m.source_type, m.source_path, m.runtime_path,
-				        m.idempotency_key, m.project, NULL AS session_id, m.confidence,
-				        m.access_count, m.last_accessed, m.is_deleted, m.deleted_at,
-				        m.extraction_status, m.embedding_model, m.version,
-				        m.memory_kind, m.created_at, m.updated_at, m.updated_by
-				 FROM memories m
-				 WHERE m.id = ?
-				   AND (m.is_deleted = 0 OR m.is_deleted IS NULL)${scope.sql}`,
-				params: [memoryId, ...scope.args],
-				result: "get",
-			},
-			{ operation: "memory.get", lane: "read", deadlineMs: 5_000, estimatedWorkUnits: 1 },
-		);
+		const row = await readMemoryInScope(memoryId, scope);
 
 		if (!row) {
 			return c.json({ error: "not found" }, 404);

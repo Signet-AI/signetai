@@ -567,7 +567,7 @@ test("an idempotent retry returns its author's original write after classificati
 			"HR edit",
 		);
 		const afterClassification = await remember(alice);
-		expect(afterClassification).toEqual(retried);
+		expect(afterClassification).toEqual({ id: first.id, deduped: true });
 		expect(JSON.stringify(afterClassification)).not.toContain("hr-only-tag");
 		const other = await remember(bob);
 		expect(other.id).not.toBe(first.id);
@@ -607,7 +607,10 @@ test("an idempotent retry returns its author's original write after classificati
 			},
 		]) {
 			const replay = await rememberTemporal(extra);
-			expect({ status: replay.status, body: replay.body }).toEqual({ status: 200, body: temporalRetried });
+			expect({ status: replay.status, body: replay.body }).toEqual({
+				status: 200,
+				body: { id: temporalFirst.id, deduped: true },
+			});
 		}
 		expect(edgesFor(text(temporalFirst.id))).toEqual(edgesBefore);
 		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
@@ -624,6 +627,51 @@ test("an idempotent retry returns its author's original write after classificati
 		await daemon.dispose();
 	}
 }, 180_000);
+
+test("an idempotent replay returns the stored row a fresh read returns and flags a conflicting body", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon);
+		const alice = fixture.user("alice");
+		const remember = (extra: object) =>
+			request(daemon.origin, "/api/memory/remember", alice.session, "POST", {
+				agentId: alice.agentId,
+				type: "fact",
+				project: "alpha",
+				idempotencyKey: "K1",
+				...extra,
+			});
+		const id = text(record(success(await remember({ content: "original content one" }), "first write")).id);
+		const read = async () => record(success(await request(daemon.origin, `/api/memory/${id}`, alice.session), "read"));
+		const stored = await read();
+		const replayOf = (fields: Record<string, unknown>) => ({
+			id,
+			type: fields.type,
+			tags: fields.tags ?? "",
+			pinned: Boolean(fields.pinned),
+			importance: fields.importance,
+			content: fields.content,
+			embedded: true,
+			deduped: true,
+		});
+		const identical = await remember({ content: "original content one" });
+		expect({ status: identical.status, body: identical.body }).toEqual({ status: 200, body: replayOf(stored) });
+		const conflicting = await remember({
+			content: "COMPLETELY DIFFERENT content two",
+			tags: "x",
+			importance: 1,
+			pinned: true,
+		});
+		expect({ status: conflicting.status, body: conflicting.body }).toEqual({
+			status: 200,
+			body: { ...replayOf(stored), replayMismatch: true },
+		});
+		expect(await read()).toEqual(stored);
+		expect(stored).toMatchObject({ content: "original content one", tags: null, importance: 0.8, pinned: 0 });
+	} finally {
+		await daemon.dispose();
+	}
+}, 240_000);
 
 interface SupersedeWorld {
 	readonly refusals: readonly unknown[];

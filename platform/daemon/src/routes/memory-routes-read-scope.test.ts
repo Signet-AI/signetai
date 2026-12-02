@@ -726,6 +726,21 @@ describe("scope boundaries around memory routes", () => {
 		expect(retry.status).toBe(200);
 		expect(retry.body.id).toBe(byKey.body.id);
 		expect(retry.body.deduped).toBe(true);
+		expect(retry.body.replayMismatch).toBeUndefined();
+		const conflicting = await send(app, "POST", "/api/memory/remember", allowed, {
+			content: "A different body under the same key.",
+			project: "allowed",
+			idempotencyKey: "shared-key",
+			importance: 0.1,
+		});
+		expect(conflicting.status).toBe(200);
+		expect(conflicting.body).toMatchObject({
+			id: byKey.body.id,
+			content: retry.body.content,
+			importance: retry.body.importance,
+			deduped: true,
+			replayMismatch: true,
+		});
 	});
 
 	it("keeps chunked idempotency retries inside each project", async () => {

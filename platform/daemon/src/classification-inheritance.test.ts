@@ -312,7 +312,7 @@ test("compaction summaries inherit their session classification on insert and re
 				agentId: "default",
 				sessionKey: "session",
 				harness: "test",
-				project: null,
+				project: WriteProject.fromSource(null).toOwnerMessage(),
 				summary: "hidden summary",
 				summaryId,
 				now: "2026-11-25T00:00:00.000Z",

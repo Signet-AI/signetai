@@ -220,13 +220,19 @@ original source path, `runtimePath`/`runtime_path` stores the runtime-relative
 path, and `idempotencyKey`/`idempotency_key` stores a stable import key. When an
 `idempotencyKey` is supplied, remember checks it before content-hash dedupe;
 retries with the same key return the existing row instead of inserting a
-duplicate within the same `agentId`, `visibility`, and `scope` tuple. In
-organization mode an idempotency key belongs to its author: a retry by the same
-user returns the original id even after the memory was classified, echoing the
-retry's own fields, and another user's key never matches. A retry with the same
-key is a replay: temporal fields it carries (`validFrom`, `validUntil`,
-`observedAt`, `occurredAt`, `sourceCreatedAt`) are not applied to the existing
-memory. Source and content
+duplicate within the same `agentId`, `visibility`, and `scope` tuple. A retry
+with the same key is a replay: it changes nothing, and the response carries the
+stored memory's `type`, `tags`, `pinned`, `importance`, and `content`, exactly as
+a fresh read returns them to the caller, never the retry's own values. If the
+retry's body differs from the stored memory in any of those fields, the response
+still returns HTTP 200 with `deduped: true` and adds `replayMismatch: true`; a
+client retrying after a crash can compare and choose a new key if it meant a new
+memory. Temporal fields (`validFrom`, `validUntil`, `observedAt`, `occurredAt`,
+`sourceCreatedAt`), `supersedes`, and `transcript` on a replay are not applied.
+In organization mode an idempotency key belongs to its author, and another
+user's key never matches. If the author can no longer read the memory, for
+example after it was classified, the replay returns only `id` and
+`deduped: true`. Source and content
 dedupe match only memories inside the caller's agent, compartment, and
 classification audience; content outside them is never returned, and the write
 is stored as a new memory. Importers
@@ -278,7 +284,8 @@ graph. If a structured payload was supplied, `structured` is `true`.
 
 If an identical memory (by `sourceId`, `idempotencyKey`, or content hash) already
 exists in the relevant scope, `deduped: true` is returned with the existing
-record — no duplicate is created.
+record — no duplicate is created. An `idempotencyKey` replay whose body differs
+from the stored memory also returns `replayMismatch: true`.
 
 ### POST /api/memory/save
 

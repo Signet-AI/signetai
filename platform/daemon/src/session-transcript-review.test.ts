@@ -13,6 +13,7 @@ import { deleteSessionTranscript, updateTranscriptLifecycle } from "./session-tr
 import {
 	admitSessionTranscriptInDb,
 	commitCompactionSummary,
+	commitCompactionSummaryInTx,
 	getStoredSessionTranscriptInfoAsync,
 	updateTranscriptLifecycleInTx,
 	upsertSessionTranscriptAsync,
@@ -568,6 +569,41 @@ test("compaction summaries isolate agents sharing a key and timestamp", async ()
 		{ agent_id: "summary-a", content: "summary-a" },
 		{ agent_id: "summary-b", content: "summary-b" },
 	]);
+});
+
+test("the DB owner writes a compaction summary only with a resolved write project", async () => {
+	const now = new Date().toISOString();
+	const base = {
+		author: { userId: null, credential: "system" },
+		agentId: "summary-owner",
+		sessionKey: null,
+		harness: "codex",
+		summary: "owner boundary summary",
+		now,
+	};
+	const owner = await runtime.getDbOwnerForAccessor(getDbAccessor());
+	for (const [index, project] of ["atlas", null, { value: "atlas" }].entries()) {
+		const unresolved = JSON.parse(JSON.stringify({ ...base, project, summaryId: `unresolved-${index}` }));
+		await expect(
+			runtime.dbOwnerCommitCompactionSummary(owner, unresolved, { operation: "test.compaction" }),
+		).rejects.toThrow("write_project_unresolved");
+		await expect(getDbAccessor().withWriteTxAsync((db) => commitCompactionSummaryInTx(db, unresolved))).rejects.toThrow(
+			"write_project_unresolved",
+		);
+	}
+	expect(
+		await commitCompactionSummary(getDbAccessor(), {
+			...base,
+			author: { userId: null, credential: "system" },
+			project: WriteProject.fromSource("atlas"),
+			summaryId: "resolved",
+		}),
+	).toBe(true);
+	expect(
+		await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT id, project FROM memories WHERE agent_id = 'summary-owner' ORDER BY id").all(),
+		),
+	).toEqual([{ id: "resolved", project: "atlas" }]);
 });
 
 test("a live turn refused by transcript admission is refused by every later admission", async () => {

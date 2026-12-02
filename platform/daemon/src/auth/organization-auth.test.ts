@@ -326,7 +326,10 @@ describe("organization credential boundary", () => {
 			expect(fresh.status).toBe(200);
 			const result = await fresh.json();
 			if (idempotencyKey) {
-				expect(result).toMatchObject({ id: hidden.id, content, deduped: true });
+				expect(result).toEqual({ id: hidden.id, deduped: true });
+				expect(
+					(await app.request(`/api/memory/${hidden.id}`, { headers: { authorization: `Bearer ${token}` } })).status,
+				).toBe(404);
 				expect(
 					await organizationQuery(
 						statement("SELECT count(*) AS n FROM memories WHERE content=? AND agent_id=?", [content, agentId], "get"),
