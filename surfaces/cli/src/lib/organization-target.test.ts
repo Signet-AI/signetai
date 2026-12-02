@@ -130,6 +130,7 @@ test("every registered command is explicitly remote-capable or refuses before it
 	expect(paths.length).toBeGreaterThan(200);
 	const targetOwning = new Set([
 		"org convert",
+		"org password reset",
 		"connect",
 		"disconnect",
 		"connector mcp",

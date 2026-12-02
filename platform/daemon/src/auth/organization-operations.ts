@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { localTransportIdentity } from "../local-endpoint";
 import { requireConversionSettled } from "../workspace-conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db-owner-protocol";
@@ -838,6 +839,47 @@ export async function updateUser(p: Principal, userId: string, input: unknown) {
 		auditStatement(p, "user.updated", "user", userId),
 	]);
 	return { user: await readUser(userId).then((u) => (u ? userView(u) : null)) };
+}
+export async function resetSoloPassword(p: Principal, input: unknown) {
+	if (!localTransportIdentity() || !p.osIdentity)
+		throw new IdentityError(
+			403,
+			"host_operation_local_only",
+			"Reset the password with signet org password reset on the instance host",
+		);
+	const data = z.object({ password: newPasswordSchema }).strict().parse(input);
+	const org = await readOrganization();
+	if (!org.claimed_at) throw new IdentityError(409, "org_policy", "This Signet is not an organization");
+	const users = await organizationQuery<{ id: string }[]>(statement("SELECT id FROM users LIMIT 2", [], "all"));
+	const only = users.length === 1 ? users[0] : undefined;
+	if (!only)
+		throw new IdentityError(
+			409,
+			"password_reset_requires_single_user",
+			"Password reset on the host works only while you are the only user; ask another admin to reset it",
+		);
+	const now = new Date().toISOString();
+	const hash = await passwordHash(data.password);
+	const [, revoked] = await organizationWrite(
+		[
+			{
+				...statement("UPDATE users SET password_hash=?,updated_at=? WHERE id=? AND (SELECT count(*) FROM users)=1", [
+					hash,
+					now,
+					only.id,
+				]),
+				requireChanges: true,
+			},
+			statement(
+				"UPDATE auth_sessions SET revoked_at=?,revoked_reason='password_reset' WHERE user_id=? AND kind='browser' AND revoked_at IS NULL RETURNING id",
+				[now, only.id],
+				"all",
+			),
+			auditStatement(p, "user.password_reset", "user", only.id, { via: "local_socket", ...p.osIdentity }),
+		],
+		409,
+	);
+	return { userId: only.id, revokedSessions: Array.isArray(revoked) ? revoked.length : 0 };
 }
 export async function reactivate(p: Principal, userId: string) {
 	requireAdmin(p);

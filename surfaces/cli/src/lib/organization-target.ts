@@ -133,6 +133,7 @@ function registerTargetFlags(command: Command): void {
 }
 const targetOwningCommands = new Set([
 	"org convert",
+	"org password reset",
 	"connect",
 	"disconnect",
 	"connector mcp",

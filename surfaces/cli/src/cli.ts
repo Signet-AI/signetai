@@ -52,6 +52,7 @@ import { registerAppCommands, registerDefaultAction } from "./commands/app.js";
 import { registerAuthCommands, reportAuthError } from "./commands/auth.js";
 import { registerOrganizationCommands } from "./commands/organization.js";
 import { registerOrganizationConvert } from "./commands/organization-convert.js";
+import { registerOrganizationPassword } from "./commands/organization-password.js";
 import { cliTarget, cliTransport, registerOrganizationTarget } from "./lib/organization-target.js";
 import {
 	organizationDashboard,
@@ -866,6 +867,7 @@ Examples:
 registerOrganizationTarget(program, { configUrl: readDaemonUrlConfig(AGENTS_DIR) });
 registerOrganizationCommands(program, { configUrl: readDaemonUrlConfig(AGENTS_DIR) });
 registerOrganizationConvert(program, { restart: (workspace) => doRestart({ path: workspace }, daemonDeps) });
+registerOrganizationPassword(program);
 registerCliPreAction(program, {
 	agentsDir: AGENTS_DIR,
 	version: VERSION,

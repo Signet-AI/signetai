@@ -120,6 +120,15 @@ export function registerOrganizationRoutes(
 		}),
 	);
 	app.post(
+		"/api/org/password-reset",
+		endpoint(async (c) => {
+			const p = c.get("principal");
+			if (!p) throw new IdentityError(401, "missing_credential");
+			c.header("Cache-Control", "no-store");
+			return c.json(await operations.resetSoloPassword(p, await body(c)));
+		}),
+	);
+	app.post(
 		"/api/result-attribution",
 		endpoint(async (c) => {
 			if (c.get("organization") && getConfig().mode !== "team") throw new IdentityError(403, "org_policy");

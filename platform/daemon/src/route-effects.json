@@ -335,6 +335,7 @@
 		"POST /api/org/invites": "records",
 		"POST /api/org/keys/revoke": "records",
 		"POST /api/org/operator/jobs": "records",
+		"POST /api/org/password-reset": "records",
 		"POST /api/org/remote-features/:feature": "records",
 		"POST /api/org/operator/restart": "supervised",
 		"POST /api/org/sso": "records",
