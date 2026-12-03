@@ -110,10 +110,9 @@ test("clients treat a migrating daemon as alive and wait for its readiness", asy
 	const { resolveAgentsDir } = await import("../../../platform/daemon/src/mcp-stdio-runtime");
 	expect(await resolveAgentsDir(endpoint)).toBe(workspace);
 
-	mock.module(join(root, "surfaces/desktop/src/paths"), () => ({
-		bunPath: () => process.execPath,
-		daemonEntry: () => join(dir, "missing-bundled-daemon.js"),
-		daemonRoot: () => dir,
+	mock.module("electron", () => ({
+		default: { app: { getPath: () => dir, isPackaged: false } },
+		app: { getPath: () => dir, isPackaged: false },
 	}));
 	const previousPort = process.env.SIGNET_PORT;
 	const previousBase = process.env.SIGNET_DESKTOP_DAEMON_BASE_URL;
