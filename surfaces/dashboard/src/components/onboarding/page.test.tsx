@@ -6,6 +6,7 @@ import { act } from "react";
 let createRoot: typeof import("react-dom/client").createRoot;
 let OnboardingPage: typeof import("./page").OnboardingPage;
 let TelemetryConsentDialog: typeof import("../telemetry-consent").TelemetryConsentDialog;
+let refreshSession: typeof import("@/lib/session").refreshSession;
 let configFails = false;
 let optOut = false;
 
@@ -15,6 +16,7 @@ const originalEvent = globalThis.Event;
 const originalCustomEvent = globalThis.CustomEvent;
 let config = "name: Example\nharnesses: []\noperator_setting: preserved\n";
 let saveFails = false;
+let organizationSession = false;
 let savedOAuth = false;
 let probeError: string | null = null;
 let rememberReply: Record<string, unknown> = { id: "first-memory" };
@@ -41,6 +43,7 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 		({ createRoot } = await import("react-dom/client"));
 		({ OnboardingPage } = await import("./page"));
 		({ TelemetryConsentDialog } = await import("../telemetry-consent"));
+		({ refreshSession } = await import("@/lib/session"));
 		globalThis.fetch = async (input, init) => {
 			const path = String(input);
 			calls.push(`${init?.method ?? "GET"} ${path}`);
@@ -65,7 +68,20 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 					],
 				});
 			}
-			if (path === "/api/status")
+			if (path === "/api/auth/whoami")
+				return organizationSession
+					? Response.json({
+							authenticated: true,
+							accessMode: "authenticated",
+							mode: "team",
+							organization: { name: "Acme", agentModel: "personal", agentId: "org-agent" },
+							user: { id: "usr_alice", username: "alice", displayName: "Alice", role: "admin" },
+							credential: { id: "ses_alice", kind: "session" },
+							agents: { defaultRead: "alice", defaultWrite: "alice" },
+							permissions: ["admin"],
+						})
+					: Response.json({ authenticated: false, effectiveAccess: true, mode: "local" });
+			if (path === "/api/status" || path.startsWith("/api/status?"))
 				return Response.json({
 					agentId: "alice",
 					agentsDir: "/fixture",
@@ -228,6 +244,38 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 			}
 		},
 	);
+
+	test("an organization session never asks for agent.yaml telemetry consent", async () => {
+		config = "memory: {}\n";
+		organizationSession = true;
+		await refreshSession();
+		const view = await mount({}, true);
+		try {
+			expect(document.querySelector('[role="dialog"]')).toBeNull();
+		} finally {
+			organizationSession = false;
+			await refreshSession();
+			await view.close();
+		}
+	});
+
+	test("consent is decided once per load, so a later status without the env opt-out keeps it closed", async () => {
+		config = "memory: {}\n";
+		optOut = true;
+		const view = await mount({}, true);
+		try {
+			optOut = false;
+			await act(async () => {
+				dashboardQueryCache.invalidate();
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			});
+			expect(calls.filter((call) => call.startsWith("GET /api/status")).length).toBeGreaterThan(1);
+			expect(document.querySelector('[role="dialog"]')).toBeNull();
+		} finally {
+			optOut = false;
+			await view.close();
+		}
+	});
 
 	test("upgrade consent still asks when onboarding was left unfinished", async () => {
 		config = "memory: {}\n";
