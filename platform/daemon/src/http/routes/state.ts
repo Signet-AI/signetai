@@ -451,6 +451,11 @@ export function setEmbeddingTrackerHandle(value: EmbeddingTrackerHandle | null):
 }
 
 export function reloadAuthState(agentsDir: string): void {
+	const next = readAuthState(agentsDir);
+	if (next) commitAuthState(next);
+}
+
+export function readAuthState(agentsDir: string): AuthConfig | null {
 	const cfg = loadMemoryConfig(agentsDir);
 	if (!cfg.auth) throw new Error("Missing auth section in agent.yaml");
 	if (!cfg.auth.rateLimits) throw new Error("Missing rateLimits in auth config");
@@ -458,10 +463,13 @@ export function reloadAuthState(agentsDir: string): void {
 		logger.warn("auth", "Refused auth.mode change away from team while the organization is claimed", {
 			requested: cfg.auth.mode,
 		});
-		return;
+		return null;
 	}
+	return cfg.auth;
+}
 
-	authConfig = cfg.auth;
+export function commitAuthState(next: AuthConfig): void {
+	authConfig = next;
 	authSecret = authConfig.mode !== "local" ? loadOrCreateSecret(authConfig.secretPath) : null;
 
 	if (authConfig.mode !== "local" && !authSecret) {

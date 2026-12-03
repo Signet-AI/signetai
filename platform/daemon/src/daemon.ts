@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { workspaceLayoutStartup } from "./workspace/layout-startup";
-import { localAllReadScope } from "@signet/core";
+import { type ListenPlan, localAllReadScope } from "@signet/core";
 import { stopProjectionWorkers } from "./embeddings/vectors/projection-worker-client";
 import { stopContentCompute } from "./transcripts/content/client";
 import { abortHookUploadWork, purgeExpiredHookUploads } from "./transcripts/capture/hook-uploads";
@@ -53,7 +53,8 @@ import {
 	stopOrganizationRuntime,
 } from "./auth/organization-runtime";
 import { bindWithRetry } from "./http/server/bind-with-retry";
-import { internalSelfHost, planDaemonListen } from "./http/server/listen-plan";
+import { internalSelfHost, planDaemonListen, recordDaemonListen } from "./http/server/listen-plan";
+import { refuseOutsideLocalAuthority } from "./http/server/local-authority";
 import {
 	migrateConfig,
 	migrateEmbeddingBaseUrl,
@@ -151,14 +152,18 @@ import {
 } from "./http/hooks/hooks";
 import { closeSignetHttpServer, createSignetHttpServer } from "./http/server/server";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
-import { blockOrganizationWithoutTeamMode, setOrganizationRequiresTeam } from "./auth/organization-mode-guard";
+import {
+	blockOrganizationWithoutTeamMode,
+	refuseAuthMode,
+	setOrganizationRequiresTeam,
+} from "./auth/organization-mode-guard";
 import { organizationRequiresTeamMode } from "./auth/organization-store";
 import { resumeConversionAfterBoot } from "./workspace/conversion";
 import { attemptAsync } from "@signet/core";
 import { bindLocalEndpoint, unavailableLocalEndpoint } from "./http/server/local-endpoint";
 import { loadRemoteHostFeatures } from "./runtime/operator/settings";
-import { registerOrganizationModeApplier } from "./auth/organization-mode-transition";
-import { cancelRemoteAccess } from "./http/server/remote-access";
+import { registerOrganizationModeApplier, reloadAuthority } from "./auth/organization-mode-transition";
+import { cancelRemoteAccess, teardownRemoteExposure } from "./http/server/remote-access";
 import { syncAgentWorkspaces } from "./harness/identity/sync";
 import { DbOwnedImportAdmissionLedger } from "./sources/imports/admission-ledger";
 import { admitImport } from "./sources/imports/inbox";
@@ -303,6 +308,8 @@ import {
 	type RuntimeProviderName,
 	type RuntimeSynthesisProviderName,
 	reloadAuthState,
+	readAuthState,
+	commitAuthState,
 	setCheckpointPruneTimer,
 	setEmbeddingTrackerHandle,
 	setHeartbeatTimer,
@@ -1577,6 +1584,18 @@ function invalidateInferenceConfigForPath(path: string): void {
 	getOrCreateInferenceRouter(AGENTS_DIR).invalidateConfig();
 }
 
+function applyAuthorityFromDisk(): void {
+	void reloadAuthority().then(
+		(applied) => logger.info("config", "Auth config reloaded from disk", { mode: applied?.mode ?? null }),
+		(error) =>
+			logger.error(
+				"config",
+				"Refused an auth config change; the daemon keeps its current authority",
+				error instanceof Error ? error : new Error(String(error)),
+			),
+	);
+}
+
 function startFileWatcher() {
 	watcher = watch(
 		[
@@ -1616,12 +1635,7 @@ function startFileWatcher() {
 		scheduleAutoCommit(path);
 
 		if (isRuntimeConfig) {
-			try {
-				reloadAuthState(AGENTS_DIR);
-				logger.info("config", "Auth config reloaded from disk");
-			} catch (e) {
-				logger.error("config", "Failed to reload auth config", e as Error);
-			}
+			applyAuthorityFromDisk();
 			telemetryTransition = telemetryTransition
 				.then(async () => {
 					const config = loadMemoryConfig(AGENTS_DIR);
@@ -2593,6 +2607,7 @@ async function main() {
 		);
 	});
 	const listen = planDaemonListen(CONFIGURED_NETWORK_MODE, BIND_OVERRIDE, authConfig.mode);
+	recordDaemonListen(listen, []);
 	if (listen.status === "loopback" || listen.status === "tailnet")
 		logger.info("daemon", "Listen addresses planned", { ...listen });
 	else logger.warn("daemon", "Listen addresses planned", { ...listen });
@@ -2606,7 +2621,9 @@ async function main() {
 				baseDelayMs: BIND_RETRY_BASE_MS,
 				createServer: () =>
 					createSignetHttpServer({
-						fetch: (request, env) => (bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env)),
+						fetch: (request, env) =>
+							refuseOutsideLocalAuthority(request, env, authConfig.mode) ??
+							(bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env)),
 						hostname: address,
 						createServer: nodeCreateServer,
 					}),
@@ -2619,8 +2636,8 @@ async function main() {
 			});
 		});
 	const bindings = await Promise.all(listen.addresses.map((address) => bindAddress(address, BIND_MAX_DELAY_MS)));
-	const reconcileListeners = async () => {
-		const plan = planDaemonListen(CONFIGURED_NETWORK_MODE, BIND_OVERRIDE, authConfig.mode);
+	recordDaemonListen(listen, [...listenerAddresses.values()]);
+	const closeListenersOutside = async (plan: ListenPlan) => {
 		const wanted = new Set(plan.addresses);
 		const removed = httpServers.filter((server) => !wanted.has(listenerAddresses.get(server) ?? ""));
 		for (const server of removed) {
@@ -2628,11 +2645,15 @@ async function main() {
 			listenerAddresses.delete(server);
 		}
 		await Promise.all(removed.map((server) => closeSignetHttpServer(server)));
+		recordDaemonListen(plan, [...listenerAddresses.values()]);
+	};
+	const bindListeners = async (plan: ListenPlan) => {
 		const present = new Set(listenerAddresses.values());
 		const missing = plan.addresses.filter((address) => !present.has(address));
 		const results = await Promise.allSettled(missing.map((address) => bindAddress(address, BIND_RETRY_BASE_MS * 4)));
 		const failed = missing.filter((_, index) => results[index]?.status === "rejected");
 		if (failed.length) logger.warn("daemon", "Listen addresses could not be bound after a mode change", { failed });
+		recordDaemonListen(plan, [...listenerAddresses.values()]);
 		return { bound: [...listenerAddresses.values()], failed };
 	};
 	const retainedMigrationBackupPath = pendingMigrationBackupPath(MEMORY_DB);
@@ -3783,14 +3804,38 @@ async function main() {
 	}
 
 	bootstrapComplete = true;
-	registerOrganizationModeApplier(async () => {
-		reloadAuthState(AGENTS_DIR);
+	const deferredAuthority = registerOrganizationModeApplier(async () => {
+		const next = readAuthState(AGENTS_DIR);
+		const unchanged = { bound: [...listenerAddresses.values()], failed: [] };
+		if (!next) return { mode: authConfig.mode, listeners: unchanged };
+		if (next.mode === authConfig.mode) {
+			commitAuthState(next);
+			blockOrganizationWithoutTeamMode(authConfig.mode);
+			return { mode: authConfig.mode, listeners: unchanged };
+		}
+		if (next.mode === "local") {
+			try {
+				await teardownRemoteExposure(
+					null,
+					{ workspace: AGENTS_DIR, port: PORT },
+					{ consultTailscale: "when-enabled", trustedProxies: "all" },
+				);
+			} catch (error) {
+				refuseAuthMode(next.mode);
+				throw error;
+			}
+		}
+		const plan = planDaemonListen(CONFIGURED_NETWORK_MODE, BIND_OVERRIDE, next.mode);
+		await closeListenersOutside(plan);
+		commitAuthState(next);
+		const listeners = await bindListeners(plan);
 		blockOrganizationWithoutTeamMode(authConfig.mode);
 		if (authConfig.mode === "team") await startOrganizationRuntime(`http://127.0.0.1:${PORT}`, AGENTS_DIR);
 		else await stopOrganizationRuntime();
 		await loadRemoteHostFeatures(AGENTS_DIR, authConfig.mode === "team");
-		return { mode: authConfig.mode, listeners: await reconcileListeners() };
+		return { mode: authConfig.mode, listeners };
 	});
+	if (deferredAuthority) applyAuthorityFromDisk();
 	const [primary, ...secondary] = bindings;
 	if (!primary) throw new Error("Daemon has no listen address");
 	for (const binding of secondary) logger.info("daemon", "Server listening", binding);

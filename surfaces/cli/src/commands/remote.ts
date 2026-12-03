@@ -92,6 +92,10 @@ async function requireClaimed(url: string): Promise<void> {
 		);
 }
 
+async function requireHostOrPersonal(url: string): Promise<void> {
+	if ((await authMethods(url)).mode === "team") await requireClaimed(url);
+}
+
 async function convertFirst(url: string, options: RemoteOptions, deps: RemoteCommandDeps): Promise<boolean> {
 	if ((await authMethods(url)).mode === "team") return false;
 	const run = deps.convert;
@@ -183,7 +187,7 @@ export async function enableRemote(options: RemoteOptions, deps: RemoteCommandDe
 
 export async function disableRemote(deps: RemoteCommandDeps = {}) {
 	const env = deps.env ?? process.env;
-	await requireClaimed(localUrl(env));
+	await requireHostOrPersonal(localUrl(env));
 	try {
 		return await (await hostTransport(deps)).post<{ enabled: false; serve: string; publicUrl: null }>(
 			"/api/org/remote/disable",
@@ -196,7 +200,7 @@ export async function disableRemote(deps: RemoteCommandDeps = {}) {
 
 export async function remoteStatus(deps: RemoteCommandDeps = {}) {
 	const env = deps.env ?? process.env;
-	await requireClaimed(localUrl(env));
+	await requireHostOrPersonal(localUrl(env));
 	try {
 		return await (await hostTransport(deps)).get<Record<string, unknown>>("/api/org/remote");
 	} catch (error) {
@@ -272,12 +276,17 @@ export function registerRemoteCommands(program: Command, deps: RemoteCommandDeps
 			const json = options.json === true || program.opts().json === true;
 			try {
 				const result = await remoteStatus(deps);
+				const tailscale = result.tailscale;
+				const handler =
+					typeof tailscale === "object" && tailscale !== null ? Reflect.get(tailscale, "handler") : undefined;
 				print(
 					json
 						? JSON.stringify(result)
 						: result.enabled
 							? `Remote access is on at ${String(result.publicUrl)}`
-							: "Remote access is off.",
+							: handler === "signet"
+								? "Remote access is off, but tailscale serve still forwards to this Signet. Run signet remote disable to remove it."
+								: "Remote access is off.",
 				);
 			} catch (error) {
 				report(error, json);

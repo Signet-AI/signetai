@@ -522,7 +522,7 @@ export async function prepareOrganizationBootstrap(raw: unknown) {
 	]);
 	return { prepared: true, publicUrl: url.origin };
 }
-export async function setOrganizationPublicUrl(p: Principal, origin: string | null): Promise<void> {
+export async function setOrganizationPublicUrl(p: Principal | null, origin: string | null): Promise<void> {
 	await organizationWrite([
 		statement("UPDATE organization SET public_url=?,updated_at=? WHERE id=1", [origin, new Date().toISOString()]),
 		auditStatement(p, origin ? "organization.public_url_set" : "organization.public_url_cleared", "organization", "1", {

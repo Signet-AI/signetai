@@ -1,15 +1,14 @@
 import { expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import {
 	bodyText,
 	connectorKey,
 	convert,
 	invite,
 	login,
+	manualSnapshot,
 	memoryMarker,
 	password,
 	personalDaemon,
@@ -19,17 +18,6 @@ import {
 } from "./conversion-support";
 import type { OrgDaemon } from "./daemon";
 import { type Reply, record, request, success } from "./http";
-
-async function manualSnapshot(daemon: OrgDaemon): Promise<string> {
-	const snapshot = join(daemon.root, `snapshot-${crypto.randomUUID()}`);
-	await mkdir(join(snapshot, "data"), { recursive: true });
-	const copy = new Database(resolveWorkspaceLayout(daemon.workspace).database, { readonly: true });
-	copy.exec(`VACUUM INTO '${join(snapshot, "data/signet.db").replaceAll("'", "''")}'`);
-	copy.close();
-	await writeFile(join(snapshot, "agent.yaml"), "version: 1\n");
-	await writeFile(join(snapshot, "workspace-layout.json"), JSON.stringify({ version: 2 }));
-	return snapshot;
-}
 
 async function mode(daemon: OrgDaemon): Promise<unknown> {
 	return record((await request(daemon.origin, "/api/mode")).body).mode;
