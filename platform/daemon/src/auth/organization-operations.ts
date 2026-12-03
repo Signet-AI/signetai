@@ -886,7 +886,7 @@ export async function changePassword(principal: Principal | undefined, input: un
 				requireChanges: true,
 			},
 			statement(
-				"UPDATE auth_sessions SET revoked_at=?,revoked_reason='password_changed' WHERE user_id=? AND kind='browser' AND revoked_at IS NULL AND id IS NOT ? RETURNING id",
+				"UPDATE auth_sessions SET revoked_at=?,revoked_reason='password_changed',refresh_retry_json='[]' WHERE user_id=? AND revoked_at IS NULL AND id IS NOT ? RETURNING id",
 				[now, user.id, p.sessionId],
 				"all",
 			),
@@ -928,7 +928,7 @@ export async function resetSoloPassword(p: Principal, input: unknown) {
 				requireChanges: true,
 			},
 			statement(
-				"UPDATE auth_sessions SET revoked_at=?,revoked_reason='password_reset' WHERE user_id=? AND kind='browser' AND revoked_at IS NULL RETURNING id",
+				"UPDATE auth_sessions SET revoked_at=?,revoked_reason='password_reset',refresh_retry_json='[]' WHERE user_id=? AND revoked_at IS NULL RETURNING id",
 				[now, only.id],
 				"all",
 			),

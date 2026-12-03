@@ -899,7 +899,7 @@ describe("organization HTTP flows", () => {
 			(await call("/api/auth/login", "POST", { username: "Bea.Smith", password: "twelve-chars" }, "")).status,
 		).toBe(200);
 	});
-	test("a signed-in person changes their own password and their other browser sessions end", async () => {
+	test("a password change ends every other session and refresh token but keeps API keys", async () => {
 		await claim();
 		const signIn = (password: string) =>
 			call("/api/auth/login", "POST", { username: "admin", password, client: "browser" }, "");
@@ -910,17 +910,64 @@ describe("organization HTTP flows", () => {
 				?.split(";")[0]
 				?.split("=")[1] ?? "";
 		expect(other).not.toBe("");
+		const device = async (client: "cli" | "desktop") => {
+			const flow = await (
+				await call("/api/auth/device/start", "POST", { client, deviceName: `${client} laptop` }, "")
+			).json();
+			expect(
+				(await call("/api/auth/device/approve", "POST", { userCode: flow.userCode, decision: "approve" })).status,
+			).toBe(200);
+			return flow.deviceCode as string;
+		};
+		const exchange = async (deviceCode: string) => call("/api/auth/device/token", "POST", { deviceCode }, "");
+		const cli = await (await exchange(await device("cli"))).json();
+		const desktop = await (await exchange(await device("desktop"))).json();
+		const pending = await device("cli");
+		const key = await (
+			await call("/api/auth/api-keys", "POST", {
+				name: "kept",
+				permissions: ["recall"],
+				expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+			})
+		).json();
+		for (const token of [cli.accessToken, desktop.accessToken])
+			expect((await call("/api/auth/whoami", "GET", undefined, token)).status).toBe(200);
 		const change = (currentPassword: string, password: string) =>
 			call("/api/auth/password", "POST", { currentPassword, password });
 		expect((await change("wrong password", "a brand new passphrase")).status).toBe(401);
 		expect((await change("test password", "short")).status).toBe(400);
 		const changed = await change("test password", "a brand new passphrase");
 		expect(changed.status).toBe(200);
-		expect((await changed.json()).revokedSessions).toBe(1);
+		expect((await changed.json()).revokedSessions).toBe(4);
 		expect((await call("/api/auth/sessions", "GET", undefined, other)).status).toBe(401);
+		for (const token of [cli.accessToken, desktop.accessToken])
+			expect((await call("/api/auth/sessions", "GET", undefined, token)).status).toBe(401);
+		for (const refreshToken of [cli.refreshToken, desktop.refreshToken])
+			expect((await call("/api/auth/refresh", "POST", { refreshToken }, "")).status).toBe(401);
+		expect((await exchange(pending)).status).toBe(401);
 		expect((await call("/api/auth/sessions")).status).toBe(200);
+		expect((await call("/api/auth/profile", "GET", undefined, key.secret)).status).toBe(200);
 		expect((await signIn("test password")).status).toBe(401);
 		expect((await signIn("a brand new passphrase")).status).toBe(200);
+	});
+	test("password change guesses are throttled like sign-in, with no difference for a right guess", async () => {
+		await claim();
+		const bob = await member("throttle-bob");
+		const change = (currentPassword: string, bearer = admin) =>
+			call("/api/auth/password", "POST", { currentPassword, password: "a brand new passphrase" }, bearer);
+		const statuses: number[] = [];
+		for (let attempt = 0; attempt < 5; attempt++) statuses.push((await change(`wrong guess ${attempt}`)).status);
+		expect(statuses).toEqual([401, 401, 401, 401, 401]);
+		const wrong = await change("wrong guess again");
+		const right = await change("test password");
+		expect(wrong.status).toBe(429);
+		expect(right.status).toBe(429);
+		expect(await right.json()).toEqual(await wrong.json());
+		expect(Number(right.headers.get("retry-after"))).toBeGreaterThan(0);
+		expect((await call("/api/auth/login", "POST", { username: "admin", password: "test password" }, "")).status).toBe(
+			200,
+		);
+		expect((await change("wrong guess", bob.token)).status).toBe(401);
 	});
 	test("R5 logout reports zero revocations for a key credential", async () => {
 		await claim();

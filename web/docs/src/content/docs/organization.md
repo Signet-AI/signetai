@@ -44,7 +44,7 @@ Rerunning `signet org convert` after an interruption continues from the recorded
 
 After the conversion, CLI commands run on this machine keep working without `--local`: host commands such as `signet daemon` or `signet sources` use the local workspace, and content commands such as `signet recall` use your login.
 
-**Passwords.** Change your password under **Settings → Profile → Password** or with `signet auth password`; both ask for the current password and sign out your other browser sessions. **Lost password:** while you are the only user, `signet org password reset` on this machine sets a new password over the private local socket and signs out your browser sessions. It is deliberately not available from a browser; the dashboard shows the command. Once anyone else has joined, ask another administrator instead.
+**Passwords.** Change your password under **Settings → Profile → Password** or with `signet auth password`; both ask for the current password and sign out every other session you have: other browsers, and the CLI and desktop app on your devices, including their refresh tokens. Only the session that made the change stays signed in. Attempts are throttled like sign-in, so repeated wrong current passwords get `429` with a wait time. API keys are separate credentials and keep working; review or revoke them under **Settings → API keys** or with `signet api-key list` and `signet api-key revoke`. **Lost password:** while you are the only user, `signet org password reset` on this machine sets a new password over the private local socket and signs out all of your sessions, browser, CLI and desktop alike; API keys keep working. It is deliberately not available from a browser; the dashboard shows the command. Once anyone else has joined, ask another administrator instead.
 
 To share something later, remove the private label from one of your agents (as the label's owner you may), or copy selected memories into a shared agent with the personal-memory import. Labels cannot be removed from single memories inside a private agent.
 
@@ -135,7 +135,7 @@ The import preserves each selected export record, including its original ID, age
 - **Readonly** can recall.
 - **Compliance** is an additional flag, not a role. It adds `classify` and `audit`; it does not bypass classification audiences.
 
-Groups are teams. The Teams page's empty state walks new owners through creating a team, adding members, and creating a team agent. An organization administrator creates the team; its owners manage membership and shared agents. Team owners can add members and use **Create team agent** directly on their team's page. SSO-synced teams can appear automatically.
+Groups are teams. The Teams page's empty state walks new owners through creating a team, adding members, and creating a team agent. An organization administrator creates the team; its owners manage membership and shared agents. Team owners can add members and use **Create team agent** directly on their team's page. A team always keeps at least one owner: removing or demoting its last owner is refused until someone else is made an owner, or the team is deleted. SSO-synced teams can appear automatically.
 
 A role says what someone can do; teams decide which shared agents they can do it in. Settings names permissions in plain words: **Read memories** (`recall`), **Save memories** (`remember`), **Edit memories** (`modify`), **Forget memories** (`forget`), **Restore memories** (`recover`), **Add documents** (`documents`), **Connect tools** (`connectors`), **See diagnostics**, **See usage**, **Administer** (`admin`), **Read the audit log** (`audit`) and **Classify** (`classify`).
 
@@ -150,7 +150,7 @@ A role says what someone can do; teams decide which shared agents they can do it
 
 An agent classification narrows this further: people outside the classification's audience cannot see the agent at all. There is one organization agent per organization; to share another agent, give it a team.
 
-In Settings → **Agents**, **New agent** asks who will use it: a team, or only you. Choose an existing team or **New team…** to create the team and the agent together. Each agent opens a page that lists everyone who can use it, what their role lets them do there, and why (for example "Through Platform"). **Give access** adds a person to the agent's team, and **Remove** takes them out of it; both say which other team agents the change affects. The page also shows the agent's team, classification and bound keys, and **Check someone** explains in one sentence why a person can or cannot use it.
+In Settings → **Agents**, **New agent** asks who will use it: a team, or only you. Choose an existing team or **New team…** to create the team and the agent together. Each agent opens a page that lists everyone who can use it, what their role lets them do there, and why (for example "Through Platform"). **Give access** adds a person to the agent's team, and **Remove** takes them out of it; both say which other team agents the change affects. **Remove** never removes a team owner: it is refused with a message pointing to the team page, where you change their role first. The page also shows the agent's team, classification and bound keys, and **Check someone** explains in one sentence why a person can or cannot use it.
 
 Each person in **People** opens a page with their role and what it allows, their teams, every agent they can use and why, the classified material they can read, and their devices and keys. Change their role, add them to a team or offboard them from that page. **Access** answers the same questions for anyone, including compliance users who cannot manage people.
 
@@ -278,6 +278,8 @@ signet audit --actor usr_bob --action user.deactivated --since 2026-11-01T00:00:
 ```
 
 Use server IDs for users and teams. Deactivation prints a plan unless `--confirm` is supplied. `--wait` follows the job for up to five minutes; a timeout does not cancel server work. Inspect its job ID before retrying.
+
+`signet org access` and the person, agent and **Access** pages answer only within what you can read yourself. An agent or classification whose audience you are not in never appears there, not even as a count, so a person's access looks the same to you as if it did not exist. Ask someone in that audience to check it.
 
 `signet classify memory:<id> --agent <agent-id> --as HR --wait` previews readable impact before submitting a classification job. Targets also accept `session:<key>`, `source:<id>`, and `agent:<id>`. `--json` returns the preview, job ID, and terminal job when waiting. Without `--json`, the preview is printed before dispatch. Classification authority and audience visibility are checked by the daemon, not inferred by the CLI.
 

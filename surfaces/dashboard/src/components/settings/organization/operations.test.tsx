@@ -11,6 +11,8 @@ describe("organization operations in Settings", () => {
 		expect(html).toContain(PASSWORD_RESET_COMMAND);
 		expect(html).toContain("private socket");
 		expect(html).toContain('aria-label="Copy command"');
+		expect(html).toContain("the CLI and desktop app on your devices");
+		expect(html).toContain('href="#settings/api-keys"');
 	});
 
 	test("diagnostics refuse restart honestly without a verified supervisor", () => {

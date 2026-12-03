@@ -312,6 +312,55 @@ test("agent create refuses an ambiguous owner before calling the daemon", async 
 	}
 });
 
+test("access revoke and team remove print the daemon's owner refusal", async () => {
+	const refusals: Record<string, { error: string; reason: string }> = {
+		"/api/org/agents/agent-pay/access/usr_alice": {
+			error:
+				"Alice is an owner of Platform. Removing their access would remove an owner; change their role in Platform first",
+			reason: "team_owner",
+		},
+		"/api/org/groups/grp_platform/members/usr_alice": {
+			error: "Platform needs at least one owner. Make someone else an owner of Platform first, or delete the team",
+			reason: "last_owner",
+		},
+	};
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch(request) {
+			const refusal = refusals[new URL(request.url).pathname];
+			return refusal ? Response.json(refusal, { status: 409 }) : Response.json({ ok: true });
+		},
+	});
+	const errors: string[] = [];
+	const originalWrite = process.stderr.write;
+	const originalExit = process.exitCode;
+	process.stderr.write = (chunk: string | Uint8Array) => {
+		errors.push(String(chunk));
+		return true;
+	};
+	try {
+		for (const args of [
+			["org", "access", "revoke", "usr_alice", "agent-pay"],
+			["org", "teams", "remove", "grp_platform", "usr_alice"],
+		]) {
+			const program = new Command();
+			registerOrganizationCommands(program, {
+				env: { SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "fixture" },
+				print: () => {},
+			});
+			await program.parseAsync(args, { from: "user" });
+		}
+		expect(errors.join("")).toContain("Alice is an owner of Platform");
+		expect(errors.join("")).toContain("Platform needs at least one owner");
+		expect(process.exitCode).toBe(1);
+	} finally {
+		process.stderr.write = originalWrite;
+		process.exitCode = originalExit ?? 0;
+		server.stop(true);
+	}
+});
+
 test("settings, invitation and key commands call the same daemon routes as the dashboard", async () => {
 	expect(
 		await recordCalls([

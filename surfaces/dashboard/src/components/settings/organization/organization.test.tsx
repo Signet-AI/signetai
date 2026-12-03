@@ -431,6 +431,48 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		expect(everyone.querySelector('button[aria-label^="More actions"]')).toBeNull();
 	});
 
+	test("removing a team owner's access shows the daemon's refusal and keeps them listed", async () => {
+		const { AgentDetailContent } = await import("./agents");
+		const { ViewProvider } = await import("@/lib/view-context");
+		const owned = access("team", 1);
+		const people = owned.people.map((person) => ({ ...person, teamRole: "owner" }));
+		const refusal =
+			"Bob is an owner of Platform. Removing their access would remove an owner; change their role in Platform first";
+		const deletes: string[] = [];
+		const previous = globalThis.fetch;
+		globalThis.fetch = async (input, init) => {
+			if (init?.method === "DELETE") {
+				deletes.push(String(input));
+				return Response.json({ error: refusal, reason: "team_owner" }, { status: 409 });
+			}
+			return previous(input, init);
+		};
+		try {
+			const element = await render(
+				<ViewProvider>
+					<AgentDetailContent
+						access={{ ...owned, people }}
+						agents={[]}
+						groups={[]}
+						refresh={() => {}}
+						onBack={() => {}}
+					/>
+				</ViewProvider>,
+			);
+			const remove = [...element.querySelectorAll("button")].find((item) => item.textContent === "Remove");
+			await act(async () => remove?.click());
+			await act(async () => button("Remove access")?.click());
+			await act(async () => {
+				await Bun.sleep(10);
+			});
+			expect(deletes).toEqual(["/api/org/agents/agent-pay/access/usr_0"]);
+			expect(element.textContent).toContain(refusal);
+			expect(element.textContent).toContain("Who can use it · 1");
+		} finally {
+			globalThis.fetch = previous;
+		}
+	});
+
 	test("a new team agent can create its team in the same dialog", async () => {
 		const { NewAgentDialog } = await import("./agents");
 		const created: string[] = [];
