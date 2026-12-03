@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clearAllPresence, upsertAgentPresence } from "../agents/cross-agent/messages";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
-import { isSessionBypassed, unbypassSession } from "./tracker";
+import { isSessionBypassed, resetSessions } from "./tracker";
 
 let app: Hono;
 let dir = "";
@@ -40,13 +40,13 @@ describe("session API", () => {
 		}
 		initDbAccessor(join(dir, "memory", "memories.db"));
 		clearAllPresence();
-		unbypassSession("sess-live");
+		resetSessions();
 	});
 
 	afterEach(() => {
 		closeDbAccessor();
 		clearAllPresence();
-		unbypassSession("sess-live");
+		resetSessions();
 	});
 
 	afterAll(async () => {
