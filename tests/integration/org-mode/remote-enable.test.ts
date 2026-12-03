@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SignetApiError } from "../../../libs/sdk/src/index.js";
 import { OrgDaemon } from "./daemon";
-import { record, request, success } from "./http";
+import { record, request, success, text } from "./http";
 import { enableRemote, type HostTransport, type RemoteSetupError } from "../../../surfaces/cli/src/commands/remote";
 import {
 	cli,
@@ -35,6 +35,7 @@ interface Host {
 	readonly log: string;
 	readonly state: string;
 	readonly serveRequests: string[];
+	readonly serveOrigin: string;
 	stop(): void;
 }
 
@@ -42,6 +43,7 @@ async function tailnetDaemon(personal = false): Promise<Host> {
 	let log = "";
 	let state = "";
 	let serveRequests: string[] = [];
+	let serveOrigin = "";
 	const stops: (() => void)[] = [];
 	const prepare = async (daemon: OrgDaemon) => {
 		if (!personal) daemon.env.XDG_RUNTIME_DIR = await mkdtemp(join(tmpdir(), ""));
@@ -53,6 +55,7 @@ async function tailnetDaemon(personal = false): Promise<Host> {
 			() => serve.stop(),
 		);
 		serveRequests = serve.requests;
+		serveOrigin = serve.origin;
 		log = fake.log;
 		state = fake.state;
 		Object.assign(daemon.env, {
@@ -68,6 +71,7 @@ async function tailnetDaemon(personal = false): Promise<Host> {
 		log,
 		state,
 		serveRequests,
+		serveOrigin,
 		stop: () => {
 			for (const stop of stops) stop();
 		},
@@ -191,6 +195,76 @@ test("the daemon drives tailscale serve idempotently, refuses funnel and foreign
 		const final = (await readFile(host.log, "utf8")).trim().split("\n");
 		expect(final.filter((call) => call === "serve --https=443 off")).toHaveLength(1);
 		expect(final.some((call) => call.includes("funnel"))).toBe(false);
+	} finally {
+		host.stop();
+		await daemon.dispose();
+	}
+}, 240_000);
+
+async function cookieWhoami(origin: string, cookie: string): Promise<{ authenticated: unknown; setCookies: string[] }> {
+	const response = await fetch(`${origin}/api/auth/whoami`, {
+		headers: { accept: "application/json", cookie },
+		tls: { rejectUnauthorized: false },
+	});
+	const body = record(await response.json());
+	return { authenticated: body.authenticated, setCookies: response.headers.getSetCookie() };
+}
+
+function cookiePair(setCookies: readonly string[]): string {
+	return setCookies.map((cookie) => cookie.split(";")[0]).join("; ");
+}
+
+test("enabling remote access keeps the loopback browser signed in and gives the HTTPS origin its own cookies", async () => {
+	const host = await tailnetDaemon();
+	const { daemon } = host;
+	try {
+		const password = "loopback browser password";
+		const claimed = await request(daemon.origin, "/api/org/claim", {}, "POST", {
+			setupToken: await daemon.setupToken(),
+			organizationName: "Solo",
+			admin: { username: "solo", displayName: "Solo", password },
+		});
+		success(claimed, "POST /api/org/claim");
+		const loopback = cookiePair(claimed.headers.getSetCookie());
+		expect(loopback).toMatch(/^signet_session_[0-9a-f]{16}=/);
+		expect((await cookieWhoami(daemon.origin, loopback)).authenticated).toBe(true);
+
+		const enabled = await request(
+			daemon.origin,
+			"/api/org/remote/enable",
+			{ cookie: loopback, csrf: text(record(claimed.body).csrf) },
+			"POST",
+			{},
+			{
+				origin: daemon.origin,
+				"sec-fetch-site": "same-origin",
+			},
+		);
+		expect(enabled.status, JSON.stringify(enabled.body)).toBe(200);
+		expect(record(enabled.body).publicUrl).toBe(`https://${tailnetHost}`);
+
+		const after = await cookieWhoami(daemon.origin, loopback);
+		expect(after.authenticated).toBe(true);
+		expect(after.setCookies.some((cookie) => cookie.startsWith("__Host-"))).toBe(false);
+
+		const login = await fetch(`${host.serveOrigin}/api/auth/login`, {
+			method: "POST",
+			headers: { accept: "application/json", "content-type": "application/json" },
+			body: JSON.stringify({ username: "solo", password }),
+			tls: { rejectUnauthorized: false },
+		});
+		expect(login.status).toBe(200);
+		const secureSet = login.headers.getSetCookie();
+		expect(secureSet.length).toBeGreaterThan(0);
+		for (const cookie of secureSet) {
+			expect(cookie).toMatch(/^__Host-signet_(session|csrf)_[0-9a-f]{16}=/);
+			expect(cookie).toContain("Secure");
+		}
+		const secure = cookiePair(secureSet);
+		expect((await cookieWhoami(host.serveOrigin, secure)).authenticated).toBe(true);
+
+		expect((await cookieWhoami(host.serveOrigin, loopback)).authenticated).toBe(false);
+		expect((await cookieWhoami(daemon.origin, secure)).authenticated).toBe(false);
 	} finally {
 		host.stop();
 		await daemon.dispose();

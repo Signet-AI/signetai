@@ -232,7 +232,7 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 					const options = {
 						sameSite: "Lax" as const,
 						path: "/",
-						secure: authCookies(c, org).secure,
+						secure: authCookies(c).secure,
 						maxAge: Math.max(0, Math.floor((Date.parse(result.session.access_expires_at) - Date.now()) / 1000)),
 					};
 					setCookie(c, authCookies(c).session, token, { ...options, httpOnly: true });
