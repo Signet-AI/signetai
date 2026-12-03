@@ -37,7 +37,7 @@ dist/native/
 dist/shipped-packages/
 .bundle-inputs/
 dist/signetai/sbom.cdx.json
-email*
+/email*
 node_modules/
 npm-debug.log*
 package-lock.json
