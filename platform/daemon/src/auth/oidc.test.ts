@@ -109,9 +109,9 @@ describe("OIDC identity", () => {
 			expect(verifier.length).toBeGreaterThan(40);
 			expect(
 				await organizationQuery(
-					statement("SELECT group_id FROM group_members WHERE user_id = ?", [session.user.id], "all"),
+					statement("SELECT group_id FROM group_members WHERE user_id = ? ORDER BY group_id", [session.user.id], "all"),
 				),
-			).toEqual([{ group_id: "grp_eng" }]);
+			).toEqual([{ group_id: "everyone" }, { group_id: "grp_eng" }]);
 			await expect(
 				oidcCallback({ state: start.state, code: "code", cookieState: start.state }, "http://signet.test"),
 			).rejects.toThrow();
@@ -127,7 +127,7 @@ describe("OIDC identity", () => {
 				await organizationQuery(
 					statement("SELECT group_id FROM group_members WHERE user_id = ?", [session.user.id], "all"),
 				),
-			).toEqual([]);
+			).toEqual([{ group_id: "everyone" }]);
 			await organizationWrite([
 				statement("INSERT INTO group_members(group_id,user_id,role,managed_by) VALUES('grp_eng',?,'owner','signet')", [
 					session.user.id,
