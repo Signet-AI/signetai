@@ -1499,6 +1499,23 @@ function cancelJob(db: MigrationDb, actor: ClassificationActor, jobId: string): 
 		return { jobId, status: "running" };
 	});
 }
+function agentLabelRemovalIsUniform(db: MigrationDb, agentId: string, classificationId: string): boolean {
+	if (
+		db
+			.prepare("SELECT 1 FROM classification_assignments WHERE agent_id=? AND classification_id=? LIMIT 1")
+			.get(agentId, classificationId)
+	)
+		return false;
+	const passes = tableInfo(db, "dreaming_passes")?.columns;
+	if (!passes?.has("compartment_id") || !passes.has("scope_key")) return true;
+	return (
+		db
+			.prepare(
+				"SELECT 1 FROM dreaming_passes p JOIN compartment_members cm ON cm.compartment_id=p.compartment_id WHERE cm.classification_id=? AND p.agent_id<>? AND instr(','||COALESCE(NULLIF(p.scope_key,''),p.agent_id)||',',','||?||',')>0 LIMIT 1",
+			)
+			.get(classificationId, agentId, agentId) == null
+	);
+}
 function executeJob(db: MigrationDb, jobId: string): unknown {
 	const deadline = performance.now() + CLASSIFICATION_TURN_MS;
 	if (
@@ -1606,6 +1623,29 @@ function executeJob(db: MigrationDb, jobId: string): unknown {
 					for (const item of selected)
 						publishCompartment(db, item, compartmentFor(db, [...members(db, item.row.compartment_id), request.id]));
 					changed = selected.length;
+				} else if (
+					request.target.kind === "agent" &&
+					agentLabelRemovalIsUniform(db, request.target.agentId, request.id)
+				) {
+					const owned = selected.filter((item) => item.row.agent_id === request.target.agentId);
+					const shared = selected.filter((item) => item.row.agent_id !== request.target.agentId);
+					for (const item of owned) {
+						const current = members(db, item.row.compartment_id);
+						if (current.includes(request.id))
+							publishCompartment(
+								db,
+								item,
+								compartmentFor(
+									db,
+									current.filter((label) => label !== request.id),
+								),
+							);
+					}
+					changed =
+						owned.length +
+						(shared.length
+							? recompute(db, shared, true, CLASSIFICATION_TURN_ROWS - (progress.updated - initialUpdated))
+							: 0);
 				} else {
 					changed = recompute(db, selected, true, CLASSIFICATION_TURN_ROWS - (progress.updated - initialUpdated));
 				}
