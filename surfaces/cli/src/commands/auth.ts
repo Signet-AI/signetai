@@ -355,7 +355,7 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 				print(JSON.stringify(result, null, opts.json ? undefined : 2));
 			}),
 		);
-	options(auth.command("password").description("Change your password; your other browser sessions end"))
+	options(auth.command("password").description("Change your password; your other sessions on every device end"))
 		.option("--password-stdin", "Read the current and new password from stdin, one per line")
 		.option("--non-interactive", "Never prompt")
 		.action(
@@ -375,11 +375,15 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 					if ((await hidden({ message: "Repeat the new password" })) !== password)
 						throw new SignetError("Passwords do not match", "password_mismatch");
 				}
-				const result = await (await authTransport(opts, deps)).post("/api/auth/password", {
-					currentPassword,
-					password,
-				});
-				print(JSON.stringify(result, null, opts.json ? undefined : 2));
+				const result = await (await authTransport(opts, deps)).post<{ userId: string; revokedSessions: number }>(
+					"/api/auth/password",
+					{ currentPassword, password },
+				);
+				print(
+					opts.json
+						? JSON.stringify(result)
+						: `Password changed. Signed out ${result.revokedSessions} other session${result.revokedSessions === 1 ? "" : "s"} (browsers, CLI and desktop devices). API keys still work; list or revoke them with \`signet api-key list\`.`,
+				);
 			}),
 		);
 }

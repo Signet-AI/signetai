@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import { cli, convert, invite, login, password, personalDaemon, waitConverted } from "./conversion-support";
-import { record, request } from "./http";
+import { record, request, text } from "./http";
 
 const replacement = "a brand new passphrase for the solo owner";
 
@@ -14,6 +14,20 @@ test("solo password reset works only on the private socket while one user exists
 		await waitConverted(daemon);
 		const alice = await login(daemon, "alice");
 		expect((await request(daemon.origin, "/api/auth/sessions", alice)).status).toBe(200);
+		const flow = record(
+			(await request(daemon.origin, "/api/auth/device/start", {}, "POST", { client: "cli", deviceName: "laptop" }))
+				.body,
+		);
+		const approved = await request(daemon.origin, "/api/auth/device/approve", alice, "POST", {
+			userCode: flow.userCode,
+			decision: "approve",
+		});
+		expect(approved.status).toBe(200);
+		const device = record(
+			(await request(daemon.origin, "/api/auth/device/token", {}, "POST", { deviceCode: flow.deviceCode })).body,
+		);
+		const laptop = { bearer: text(device.accessToken) };
+		expect((await request(daemon.origin, "/api/auth/sessions", laptop)).status).toBe(200);
 
 		const overTcp = await request(daemon.origin, "/api/org/password-reset", alice, "POST", { password: replacement });
 		expect(overTcp.status).toBe(403);
@@ -23,8 +37,26 @@ test("solo password reset works only on the private socket while one user exists
 
 		const reset = await cli(daemon, ["org", "password", "reset", "--password-stdin", "--json"], replacement);
 		expect(reset.code, reset.stderr + reset.stdout).toBe(0);
-		expect(JSON.parse(reset.stdout.trim().split("\n").at(-1) ?? "{}")).toMatchObject({ revokedSessions: 1 });
+		const revoked = record(JSON.parse(reset.stdout.trim().split("\n").at(-1) ?? "{}")).revokedSessions;
+		expect(revoked).toBeGreaterThanOrEqual(2);
 		expect((await request(daemon.origin, "/api/auth/sessions", alice)).status).toBe(401);
+		expect((await request(daemon.origin, "/api/auth/sessions", laptop)).status).toBe(401);
+		expect(
+			(await request(daemon.origin, "/api/auth/refresh", {}, "POST", { refreshToken: text(device.refreshToken) }))
+				.status,
+		).toBe(401);
+		const live = new Database(resolveWorkspaceLayout(daemon.workspace).database, { readonly: true });
+		try {
+			expect(
+				live
+					.query(
+						"SELECT COUNT(*) AS n FROM auth_sessions WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM users)",
+					)
+					.get(),
+			).toEqual({ n: 0 });
+		} finally {
+			live.close();
+		}
 		const stale = await request(daemon.origin, "/api/auth/login", {}, "POST", { username: "alice", password });
 		expect(stale.status).toBe(401);
 		const fresh = await login(daemon, "alice", replacement);

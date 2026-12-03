@@ -50,7 +50,7 @@ export function registerOrganizationPassword(program: Command, deps: PasswordRes
 				if (options.json) print(JSON.stringify(result));
 				else
 					print(
-						`Password reset. Signed out ${result.revokedSessions} browser session${result.revokedSessions === 1 ? "" : "s"}; sign in again with the new password.`,
+						`Password reset. Signed out ${result.revokedSessions} session${result.revokedSessions === 1 ? "" : "s"} (browsers, CLI and desktop devices); sign in again with the new password. API keys still work; list or revoke them with \`signet api-key list\`.`,
 					);
 			} catch (error) {
 				const body = error instanceof SignetApiError ? error.body : null;

@@ -51,7 +51,7 @@ Run on the machine that hosts Signet. Each command asks the daemon over the priv
 
 ## `signet auth password`, `profile`, `approve`
 
-`signet auth password` changes your password (prompts, or `--password-stdin` with the current and new password on two lines) and signs out your other browser sessions. `signet auth profile [--display-name <name>]` shows or changes your display name. `signet auth approve <code> [--deny]` approves or denies a device sign-in code shown on another device.
+`signet auth password` changes your password (prompts, or `--password-stdin` with the current and new password on two lines) and signs out your other sessions on every device (browsers, CLI and desktop), keeping only the one that made the change. API keys keep working; use `signet api-key list` and `signet api-key revoke` to manage them. `signet auth profile [--display-name <name>]` shows or changes your display name. `signet auth approve <code> [--deny]` approves or denies a device sign-in code shown on another device.
 
 ## `signet org settings`, `invites`, `keys`, `upgrade`
 
@@ -77,7 +77,7 @@ signet org password reset                   # prompts twice, input hidden
 printf '%s' "$PW" | signet org password reset --password-stdin --non-interactive
 ```
 
-The request goes over the private local socket and is accepted only from your OS user. It is refused over TCP (`host_operation_local_only`) and once any second account exists (`password_reset_requires_single_user`); in that case another administrator resets it. A reset signs out every browser session, keeps CLI and desktop sessions and connector keys, and is recorded in the audit log as `user.password_reset`.
+The request goes over the private local socket and is accepted only from your OS user. It is refused over TCP (`host_operation_local_only`) and once any second account exists (`password_reset_requires_single_user`); in that case another administrator resets it. A reset signs out every session of that user, browser, CLI and desktop alike, including refresh tokens. API and connector keys keep working; revoke them with `signet api-key revoke` if they may be compromised. The reset is recorded in the audit log as `user.password_reset`.
 
 ## People, teams and agent access
 

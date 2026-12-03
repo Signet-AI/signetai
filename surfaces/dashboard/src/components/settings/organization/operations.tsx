@@ -49,11 +49,15 @@ export function ChangePasswordGroup() {
 		setRepeat("");
 		const ended = result.data.revokedSessions;
 		setDone(
-			`Password changed.${ended > 0 ? ` ${ended} other browser session${ended === 1 ? "" : "s"} signed out.` : ""}`,
+			`Password changed.${ended > 0 ? ` Signed out ${ended} other session${ended === 1 ? "" : "s"}, including the CLI and desktop app on your devices.` : ""} API keys still work.`,
 		);
 	};
 	return (
 		<SettingsGroup title="Password">
+			<p className="m-0 settings-row-description">
+				Changing it signs you out everywhere else: other browsers, and the CLI and desktop app on your devices. API keys
+				are separate and keep working; revoke them under <a href="#settings/api-keys">API keys</a>.
+			</p>
 			<form
 				className="grid gap-3 pt-1 sm:grid-cols-3"
 				onSubmit={(event) => void submit(event)}
