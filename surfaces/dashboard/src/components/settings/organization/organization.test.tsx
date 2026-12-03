@@ -177,7 +177,17 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 			<ViewProvider>
 				<TeamContent
 					group={everyone}
-					agents={[]}
+					agents={[
+						{
+							id: "agent-support",
+							name: "Support bot",
+							kind: "team",
+							ownerUserId: null,
+							ownerGroupId: "everyone",
+							archivedAt: null,
+							canActAs: true,
+						},
+					]}
 					classifications={[]}
 					canManage
 					admin
@@ -187,6 +197,7 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 			</ViewProvider>,
 		);
 		expect(page()).toContain("Every active person is in Everyone");
+		expect(page()).not.toContain("Everyone in Everyone");
 		expect(page()).toContain("Members · 2");
 		expect(button("Create team agent")).toBeDefined();
 		expect(button("Add member")).toBeUndefined();

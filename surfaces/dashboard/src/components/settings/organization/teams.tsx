@@ -403,7 +403,11 @@ export function TeamContent({
 							title={agent.name}
 							cells={
 								<span className="settings-item-cell">
-									{agent.archivedAt ? "Archived" : `Everyone in ${group.name} can use it`}
+									{agent.archivedAt
+										? "Archived"
+										: everyone
+											? "Every active person can use it"
+											: `Everyone in ${group.name} can use it`}
 								</span>
 							}
 							openLabel={admin ? `Open ${agent.name}` : undefined}

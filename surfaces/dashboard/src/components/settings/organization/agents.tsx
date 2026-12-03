@@ -95,6 +95,11 @@ export function AgentsPage({ title, description }: { readonly title: string; rea
 	);
 }
 
+function pinRank(agent: OrganizationAgent, organizationAgentId: string | null): number {
+	if (agent.id === organizationAgentId) return 0;
+	return isEveryoneAgent(agent) ? 1 : 2;
+}
+
 function kindLabel(agent: Pick<OrganizationAgent, "kind" | "ownerGroupId">): string {
 	return isEveryoneAgent(agent) ? "Shared with everyone" : KIND_LABELS[agent.kind];
 }
@@ -148,7 +153,7 @@ export function AgentsContent({
 				(!kind || agent.kind === kind) &&
 				`${agentDisplayName(agent, organizationAgentId)} ${agent.name} ${agent.id}`.toLowerCase().includes(needle),
 		)
-		.sort((left, right) => Number(right.id === organizationAgentId) - Number(left.id === organizationAgentId));
+		.sort((left, right) => pinRank(left, organizationAgentId) - pinRank(right, organizationAgentId));
 	return (
 		<>
 			<SettingsToolbar
