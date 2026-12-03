@@ -409,7 +409,7 @@ function PendingInvites() {
 						key={invite.id}
 						leading={<Initials name={invite.email ?? "?"} />}
 						title={invite.email ?? "Anyone with the link"}
-						meta={[roleLabel(invite.role), expiresIn(invite.expires_at), inviteEmailState(invite)]
+						meta={[inviteEmailState(invite), roleLabel(invite.role), expiresIn(invite.expires_at)]
 							.filter(Boolean)
 							.join(" · ")}
 						actions={

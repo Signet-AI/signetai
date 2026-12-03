@@ -148,7 +148,7 @@ function EmailContent({ status, refresh }: { readonly status: EmailStatus; reado
 		<>
 			<SettingsGroup title="Status">
 				<SettingRow
-					title={status.configured ? "Email is on" : "Email is off"}
+					title="Email delivery"
 					desc="Signet emails invitation links and password reset links. Without email, you copy invitation links yourself."
 				>
 					<SettingValue value={status.configured ? "On" : "Off"} />
@@ -163,7 +163,7 @@ function EmailContent({ status, refresh }: { readonly status: EmailStatus; reado
 					</p>
 				)}
 			</SettingsGroup>
-			<SettingsGroup title="Provider">
+			<SettingsGroup title="Email service">
 				<SettingRow title="Provider" desc={preset?.hint}>
 					<SettingSelect
 						value={presetId}
