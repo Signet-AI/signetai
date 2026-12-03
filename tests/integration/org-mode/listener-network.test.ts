@@ -3,8 +3,9 @@ import { readFile, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { isTailnetAddress } from "../../../platform/core/src/network";
+import { bodyText, convertOverSocket, personalDaemon, setMode, socketRequest } from "./conversion-support";
 import { OrgDaemon } from "./daemon";
-import { record, request } from "./http";
+import { record, request, until } from "./http";
 import { claimSolo } from "./remote-fixture";
 
 function lanAddress(): string | undefined {
@@ -161,3 +162,94 @@ test("bad remote policy cannot prevent local or claimed organization boot", asyn
 		await daemon.dispose();
 	}
 }, 30_000);
+
+async function lanStatus(url: string): Promise<string> {
+	try {
+		const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
+		await response.text();
+		return String(response.status);
+	} catch {
+		return "ECONN";
+	}
+}
+
+function watchLan(url: string): { stop(): Promise<string[]> } {
+	const seen: string[] = [];
+	let running = true;
+	const loop = (async () => {
+		while (running) {
+			const status = await lanStatus(url);
+			if (seen.at(-1) !== status) seen.push(status);
+			await Bun.sleep(2);
+		}
+	})();
+	return {
+		stop: async () => {
+			running = false;
+			await loop;
+			return seen;
+		},
+	};
+}
+
+test("a hot reload to local mode closes the open listener before local authority applies", async () => {
+	const lan = lanAddress();
+	expect(lan).toBeString();
+	const daemon = await OrgDaemon.create(async (host) => {
+		host.env.SIGNET_BIND = "0.0.0.0";
+	});
+	try {
+		const url = `http://${lan}:${daemon.port}/api/memories?limit=1`;
+		expect(record((await request(daemon.origin, "/health")).body).binding).toEqual({
+			addresses: ["0.0.0.0"],
+			status: "open",
+			reason: null,
+		});
+		expect(await lanStatus(url)).toBe("401");
+		const watch = watchLan(url);
+		await setMode(daemon, "local");
+		await until(
+			async () =>
+				record((await request(daemon.origin, "/api/mode").catch(() => ({ body: null }))).body).mode === "local",
+			"hot reload applies local mode",
+			20_000,
+		);
+		await Bun.sleep(300);
+		const seen = await watch.stop();
+		expect(seen).not.toContain("200");
+		expect(seen.at(-1)).toBe("ECONN");
+		expect(record((await request(daemon.origin, "/health")).body).binding).toEqual({
+			addresses: ["127.0.0.1"],
+			status: "refused",
+			reason: "auth_mode_local",
+		});
+		expect((await request(daemon.origin, "/api/memories?limit=1")).status).toBe(200);
+	} finally {
+		await daemon.dispose();
+	}
+}, 120_000);
+
+test("reverting a conversion never serves a non-loopback peer with local authority", async () => {
+	const lan = lanAddress();
+	expect(lan).toBeString();
+	const daemon = await personalDaemon(async (host) => {
+		host.env.SIGNET_BIND = "0.0.0.0";
+	});
+	try {
+		expect(record(record((await request(daemon.origin, "/health")).body).binding).status).toBe("refused");
+		const jobId = await convertOverSocket(daemon);
+		const url = `http://${lan}:${daemon.port}/api/memories?limit=1`;
+		expect(["401", "403"]).toContain(await lanStatus(url));
+		const watch = watchLan(url);
+		const reverted = await socketRequest(daemon, `/api/org/convert/${jobId}/revert`, "POST", {});
+		expect(reverted.status, bodyText(reverted)).toBe(200);
+		await Bun.sleep(500);
+		const seen = await watch.stop();
+		expect(seen).not.toContain("200");
+		expect(seen.at(-1)).toBe("ECONN");
+		expect(record((await request(daemon.origin, "/api/mode")).body).mode).toBe("local");
+		expect((await request(daemon.origin, "/api/memories?limit=1")).status).toBe(200);
+	} finally {
+		await daemon.dispose();
+	}
+}, 600_000);

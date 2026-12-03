@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
@@ -87,6 +87,42 @@ export async function seedPersonalWorkspace(daemon: OrgDaemon): Promise<void> {
 		"transcript artifact capture settles",
 		30_000,
 	);
+}
+
+export async function manualSnapshot(daemon: OrgDaemon): Promise<string> {
+	const snapshot = join(daemon.root, `snapshot-${crypto.randomUUID()}`);
+	await mkdir(join(snapshot, "data"), { recursive: true });
+	const copy = new Database(resolveWorkspaceLayout(daemon.workspace).database, { readonly: true });
+	copy.exec(`VACUUM INTO '${join(snapshot, "data/signet.db").replaceAll("'", "''")}'`);
+	copy.close();
+	await writeFile(join(snapshot, "agent.yaml"), "version: 1\n");
+	await writeFile(join(snapshot, "workspace-layout.json"), JSON.stringify({ version: 2 }));
+	return snapshot;
+}
+
+export async function convertOverSocket(daemon: OrgDaemon): Promise<string> {
+	const snapshot = await manualSnapshot(daemon);
+	const prepared = record((await socketRequest(daemon, "/api/org/convert/prepare", "POST", { snapshot })).body);
+	const jobId = text(prepared.jobId);
+	const steps = [
+		[
+			"commit",
+			{
+				setupToken: prepared.setupToken,
+				organizationName: "Remote Co",
+				admin: { username: "alice", displayName: "Alice", password },
+				hostFeatures: [],
+			},
+		],
+		["ack", { keyIds: [], sessionStored: true }],
+		["cutover", {}],
+	] as const;
+	for (const [step, body] of steps) {
+		const reply = await socketRequest(daemon, `/api/org/convert/${jobId}/${step}`, "POST", body);
+		assert.equal(reply.status, 200, `${step}: ${JSON.stringify(reply.body)}`);
+	}
+	await waitConverted(daemon);
+	return jobId;
 }
 
 export function socketRequest(

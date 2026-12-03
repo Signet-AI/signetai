@@ -11,9 +11,28 @@ type ModeApplier = () => Promise<ModeTransitionResult>;
 
 let applier: ModeApplier | null = null;
 let running: Promise<ModeTransitionResult> = Promise.resolve({ mode: "local", listeners: { bound: [], failed: [] } });
+let deferred = false;
 
-export function registerOrganizationModeApplier(next: ModeApplier | null): void {
+function enqueue(apply: ModeApplier): Promise<ModeTransitionResult> {
+	const next = running.then(apply, apply);
+	running = next;
+	return next;
+}
+
+export function registerOrganizationModeApplier(next: ModeApplier | null): boolean {
 	applier = next;
+	const pending = next !== null && deferred;
+	deferred = false;
+	return pending;
+}
+
+export function reloadAuthority(): Promise<ModeTransitionResult | null> {
+	const apply = applier;
+	if (!apply) {
+		deferred = true;
+		return Promise.resolve(null);
+	}
+	return enqueue(apply);
 }
 
 export function applyOrganizationMode(mode: OrganizationMode): Promise<ModeTransitionResult> {
@@ -22,9 +41,7 @@ export function applyOrganizationMode(mode: OrganizationMode): Promise<ModeTrans
 		return Promise.reject(
 			new IdentityError(503, "mode_transition_unavailable", "This daemon cannot change its mode while it is starting"),
 		);
-	const next = running.then(apply, apply);
-	running = next;
-	return next.then((result) => {
+	return enqueue(apply).then((result) => {
 		if (result.mode !== mode)
 			throw new IdentityError(503, "mode_transition_incomplete", `The daemon is still running in ${result.mode} mode`);
 		return result;
