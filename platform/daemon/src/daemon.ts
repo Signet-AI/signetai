@@ -162,7 +162,11 @@ import { resumeConversionAfterBoot } from "./workspace/conversion";
 import { attemptAsync } from "@signet/core";
 import { bindLocalEndpoint, unavailableLocalEndpoint } from "./http/server/local-endpoint";
 import { loadRemoteHostFeatures } from "./runtime/operator/settings";
-import { registerOrganizationModeApplier, reloadAuthority } from "./auth/organization-mode-transition";
+import {
+	admitUnderAuthority,
+	registerOrganizationModeApplier,
+	reloadAuthority,
+} from "./auth/organization-mode-transition";
 import { cancelRemoteAccess, teardownRemoteExposure } from "./http/server/remote-access";
 import { syncAgentWorkspaces } from "./harness/identity/sync";
 import { DbOwnedImportAdmissionLedger } from "./sources/imports/admission-ledger";
@@ -2623,8 +2627,12 @@ async function main() {
 				createServer: () =>
 					createSignetHttpServer({
 						fetch: (request, env) =>
-							refuseOutsideLocalAuthority(request, env, authConfig.mode) ??
-							(bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env)),
+							admitUnderAuthority(
+								request,
+								() =>
+									refuseOutsideLocalAuthority(request, env, authConfig.mode) ??
+									(bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env)),
+							),
 						hostname: address,
 						createServer: nodeCreateServer,
 					}),

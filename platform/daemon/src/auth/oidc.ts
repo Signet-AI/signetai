@@ -1,6 +1,6 @@
 import { suggestUsername } from "@signet/core";
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { requireConversionSettled } from "../workspace/conversion-owner";
+import { CONVERSION_SETTLED_SQL, requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { getSecret } from "../secrets/secrets";
@@ -225,12 +225,13 @@ export async function oidcCallback(
 			);
 		const name = typeof claims.name === "string" ? claims.name.slice(0, 128) : email;
 		const username = `${suggestUsername(email.split("@")[0], "user").slice(0, 55)}-${userId.slice(-8).toLowerCase()}`;
-		writes.push(
-			statement(
-				"INSERT INTO users (id,username,email,display_name,role,oidc_issuer,oidc_subject,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+		writes.push({
+			...statement(
+				`INSERT INTO users (id,username,email,display_name,role,oidc_issuer,oidc_subject,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,? WHERE ${CONVERSION_SETTLED_SQL}`,
 				[userId, username, email, name, invite?.role ?? "member", config.issuer, claims.sub, now, now],
 			),
-		);
+			requireChanges: true,
+		});
 		if (org.agent_model === "personal")
 			writes.push(...personalAgentStatements(userId, `personal-${userId.slice(4)}`, name));
 	} else if (user.status !== "active") throw new IdentityError(401, "user_deactivated");
@@ -278,7 +279,7 @@ export async function oidcCallback(
 		statement("UPDATE users SET last_active_at = ? WHERE id = ?", [now, userId]),
 		auditStatement(null, "user.sso_login", "user", userId),
 	);
-	await organizationWrite(writes);
+	await organizationWrite(writes, 409);
 	user = await readUser(userId);
 	if (!user) throw new Error("SSO user did not persist");
 	return issueSession(user.id, "browser");

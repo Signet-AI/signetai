@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import {
@@ -307,3 +308,121 @@ test("turns in the same sessions keep landing across convert, revert and convert
 	}
 	expect(daemon.child).toBeUndefined();
 }, 900_000);
+
+function heldTurn(origin: string, bearer: string, body: Record<string, unknown>) {
+	const url = new URL("/api/hooks/user-prompt-submit", origin);
+	const payload = JSON.stringify(body);
+	const split = Math.floor(payload.length / 2);
+	let finish = () => {};
+	const reply = new Promise<{ status: number; body: string }>((resolve, reject) => {
+		const outgoing = httpRequest(
+			{
+				host: url.hostname,
+				port: url.port,
+				path: url.pathname,
+				method: "POST",
+				headers: {
+					authorization: `Bearer ${bearer}`,
+					"content-type": "application/json",
+					"transfer-encoding": "chunked",
+				},
+			},
+			(incoming) => {
+				let text = "";
+				incoming.setEncoding("utf8");
+				incoming.on("data", (chunk: string) => {
+					text += chunk;
+				});
+				incoming.on("end", () => resolve({ status: incoming.statusCode ?? 0, body: text }));
+			},
+		);
+		outgoing.on("error", reject);
+		outgoing.write(payload.slice(0, split));
+		finish = () => outgoing.end(payload.slice(split));
+	});
+	return { reply, finish: () => finish() };
+}
+
+test("a turn admitted under the organization just before revert lands, and the session stays usable locally", async () => {
+	const daemon = await personalDaemon();
+	const database = resolveWorkspaceLayout(daemon.workspace).database;
+	const query = <T>(sql: string, ...args: string[]): T[] => {
+		const db = new Database(database, { readonly: true });
+		try {
+			return db.query(sql).all(...args) as T[];
+		} finally {
+			db.close();
+		}
+	};
+	const drained = () =>
+		until(
+			async () =>
+				query<{ n: number }>(
+					"SELECT count(*) AS n FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%' AND status IN ('pending','deferred','processing','failed')",
+				)[0]?.n === 0,
+			"live turns drain",
+			60_000,
+		);
+	try {
+		await seedPersonalWorkspace(daemon);
+		const converted = await convert(daemon);
+		expect(converted.code, converted.stderr).toBe(0);
+		const status = await waitConverted(daemon);
+		const bearer = await connectorKey(daemon, "claude-code");
+		const turn = { agentId: "default", sessionKey: "seam-session", harness: "claude-code" };
+		const held = heldTurn(daemon.origin, bearer, { ...turn, userMessage: "R17 seam turn admitted before the switch" });
+		await Bun.sleep(200);
+		let settled = false;
+		const revert = socketRequest(daemon, `/api/org/convert/${String(status.jobId)}/revert`, "POST", {}).finally(() => {
+			settled = true;
+		});
+		await until(
+			async () =>
+				record(record((await socketRequest(daemon, "/api/org/convert")).body).conversion).phase === "reverting",
+			"revert begins",
+			60_000,
+		);
+		await Bun.sleep(1500);
+		expect(settled).toBe(false);
+		const during = request(daemon.origin, "/api/hooks/user-prompt-submit", { bearer }, "POST", {
+			...turn,
+			userMessage: "R17 seam turn sent during the switch",
+		});
+		held.finish();
+		const admitted = await held.reply;
+		expect(admitted.status, admitted.body).toBe(200);
+		const reverted = await revert;
+		expect(reverted.status, bodyText(reverted)).toBe(200);
+		const switched = await during;
+		expect(switched.status, bodyText(switched)).toBe(200);
+		expect(await mode(daemon)).toBe("local");
+		const after = await request(daemon.origin, "/api/hooks/user-prompt-submit", {}, "POST", {
+			...turn,
+			userMessage: "R17 seam turn sent locally after the switch",
+		});
+		expect(after.status, bodyText(after)).toBe(200);
+		await drained();
+		expect(
+			query("SELECT status, error FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%'"),
+		).toEqual([]);
+		const rows = query<{ content: string; speaker: string | null }>(
+			"SELECT content, speaker_user_id AS speaker FROM session_transcripts WHERE agent_id='default' AND session_key='seam-session'",
+		);
+		expect(rows.map((row) => row.speaker)).toEqual([null]);
+		const content = rows[0]?.content ?? "";
+		const order = [
+			"R17 seam turn admitted before the switch",
+			"R17 seam turn sent during the switch",
+			"R17 seam turn sent locally after the switch",
+		].map((text) => content.indexOf(text));
+		expect(order.every((index) => index >= 0)).toBe(true);
+		expect([...order].sort((a, b) => a - b)).toEqual(order);
+		expect(content).not.toContain("turn not captured");
+		expect(query("SELECT count(*) AS n FROM session_transcripts WHERE speaker_user_id IS NOT NULL")).toEqual([
+			{ n: 0 },
+		]);
+	} finally {
+		await daemon.dispose();
+	}
+	expect(daemon.child).toBeUndefined();
+}, 600_000);
