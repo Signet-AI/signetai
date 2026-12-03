@@ -46,10 +46,10 @@ Muse starts hook commands and MCP servers with a cleared environment. Hooks keep
 
 - `SIGNET_PATH` is always set to the absolute workspace path selected during setup.
 - `SIGNET_DAEMON_URL` is set when the resolved daemon address differs from `http://127.0.0.1:3850`, including `SIGNET_HOST`/`SIGNET_PORT` overrides.
-- `SIGNET_API_KEY` is set when it is present at setup time, and is then stored in `settings.json` in plain text. A settings file that Signet creates is written with mode `0600`. Signet does not change the mode of an existing file.
+- `SIGNET_API_KEY` is set only when a key is present at setup time and the daemon's `/api/mode` reports `requiresAuth: true`. It is then stored in `settings.json` in plain text. A new settings file is written with mode `0600`, and an existing file that holds the key loses its group and other permissions. If the `/api/mode` check fails, setup omits the key and prints a warning.
 - `SIGNET_SESSION_START_TIMEOUT`, `SIGNET_FETCH_TIMEOUT`, and `SIGNET_PROMPT_SUBMIT_TIMEOUT` are carried over when set, and size the hook timeouts.
 
-When setup runs from the native `signet` binary, the hooks and the MCP server use that same binary path. Otherwise the hooks call `signet` from `PATH`. The MCP entry is registered with `mode: "optional"`. A required server that fails to start aborts every Muse run; an optional one is skipped with a startup warning.
+Setup picks the hook and MCP launcher in the shared order described in [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers): an explicit override, then the Signet launcher already registered in Muse, then package and runtime discovery. The MCP entry is registered with `mode: "optional"`. A required server that fails to start aborts every Muse run; an optional one is skipped with a startup warning.
 
 Re-run setup after changing the workspace, daemon address, API key, or timeouts.
 

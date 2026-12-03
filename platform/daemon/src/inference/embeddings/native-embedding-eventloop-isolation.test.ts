@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 type TestChild = ChildProcessByStdio<null, Readable, Readable>;
 
-const daemonScript = join(import.meta.dir, "daemon.ts");
+const daemonScript = join(import.meta.dir, "../../daemon.ts");
 const tempDirs: string[] = [];
 const children: TestChild[] = [];
 const servers: Server[] = [];

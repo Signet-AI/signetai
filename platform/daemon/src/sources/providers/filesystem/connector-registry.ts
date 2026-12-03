@@ -12,7 +12,7 @@ export function registerConnector(accessor: DbAccessor, config: ConnectorConfig)
 			  last_sync_at, last_error, created_at, updated_at)
 			 VALUES (?, ?, ?, ?, NULL, 'idle', NULL, NULL, ?, ?)`,
 		).run(id, config.provider, config.displayName, JSON.stringify(config), now, now);
-	}, "connectors/registry.ts:8");
+	}, "sources/providers/filesystem/connector-registry.ts:8");
 
 	return id;
 }
@@ -26,7 +26,7 @@ export function updateConnectorStatus(accessor: DbAccessor, id: string, status: 
 			 SET status = ?, last_error = ?, updated_at = ?
 			 WHERE id = ?`,
 		).run(status, error ?? null, now, id);
-	}, "connectors/registry.ts:23");
+	}, "sources/providers/filesystem/connector-registry.ts:23");
 }
 export function updateCursor(accessor: DbAccessor, id: string, cursor: SyncCursor): void {
 	const now = new Date().toISOString();
@@ -38,21 +38,21 @@ export function updateCursor(accessor: DbAccessor, id: string, cursor: SyncCurso
 			 SET cursor_json = ?, last_sync_at = ?, updated_at = ?
 			 WHERE id = ?`,
 		).run(JSON.stringify(cursor), cursor.lastSyncAt, now, id);
-	}, "connectors/registry.ts:35");
+	}, "sources/providers/filesystem/connector-registry.ts:35");
 }
 export function removeConnector(accessor: DbAccessor, id: string): boolean {
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 	const before = accessor.withReadDb((db: import("../../../db/owner/accessor").ReadDb) => {
 		const row = db.prepare("SELECT COUNT(*) AS n FROM connectors WHERE id = ?").get(id) as { n: number } | undefined;
 		return row?.n ?? 0;
-	}, "connectors/registry.ts:45");
+	}, "sources/providers/filesystem/connector-registry.ts:45");
 
 	if (before === 0) return false;
 
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	accessor.withWriteTx((db: import("../../../db/owner/accessor").WriteDb) => {
 		db.prepare("DELETE FROM connectors WHERE id = ?").run(id);
-	}, "connectors/registry.ts:53");
+	}, "sources/providers/filesystem/connector-registry.ts:53");
 
 	return true;
 }
@@ -61,18 +61,18 @@ export function getConnector(accessor: DbAccessor, id: string): ConnectorRow | u
 	return accessor.withReadDb((db: import("../../../db/owner/accessor").ReadDb) => {
 		const row = db.prepare("SELECT * FROM connectors WHERE id = ?").get(id) as ConnectorRow | null | undefined;
 		return row ?? undefined;
-	}, "connectors/registry.ts:61");
+	}, "sources/providers/filesystem/connector-registry.ts:61");
 }
 export function listConnectors(accessor: DbAccessor): readonly ConnectorRow[] {
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 	return accessor.withReadDb((db: import("../../../db/owner/accessor").ReadDb) => {
 		return db.prepare("SELECT * FROM connectors ORDER BY created_at DESC").all() as ConnectorRow[];
-	}, "connectors/registry.ts:68");
+	}, "sources/providers/filesystem/connector-registry.ts:68");
 }
 export async function listConnectorsAsync(accessor: DbAccessor): Promise<readonly ConnectorRow[]> {
 	return await accessor.withReadDbAsync(
 		(db) => db.prepare("SELECT * FROM connectors ORDER BY created_at DESC").all() as ConnectorRow[],
-		{ siteToken: "connectors/registry.ts:73", operation: "heartbeat.list-connectors" },
+		{ siteToken: "sources/providers/filesystem/connector-registry.ts:73", operation: "heartbeat.list-connectors" },
 	);
 }
 export function getConnectorDocumentCount(accessor: DbAccessor, connectorId: string): number {
@@ -104,5 +104,5 @@ export function getConnectorDocumentCount(accessor: DbAccessor, connectorId: str
 			)
 			.get(`${prefix.replace(/[%_\\]/g, "\\$&")}%`) as { n: number } | undefined;
 		return result?.n ?? 0;
-	}, "connectors/registry.ts:99");
+	}, "sources/providers/filesystem/connector-registry.ts:99");
 }

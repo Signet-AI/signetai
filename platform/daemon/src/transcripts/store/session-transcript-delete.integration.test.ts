@@ -140,7 +140,7 @@ test("real daemon retains pinned recall, restores bypass, and captures a reused 
 			signal: AbortSignal.timeout(5000),
 		});
 	const start = async () => {
-		const child = Bun.spawn([process.execPath, join(import.meta.dir, "daemon.ts")], {
+		const child = Bun.spawn([process.execPath, join(import.meta.dir, "../../daemon.ts")], {
 			env,
 			stdout: "pipe",
 			stderr: "pipe",

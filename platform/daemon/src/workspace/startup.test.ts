@@ -20,7 +20,7 @@ import { runIncrementalDatabaseIntegrityCheck } from "../db/integrity/incrementa
 import { repairVectorAdmissionThroughOwner } from "../embeddings/vectors/projection";
 import { upgradeWorkspaceLayout } from "./layout-upgrade";
 
-const daemonScript = join(import.meta.dir, "daemon.ts");
+const daemonScript = join(import.meta.dir, "../daemon.ts");
 const tempDirs: string[] = [];
 
 function runtimeEnv(root: string, workspace: string, port: number): NodeJS.ProcessEnv {

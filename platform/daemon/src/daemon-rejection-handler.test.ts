@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const DAEMON_ENTRY = join(import.meta.dir, "daemon.ts");
-const DB_OWNER_CLIENT = join(import.meta.dir, "db-owner-client.ts");
+const DB_OWNER_CLIENT = join(import.meta.dir, "db/owner/client.ts");
 
 const AVAILABILITY_CODES = [
 	"DB_OWNER_DEADLINE",

@@ -756,7 +756,7 @@ describe("DbAccessor", () => {
 			recordEventLoopHeartbeat(5_000, 2_000);
 			const liveness = getEventLoopLiveness(5_000);
 			expect(liveness.status).toBe("wedged");
-			expect(liveness.syncDbCallSites.some((site) => site.includes("db-accessor.test.ts:"))).toBe(true);
+			expect(liveness.syncDbCallSites.some((site) => site.includes("db/owner/accessor.test.ts:"))).toBe(true);
 		} finally {
 			Date.now = realNow;
 		}
@@ -792,7 +792,7 @@ describe("DbAccessor", () => {
 		expect(state.latched.status).toBe("wedged");
 		expect(state.latched.syncDbCallSites).toEqual(
 			expect.arrayContaining([
-				expect.stringMatching(/^withReadDbAsync@platform\/daemon\/src\/db-accessor\.test\.ts:\d+$/),
+				expect.stringMatching(/^withReadDbAsync@platform\/daemon\/src\/db\/owner\/accessor\.test\.ts:\d+$/),
 			]),
 		);
 	});
@@ -823,7 +823,9 @@ describe("DbAccessor", () => {
 		if (state.latched === null) throw new Error("in-flight latch did not produce liveness data");
 		expect(state.latched.status).toBe("wedged");
 		expect(state.latched.syncDbCallSites).toEqual(
-			expect.arrayContaining([expect.stringMatching(/^withWriteTx@platform\/daemon\/src\/db-accessor\.test\.ts:\d+$/)]),
+			expect.arrayContaining([
+				expect.stringMatching(/^withWriteTx@platform\/daemon\/src\/db\/owner\/accessor\.test\.ts:\d+$/),
+			]),
 		);
 	});
 
@@ -857,7 +859,7 @@ describe("DbAccessor", () => {
 		expect(state.latched.status).toBe("wedged");
 		expect(state.latched.syncDbCallSites).toEqual(
 			expect.arrayContaining([
-				expect.stringMatching(/^withWriteTxAsync@platform\/daemon\/src\/db-accessor\.test\.ts:\d+$/),
+				expect.stringMatching(/^withWriteTxAsync@platform\/daemon\/src\/db\/owner\/accessor\.test\.ts:\d+$/),
 			]),
 		);
 	});
@@ -888,7 +890,7 @@ describe("DbAccessor", () => {
 		if (state.latched === null) throw new Error("in-flight latch did not produce liveness data");
 		expect(state.latched.status).toBe("wedged");
 		expect(state.latched.syncDbCallSites).toContainEqual(
-			expect.stringMatching(/^withWriteTxAsync@platform\/daemon\/src\/db-accessor\.test\.ts:\d+$/),
+			expect.stringMatching(/^withWriteTxAsync@platform\/daemon\/src\/db\/owner\/accessor\.test\.ts:\d+$/),
 		);
 	});
 
@@ -2064,27 +2066,27 @@ describe("resolveCustomSqlitePath", () => {
 
 describe("sqlite runtime ordering", () => {
 	test("keeps bun sqlite construction centralized in db-accessor", async () => {
-		const accessorSource = readFileSync(join(import.meta.dir, "db-accessor.ts"), "utf8");
+		const accessorSource = readFileSync(join(import.meta.dir, "accessor.ts"), "utf8");
 		const accessorConstructors = accessorSource.match(/new \(getDatabaseConstructor\(\)\)\(/g) ?? [];
 		expect(accessorConstructors).toHaveLength(4);
 		expect(accessorSource).not.toContain("new Database(");
 
 		const hits: string[] = [];
 
-		for await (const file of new Bun.Glob("**/*.ts").scan({ cwd: import.meta.dir })) {
+		for await (const file of new Bun.Glob("**/*.ts").scan({ cwd: join(import.meta.dir, "..", "..") })) {
 			if (file.endsWith(".test.ts") || file.endsWith(".bench.ts")) continue;
 			if (file.startsWith("__tests__/")) continue;
 
-			const text = readFileSync(join(import.meta.dir, file), "utf8");
+			const text = readFileSync(join(import.meta.dir, "..", "..", file), "utf8");
 			if (text.includes("new Database(")) {
 				hits.push(file);
 			}
 		}
 
 		expect([...new Set(hits)].sort()).toEqual([
-			"database-integrity-worker.ts",
-			"database-integrity.ts",
-			"db-owner-worker.ts",
+			"db/integrity/database-integrity-worker.ts",
+			"db/integrity/integrity.ts",
+			"db/owner/db-owner-worker.ts",
 		]);
 	});
 });
@@ -2109,7 +2111,7 @@ describe("vec_embeddings schema repair", () => {
 	});
 
 	test("does not run vector backfill during accessor initialization", () => {
-		const source = readFileSync(join(import.meta.dir, "db-accessor.ts"), "utf8");
+		const source = readFileSync(join(import.meta.dir, "accessor.ts"), "utf8");
 		const initStart = source.indexOf("function finishDbAccessorInit(");
 		const initEnd = source.indexOf("export function initDbAccessorLite", initStart);
 		const initSource = source.slice(initStart, initEnd);
@@ -2369,7 +2371,7 @@ db.close();`,
 					"-e",
 					`const { pathToFileURL } = require("node:url");
 const { initDbAccessorLite, closeDbAccessor } = await import(
-  pathToFileURL(${JSON.stringify(join(import.meta.dir, "db-accessor.ts"))}).href
+  pathToFileURL(${JSON.stringify(join(import.meta.dir, "accessor.ts"))}).href
 );
 console.log("started");
 initDbAccessorLite(${JSON.stringify(dbPath)}, "");

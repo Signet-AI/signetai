@@ -32,7 +32,8 @@ function resolveWorkerPath(): string {
 	const bundled = join(moduleDir, "dreaming-token-worker.js");
 	return existsSync(bundled)
 		? bundled
-		: (resolveEmbeddedWorkerPath("dreaming-token-worker") ?? join(moduleDir, "dreaming-token-worker.ts"));
+		: (resolveEmbeddedWorkerPath("dreaming-token-worker") ??
+				join(moduleDir, "../../inference/providers/dreaming-token-worker.ts"));
 }
 
 export interface DreamingBacklogTokenBatchResult {

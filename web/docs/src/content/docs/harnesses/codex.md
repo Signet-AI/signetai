@@ -57,7 +57,7 @@ still uses daemon-side dedupe keyed by `session_key`, `agent_id`, and
 2. If that executable supports `codex plugin`, Signet writes a local plugin marketplace bundle and registers `signet@signet-local` in `~/.codex/config.toml`.
 3. Native plugin hooks are loaded by Codex after its one-time hook trust review. If native plugin hooks are unavailable, Codex also reads compatibility hooks from `~/.codex/hooks.json`.
 4. On session start, Codex fires `SessionStart` → calls `signet hook session-start -H codex --codex-json` → Signet returns identity + memories as `hookSpecificOutput.additionalContext` with `suppressOutput: true`, injected into the model's context window without printing the hook payload to the user transcript.
-5. On every user prompt, Codex fires `UserPromptSubmit` → calls `signet hook user-prompt-submit -H codex --codex-json` → Signet returns bounded entity current-view context only when the prompt mentions a known entity or active alias. Empty matches return no additional context. This is blocking — Codex waits for the hook before sending to the model.
+5. On every user prompt, Codex fires `UserPromptSubmit` → calls `signet hook user-prompt-submit -H codex --codex-json` → Signet runs memory recall when the prompt names a known person or project and returns qualifying results not already delivered in the current session context. Compaction starts a new context, so a memory delivered before compaction can be delivered again. Every prompt also receives a `Current date/time` line, even when no memory is added. This is blocking — Codex waits for the hook before sending to the model.
 6. Before a tool call, Codex may fire `PreToolUse` → calls `signet hook notifications -H codex --hook PreToolUse --codex-json` so Signet can deliver pending cross-agent notifications.
 7. On session end, Codex fires `Stop` → calls `signet hook session-end -H codex` → Signet extracts memories from the transcript.
 8. The MCP server exposes `signet_recall`, `signet_source_search`, `signet_session_search`, `signet_save_note`, and compatibility `memory_*` tools that Codex can invoke directly during sessions.
@@ -93,8 +93,10 @@ When `SIGNET_DAEMON_URL` or `--url` is set, the Codex connector writes
 the plugin MCP URL, or compatibility `[mcp_servers.signet] url =
 "<daemon>/mcp"` when plugin support is unavailable, and bakes the same daemon
 URL into generated lifecycle hook commands. This keeps on-demand MCP tools and
-automatic lifecycle memory pointed at the same Signet instance. When an API key
-is provided, Codex MCP and lifecycle hook calls send it as bearer auth.
+automatic lifecycle memory pointed at the same Signet instance. The connector
+adds an API key to MCP and lifecycle hook calls only when one is provided and
+the daemon's `/api/mode` reports `requiresAuth: true`. If that check fails, setup
+omits the key and prints a warning.
 The URL value must be the daemon origin only, for example
 `http://192.168.0.60:3850` or `https://signet.internal:3850`, with no
 path, query string, fragment, or embedded credentials.
@@ -123,7 +125,7 @@ Codex's wrapped `cmd.exe /C` quoting.
 | Hook | Supported |
 |------|-----------|
 | session-start | yes — identity + memories via `hookSpecificOutput.additionalContext` |
-| user-prompt-submit | yes — entity current-view context via `hookSpecificOutput.additionalContext` when matched |
+| user-prompt-submit | yes — entity-gated memory recall via `hookSpecificOutput.additionalContext`, deduplicated per session |
 | pre-tool-use | yes — pending notifications via the Codex hook payload |
 | session-end | yes — transcript extraction via `Stop` hook |
 
@@ -144,10 +146,9 @@ and session-end extraction.
 
 ### Extraction provider
 
-Codex can be selected as the extraction provider in `agent.yaml`. When set,
-the pipeline uses the Codex CLI (similar to the `claude-code` provider) to
-run extraction and decision passes against Codex's configured model rather
-than a local Ollama instance.
+To use Codex for background inference, add an `executor: acpx` target with
+`agent: codex` and bind `inference.workloads.memoryExtraction` to it. See
+[Inference and routing](/configuration/inference-routing/).
 
 ### Prerequisites
 

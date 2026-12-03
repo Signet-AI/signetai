@@ -69,11 +69,12 @@ export default defineConfig({
 					items: [
 						{ label: "Dashboard", slug: "dashboard" },
 						{ label: "Memory and recall", slug: "memory" },
+						{ label: "Speed up recall", slug: "recall-acceleration" },
 						{ label: "Sources", slug: "sources" },
 						{ label: "Documents", slug: "documents" },
 						{ label: "Skills", slug: "skills" },
 						{ label: "Secrets", slug: "secrets" },
-						{ label: "Hermes and OpenClaw", slug: "ai-memory-hermes-openclaw" },
+						{ label: "Hermes Agent and OpenClaw", slug: "ai-memory-hermes-openclaw" },
 					],
 				},
 				{

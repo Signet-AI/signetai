@@ -184,7 +184,7 @@ it("starts the real daemon on a restored v2 database and reads persisted state i
 			},
 			daemon: {
 				binary: process.execPath,
-				args: [join(import.meta.dir, "daemon.ts")],
+				args: [join(import.meta.dir, "../../daemon.ts")],
 				env: {
 					...buildHermeticEnvironment({ PATH: process.env.PATH, LANG: "C.UTF-8" }, join(root, "isolation")),
 					SIGNET_EMBEDDING_WARM_NATIVE: "false",

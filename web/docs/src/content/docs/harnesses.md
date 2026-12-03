@@ -45,7 +45,7 @@ mode expectations across harness paths.
 
 | Harness path | Prompt retrieval order | Thread-head continuity | Compaction artifact persistence | Forced post-event MEMORY refresh |
 |---|---|---|---|---|
-| TS daemon (primary) | entity current-view injection; transcripts via explicit `session_search` | yes | yes | yes (session-summary + compaction-complete) |
+| TS daemon (primary) | entity-gated memory recall, deduplicated per session; transcripts via explicit `session_search` | yes | yes | yes (session-summary + compaction-complete) |
 
 Degraded mode rules:
 

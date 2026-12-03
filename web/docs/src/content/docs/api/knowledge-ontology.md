@@ -149,8 +149,8 @@ Return the bounded graph overlay used by the dashboard Ontology constellation.
 Query parameters: `agent_id`, `limit`, `max_aspects_per_entity`,
 `max_attributes_per_aspect`, `max_attributes`, `dependency_limit`, and
 `assertion_limit`. When `agent_id` is
-omitted, the daemon uses the configured daemon agent ID (`SIGNET_AGENT_ID`, or
-`default`). The read includes the requested agent plus agents whose
+omitted, the daemon uses the credential's scoped agent, then the configured
+daemon agent ID (`SIGNET_AGENT_ID`, or `default`). The read includes the requested agent plus agents whose
 `read_policy` is `shared`, and clamps limits so dashboard navigation cannot
 load the entire knowledge graph into one read response. `agentId` is accepted
 as an alias for `agent_id`.
@@ -158,9 +158,11 @@ as an alias for `agent_id`.
 `agent_id=all` returns every agent's graph in one view and requires `admin`
 permission outside local mode. The entity limit then applies across all agents,
 and `metadata` still describes the configured daemon agent. Every entity carries
-its owning `agentId`. The dashboard graph opens on all agents, colors each
-agent's entities, rings their aspects, claims, and evidence in the same color
-when more than one agent is shown, and offers a picker to show one agent.
+its owning `agentId`. For local sessions and credentials with `admin`
+permission, the dashboard graph opens on all agents and offers a picker to show
+one agent. Other credentials see their own agent scope without the picker. When
+more than one agent is shown, the graph colors each agent's entities and rings
+their aspects, claims, and evidence in the same color.
 
 `max_attributes` caps the attributes returned across the whole response
 (default and maximum `10000`), because the per-entity and per-aspect bounds
@@ -802,10 +804,13 @@ consumption without a matching review and is never counted as reviewed.
 The scan walks the whole agent scope as a sequence of bounded database-owner
 jobs (100 sources, 100 passes, or 100 classifications per job) within an
 overall budget of 100,000 sources, 50,000 passes, and a two-minute deadline.
-`scanComplete` is false only when that budget or the deadline exhausted the
-scan; the counts are then lower bounds. `fullyReviewed` is true only when the
-scan completed, evidence was eligible, and every eligible character was either
-reviewed or never consumed without review. Requests for an agent ID that is
+`scanComplete` is false when the budget or deadline ran out, a bounded result
+was truncated, or the number of eligible sources changed during the scan.
+Treat an incomplete result as partial: sources added during the scan make the
+counts lower bounds, and sources that left the eligible set can leave counts
+above the current eligible population. `fullyReviewed` is true only when the scan
+completed, evidence was eligible, `chars.unreviewed` is zero, and
+`chars.consumedWithoutReview` is zero. Requests for an agent ID that is
 not registered return 404. Like `GET /api/dream/status`, the route requires
 `admin` permission; an `admin` token may read any agent's coverage, while a
 scoped non-admin token can only read its own scope.

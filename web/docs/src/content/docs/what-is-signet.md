@@ -3,40 +3,31 @@ title: "What Is Signet"
 description: "A local-first memory and context layer for AI agents."
 ---
 
-Signet is a local-first memory and context layer for AI agents. It runs a daemon beside the tools an agent already uses and keeps the agent's workspace, evidence, search indexes, and current structured knowledge inspectable.
+Signet is a local-first memory and context layer for AI agents. Its daemon stores memory and serves context to connected tools across sessions.
 
-The dashboard is the visual interface. The `signet` CLI installs, configures, and operates the local service. Harness integrations call the daemon's HTTP API while an agent works. They are different entry points to the same local state, not separate memory systems.
+The CLI and dashboard use the same daemon. A **harness** is a tool such as Claude Code, Codex, or Hermes Agent. A **connector** installs Signet's integration into that harness. An **agent** is the Signet identity that owns memory, not the harness running it.
 
-## What Signet stores
+## Evidence, search, and knowledge
 
-A Signet workspace contains user-owned material such as identity files, skills, configuration, source artifacts, session records, and a SQLite database. The database is canonical application state; FTS, vector indexes, caches, and generated working-memory projections are derived surfaces.
+A workspace holds configuration, transcripts, files, and a SQLite database. Its default location is `~/.agents`.
 
-Signet keeps three kinds of information distinct:
+Signet separates the records it retains from what it derives:
 
-- **Evidence** is the original record: an explicit memory, a completed transcript, a source artifact, or another retained input. Evidence keeps its provenance and is not rewritten into a semantic summary.
-- **Derived indexes** make evidence findable: full-text search, embeddings, hints, and bounded graph traversal. They improve retrieval but are not independent truth.
-- **Current ontology** is scoped operational knowledge: entities, aspects, grouped claim slots, versioned attributes, dependencies, and audited operations. It can point back to the evidence that supports it.
+- **Evidence** includes memories you save, transcripts, and source artifacts.
+- **Search indexes** include full-text indexes and embeddings. Keyword search works without an embedding provider.
+- **Dreaming** uses a configured model to read evidence and maintain structured knowledge, including entities, claims, and relationships.
 
-This distinction makes it possible to inspect a result, correct current knowledge, or remove a source without pretending that a search index or a generated claim is the original record.
+Saving a memory does not mean a model has already turned it into structured knowledge. Dreaming runs in the background and requires an available inference route and enabled memory controls. It is the automatic semantic-write path, not a separate extraction pass on every new memory.
 
-## How it works
+## Local storage, optional providers
 
-A harness or user saves evidence through the daemon. The evidence is available immediately for storage and retrieval. Background work can index documents, refresh embeddings, retain expired data, regenerate working-memory projections, and generate optional prospective search hints.
+Local storage does not mean every operation stays on your machine. You choose the inference and embedding providers. Hosted providers receive the text sent to them for processing; local providers run that work on your own machine or server.
 
-Dreaming is the automatic semantic-maintenance path. It selects bounded, agent-scoped episodic evidence and applies audited ontology operations. There is no active per-memory extraction or decision worker that silently turns every new memory into facts or graph links.
+You can save and search memories without connecting an inference provider. Connecting one enables model-backed work such as Dreaming; an embedding provider adds semantic search.
 
-Recall combines several bounded signals, including full-text search, embeddings when available, structured evidence, and graph traversal. Every content-bearing candidate is authorized against the caller's agent, visibility, project, and scope before it is read or returned.
+## Continue
 
-## What Signet is not
-
-Signet is not a model provider, a replacement for an agent harness, or a guarantee that every retained record has been converted into current knowledge. It does not make source text disposable, and its graph is not a separate world model detached from evidence.
-
-It is infrastructure for keeping agent context durable, inspectable, scoped, and useful across sessions and interfaces.
-
-## Start here
-
-- [Quickstart](/quickstart/) for installation and the first session.
-- [Memory and recall](/memory/) for the persisted memory and retrieval surface.
-- [Knowledge architecture](/knowledge-architecture/) for evidence, ontology, and traversal.
-- [Memory pipeline](/pipeline/) for the background runtime.
-- [Architecture](/architecture/) for contributor-facing implementation detail.
+- [Quickstart](/quickstart/): install Signet and save your first memory.
+- [Memory and recall](/memory/): storage and retrieval behavior.
+- [Knowledge architecture](/knowledge-architecture/): evidence and structured knowledge.
+- [Memory pipeline](/pipeline/): background processing and its controls.

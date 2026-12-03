@@ -43,6 +43,18 @@ function writeSettled(path: string, content: string): void {
 	utimesSync(path, settled, settled);
 }
 
+async function exited(pid: number): Promise<boolean> {
+	for (let attempt = 0; attempt < 200; attempt++) {
+		try {
+			process.kill(pid, 0);
+		} catch {
+			return true;
+		}
+		await Bun.sleep(5);
+	}
+	return false;
+}
+
 async function scan(nowMs = Date.now()) {
 	return runTranscriptRecoveryScan(getDbAccessor(), dir, "agent-a", {
 		roots: { claudeCode: claudeRoot, codex: codexRoot },
@@ -683,16 +695,7 @@ describe("transcript recovery worker", () => {
 		expect(Number.isInteger(targetPid)).toBe(true);
 		await handle.stop();
 		expect(handle.running).toBe(false);
-		let targetAlive = true;
-		for (let attempt = 0; attempt < 100 && targetAlive; attempt++) {
-			try {
-				process.kill(targetPid, 0);
-			} catch {
-				targetAlive = false;
-			}
-			if (targetAlive) await Bun.sleep(5);
-		}
-		expect(targetAlive).toBe(false);
+		expect(await exited(targetPid)).toBe(true);
 	}, 10_000);
 
 	it("kills the recovery target when its PID handshake is delayed", async () => {
@@ -723,18 +726,7 @@ describe("transcript recovery worker", () => {
 		expect(targetPid).toBeGreaterThan(0);
 		try {
 			await handle.stop();
-			let targetAlive = false;
-			for (let attempt = 0; attempt < 100; attempt++) {
-				targetAlive = true;
-				try {
-					process.kill(targetPid, 0);
-				} catch {
-					targetAlive = false;
-					break;
-				}
-				await Bun.sleep(5);
-			}
-			expect(targetAlive).toBe(false);
+			expect(await exited(targetPid)).toBe(true);
 		} finally {
 			try {
 				process.kill(targetPid, "SIGKILL");
@@ -1077,23 +1069,8 @@ describe("transcript recovery worker", () => {
 			for (let attempt = 0; attempt < 200 && !existsSync(childPidPath); attempt++) await Bun.sleep(5);
 			expect(existsSync(childPidPath)).toBe(true);
 			parent.kill("SIGKILL");
-			let childAlive = true;
-			let supervisorAlive = true;
-			for (let attempt = 0; attempt < 200 && (childAlive || supervisorAlive); attempt++) {
-				try {
-					process.kill(Number(readFileSync(childPidPath, "utf8")), 0);
-				} catch {
-					childAlive = false;
-				}
-				try {
-					process.kill(Number(readFileSync(supervisorPidPath, "utf8")), 0);
-				} catch {
-					supervisorAlive = false;
-				}
-				if (childAlive || supervisorAlive) await Bun.sleep(5);
-			}
-			expect(childAlive).toBe(false);
-			expect(supervisorAlive).toBe(false);
+			expect(await exited(Number(readFileSync(childPidPath, "utf8")))).toBe(true);
+			expect(await exited(Number(readFileSync(supervisorPidPath, "utf8")))).toBe(true);
 			const database = new Database(databasePath);
 			try {
 				database.exec("PRAGMA busy_timeout = 1000");

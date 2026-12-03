@@ -190,7 +190,7 @@ record the alias, the settings each model ran with, and its effective
 
 The launcher records an OpenRouter price/spend snapshot (key status plus model
 endpoints) before and after each run under
-`memorybench/data/runs/<runId>/openrouter/{start,end}.json`. It authenticates
+`memorybench/data/openrouter-snapshots/<runId>/{start,end}.json`. It authenticates
 with `OPENROUTER_API_KEY` only, follows `-j/--judge` and `-m/--answering-model`
 arguments (including `--flag=value` forms) as well as the env vars, uses a 15
 second fetch timeout, and is skipped on `--dry-run`. Snapshot fetch failures
@@ -669,13 +669,14 @@ SIGNET_BENCH_SESSION_CONCURRENCY=<n> Per-question session ingest concurrency, de
 SIGNET_BENCH_INGEST_OPENROUTER=1    Use OpenRouter defaults for bench:ingest.
 SIGNET_BENCH_OPENROUTER_MODEL=<m>   OpenRouter extraction model, default inception/mercury-2.
 SIGNET_BENCH_OPENROUTER_BASE_URL=<u> OpenRouter-compatible base URL override; also where the launcher reads the price/spend snapshot.
-SIGNET_BENCH_DREAMING_MODEL=<id>    Benchmark model for setup and Dreaming, default glm-5.3-flash.
-SIGNET_BENCH_DREAMING_ENDPOINT=<u>  Model endpoint, default https://open.bigmodel.cn/api/coding/paas/v4.
+SIGNET_BENCH_DREAMING_MODEL=<id>    Benchmark model for setup and Dreaming, default glm-5.3-flash (deepseek/deepseek-v4.1-flash-1017 for the openrouter family).
+SIGNET_BENCH_DREAMING_ENDPOINT=<u>  Model endpoint, default https://open.bigmodel.cn/api/coding/paas/v4 (https://openrouter.ai/api/v1 for the openrouter family).
 SIGNET_BENCH_DREAMING_API_KEY=<key> Daemon credential; defaults to ZAI_API_KEY (OPENROUTER_API_KEY for the openrouter family).
 SIGNET_BENCH_DREAMING_PROVIDER_FAMILY=<name> Pi catalog provider family, default zai-coding-cn; openai-compatible keeps the endpoint.
 SIGNET_BENCH_DREAMING_OPENROUTER=<json> JSON object written to the background target's openrouter block; keys reasoning and provider only.
 SIGNET_BENCH_DREAMING_WAIT_SECS=<n> Max time to drain the Dreaming backlog, default 720.
 SIGNET_BENCH_DREAMING_CONCURRENCY=<n> Concurrent Dreaming passes for bulk ingest, default 6, max 16.
+SIGNET_BENCH_DREAMING_POLICIES_FILE=<path> JSON object mapping hygiene, content, or combined to non-empty policy text (at most 64,000 characters each), written to memory.dreaming.policies in the benchmark workspace. Unlisted pass types keep their defaults.
 SIGNET_BENCH_DREAMING_CODEMODE=1     Run Dreaming with memory.dreaming.codemode on (0 forces it off; unset keeps the product default).
 SIGNET_BENCH_EMBEDDING_WAIT_SECS=<n> Max time to wait for Dreaming's derived memories to be embedded before retrieval, default 1800.
 SIGNET_BENCH_CAPTURE_WAIT_SECS=<n> Max time to wait for a question's transcript captures to finish during indexing, default 1800.

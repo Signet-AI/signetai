@@ -18,6 +18,10 @@ permissions: {}
 jobs:
   publish:
     runs-on: ubuntu-latest
+    concurrency:
+      group: docker-image-publish
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write
@@ -31,14 +35,59 @@ jobs:
           ref: v${{ inputs.version }}
           persist-credentials: false
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Stamp release version
+        shell: bash
+        run: |
+          if [ "$RELEASE_VERSION" != "$(bun -p 'require("./package.json").version')" ]; then
+            bun scripts/version-sync.ts --to "$RELEASE_VERSION"
+          fi
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+
       - name: Decide floating tags
         id: floating
         run: |
+          set -euo pipefail
           latest=$(gh release view --json tagName --jq .tagName --repo "${GITHUB_REPOSITORY}")
           if [ "${STABLE}" = true ] && [ "${latest}" = "v${VERSION}" ]; then
             echo "move=true" >> "$GITHUB_OUTPUT"
           else
             echo "move=false" >> "$GITHUB_OUTPUT"
+          fi
+          registry=https://ghcr.io/v2/signet-ai/signet
+          token=$(curl -fsS "https://ghcr.io/token?scope=repository:signet-ai/signet:pull" | jq -r .token)
+          auth="Authorization: Bearer ${token}"
+          index="${RUNNER_TEMP}/next-index.json"
+          status=$(curl -sS -o "${index}" -w '%{http_code}' -H "${auth}" -H "Accept: application/vnd.oci.image.index.v1+json" "${registry}/manifests/next")
+          current=""
+          if [ "${status}" = 200 ]; then
+            manifest=$(jq -r '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")][0].digest' "${index}")
+            config=$(curl -fsS -H "${auth}" -H "Accept: application/vnd.oci.image.manifest.v1+json" "${registry}/manifests/${manifest}" | jq -r .config.digest)
+            current=$(curl -fsSL -H "${auth}" "${registry}/blobs/${config}" | jq -r '.config.Labels["org.opencontainers.image.version"] // empty')
+            if [ -z "${current}" ]; then
+              echo "::error::ghcr.io/signet-ai/signet:next has no org.opencontainers.image.version label" >&2
+              exit 1
+            fi
+          elif [ "${status}" != 404 ]; then
+            echo "::error::Reading ghcr.io/signet-ai/signet:next returned HTTP ${status}" >&2
+            exit 1
+          fi
+          order=$(bun -e '
+            const [version, current] = process.argv.slice(1);
+            for (const value of [version, current].filter(Boolean)) {
+              Bun.semver.order(value, value);
+            }
+            console.log(current ? Bun.semver.order(version, current) : 1);
+          ' "${VERSION}" "${current}")
+          if [ "${order}" -lt 0 ]; then
+            echo "ghcr.io/signet-ai/signet:next is already ${current}; leaving it ahead of ${VERSION}"
+            echo "next=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "next=true" >> "$GITHUB_OUTPUT"
           fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -70,6 +119,9 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version }},enable=${{ steps.floating.outputs.move }}
             type=semver,pattern={{major}},value=${{ inputs.version }},enable=${{ steps.floating.outputs.move }}
             type=raw,value=latest,enable=${{ steps.floating.outputs.move }}
+            type=raw,value=next,enable=${{ steps.floating.outputs.next }}
+          labels: |
+            org.opencontainers.image.version=${{ inputs.version }}
           flavor: |
             latest=false
 

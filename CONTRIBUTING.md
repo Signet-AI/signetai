@@ -119,7 +119,7 @@ Key packages:
 platform/core/                         # @signet/core — types, database, search, identity
 platform/daemon/                       # @signet/daemon — HTTP API, file watcher, pipeline
 surfaces/cli/                          # @signet/cli — setup wizard and daemon management
-surfaces/dashboard/                    # signet-dashboard — Svelte dashboard
+surfaces/dashboard/                    # signet-dashboard — React + Vite dashboard
 surfaces/desktop/                      # @signet/desktop — Electron desktop application
 libs/sdk/                              # @signet/sdk — integration SDK for third-party apps
 libs/connector-base/                   # @signet/connector-base — shared connector primitives
@@ -139,26 +139,15 @@ Key Modules
 These are the areas most likely to be touched in non-trivial contributions.
 Familiarize yourself with them before diving in.
 
-**`platform/daemon/src/pipeline/`** is the LLM-based memory extraction
-pipeline. It runs in stages: extraction (`extraction.ts`, shared JSON
-recovery/parsing helpers) → decision (`decision.ts`, write/update/skip) →
-optional graph operations → retention decay. The entrypoint is `worker.ts`;
-`provider.ts` wires up the stages. Config modes like `shadowMode` and
-`mutationsFrozen` are respected here. For live prompt checks against local
-Ollama models, see `platform/daemon/src/pipeline/README.md`.
-
-**`platform/daemon/src/auth/`** handles token-based auth for the
-HTTP API. Key files: `middleware.ts` (Hono middleware), `tokens.ts` (token
-lifecycle), `policy.ts` (access rules), `rate-limiter.ts`.
-
-**`platform/daemon/src/connectors/`** is the connector framework used by
-the daemon. `registry.ts` manages connector registration; `filesystem.ts`
-handles connector-driven file operations.
-
-**`platform/daemon/src/telemetry/usage/analytics.ts`**, **`timeline.ts`**, and
-**`diagnostics.ts`** provide observability. Analytics tracks pipeline
-events; timeline records structured agent history; diagnostics exposes
-health and repair tooling. Tests live alongside each file.
+**`platform/daemon/src/`** is organized by feature. Each top-level folder
+owns one area: `memory/`, `recall/`, `ontology/`, `dreaming/`, `sources/`,
+`transcripts/`, `sessions/`, `agents/`, `embeddings/`, `inference/`,
+`harness/`, `plugins/`, `secrets/`, `auth/`, `telemetry/`, `config/`, and
+`workspace/`. Shared plumbing has its own folders: `http/` (routes,
+middleware, hooks, MCP), `db/` (the DB owner process, integrity, and
+maintenance), `runtime/` (process lifecycle, logging, updates), and
+`workers/` (scheduled background jobs). Only the entry points (`daemon.ts`,
+`dev-daemon.ts`, `index.ts`) sit at the root. Tests live beside the file they cover.
 
 **`platform/core/src/database.ts`** owns the SQLite schema and migrations.
 Any schema change must go through here. The wrapper supports both
@@ -175,7 +164,7 @@ Make changes, rebuild the affected package, then test:
 cd platform/daemon && bun run build
 
 # Run a single test file
-bun test platform/daemon/src/pipeline/worker.test.ts
+bun test platform/daemon/src/recall/search/memory-search.test.ts
 
 # Full rebuild
 bun run build
@@ -244,7 +233,7 @@ count, so a copy cannot duplicate debt. New files start at zero; an existing
 destination keeps its own count. There is no generated baseline to update.
 
 Raw SQL has two parts. SQL text is allowed only in the owner files listed in
-the script and in numbered core migrations and their registry. Raw owner
+`scripts/sql-owners.json` and in numbered core migrations and their registry. Raw owner
 requests (`ownerReadAll`, `ownerReadOne`, `ownerRun`, `ownerBatch`, and
 `query`/`transaction`/`batch` request kinds) and legacy accessor calls
 (`withReadDb`, `withWriteTx`, `LEGACY_SYNC_DB_ACCESS` markers) count in every
@@ -475,6 +464,28 @@ metadata omits the prerelease hyphen in `pkgver` (for example, `1.0.1next.42`)
 because Arch forbids hyphens there; download URLs keep the exact SemVer version.
 Desktop auto-update from a development build is untested.
 
+The linux-x64 native job also gates on shipped dependencies. Every bundler that
+produces a release artifact records the third-party packages it bundled in
+`dist/shipped-packages/`. To reproduce the gate after a native build, run
+`bun scripts/sbom.ts generate dist/native/signetai-sbom.cdx.json` to turn those
+records into the release SBOM, then
+`bun scripts/sbom.ts audit dist/native/signetai-sbom.cdx.json`, which fails on
+any high or critical npm advisory. The publish job downloads that SBOM from the
+release to `dist/signetai/sbom.cdx.json`, rebuilds the npm package, and runs
+`bun scripts/sbom.ts verify dist/signetai/sbom.cdx.json daemon dashboard signet-mcp daemon-js-vendor`,
+which fails if its build differs from the audited SBOM.
+
+The SBOM step follows inlined code back to its packages and refuses a bundle it
+has no record for. A workspace bundle that another artifact imports from
+`dist/` must build with `--metafile=.bundle-inputs/<name>.json`. A generated
+source file that pastes in another bundle must be named `*-bundle.ts` and
+written through `recordEmbeddedBundle` from `scripts/shipped-packages.ts`, as
+the Pi, Oh My Pi, and OpenCode connector embed scripts do.
+
+Fix an advisory failure by updating the package, not by pinning: root
+`overrides` are floors such as `^3.1.9`, used only when a parent's range
+excludes the fixed version, because an exact pin keeps every later advisory.
+
 ### Cut a stable release
 
 1. Start a PR branch from current `main`, with release tags fetched.
@@ -532,11 +543,15 @@ tarballs are GitHub release assets, not separately published registry packages.
 Add new required scoped packages to both the publish/staging list and the
 rollback package list, with tests.
 
-Last, a stable release calls the **Docker Image** workflow, which builds
-`ghcr.io/signet-ai/signet` from the new tag and pushes `vX.Y.Z` and `X.Y.Z`. It
-moves the floating `latest`, `X.Y`, and `X` tags only when the version is
-GitHub's latest release. Development releases publish no image. If only the
-Docker job fails, dispatch **Docker Image** with the released version.
+Last, stable and next releases call the **Docker Image** workflow, which stamps
+the release version like the native builds, builds `ghcr.io/signet-ai/signet`
+from the new tag, and pushes `vX.Y.Z`; stable also
+pushes `X.Y.Z`. It moves the floating `latest`, `X.Y`, and `X` tags only when
+the version is GitHub's latest release. Both channels move the floating `next`
+tag forward in SemVer order, read from the current `next` image's
+`org.opencontainers.image.version` label, the same rule as the npm `next`
+dist-tag. If only the Docker job fails, dispatch **Docker Image** with the
+released version.
 
 A build or upload failure leaves no new tag and at most a draft release. A
 later npm failure can also leave staged npm versions. Re-run the failed jobs to
@@ -656,7 +671,7 @@ To run tests for a specific package:
 bun test platform/daemon/
 
 # Run a single test file
-bun test platform/daemon/src/pipeline/worker.test.ts
+bun test platform/daemon/src/recall/search/memory-search.test.ts
 
 # Run all tests across all workspaces
 bun run test

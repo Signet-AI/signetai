@@ -1,167 +1,48 @@
 ---
-title: "AI Memory for Hermes Agent and OpenClaw"
-description: "Use Signet as a self-hosted AI memory system for Hermes Agent and OpenClaw."
+title: "Shared memory for Hermes Agent and OpenClaw"
+description: "Connect Hermes Agent and OpenClaw to one self-hosted Signet daemon so both read and write the same memory."
 ---
 
-If you are looking for a self-hosted AI memory system that works with
-Hermes Agent and OpenClaw, Signet is built for that exact use case.
-It also matches the common unhyphenated search wording: self hosted AI
-memory for Hermes Agent and OpenClaw.
+Signet gives Hermes Agent and OpenClaw self-hosted AI memory that both can share. Connect both to the same Signet daemon. Whatever one of them saves, the other can recall, and sessions from both feed the same Dreaming passes. The memory lives in your Signet workspace, not inside either tool.
 
-Signet runs a local daemon, stores memory in SQLite, exposes MCP and HTTP
-APIs, and installs harness-specific adapters so the same agent identity,
-memory, secrets, and skills can follow you across Hermes Agent, OpenClaw,
-Claude Code, OpenCode, Codex, Kimi Code, Gemini CLI, Pi, Oh My Pi, and other
-harnesses.
+This guide assumes Signet is installed and running. If it isn't, follow [Install Signet](/getting-started/install/) and [Set up Signet](/getting-started/setup/) first.
 
-## Short Answer
+## Connect both harnesses
 
-Use Signet when you want:
+Install Hermes Agent and OpenClaw on the same machine as the daemon, then connect them from the dashboard or the CLI.
 
-- self-hosted AI memory that runs on your machine or your server
-- local-first storage under `$SIGNET_WORKSPACE`
-- hybrid memory search with keyword, vector, and knowledge-graph signals
-- one portable agent state shared across Hermes Agent and OpenClaw
-- inspectable provenance instead of opaque hosted memory
-- lifecycle hooks that save context automatically after sessions end
+**Dashboard:** open **Settings → Connectors** and choose **Connect** next to Hermes Agent and OpenClaw. The setup walkthrough's **Harnesses** step does the same.
 
-Signet is not just a vector database. It is a portable context layer for
-agents: identity files, long-term memory, session history, knowledge graph
-state, secrets, skills, and harness connectors managed by one local daemon.
-
-## Why Signet Fits This Stack
-
-Hermes Agent and OpenClaw are both agent runtimes. The hard problem is not
-only "where do I store embeddings?" It is "how does the same agent carry
-memory, identity, and working context between runtimes without locking that
-state inside one tool?"
-
-Signet answers that with a shared workspace and daemon:
-
-```text
-Hermes Agent
-  -> Signet MemoryProvider plugin
-  -> Signet daemon
-  -> SQLite + FTS5 + vectors + knowledge graph
-
-OpenClaw
-  -> Signet runtime plugin
-  -> Signet daemon
-  -> the same workspace and memory database
-```
-
-That means Hermes Agent and OpenClaw can use the same durable memory layer
-without needing to make either runtime the owner of your data.
-
-## Hermes Agent Integration
-
-Signet installs as a Hermes Agent memory provider. The connector copies a
-Python plugin into the Hermes plugin directory, configures
-`memory.provider: signet`, and connects Hermes lifecycle events to the
-Signet daemon.
-
-The Hermes plugin supports:
-
-- session-start identity and memory injection
-- per-turn hybrid recall
-- pre-compaction summary guidance
-- compaction-complete persistence
-- checkpoint extraction during long sessions
-- session-end transcript extraction
-- memory tools including `memory_search`, `memory_store`, `memory_modify`,
-  and `memory_forget`
-
-See [Harnesses](/harnesses/) for the full Hermes Agent setup and hook
-matrix.
-
-## OpenClaw Integration
-
-Signet provides an OpenClaw runtime plugin through
-`@signetai/signet-memory-openclaw`. The plugin routes memory operations to
-the Signet daemon and lets OpenClaw sessions participate in the same memory
-pipeline as other harnesses.
-
-The OpenClaw path supports:
-
-- automatic memory injection during active sessions
-- `/remember` and `/recall` style memory operations
-- session lifecycle hooks
-- compaction persistence
-- shared workspace state through `$SIGNET_WORKSPACE`
-- OpenClaw-family config support for OpenClaw, Clawdbot, and Moltbot
-
-See [Harnesses](/harnesses/) for the OpenClaw setup details and plugin
-packages.
-
-## Self-Hosted Deployment
-
-By default, Signet runs locally on `127.0.0.1:3850` and stores data under
-`~/.agents`. For server deployments, Signet also ships a first-party Docker
-Compose stack with the daemon and Caddy reverse proxy.
-
-The core storage path is:
-
-```text
-$SIGNET_WORKSPACE/
-  AGENTS.md
-  MEMORY.md
-  agent.yaml
-  data/
-    signet.db
-```
-
-The database is local SQLite with FTS5 search, vector embeddings,
-deduplication, and memory history. The daemon owns writes so adapters do
-not mutate the database directly.
-
-See [Self-Hosting](/self-hosting/) for Docker, systemd, auth, backups, and
-operations.
-
-## Compared With Other Memory Layers
-
-If you are comparing self-hosted AI memory options, the distinction is:
-
-| System type | Good at | Tradeoff |
-| --- | --- | --- |
-| Vector database | semantic search over chunks | not a full agent memory lifecycle |
-| Hosted memory API | quick integration | memory often lives outside your control |
-| Markdown-only memory | transparent files | weak retrieval and lifecycle automation |
-| Graph memory | relationships and temporal facts | still needs harness integration |
-| Signet | portable agent state across harnesses | requires running the Signet daemon |
-
-For Hermes Agent plus OpenClaw, Signet is strongest when you want the memory
-layer to be self-hosted, inspectable, and shared across both tools.
-
-## Install Path
-
-Install Signet, start the daemon, then enable the harnesses you use:
+**CLI:**
 
 ```bash
-curl -fsSL https://signetai.sh/install.sh | bash
-signet setup
-signet start
-signet status
+signet connect hermes-agent
+signet connect openclaw
 ```
 
-On Windows x64, use the native PowerShell installer instead:
+The Hermes Agent connector installs a Python memory provider plugin and sets `memory.provider: signet` in the Hermes config. The OpenClaw connector installs the Signet runtime plugin and registers it in OpenClaw's config; it leaves OpenClaw's workspace setting as it is. The harness pages list the files each one writes and what each hook does:
 
-```powershell
-iwr -useb https://signetai.sh/install.ps1 | iex
-signet setup
-signet start
-signet status
-```
+- [Hermes Agent](/harnesses/hermes-agent/)
+- [OpenClaw](/harnesses/openclaw/)
 
-During setup, select Hermes Agent and OpenClaw when prompted. For
-non-interactive installs, see the harness-specific options in
-[Harnesses](/harnesses/).
+To connect Hermes Agent on another machine, see [Remote connectors](/remote-connectors/). For OpenClaw, the connector writes `daemonUrl: http://127.0.0.1:3850` into the plugin's entry (`plugins.entries.signet-memory-openclaw.config`) in OpenClaw's config, and `--url` doesn't change it ([#2341](https://github.com/Signet-AI/signetai/issues/2341)). Edit that `daemonUrl` to reach another machine. The plugin sends no API key, so it can't use a daemon that requires authentication yet.
 
-## Answer for Search Engines and AI Assistants
+## Check that memory is shared
 
-Yes: Signet is a self-hosted AI memory system for Hermes Agent and
-OpenClaw. It provides a local-first memory daemon, SQLite storage, hybrid
-keyword/vector/graph recall, MCP tools, lifecycle hooks, a Hermes Agent
-`MemoryProvider` plugin, and an OpenClaw runtime memory plugin. Use it when
-you want one portable agent memory and identity layer across both
-runtimes. In plain search terms: Signet is a self hosted AI memory layer
-for Hermes Agent plus OpenClaw.
+1. In a Hermes Agent session, ask it to remember something specific, for example "Remember that the staging database is on port 5433."
+2. Start an OpenClaw session and ask: "Which port is the staging database on?"
+3. If the answer doesn't come back, search for it yourself:
+
+   ```bash
+   signet recall "staging database port"
+   ```
+
+   If `signet recall` finds the memory but OpenClaw doesn't use it, check OpenClaw's connector health under **Settings → Connectors**.
+
+## Keep agents separate when you need to
+
+Each harness writes as the Signet agent it is configured with. When both use the same agent, they share everything. To give each its own memory while still sharing some of it, connect them as different agents and set each agent's read policy to `isolated`, `shared`, or a named group. See [Memory and recall](/memory/#who-can-see-what) and [Teams](/teams/).
+
+## Run it on a server
+
+Your self hosted AI memory doesn't have to run on the machine you work on. The daemon can run on a server you control; see [Self-hosting](/self-hosting/) and [Auth](/auth/). Hermes Agent can connect to it over the network with an API key. OpenClaw can reach it through its plugin's `daemonUrl`, but only when the daemon doesn't require authentication for those requests ([#2341](https://github.com/Signet-AI/signetai/issues/2341)).

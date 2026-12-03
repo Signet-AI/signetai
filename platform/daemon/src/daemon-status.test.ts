@@ -821,7 +821,7 @@ describe.skip("structural worker retirement under Dreaming (#946) [retired confi
 		const releaseMarker = join(dir, "init-release");
 		process.env.SIGNET_DB_OWNER_TEST_INIT_STARTED = startedMarker;
 		process.env.SIGNET_DB_OWNER_TEST_INIT_RELEASE = releaseMarker;
-		const owner = createDbOwnerClient({ dbPath, workerPath: join(import.meta.dir, "db-owner-worker.ts") });
+		const owner = createDbOwnerClient({ dbPath, workerPath: join(import.meta.dir, "db/owner/db-owner-worker.ts") });
 		try {
 			await owner.start();
 			const initialization = owner.submit(
@@ -851,7 +851,7 @@ describe.skip("structural worker retirement under Dreaming (#946) [retired confi
 		const releaseMarker = join(dir, "kill-init-release");
 		process.env.SIGNET_DB_OWNER_TEST_INIT_STARTED = startedMarker;
 		process.env.SIGNET_DB_OWNER_TEST_INIT_RELEASE = releaseMarker;
-		const first = createDbOwnerClient({ dbPath, workerPath: join(import.meta.dir, "db-owner-worker.ts") });
+		const first = createDbOwnerClient({ dbPath, workerPath: join(import.meta.dir, "db/owner/db-owner-worker.ts") });
 		await first.start();
 		const pid = first.health().pid;
 		if (pid === null) throw new Error("owner did not publish a pid");

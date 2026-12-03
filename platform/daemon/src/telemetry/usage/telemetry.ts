@@ -503,14 +503,14 @@ function getOrCreateInstallId(db: DbAccessor, daemonVersion: string, owner?: DbO
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 		return db.withWriteTx(
 			(w: import("../../db/owner/accessor").WriteDb) => resolveInstallIdentity(w, daemonVersion),
-			"telemetry.ts:504",
+			"telemetry/usage/telemetry.ts:504",
 		);
 	} catch {
 		try {
 			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 			return db.withWriteTx(
 				(w: import("../../db/owner/accessor").WriteDb) => resolveLegacyInstallIdentity(w),
-				"telemetry.ts:511",
+				"telemetry/usage/telemetry.ts:511",
 			);
 		} catch {
 			return fallback;

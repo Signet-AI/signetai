@@ -16,7 +16,7 @@ test("overlapping inspections share one child and its result", async () => {
 import { appendFileSync } from "node:fs";
 const workerData = JSON.parse(process.env.SIGNET_HEALTH_INSPECTION);
 appendFileSync(${JSON.stringify(spawns)}, workerData.id + "\\n");
-import { inspectRegisteredConnector } from ${JSON.stringify(join(import.meta.dir, "harness-registry.ts"))};
+import { inspectRegisteredConnector } from ${JSON.stringify(join(import.meta.dir, "../install/registry.ts"))};
 class Connector {
  name = "fixture";
  getConfigPath() { return ""; }
@@ -64,7 +64,7 @@ test("a blocked connector cannot block the parent event loop or suppress another
 import { readFileSync, writeFileSync } from "node:fs";
 const workerData = JSON.parse(process.env.SIGNET_HEALTH_INSPECTION);
 setInterval(() => {}, 1000);
-import { inspectRegisteredConnector } from ${JSON.stringify(join(import.meta.dir, "harness-registry.ts"))};
+import { inspectRegisteredConnector } from ${JSON.stringify(join(import.meta.dir, "../install/registry.ts"))};
 class Connector {
  name = "fixture";
  getConfigPath() {

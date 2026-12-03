@@ -3,47 +3,77 @@ title: "Operate your installation"
 description: "Run, update, move, secure, and troubleshoot a Signet installation."
 ---
 
-## Daemon lifecycle
-
-Use the CLI lifecycle commands for normal local operation:
+## Control the local daemon
 
 ```bash
 signet daemon start
 signet daemon status
 signet daemon logs -n 100
+```
+
+Restart after changing settings that require a new process:
+
+```bash
 signet daemon restart
+```
+
+To shut down:
+
+```bash
 signet daemon stop
 ```
 
-`signet dashboard` also starts the configured local daemon when necessary. The top-level `signet start`, `signet stop`, `signet restart`, and `signet logs` commands remain aliases, but the `signet daemon` group is the preferred interface.
+`signet dashboard` also starts a configured local daemon when needed. The
+top-level `start`, `stop`, `restart`, and `logs` commands are aliases for the
+corresponding `signet daemon` commands.
 
-On systems with a user service manager, the CLI can use its runtime integration to supervise a daemon process. Do not assume that a source-checkout-only `bun run install:service` workflow exists in a globally installed release. Use the commands above unless you are deliberately operating a source checkout.
+For a remote installation, check `SIGNET_DAEMON_URL` and `daemon.url` before
+using local lifecycle commands. Start and stop the remote daemon on its host.
 
-## Update safely
+## Update Signet
 
-```bash
-signet update check
-signet update install
-signet daemon restart
-```
+Follow [Upgrading](/upgrading/) for update checks, channels, unattended
+installation, verification, and rollback precautions.
 
-`signet update install` updates the launcher it owns. Restart the daemon after an update so the running process uses the new version. `signet doctor` can diagnose an installation conflict or local health problem.
+## Select a workspace
 
-## Workspace location
-
-Inspect the active workspace before moving or automating it:
+Inspect the current selection first:
 
 ```bash
 signet workspace status
-signet workspace set /path/to/workspace
-signet daemon restart
 ```
 
-`workspace set` persists the selected path for CLI, connector, and desktop resolution and can migrate workspace files. A running daemon does not automatically adopt that persisted selection; restart it after a workspace change. See [CLI environment and exit codes](/cli/environment/#workspace-resolution) for the current surface-by-surface behavior.
+The default is `~/.agents`. `SIGNET_PATH`, then `SIGNET_WORKSPACE`, override the
+persisted workspace selection. Check for those overrides before changing it.
+See [Workspace resolution](/cli/environment/#workspace-resolution).
 
-## Local and remote access
+To select another local directory, stop the daemon before copying workspace
+state:
 
-A new local installation binds to localhost and uses local auth mode. For Tailscale or team access, configure the network/auth settings deliberately and then restart the daemon. Do not expose a local-mode daemon on a shared network. See [Authentication](/auth/) for the team-server bootstrap and [Self-hosting](/self-hosting/) for deployment context.
+```bash
+signet daemon stop
+signet workspace set /absolute/path/to/workspace
+signet workspace status
+signet daemon start
+```
+
+`workspace set` copies eligible files from the previous workspace, refuses
+conflicting destination files unless `--force` is supplied, and persists the
+new selection. It also patches discovered OpenClaw-family configurations
+unless you pass `--no-patch-openclaw`. It does not switch a running daemon to
+the new directory. It skips symbolic links, so a symlinked directory such as
+`skills/` is not copied even when the command succeeds. Recreate or copy linked
+content yourself, and keep the old workspace until you have verified the new
+one.
+
+Changing the workspace root is different from the automatic
+[Workspace v2 layout upgrade](/workspace-v2/), which keeps the root unchanged.
+
+## Configure network access
+
+Configure authentication before sharing the daemon. Do not expose a
+local-auth installation on a shared network. Follow [Authentication](/auth/)
+and [Self-hosting](/self-hosting/) for remote deployments.
 
 ## Troubleshoot
 
@@ -51,14 +81,20 @@ A new local installation binds to localhost and uses local auth mode. For Tailsc
 signet doctor
 signet status
 signet daemon logs --level warn
+```
+
+For a local daemon on the default port:
+
+```bash
 curl -fsS http://127.0.0.1:3850/health
 ```
 
-If the daemon is not reachable, start it explicitly with `signet daemon start`. If a workspace variable or persisted workspace path points somewhere unexpected, inspect `signet workspace status` before deleting files or creating a new installation. For a remote daemon, also check `SIGNET_DAEMON_URL` and the configured `daemon.url` before assuming local lifecycle commands apply.
+Use your daemon's address and credentials for a different port or a protected
+remote installation. If the local daemon is stopped, use `signet daemon start`.
+If the workspace path is unexpected, inspect `signet workspace status` before
+creating a replacement or deleting files.
 
-## Next steps
+See [Diagnostics](/diagnostics/) and [CLI runtime operations](/cli/operations/)
+for further checks.
 
-- [CLI operations](/cli/operations/) for runtime command details.
-- [Authentication](/auth/) for protected team deployments.
-- [CLI environment and exit codes](/cli/environment/) for service and automation variables.
-- [Diagnostics](/diagnostics/) for health and repair guidance.
+Previous: [Your first session](/getting-started/first-session/). Next: [Upgrading](/upgrading/).

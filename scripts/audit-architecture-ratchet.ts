@@ -1,67 +1,15 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import ts from "typescript";
 
-const SQL_OWNERS = [
-	"platform/daemon/src/recall/scope/content-read-owner.ts",
-	"platform/core/src/database.ts",
-	"platform/core/src/fts-schema.ts",
-	"platform/core/src/compartment-shards.ts",
-	"platform/daemon/src/memory/classifications/owner.ts",
-	"platform/daemon/src/runtime/operator/jobs-owner.ts",
-	"platform/daemon/src/workspace/conversion-owner.ts",
-	"platform/core/src/read-scope.ts",
-	"platform/daemon/src/embeddings/vectors/projection-owner.ts",
-	"platform/core/src/search.ts",
-	"platform/daemon/src/db/owner/db-owner-worker.ts",
-	"platform/daemon/src/auth/organization-store.ts",
-	"platform/daemon/src/auth/organization-operations.ts",
-	"platform/daemon/src/auth/organization-admin.ts",
-	"platform/daemon/src/auth/organization-purge.ts",
-	"platform/daemon/src/auth/oidc.ts",
-	"platform/daemon/src/auth/organization-runtime.ts",
-	"platform/daemon/src/auth/audit-owner.ts",
-	"platform/daemon/src/workers/reflection-owner.ts",
-	"platform/daemon/src/agents/cross-agent/message-owner.ts",
-	"platform/daemon/src/db/owner/accessor.ts",
-	"platform/daemon/src/telemetry/diagnostics/diagnostics.ts",
-	"platform/daemon/src/telemetry/diagnostics/queue.ts",
-	"platform/daemon/src/embeddings/index/state.ts",
-	"platform/daemon/src/embeddings/index/repair-state.ts",
-	"platform/daemon/src/dreaming/evidence/episodic-sources.ts",
-	"platform/daemon/src/recall/search/memory-search.ts",
-	"platform/daemon/src/db/maintenance/query-planner-statistics.ts",
-	"platform/daemon/src/transcripts/store/session-transcripts.ts",
-	"platform/daemon/src/transcripts/import/staged-upload-owner.ts",
-	"platform/daemon/src/transcripts/capture/hook-uploads.ts",
-	"platform/daemon/src/transcripts/capture/owner.ts",
-	"platform/daemon/src/db/owner/helpers.ts",
-	"platform/daemon/src/db/maintenance/vacuum.ts",
-	"platform/daemon/src/agents/identity/removal.ts",
-	"platform/daemon/src/sources/lifecycle/memory-lineage.ts",
-	"platform/daemon/src/dreaming/head/owner.ts",
-	"platform/daemon/src/sources/providers/obsidian/graph.ts",
-	"platform/daemon/src/sources/lifecycle/artifact-graph.ts",
-	"platform/daemon/src/sources/lifecycle/purge-tx.ts",
-	"platform/daemon/src/sources/lifecycle/snapshots.ts",
-	"platform/daemon/src/ontology/claims/source-claim-review.ts",
-	"platform/daemon/src/transcripts/import/commit.ts",
-	"platform/daemon/src/ontology/contradictions/state.ts",
-	"platform/daemon/src/sources/lifecycle/semantic-memory-projection.ts",
-	"platform/daemon/src/ontology/graph/hygiene.ts",
-	"platform/daemon/src/embeddings/vectors/repair-owner.ts",
-	"platform/daemon/src/ontology/graph/transactions.ts",
-	"platform/daemon/src/dreaming/passes/dreaming.ts",
-	"platform/daemon/src/dreaming/operations/capabilities.ts",
-	"platform/daemon/src/dreaming/evidence/leases.ts",
-	"platform/daemon/src/dreaming/passes/history.ts",
-	"platform/daemon/src/ontology/proposals/proposals.ts",
-	"platform/daemon/src/dreaming/evidence/retry.ts",
-	"platform/daemon/src/dreaming/passes/attention.ts",
-	"platform/daemon/src/dreaming/passes/surprisal.ts",
-	"platform/daemon/src/dreaming/evidence/consumption.ts",
-] as const;
-const OWNERS: ReadonlySet<string> = new Set(SQL_OWNERS);
+function owners(text: string, ref: string): ReadonlySet<string> {
+	const value: unknown = JSON.parse(text);
+	if (!Array.isArray(value) || !value.every((path) => typeof path === "string"))
+		throw new Error(`Cannot read SQL owners at ${ref}`);
+	return new Set(value);
+}
+
+const OWNERS = owners(readFileSync(resolve(import.meta.dir, "sql-owners.json"), "utf8"), "HEAD");
 const EXCLUDED = new Set([
 	"__tests__",
 	"test",
@@ -108,8 +56,8 @@ function production(path: string): boolean {
 	);
 }
 
-function owner(path: string): boolean {
-	return OWNERS.has(path) || /^platform\/core\/src\/migrations\/(?:\d{3}-[^/]+|index)\.ts$/.test(path);
+function owner(path: string, owners: ReadonlySet<string> = OWNERS): boolean {
+	return owners.has(path) || /^platform\/core\/src\/migrations\/(?:\d{3}-[^/]+|index)\.ts$/.test(path);
 }
 
 function unwrap(expression: ts.Expression): ts.Expression {
@@ -190,7 +138,7 @@ function prepared(expression: ts.Expression): boolean {
 	return node.expression.name.text === "prepare" || prepared(node.expression.expression);
 }
 
-function count(path: string, content: string): CountsWithDetails {
+function count(path: string, content: string, exempt = owner(path)): CountsWithDetails {
 	const counts: Counts = { "raw-sql": 0, "swallowed-error": 0, "unchecked-cast": 0 };
 	const sql = { text: 0, helper: 0, request: 0, accessor: 0, marker: 0 };
 	const source = ts.createSourceFile(path, content, ts.ScriptTarget.Latest, true);
@@ -255,7 +203,7 @@ function count(path: string, content: string): CountsWithDetails {
 		return aliases.get(value) ?? value;
 	};
 	const visit = (node: ts.Node): void => {
-		if (!owner(path)) {
+		if (!exempt) {
 			const text =
 				ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)
 					? node.text
@@ -338,6 +286,12 @@ function origins(base: string): ReadonlyMap<string, string> {
 	return paths;
 }
 
+function ownersAt(ref: string): ReadonlySet<string> {
+	const path = `${ref}:scripts/sql-owners.json`;
+	if (Bun.spawnSync(["git", "-C", process.cwd(), "cat-file", "-e", path]).exitCode !== 0) return OWNERS;
+	return owners(git("show", path), ref);
+}
+
 function retiredPaths(after: ReadonlySet<string>): readonly string[] {
 	const registry = "scripts/retired-paths.json";
 	if (!after.has(registry)) throw new Error(`Missing retirement registry: ${registry}`);
@@ -397,6 +351,7 @@ function main(): void {
 	const before = tree(base);
 	const after = tree("HEAD");
 	const sources = origins(base);
+	const baseOwners = ownersAt(base);
 	const totals: Counts = { "raw-sql": 0, "swallowed-error": 0, "unchecked-cast": 0 };
 	const failures: string[] = [...retiredPaths(after)];
 	let files = 0;
@@ -414,7 +369,7 @@ function main(): void {
 	for (const [source, group] of groups) {
 		const previous =
 			before.has(source) && production(source)
-				? count(source, git("show", `${base}:${source}`)).counts
+				? count(source, git("show", `${base}:${source}`), owner(source, baseOwners)).counts
 				: { "raw-sql": 0, "swallowed-error": 0, "unchecked-cast": 0 };
 		for (const category of CATEGORIES) {
 			const head = group.reduce((sum, member) => sum + member.head.counts[category], 0);

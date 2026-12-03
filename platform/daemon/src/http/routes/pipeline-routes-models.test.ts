@@ -23,7 +23,7 @@ describe("pipeline model routes", () => {
 		const ids = body.models.map((model) => model.id);
 		expect(ids).toContain("gpt-5.4-mini");
 		expect(ids).toContain("haiku");
-		expect(ids).toContain("opencode/gemini-3-flash");
+		expect(ids).toContain("opencode/gemini-3.8-flash");
 		expect(ids).not.toContain("gpt-5-codex");
 		expect(ids).not.toContain("gpt-5-codex-mini");
 	});
@@ -33,7 +33,7 @@ describe("pipeline model routes", () => {
 		const res = await app.request("/api/pipeline/models/by-provider");
 		expect(res.status).toBe(200);
 		const body = (await res.json()) as Record<string, Array<{ id: string }>>;
-		expect(body.codex.map((model) => model.id)).toContain("gpt-6.1-sol");
+		expect(body.codex.map((model) => model.id)).toContain("gpt-6.2-sol");
 		expect(body.codex.map((model) => model.id)).not.toContain("gpt-5.4-mini");
 		expect(body.acpx.map((model) => model.id)).toContain("gpt-5.4-mini");
 	});

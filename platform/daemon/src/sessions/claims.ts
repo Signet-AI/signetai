@@ -85,7 +85,7 @@ export function createSessionClaimStore(accessor: DbAccessor): SessionClaimStore
 						ended_at = NULL,
 						end_marker = NULL`,
 				).run(claim.sessionKey, claim.agentId, claim.runtimePath, claim.harness, claim.claimedAt, claim.expiresAt);
-			}, "session-claims.ts:74");
+			}, "sessions/claims.ts:74");
 		},
 		markExpired(sessionKey, agentId): void {
 			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
@@ -95,7 +95,7 @@ export function createSessionClaimStore(accessor: DbAccessor): SessionClaimStore
 					 SET state = 'expired'
 					 WHERE session_key = ? AND agent_id = ? AND state = 'active'`,
 				).run(sessionKey, agentId);
-			}, "session-claims.ts:92");
+			}, "sessions/claims.ts:92");
 		},
 		async markExpiredAsync(sessionKey, agentId): Promise<void> {
 			await dbOwnerBatch(
@@ -135,13 +135,13 @@ export function createSessionClaimStore(accessor: DbAccessor): SessionClaimStore
 					claim.endedAt,
 					claim.endMarker,
 				);
-			}, "session-claims.ts:115");
+			}, "sessions/claims.ts:115");
 		},
 		remove(sessionKey, agentId): void {
 			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 			accessor.withWriteTx((db: import("../db/owner/accessor").WriteDb) => {
 				db.prepare("DELETE FROM session_claims WHERE session_key = ? AND agent_id = ?").run(sessionKey, agentId);
-			}, "session-claims.ts:142");
+			}, "sessions/claims.ts:142");
 		},
 		async removeAsync(sessionKey, agentId): Promise<void> {
 			await dbOwnerBatch(
@@ -151,7 +151,7 @@ export function createSessionClaimStore(accessor: DbAccessor): SessionClaimStore
 		},
 		list(): readonly PersistedSessionClaim[] {
 			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-			return accessor.withReadDb(readClaims, "session-claims.ts:154");
+			return accessor.withReadDb(readClaims, "sessions/claims.ts:154");
 		},
 		async listAsync(): Promise<readonly PersistedSessionClaim[]> {
 			const rows: SessionClaimRow[] = [];

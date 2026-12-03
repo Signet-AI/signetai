@@ -155,5 +155,5 @@ export function markImportedSourceUnsupported(
 			attributes,
 			dependencies,
 		};
-	}, "imported-source-lifecycle.ts:31");
+	}, "sources/lifecycle/imported-lifecycle.ts:31");
 }

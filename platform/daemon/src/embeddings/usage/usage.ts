@@ -64,7 +64,7 @@ export function recordEmbeddingUsage(input: {
 						input.tokens,
 					);
 				},
-				{ siteToken: "embedding-usage.ts:57", operation: "embedding.usage", estimatedWorkUnits: 1 },
+				{ siteToken: "embeddings/usage/usage.ts:57", operation: "embedding.usage", estimatedWorkUnits: 1 },
 			)
 			.catch((e) => {
 				logger.warn("embedding", "Failed to record embedding usage", {
@@ -118,7 +118,7 @@ export async function readEmbeddingUsageSummary(
 					.all() as Array<{ provider: string; requests: number; tokens: number }>;
 				return { total: totals, today, bySource, byProvider };
 			},
-			{ siteToken: "embedding-usage.ts:94" },
+			{ siteToken: "embeddings/usage/usage.ts:94" },
 		);
 		cachedEmbeddingUsageSummary = summary;
 		return summary;

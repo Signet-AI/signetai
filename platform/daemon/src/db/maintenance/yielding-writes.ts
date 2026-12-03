@@ -60,13 +60,13 @@ async function writeBatch<Result>(
 ): Promise<Result> {
 	if (accessor.withWriteTxAsync) {
 		return accessor.withWriteTxAsync(processBatch, {
-			siteToken: "yielding-writes.ts:62",
+			siteToken: "db/maintenance/yielding-writes.ts:62",
 			operation: `db.batch.${label}`,
 			estimatedWorkUnits,
 		});
 	}
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
-	return accessor.withWriteTx(processBatch, "yielding-writes.ts:69");
+	return accessor.withWriteTx(processBatch, "db/maintenance/yielding-writes.ts:69");
 }
 export async function drainWriteBatches<Item>(
 	accessor: DbAccessor,
@@ -91,7 +91,7 @@ export async function drainWriteBatches<Item>(
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 		const batch = accessor.withReadDb(
 			(db: import("../owner/accessor").ReadDb) => fetchBatch(db, limit),
-			"yielding-writes.ts:92",
+			"db/maintenance/yielding-writes.ts:92",
 		);
 		if (!batch || batch.length === 0) {
 			return { processed, batches, paused, stopped: "exhausted" };

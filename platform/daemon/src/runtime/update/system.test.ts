@@ -26,9 +26,9 @@ import {
 	updateDesktopInstallAfterUpdate,
 } from "./system";
 
-const UPDATE_SYSTEM_SRC = readFileSync(join(__dirname, "update-system.ts"), "utf-8");
-const UPDATE_INSTALL_SRC = readFileSync(join(__dirname, "update-install.ts"), "utf-8");
-const SERVICE_SRC = readFileSync(join(__dirname, "service.ts"), "utf-8");
+const UPDATE_SYSTEM_SRC = readFileSync(join(__dirname, "system.ts"), "utf-8");
+const UPDATE_INSTALL_SRC = readFileSync(join(__dirname, "install.ts"), "utf-8");
+const SERVICE_SRC = readFileSync(join(__dirname, "../service/service.ts"), "utf-8");
 
 function mustMatch(src: string, pattern: RegExp): string {
 	const match = src.match(pattern);
@@ -41,7 +41,7 @@ function mustMatch(src: string, pattern: RegExp): string {
 
 describe("Issue 1697: shared update logic does not start daemon runtime work", () => {
 	it("exits after importing update-system in a short-lived process", () => {
-		const updateSystemUrl = pathToFileURL(join(__dirname, "update-system.ts")).href;
+		const updateSystemUrl = pathToFileURL(join(__dirname, "system.ts")).href;
 		const result = spawnSync(process.execPath, ["-e", `import(${JSON.stringify(updateSystemUrl)});`], {
 			stdio: "ignore",
 			timeout: 1500,

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { parse } from "yaml";
 
 const root = join(import.meta.dir, "..");
@@ -139,6 +140,35 @@ test("publication stages npm behind all builds and assets before finalizing then
 	expect(advance).not.toContain("dist-tag rm");
 });
 
+test("a release with high or critical advisories in shipped bundles cannot publish", () => {
+	const steps = release.jobs["build-native"].steps;
+	const names = steps.map((step: { name?: string }) => step.name);
+	const audit = steps.find((step: { name?: string }) => step.name === "Audit shipped dependencies");
+	expect(audit.if).toBe("matrix.platform == 'linux-x64'");
+	expect(audit.run).toContain("bun scripts/sbom.ts generate dist/native/signetai-sbom.cdx.json");
+	expect(audit.run).toContain("bun scripts/sbom.ts audit dist/native/signetai-sbom.cdx.json");
+	expect(names.indexOf("Audit shipped dependencies")).toBeGreaterThan(names.indexOf("Build native Signet binary"));
+	expect(names.indexOf("Audit shipped dependencies")).toBeLessThan(names.indexOf("Upload to release"));
+	expect(release.jobs.publish.needs).toContain("build-native");
+	const download = release.jobs.publish.steps.find(
+		(step: { name?: string }) => step.name === "Download native release assets",
+	).run;
+	expect(download).toContain("--pattern signetai-sbom.cdx.json --output dist/signetai/sbom.cdx.json");
+	const verify = release.jobs.publish.steps.find(
+		(step: { name?: string }) => step.name === "Verify all release assets",
+	).run;
+	expect(verify).toContain("signetai-sbom.cdx.json");
+	const publishNames = release.jobs.publish.steps.map((step: { name?: string }) => step.name);
+	const match = publishNames.indexOf("Verify shipped dependencies match the audited SBOM");
+	expect(release.jobs.publish.steps[match].run).toBe(
+		"bun scripts/sbom.ts verify dist/signetai/sbom.cdx.json daemon dashboard signet-mcp daemon-js-vendor",
+	);
+	expect(match).toBeGreaterThan(publishNames.indexOf("Generate and upload native manifest"));
+	expect(match).toBeLessThan(publishNames.indexOf("Publish npm packages"));
+	const wrapper = JSON.parse(readFileSync(join(root, "dist/signetai/package.json"), "utf8"));
+	expect(wrapper.files).toContain("sbom.cdx.json");
+});
+
 test("Docker publishes from the finalized tag through Release, not a tag push", () => {
 	const text = readFileSync(join(root, ".github/workflows/docker-image.yml"), "utf8");
 	const docker = parse(text);
@@ -146,10 +176,117 @@ test("Docker publishes from the finalized tag through Release, not a tag push", 
 	expect(docker.jobs.publish.steps[0].with.ref).toBe("v${{ inputs.version }}");
 	expect(text).not.toContain("github.ref_name");
 	expect(release.jobs.docker.needs).toEqual(["plan", "publish"]);
-	expect(release.jobs.docker.if).toBe("inputs.channel == 'stable'");
+	expect(release.jobs.docker.if).toBe("inputs.channel != 'check'");
 	expect(release.jobs.docker.uses).toBe("./.github/workflows/docker-image.yml");
 	expect(release.jobs.docker.with.version).toBe("${{ needs.plan.outputs.version }}");
 	expect(release.jobs.docker.permissions).toEqual({ contents: "read", packages: "write" });
+	expect(docker.jobs.publish.concurrency).toEqual({
+		group: "docker-image-publish",
+		"cancel-in-progress": false,
+		queue: "max",
+	});
+	const meta = docker.jobs.publish.steps.find((step: { id?: string }) => step.id === "meta").with;
+	expect(meta.tags).toContain("type=raw,value=next,enable=${{ steps.floating.outputs.next }}");
+	expect(meta.labels.trim()).toBe("org.opencontainers.image.version=${{ inputs.version }}");
+	const dockerSteps = docker.jobs.publish.steps.map((step: { name?: string }) => step.name);
+	const stamp = docker.jobs.publish.steps.find((step: { name?: string }) => step.name === "Stamp release version");
+	const nativeStamp = release.jobs["build-native"].steps.find(
+		(step: { name?: string }) => step.name === "Stamp release version",
+	);
+	expect(stamp.run).toBe(nativeStamp.run);
+	expect(stamp.env.RELEASE_VERSION).toBe("${{ inputs.version }}");
+	expect(dockerSteps.indexOf("Stamp release version")).toBeGreaterThan(0);
+	expect(dockerSteps.indexOf("Stamp release version")).toBeLessThan(dockerSteps.indexOf("Build and push"));
+});
+
+const curlStub = `#!/usr/bin/env bash
+out=""; write=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift 2 ;;
+    -w) write=$2; shift 2 ;;
+    -H) shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+code=200
+case "$url" in
+  *ghcr.io/token*) body='{"token":"anonymous"}' ;;
+  */manifests/next) code=$NEXT_STATUS; body='{"manifests":[{"platform":{"os":"unknown","architecture":"unknown"},"digest":"sha256:att"},{"platform":{"os":"linux","architecture":"amd64"},"digest":"sha256:amd"}]}' ;;
+  */manifests/sha256:amd) body='{"config":{"digest":"sha256:cfg"}}' ;;
+  */blobs/sha256:cfg) body="{\\"config\\":{\\"Labels\\":{\\"org.opencontainers.image.version\\":\\"$NEXT_VERSION\\"}}}" ;;
+  *) exit 22 ;;
+esac
+if [ -n "$out" ]; then printf '%s' "$body" > "$out"; else printf '%s' "$body"; fi
+if [ -n "$write" ]; then printf '%s' "$code"; fi
+`;
+
+function decideFloatingTags(input: {
+	readonly version: string;
+	readonly latest: string;
+	readonly nextStatus: number;
+	readonly nextVersion: string;
+}): { readonly status: number; readonly outputs: Readonly<Record<string, string>> } {
+	const docker = parse(readFileSync(join(root, ".github/workflows/docker-image.yml"), "utf8"));
+	const step = docker.jobs.publish.steps.find((entry: { id?: string }) => entry.id === "floating");
+	const dir = mkdtempSync(join(tmpdir(), "docker-floating-"));
+	try {
+		const bin = join(dir, "bin");
+		mkdirSync(bin);
+		writeFileSync(join(bin, "curl"), curlStub, { mode: 0o755 });
+		writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash\nprintf '%s\\n' "${input.latest}"\n`, { mode: 0o755 });
+		const output = join(dir, "output");
+		writeFileSync(output, "");
+		const result = spawnSync("bash", ["-c", step.run], {
+			env: {
+				PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH ?? ""}`,
+				VERSION: input.version,
+				STABLE: String(!input.version.includes("-")),
+				GITHUB_REPOSITORY: "Signet-AI/signetai",
+				GITHUB_OUTPUT: output,
+				RUNNER_TEMP: dir,
+				NEXT_STATUS: String(input.nextStatus),
+				NEXT_VERSION: input.nextVersion,
+			},
+			encoding: "utf8",
+		});
+		const outputs = Object.fromEntries(
+			readFileSync(output, "utf8")
+				.trim()
+				.split("\n")
+				.filter(Boolean)
+				.map((line) => line.split("=")),
+		);
+		return { status: result.status ?? -1, outputs };
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+test("Docker moves the next image tag forward only, from both channels", () => {
+	expect(decideFloatingTags({ version: "1.0.2-next.5", latest: "v1.0.1", nextStatus: 404, nextVersion: "" })).toEqual({
+		status: 0,
+		outputs: { move: "false", next: "true" },
+	});
+	expect(
+		decideFloatingTags({ version: "1.0.2-next.6", latest: "v1.0.1", nextStatus: 200, nextVersion: "1.0.2-next.5" }),
+	).toEqual({ status: 0, outputs: { move: "false", next: "true" } });
+	expect(
+		decideFloatingTags({ version: "1.0.2-next.4", latest: "v1.0.1", nextStatus: 200, nextVersion: "1.0.2-next.5" }),
+	).toEqual({ status: 0, outputs: { move: "false", next: "false" } });
+	expect(
+		decideFloatingTags({ version: "1.0.2", latest: "v1.0.2", nextStatus: 200, nextVersion: "1.0.2-next.5" }),
+	).toEqual({ status: 0, outputs: { move: "true", next: "true" } });
+	expect(
+		decideFloatingTags({ version: "1.0.2", latest: "v1.0.2", nextStatus: 200, nextVersion: "1.1.0-next.3" }),
+	).toEqual({ status: 0, outputs: { move: "true", next: "false" } });
+	expect(
+		decideFloatingTags({ version: "1.0.2-next.5", latest: "v1.0.1", nextStatus: 500, nextVersion: "" }).status,
+	).not.toBe(0);
+	expect(
+		decideFloatingTags({ version: "1.0.2-next.5", latest: "v1.0.1", nextStatus: 200, nextVersion: "" }).status,
+	).not.toBe(0);
 });
 
 test("rollback admits only plain published non-draft releases and moves next only forward", () => {

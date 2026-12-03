@@ -472,8 +472,8 @@ claim, constraint, attribute, assertion, evidence-origin, memory, proposal, and
 relationship nodes in the dashboard scene.
 
 When the request does not include `agent_id`, `/api/knowledge/constellation`
-uses the configured daemon agent ID (`SIGNET_AGENT_ID`, falling back to
-`default`). The constellation payload includes rows owned by the requested
+uses the credential's scoped agent, then the configured daemon agent ID
+(`SIGNET_AGENT_ID`, falling back to `default`). The constellation payload includes rows owned by the requested
 agent and rows owned by agents whose `read_policy` is `shared`, so the main
 dashboard can surface shared named-agent graphs instead of showing an empty
 default-agent view.

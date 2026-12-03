@@ -3,115 +3,99 @@ title: "Install"
 description: "Install the Signet CLI and choose an interactive or headless setup route."
 ---
 
-## Choose one installation method
+Choose one installation method. Native releases support macOS and Linux on x64 and ARM64, and Windows on x64.
 
-For macOS and Linux, the native installer is the recommended route:
+## macOS and Linux
 
 ```bash
 curl -fsSL https://signetai.sh/install.sh | bash
 ```
 
-For Windows x64, run the PowerShell installer:
+The script downloads the platform binary, checks its SHA-256 against the release manifest, and runs the binary's installer. It also downloads and verifies companion runtime assets when the manifest includes them. The default binary location is `~/.local/bin/signet`.
+
+If your shell cannot find `signet`, follow the installer's PATH instructions. For the current Bash or zsh session:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Add the same export to your shell's startup file to keep it in future sessions. A piped install does not automatically edit that file.
+
+## Windows
+
+Run in PowerShell:
 
 ```powershell
 iwr -useb https://signetai.sh/install.ps1 | iex
 ```
 
-The Windows installer verifies the release checksum, installs the native
-binary and connector assets, and adds Signet to the user PATH. Open a new
-PowerShell window after installation. The direct Windows installer currently
-supports x64; Windows ARM64 is not currently covered by the direct installer.
+The script supports Windows x64 only. It verifies the binary's size and SHA-256, verifies companion runtime assets when present, and installs to `%LOCALAPPDATA%\Programs\Signet` by default. It attempts to add the directory to your user PATH. Open a new PowerShell window afterward; if updating PATH failed, add the printed directory manually.
 
-Package-manager wrappers install the same compiled Signet binary as the direct installer through the matching native package:
+## npm or Bun
+
+With Node.js and npm installed:
 
 ```bash
 npm install -g signetai
-# or
+```
+
+Or with Bun:
+
+```bash
 bun add -g signetai
 ```
 
-Use one method per machine. The npm and Bun routes require their corresponding runtime; the direct installers do not install Bun or rebuild Signet.
+Every method installs the same compiled Signet binary; npm and Bun fetch it through the matching native package. The `signetai` package exposes `signet` and `signet-mcp`. Its `signet` launcher runs the platform's native binary. Installation uses a postinstall script to prepare the binary and runtime assets.
 
-Confirm that the launcher is available, then start onboarding:
+If Bun blocks that script, inspect the blocked scripts with `bun pm -g untrusted`, trust Signet's postinstall, and reinstall. If assets are still missing, use npm or a native installer.
+
+The npm postinstall attempts to send an anonymous install count with version and platform. Set `SIGNET_TELEMETRY_OPTOUT=1` before installation to skip it. Runtime usage-data collection is a separate opt-in choice during setup.
+
+## Verify and continue
 
 ```bash
-signet --help
+signet --version
 signet setup
 ```
 
-If more than one launcher is installed, `signet doctor` reports the conflict. Do not remove a package solely to remove its `signet` launcher: it may also provide `signet-mcp`.
+Use [Set up Signet](/getting-started/setup/) for dashboard onboarding, or [Headless setup](/getting-started/setup/#headless-setup) for servers and scripts. Installation alone does not configure a workspace.
 
-### macOS Gatekeeper
+## Nightly channel
 
-The macOS CLI binaries (`signet-darwin-x64` and `signet-darwin-arm64`) are
-currently unsigned by design. They will work, but macOS Gatekeeper can block a
-binary downloaded through a browser because it has the quarantine attribute.
-Apple Developer signing will be added when it becomes available.
+Nightly uses the npm `next` tag and may be unstable. To install that channel instead of stable:
 
-If Gatekeeper blocks a browser-downloaded binary, use one of these options:
-
-1. In Finder, right-click the binary, choose **Open**, then confirm **Open**.
-2. Open **System Settings > Privacy & Security**, find the blocked app or
-   binary, and choose **Open Anyway**.
-3. In Terminal, remove the quarantine attribute from the downloaded file:
-
-   ```bash
-   xattr -d com.apple.quarantine <path>
-   ```
-
-Only use these steps for a binary you trust and downloaded from the official
-Signet source. Verify the release and checksum before bypassing Gatekeeper.
-
-For non-server deployments, the Signet desktop app is the recommended install
-path. Use the CLI binary for server, terminal, and automation deployments.
-
-## Recommended first route
-
-Use `signet setup` for guided onboarding unless a deployment system already knows the choices. On a fresh default interactive run, the CLI prepares the protected workspace and database bootstrap needed to start Signet, then opens dashboard onboarding for agent, model, and source choices. The headless setup modes remain available for scripted configuration. Continue with [Set up Signet](/getting-started/setup/).
-
-## Headless setup
-
-`signet setup` refuses to prompt when standard input is not a TTY. For automation, use either `--non-interactive` with flags or a validated setup plan through `--file` or `--json`.
-
-This example creates a managed Minimal identity, uses the local daemon, uses built-in embeddings, and disables background inference explicitly:
-
-For agent-driven onboarding, use non-interactive mode:
+macOS or Linux:
 
 ```bash
-signet setup --non-interactive \
-  --name "My Agent" \
-  --identity-mode managed \
-  --identity-preset minimal \
-  --network-mode localhost \
-  --harness claude-code \
-  --embedding-provider native \
-  --extraction-provider none
+curl -fsSL https://signetai.sh/install.sh | SIGNET_CHANNEL=nightly bash
 ```
 
-`--deployment-type local|vps|server` only adjusts inferred defaults for non-interactive setup and reconfiguration. It is not an interactive wizard question. Explicit provider flags take precedence over those inferred defaults.
+Windows:
 
-For a remote daemon, use `--remote-url` with a bare `http://` or `https://` origin. Setup records the remote URL and does not start a local daemon:
+```powershell
+$env:SIGNET_CHANNEL = "nightly"
+iwr -useb https://signetai.sh/install.ps1 | iex
+Remove-Item Env:SIGNET_CHANNEL
+```
+
+npm:
 
 ```bash
-signet setup --non-interactive \
-  --name "Remote Agent" \
-  --identity-mode off \
-  --remote-url https://signet.example.test:3850 \
-  --embedding-provider none \
-  --extraction-provider none
+npm install -g signetai@next
 ```
 
-Run `signet setup --help` in the installed version before automating a new release. The full flag reference, setup-plan schema, OpenClaw backup flags, roster flags, source flags, and Dreaming option are in [Install and configure](/cli/getting-started/).
+These select the downloaded release, not the daemon's saved update channel. After setup, with the daemon running, select the channel for future Signet updates:
 
-## Provider choices
+```bash
+signet update channel nightly
+```
 
-Use the values accepted by setup validation:
+To select stable updates again:
 
-- Embeddings: `native`, `ollama`, `openai`, or `none`.
-- Background inference: `acpx`, `claude-code`, `codex`, `llama-cpp`, `ollama`, `opencode`, `openrouter`, `openai-compatible`, or `none`.
+```bash
+signet update channel stable
+```
 
-Current CLI help also advertises `llama-cpp` for `--embedding-provider`, but the setup validator does not currently accept it. Use one of the validated embedding values above until that implementation discrepancy is resolved.
+Changing the channel does not itself install another version. See [Upgrade](/upgrading/) for update operations.
 
-## Installation is separate from development
-
-These commands install a product release. To build Signet from source or contribute changes, use [Contributing](/contributing/).
+For development from source, see [Contributing](/contributing/).

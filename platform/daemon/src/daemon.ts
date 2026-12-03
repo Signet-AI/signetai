@@ -2750,7 +2750,8 @@ async function main() {
 	const bundled = join(__dirname, "synthesis-render-worker.js");
 	const workerPath = existsSync(bundled)
 		? bundled
-		: (resolveEmbeddedWorkerPath("synthesis-render-worker") ?? join(__dirname, "synthesis-render-worker.ts"));
+		: (resolveEmbeddedWorkerPath("synthesis-render-worker") ??
+			join(__dirname, "workers/synthesis/synthesis-render-worker.ts"));
 	let synthWorker: Worker | null = null;
 	if (!migrationIntegrityWritesBlocked) {
 		try {

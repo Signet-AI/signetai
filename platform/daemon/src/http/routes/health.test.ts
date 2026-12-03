@@ -15,6 +15,7 @@ import {
 } from "../../db/maintenance/maintenance";
 import { getEventLoopLiveness, resetDbObservability } from "../../db/observability/observability";
 import { startEventLoopMonitor, stopResourceMonitors } from "../../telemetry/pressure/resource-monitor";
+import { resetPressureState } from "../../telemetry/pressure/system-pressure";
 import { mountHealthRoutes } from "./health";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { setDreamingWorker } from "../../workers";
@@ -98,6 +99,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	stopResourceMonitors();
+	resetPressureState();
 	resetDbObservability();
 	await closeRegisteredDbOwnerMaintenance();
 	await closeDbAccessor();

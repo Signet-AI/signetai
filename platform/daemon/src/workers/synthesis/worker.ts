@@ -96,7 +96,7 @@ function getLastSessionEndTime(deps: SynthesisDeps): number {
 				WHERE trigger = 'session_end'
 			`)
 				.get();
-		}, "pipeline/synthesis-worker.ts:91");
+		}, "workers/synthesis/worker.ts:91");
 		const checkpointTs = parseLastEndTimestamp(checkpointRow);
 		if (checkpointTs > 0) {
 			return checkpointTs;
@@ -122,7 +122,7 @@ function getLastSessionEndTime(deps: SynthesisDeps): number {
 					WHERE completed_at IS NOT NULL
 				`)
 				.get();
-		}, "pipeline/synthesis-worker.ts:117");
+		}, "workers/synthesis/worker.ts:117");
 		return parseLastEndTimestamp(transcriptRow);
 	} catch (error) {
 		if (!isExpectedSessionActivityLookupError(error, "session_transcripts")) {

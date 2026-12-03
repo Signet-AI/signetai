@@ -125,7 +125,7 @@ export function mountSkillAnalyticsRoutes(app: Hono): void {
 						since,
 						limit,
 					}),
-				"routes/skill-analytics.ts:121",
+				"http/routes/skill-analytics.ts:121",
 			);
 			return c.json(result);
 		} catch (error) {

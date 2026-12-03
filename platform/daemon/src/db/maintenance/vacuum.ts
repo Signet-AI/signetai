@@ -302,12 +302,12 @@ export function getVacuumConversionStatus(accessor: DbAccessor): VacuumConversio
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 	return accessor.withReadDb(
 		(db: import("../owner/accessor").ReadDb) => readStatusFromDb(toPragmaReadDb(db)),
-		"db-vacuum.ts:303",
+		"db/maintenance/vacuum.ts:303",
 	);
 }
 export async function getVacuumConversionStatusAsync(accessor: DbAccessor): Promise<VacuumConversionStatus> {
 	return await accessor.withReadDbAsync((db) => readStatusFromDb(toPragmaReadDb(db)), {
-		siteToken: "db-vacuum.ts:309",
+		siteToken: "db/maintenance/vacuum.ts:309",
 		operation: "maintenance.vacuum.status",
 	});
 }
@@ -326,7 +326,7 @@ export async function markVacuumConversionRunning(accessor: DbAccessor): Promise
 				lastError: null,
 			});
 		},
-		{ siteToken: "db-vacuum.ts:315", operation: "maintenance.vacuum.mark-running" },
+		{ siteToken: "db/maintenance/vacuum.ts:315", operation: "maintenance.vacuum.mark-running" },
 	);
 }
 export async function markVacuumConversionCompleted(accessor: DbAccessor): Promise<void> {
@@ -343,7 +343,7 @@ export async function markVacuumConversionCompleted(accessor: DbAccessor): Promi
 				lastError: null,
 			});
 		},
-		{ siteToken: "db-vacuum.ts:333", operation: "maintenance.vacuum.mark-completed" },
+		{ siteToken: "db/maintenance/vacuum.ts:333", operation: "maintenance.vacuum.mark-completed" },
 	);
 }
 export async function markVacuumConversionFailed(accessor: DbAccessor, message: string): Promise<void> {
@@ -360,7 +360,7 @@ export async function markVacuumConversionFailed(accessor: DbAccessor, message: 
 				lastError: message.slice(0, 500),
 			});
 		},
-		{ siteToken: "db-vacuum.ts:350", operation: "maintenance.vacuum.mark-failed" },
+		{ siteToken: "db/maintenance/vacuum.ts:350", operation: "maintenance.vacuum.mark-failed" },
 	);
 }
 export function getFreePageRatio(db: PragmaReadDb): number {

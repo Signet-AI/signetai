@@ -50,7 +50,10 @@ For `source_type: "url"`:
 ```
 
 `source_type` is required and must be `text`, `url`, or `file`. `content` is
-required for `text`. `url` is required for `url`.
+required for `text`. `url` is required for `url`. The worker never reads a
+file, so a `file` document always ends `failed` with `Empty content`
+([#2332](https://github.com/Signet-AI/signetai/issues/2332)); import files with
+`POST /api/sources/import` instead.
 
 **Response**
 
@@ -227,8 +230,9 @@ formats supported by AnyDoc (`doc`, `docx`, `docm`, `odt`, `rtf`, `pdf`, `ppt`,
 `pptx`, `ppsx`, `odp`, `epub`, `xls`, `xlsx`, `xlsm`, and `ods`). JSON is stored
 as both a structured canonical artifact and a searchable projection. CSV keeps
 one table artifact and adds bounded searchable row-range chunks with row-range
-provenance. Document formats are converted to a Markdown projection. Raw upload
-bytes are not retained by the importer.
+provenance. Document formats are converted to a Markdown projection. The original upload
+bytes are kept in the workspace's managed import storage (normally
+`data/imports/`).
 
 A local desktop daemon may also receive repeated `paths` fields instead of
 `files`; it reads those paths directly only for loopback requests from a caller
@@ -577,8 +581,8 @@ source closes the gateway connection.
 The desktop-cache sync path indexes classifiable route-bearing cached messages,
 DMs under the synthetic guild id `@me`, cache-observed channel metadata, message
 windows, attachments, mentions, embeds, polls, checkpoints, and import stats.
-Cache imports are observational and never reconcile deletes from missing or
-evicted local cache files.
+The index mirrors the current cache: after a complete scan, artifacts for
+messages no longer in the cache are removed.
 
 ### POST /api/sources/github
 
@@ -715,9 +719,12 @@ stats.
 
 Diagnostics include artifact/chunk counts, latest artifact and checkpoint
 timestamps, Discord partial-failure/checkpoint counts, stale checkpoint counts,
-purge residue, and source-provenance graph row counts. If diagnostic queries
-fail, the route returns `status: "unhealthy"` with an `error` field instead of
-synthesizing a healthy source.
+purge residue, and source-provenance graph row counts. `status` is `healthy`,
+`degraded`, `empty`, `unhealthy` (permission denied), or `unknown`. If the
+diagnostic queries fail, the route returns `status: "unknown"` with an `error`
+field and placeholder counts instead of synthesizing a healthy source. Discord
+failure artifacts appear in `failures` but do not make a Discord source
+`degraded` ([#2331](https://github.com/Signet-AI/signetai/issues/2331)).
 
 **Response**
 

@@ -61,7 +61,7 @@ test.each([false, true])(
 			SIGNET_DAEMON_ENTRYPOINT: "1",
 			SIGNET_EMBEDDING_WARM_NATIVE: "false",
 		};
-		const child = Bun.spawn([process.execPath, join(import.meta.dir, "daemon.ts")], {
+		const child = Bun.spawn([process.execPath, join(import.meta.dir, "../../daemon.ts")], {
 			env,
 			stdout: "pipe",
 			stderr: "pipe",

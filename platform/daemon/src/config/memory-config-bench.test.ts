@@ -11,8 +11,8 @@ async function runBenchmark(
 import { mock } from "bun:test";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { readFileSync } from "node:fs";
-mock.module(${JSON.stringify(join(import.meta.dir, "embedding-fetch.ts"))}, () => ({ fetchEmbedding: async () => null }));
-mock.module(${JSON.stringify(join(import.meta.dir, "db-accessor.ts"))}, () => ({
+mock.module(${JSON.stringify(join(import.meta.dir, "../inference/embeddings/fetch.ts"))}, () => ({ fetchEmbedding: async () => null }));
+mock.module(${JSON.stringify(join(import.meta.dir, "../db/owner/accessor.ts"))}, () => ({
   initDbAccessor(path) {
     if (path !== resolveWorkspaceLayout(process.env.SIGNET_PATH).database) throw new Error("wrong benchmark destination: " + path);
     for (const [suffix, expected] of [["", "selected database"], ["-wal", "selected wal"], ["-shm", "selected shm"]]) {
@@ -23,10 +23,10 @@ mock.module(${JSON.stringify(join(import.meta.dir, "db-accessor.ts"))}, () => ({
   getDbAccessor() { throw new Error("source benchmarks must not seed the database"); },
   closeDbAccessor() {},
 }));
-mock.module(${JSON.stringify(join(import.meta.dir, "memory-search.ts"))}, () => ({
+mock.module(${JSON.stringify(join(import.meta.dir, "../recall/search/memory-search.ts"))}, () => ({
   hybridRecall: async () => ({ results: [], meta: { timings: { stages: [] } } }),
 }));
-await import(${JSON.stringify(join(import.meta.dir, "memory-search.bench.ts"))});
+await import(${JSON.stringify(join(import.meta.dir, "../recall/search/memory-search.bench.ts"))});
 `;
 	const child = Bun.spawn([process.execPath, "--eval", script], {
 		cwd: import.meta.dir,

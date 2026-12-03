@@ -109,7 +109,7 @@ export async function reconcileOnce(
 			db
 				.prepare("SELECT entity_id, fs_path FROM skill_meta WHERE agent_id = 'default' AND uninstalled_at IS NULL")
 				.all() as Array<{ entity_id: string; fs_path: string }>,
-		{ siteToken: "pipeline/skill-reconciler.ts:107", operation: "pipeline.skill-reconciler.list-graph-skills" },
+		{ siteToken: "workers/skills/reconciler.ts:107", operation: "pipeline.skill-reconciler.list-graph-skills" },
 	);
 
 	for (const row of graphSkills) {
@@ -176,7 +176,7 @@ export async function reconcileSkillFile(
 					db
 						.prepare("SELECT id FROM entities WHERE id = ? OR (name = ? AND agent_id = 'default')")
 						.get(entityId, skillName) as { id: string } | undefined,
-				{ siteToken: "pipeline/skill-reconciler.ts:174", operation: "pipeline.skill-reconciler.find-entity" },
+				{ siteToken: "workers/skills/reconciler.ts:174", operation: "pipeline.skill-reconciler.find-entity" },
 			);
 			const actualId = existing?.id ?? entityId;
 			const rawHash = skillEmbeddingHash(actualId, parsed.frontmatter);
@@ -185,7 +185,7 @@ export async function reconcileSkillFile(
 					db
 						.prepare("SELECT content_hash FROM embeddings WHERE source_type = 'skill' AND source_id = ?")
 						.get(actualId) as { content_hash: string } | undefined,
-				{ siteToken: "pipeline/skill-reconciler.ts:183", operation: "pipeline.skill-reconciler.find-embedding" },
+				{ siteToken: "workers/skills/reconciler.ts:183", operation: "pipeline.skill-reconciler.find-embedding" },
 			);
 
 			const shouldInstall =

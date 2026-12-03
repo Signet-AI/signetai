@@ -42,8 +42,8 @@ inference:
 
   targets:
     opus:
-      executor: claude-code
-      account: claude-dot
+      executor: acpx
+      agent: claude
       models:
         opus46:
           model: opus-4.6
@@ -154,7 +154,7 @@ subscription-backed CLI session, or gateway.
 | `kind` | string | Optional explicit target kind. Inferred when omitted |
 | `account` | string | Account id from `inference.accounts` |
 | `endpoint` | string | Optional base URL override |
-| `command` | object | Command executor config with `bin`, optional `args`, `cwd`, and `env` |
+| `command` | object | Settings for the retired `command` executor, which the daemon rejects. Use `executor: acpx` for harness execution |
 | `agent` | string | For `executor: acpx`, the ACPX adapter command to run, for example `codex`, `claude` for Claude Code, `opencode`, or `kimi` for Kimi CLI. Signet normalizes legacy `claude-code` values to ACPX's `claude` command. |
 | `acpxVersion` / `version` | string | Optional ACPX package version. Defaults to Signet's pinned ACPX version |
 | `bin` | string | For ACPX, the launcher to run. Defaults to `npx`, which fetches the pinned ACPX package. Set it to an installed `acpx` binary to skip the fetch |
@@ -173,7 +173,7 @@ subscription-backed CLI session, or gateway.
 | `timeoutMs` | number | Per-call ACPX subprocess deadline |
 | `extraArgs` | array | Additional ACPX CLI args appended after Signet-managed args |
 | `privacy` | string | `remote_ok`, `restricted_remote`, or `local_only` |
-| `openrouter` | object | For `executor: openrouter`. `reasoning` takes `{ enabled, maxTokens }`. `provider` carries OpenRouter provider routing: `order`, `only`, `ignore`, `allowFallbacks`, `requireParameters`, `dataCollection`, `quantizations`, `sort`, and `maxPrice` with `prompt` and `completion`. Snake_case names such as `allow_fallbacks` and `max_price` are accepted too. An invalid `provider` block rejects the whole target |
+| `openrouter` | object | For `executor: openrouter`. `reasoning` takes `{ enabled, maxTokens }`. `provider` carries OpenRouter provider routing: `order`, `only`, `ignore`, `allowFallbacks`, `requireParameters`, `dataCollection`, `quantizations`, `sort`, and `maxPrice` with `prompt` and `completion`. Snake_case names such as `allow_fallbacks` and `max_price` are accepted too. `order`, `only`, and `ignore` must be non-empty arrays of non-empty strings; `allowFallbacks` and `requireParameters` must be JSON booleans, so `"false"` is invalid; `dataCollection` must be `allow` or `deny`; `quantizations` must be a non-empty array of `fp32`, `fp16`, `bf16`, `fp8`, `fp6`, `int8`, `int4`, or `fp4`; `sort` is a non-empty string or an object with `by` (a non-empty string), `partition` (a non-empty string or `null`), or both; `maxPrice` prices are non-negative numbers or numeric strings. A `provider` value that breaks any of these invalidates the whole routing configuration; every routed call returns `invalid-config` until it is fixed |
 | `thinking` | object | For local executors (`openai-compatible`, `ollama`, `llama-cpp`). Chat-template thinking control |
 | `models` | map | Named model entries for this target |
 
