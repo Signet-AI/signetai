@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { LoginStore } from "@signet/sdk/node";
 import { OrgDaemon, repo, reservePort, terminateOwnedGroup } from "./daemon";
-import { browser, record, request, success, text, until } from "./http";
+import { browser, id, record, request, success, text, until } from "./http";
 
 class DesktopCdp {
 	private next = 0;
@@ -140,9 +140,21 @@ test.skipIf(process.platform !== "linux" || !process.env.SIGNET_ELECTRON_TEST_EX
 				success(await request(daemon.origin, "/api/org/operator/settings", browser(claim)), "Read desktop setup")
 					.complete,
 			).toBe(true);
-			success(
+			const team = success(
 				await request(daemon.origin, "/api/org/groups", browser(claim), "POST", { name: "desktop-team" }),
 				"Create desktop team fixture",
+			);
+			success(
+				await request(daemon.origin, "/api/agents", browser(claim), "POST", {
+					name: "desktop-team-agent",
+					kind: "team",
+					ownerGroupId: id(team),
+				}),
+				"Create desktop team agent fixture",
+			);
+			success(
+				await request(daemon.origin, "/api/org/invites", browser(claim), "POST", { role: "member", groupIds: [] }),
+				"Create pending invitation so the organization is not solo",
 			);
 			gateway = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: gatewayFetch });
 			const origin = gateway.url.origin;
@@ -323,70 +335,68 @@ test.skipIf(process.platform !== "linux" || !process.env.SIGNET_ELECTRON_TEST_EX
 				"/api/org/invites",
 			])
 				expect(await cdp.evaluate(`fetch(${JSON.stringify(path)},{method:'POST'}).then(r=>r.status)`)).toBe(403);
-			await cdp.evaluate("location.hash='#account'; true");
+			const hasButton = (label: string) =>
+				`Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()===${JSON.stringify(label)})`;
+			const clickButton = (label: string) =>
+				`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(label)}).click(); true`;
+			const bodyIncludes = (value: string) => `document.body.innerText.includes(${JSON.stringify(value)})`;
+			await cdp.evaluate("location.hash='#settings/api-keys'; true");
 			await until(
 				async () =>
 					(await page.evaluate(
-						"Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='Personal API keys')",
-					)) === true,
-				"Account key section",
-			);
-			await cdp.evaluate(
-				"Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Personal API keys').click(); true",
-			);
-			await until(
-				async () =>
-					(await page.evaluate(
-						"document.body.innerText.includes('Create keys from the browser dashboard or the CLI')",
+						`location.hash==="#settings/api-keys"&&Array.from(document.querySelectorAll(".settings-description")).some(p=>p.textContent==="Create keys from the browser dashboard or the CLI")`,
 					)) === true,
 				"Desktop personal-key notice",
 			);
-			expect(
-				await cdp.evaluate("Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='Create key')"),
-			).toBe(false);
+			expect(await cdp.evaluate(hasButton("Create key"))).toBe(false);
 			if (screenDir)
 				for (const width of [1440, 390])
 					await cdp.screenshot(join(screenDir, `desktop-personal-keys-${width}.png`), width, width === 390 ? 844 : 900);
 			await cdp.evaluate("location.hash='#settings/org-teams'; true");
 			await until(
-				async () =>
-					(await page.evaluate(
-						"Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='desktop-team')",
-					)) === true,
-				"Desktop team directory",
-			);
-			await cdp.evaluate(
-				"Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='desktop-team').click(); true",
+				async () => (await page.evaluate("location.hash")) === "#settings/teams",
+				"Old team link opens Teams",
 			);
 			await until(
 				async () =>
+					(await page.evaluate(`document.querySelector('button[aria-label="Open desktop-team"]')!==null`)) === true,
+				"Desktop team directory",
+			);
+			await cdp.evaluate(`document.querySelector('button[aria-label="Open desktop-team"]').click(); true`);
+			await until(
+				async () => (await page.evaluate(hasButton("Issue shared-agent key"))) === true,
+				"Desktop team detail",
+			);
+			await cdp.evaluate(clickButton("Issue shared-agent key"));
+			await until(
+				async () =>
 					(await page.evaluate(
-						"document.body.innerText.includes('Create keys from the browser dashboard or the CLI')",
+						`document.querySelector('[role=dialog]')?.innerText.includes('Create keys from the browser dashboard or the CLI')===true`,
 					)) === true,
 				"Desktop shared-key notice",
 			);
-			expect(
-				await cdp.evaluate("Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='Issue key')"),
-			).toBe(false);
+			expect(await cdp.evaluate(hasButton("Issue key"))).toBe(false);
 			if (screenDir)
 				for (const width of [1440, 390])
 					await cdp.screenshot(join(screenDir, `desktop-shared-key-${width}.png`), width, width === 390 ? 844 : 900);
+			await cdp.evaluate(clickButton("Close"));
 			await cdp.evaluate("location.hash='#settings/users'; true");
 			await until(
+				async () => (await page.evaluate("location.hash")) === "#settings/people",
+				"Old users link opens People",
+			);
+			await until(async () => (await page.evaluate(hasButton("Invite people"))) === true, "Desktop people page");
+			await cdp.evaluate(clickButton("Invite people"));
+			await until(
 				async () =>
-					(await page.evaluate(
-						"document.body.innerText.includes('Create invitations from the browser dashboard or the CLI')",
-					)) === true,
+					(await page.evaluate(bodyIncludes("Create invitations from the browser dashboard or the CLI"))) === true,
 				"Desktop invitation notice",
 			);
-			expect(
-				await cdp.evaluate(
-					"Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='Create invitation')",
-				),
-			).toBe(false);
+			expect(await cdp.evaluate(hasButton("Create invitation"))).toBe(false);
 			if (screenDir)
 				for (const width of [1440, 390])
 					await cdp.screenshot(join(screenDir, `desktop-invitations-${width}.png`), width, width === 390 ? 844 : 900);
+			await cdp.evaluate(clickButton("Done"));
 
 			await cdp.evaluate(
 				"void fetch('/api/auth/logout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}); true",

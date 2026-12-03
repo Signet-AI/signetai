@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFileHidden as execFile } from "@signet/core";
 
 export type TailscaleRunner = (args: readonly string[]) => Promise<string>;
 

@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -106,7 +106,25 @@ export function buildHermeticEnvironment(
 	return env;
 }
 
+export function unsupportedBun(version: string, executable: string, packageManager: unknown): string | null {
+	const pinned =
+		typeof packageManager === "string" && packageManager.startsWith("bun@") ? packageManager.slice(4) : null;
+	if (!pinned) return "package.json packageManager must pin bun@<version>";
+	if (Bun.semver.order(version, pinned) >= 0) return null;
+	return `Tests need Bun ${pinned} or newer from package.json packageManager, but ${executable} is Bun ${version}. Under bun run, a node_modules/.bin/bun in a parent directory of the repository comes before the Bun on PATH.`;
+}
+
+function packageManager(): unknown {
+	const manifest: unknown = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8"));
+	return typeof manifest === "object" && manifest !== null ? Reflect.get(manifest, "packageManager") : undefined;
+}
+
 function run(): number {
+	const unsupported = unsupportedBun(Bun.version, process.execPath, packageManager());
+	if (unsupported) {
+		console.error(unsupported);
+		return 1;
+	}
 	const root = createHermeticRoot();
 	try {
 		const result = spawnSync(process.execPath, ["test", "--preload", HERMETIC_TEST_GUARD, ...process.argv.slice(2)], {
