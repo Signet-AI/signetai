@@ -1,10 +1,11 @@
-import { DISPLAY_NAME_HELP, USERNAME_HELP, usernameProblem } from "@signet/core/username";
+import { DISPLAY_NAME_HELP, usernameProblem } from "@signet/core/username";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { StatusLabel, type StatusTone } from "@/components/dashboard/heading";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Field, Input } from "@/components/ui/field";
 import { type ApiReadResult, getJSONResult } from "@/lib/api";
+import { UsernameInput } from "@/components/shell/auth-card";
 import { SettingRow, SettingsGroup } from "./controls";
 
 export const CONVERT_COMMAND = "signet org convert";
@@ -157,7 +158,6 @@ export function ConvertForm({
 			password.length >= MIN_PASSWORD &&
 			confirm === password,
 	);
-	const showUsernameError = Boolean(usernameError && (touched || username.length > 0));
 	const submit = (event: FormEvent) => {
 		event.preventDefault();
 		setTouched(true);
@@ -182,24 +182,12 @@ export function ConvertForm({
 					/>
 				</Field>
 			</div>
-			<Field
-				label="Username"
-				htmlFor="convert-username"
-				hint={showUsernameError ? <span className="text-destructive">{usernameError}</span> : USERNAME_HELP}
-			>
-				<Input
-					id="convert-username"
-					value={username}
-					autoComplete="username"
-					autoCapitalize="none"
-					spellCheck={false}
-					maxLength={64}
-					aria-invalid={showUsernameError ? true : undefined}
-					onBlur={() => setTouched(true)}
-					onChange={(event) => setUsername(event.target.value)}
-					required
-				/>
-			</Field>
+			<UsernameInput
+				id="convert-username"
+				value={username}
+				onChange={(event) => setUsername(event.target.value)}
+				required
+			/>
 			<Field label="Display name" htmlFor="convert-display-name" hint={DISPLAY_NAME_HELP}>
 				<Input
 					id="convert-display-name"

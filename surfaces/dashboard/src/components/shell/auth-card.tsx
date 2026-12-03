@@ -1,5 +1,5 @@
 import { DISPLAY_NAME_HELP, USERNAME_HELP, usernameProblem } from "@signet/core/username";
-import { type ComponentProps, type ReactNode, useState } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 import { SignetMark } from "@/components/icons";
 import { Field, Input } from "@/components/ui/field";
 import { cn } from "@/lib/utils";
@@ -76,10 +76,19 @@ export function UsernameInput({
 	readonly validate?: boolean;
 }) {
 	const [touched, setTouched] = useState(false);
+	const input = useRef<HTMLInputElement>(null);
+	useEffect(() => {
+		const form = input.current?.form;
+		if (!form) return;
+		const reveal = () => setTouched(true);
+		form.addEventListener("submit", reveal);
+		return () => form.removeEventListener("submit", reveal);
+	}, []);
 	const problem = validate ? usernameProblem(value.trim()) : null;
-	const visible = Boolean(problem && (touched || value.length > 0));
+	const visible = Boolean(problem && touched);
 	return (
 		<AuthInput
+			ref={input}
 			id={id}
 			label="Username"
 			autoComplete="username"
@@ -92,6 +101,7 @@ export function UsernameInput({
 				setTouched(true);
 				onBlur?.(event);
 			}}
+			onInvalid={() => setTouched(true)}
 			hint={visible ? <span className="text-destructive">{problem}</span> : USERNAME_HELP}
 			{...props}
 		/>
