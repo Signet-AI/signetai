@@ -860,6 +860,43 @@ export async function updateUser(p: Principal, userId: string, input: unknown) {
 	]);
 	return { user: await readUser(userId).then((u) => (u ? userView(u) : null)) };
 }
+export async function changePassword(principal: Principal | undefined, input: unknown) {
+	const p = requireUser(principal);
+	if (p.credential.kind !== "session")
+		throw new IdentityError(403, "permission", "Sign in with your password to change it; keys cannot change passwords");
+	const data = z
+		.object({ currentPassword: z.string().min(1).max(1024), password: newPasswordSchema })
+		.strict()
+		.parse(input);
+	const user = await readUser(p.userId);
+	if (!user?.password_hash)
+		throw new IdentityError(409, "password_login_unavailable", "This account signs in with single sign-on");
+	if (!(await verifyUserPassword(data.currentPassword, user.password_hash)))
+		throw new IdentityError(401, "invalid_credential", "The current password is wrong");
+	const now = new Date().toISOString();
+	const [, revoked] = await organizationWrite(
+		[
+			{
+				...statement("UPDATE users SET password_hash=?,updated_at=? WHERE id=? AND password_hash=?", [
+					await passwordHash(data.password),
+					now,
+					user.id,
+					user.password_hash,
+				]),
+				requireChanges: true,
+			},
+			statement(
+				"UPDATE auth_sessions SET revoked_at=?,revoked_reason='password_changed' WHERE user_id=? AND kind='browser' AND revoked_at IS NULL AND id IS NOT ? RETURNING id",
+				[now, user.id, p.sessionId],
+				"all",
+			),
+			auditStatement(p, "user.password_changed", "user", user.id),
+		],
+		409,
+	);
+	return { userId: user.id, revokedSessions: Array.isArray(revoked) ? revoked.length : 0 };
+}
+
 export async function resetSoloPassword(p: Principal, input: unknown) {
 	if (!localTransportIdentity() || !p.osIdentity)
 		throw new IdentityError(

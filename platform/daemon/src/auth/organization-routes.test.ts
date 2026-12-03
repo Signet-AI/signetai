@@ -892,6 +892,29 @@ describe("organization HTTP flows", () => {
 			(await call("/api/auth/login", "POST", { username: "Bea.Smith", password: "twelve-chars" }, "")).status,
 		).toBe(200);
 	});
+	test("a signed-in person changes their own password and their other browser sessions end", async () => {
+		await claim();
+		const signIn = (password: string) =>
+			call("/api/auth/login", "POST", { username: "admin", password, client: "browser" }, "");
+		const other =
+			(await signIn("test password")).headers
+				.getSetCookie()
+				.find((value) => value.startsWith("signet_session="))
+				?.split(";")[0]
+				?.slice("signet_session=".length) ?? "";
+		expect(other).not.toBe("");
+		const change = (currentPassword: string, password: string) =>
+			call("/api/auth/password", "POST", { currentPassword, password });
+		expect((await change("wrong password", "a brand new passphrase")).status).toBe(401);
+		expect((await change("test password", "short")).status).toBe(400);
+		const changed = await change("test password", "a brand new passphrase");
+		expect(changed.status).toBe(200);
+		expect((await changed.json()).revokedSessions).toBe(1);
+		expect((await call("/api/auth/sessions", "GET", undefined, other)).status).toBe(401);
+		expect((await call("/api/auth/sessions")).status).toBe(200);
+		expect((await signIn("test password")).status).toBe(401);
+		expect((await signIn("a brand new passphrase")).status).toBe(200);
+	});
 	test("R5 logout reports zero revocations for a key credential", async () => {
 		await claim();
 		const key = await (

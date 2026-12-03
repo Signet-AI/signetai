@@ -289,6 +289,13 @@ export function registerOrganizationRoutes(
 		active(async (c) => c.json(await operations.updateProfile(user(c), await body(c)))),
 	);
 	app.post(
+		"/api/auth/password",
+		active(async (c) => {
+			c.header("Cache-Control", "no-store");
+			return c.json(await operations.changePassword(c.get("principal"), await body(c)));
+		}),
+	);
+	app.post(
 		"/api/auth/logout",
 		active(async (c) => {
 			const result = await operations.logout(user(c), await body(c));
