@@ -364,11 +364,13 @@ export function registerOrganizationCommands(program: Command, deps: Organizatio
 		.action(
 			run((transport, opts, args) => {
 				const team = opts.everyone ? EVERYONE_GROUP_ID : Array.isArray(opts.team) ? opts.team[0] : opts.team;
-				const choices = [opts.everyone, Array.isArray(opts.team) ? opts.team[0] : opts.team, opts.newTeam, opts.personal].filter(
-					Boolean,
-				).length;
-				if (choices !== 1)
-					throw new Error("Choose one of --everyone, --team <id>, --new-team <name> or --personal");
+				const choices = [
+					opts.everyone,
+					Array.isArray(opts.team) ? opts.team[0] : opts.team,
+					opts.newTeam,
+					opts.personal,
+				].filter(Boolean).length;
+				if (choices !== 1) throw new Error("Choose one of --everyone, --team <id>, --new-team <name> or --personal");
 				return transport.post(
 					"/api/agents",
 					opts.personal

@@ -306,7 +306,7 @@ test("agent create refuses an ambiguous owner before calling the daemon", async 
 		}
 		expect(calls).toEqual([]);
 		expect(errors.join("\n")).toContain("--new-team");
-	expect(errors.join("\n")).toContain("--everyone");
+		expect(errors.join("\n")).toContain("--everyone");
 		expect(process.exitCode).toBe(1);
 	} finally {
 		process.stderr.write = originalWrite;

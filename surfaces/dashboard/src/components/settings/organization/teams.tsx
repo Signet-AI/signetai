@@ -346,9 +346,7 @@ export function TeamContent({
 							title={item.display_name}
 							meta={item.username === item.display_name ? undefined : item.username}
 							cells={
-								everyone ? undefined : (
-									<ItemCell width={90}>{item.role === "owner" ? "Team owner" : "Member"}</ItemCell>
-								)
+								everyone ? undefined : <ItemCell width={90}>{item.role === "owner" ? "Team owner" : "Member"}</ItemCell>
 							}
 							openLabel={admin ? `Open ${item.display_name}` : undefined}
 							onOpen={admin ? () => openSettings("people", item.id) : undefined}

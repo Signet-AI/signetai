@@ -49,9 +49,7 @@ function golden(db: Database) {
 		agents: db.query("SELECT id,name,kind,owner_user_id,owner_group_id,archived_at FROM agents ORDER BY id").all(),
 		memories: db.query("SELECT id,content,agent_id,visibility,project FROM memories ORDER BY id").all(),
 		teams: db
-			.query(
-				"SELECT group_id,user_id,role,managed_by FROM group_members WHERE group_id<>? ORDER BY group_id,user_id",
-			)
+			.query("SELECT group_id,user_id,role,managed_by FROM group_members WHERE group_id<>? ORDER BY group_id,user_id")
 			.all(EVERYONE_GROUP_ID),
 	};
 }

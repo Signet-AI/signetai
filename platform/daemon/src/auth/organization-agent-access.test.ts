@@ -422,7 +422,9 @@ test("agents a person can use leave out agents classified outside that person's 
 test("everyone agents are team agents of the built-in Everyone team that every active person reaches", async () => {
 	const root = await claim();
 	const groups = await (await call("/api/org/groups")).json();
-	expect(groups.groups).toContainEqual(expect.objectContaining({ id: "everyone", name: "Everyone", builtIn: "everyone" }));
+	expect(groups.groups).toContainEqual(
+		expect.objectContaining({ id: "everyone", name: "Everyone", builtIn: "everyone" }),
+	);
 	const support = await call("/api/agents", "POST", { name: "Support bot", kind: "team", ownerGroupId: "everyone" });
 	expect(support.status).toBe(201);
 	const docs = await call("/api/agents", "POST", { name: "Docs bot", kind: "team", ownerGroupId: "everyone" });
@@ -474,7 +476,9 @@ test("everyone agents are team agents of the built-in Everyone team that every a
 		expect(reserved.status).toBe(409);
 		expect(await reserved.json()).toMatchObject({ reason: "everyone_team" });
 	}
-	expect((await call(`/api/org/users/${bob.userId}/deactivate`, "POST", { mode: "keep", dryRun: false })).ok).toBe(true);
+	expect((await call(`/api/org/users/${bob.userId}/deactivate`, "POST", { mode: "keep", dryRun: false })).ok).toBe(
+		true,
+	);
 	const gone = await (await call(`/api/org/access/${bob.userId}/agents/${supportId}`)).json();
 	expect(gone).toMatchObject({ allowed: false, reason: "deactivated" });
 	const after = await (await call("/api/org/groups/everyone")).json();

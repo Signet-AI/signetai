@@ -260,8 +260,8 @@ export function NewAgentDialog({
 				: audience === "everyone"
 					? { name: name.trim(), kind: "team", ownerGroupId: EVERYONE_TEAM_ID }
 					: team === NEW_TEAM
-					? { name: name.trim(), kind: "team", newTeam: { name: teamName.trim() } }
-					: { name: name.trim(), kind: "team", ownerGroupId: team },
+						? { name: name.trim(), kind: "team", newTeam: { name: teamName.trim() } }
+						: { name: name.trim(), kind: "team", ownerGroupId: team },
 		);
 		setBusy(false);
 		setError(result.error);
