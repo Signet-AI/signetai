@@ -337,3 +337,35 @@ test("people and access views are identical with and without a classification th
 	for (const key of Object.keys(without)) expect({ key, ...withHidden[key] }).toEqual({ key, ...without[key] });
 	expect(JSON.stringify(withHidden)).not.toContain("cls_hidden_hr");
 });
+
+test("agents a person can use leave out agents classified outside that person's audience", async () => {
+	const root = await claim();
+	const bob = await person("bob");
+	const carol = await person("carol");
+	const eng = await teamAgent("Eng bot", "Eng");
+	for (const userId of [bob.userId, carol.userId])
+		expect((await call(`/api/org/groups/${eng.groupId}/members/${userId}`, "PUT", { role: "member" })).status).toBe(
+			200,
+		);
+	const legal = await call("/api/agents", "POST", { name: "Legal bot", kind: "team", ownerGroupId: eng.groupId });
+	const legalId = (await legal.json()).agentId;
+	await organizationWrite([
+		statement("INSERT INTO classifications(id,name) VALUES('cls_legal','Legal')"),
+		statement(
+			"INSERT INTO classification_audience(classification_id,principal_kind,principal_id) VALUES('cls_legal','user',?),('cls_legal','user',?)",
+			[root.userId, carol.userId],
+		),
+		statement(
+			"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('agent',?,?,'cls_legal')",
+			[legalId, legalId],
+		),
+	]);
+	const usable = async (userId: string) =>
+		(await (await call(`/api/org/access/${userId}`)).json()).actAs.map((row: { agentId: string }) => row.agentId);
+	expect(await usable(carol.userId)).toContain(legalId);
+	expect(await usable(bob.userId)).toContain(eng.agentId);
+	expect(await usable(bob.userId)).not.toContain(legalId);
+	expect(await canActAs(bob.token, legalId)).toBe(false);
+	const explained = await (await call(`/api/org/access/${bob.userId}/agents/${legalId}`)).json();
+	expect(explained).toMatchObject({ allowed: false, reason: "classified" });
+});

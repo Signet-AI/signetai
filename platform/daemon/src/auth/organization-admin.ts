@@ -568,8 +568,13 @@ export async function effectiveAccess(p: Principal, userId: string) {
 	if (!u) throw new IdentityError(404, "not_found");
 	const target = await userPrincipal(u, { kind: "session", id: "access-inspector" }, null, null);
 	const visible = visibleAgentSql(p);
+	const usable = visibleAgentSql(target);
 	const rows = await organizationQuery<AgentRecord[]>(
-		statement(`SELECT a.* FROM agents a WHERE archived_at IS NULL AND ${visible.sql}`, visible.args, "all"),
+		statement(
+			`SELECT a.* FROM agents a WHERE archived_at IS NULL AND ${visible.sql} AND ${usable.sql}`,
+			[...visible.args, ...usable.args],
+			"all",
+		),
 	);
 	const teams = new Map<string, { id: string; name: string }>();
 	for (const row of rows)
