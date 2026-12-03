@@ -107,11 +107,59 @@ Imported source IDs are opaque and remain stable through reclassification. A non
 
 ## Invite people
 
-An administrator creates an invitation with `POST /api/org/invites`, choosing a role and optional group IDs. Signet returns a one-use link; it does not send email. Invitations expire after seven days and can be revoked.
+An administrator creates an invitation with `POST /api/org/invites`, choosing a role and optional group IDs. Signet returns a one-use link. With [email set up](#email) and an address on the invitation, Signet also emails the link; otherwise you send it yourself. Invitations expire after seven days and can be revoked.
+
+The link uses the instance's public URL. Without one, it points to the address you opened the dashboard with, and Signet warns when that only works on the host machine (`linkWarning` in the response).
 
 Clients inspect an invitation with `POST /api/auth/invites/lookup` and a JSON `{ token }` body. Do not put the token in an API path.
 
 Password accounts accept through `POST /api/auth/invites/accept`. An SSO-required organization sends invitees to its SSO flow instead. The invitation's email, when specified, must match the verified SSO identity.
+
+## Email
+
+Signet can email invitation links and password reset links, so nobody has to paste links to each other. It sends through one SMTP server you choose. **Settings → Email** (administrators) offers presets that fill in the server for each provider:
+
+| Preset | Host | Port and security | Username | Password |
+|---|---|---|---|---|
+| Resend | `smtp.resend.com` | 465, TLS | `resend` | An API key with sending access |
+| Postmark | `smtp.postmarkapp.com` | 587, STARTTLS | Server API token | Server API token |
+| Amazon SES | `email-smtp.<region>.amazonaws.com` | 587, STARTTLS | SES SMTP username | SES SMTP password (not your AWS access key) |
+| Mailgun | `smtp.mailgun.org` (EU: `smtp.eu.mailgun.org`) | 587, STARTTLS | Domain SMTP login | Domain SMTP password |
+| Gmail / Google Workspace | `smtp.gmail.com` | 465, TLS | Your full address | An app password |
+| Fastmail | `smtp.fastmail.com` | 465, TLS | Your full address | An app password |
+| Other SMTP | Any | TLS or STARTTLS | Optional | Optional |
+
+Before you send, verify the sending domain with your provider so mail isn't marked as spam. Each provider documents the SPF and DKIM records to add: [Resend](https://resend.com/docs/dashboard/domains/introduction), [Postmark](https://postmarkapp.com/support/article/1046-how-do-i-verify-a-domain), [Amazon SES](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html), [Mailgun](https://documentation.mailgun.com/docs/mailgun/user-manual/get-started/verify-domain), [Google Workspace](https://support.google.com/a/answer/174124), [Fastmail](https://www.fastmail.help/hc/en-us/articles/360060591153).
+
+Fill in a sender name and a from address on that domain, then **Turn on email** and **Send test email**. The test goes to the address on your own profile and reports exactly what the server answered. Security **None** is only allowed for an SMTP server on the same machine, such as a local relay.
+
+The password or API key is stored in Signet Secrets. Settings, `agent.yaml`, the API, the audit log and daemon logs keep only a reference to it. **Turn off email** cancels queued messages and removes the stored password.
+
+From the CLI:
+
+```bash
+signet org email set --preset resend --from signet@example.com --from-name "Acme Signet"   # prompts for the API key
+printf '%s' "$RESEND_API_KEY" | signet org email set --preset resend --from signet@example.com --password-stdin
+signet org email show
+signet org email test
+signet org email disable
+```
+
+### Delivery and status
+
+The daemon queues each message in a durable outbox and sends it in the background. A send has a 30-second deadline. A temporary failure (a `4xx` answer, a timeout, a dropped connection) is retried up to five times with backoff starting at 30 seconds; a rejection (`5xx`, a refused sign-in) fails at once. A message that can't be sent before its link expires fails as expired. After a send or a final failure, Signet drops the message body, which holds the link, and keeps the recipient, status and reason for 30 days. If the daemon stops mid-send, the message is retried after restart, so a recipient can occasionally get the same email twice.
+
+Creating an invitation reports what happened to the email: `queued`, or `not_sent` with `email_not_configured` or `no_address`. **Settings → People → Pending invitations** shows each email as queued, retrying, sent or failed with the server's reason. **Resend** emails a new link and the previous link stops working, because Signet stores only a hash of each link. `signet org invites resend <id>` does the same, and `signet org invites list` includes each invitation's `email_status` and `email_error`. Agents can read email status with the MCP tool `signet_org_email_status` and resend with `signet_org_invite_resend`; both require an administrator.
+
+### Password reset by email
+
+With email set up, the sign-in page offers **Forgot password?**. Signet emails a link to the address on the account. The link works once, expires in 30 minutes, and is stored only as a hash. Asking again replaces the previous link. Choosing a new password signs the person out of every browser, CLI and desktop session, including refresh tokens; API and connector keys keep working.
+
+The answer to a reset request is the same whether or not an account uses that address, and whether that account is deactivated or signs in only with SSO, so it can't be used to find out who has an account. Requests are limited to three per address and ten per client every 15 minutes; past the address limit Signet still answers normally but sends nothing.
+
+Reset by email is offered only while password sign-in is allowed. Administrators can turn it off under **Settings → Email** or with `signet org email set --password-reset off`; outstanding links stop working at once. `signet org password reset` on the host remains available when you are the only user.
+
+Signet doesn't email people when their role changes or when they are offboarded.
 
 ## Join from the dashboard
 
