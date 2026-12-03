@@ -522,6 +522,14 @@ export async function prepareOrganizationBootstrap(raw: unknown) {
 	]);
 	return { prepared: true, publicUrl: url.origin };
 }
+export async function setOrganizationPublicUrl(p: Principal, origin: string | null): Promise<void> {
+	await organizationWrite([
+		statement("UPDATE organization SET public_url=?,updated_at=? WHERE id=1", [origin, new Date().toISOString()]),
+		auditStatement(p, origin ? "organization.public_url_set" : "organization.public_url_cleared", "organization", "1", {
+			publicUrl: origin,
+		}),
+	]);
+}
 export const usernameSchema = z.string().trim().regex(USERNAME_PATTERN, USERNAME_RULE);
 export const displayNameSchema = z.string().trim().min(1).max(128);
 export const claimSchema = z.object({

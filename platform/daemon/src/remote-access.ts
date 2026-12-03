@@ -1,13 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import {
-	IdentityError,
-	auditStatement,
-	organizationWrite,
-	readOrganization,
-	statement,
-} from "./auth/organization-store";
+import { IdentityError, readOrganization, setOrganizationPublicUrl } from "./auth/organization-store";
 import type { Principal } from "./auth/principal";
 import { authorizeOperator, writeOperatorSettings } from "./operator-settings";
 
@@ -228,15 +222,6 @@ export function requireOrganizationMode(mode: string): void {
 		);
 }
 
-async function setPublicUrl(p: Principal, origin: string | null): Promise<void> {
-	await organizationWrite([
-		statement("UPDATE organization SET public_url=?,updated_at=? WHERE id=1", [origin, new Date().toISOString()]),
-		auditStatement(p, origin ? "organization.public_url_set" : "organization.public_url_cleared", "organization", "1", {
-			publicUrl: origin,
-		}),
-	]);
-}
-
 export interface RemoteAccessContext {
 	readonly workspace: string;
 	readonly port: number;
@@ -294,7 +279,7 @@ export async function enableRemoteAccess(p: Principal, context: RemoteAccessCont
 			},
 		);
 		await verifyPublicUrl(origin, signal);
-		await setPublicUrl(p, origin);
+		await setOrganizationPublicUrl(p, origin);
 		return {
 			enabled: true,
 			publicUrl: origin,
@@ -317,7 +302,7 @@ export async function disableRemoteAccess(p: Principal, context: RemoteAccessCon
 			if (!(error instanceof RemoteAccessError)) throw error;
 		}
 		const serve = host === null ? ("unavailable" as const) : await disableServe(run, host, backend, signal);
-		await setPublicUrl(p, null);
+		await setOrganizationPublicUrl(p, null);
 		return { enabled: false, serve, publicUrl: null };
 	});
 }

@@ -36,11 +36,8 @@ const csrfTokens = new Map<string, number>();
 
 function loopbackHost(host: string | undefined): boolean {
 	if (!host) return false;
-	try {
-		return LOOPBACK_HOSTS.has(new URL(`http://${host}`).hostname);
-	} catch {
-		return false;
-	}
+	const url = attempt(() => new URL(`http://${host}`));
+	return url !== undefined && LOOPBACK_HOSTS.has(url.hostname);
 }
 
 export function browserConversionRequest(c: Context): "none" | "trusted" | "refused" {
@@ -52,12 +49,8 @@ export function browserConversionRequest(c: Context): "none" | "trusted" | "refu
 	if (!loopbackHost(host)) return "refused";
 	if (site !== undefined && site !== "same-origin") return "refused";
 	if (origin === undefined) return c.req.method === "GET" ? "trusted" : "refused";
-	try {
-		const url = new URL(origin);
-		if ((url.protocol !== "http:" && url.protocol !== "https:") || url.host !== host) return "refused";
-	} catch {
-		return "refused";
-	}
+	const url = attempt(() => new URL(origin));
+	if (!url || (url.protocol !== "http:" && url.protocol !== "https:") || url.host !== host) return "refused";
 	return "trusted";
 }
 
