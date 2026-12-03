@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { IdentityError } from "./organization-store";
 
 export type OrganizationMode = "local" | "team";
@@ -13,8 +14,11 @@ let applier: ModeApplier | null = null;
 let running: Promise<ModeTransitionResult> = Promise.resolve({ mode: "local", listeners: { bound: [], failed: [] } });
 let deferred = false;
 
+const daemonScope = new AsyncResource("signet.organization-mode");
+
 function enqueue(apply: ModeApplier): Promise<ModeTransitionResult> {
-	const next = running.then(apply, apply);
+	const detached = () => daemonScope.runInAsyncScope(apply);
+	const next = running.then(detached, detached);
 	running = next;
 	return next;
 }

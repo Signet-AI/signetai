@@ -16,6 +16,8 @@ Every `auth.mode` change runs through the applier `daemon.ts` registers after bo
 
 Why: a restart-based switch depended on how the daemon was launched and left unsupervised daemons converted on disk but not in memory. Committing authority before closing listeners, or a reload path that skipped the applier, let LAN and tailnet peers get unauthenticated local-mode answers. As a second line, the listener refuses non-loopback peers and forwarded requests whenever the mode is local (`platform/daemon/src/http/server/local-authority.ts`).
 
+The applier runs in the daemon's own async scope, never in the scope of the request that asked for the change. Listeners, timers and workers inherit the `AsyncLocalStorage` stores of the scope that creates them, so a listener bound while serving a private-socket request (`signet org convert` cuts over that way) would hand that request's host identity to every TCP client it later accepts, LAN peers included.
+
 Owner: `platform/daemon/src/auth/organization-mode-transition.ts` (serialization) and the applier in `platform/daemon/src/daemon.ts`.
 
 ## Revert switches authority in one held step

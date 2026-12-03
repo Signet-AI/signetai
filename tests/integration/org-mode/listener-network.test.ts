@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { isTailnetAddress } from "../../../platform/core/src/network";
-import { bodyText, convertOverSocket, personalDaemon, setMode, socketRequest } from "./conversion-support";
+import { bodyText, convertOverSocket, login, personalDaemon, setMode, socketRequest } from "./conversion-support";
 import { OrgDaemon } from "./daemon";
 import { record, request, until } from "./http";
 import { claimSolo } from "./remote-fixture";
@@ -253,6 +253,29 @@ test("reverting a conversion never serves a non-loopback peer with local authori
 		expect(seen.at(-1)).toBe("ECONN");
 		expect(record((await request(daemon.origin, "/api/mode")).body).mode).toBe("local");
 		expect((await request(daemon.origin, "/api/memories?limit=1")).status).toBe(200);
+	} finally {
+		await daemon.dispose();
+	}
+}, 600_000);
+
+test("a conversion over the local socket never lends host identity to network clients", async () => {
+	const lan = lanAddress();
+	expect(lan).toBeString();
+	const daemon = await personalDaemon(async (host) => {
+		host.env.SIGNET_BIND = "0.0.0.0";
+	});
+	try {
+		await convertOverSocket(daemon);
+		expect(record((await request(daemon.origin, "/health")).body).binding).toMatchObject({ status: "open" });
+		const peer = await fetch(`http://${lan}:${daemon.port}/api/memories?limit=1`);
+		const peerBody = await peer.text();
+		expect(peer.status, peerBody).toBe(401);
+		const anonymous = await request(daemon.origin, "/api/auth/whoami");
+		expect(record(anonymous.body).authenticated, bodyText(anonymous)).toBe(false);
+		const alice = await login(daemon, "alice");
+		const signedIn = record((await request(daemon.origin, "/api/auth/whoami", alice)).body);
+		expect(record(signedIn.credential).kind).not.toBe("local");
+		expect(record(signedIn.user).username).toBe("alice");
 	} finally {
 		await daemon.dispose();
 	}
