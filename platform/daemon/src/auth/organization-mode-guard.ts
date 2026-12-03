@@ -28,6 +28,10 @@ export function admitAuthMode(previous: AuthConfig, next: AuthConfig): boolean {
 	return true;
 }
 
+export function refuseAuthMode(mode: AuthConfig["mode"]): void {
+	refusedMode = mode;
+}
+
 export function blockOrganizationWithoutTeamMode(mode: AuthConfig["mode"]): boolean {
 	blocked = requiresTeam && mode !== "team";
 	return blocked;

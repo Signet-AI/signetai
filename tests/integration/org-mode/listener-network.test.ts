@@ -224,6 +224,11 @@ test("a hot reload to local mode closes the open listener before local authority
 			reason: "auth_mode_local",
 		});
 		expect((await request(daemon.origin, "/api/memories?limit=1")).status).toBe(200);
+		const forwarded = await request(daemon.origin, "/api/memories?limit=1", {}, "GET", undefined, {
+			"x-forwarded-for": "10.0.0.10",
+		});
+		expect(forwarded.status).toBe(403);
+		expect(record(forwarded.body).reason).toBe("local_mode_loopback_only");
 	} finally {
 		await daemon.dispose();
 	}

@@ -55,6 +55,12 @@ function authSetting(document: ReturnType<typeof parseDocument>, key: AuthSettin
 	return typeof auth === "object" && auth !== null ? Reflect.get(auth, key) : undefined;
 }
 
+export async function readAuthSetting(agentsDir: string, key: AuthSetting): Promise<unknown> {
+	const document = parseDocument((await readRuntimeConfigFile(agentsDir, true)).text);
+	if (document.errors.length) throw new IdentityError(400, "invalid_config");
+	return authSetting(document, key);
+}
+
 export async function updateAuthSetting(
 	agentsDir: string,
 	key: AuthSetting,

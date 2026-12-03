@@ -48,13 +48,23 @@ export function hostOperator(c: Context) {
 	);
 }
 
+function remoteOperator(c: Context, mode: string) {
+	if (mode === "team") return hostOperator(c);
+	const p = c.get("principal");
+	if (p && (localTransportIdentity() || browserConversionRequest(c) === "trusted")) return p;
+	throw new IdentityError(
+		403,
+		"host_operation_local_only",
+		"Remote access is changed on the machine that runs Signet: run signet remote there, or open the dashboard on that machine.",
+	);
+}
+
 export function registerRemoteAccessRoutes(app: Hono, agentsDir: string, config: () => AuthConfig, port: number): void {
 	const context: RemoteAccessContext = { workspace: agentsDir, port };
 	app.get(
 		"/api/org/remote",
 		handler(async (c) => {
-			requireOrganizationMode(config().mode);
-			hostOperator(c);
+			remoteOperator(c, config().mode);
 			return c.json(await remoteAccessStatus(context));
 		}),
 	);
@@ -70,9 +80,9 @@ export function registerRemoteAccessRoutes(app: Hono, agentsDir: string, config:
 	app.post(
 		"/api/org/remote/disable",
 		handler(async (c) => {
-			requireOrganizationMode(config().mode);
-			const p = hostOperator(c);
-			return c.json(await disableRemoteAccess(p, context));
+			const mode = config().mode;
+			const p = remoteOperator(c, mode);
+			return c.json(await disableRemoteAccess(p, context, mode));
 		}),
 	);
 	app.post(

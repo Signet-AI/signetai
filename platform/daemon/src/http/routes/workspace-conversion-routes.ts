@@ -148,6 +148,7 @@ export function registerWorkspaceConversionRoutes(
 	agentsDir: string,
 	authMode: () => "local" | "hybrid" | "team",
 	authSecret: () => Buffer | null,
+	port: number,
 ): void {
 	app.get(
 		"/api/org/convert/browser",
@@ -235,7 +236,7 @@ export function registerWorkspaceConversionRoutes(
 		handler(async (c) => {
 			const jobId = c.req.param("id") ?? "";
 			await admit(c, "control", authMode(), jobId);
-			return c.json(await revertConversion(agentsDir, jobId));
+			return c.json(await revertConversion(agentsDir, jobId, { workspace: agentsDir, port }));
 		}),
 	);
 }

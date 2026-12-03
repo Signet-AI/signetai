@@ -26,6 +26,7 @@ import { hostFeatureSchema } from "../http/server/host-features";
 import { logger } from "../runtime/logging/logger";
 import { readRemoteHostFeaturesFile, replaceRemoteHostFeaturesFile } from "../runtime/operator/settings";
 import { applyOrganizationMode, type OrganizationMode } from "../auth/organization-mode-transition";
+import { type RemoteAccessContext, teardownRemoteExposure } from "../http/server/remote-access";
 import { updateAuthSetting } from "../config/runtime-file";
 import { createConversionSnapshot } from "./snapshot";
 import {
@@ -603,7 +604,7 @@ async function restoreIdentityFiles(agentsDir: string, job: ConversionJob): Prom
 	return changed;
 }
 
-export async function revertConversion(agentsDir: string, jobId: string) {
+export async function revertConversion(agentsDir: string, jobId: string, remote: RemoteAccessContext) {
 	let job = await readConversionJob(jobId);
 	if (!job) throw new IdentityError(404, "not_found");
 	if (job.progress.phase === "reverted") {
@@ -623,6 +624,9 @@ export async function revertConversion(agentsDir: string, jobId: string) {
 			);
 		if ((await labelingState(classification)).pending > 0)
 			throw new IdentityError(409, "conversion_labeling", "Wait for private labeling to finish, then revert");
+	}
+	await teardownRemoteExposure(null, remote, { consultTailscale: "when-enabled", trustedProxies: "all" });
+	if (job.progress.phase !== "reverting") {
 		await beginRevert(jobId, job.progress, { ...job.progress, phase: "reverting" });
 		job = fresh(await readConversionJob(jobId), ["reverting"]);
 	}

@@ -54,6 +54,7 @@ import {
 } from "./auth/organization-runtime";
 import { bindWithRetry } from "./http/server/bind-with-retry";
 import { internalSelfHost, planDaemonListen, recordDaemonListen } from "./http/server/listen-plan";
+import { refuseOutsideLocalAuthority } from "./http/server/local-authority";
 import {
 	migrateConfig,
 	migrateEmbeddingBaseUrl,
@@ -151,14 +152,18 @@ import {
 } from "./http/hooks/hooks";
 import { closeSignetHttpServer, createSignetHttpServer } from "./http/server/server";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
-import { blockOrganizationWithoutTeamMode, setOrganizationRequiresTeam } from "./auth/organization-mode-guard";
+import {
+	blockOrganizationWithoutTeamMode,
+	refuseAuthMode,
+	setOrganizationRequiresTeam,
+} from "./auth/organization-mode-guard";
 import { organizationRequiresTeamMode } from "./auth/organization-store";
 import { resumeConversionAfterBoot } from "./workspace/conversion";
 import { attemptAsync } from "@signet/core";
 import { bindLocalEndpoint, unavailableLocalEndpoint } from "./http/server/local-endpoint";
 import { loadRemoteHostFeatures } from "./runtime/operator/settings";
 import { registerOrganizationModeApplier, reloadAuthority } from "./auth/organization-mode-transition";
-import { cancelRemoteAccess } from "./http/server/remote-access";
+import { cancelRemoteAccess, teardownRemoteExposure } from "./http/server/remote-access";
 import { syncAgentWorkspaces } from "./harness/identity/sync";
 import { DbOwnedImportAdmissionLedger } from "./sources/imports/admission-ledger";
 import { admitImport } from "./sources/imports/inbox";
@@ -2616,7 +2621,9 @@ async function main() {
 				baseDelayMs: BIND_RETRY_BASE_MS,
 				createServer: () =>
 					createSignetHttpServer({
-						fetch: (request, env) => (bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env)),
+						fetch: (request, env) =>
+							refuseOutsideLocalAuthority(request, env, authConfig.mode) ??
+							(bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env)),
 						hostname: address,
 						createServer: nodeCreateServer,
 					}),
@@ -3805,6 +3812,18 @@ async function main() {
 			commitAuthState(next);
 			blockOrganizationWithoutTeamMode(authConfig.mode);
 			return { mode: authConfig.mode, listeners: unchanged };
+		}
+		if (next.mode === "local") {
+			try {
+				await teardownRemoteExposure(
+					null,
+					{ workspace: AGENTS_DIR, port: PORT },
+					{ consultTailscale: "when-enabled", trustedProxies: "all" },
+				);
+			} catch (error) {
+				refuseAuthMode(next.mode);
+				throw error;
+			}
 		}
 		const plan = planDaemonListen(CONFIGURED_NETWORK_MODE, BIND_OVERRIDE, next.mode);
 		await closeListenersOutside(plan);

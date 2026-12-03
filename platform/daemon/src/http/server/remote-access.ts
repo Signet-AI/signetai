@@ -5,7 +5,7 @@ import { IdentityError, readOrganization, setOrganizationPublicUrl } from "../..
 import type { Principal } from "../../auth/principal";
 import { reloadAuthority } from "../../auth/organization-mode-transition";
 import { normalizeTrustedProxies } from "../../auth/request-network";
-import { updateAuthSetting } from "../../config/runtime-file";
+import { readAuthSetting, updateAuthSetting } from "../../config/runtime-file";
 import { logger } from "../../runtime/logging/logger";
 import { authorizeOperator } from "../../runtime/operator/settings";
 
@@ -22,6 +22,15 @@ export type TailscaleRunner = (args: readonly string[], signal: AbortSignal) => 
 
 export class RemoteAccessError extends IdentityError {}
 
+export class TailscaleCommandError extends Error {
+	constructor(
+		message: string,
+		readonly missing: boolean,
+	) {
+		super(message);
+	}
+}
+
 export const tailscaleCommand: TailscaleRunner = (args, signal) =>
 	new Promise((resolve, reject) => {
 		execFile(
@@ -31,10 +40,11 @@ export const tailscaleCommand: TailscaleRunner = (args, signal) =>
 			(error, stdout, stderr) => {
 				if (error) {
 					reject(
-						new Error(
+						new TailscaleCommandError(
 							`tailscale ${args.join(" ")} failed: ${String(stderr || error.message)
 								.trim()
 								.slice(0, 500)}`,
+							"code" in error && error.code === "ENOENT",
 						),
 					);
 					return;
@@ -337,6 +347,14 @@ export async function remoteAccessStatus(context: RemoteAccessContext) {
 	return { enabled: org.public_url !== null, publicUrl: org.public_url, backend, tailscale };
 }
 
+function sameProxies(value: unknown): boolean {
+	return (
+		Array.isArray(value) &&
+		value.length === TRUSTED_LOOPBACK_PROXIES.length &&
+		TRUSTED_LOOPBACK_PROXIES.every((address, index) => value[index] === address)
+	);
+}
+
 export async function enableRemoteAccess(p: Principal, context: RemoteAccessContext, raw: unknown) {
 	const input = z
 		.object({ publicUrl: z.string().min(1).max(2048).optional() })
@@ -404,17 +422,64 @@ export async function enableRemoteAccess(p: Principal, context: RemoteAccessCont
 	});
 }
 
-export async function disableRemoteAccess(p: Principal, context: RemoteAccessContext) {
+export interface RemoteTeardown {
+	readonly serve: "removed" | "absent" | "foreign" | "unavailable" | "skipped";
+	readonly publicUrl: "cleared" | "unchanged";
+	readonly trustedProxies: "cleared" | "unchanged";
+}
+
+function tailscaleOrigin(origin: string | null): boolean {
+	return origin !== null && /\.ts\.net$/i.test(attempt(() => new URL(origin).hostname) ?? "");
+}
+
+async function removeServe(
+	run: TailscaleRunner,
+	port: number,
+	signal: AbortSignal,
+	required: boolean,
+): Promise<RemoteTeardown["serve"]> {
+	try {
+		return await disableServe(run, port, signal);
+	} catch (error) {
+		if (!required || (error instanceof TailscaleCommandError && error.missing)) return "unavailable";
+		throw new RemoteAccessError(
+			503,
+			"remote_teardown_failed",
+			`Signet could not remove its tailscale serve handler (${error instanceof Error ? error.message : String(error)}). Nothing was changed. Make sure Tailscale is running, then try again or run \`tailscale serve --https=443 off\`.`,
+		);
+	}
+}
+
+export async function teardownRemoteExposure(
+	p: Principal | null,
+	context: RemoteAccessContext,
+	options: { readonly consultTailscale: "always" | "when-enabled"; readonly trustedProxies: "all" | "signet" },
+): Promise<RemoteTeardown> {
 	const run = context.run ?? tailscaleCommand;
 	return exclusive(60_000, async (signal) => {
-		let host: string | null = null;
-		try {
-			host = await tailnetHost(run, signal);
-		} catch (error) {
-			if (!(error instanceof RemoteAccessError)) throw error;
-		}
-		const serve = host === null ? ("unavailable" as const) : await disableServe(run, context.port, signal);
-		await setOrganizationPublicUrl(p, null);
-		return { enabled: false, serve, publicUrl: null };
+		const org = await readOrganization();
+		const tailnet = tailscaleOrigin(org.public_url);
+		const serve =
+			options.consultTailscale === "always" || tailnet
+				? await removeServe(run, context.port, signal, tailnet)
+				: ("skipped" as const);
+		if (org.public_url !== null) await setOrganizationPublicUrl(p, null);
+		const proxies = await readAuthSetting(context.workspace, "trustedProxies");
+		const clear = proxies !== undefined && (options.trustedProxies === "all" || sameProxies(proxies));
+		if (clear) await updateAuthSetting(context.workspace, "trustedProxies", undefined);
+		return {
+			serve,
+			publicUrl: org.public_url === null ? "unchanged" : "cleared",
+			trustedProxies: clear ? "cleared" : "unchanged",
+		};
 	});
+}
+
+export async function disableRemoteAccess(p: Principal, context: RemoteAccessContext, mode: string) {
+	const result = await teardownRemoteExposure(p, context, {
+		consultTailscale: "always",
+		trustedProxies: mode === "team" ? "signet" : "all",
+	});
+	if (result.trustedProxies === "cleared") await reloadAuthority();
+	return { enabled: false, serve: result.serve, publicUrl: null };
 }
