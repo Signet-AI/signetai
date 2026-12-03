@@ -295,6 +295,9 @@ export function registerOrganizationCommands(program: Command, deps: Organizatio
 	standard(invites.command("revoke <id>")).action(
 		run((transport, _opts, args) => transport.request("DELETE", `/api/org/invites/${encoded(args)}`)),
 	);
+	standard(
+		invites.command("resend <id>").description("Email a new invitation link; the old link stops working"),
+	).action(run((transport, _opts, args) => transport.post(`/api/org/invites/${encoded(args)}/resend`, {})));
 	const keys = org.command("keys").description("Every API and connector key in the organization");
 	standard(keys.command("list"))
 		.option("--user <id>", "Only keys owned by this user")

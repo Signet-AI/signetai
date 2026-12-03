@@ -652,6 +652,28 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 	);
 	registerMcpTool(
 		server,
+		"signet_org_email_status",
+		{
+			title: "Organization Email Status",
+			description:
+				"Read whether email is set up (provider preset, host, sender, password reset by email) and how many messages are queued or failed. Requires an organization admin. The SMTP password is never returned; set email up with signet org email set or the dashboard.",
+			inputSchema: z.object({}).strict(),
+		},
+		async () => organizationResult("/api/org/email"),
+	);
+	registerMcpTool(
+		server,
+		"signet_org_invite_resend",
+		{
+			title: "Resend an Invitation Email",
+			description:
+				"Email a fresh link for a pending invitation that has an address. The previous link stops working. Requires an organization admin and configured email. Returns queued, not delivered; check signet_org_email_status or the invitations list for the result.",
+			inputSchema: z.object({ inviteId: z.string().min(1).max(128) }).strict(),
+		},
+		async ({ inviteId }) => organizationResult(`/api/org/invites/${encodeURIComponent(inviteId)}/resend`, "POST", {}),
+	);
+	registerMcpTool(
+		server,
 		"signet_org_audit",
 		{
 			title: "Query Organization Audit",

@@ -278,6 +278,12 @@ describe("createMcpServer", () => {
 		expect(capture.url).toBe("http://localhost:3850/api/org/settings");
 		await callTool(server, "signet_org_conversion_retry", { jobId: "job_convert" });
 		expect(capture.url).toBe("http://localhost:3850/api/org/convert/job_convert/labeling/retry");
+		await callTool(server, "signet_org_email_status", {});
+		expect(capture.url).toBe("http://localhost:3850/api/org/email");
+		expect(capture.method).toBe("GET");
+		await callTool(server, "signet_org_invite_resend", { inviteId: "inv_1" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/invites/inv_1/resend");
+		expect(capture.method).toBe("POST");
 		mockFetch(202, { jobId: "job_classify" }, capture);
 		await callTool(server, "signet_classify_cancel", { jobId: "job_classify" });
 		expect(capture.url).toBe("http://localhost:3850/api/classifications/jobs/job_classify/cancel");
@@ -476,6 +482,8 @@ describe("createMcpServer", () => {
 		expect(names).toContain("signet_org_conversion_status");
 		expect(names).toContain("signet_org_conversion_retry");
 		expect(names).toContain("signet_org_settings");
+		expect(names).toContain("signet_org_email_status");
+		expect(names).toContain("signet_org_invite_resend");
 		expect(names).toContain("signet_classify");
 		expect(names).toContain("signet_operator_logs");
 		expect(names).toContain("signet_operator_doctor");
@@ -493,7 +501,7 @@ describe("createMcpServer", () => {
 		expect(names).toContain("signet_classify_cancel");
 		expect(names).toContain("signet_pipeline_pause");
 		expect(names).toContain("memory_recover");
-		expect(names.length).toBe(84);
+		expect(names.length).toBe(86);
 	});
 
 	it("forwards bounded claim trace inputs to the canonical daemon route", async () => {
