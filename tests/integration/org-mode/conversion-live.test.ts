@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import {
 	bodyText,
 	cli,
