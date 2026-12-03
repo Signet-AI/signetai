@@ -61,6 +61,8 @@ const SECRET_DEADLINE_MS = 10_000;
 export const RESET_TOKEN_TTL_MS = 30 * 60_000;
 const INVITE_TTL_MS = 7 * 86400_000;
 const RESET_QUEUE_LIMIT = 64;
+const INVITE_STILL_OPEN_SQL =
+	"(email_outbox.kind<>'invite' OR EXISTS (SELECT 1 FROM user_invites WHERE user_invites.id=email_outbox.ref_id AND user_invites.used_at IS NULL AND user_invites.expires_at>?))";
 
 const address = z.email().max(320);
 const singleLine = (max: number) =>
@@ -562,8 +564,8 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 	const [expired] = await ownerWrite(
 		[
 			statement(
-				"UPDATE email_outbox SET status='failed',body_text=NULL,body_html=NULL,last_error=COALESCE(last_error||'; ','')||'Expired before it could be sent',updated_at=? WHERE id IN (SELECT id FROM email_outbox WHERE status='queued' AND expires_at<=? LIMIT 100) RETURNING id",
-				[iso(), iso()],
+				`UPDATE email_outbox SET status='failed',body_text=NULL,body_html=NULL,last_error=COALESCE(last_error||'; ','')||'Expired before it could be sent',updated_at=? WHERE id IN (SELECT id FROM email_outbox WHERE status='queued' AND (expires_at<=? OR NOT ${INVITE_STILL_OPEN_SQL}) LIMIT 100) RETURNING id`,
+				[iso(), iso(), iso()],
 				"all",
 			),
 		],
@@ -582,8 +584,8 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 		const [claimed] = await ownerWrite(
 			[
 				statement(
-					"UPDATE email_outbox SET attempts=attempts+1,next_attempt_at=?,updated_at=? WHERE id IN (SELECT id FROM email_outbox WHERE status='queued' AND next_attempt_at<=? AND expires_at>? ORDER BY next_attempt_at LIMIT ?) RETURNING id,recipient,subject,body_text,body_html,attempts",
-					[new Date(now() + OUTBOX_LEASE_MS).toISOString(), claimedAt, claimedAt, claimedAt, OUTBOX_BATCH],
+					`UPDATE email_outbox SET attempts=attempts+1,next_attempt_at=?,updated_at=? WHERE id IN (SELECT id FROM email_outbox WHERE status='queued' AND next_attempt_at<=? AND expires_at>? AND ${INVITE_STILL_OPEN_SQL} ORDER BY next_attempt_at LIMIT ?) RETURNING id,recipient,subject,body_text,body_html,attempts`,
+					[new Date(now() + OUTBOX_LEASE_MS).toISOString(), claimedAt, claimedAt, claimedAt, claimedAt, OUTBOX_BATCH],
 					"all",
 				),
 			],

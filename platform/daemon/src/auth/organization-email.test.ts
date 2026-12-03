@@ -400,6 +400,25 @@ describe("organization email outbox", () => {
 		expect(smtp.received.length).toBe(0);
 	});
 
+	test("never emails an invitation that expired while its email was queued", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp);
+		smtp.failNext(1, 451);
+		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "jay@acme.test" });
+		let clock = Date.now() + 1;
+		const now = () => clock;
+		expect(await drainEmailOutbox({ now })).toMatchObject({ sent: 0, retried: 1 });
+		const expiredAt = new Date(clock).toISOString();
+		await organizationWrite([
+			statement("UPDATE user_invites SET expires_at=? WHERE used_at IS NULL AND expires_at>?", [expiredAt, expiredAt]),
+		]);
+		clock += retryDelayMs(1);
+		expect(await drainEmailOutbox({ now })).toMatchObject({ sent: 0, expired: 1 });
+		expect((await outbox())[0]).toMatchObject({ status: "failed", body_text: null });
+		expect(smtp.received.length).toBe(0);
+	});
+
 	test("revoking an invitation cancels its queued email", async () => {
 		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
 		await claim();
