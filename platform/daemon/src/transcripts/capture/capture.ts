@@ -10,6 +10,7 @@ import {
 	type TranscriptCaptureInput,
 } from "../store/lifecycle";
 import type { WriteAuthor } from "../../auth/audit-owner";
+import type { LiveTurnDropReason } from "./owner";
 import { ensureCanonicalTranscriptHistory } from "../store/session-transcripts";
 import { computeContent } from "../content/client";
 import type { TranscriptSourceFormat } from "../store/jsonl";
@@ -142,7 +143,7 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 	readonly message: string;
 	readonly author?: WriteAuthor;
 	readonly queue?: boolean;
-}): Promise<boolean | "pending" | "dropped"> {
+}): Promise<boolean | "pending" | { readonly dropped: LiveTurnDropReason }> {
 	const capturedAt = new Date().toISOString();
 	await ensureCanonicalTranscriptHistory(params.basePath, params.agentId);
 	const appended = await captureTranscriptOwned({
@@ -167,7 +168,7 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 	}).catch((error: unknown) => {
 		if (error instanceof TranscriptCaptureQueuedError) {
 			nudgeTranscriptCaptureWorker(getDbAccessor());
-			return error.captured;
+			return error.captured === "dropped" ? { dropped: error.reason ?? "backlog_full" } : ("pending" as const);
 		}
 		if (!(error instanceof TranscriptCaptureDeferredError)) throw error;
 		nudgeTranscriptCaptureWorker(getDbAccessor());

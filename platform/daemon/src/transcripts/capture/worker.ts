@@ -20,6 +20,7 @@ import {
 	CRASH_MARKER_SQL,
 	LIVE_INDEX_IDENTITY_PREFIX,
 	LIVE_INDEX_RANGE_SQL,
+	LIVE_TURN_DROP_REASONS,
 	LIVE_TURNS_RANGE_SQL,
 } from "./owner";
 import { logger } from "../../runtime/logging/logger";
@@ -123,7 +124,7 @@ const activeCaptureWorkers = new WeakMap<DbAccessor, TranscriptCaptureWorkerHand
 const liveCapture = z.object({
 	schema: z.literal("signet.live-turns.v1"),
 	author: z.object({ userId: z.string().nullable(), credential: z.string().min(1) }),
-	dropped: z.literal("backlog_full").optional(),
+	dropped: z.enum(LIVE_TURN_DROP_REASONS).optional(),
 	turns: z
 		.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string() }))
 		.min(1)

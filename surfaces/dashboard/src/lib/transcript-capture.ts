@@ -30,11 +30,11 @@ export function waitingCaptureCount(capture: TranscriptCaptureCounts | null | un
 }
 
 export function droppedCaptureTitle(count: number): string {
-	return `${count} turn${count === 1 ? " was" : "s were"} not captured because the capture backlog was full`;
+	return `${count} turn${count === 1 ? " was" : "s were"} not captured`;
 }
 
 export const DROPPED_CAPTURE_DETAIL =
-	"Each one is marked by a gap in its transcript. Turns before and after it were kept. Check the daemon logs for why capture fell behind.";
+	"Each one is marked by a gap in its transcript: either the capture backlog was full, or the turn's session belonged to another person. Turns before and after it were kept. Check the daemon logs for details.";
 
 export function droppedCaptureCount(capture: TranscriptCaptureCounts | null | undefined): number {
 	const count = capture?.dropped;

@@ -170,6 +170,7 @@ import { awaitPressureClear, isSystemPressureHigh } from "../../telemetry/pressu
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
 import * as transcriptCapture from "../../transcripts/capture/capture";
 import { TranscriptCapturePressureError } from "../../transcripts/capture/queue";
+import type { LiveTurnDropReason } from "../../transcripts/capture/owner";
 import {
 	enqueueTranscriptCaptureJob,
 	getTranscriptCaptureStatus,
@@ -434,7 +435,7 @@ export interface StopRequest {
 export interface StopResponse {
 	recorded: boolean;
 	captured?: "pending" | "dropped";
-	captureReason?: "backlog_full";
+	captureReason?: LiveTurnDropReason;
 	skipped?: true;
 	duplicateRuntimePath?: true;
 	claimedBy?: string;
@@ -2036,7 +2037,7 @@ async function appendLiveAssistantTurn(params: {
 	readonly agentId: string;
 	readonly project: string | null;
 	readonly message: string;
-}): Promise<boolean | "pending" | "dropped"> {
+}): Promise<boolean | "pending" | { readonly dropped: LiveTurnDropReason }> {
 	const assistantLine = transcriptCapture.formatLiveAssistantTranscript(params.message);
 	if (!assistantLine) return false;
 	let queue = false;
@@ -2051,7 +2052,7 @@ async function appendLiveAssistantTurn(params: {
 		...params,
 		queue,
 	});
-	return appended === "pending" || appended === "dropped" ? appended : true;
+	return appended === false ? true : appended;
 }
 
 export async function handleStop(req: StopRequest): Promise<StopResponse> {
@@ -2064,7 +2065,7 @@ export async function handleStop(req: StopRequest): Promise<StopResponse> {
 		project: req.cwd ?? null,
 		message: req.lastAssistantMessage,
 	});
-	if (recorded === "dropped") return { recorded: false, captured: "dropped", captureReason: "backlog_full" };
+	if (typeof recorded === "object") return { recorded: false, captured: "dropped", captureReason: recorded.dropped };
 	return recorded === "pending" ? { recorded: true, captured: "pending" } : { recorded };
 }
 
