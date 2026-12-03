@@ -1,3 +1,4 @@
+import { attempt } from "../attempt";
 import { rebuildBaseCompartmentFts, rebuildCompartmentFtsShards } from "../compartment-shards";
 import { createMemoriesFts } from "../fts-schema";
 import { up as baseline } from "./001-baseline";
@@ -1976,90 +1977,123 @@ export function runMigrations(db: MigrationDb, onProgress?: (progress: Migration
 	ensureMetaTables(db);
 	repairBogusVersion(db);
 	const applied = repairPhantomMigrations(db);
+	const batch = createInitialMigrationBatch(db, applied.size === 0);
 
-	for (const migration of MIGRATIONS) {
-		if (applied.has(migration.version)) continue;
-
-		let completedOperations = 0;
-		const report = (phase: MigrationProgress["phase"] = "running"): void => {
-			onProgress?.({ version: migration.version, name: migration.name, completedOperations, phase });
-		};
-		const completed = (): void => {
-			completedOperations++;
-			report();
-		};
-		const observed: MigrationDb =
-			onProgress === undefined
-				? db
-				: {
-						exec: (sql) => {
-							db.exec(sql);
-							completed();
-						},
-						prepare: (sql) => {
-							const statement = db.prepare(sql);
-							return {
-								run: (...args) => {
-									statement.run(...args);
-									completed();
-								},
-								get: (...args) => {
-									const row = statement.get(...args);
-									completed();
-									return row;
-								},
-								all: (...args) => {
-									const rows = statement.all(...args);
-									completed();
-									return rows;
-								},
-								finalize: () => statement.finalize?.(),
-							};
-						},
-					};
-		report();
-		const start = Date.now();
-		const cs = checksum(migration);
-		const foreignKeys = db.prepare("PRAGMA foreign_keys").get()?.foreign_keys;
-		if (migration.foreignKeysOff) {
-			db.exec("PRAGMA foreign_keys=OFF");
-			if (db.prepare("PRAGMA foreign_keys").get()?.foreign_keys === 1)
-				throw new Error(`Migration ${migration.version} requires an outermost migration transaction`);
+	try {
+		for (const migration of MIGRATIONS) {
+			if (applied.has(migration.version)) continue;
+			if (migration.foreignKeysOff) batch.pause();
+			else batch.resume();
+			applyMigration(db, migration, applied, onProgress);
 		}
-		db.exec(`SAVEPOINT migration_${migration.version}`);
-		try {
-			migration.up(observed);
-			if (applied.has(177) && migration.version < 177) {
-				rebuildBaseCompartmentFts(db);
-				rebuildCompartmentFtsShards(db);
-				createMemoriesFts(db);
-			}
+	} finally {
+		batch.finish();
+	}
+}
 
-			verifyArtifacts(db, migration);
+function createInitialMigrationBatch(db: MigrationDb, brandNew: boolean) {
+	let open = false;
+	const resume = (): void => {
+		if (!brandNew || open) return;
+		open =
+			attempt(() => {
+				db.exec("BEGIN IMMEDIATE");
+				return true;
+			}) === true;
+	};
+	const pause = (): void => {
+		if (!open) return;
+		open = false;
+		db.exec("COMMIT");
+	};
+	return { resume, pause, finish: pause };
+}
 
-			db.prepare(
-				`INSERT OR REPLACE INTO schema_migrations
+function applyMigration(
+	db: MigrationDb,
+	migration: Migration,
+	applied: ReadonlySet<number>,
+	onProgress: ((progress: MigrationProgress) => void) | undefined,
+): void {
+	let completedOperations = 0;
+	const report = (phase: MigrationProgress["phase"] = "running"): void => {
+		onProgress?.({ version: migration.version, name: migration.name, completedOperations, phase });
+	};
+	const completed = (): void => {
+		completedOperations++;
+		report();
+	};
+	const observed: MigrationDb =
+		onProgress === undefined
+			? db
+			: {
+					exec: (sql) => {
+						db.exec(sql);
+						completed();
+					},
+					prepare: (sql) => {
+						const statement = db.prepare(sql);
+						return {
+							run: (...args) => {
+								statement.run(...args);
+								completed();
+							},
+							get: (...args) => {
+								const row = statement.get(...args);
+								completed();
+								return row;
+							},
+							all: (...args) => {
+								const rows = statement.all(...args);
+								completed();
+								return rows;
+							},
+							finalize: () => statement.finalize?.(),
+						};
+					},
+				};
+	report();
+	const start = Date.now();
+	const cs = checksum(migration);
+	const foreignKeys = db.prepare("PRAGMA foreign_keys").get()?.foreign_keys;
+	if (migration.foreignKeysOff) {
+		db.exec("PRAGMA foreign_keys=OFF");
+		if (db.prepare("PRAGMA foreign_keys").get()?.foreign_keys === 1)
+			throw new Error(`Migration ${migration.version} requires an outermost migration transaction`);
+	}
+	db.exec(`SAVEPOINT migration_${migration.version}`);
+	try {
+		migration.up(observed);
+		if (applied.has(177) && migration.version < 177) {
+			rebuildBaseCompartmentFts(db);
+			rebuildCompartmentFtsShards(db);
+			createMemoriesFts(db);
+		}
+
+		verifyArtifacts(db, migration);
+
+		db.prepare(
+			`INSERT OR REPLACE INTO schema_migrations
 				 (version, applied_at, checksum)
 				 VALUES (?, ?, ?)`,
-			).run(migration.version, new Date().toISOString(), cs);
+		).run(migration.version, new Date().toISOString(), cs);
 
-			db.prepare(
-				`INSERT INTO schema_migrations_audit
+		db.prepare(
+			`INSERT INTO schema_migrations_audit
 				 (version, applied_at, duration_ms, checksum)
 				 VALUES (?, ?, ?, ?)`,
-			).run(migration.version, new Date().toISOString(), Date.now() - start, cs);
+		).run(migration.version, new Date().toISOString(), Date.now() - start, cs);
 
-			db.exec(`RELEASE migration_${migration.version}`);
-		} catch (err) {
-			db.exec(`ROLLBACK TO SAVEPOINT migration_${migration.version}`);
-			db.exec(`RELEASE migration_${migration.version}`);
-			const detail = err instanceof Error ? err.message : String(err);
-			throw new Error(
-				`Migration ${migration.version} (${migration.name}) failed: ${detail}\n\nYour data is safe — the failed migration was rolled back.\nPlease report this at https://github.com/Signet-AI/signetai/issues\nwith the error message above and your signetai version.`,
-			);
-		} finally {
-			if (migration.foreignKeysOff && foreignKeys === 1) db.exec("PRAGMA foreign_keys=ON");
-		}
-		report("complete");
+		db.exec(`RELEASE migration_${migration.version}`);
+	} catch (err) {
+		db.exec(`ROLLBACK TO SAVEPOINT migration_${migration.version}`);
+		db.exec(`RELEASE migration_${migration.version}`);
+		const detail = err instanceof Error ? err.message : String(err);
+		throw new Error(
+			`Migration ${migration.version} (${migration.name}) failed: ${detail}\n\nYour data is safe — the failed migration was rolled back.\nPlease report this at https://github.com/Signet-AI/signetai/issues\nwith the error message above and your signetai version.`,
+		);
+	} finally {
+		if (migration.foreignKeysOff && foreignKeys === 1) db.exec("PRAGMA foreign_keys=ON");
 	}
+	report("complete");
 }

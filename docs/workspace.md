@@ -21,3 +21,9 @@ Existing `$SIGNET_WORKSPACE/.secrets/secrets.enc` files must keep working withou
 Why: a failed secret migration locks users out of credentials that Signet cannot regenerate.
 
 Owner: `platform/daemon/src/secrets.ts`.
+
+## A brand-new database migrates in batched transactions
+
+Each migration runs under its own savepoint and records its `schema_migrations` row in the same transaction, so a crash never records a migration whose schema is missing. On a database with no applied migrations, `runMigrations` wraps consecutive migrations in one `BEGIN IMMEDIATE` transaction instead of committing each one, which removes about 190 disk syncs from first start. A crash mid-batch rolls the whole batch back to the last commit. A migration marked `foreignKeysOff` ends the batch first, because `PRAGMA foreign_keys` cannot change inside a transaction. A database that already has migrations still commits every pending migration on its own, so a long data migration on a real corpus never holds one write transaction for the whole upgrade.
+
+Owner: `platform/core/src/migrations/index.ts`.
