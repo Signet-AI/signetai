@@ -80,6 +80,7 @@ beforeAll(async () => {
 	({ DreamsView } = await import("./dreaming"));
 	globalThis.fetch = (async (input: RequestInfo | URL) => {
 		const url = String(input);
+		if (url.endsWith("/api/auth/whoami")) return Response.json({ mode: "local", effectiveAccess: true });
 		if (url.endsWith("/api/dream/status")) {
 			return new Response(JSON.stringify(fixtureStatus), {
 				status: 200,
