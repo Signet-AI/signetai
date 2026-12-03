@@ -72,3 +72,24 @@ test("local mode never exposes organization entry screens", () => {
 		expect(authEntryKind(path, "local")).toBeNull();
 	expect(authEntryKind("/auth/invited-something-else", "team")).toBeNull();
 });
+
+test("reset links open the reset page and sign-in offers reset only when the instance does", async () => {
+	expect(authEntryKind("/auth/reset/one-use-token", "team")).toBe("reset");
+	expect(authEntryKind("/auth/reset", "team")).toBe("reset");
+	expect(authEntryKind("/auth/reset/one-use-token", "local")).toBeNull();
+	const { SignInScreen } = await import("./sign-in");
+	const session = (passwordReset: boolean) => ({
+		kind: "signed-out" as const,
+		mode: "team",
+		organizationName: "Acme",
+		providers: [{ id: "password", type: "password", enabled: true, ...(passwordReset ? { passwordReset } : {}) }],
+		reason: null,
+		expired: false,
+		renewal: false,
+		permissions: [],
+	});
+	expect(renderToStaticMarkup(createElement(SignInScreen, { session: session(true) }))).toContain("Forgot password?");
+	expect(renderToStaticMarkup(createElement(SignInScreen, { session: session(false) }))).not.toContain(
+		"Forgot password?",
+	);
+});

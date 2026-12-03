@@ -30,6 +30,7 @@ import {
 	signOut,
 } from "@/lib/session";
 import { ACCOUNT_SETTINGS_LINKS } from "@/lib/settings-navigation";
+import { getJSONResult } from "@/lib/api";
 
 type SignedOut = Extract<Session, { kind: "signed-out" }>;
 
@@ -48,6 +49,7 @@ function SignInForm({ session }: { session: SignedOut }) {
 	);
 	const password = session.providers.find((provider) => provider.type === "password" && provider.enabled);
 	const [useKey, setUseKey] = useState(!password);
+	const [forgot, setForgot] = useState(false);
 	const [username, setUsername] = useState(password?.username ?? "");
 	const [secret, setSecret] = useState("");
 	const [key, setKey] = useState("");
@@ -86,6 +88,13 @@ function SignInForm({ session }: { session: SignedOut }) {
 	};
 
 	const message = waiting > 0 ? `Too many attempts. Try again in ${waiting}s.` : (error ?? session.reason);
+	if (forgot)
+		return (
+			<ForgotPasswordForm
+				context={organizationContext(session.organizationName) ?? describeTarget(session.mode)}
+				onBack={() => setForgot(false)}
+			/>
+		);
 	return (
 		<AuthCard
 			title={session.expired ? "Sign in again" : "Sign in to Signet"}
@@ -136,6 +145,11 @@ function SignInForm({ session }: { session: SignedOut }) {
 				<Button type="submit" disabled={busy || waiting > 0} className={`mt-1 ${AUTH_PRIMARY}`}>
 					{busy ? "Signing in…" : "Sign in"}
 				</Button>
+				{password?.passwordReset && !useKey && !session.renewal && (
+					<Button type="button" variant="ghost" className={AUTH_PRIMARY} onClick={() => setForgot(true)}>
+						Forgot password?
+					</Button>
+				)}
 				{password ? (
 					<Button
 						type="button"
@@ -157,6 +171,68 @@ function SignInForm({ session }: { session: SignedOut }) {
 					</Button>
 				)}
 			</form>
+		</AuthCard>
+	);
+}
+
+export function ForgotPasswordForm({ context, onBack }: { readonly context?: string; readonly onBack: () => void }) {
+	const [email, setEmail] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [sent, setSent] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const submit = async (event: FormEvent) => {
+		event.preventDefault();
+		setBusy(true);
+		setError(null);
+		const response = await getJSONResult<{ accepted: boolean }>("/api/auth/password-reset/request", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ email: email.trim() }),
+		});
+		setBusy(false);
+		if (response.data?.accepted) setSent(true);
+		else setError(response.error ?? "The reset request didn't go through. Try again.");
+	};
+	return (
+		<AuthCard
+			title="Reset your password"
+			description={
+				sent
+					? undefined
+					: "Enter the email address on your account. If it matches, Signet emails you a link to choose a new password."
+			}
+			context={context}
+		>
+			{sent ? (
+				<div className="flex flex-col gap-4">
+					<AuthMessage tone="status">
+						If an account uses {email.trim()}, a reset link is on its way. It works once and expires in 30 minutes.
+					</AuthMessage>
+					<Button type="button" variant="outline" className={AUTH_PRIMARY} onClick={onBack}>
+						Back to sign in
+					</Button>
+				</div>
+			) : (
+				<form className="flex flex-col gap-4" onSubmit={submit} aria-label="Reset your password">
+					<AuthInput
+						id="signet-reset-email"
+						label="Email"
+						type="email"
+						autoComplete="email"
+						value={email}
+						onChange={(event) => setEmail(event.target.value)}
+						required
+						autoFocus
+					/>
+					{error && <AuthMessage tone="error">{error}</AuthMessage>}
+					<Button type="submit" disabled={busy} className={`mt-1 ${AUTH_PRIMARY}`}>
+						{busy ? "Sending…" : "Email me a reset link"}
+					</Button>
+					<Button type="button" variant="ghost" className={AUTH_PRIMARY} onClick={onBack}>
+						Back to sign in
+					</Button>
+				</form>
+			)}
 		</AuthCard>
 	);
 }

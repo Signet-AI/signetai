@@ -132,6 +132,15 @@ export const ORGANIZATION_SETTINGS: readonly OrganizationNavEntry[] = [
 		scopeGroup: "Organization",
 	},
 	{
+		id: "email",
+		label: "Email",
+		description: "Send invitations and password reset links by email.",
+		keywords: "email smtp resend postmark ses mailgun gmail fastmail invitations password reset",
+		access: "admin",
+		scope: "organization",
+		scopeGroup: "Organization",
+	},
+	{
 		id: "classifications",
 		label: "Classifications",
 		description: "Labels that limit who can read the material they are applied to.",

@@ -9,6 +9,7 @@ import {
 	DeviceApprovalPage,
 	DashboardHandoffPage,
 	authEntryKind,
+	ResetPasswordPage,
 } from "@/components/shell/auth-entry";
 import { useAgentContext } from "@/lib/agent-context";
 import { Topbar } from "@/components/shell/topbar";
@@ -44,6 +45,8 @@ export function App() {
 				<ClaimPage />
 			) : entry === "invite" ? (
 				<InvitationPage providers={session.kind === "signed-out" ? session.providers : []} />
+			) : entry === "reset" ? (
+				<ResetPasswordPage />
 			) : session.kind === "signed-out" && !session.expired ? (
 				<SignInScreen session={session} />
 			) : (

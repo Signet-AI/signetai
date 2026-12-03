@@ -15,6 +15,7 @@ export interface SignInProvider {
 	readonly username?: string;
 	readonly label?: string;
 	readonly startPath?: string;
+	readonly passwordReset?: boolean;
 }
 
 export interface Identity {
@@ -253,6 +254,7 @@ function readProviders(value: unknown): SignInProvider[] {
 				...(username ? { username } : {}),
 				...(text(entry.label) ? { label: String(entry.label) } : {}),
 				...(text(entry.startPath) ? { startPath: String(entry.startPath) } : {}),
+				...(entry.passwordReset === true ? { passwordReset: true } : {}),
 			},
 		];
 	});
