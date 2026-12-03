@@ -1,9 +1,8 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import type { ReactNode } from "react";
 import { Panel } from "@/components/shell/panel";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { SettingRow, SettingValue, SettingsGroup } from "@/components/settings/controls";
-import { useAgentContext } from "@/lib/agent-context";
 import { type ApiReadResult, getJSONResult } from "@/lib/api";
 import { usePanelQuery } from "@/lib/use-panel-query";
 
@@ -48,15 +47,7 @@ export function OrgQuery<T>({
 	readonly emptyMessage?: string;
 	readonly children: (data: T, refresh: () => void) => ReactNode;
 }) {
-	const agentId = useAgentContext();
-	const resource = usePanelQuery<T>(path);
-	const previousAgent = useRef(agentId);
-	useEffect(() => {
-		if (agentId && agentId !== previousAgent.current) {
-			previousAgent.current = agentId;
-			resource.refresh();
-		}
-	}, [agentId, resource.refresh]);
+	const resource = usePanelQuery<T>(path, { agentScoped: true });
 	const data = resource.result?.data;
 	return (
 		<QueryPanel
