@@ -159,6 +159,45 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		expect(document.body.querySelector('button[aria-label="More actions for Engineering"]')).not.toBeNull();
 	});
 
+	test("Everyone lists every active person and cannot be renamed, deleted or edited by hand", async () => {
+		const { TeamContent, TeamDirectory } = await import("./teams");
+		const { ViewProvider } = await import("@/lib/view-context");
+		const everyone = {
+			id: "everyone",
+			name: "Everyone",
+			description: null,
+			managed_by: "signet" as const,
+			builtIn: "everyone" as const,
+			members: [
+				{ id: "usr_a", username: "ann", display_name: "Ann", role: "member" as const, managed_by: "signet" },
+				{ id: "usr_b", username: "ben", display_name: "Ben", role: "member" as const, managed_by: "signet" },
+			],
+		};
+		await render(
+			<ViewProvider>
+				<TeamContent
+					group={everyone}
+					agents={[]}
+					classifications={[]}
+					canManage
+					admin
+					permissions={["admin"]}
+					refresh={() => {}}
+				/>
+			</ViewProvider>,
+		);
+		expect(page()).toContain("Every active person is in Everyone");
+		expect(page()).toContain("Members · 2");
+		expect(button("Create team agent")).toBeDefined();
+		expect(button("Add member")).toBeUndefined();
+		expect(button("Remove")).toBeUndefined();
+		expect(document.body.querySelector('button[aria-label="More actions for Everyone"]')).toBeNull();
+		await act(async () => mounted?.unmount());
+		mounted = null;
+		await render(<TeamDirectory groups={[everyone]} onSelect={() => {}} />);
+		expect(page()).toContain("Every active person");
+	});
+
 	test("people rows use one actions menu and never repeat a matching handle", async () => {
 		const { UsersContent } = await import("./people");
 		for (const email of [null, "bob@example.com"]) {
@@ -494,7 +533,7 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		await type("new-agent-name", "Research assistant");
 		expect(button("Create agent")?.disabled).toBe(true);
 		await type("new-agent-team-name", "Research");
-		expect(page()).toContain("needs no team");
+		expect(document.body.querySelector("#new-agent-audience option[value='everyone']")).toBeNull();
 		await act(async () => button("Create agent")?.click());
 		await act(async () => {
 			await Bun.sleep(10);
@@ -507,6 +546,107 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 			},
 		]);
 		expect(created).toEqual(["agent-new"]);
+	});
+
+	test("an administrator creates an agent for everyone as the first choice, and Everyone is not a team choice", async () => {
+		const { NewAgentDialog } = await import("./agents");
+		const created: string[] = [];
+		writes.length = 0;
+		await render(
+			<NewAgentDialog
+				open
+				admin
+				groups={[
+					{ id: "everyone", name: "Everyone", description: null, managed_by: "signet", builtIn: "everyone" },
+					{ id: "grp_eng", name: "Engineering", description: null, managed_by: "signet" },
+				]}
+				onClose={() => {}}
+				onCreated={(id) => created.push(id)}
+			/>,
+		);
+		const audience = document.body.querySelector<HTMLSelectElement>("#new-agent-audience");
+		expect(audience?.value).toBe("everyone");
+		expect([...(audience?.options ?? [])].map((option) => option.value)).toEqual(["everyone", "team", "personal"]);
+		expect(page()).toContain("including people who join later");
+		const input = document.body.querySelector<HTMLInputElement>("#new-agent-name");
+		if (!input) throw new Error("Missing name");
+		await act(async () => {
+			Reflect.get(Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value") ?? {}, "set")?.call(
+				input,
+				"Support bot",
+			);
+			input.dispatchEvent(new dom.Event("input", { bubbles: true }));
+		});
+		await act(async () => button("Create agent")?.click());
+		await act(async () => {
+			await Bun.sleep(10);
+		});
+		expect(writes).toEqual([
+			{ path: "/api/agents", method: "POST", body: { name: "Support bot", kind: "team", ownerGroupId: "everyone" } },
+		]);
+		expect(created).toEqual(["agent-new"]);
+		await act(async () => mounted?.unmount());
+		mounted = null;
+		await render(
+			<NewAgentDialog
+				open
+				admin
+				initialTeam="grp_eng"
+				groups={[
+					{ id: "everyone", name: "Everyone", description: null, managed_by: "signet", builtIn: "everyone" },
+					{ id: "grp_eng", name: "Engineering", description: null, managed_by: "signet" },
+				]}
+				onClose={() => {}}
+				onCreated={() => {}}
+			/>,
+		);
+		const teams = document.body.querySelector<HTMLSelectElement>("#new-agent-team");
+		expect([...(teams?.options ?? [])].map((option) => option.value)).toEqual(["grp_eng", "__new__"]);
+	});
+
+	test("an Everyone agent is shared with every active person and has no per-person access controls", async () => {
+		const { AgentDetailContent, whoCanUse } = await import("./agents");
+		const { ViewProvider } = await import("@/lib/view-context");
+		const shared = access("team", 2);
+		const element = await render(
+			<ViewProvider>
+				<AgentDetailContent
+					access={{
+						...shared,
+						agent: { ...shared.agent, ownerGroupId: "everyone" },
+						team: { id: "everyone", name: "Everyone", managedBy: "signet" },
+						people: shared.people.map((person) => ({ ...person, team: { id: "everyone", name: "Everyone" } })),
+					}}
+					agents={[]}
+					groups={[]}
+					refresh={() => {}}
+					onBack={() => {}}
+				/>
+			</ViewProvider>,
+		);
+		const text = element.textContent ?? "";
+		expect(text).toContain("including people who join later");
+		expect(text).toContain("Through Everyone");
+		expect(text).toContain("Shared with everyone");
+		expect(button("Give access")).toBeUndefined();
+		expect([...element.querySelectorAll("button")].some((item) => item.textContent === "Remove")).toBe(false);
+		expect(
+			whoCanUse(
+				{
+					id: "agent-support",
+					name: "Support bot",
+					kind: "team",
+					ownerUserId: null,
+					ownerGroupId: "everyone",
+					archivedAt: null,
+					canActAs: true,
+				},
+				"organization",
+				"Acme",
+				[],
+				[{ id: "everyone", name: "Everyone", description: null, managed_by: "signet", builtIn: "everyone" }],
+			),
+		).toBe("Everyone in Acme");
 	});
 
 	test("people rows open the person when an opener is given", async () => {

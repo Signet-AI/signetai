@@ -55,12 +55,14 @@ export function organizationUser(row: OrganizationUserRow): OrganizationUser {
 		lastActiveAt: row.last_active_at,
 	};
 }
+export const EVERYONE_TEAM_ID = "everyone";
 export interface OrganizationGroup {
 	readonly id: string;
 	readonly name: string;
 	readonly description: string | null;
 	readonly managed_by: "signet" | "idp";
 	readonly idp_group?: string | null;
+	readonly builtIn?: "everyone";
 }
 export interface OrganizationMember {
 	readonly id: string;
@@ -77,6 +79,10 @@ export interface OrganizationAgent {
 	readonly ownerGroupId: string | null;
 	readonly archivedAt: string | null;
 	readonly canActAs: boolean;
+	readonly usedBy?: "everyone" | "owner" | "team" | "administrators";
+}
+export function isEveryoneAgent(agent: { readonly kind: string; readonly ownerGroupId: string | null }): boolean {
+	return agent.kind === "team" && agent.ownerGroupId === EVERYONE_TEAM_ID;
 }
 export interface OffboardingPlan {
 	readonly userId: string;

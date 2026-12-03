@@ -22,11 +22,12 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Field, Input, NativeSelect, SearchField } from "@/components/ui/field";
-import type {
-	OrganizationAgent,
-	OrganizationClassification,
-	OrganizationGroup,
-	OrganizationMember,
+import {
+	EVERYONE_TEAM_ID,
+	type OrganizationAgent,
+	type OrganizationClassification,
+	type OrganizationGroup,
+	type OrganizationMember,
 } from "@/lib/organization";
 import { useSession, useWhoami } from "@/lib/session";
 import { useView } from "@/lib/view-context";
@@ -165,7 +166,11 @@ export function TeamDirectory({
 					meta={group.description ?? undefined}
 					cells={
 						<ItemCell width={190} optional>
-							{group.managed_by === "idp" ? "Managed by your identity provider" : "Managed in Signet"}
+							{group.id === EVERYONE_TEAM_ID
+								? "Every active person"
+								: group.managed_by === "idp"
+									? "Managed by your identity provider"
+									: "Managed in Signet"}
 						</ItemCell>
 					}
 					openLabel={`Open ${group.name}`}
@@ -252,7 +257,8 @@ export function TeamContent({
 	const [teamAgentName, setTeamAgentName] = useState("");
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-	const editable = canManage && group.managed_by !== "idp";
+	const everyone = group.id === EVERYONE_TEAM_ID;
+	const editable = canManage && group.managed_by !== "idp" && !everyone;
 	const member = async (id: string, add: boolean) => {
 		setBusy(true);
 		const result = await sendJSON(
@@ -293,12 +299,15 @@ export function TeamContent({
 			<SettingsHeader
 				title={group.name}
 				description={
-					group.managed_by === "idp"
-						? "Membership is managed by your identity provider. Manual changes are unavailable."
-						: (group.description ?? "Members, team agents and classifications for this team.")
+					everyone
+						? "Every active person is in Everyone. People join when they accept an invitation and leave when they are offboarded. Its agents are shared with all of them."
+						: group.managed_by === "idp"
+							? "Membership is managed by your identity provider. Manual changes are unavailable."
+							: (group.description ?? "Members, team agents and classifications for this team.")
 				}
 				action={
 					admin &&
+					!everyone &&
 					group.managed_by !== "idp" && (
 						<DropdownMenu>
 							<DropdownMenuTrigger asChild>
@@ -336,7 +345,11 @@ export function TeamContent({
 							leading={<Initials name={item.display_name} />}
 							title={item.display_name}
 							meta={item.username === item.display_name ? undefined : item.username}
-							cells={<ItemCell width={90}>{item.role === "owner" ? "Team owner" : "Member"}</ItemCell>}
+							cells={
+								everyone ? undefined : (
+									<ItemCell width={90}>{item.role === "owner" ? "Team owner" : "Member"}</ItemCell>
+								)
+							}
 							openLabel={admin ? `Open ${item.display_name}` : undefined}
 							onOpen={admin ? () => openSettings("people", item.id) : undefined}
 							actions={
@@ -376,7 +389,11 @@ export function TeamContent({
 				/>
 				<SettingsRows
 					label="Team agents"
-					empty="No team agent yet. Add members, then create a shared agent for this team's sessions."
+					empty={
+						everyone
+							? "No agent for everyone yet. Create one to share it with every active person."
+							: "No team agent yet. Add members, then create a shared agent for this team's sessions."
+					}
 				>
 					{teamAgents.map((agent) => (
 						<SettingsItem

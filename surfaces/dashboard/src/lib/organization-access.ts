@@ -1,4 +1,4 @@
-import type { OrganizationRole } from "./organization";
+import { EVERYONE_TEAM_ID, type OrganizationRole } from "./organization";
 
 export interface PermissionCopy {
 	readonly label: string;
@@ -90,6 +90,8 @@ export function ruleSentence(access: AgentAccess, organizationName: string): str
 		case "owner":
 			return `Only ${access.agent.ownerName ?? "its owner"} can use this personal agent. Transfer it to a team to share it.`;
 		case "team":
+			if (access.team?.id === EVERYONE_TEAM_ID)
+				return `Every active person in ${organizationName} can use this agent, including people who join later.`;
 			return access.team
 				? `Everyone in ${access.team.name} can use this agent. Add someone to ${access.team.name} to give them access.`
 				: "This team agent has no team, so nobody can use it. Transfer it to a team.";
