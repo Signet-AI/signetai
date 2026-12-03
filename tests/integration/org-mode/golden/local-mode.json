@@ -265,6 +265,8 @@
 		"\"name\":\"signet_org_audit\"",
 		"\"name\":\"signet_org_conversion_retry\"",
 		"\"name\":\"signet_org_conversion_status\"",
+		"\"name\":\"signet_org_email_status\"",
+		"\"name\":\"signet_org_invite_resend\"",
 		"\"name\":\"signet_org_job\"",
 		"\"name\":\"signet_org_settings\"",
 		"\"name\":\"signet_org_sso_set\"",
