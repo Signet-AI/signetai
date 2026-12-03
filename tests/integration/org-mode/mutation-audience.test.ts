@@ -293,7 +293,7 @@ async function changeClassification(fixture: Fixture, op: "apply" | "remove", me
 	const result = success(
 		await request(
 			fixture.daemon.origin,
-			`/api/classifications/${fixture.hrId}/${op}?wait=1`,
+			`/api/classifications/${fixture.hrId}/${op}`,
 			fixture.user("cora").session,
 			"POST",
 			{ target: { kind: "memory", id: memoryId, agentId } },
@@ -485,7 +485,7 @@ test("a detach record redacts every field derived from a predecessor its reader 
 		const applied = success(
 			await request(
 				daemon.origin,
-				`/api/classifications/${text(legal.id)}/apply?wait=1`,
+				`/api/classifications/${text(legal.id)}/apply`,
 				fixture.user("cora").session,
 				"POST",
 				{
