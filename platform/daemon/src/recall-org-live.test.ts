@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { OrgDaemon } from "../../../tests/integration/org-mode/daemon";
-import { browser, record, request, success, text } from "../../../tests/integration/org-mode/http";
+import { browser, record, request, success, text, until } from "../../../tests/integration/org-mode/http";
 import { createMcpServer } from "./mcp/tools";
 
 function stableRecall(value: unknown) {
@@ -63,11 +63,18 @@ test("a real organization daemon scopes HTTP and MCP recall before ranking", asy
 			"create fixture classification",
 		);
 		const classificationId = text(classification.id);
-		success(
-			await request(daemon.origin, `/api/classifications/${classificationId}/apply?wait=1`, credential, "POST", {
+		const queued = success(
+			await request(daemon.origin, `/api/classifications/${classificationId}/apply`, credential, "POST", {
 				target: { kind: "memory", id: text(hidden.id), agentId: "default" },
 			}),
 			"classify fixture memory",
+		);
+		await until(
+			async () =>
+				success(await request(daemon.origin, `/api/org/jobs/${text(queued.jobId)}`, credential), "classification job")
+					.status === "complete",
+			"classification job completion",
+			120_000,
 		);
 		const after = success(
 			await request(daemon.origin, "/api/memory/recall", credential, "POST", {
@@ -114,4 +121,4 @@ test("a real organization daemon scopes HTTP and MCP recall before ranking", asy
 		expect(daemon.child).toBeUndefined();
 		expect(daemon.lastStoppedPids.length).toBeGreaterThan(1);
 	}
-}, 120000);
+}, 240000);
