@@ -405,14 +405,27 @@ export class Fixture {
 	}
 	async classify(kind: "memory" | "session" | "source" | "agent", targetId: string, agentId: string): Promise<void> {
 		const endpoint = `/api/classifications/${this.hrId}/apply?wait=1`;
-		const result = success(
-			await request(this.daemon.origin, endpoint, this.user("cora").session, "POST", {
-				target: { kind, id: targetId, agentId },
-			}),
-			`POST ${endpoint}`,
-		);
-		if (result.jobId) await this.waitJob(text(result.jobId));
+		const reply = await request(this.daemon.origin, endpoint, this.user("cora").session, "POST", {
+			target: { kind, id: targetId, agentId },
+		});
+		if (reply.status === 409 && record(reply.body).error === "job_not_pending") {
+			await this.waitClassificationJobs(kind, targetId);
+		} else {
+			const result = success(reply, `POST ${endpoint}`);
+			if (result.jobId) await this.waitJob(text(result.jobId));
+		}
 		if (kind === "memory") this.hiddenMemoryIds.add(targetId);
+	}
+	async waitClassificationJobs(kind: string, targetId: string): Promise<void> {
+		const listed = record(success(await request(this.daemon.origin, "/api/org/jobs", this.admin), "GET /api/org/jobs"));
+		const jobs = (Array.isArray(listed.jobs) ? listed.jobs : []).map(record).filter((job) => {
+			if (!["classify", "classify-preparing"].includes(text(job.kind))) return false;
+			const params = record(JSON.parse(text(job.params_json)));
+			const target = record(params.target);
+			return params.id === this.hrId && target.kind === kind && target.id === targetId;
+		});
+		assert(jobs.length > 0, `No classification job found for ${kind} ${targetId} after job_not_pending`);
+		for (const job of jobs) await this.waitJob(text(job.id));
 	}
 	async waitJob(jobId: string): Promise<void> {
 		await until(
