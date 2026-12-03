@@ -120,6 +120,8 @@ export interface ActAsRow {
 export function actAsReason(row: ActAsRow, organizationName: string): string {
 	if (row.why === "active user") return `Everyone in ${organizationName} can use it`;
 	if (row.why === "personal owner") return "Their personal agent";
+	if (row.why === "group membership" && row.team?.id === EVERYONE_TEAM_ID)
+		return `Everyone in ${organizationName} can use it`;
 	if (row.why === "group membership") return row.team ? `Because they are in ${row.team.name}` : "Through its team";
 	if (row.why === "administrator") return "Because they are an administrator";
 	return "Granted by the daemon";

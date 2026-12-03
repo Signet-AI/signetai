@@ -262,6 +262,12 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 							team: { id: "grp_eng", name: "Engineering" },
 						},
 						{ agentId: "default", kind: "organization", why: "active user" },
+						{
+							agentId: "agent_support",
+							kind: "team",
+							why: "group membership",
+							team: { id: "everyone", name: "Everyone" },
+						},
 						{ agentId: "personal", kind: "personal", why: "personal owner" },
 						{ agentId: "admin-team", kind: "team", why: "administrator" },
 					],
@@ -286,6 +292,8 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		expect(text).toContain("Engineering");
 		expect(text).toContain("Because they are in Engineering");
 		expect(text).toContain("Everyone in the organization can use it");
+		expect(text.split("Everyone in the organization can use it").length - 1).toBe(2);
+		expect(text).not.toContain("Because they are in Everyone");
 		expect(text).toContain("Their personal agent");
 		expect(text).toContain("Because they are an administrator");
 		expect(text).toContain("Can read");

@@ -221,7 +221,7 @@ export function PersonContent({
 							key={row.agentId}
 							dense
 							title={agentName(row.agentId)}
-							meta={KIND_LABELS[row.kind] ?? row.kind}
+							meta={row.team?.id === EVERYONE_TEAM_ID ? "Shared with everyone" : (KIND_LABELS[row.kind] ?? row.kind)}
 							cells={
 								<ItemCell width={240} optional>
 									{actAsReason(row, organizationName)}
