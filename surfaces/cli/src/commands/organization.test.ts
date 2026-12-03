@@ -254,25 +254,25 @@ test("team, agent and access commands are thin transports over the daemon operat
 			["org", "users", "uninvite", "inv_1"],
 		]),
 	).toEqual([
-			{ path: "/api/org/groups", method: "POST", body: { name: "Research", description: "Lab work" } },
-			{
-				path: "/api/agents",
-				method: "POST",
-				body: { name: "Payments bot", kind: "team", ownerGroupId: "grp_platform" },
-			},
-			{
-				path: "/api/agents",
-				method: "POST",
-				body: { name: "Research assistant", kind: "team", newTeam: { name: "Research" } },
-			},
-			{ path: "/api/agents", method: "POST", body: { name: "My notes", kind: "personal" } },
-			{ path: "/api/org/agents/agent-pay/access", method: "GET", body: null },
-			{ path: "/api/org/access/usr_bob", method: "GET", body: null },
-			{ path: "/api/org/access/usr_bob/agents/agent-pay", method: "GET", body: null },
-			{ path: "/api/org/agents/agent-pay/access", method: "POST", body: { userId: "usr_bob" } },
-			{ path: "/api/org/agents/agent-pay/access/usr_bob", method: "DELETE", body: null },
-			{ path: "/api/org/invites", method: "GET", body: null },
-			{ path: "/api/org/invites/inv_1", method: "DELETE", body: null },
+		{ path: "/api/org/groups", method: "POST", body: { name: "Research", description: "Lab work" } },
+		{
+			path: "/api/agents",
+			method: "POST",
+			body: { name: "Payments bot", kind: "team", ownerGroupId: "grp_platform" },
+		},
+		{
+			path: "/api/agents",
+			method: "POST",
+			body: { name: "Research assistant", kind: "team", newTeam: { name: "Research" } },
+		},
+		{ path: "/api/agents", method: "POST", body: { name: "My notes", kind: "personal" } },
+		{ path: "/api/org/agents/agent-pay/access", method: "GET", body: null },
+		{ path: "/api/org/access/usr_bob", method: "GET", body: null },
+		{ path: "/api/org/access/usr_bob/agents/agent-pay", method: "GET", body: null },
+		{ path: "/api/org/agents/agent-pay/access", method: "POST", body: { userId: "usr_bob" } },
+		{ path: "/api/org/agents/agent-pay/access/usr_bob", method: "DELETE", body: null },
+		{ path: "/api/org/invites", method: "GET", body: null },
+		{ path: "/api/org/invites/inv_1", method: "DELETE", body: null },
 	]);
 });
 
