@@ -238,6 +238,7 @@ export async function agents(p: Principal) {
 			ownerGroupId: a.owner_group_id,
 			archivedAt: a.archived_at,
 			canActAs: canActAs(p, a, organizationAgentId),
+			usedBy: usedBy(a, organizationAgentId),
 		})),
 	};
 }
@@ -412,6 +413,11 @@ function audienceAllowsUserSql(agentColumn: string, userColumn: string): string 
 	return `NOT EXISTS(SELECT 1 FROM classification_assignments ca WHERE ca.target_kind='agent' AND ca.target_id=${agentColumn} AND NOT EXISTS(SELECT 1 FROM classification_audience audience WHERE audience.classification_id=ca.classification_id AND ((audience.principal_kind='user' AND audience.principal_id=${userColumn}) OR (audience.principal_kind='group' AND audience.principal_id IN (SELECT group_id FROM group_members WHERE user_id=${userColumn})))))`;
 }
 type AgentRule = "everyone" | "owner" | "team" | "administrators" | "nobody";
+function usedBy(agent: AgentRecord, organizationAgentId: string): Exclude<AgentRule, "nobody"> {
+	const rule = agentRule({ ...agent, archived_at: null }, organizationAgentId);
+	if (rule === "nobody") return "administrators";
+	return rule === "team" && agent.owner_group_id === EVERYONE_GROUP_ID ? "everyone" : rule;
+}
 function agentRule(agent: AgentRecord, organizationAgentId: string): AgentRule {
 	if (agent.archived_at) return "nobody";
 	if (agent.kind === "organization" && agent.id === organizationAgentId) return "everyone";

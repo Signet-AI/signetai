@@ -245,6 +245,7 @@ test("team, agent and access commands are thin transports over the daemon operat
 			["org", "agents", "create", "Payments bot", "--team", "grp_platform"],
 			["org", "agents", "create", "Research assistant", "--new-team", "Research"],
 			["org", "agents", "create", "My notes", "--personal"],
+			["org", "agents", "create", "Support bot", "--everyone"],
 			["org", "agents", "show", "agent-pay"],
 			["org", "access", "usr_bob"],
 			["org", "access", "explain", "usr_bob", "agent-pay"],
@@ -266,6 +267,7 @@ test("team, agent and access commands are thin transports over the daemon operat
 			body: { name: "Research assistant", kind: "team", newTeam: { name: "Research" } },
 		},
 		{ path: "/api/agents", method: "POST", body: { name: "My notes", kind: "personal" } },
+		{ path: "/api/agents", method: "POST", body: { name: "Support bot", kind: "team", ownerGroupId: "everyone" } },
 		{ path: "/api/org/agents/agent-pay/access", method: "GET", body: null },
 		{ path: "/api/org/access/usr_bob", method: "GET", body: null },
 		{ path: "/api/org/access/usr_bob/agents/agent-pay", method: "GET", body: null },
@@ -294,7 +296,7 @@ test("agent create refuses an ambiguous owner before calling the daemon", async 
 		return true;
 	};
 	try {
-		for (const flags of [[], ["--team", "grp_a", "--personal"]]) {
+		for (const flags of [[], ["--team", "grp_a", "--personal"], ["--everyone", "--team", "grp_a"]]) {
 			const program = new Command();
 			registerOrganizationCommands(program, {
 				env: { SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "fixture" },
@@ -304,6 +306,7 @@ test("agent create refuses an ambiguous owner before calling the daemon", async 
 		}
 		expect(calls).toEqual([]);
 		expect(errors.join("\n")).toContain("--new-team");
+	expect(errors.join("\n")).toContain("--everyone");
 		expect(process.exitCode).toBe(1);
 	} finally {
 		process.stderr.write = originalWrite;

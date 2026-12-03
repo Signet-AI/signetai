@@ -486,5 +486,11 @@ test("everyone agents are team agents of the built-in Everyone team that every a
 	expect(agents.agents.find((agent: { id: string }) => agent.id === root.organizationAgentId)).toMatchObject({
 		kind: "organization",
 		ownerGroupId: null,
+		usedBy: "everyone",
+	});
+	expect(agents.agents.find((agent: { id: string }) => agent.id === supportId)).toMatchObject({
+		kind: "team",
+		ownerGroupId: "everyone",
+		usedBy: "everyone",
 	});
 });
