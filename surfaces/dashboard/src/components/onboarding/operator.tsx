@@ -1,9 +1,8 @@
-import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useState } from "react";
 import type { OperatorSettings } from "../../../../../platform/daemon/src/operator-settings-contract";
 import { Button } from "@/components/ui/button";
 import { Input, NativeSelect } from "@/components/ui/field";
 import { getJSONResult } from "@/lib/api";
-import { designVariant } from "@/lib/design-variants";
 import type { Whoami } from "@/lib/session";
 import { usePanelQuery } from "@/lib/use-panel-query";
 import { useView } from "@/lib/view-context";
@@ -56,11 +55,9 @@ function OperatorGate({
 }) {
 	const { result, refresh } = usePanelQuery<OperatorSettings>(PATH);
 	const { setView } = useView();
-	const [variant] = useState(() => designVariant("operatorOnboarding"));
 	const [finished, setFinished] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const attempted = useRef(false);
 	const finish = useCallback(async () => {
 		setBusy(true);
 		setError(null);
@@ -73,14 +70,8 @@ function OperatorGate({
 		setView("home");
 		setFinished(true);
 	}, [setView]);
-	const pending = result?.data ? !result.data.complete : false;
-	useEffect(() => {
-		if (variant !== "O1" || !pending || attempted.current) return;
-		attempted.current = true;
-		void finish();
-	}, [variant, pending, finish]);
 	if (finished || result?.data?.complete) return children(null);
-	if (result?.data && variant === "O2")
+	if (result?.data)
 		return children(
 			<InviteTeam organizationName={organizationName} busy={busy} error={error} onDone={() => void finish()} />,
 		);

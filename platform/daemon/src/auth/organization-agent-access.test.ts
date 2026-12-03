@@ -1,0 +1,271 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Hono } from "hono";
+import { closeDbAccessor, initDbAccessor } from "../db-accessor";
+import { registerOrganizationRoutes } from "../routes/organization-routes";
+import { parseAuthConfig } from "./config";
+import { createIdentityMiddleware } from "./identity-middleware";
+import { ensureSetupToken, organizationQuery, organizationWrite, statement } from "./organization-store";
+import { generateSecret } from "./tokens";
+
+let dir = "";
+let app: Hono;
+let setup = "";
+let admin = "";
+const initialSignetPath = process.env.SIGNET_PATH;
+const config = parseAuthConfig({ mode: "team" }, "/isolated");
+
+async function call(path: string, method = "GET", body?: unknown, bearer = admin) {
+	return app.request(path, {
+		method,
+		headers: { "content-type": "application/json", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+		...(body ? { body: JSON.stringify(body) } : {}),
+	});
+}
+
+function sessionCookie(response: Response): string {
+	return (
+		response.headers
+			.getSetCookie()
+			.find((cookie) => cookie.startsWith("signet_session="))
+			?.split(";")[0]
+			?.slice("signet_session=".length) ?? ""
+	);
+}
+
+async function claim() {
+	const response = await call(
+		"/api/org/claim",
+		"POST",
+		{
+			setupToken: setup,
+			organizationName: "Acme",
+			admin: { username: "admin", displayName: "Admin", password: "test password" },
+		},
+		"",
+	);
+	expect(response.status).toBe(200);
+	admin = sessionCookie(response);
+	const identity = await (await call("/api/auth/whoami")).json();
+	return { userId: identity.user.id as string, organizationAgentId: identity.organization.agentId as string };
+}
+
+async function person(username: string) {
+	const invite = await (await call("/api/org/invites", "POST", { role: "member", groupIds: [] })).json();
+	const accepted = await call(
+		"/api/auth/invites/accept",
+		"POST",
+		{
+			token: new URL(invite.inviteUrl).pathname.split("/").pop(),
+			username,
+			displayName: username,
+			password: "test password",
+		},
+		"",
+	);
+	expect(accepted.status).toBe(200);
+	const token = sessionCookie(accepted);
+	const identity = await (await call("/api/auth/whoami", "GET", undefined, token)).json();
+	return { token, userId: identity.user.id as string, agentId: identity.agents.defaultWrite as string };
+}
+
+async function teamAgent(name: string, team: string) {
+	const response = await call("/api/agents", "POST", { name, kind: "team", newTeam: { name: team } });
+	expect(response.status).toBe(201);
+	return (await response.json()) as { agentId: string; groupId: string };
+}
+
+async function canActAs(token: string, agentId: string): Promise<boolean> {
+	const listed = await (await call("/api/agents", "GET", undefined, token)).json();
+	return listed.agents.find((agent: { id: string }) => agent.id === agentId)?.canActAs === true;
+}
+
+beforeEach(async () => {
+	dir = mkdtempSync(join(tmpdir(), "org-agent-access-"));
+	process.env.SIGNET_PATH = dir;
+	initDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
+	setup = (await ensureSetupToken()) ?? "";
+	admin = "";
+	app = new Hono();
+	app.use("*", createIdentityMiddleware(config, generateSecret()));
+	registerOrganizationRoutes(app, config, dir);
+});
+
+afterEach(async () => {
+	await (await import("../db-owner-runtime")).closeDbOwner();
+	await closeDbAccessor();
+	rmSync(dir, { recursive: true, force: true });
+	if (initialSignetPath === undefined) delete process.env.SIGNET_PATH;
+	else process.env.SIGNET_PATH = initialSignetPath;
+});
+
+test("an administrator creates a team agent and its new team in one step, even alone", async () => {
+	await claim();
+	expect((await (await call("/api/auth/whoami")).json()).organization.solo).toBe(true);
+	const created = await teamAgent("Research assistant", "Research");
+	const team = await (await call(`/api/org/groups/${created.groupId}`)).json();
+	expect(team.name).toBe("Research");
+	const listed = await (await call("/api/agents")).json();
+	expect(listed.agents.find((agent: { id: string }) => agent.id === created.agentId)).toMatchObject({
+		kind: "team",
+		ownerGroupId: created.groupId,
+	});
+	expect(
+		(
+			await call("/api/agents", "POST", {
+				name: "Both",
+				kind: "team",
+				ownerGroupId: created.groupId,
+				newTeam: { name: "X" },
+			})
+		).status,
+	).toBe(400);
+	expect((await call("/api/agents", "POST", { name: "Neither", kind: "team" })).status).toBe(400);
+	const bob = await person("bob");
+	const denied = await call(
+		"/api/agents",
+		"POST",
+		{ name: "Sneaky", kind: "team", newTeam: { name: "Rogue" } },
+		bob.token,
+	);
+	expect(denied.status).toBe(403);
+	const groups = await (await call("/api/org/groups")).json();
+	expect(groups.groups.map((group: { name: string }) => group.name)).toEqual(["Research"]);
+});
+
+test("agent access lists who can use an agent and why", async () => {
+	const root = await claim();
+	const bob = await person("bob");
+	const carol = await person("carol");
+	const payments = await teamAgent("Payments bot", "Platform");
+	expect(
+		(await call(`/api/org/groups/${payments.groupId}/members/${bob.userId}`, "PUT", { role: "member" })).status,
+	).toBe(200);
+	const access = await (await call(`/api/org/agents/${payments.agentId}/access`)).json();
+	expect(access.agent).toMatchObject({ id: payments.agentId, name: "Payments bot", kind: "team" });
+	expect(access.rule).toBe("team");
+	expect(access.team).toMatchObject({ id: payments.groupId, name: "Platform" });
+	expect(access.people).toEqual([
+		expect.objectContaining({ userId: bob.userId, via: "team", team: { id: payments.groupId, name: "Platform" } }),
+	]);
+	expect(access.people[0].permissions).toContain("remember");
+	const everyone = await (await call(`/api/org/agents/${root.organizationAgentId}/access`)).json();
+	expect(everyone.rule).toBe("everyone");
+	expect(everyone.people.map((row: { userId: string }) => row.userId).sort()).toEqual(
+		[root.userId, bob.userId, carol.userId].sort(),
+	);
+	const personal = await (await call(`/api/org/agents/${bob.agentId}/access`)).json();
+	expect(personal.rule).toBe("owner");
+	expect(personal.people.map((row: { userId: string }) => row.userId)).toEqual([bob.userId]);
+	expect((await call(`/api/org/agents/${payments.agentId}/access`, "GET", undefined, bob.token)).status).toBe(403);
+});
+
+test("granting and removing access goes through the agent's team", async () => {
+	const root = await claim();
+	const bob = await person("bob");
+	const carol = await person("carol");
+	const payments = await teamAgent("Payments bot", "Platform");
+	const ledger = await call("/api/agents", "POST", { name: "Ledger", kind: "team", ownerGroupId: payments.groupId });
+	expect(ledger.status).toBe(201);
+	const ledgerId = (await ledger.json()).agentId;
+	expect(await canActAs(carol.token, payments.agentId)).toBe(false);
+	const granted = await call(`/api/org/agents/${payments.agentId}/access`, "POST", { userId: carol.userId });
+	expect(granted.status).toBe(200);
+	const grant = await granted.json();
+	expect(grant).toMatchObject({ granted: true, team: { id: payments.groupId, name: "Platform" } });
+	expect(grant.alsoGrants.map((agent: { id: string }) => agent.id)).toEqual([ledgerId]);
+	expect(await canActAs(carol.token, payments.agentId)).toBe(true);
+	expect(await canActAs(carol.token, ledgerId)).toBe(true);
+	expect((await call(`/api/org/agents/${payments.agentId}/access`, "POST", { userId: carol.userId })).status).toBe(200);
+	const removed = await call(`/api/org/agents/${payments.agentId}/access/${carol.userId}`, "DELETE");
+	expect(removed.status).toBe(200);
+	expect(await canActAs(carol.token, payments.agentId)).toBe(false);
+	const everyone = await call(`/api/org/agents/${root.organizationAgentId}/access`, "POST", { userId: carol.userId });
+	expect(everyone.status).toBe(409);
+	expect((await everyone.json()).reason).toBe("everyone_has_access");
+	const personal = await call(`/api/org/agents/${bob.agentId}/access`, "POST", { userId: carol.userId });
+	expect(personal.status).toBe(409);
+	expect((await personal.json()).reason).toBe("personal_agent");
+	const notMember = await call(`/api/org/agents/${payments.agentId}/access/${bob.userId}`, "DELETE");
+	expect(notMember.status).toBe(409);
+	expect((await notMember.json()).reason).toBe("not_through_team");
+	expect(
+		(await call(`/api/org/agents/${payments.agentId}/access`, "POST", { userId: bob.userId }, carol.token)).status,
+	).toBe(403);
+});
+
+test("explain says in plain words why a person can or cannot use an agent", async () => {
+	const root = await claim();
+	const bob = await person("bob");
+	const carol = await person("carol");
+	const payments = await teamAgent("Payments bot", "Platform");
+	await call(`/api/org/groups/${payments.groupId}/members/${bob.userId}`, "PUT", { role: "member" });
+	const yes = await (await call(`/api/org/access/${bob.userId}/agents/${payments.agentId}`)).json();
+	expect(yes).toMatchObject({ allowed: true, reason: "team_member", team: { id: payments.groupId, name: "Platform" } });
+	expect(yes.summary).toBe("bob can use Payments bot because they are in Platform.");
+	expect(yes.permissions).toContain("recall");
+	const no = await (await call(`/api/org/access/${carol.userId}/agents/${payments.agentId}`)).json();
+	expect(no).toMatchObject({ allowed: false, reason: "not_in_team", team: { name: "Platform" } });
+	expect(no.summary).toBe("carol cannot use Payments bot. Add them to Platform to give access.");
+	const everyone = await (await call(`/api/org/access/${carol.userId}/agents/${root.organizationAgentId}`)).json();
+	expect(everyone).toMatchObject({ allowed: true, reason: "organization_agent" });
+	const owner = await (await call(`/api/org/access/${bob.userId}/agents/${bob.agentId}`)).json();
+	expect(owner).toMatchObject({ allowed: true, reason: "personal_owner" });
+	const notOwner = await (await call(`/api/org/access/${carol.userId}/agents/${bob.agentId}`)).json();
+	expect(notOwner).toMatchObject({ allowed: false, reason: "not_owner" });
+	expect(notOwner.summary).toBe(`carol cannot use bob. It is bob's personal agent, and only its owner can use it.`);
+	const effective = await (await call(`/api/org/access/${bob.userId}`)).json();
+	expect(effective.teams).toEqual([{ id: payments.groupId, name: "Platform", role: "member", managedBy: "signet" }]);
+	expect(effective.actAs.find((row: { agentId: string }) => row.agentId === payments.agentId)).toMatchObject({
+		why: "group membership",
+		team: { id: payments.groupId, name: "Platform" },
+	});
+	await call(`/api/org/users/${bob.userId}/deactivate`, "POST", { mode: "keep", dryRun: false });
+	await Bun.sleep(50);
+	const gone = await (await call(`/api/org/access/${bob.userId}/agents/${payments.agentId}`)).json();
+	expect(gone).toMatchObject({ allowed: false, reason: "deactivated" });
+});
+
+test("hidden agents answer every access operation exactly like unknown agents", async () => {
+	await claim();
+	const bob = await person("bob");
+	const eve = await person("eve");
+	const hidden = await teamAgent("HR intake", "HR");
+	await call(`/api/org/groups/${hidden.groupId}/members/${bob.userId}`, "PUT", { role: "member" });
+	await organizationWrite([
+		statement("INSERT INTO classifications(id,name) VALUES('cls_hr_agent','HR only')"),
+		statement(
+			"INSERT INTO classification_audience(classification_id,principal_kind,principal_id) VALUES('cls_hr_agent','user',?)",
+			[bob.userId],
+		),
+		statement(
+			"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('agent',?,?,'cls_hr_agent')",
+			[hidden.agentId, hidden.agentId],
+		),
+	]);
+	const visible = await organizationQuery<{ id: string } | null>(
+		statement("SELECT id FROM agents WHERE id=?", [hidden.agentId], "get"),
+	);
+	expect(visible?.id).toBe(hidden.agentId);
+	for (const bearer of [admin, eve.token]) {
+		for (const [path, method, body] of [
+			["/api/org/agents/TARGET/access", "GET", undefined],
+			["/api/org/agents/TARGET/access", "POST", { userId: eve.userId }],
+			[`/api/org/agents/TARGET/access/${bob.userId}`, "DELETE", undefined],
+			[`/api/org/access/${bob.userId}/agents/TARGET`, "GET", undefined],
+		] as const) {
+			const absent = await call(path.replace("TARGET", "agent-unknown"), method, body, bearer);
+			const denied = await call(path.replace("TARGET", hidden.agentId), method, body, bearer);
+			expect({ path, status: denied.status, body: await denied.json() }).toEqual({
+				path,
+				status: absent.status,
+				body: await absent.json(),
+			});
+		}
+	}
+	const effective = await (await call(`/api/org/access/${bob.userId}`)).json();
+	expect(JSON.stringify(effective)).not.toContain(hidden.agentId);
+	expect(JSON.stringify(await (await call(`/api/org/groups/${hidden.groupId}`)).json())).not.toContain(hidden.agentId);
+});

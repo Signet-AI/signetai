@@ -204,3 +204,100 @@ test("remote feature commands use the same explicit target as organization admin
 		await decoy.stop(true);
 	}
 });
+
+test("team, agent and access commands are thin transports over the daemon operations", async () => {
+	const calls: { path: string; method: string; body: unknown }[] = [];
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch(request) {
+			calls.push({
+				path: new URL(request.url).pathname,
+				method: request.method,
+				body: request.method === "GET" || request.method === "DELETE" ? null : await request.json(),
+			});
+			return Response.json({ ok: true });
+		},
+	});
+	try {
+		for (const args of [
+			["org", "teams", "create", "Research", "--description", "Lab work"],
+			["org", "agents", "create", "Payments bot", "--team", "grp_platform"],
+			["org", "agents", "create", "Research assistant", "--new-team", "Research"],
+			["org", "agents", "create", "My notes", "--personal"],
+			["org", "agents", "show", "agent-pay"],
+			["org", "access", "usr_bob"],
+			["org", "access", "explain", "usr_bob", "agent-pay"],
+			["org", "access", "grant", "usr_bob", "agent-pay"],
+			["org", "access", "revoke", "usr_bob", "agent-pay"],
+			["org", "users", "invites"],
+			["org", "users", "uninvite", "inv_1"],
+		]) {
+			const program = new Command();
+			registerOrganizationCommands(program, {
+				env: { SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "fixture" },
+				print: () => {},
+			});
+			await program.parseAsync([...args, "--json"], { from: "user" });
+		}
+		expect(calls).toEqual([
+			{ path: "/api/org/groups", method: "POST", body: { name: "Research", description: "Lab work" } },
+			{
+				path: "/api/agents",
+				method: "POST",
+				body: { name: "Payments bot", kind: "team", ownerGroupId: "grp_platform" },
+			},
+			{
+				path: "/api/agents",
+				method: "POST",
+				body: { name: "Research assistant", kind: "team", newTeam: { name: "Research" } },
+			},
+			{ path: "/api/agents", method: "POST", body: { name: "My notes", kind: "personal" } },
+			{ path: "/api/org/agents/agent-pay/access", method: "GET", body: null },
+			{ path: "/api/org/access/usr_bob", method: "GET", body: null },
+			{ path: "/api/org/access/usr_bob/agents/agent-pay", method: "GET", body: null },
+			{ path: "/api/org/agents/agent-pay/access", method: "POST", body: { userId: "usr_bob" } },
+			{ path: "/api/org/agents/agent-pay/access/usr_bob", method: "DELETE", body: null },
+			{ path: "/api/org/invites", method: "GET", body: null },
+			{ path: "/api/org/invites/inv_1", method: "DELETE", body: null },
+		]);
+	} finally {
+		server.stop(true);
+	}
+});
+
+test("agent create refuses an ambiguous owner before calling the daemon", async () => {
+	const calls: string[] = [];
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch(request) {
+			calls.push(new URL(request.url).pathname);
+			return Response.json({ ok: true });
+		},
+	});
+	const errors: string[] = [];
+	const originalWrite = process.stderr.write;
+	const originalExit = process.exitCode;
+	process.stderr.write = (chunk: string | Uint8Array) => {
+		errors.push(String(chunk));
+		return true;
+	};
+	try {
+		for (const flags of [[], ["--team", "grp_a", "--personal"]]) {
+			const program = new Command();
+			registerOrganizationCommands(program, {
+				env: { SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "fixture" },
+				print: () => {},
+			});
+			await program.parseAsync(["org", "agents", "create", "Ambiguous", ...flags, "--json"], { from: "user" });
+		}
+		expect(calls).toEqual([]);
+		expect(errors.join("\n")).toContain("--new-team");
+		expect(process.exitCode).toBe(1);
+	} finally {
+		process.stderr.write = originalWrite;
+		process.exitCode = originalExit ?? 0;
+		server.stop(true);
+	}
+});

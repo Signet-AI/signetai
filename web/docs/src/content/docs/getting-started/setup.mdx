@@ -308,7 +308,7 @@ Good to know:
 - The daemon keeps listening on loopback. `tailscale serve` terminates HTTPS with your tailnet's certificate, so the desktop app and browsers work too. Enable MagicDNS and HTTPS certificates for your tailnet first.
 - `signet remote enable` never uses Tailscale Funnel, which would publish Signet to the internet, and refuses to run while Funnel is on for that name. It also leaves an existing `tailscale serve` handler for another app alone.
 - Without Tailscale, put your own HTTPS reverse proxy in front of `http://127.0.0.1:3850` and run `signet remote enable --public-url https://signet.example.com`.
-- While you are the only user, the dashboard shows **Your Signet**, opens Settings on **Devices & sessions**, and keeps teams, classifications and invitations behind **Invite people**.
+- While you are the only user, People says **Just you so far**. Teams, team agents and invitations are available right away.
 - Lost a device? Revoke it in Settings → Devices & sessions, or with `signet auth devices revoke <id>`. Its next request is refused.
 - `signet remote disable` removes Signet's serve handler and clears the public URL. Devices that already signed in keep their sessions until you revoke them.
 

@@ -552,10 +552,21 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 		"signet_org_access",
 		{
 			title: "Inspect Organization Access",
-			description: "Inspect a user's effective access with reasons. Requires admin or compliance.",
-			inputSchema: z.object({ userId: z.string().min(1).max(128) }).strict(),
+			description:
+				"Explain access with reasons. Pass userId for everything a person can reach, agentId for who can use an agent, or both for why one person can or cannot use one agent. Requires admin or compliance.",
+			inputSchema: z
+				.object({ userId: z.string().min(1).max(128).optional(), agentId: z.string().min(1).max(128).optional() })
+				.strict()
+				.refine((input) => input.userId !== undefined || input.agentId !== undefined, "userId or agentId is required"),
 		},
-		async ({ userId }) => organizationResult(`/api/org/access/${encodeURIComponent(userId)}`),
+		async ({ userId, agentId }) =>
+			organizationResult(
+				userId && agentId
+					? `/api/org/access/${encodeURIComponent(userId)}/agents/${encodeURIComponent(agentId)}`
+					: agentId
+						? `/api/org/agents/${encodeURIComponent(agentId)}/access`
+						: `/api/org/access/${encodeURIComponent(userId ?? "")}`,
+			),
 	);
 	registerMcpTool(
 		server,

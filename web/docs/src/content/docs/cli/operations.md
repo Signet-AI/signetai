@@ -49,6 +49,24 @@ printf '%s' "$PW" | signet org password reset --password-stdin --non-interactive
 
 The request goes over the private local socket and is accepted only from your OS user. It is refused over TCP (`host_operation_local_only`) and once any second account exists (`password_reset_requires_single_user`); in that case another administrator resets it. A reset signs out every browser session, keeps CLI and desktop sessions and connector keys, and is recorded in the audit log as `user.password_reset`.
 
+## People, teams and agent access
+
+Against an organization, an administrator manages the same things as Settings → People, Teams, Agents and Access:
+
+```bash
+signet org teams create Platform --description "Core services"
+signet org agents create "Payments bot" --team grp_platform        # team agent for an existing team
+signet org agents create "Research assistant" --new-team Research  # creates the team too
+signet org agents create "My notes" --personal
+signet org agents show agent-123            # who can use it, how, and why
+signet org access usr_bob                   # everything Bob can reach
+signet org access explain usr_bob agent-123 # why Bob can or cannot use one agent
+signet org access grant usr_bob agent-123   # adds Bob to the agent's team
+signet org access revoke usr_bob agent-123  # removes Bob from the agent's team
+```
+
+`grant` and `revoke` work only on team agents, because a team agent's access comes from its team; the reply names the team and the other team agents the change affects. The organization agent is already shared with everyone, and a personal agent belongs to one person. All commands accept `--json` and `--url`. See [Who can use an agent](/organization/#who-can-use-an-agent).
+
 ## `signet status`
 
 Show daemon liveness and readiness, Dreaming and extraction state, the memory-job

@@ -38,7 +38,7 @@ export function useOrganizationSetupChecklist(whoami: Whoami | null): SetupCheck
 			title: "Invite people",
 			summary: "Create one-time invitation links for your team.",
 			done: known(invites, (data) => data.invites.length > 0),
-			onOpen: open("people"),
+			onOpen: () => openSettings("people", "invite"),
 		},
 		{
 			id: "provider",
@@ -76,11 +76,10 @@ export function useOrganizationSetupChecklist(whoami: Whoami | null): SetupCheck
 			onOpen: open("general"),
 		},
 	];
-	const visible = whoami.organization.solo ? items.filter((item) => item.id !== "teams") : items;
-	if (visible.every((item) => item.done)) return null;
+	if (items.every((item) => item.done)) return null;
 	return {
 		title: `Set up ${whoami.organization.name}`,
-		items: visible,
+		items,
 		onDismiss: () => {
 			attempt(() => localStorage.setItem(setupChecklistDismissKey(whoami.user.id), "1"));
 			setDismissed(true);

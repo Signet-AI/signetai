@@ -14,6 +14,13 @@ import {
 	SettingsToolbar,
 } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
+import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Field, Input, NativeSelect, SearchField } from "@/components/ui/field";
 import type {
 	OrganizationAgent,
@@ -22,7 +29,7 @@ import type {
 	OrganizationMember,
 } from "@/lib/organization";
 import { useSession, useWhoami } from "@/lib/session";
-import { roleLabel } from "./account";
+import { useView } from "@/lib/view-context";
 import { SharedKeyDialog } from "./api-keys";
 import { type LookupPerson, PersonPicker } from "./person-picker";
 import { OrgQuery, sendJSON } from "./shared";
@@ -30,8 +37,10 @@ import { OrgQuery, sendJSON } from "./shared";
 export function TeamsPage({ title, description }: { readonly title: string; readonly description: string }) {
 	const whoami = useWhoami();
 	const session = useSession();
-	const [selected, setSelected] = useState<string | null>(null);
-	const [creating, setCreating] = useState(false);
+	const { settingsDetail, openSettings } = useView();
+	const selected = settingsDetail === "new" ? null : settingsDetail;
+	const setSelected = (id: string | null) => openSettings("teams", id ?? undefined);
+	const [creating, setCreating] = useState(settingsDetail === "new");
 	const [search, setSearch] = useState("");
 	if (!whoami) return null;
 	const admin = whoami.user.role === "admin";
@@ -104,7 +113,19 @@ export function TeamsPage({ title, description }: { readonly title: string; read
 							)}
 							onSelect={setSelected}
 						/>
-						{admin && <CreateTeamDialog open={creating} onClose={() => setCreating(false)} onCreated={refresh} />}
+						{admin && (
+							<CreateTeamDialog
+								open={creating}
+								onClose={() => {
+									setCreating(false);
+									if (settingsDetail === "new") openSettings("teams");
+								}}
+								onCreated={(id) => {
+									refresh();
+									setSelected(id);
+								}}
+							/>
+						)}
 					</>
 				);
 			}}
@@ -122,11 +143,11 @@ export function TeamDirectory({
 	if (groups.length === 0)
 		return (
 			<SettingsGroup>
-				<GroupLabel>Get your team started</GroupLabel>
+				<GroupLabel>No teams yet</GroupLabel>
 				<p className="m-0 settings-row-description">
-					Create a team, add members, then create a team agent. Your organization administrator can create the team and
-					name its owners. Team owners can then manage membership and create a shared agent. If your organization uses
-					SSO group sync, your teams may appear here automatically.
+					Create a team, add members, then create a team agent. Everyone in a team can use its agents. Your organization
+					administrator can create the team and name its owners; team owners then manage membership and agents. If your
+					organization uses SSO group sync, teams may appear here automatically.
 				</p>
 			</SettingsGroup>
 		);
@@ -162,7 +183,7 @@ function CreateTeamDialog({
 }: {
 	readonly open: boolean;
 	readonly onClose: () => void;
-	readonly onCreated: () => void;
+	readonly onCreated: (id: string) => void;
 }) {
 	const [name, setName] = useState("");
 	const [description, setDescription] = useState("");
@@ -170,14 +191,16 @@ function CreateTeamDialog({
 	const [busy, setBusy] = useState(false);
 	const create = async () => {
 		setBusy(true);
-		const result = await sendJSON("/api/org/groups", "POST", { name, description });
+		const result = await sendJSON<{ id: string }>("/api/org/groups", "POST", {
+			name: name.trim(),
+			...(description.trim() ? { description: description.trim() } : {}),
+		});
 		setBusy(false);
 		setError(result.error);
 		if (result.data) {
 			setName("");
 			setDescription("");
-			onCreated();
-			onClose();
+			onCreated(result.data.id);
 		}
 	};
 	return (
@@ -217,6 +240,10 @@ export function TeamContent({
 	permissions: readonly string[];
 	refresh: () => void;
 }) {
+	const { openSettings } = useView();
+	const [renaming, setRenaming] = useState(false);
+	const [deleting, setDeleting] = useState(false);
+	const [teamName, setTeamName] = useState(group.name);
 	const [adding, setAdding] = useState(false);
 	const [person, setPerson] = useState<LookupPerson | null>(null);
 	const [role, setRole] = useState("member");
@@ -270,6 +297,24 @@ export function TeamContent({
 						? "Membership is managed by your identity provider. Manual changes are unavailable."
 						: (group.description ?? "Members, team agents and classifications for this team.")
 				}
+				action={
+					admin &&
+					group.managed_by !== "idp" && (
+						<DropdownMenu>
+							<DropdownMenuTrigger asChild>
+								<Button variant="ghost" size="compact" aria-label={`More actions for ${group.name}`}>
+									⋯
+								</Button>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="end">
+								<DropdownMenuItem onSelect={() => setRenaming(true)}>Rename…</DropdownMenuItem>
+								<DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>
+									Delete team…
+								</DropdownMenuItem>
+							</DropdownMenuContent>
+						</DropdownMenu>
+					)
+				}
 			/>
 			<ErrorLine error={error} />
 			<SettingsGroup aria-label="Members">
@@ -291,7 +336,9 @@ export function TeamContent({
 							leading={<Initials name={item.display_name} />}
 							title={item.display_name}
 							meta={item.username === item.display_name ? undefined : item.username}
-							cells={<ItemCell width={80}>{roleLabel(item.role)}</ItemCell>}
+							cells={<ItemCell width={90}>{item.role === "owner" ? "Team owner" : "Member"}</ItemCell>}
+							openLabel={admin ? `Open ${item.display_name}` : undefined}
+							onOpen={admin ? () => openSettings("people", item.id) : undefined}
 							actions={
 								editable && (
 									<Button
@@ -338,13 +385,11 @@ export function TeamContent({
 							title={agent.name}
 							cells={
 								<span className="settings-item-cell">
-									{agent.archivedAt
-										? "Archived"
-										: agent.canActAs
-											? "You may act as this agent"
-											: "Team members may act as this agent"}
+									{agent.archivedAt ? "Archived" : `Everyone in ${group.name} can use it`}
 								</span>
 							}
+							openLabel={admin ? `Open ${agent.name}` : undefined}
+							onOpen={admin ? () => openSettings("org-agents", agent.id) : undefined}
 						/>
 					))}
 				</SettingsRows>
@@ -417,6 +462,70 @@ export function TeamContent({
 					/>
 				</Field>
 			</FormDialog>
+			<FormDialog
+				open={renaming}
+				title="Rename team"
+				onClose={() => setRenaming(false)}
+				busy={busy}
+				onSubmit={() => {
+					if (!teamName.trim() || teamName.trim() === group.name) return;
+					setBusy(true);
+					void sendJSON(`/api/org/groups/${encodeURIComponent(group.id)}`, "PATCH", { name: teamName.trim() }).then(
+						(result) => {
+							setBusy(false);
+							setError(result.error);
+							if (result.data) {
+								setRenaming(false);
+								refresh();
+							}
+						},
+					);
+				}}
+				footer={
+					<DialogActions
+						onCancel={() => setRenaming(false)}
+						busy={busy}
+						disabled={!teamName.trim() || teamName.trim() === group.name}
+						submit="Rename"
+					/>
+				}
+			>
+				<Field label="Team name" htmlFor="rename-team">
+					<Input id="rename-team" value={teamName} autoFocus onChange={(event) => setTeamName(event.target.value)} />
+				</Field>
+			</FormDialog>
+			<ConfirmationDialog
+				open={deleting}
+				onOpenChange={setDeleting}
+				title={`Delete ${group.name}?`}
+				description={
+					teamAgents.some((agent) => !agent.archivedAt)
+						? `Its ${group.members.length} members lose ${teamAgents
+								.filter((agent) => !agent.archivedAt)
+								.map((agent) => agent.name)
+								.join(", ")}. Nobody can use those agents until you move them to another team.`
+						: `Its ${group.members.length} members lose access to anything shared through this team.`
+				}
+				actions={
+					<>
+						<Button variant="outline" onClick={() => setDeleting(false)}>
+							Cancel
+						</Button>
+						<Button
+							variant="destructive"
+							onClick={() => {
+								setDeleting(false);
+								void sendJSON(`/api/org/groups/${encodeURIComponent(group.id)}`, "DELETE").then((result) => {
+									setError(result.error);
+									if (result.data) openSettings("teams");
+								});
+							}}
+						>
+							Delete team
+						</Button>
+					</>
+				}
+			/>
 			{canManage && (
 				<SharedKeyDialog
 					open={issuing}

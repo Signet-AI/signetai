@@ -348,7 +348,7 @@ All organization API bodies are JSON. Error responses include `error` and `reaso
 | DELETE | `/api/org/groups/:id/members/:userId` | Admin or group owner. Provider-managed groups reject manual edits with `409 managed_by_idp`. |
 | GET | `/api/agents` | Visible agents only, with kind, owner user/group, archive state, and `canActAs`. Agent-target classifications hide the identity as well as content. |
 | GET | `/api/agents/:id` | Visible agent metadata; hidden and unknown IDs both return `404 not_found`. This applies to every by-ID agent route. |
-| POST | `/api/agents` | `{ name, kind: "personal" | "team", ownerGroupId? }`; self-service personal policy or team ownership/admin required. |
+| POST | `/api/agents` | `{ name, kind: "personal" | "team", ownerGroupId?, newTeam?: { name, description? } }`; self-service personal policy or team ownership/admin required. A team agent needs `ownerGroupId` or `newTeam` (`400 team_required`); `newTeam` is administrator-only and creates the team and agent in one write, returning `{agentId, groupId}`. |
 | PATCH | `/api/agents/:id` | Admin; `{ name?, ownerUserId?, ownerGroupId?, archived? }`. |
 | GET | `/api/org/agents/legacy` | Admin; legacy agents awaiting mapping. |
 | POST | `/api/org/agents/:id/map` | Admin; `{ kind, ownerUserId?, ownerGroupId? }`. |
@@ -359,7 +359,12 @@ All organization API bodies are JSON. Error responses include `error` and `reaso
 | POST | `/api/org/upgrade/:id/confirm` | Unrestricted admin; `{ revision }`; validates inventory and starts the exact reviewed plan, `202`. |
 | POST | `/api/org/upgrade/:id/cancel` | Unrestricted admin; `{ revision }`; cancels an unconfirmed draft without ownership/key/deadline writes. |
 | POST | `/api/org/upgrade/:id/resume` | Unrestricted admin; `{ revision }`; continues an interrupted applying job, `202`, never reapplies committed steps. |
-| GET | `/api/org/access/:userId` | Administrator role or compliance authority plus the credential’s `audit` permission; effective roles, groups, visible act-as agents, and readable classifications. |
+| GET | `/api/org/access/:userId` | Administrator role or compliance authority plus the credential’s `audit` permission; effective roles, groups, `teams` (`{id, name, role, managedBy}`), visible act-as agents (team rows include `team: {id, name}`), and readable classifications. |
+
+| GET | `/api/org/access/:userId/agents/:agentId` | Same authority as above. `{allowed, reason, summary, team, permissions}`: whether one person can use one agent and why, in one sentence. `reason` is `organization_agent`, `personal_owner`, `team_member`, `administrator`, `not_owner`, `not_in_team`, `administrators_only`, `classified`, `archived` or `deactivated`. An agent the caller cannot see returns the same `404` as an unknown agent. |
+| GET | `/api/org/agents/:id/access` | Same authority. `{agent, rule, team, people, classifications}`: who can use the agent (`rule` is `everyone`, `owner`, `team`, `administrators` or `nobody`), each person's memory permissions and `via`, and the agent's classifications. People outside an agent classification's audience are omitted. |
+| POST | `/api/org/agents/:id/access` | Administrator, or a signed-in owner of the agent's team. Body `{userId}`. Adds the person to the team agent's team; returns `{granted, team, alsoGrants}` naming the other team agents the change affects. `409` with `everyone_has_access`, `personal_agent`, `administrators_only`, `team_required`, `archived` or `managed_by_idp` otherwise. |
+| DELETE | `/api/org/agents/:id/access/:userId` | Same authority. Removes the person from the team agent's team; returns `{revoked, team, alsoRevokes}`. `409 not_through_team` when their access does not come from that team. |
 | GET | `/api/org/settings` | Admin; organization policy and OIDC configuration, never client-secret values. |
 | PATCH | `/api/org/settings` | Admin; name, agent model, self-service, login policy, TTLs, legacy deadline, retention, public URL, OIDC. |
 | GET | `/api/org/keys` | Admin; filter by `userId`, `deviceId`, `harness`, `agentId`, `legacy`. |

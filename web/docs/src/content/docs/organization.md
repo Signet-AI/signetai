@@ -134,6 +134,25 @@ The import preserves each selected export record, including its original ID, age
 
 Groups are teams. The Teams page's empty state walks new owners through creating a team, adding members, and creating a team agent. An organization administrator creates the team; its owners manage membership and shared agents. Team owners can add members and use **Create team agent** directly on their team's page. SSO-synced teams can appear automatically.
 
+A role says what someone can do; teams decide which shared agents they can do it in. Settings names permissions in plain words: **Read memories** (`recall`), **Save memories** (`remember`), **Edit memories** (`modify`), **Forget memories** (`forget`), **Restore memories** (`recover`), **Add documents** (`documents`), **Connect tools** (`connectors`), **See diagnostics**, **See usage**, **Administer** (`admin`), **Read the audit log** (`audit`) and **Classify** (`classify`).
+
+### Who can use an agent
+
+| Agent | Who can use it |
+|---|---|
+| The organization agent | Every active person. It needs no team. |
+| A team agent | Everyone in its team. |
+| A personal agent | Only its owner. |
+| An imported organization agent or a legacy agent | Administrators, and only when they name it. |
+
+An agent classification narrows this further: people outside the classification's audience cannot see the agent at all. There is one organization agent per organization; to share another agent, give it a team.
+
+In Settings → **Agents**, **New agent** asks who will use it: a team, or only you. Choose an existing team or **New team…** to create the team and the agent together. Each agent opens a page that lists everyone who can use it, what their role lets them do there, and why (for example "Through Platform"). **Give access** adds a person to the agent's team, and **Remove** takes them out of it; both say which other team agents the change affects. The page also shows the agent's team, classification and bound keys, and **Check someone** explains in one sentence why a person can or cannot use it.
+
+Each person in **People** opens a page with their role and what it allows, their teams, every agent they can use and why, the classified material they can read, and their devices and keys. Change their role, add them to a team or offboard them from that page. **Access** answers the same questions for anyone, including compliance users who cannot manage people.
+
+These are daemon operations: `GET /api/org/agents/:id/access`, `POST /api/org/agents/:id/access` with `{ "userId" }`, `DELETE /api/org/agents/:id/access/:userId`, and `GET /api/org/access/:userId/agents/:agentId`. Viewing requires admin or compliance; changing access requires an administrator or an owner of the agent's team. Grant and revoke apply only to team agents and return `409` with `everyone_has_access`, `personal_agent`, `administrators_only` or `not_through_team` otherwise. An agent you cannot see answers every one of these routes exactly like an agent that does not exist.
+
 Any member of a group may act through that group's team agent. Group owners may manage membership using a signed-in session with `modify`; connector keys and key-derived sessions cannot use group ownership to change membership, create team agents, or issue shared keys. Administrator actions also require the credential’s `admin` permission. When an identity provider manages a group, manual membership changes return `409 managed_by_idp`.
 
 ## Agents and attribution
@@ -210,7 +229,7 @@ Keep password login enabled until SSO is working. `requireSso` prevents password
 
 ## Agents and API keys from the CLI
 
-Against an organization, `signet agent list` shows each agent's owner IDs and `canActAs` result. `signet agent add notes` creates a personal agent without scaffolding local files; `signet agent add payments --team <group-id>` creates a team agent. `signet agent use <name-or-id>` changes your default read agent. An agent-target classification also hides the agent’s identity from callers outside its audience: agent lists, the switcher, preferences, upgrade inventories, and MCP views omit it. By-ID access returns the same `404 not_found` as an unknown agent, including for administrators. A newly hidden default read agent falls back to a visible organization agent, or no default when none is visible. User-directory agent references become null, bound-key inventories omit hidden agents, and saved upgrade previews containing hidden agent identities are absent from job and MCP views. Writes still default to your personal agent.
+Against an organization, `signet agent list` shows each agent's owner IDs and `canActAs` result. `signet agent add notes` creates a personal agent without scaffolding local files; `signet agent add payments --team <group-id>` creates a team agent. `signet org agents create payments --new-team Payments` creates the team and its agent in one step. `signet agent use <name-or-id>` changes your default read agent. An agent-target classification also hides the agent’s identity from callers outside its audience: agent lists, the switcher, preferences, upgrade inventories, and MCP views omit it. By-ID access returns the same `404 not_found` as an unknown agent, including for administrators. A newly hidden default read agent falls back to a visible organization agent, or no default when none is visible. User-directory agent references become null, bound-key inventories omit hidden agents, and saved upgrade previews containing hidden agent identities are absent from job and MCP views. Writes still default to your personal agent.
 
 Administrators can rename with `signet agent set <name-or-id> --name <new-name>`, archive with `signet agent remove <name-or-id>`, and transfer with `signet agent transfer <name-or-id> --user <user-id>` or `--team <group-id>`. Transfer changes ownership, not evidence authorship. Local read policies do not apply in organization mode. Organization agent purge is not yet available through the CLI; it refuses without changing local files.
 
@@ -238,13 +257,19 @@ signet org users deactivate usr_bob
 signet org users deactivate usr_bob --mode transfer --transfer-to usr_alice --confirm --wait
 signet org users reactivate usr_bob
 signet org teams list
-signet org teams create payments
+signet org teams create payments --description "Billing and payouts"
 signet org teams add grp_payments usr_bob --role owner
 signet org teams remove grp_payments usr_bob
 signet org teams show grp_payments
 signet org teams rename grp_payments billing
 signet org teams delete grp_payments
 signet org access usr_bob --json
+signet org agents create "Payments bot" --team grp_payments
+signet org agents create "Research assistant" --new-team Research
+signet org agents show agent-123
+signet org access explain usr_bob agent-123
+signet org access grant usr_bob agent-123
+signet org access revoke usr_bob agent-123
 signet org jobs job_id --json
 signet audit --actor usr_bob --action user.deactivated --since 2026-11-01T00:00:00Z --json
 ```
@@ -263,7 +288,7 @@ Authorized classification maintenance can move existing material into an audienc
 
 `signet classification list` shows definitions visible to your identity. Compliance users can create a definition with `signet classification create HR --audience group:<group-id> user:<user-id>` and replace its audience with `signet classification audience <classification-id> --audience group:<group-id>`. These commands do not grant the caller classification access automatically.
 
-Agents can use MCP tools `signet_org_access`, `signet_org_audit`, `signet_org_job`, and `signet_classify` (including `preview: true`). They call the same HTTP operations and retain the caller's permissions and scopes; forbidden responses never fall back to local access.
+Agents can use MCP tools `signet_org_access`, `signet_org_audit`, `signet_org_job`, and `signet_classify` (including `preview: true`). `signet_org_access` takes a `userId` for everything a person can reach, an `agentId` for who can use an agent, or both for one explanation. They call the same HTTP operations and retain the caller's permissions and scopes; forbidden responses never fall back to local access.
 
 Classification definition reads (`GET /api/classifications` and `GET /api/classifications/:id`) include `audience` and `appliers` arrays with `{ kind, id, displayName }` only when the caller has classification-management authority. Other readers keep the existing definition shape. Classification definitions outside the caller's visibility remain absent from lists and return `404` when requested directly.
 
@@ -546,7 +571,7 @@ still take precedence.
 
 ### A Signet for one person
 
-An organization with exactly one active user and no pending invitation is a single-user Signet. `whoami` reports `organization.solo: true`, and the dashboard and desktop show **Your Signet**: Settings opens on **Devices & sessions**, and people, teams, roles, effective access and classifications stay behind **Invite people** until you invite someone. They come back as soon as an invitation is pending or a second person joins, and fold away again when that invitation is revoked or the person is deactivated.
+An organization with exactly one active user and no pending invitation is a single-user Signet. `whoami` reports `organization.solo: true`. Settings works the same as for a larger organization: People, Teams, Agents and Access are always there. People shows **Just you so far** with **Invite someone** and **Create a team**, and you can create teams and team agents before anyone joins. **Devices & sessions** offers the commands for using Signet from your other devices.
 
 To use it from your other devices, run `signet remote enable` on the instance host. It adds a `tailscale serve` HTTPS handler for the loopback daemon (or uses `--public-url` for your own HTTPS proxy), sets `auth.trustedProxies` to loopback, verifies the public URL with a one-time nonce through `POST /api/org/public-url/verify` and `/confirm`, and prints `signet setup --join https://<host>.<tailnet>.ts.net` for the other device. On a workspace that is still in local mode it offers to run `signet org convert` first; once conversion finishes and the daemon is back in organization mode, it checks this machine's sign-in and enables remote access. Decline, or run it without a terminal and without `--yes`, and it changes nothing and prints the `signet org convert` command instead. `signet remote disable` removes only Signet's serve handler and clears the public URL. See [Use Signet from another device](/getting-started/setup/#use-signet-from-another-device).
 

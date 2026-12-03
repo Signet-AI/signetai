@@ -3,7 +3,7 @@ title: Organization dashboard
 description: Teams, administration, and classified material in a shared Signet instance.
 ---
 
-In a claimed team instance, Settings includes **My teams**, **Organization**, and **Compliance**. These sections do not appear in local mode. The daemon checks every operation; hiding a control does not grant or remove access.
+In a claimed team instance, Settings has a **Personal** scope and an organization scope. Members see **My teams** there; administrators also see People, Teams, Agents, Security and the compliance pages. These sections do not appear in local mode. The daemon checks every operation; hiding a control does not grant or remove access.
 
 ## Teams
 
@@ -11,15 +11,17 @@ Open **My teams** to see your memberships, the team's agents, and its members. T
 
 ## People and agents
 
-Administrators can search **Users**, filter by status, role, or team name, invite people, change roles through a confirmed row action, and reactivate accounts. At narrow widths, each person is a stacked card with the same actions. **Offboard…** opens a three-step dialog: choose material handling, review readable impact and agent destinations, then type the person's displayed name exactly and confirm. Transferring ownership preserves authorship.
+Administrators can search **People**, filter by status, role, or team, invite people, change roles, and reactivate accounts. Open a person to see their role and what it allows in plain words, their teams, every agent they can use and why, the classified material they can read, and their devices and keys. Change their role, add them to a team, remove them from one, or offboard them from that page. **Offboard…** opens a three-step dialog: choose material handling, review readable impact and agent destinations, then type the person's displayed name exactly and confirm. Transferring ownership preserves authorship.
 
 Offboarding and bulk key revocation return tracked jobs. Pending or running is not complete. If tracking becomes unavailable, retry to read the durable status; do not assume the operation failed or submit it again.
 
-**Agents** shows ownership and who may act as each agent. Administrators can create team agents, transfer ownership, and archive them. Archiving prevents anyone from acting as that agent.
+**Agents** lists every agent and who can use it; the organization agent comes first. **New agent** creates a team agent, with a new team if you need one, or a personal agent. Open an agent to see who can use it and through which team, to give or remove access, to check one person, and to rename, move or archive it. See [Who can use an agent](/organization/#who-can-use-an-agent). Archiving prevents anyone from acting as that agent.
+
+People, Teams, Agents and Access are available even when you are the only person in the organization.
 
 ## Access and authentication
 
-**Roles and permissions** is a read-only matrix. Compliance adds classification and audit permissions, but does not bypass an audience. **Effective access** explains a user's role, teams, agent access, and readable classifications.
+**Roles** on the People page describes each role and what it allows. Compliance adds classification and audit permissions, but does not bypass an audience. **Access** explains a person's role, teams, the agents they can use and why, and their readable classifications, and checks one agent at a time.
 
 **All API keys** supports user, device, harness, and agent filters, bulk revocation, and scoped shared-agent issuing. **Authentication** configures OIDC, allowed email domains, group mappings, password policy, and session and connector-key lifetimes. Store an OIDC client secret in **Secrets**, then enter its secret name, never its value, in authentication settings. Copy the redirect URI into the identity provider.
 

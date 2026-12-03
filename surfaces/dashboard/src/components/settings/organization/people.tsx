@@ -39,35 +39,32 @@ import {
 import { usePanelQuery } from "@/lib/use-panel-query";
 import { roleLabel } from "./account";
 import { OrgQuery, SecretReveal, sendJSON } from "./shared";
-import { refreshSession } from "@/lib/session";
+import { COMPLIANCE_COPY, permissionCopy, roleCopy } from "@/lib/organization-access";
+import { refreshSession, useWhoami } from "@/lib/session";
+import { useView } from "@/lib/view-context";
+import { ChangeRoleDialog, PersonDetail } from "./person";
 
-const PERMISSION_LABELS: Readonly<Record<string, string>> = {
-	remember: "Remember",
-	recall: "Recall",
-	modify: "Modify",
-	forget: "Forget",
-	recover: "Recover",
-	documents: "Documents",
-	connectors: "Connectors",
-	diagnostics: "Diagnostics",
-	analytics: "Analytics",
-	admin: "Administer",
-	audit: "Audit",
-	classify: "Classify",
-};
 export function permissionLabel(permission: string): string {
-	return PERMISSION_LABELS[permission] ?? permission;
+	return permissionCopy(permission).label;
 }
 
 export function RolesMatrix() {
 	return (
-		<div className="flex flex-col gap-2">
-			<p className="m-0 text-small font-medium text-[var(--home-title)]">Built-in roles</p>
+		<div className="flex flex-col gap-3">
+			<p className="m-0 text-small font-medium text-[var(--home-title)]">Roles</p>
+			<dl className="m-0 flex flex-col gap-2">
+				{ORGANIZATION_ROLES.map((role) => (
+					<div key={role}>
+						<dt className="text-small font-medium text-[var(--home-title)]">{roleLabel(role)}</dt>
+						<dd className="m-0 text-small text-[var(--home-secondary)]">{roleCopy(role)}</dd>
+					</div>
+				))}
+			</dl>
 			<table className="w-full text-left text-small">
 				<thead>
 					<tr className="border-b">
 						<th scope="col" className="py-1.5 pr-3 font-medium text-[var(--home-secondary)]">
-							Permission
+							What it allows
 						</th>
 						{ORGANIZATION_ROLES.map((role) => (
 							<th key={role} scope="col" className="px-1.5 py-1.5 text-center font-medium text-[var(--home-secondary)]">
@@ -78,7 +75,7 @@ export function RolesMatrix() {
 				</thead>
 				<tbody>
 					{ORGANIZATION_PERMISSIONS.map((permission) => (
-						<tr key={permission} className="h-7 border-b last:border-0">
+						<tr key={permission} className="h-7 border-b last:border-0" title={permissionCopy(permission).detail}>
 							<th scope="row" className="pr-3 font-normal text-[var(--home-body)]">
 								{permissionLabel(permission)}
 							</th>
@@ -96,7 +93,7 @@ export function RolesMatrix() {
 				</tbody>
 			</table>
 			<p className="m-0 settings-row-description">
-				Read-only. Compliance adds classify and audit; it never grants access to content outside an audience.
+				{COMPLIANCE_COPY} Roles say what someone can do; teams decide which agents they can do it in.
 			</p>
 		</div>
 	);
@@ -114,7 +111,7 @@ function RolesPopover() {
 				<PopoverPrimitive.Content
 					align="end"
 					sideOffset={6}
-					className="z-50 w-[420px] max-w-[calc(100vw-24px)] rounded-[12px] border bg-popover p-4 text-popover-foreground shadow-lg"
+					className="z-50 w-[440px] max-w-[calc(100vw-24px)] rounded-[12px] border bg-popover p-4 text-popover-foreground shadow-lg"
 				>
 					<RolesMatrix />
 				</PopoverPrimitive.Content>
@@ -224,15 +221,33 @@ export function InviteDialog({
 }
 
 export function PeoplePage({ title, description }: { readonly title: string; readonly description: string }) {
+	const { settingsDetail, openSettings } = useView();
+	if (settingsDetail && settingsDetail !== "invite")
+		return <PersonDetail key={settingsDetail} userId={settingsDetail} onBack={() => openSettings("people")} />;
+	return <PeopleList title={title} description={description} invite={settingsDetail === "invite"} />;
+}
+
+function PeopleList({
+	title,
+	description,
+	invite,
+}: {
+	readonly title: string;
+	readonly description: string;
+	readonly invite: boolean;
+}) {
+	const whoami = useWhoami();
+	const { openSettings } = useView();
 	const [q, setQ] = useState("");
 	const [status, setStatus] = useState("");
 	const [role, setRole] = useState("");
 	const [group, setGroup] = useState("");
-	const [inviting, setInviting] = useState(false);
+	const [inviting, setInviting] = useState(invite);
 	const [generation, setGeneration] = useState(0);
 	const groups = usePanelQuery<{ groups: readonly OrganizationGroup[] }>("/api/org/groups");
 	const query = new URLSearchParams();
 	for (const [key, value] of Object.entries({ q, status, role, group })) if (value) query.set(key, value);
+	const solo = whoami?.organization.solo === true && !q && !status && !role && !group;
 	return (
 		<>
 			<SettingsHeader title={title} description={description} action={<RolesPopover />} />
@@ -277,11 +292,40 @@ export function PeoplePage({ title, description }: { readonly title: string; rea
 					empty={(data) => data.users.length === 0}
 					emptyMessage="No people match these filters."
 				>
-					{(data, refresh) => <UsersContent users={data.users.map(organizationUser)} refresh={refresh} />}
+					{(data, refresh) => (
+						<UsersContent
+							users={data.users.map(organizationUser)}
+							refresh={refresh}
+							onOpen={(id) => openSettings("people", id)}
+						/>
+					)}
 				</OrgQuery>
 			</SettingsGroup>
+			{solo && (
+				<SettingsGroup aria-label="Just you so far">
+					<p className="m-0 settings-row-title">Just you so far.</p>
+					<p className="m-0 settings-row-description">
+						Invite someone to share agents and memory with them. You can create teams and agents before anyone joins.
+					</p>
+					<div className="flex gap-2 pt-3">
+						<Button variant="outline" size="compact" onClick={() => setInviting(true)}>
+							Invite someone
+						</Button>
+						<Button variant="outline" size="compact" onClick={() => openSettings("teams", "new")}>
+							Create a team
+						</Button>
+					</div>
+				</SettingsGroup>
+			)}
 			<PendingInvites key={generation} />
-			<InviteDialog open={inviting} onClose={() => setInviting(false)} onInvited={() => setGeneration((n) => n + 1)} />
+			<InviteDialog
+				open={inviting}
+				onClose={() => {
+					setInviting(false);
+					if (invite) openSettings("people");
+				}}
+				onInvited={() => setGeneration((n) => n + 1)}
+			/>
 		</>
 	);
 }
@@ -352,10 +396,18 @@ function userContact(user: OrganizationUser): string {
 		.join(" · ");
 }
 
-export function UsersContent({ users, refresh }: { users: readonly OrganizationUser[]; refresh: () => void }) {
+export function UsersContent({
+	users,
+	refresh,
+	onOpen,
+}: {
+	users: readonly OrganizationUser[];
+	refresh: () => void;
+	onOpen?: (userId: string) => void;
+}) {
+	const whoami = useWhoami();
 	const [offboarding, setOffboarding] = useState<OrganizationUser | null>(null);
 	const [roleUser, setRoleUser] = useState<OrganizationUser | null>(null);
-	const [nextRole, setNextRole] = useState("member");
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const update = async (user: OrganizationUser, newRole?: string) => {
@@ -380,7 +432,7 @@ export function UsersContent({ users, refresh }: { users: readonly OrganizationU
 					<SettingsItem
 						key={user.id}
 						leading={<Initials name={user.displayName} />}
-						title={user.displayName}
+						title={user.id === whoami?.user.id ? `${user.displayName} (you)` : user.displayName}
 						meta={userContact(user) || undefined}
 						cells={
 							<>
@@ -399,6 +451,8 @@ export function UsersContent({ users, refresh }: { users: readonly OrganizationU
 								</ItemCell>
 							</>
 						}
+						openLabel={onOpen ? `Open ${user.displayName}` : undefined}
+						onOpen={onOpen ? () => onOpen(user.id) : undefined}
 						actions={
 							<DropdownMenu>
 								<DropdownMenuTrigger asChild>
@@ -407,18 +461,13 @@ export function UsersContent({ users, refresh }: { users: readonly OrganizationU
 									</Button>
 								</DropdownMenuTrigger>
 								<DropdownMenuContent align="end">
-									<DropdownMenuItem
-										onSelect={() => {
-											setRoleUser(user);
-											setNextRole(user.role);
-										}}
-									>
-										Change role…
-									</DropdownMenuItem>
+									<DropdownMenuItem onSelect={() => setRoleUser(user)}>Change role…</DropdownMenuItem>
 									{user.status === "active" ? (
-										<DropdownMenuItem variant="destructive" onSelect={() => setOffboarding(user)}>
-											Offboard…
-										</DropdownMenuItem>
+										user.id !== whoami?.user.id && (
+											<DropdownMenuItem variant="destructive" onSelect={() => setOffboarding(user)}>
+												Offboard…
+											</DropdownMenuItem>
+										)
 									) : (
 										<DropdownMenuItem onSelect={() => void update(user)}>Reactivate</DropdownMenuItem>
 									)}
@@ -428,37 +477,15 @@ export function UsersContent({ users, refresh }: { users: readonly OrganizationU
 					/>
 				))}
 			</SettingsRows>
-			<FormDialog
-				open={roleUser !== null}
-				title={`Change ${roleUser?.displayName ?? "user"}'s role`}
-				onClose={() => setRoleUser(null)}
-				busy={busy}
-				onSubmit={() => {
-					if (roleUser) void update(roleUser, nextRole);
-				}}
-				footer={
-					<DialogActions
-						onCancel={() => setRoleUser(null)}
-						busy={busy}
-						disabled={nextRole === roleUser?.role}
-						submit="Confirm role change"
-					/>
-				}
-			>
-				<Field label="New role" htmlFor="change-role">
-					<NativeSelect id="change-role" value={nextRole} onChange={(event) => setNextRole(event.target.value)}>
-						{ORGANIZATION_ROLES.map((value) => (
-							<option key={value} value={value}>
-								{roleLabel(value)}
-							</option>
-						))}
-					</NativeSelect>
-				</Field>
-				<p className="m-0 settings-row-description">
-					Change from {roleLabel(roleUser?.role ?? "")} to {roleLabel(nextRole)}. This changes their organization
-					permissions.
-				</p>
-			</FormDialog>
+			{roleUser && (
+				<ChangeRoleDialog
+					open
+					user={roleUser}
+					busy={busy}
+					onClose={() => setRoleUser(null)}
+					onChange={(role) => void update(roleUser, role)}
+				/>
+			)}
 			{offboarding && (
 				<OffboardingDialog
 					user={offboarding}
@@ -497,7 +524,7 @@ export function OffboardingImpact({ plan }: { plan: OffboardingPlan }) {
 	);
 }
 
-function OffboardingDialog({
+export function OffboardingDialog({
 	user,
 	users,
 	onClose,

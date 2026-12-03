@@ -14,13 +14,16 @@ interface Options {
 	transferTo?: string;
 	email?: string;
 	role?: string;
-	team?: string[];
+	team?: string[] | string;
 	actor?: string;
 	action?: string;
 	since?: string;
 	as?: string;
 	agent?: string;
 	audience?: string[];
+	newTeam?: string;
+	personal?: boolean;
+	description?: string;
 }
 export async function waitForOrganizationJob(
 	transport: NodeTransport,
@@ -108,9 +111,19 @@ export function registerOrganizationCommands(program: Command, deps: AuthCommand
 		.option("--team <ids...>", "Team IDs")
 		.action(
 			run((transport, opts) =>
-				transport.post("/api/org/invites", { email: opts.email, role: opts.role, groupIds: opts.team ?? [] }),
+				transport.post("/api/org/invites", {
+					email: opts.email,
+					role: opts.role,
+					groupIds: Array.isArray(opts.team) ? opts.team : opts.team ? [opts.team] : [],
+				}),
 			),
 		);
+	standard(users.command("invites").description("List invitations")).action(
+		run((transport) => transport.get("/api/org/invites")),
+	);
+	standard(users.command("uninvite <invite>").description("Revoke an invitation")).action(
+		run((transport, _opts, args) => transport.request("DELETE", `/api/org/invites/${encoded(args)}`)),
+	);
 	standard(users.command("role <user> <role>")).action(
 		run((transport, _opts, args) =>
 			transport.request("PATCH", `/api/org/users/${encoded(args)}`, { body: { role: args[1] } }),
@@ -121,9 +134,16 @@ export function registerOrganizationCommands(program: Command, deps: AuthCommand
 	);
 	const teams = org.command("teams").description("Manage teams");
 	standard(teams.command("list")).action(run((transport) => transport.get("/api/org/groups")));
-	standard(teams.command("create <name>")).action(
-		run((transport, _opts, args) => transport.post("/api/org/groups", { name: args[0] })),
-	);
+	standard(teams.command("create <name>"))
+		.option("--description <text>", "What the team is for")
+		.action(
+			run((transport, opts, args) =>
+				transport.post("/api/org/groups", {
+					name: args[0],
+					...(opts.description ? { description: opts.description } : {}),
+				}),
+			),
+		);
 	standard(teams.command("show <team>")).action(
 		run((transport, _opts, args) => transport.get(`/api/org/groups/${encoded(args)}`)),
 	);
@@ -149,8 +169,24 @@ export function registerOrganizationCommands(program: Command, deps: AuthCommand
 			transport.request("DELETE", `/api/org/groups/${encoded(args)}/members/${encoded(args, 1)}`),
 		),
 	);
-	standard(org.command("access <user>")).action(
-		run((transport, _opts, args) => transport.get(`/api/org/access/${encoded(args)}`)),
+	const access = standard(
+		org.command("access").description("What a person can reach, and why").argument("[user]", "User ID"),
+	).action(
+		run((transport, _opts, args) => {
+			if (!args[0]) throw new Error("Name a user: signet org access <user>");
+			return transport.get(`/api/org/access/${encoded(args)}`);
+		}),
+	);
+	standard(access.command("explain <user> <agent>").description("Why a person can or cannot use an agent")).action(
+		run((transport, _opts, args) => transport.get(`/api/org/access/${encoded(args)}/agents/${encoded(args, 1)}`)),
+	);
+	standard(access.command("grant <user> <agent>").description("Let a person use a team agent")).action(
+		run((transport, _opts, args) => transport.post(`/api/org/agents/${encoded(args, 1)}/access`, { userId: args[0] })),
+	);
+	standard(access.command("revoke <user> <agent>").description("Stop a person using a team agent")).action(
+		run((transport, _opts, args) =>
+			transport.request("DELETE", `/api/org/agents/${encoded(args, 1)}/access/${encoded(args)}`),
+		),
 	);
 	standard(org.command("jobs [id]")).action(
 		run((transport, _opts, args) => transport.get(`/api/org/jobs${args[0] ? `/${encoded(args)}` : ""}`)),
@@ -166,8 +202,30 @@ export function registerOrganizationCommands(program: Command, deps: AuthCommand
 				return transport.get(`/api/org/audit${query.size ? `?${query}` : ""}`);
 			}),
 		);
-	const agents = org.command("agents").description("Inspect organization agents");
+	const agents = org.command("agents").description("Create and inspect organization agents");
 	standard(agents.command("list")).action(run((transport) => transport.get("/api/agents")));
+	standard(agents.command("show <agent>").description("Who can use an agent, and why")).action(
+		run((transport, _opts, args) => transport.get(`/api/org/agents/${encoded(args)}/access`)),
+	);
+	standard(agents.command("create <name>").description("Create a team agent or a personal agent"))
+		.option("--team <id>", "Existing team that will use the agent")
+		.option("--new-team <name>", "Create this team and give it the agent")
+		.option("--personal", "Create a personal agent for yourself")
+		.action(
+			run((transport, opts, args) => {
+				const team = Array.isArray(opts.team) ? opts.team[0] : opts.team;
+				const choices = [team, opts.newTeam, opts.personal].filter(Boolean).length;
+				if (choices !== 1) throw new Error("Choose one of --team <id>, --new-team <name> or --personal");
+				return transport.post(
+					"/api/agents",
+					opts.personal
+						? { name: args[0], kind: "personal" }
+						: team
+							? { name: args[0], kind: "team", ownerGroupId: team }
+							: { name: args[0], kind: "team", newTeam: { name: opts.newTeam } },
+				);
+			}),
+		);
 	const classification = program.command("classification").description("Manage classifications");
 	const audience = (values: readonly string[] | undefined) =>
 		(values ?? []).map((value) => {

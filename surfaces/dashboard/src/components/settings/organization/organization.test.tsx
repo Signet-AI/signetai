@@ -17,6 +17,7 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 	const dom = new Window({ url: "http://localhost/" });
 	const originalFetch = globalThis.fetch;
 	const posts: FormData[] = [];
+	const writes: { path: string; method: string; body: unknown }[] = [];
 	let createRoot: typeof import("react-dom/client").createRoot;
 	let mounted: { unmount: () => void; element: HTMLElement } | null = null;
 	let restore = () => {};
@@ -30,7 +31,13 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 			const path = String(input);
 			if (path === "/api/auth/whoami") return Response.json({ mode: "local", effectiveAccess: true });
 			if (path === "/api/classifications") return Response.json([]);
+			if (init?.method && init.method !== "GET" && typeof init.body === "string") {
+				writes.push({ path, method: init.method, body: JSON.parse(init.body) });
+				if (path === "/api/agents") return Response.json({ agentId: "agent-new" }, { status: 201 });
+				return Response.json({ ok: true });
+			}
 			if (path.startsWith("/api/agents")) return Response.json({ agents: [] });
+			if (path.startsWith("/api/org/keys")) return Response.json({ keys: [] });
 			if (path.startsWith("/api/sources/import?")) {
 				if (!(init?.body instanceof FormData)) throw new Error("Missing import form");
 				posts.push(init.body);
@@ -108,19 +115,22 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		expect(opened).toEqual(["eng"]);
 	});
 
-	test("team owners can create a team agent while ordinary members cannot", async () => {
+	test("team owners can create a team agent and only administrators rename or delete the team", async () => {
 		const { TeamContent } = await import("./teams");
+		const { ViewProvider } = await import("@/lib/view-context");
 		const group = { id: "eng", name: "Engineering", description: null, managed_by: "signet" as const, members: [] };
 		const view = (canManage: boolean) => (
-			<TeamContent
-				group={group}
-				agents={[]}
-				classifications={[]}
-				canManage={canManage}
-				admin={false}
-				permissions={["remember", "recall"]}
-				refresh={() => {}}
-			/>
+			<ViewProvider>
+				<TeamContent
+					group={group}
+					agents={[]}
+					classifications={[]}
+					canManage={canManage}
+					admin={false}
+					permissions={["remember", "recall"]}
+					refresh={() => {}}
+				/>
+			</ViewProvider>
 		);
 		await render(view(true));
 		expect(button("Create team agent")).toBeDefined();
@@ -130,6 +140,23 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		mounted = null;
 		await render(view(false));
 		expect(button("Create team agent")).toBeUndefined();
+		expect(document.body.querySelector('button[aria-label="More actions for Engineering"]')).toBeNull();
+		await act(async () => mounted?.unmount());
+		mounted = null;
+		await render(
+			<ViewProvider>
+				<TeamContent
+					group={group}
+					agents={[]}
+					classifications={[]}
+					canManage
+					admin
+					permissions={["admin"]}
+					refresh={() => {}}
+				/>
+			</ViewProvider>,
+		);
+		expect(document.body.querySelector('button[aria-label="More actions for Engineering"]')).not.toBeNull();
 	});
 
 	test("people rows use one actions menu and never repeat a matching handle", async () => {
@@ -160,7 +187,7 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		}
 	});
 
-	test("effective access explains every act-as grant in plain language", async () => {
+	test("access explains every agent a person can use in plain language", async () => {
 		const { AccessContent } = await import("./oversight");
 		const element = await render(
 			<AccessContent
@@ -178,7 +205,12 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 					permissions: ["recall"],
 					groups: ["grp_eng"],
 					actAs: [
-						{ agentId: "agent_eng", kind: "team", why: "group membership" },
+						{
+							agentId: "agent_eng",
+							kind: "team",
+							why: "group membership",
+							team: { id: "grp_eng", name: "Engineering" },
+						},
 						{ agentId: "default", kind: "organization", why: "active user" },
 						{ agentId: "personal", kind: "personal", why: "personal owner" },
 						{ agentId: "admin-team", kind: "team", why: "administrator" },
@@ -202,10 +234,11 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		const text = element.textContent ?? "";
 		expect(text).toContain("Engineering assistant");
 		expect(text).toContain("Engineering");
-		expect(text).toContain("Member of team Engineering");
-		expect(text).toContain("Every active user can act as the organization agent");
-		expect(text).toContain("Owns this personal agent");
-		expect(text).toContain("Administrator");
+		expect(text).toContain("Because they are in Engineering");
+		expect(text).toContain("Everyone in the organization can use it");
+		expect(text).toContain("Their personal agent");
+		expect(text).toContain("Because they are an administrator");
+		expect(text).toContain("Can read");
 		expect(text).toContain("No classifications you can see.");
 	});
 
@@ -315,5 +348,143 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		expect(evidence).toContain('"id":"one"');
 		expect(evidence).not.toContain("Never share this");
 		expect(page()).toContain("Evidence copied");
+	});
+
+	const access = (rule: "team" | "everyone", people: number) => ({
+		agent: {
+			id: rule === "team" ? "agent-pay" : "default",
+			name: rule === "team" ? "Payments bot" : "Acme",
+			kind: rule === "team" ? ("team" as const) : ("organization" as const),
+			archivedAt: null,
+			organization: rule === "everyone",
+			ownerUserId: null,
+			ownerName: null,
+			ownerGroupId: rule === "team" ? "grp_platform" : null,
+		},
+		rule,
+		team: rule === "team" ? { id: "grp_platform", name: "Platform", managedBy: "signet" } : null,
+		people: Array.from({ length: people }, (_, index) => ({
+			userId: `usr_${index}`,
+			username: `person${index}`,
+			displayName: index === 0 ? "Bob" : `Person ${index}`,
+			role: index === 0 ? "readonly" : "member",
+			via: rule === "team" ? ("team" as const) : ("organization" as const),
+			...(rule === "team" ? { team: { id: "grp_platform", name: "Platform" }, teamRole: "member" } : {}),
+			permissions: index === 0 ? ["recall"] : ["remember", "recall", "modify", "forget"],
+		})),
+		classifications: [],
+	});
+
+	test("an agent page answers who can use it, how, and through which team", async () => {
+		const { AgentDetailContent } = await import("./agents");
+		const { ViewProvider } = await import("@/lib/view-context");
+		const element = await render(
+			<ViewProvider>
+				<AgentDetailContent
+					access={access("team", 2)}
+					agents={[
+						{
+							id: "agent-ledger",
+							name: "Ledger",
+							kind: "team",
+							ownerUserId: null,
+							ownerGroupId: "grp_platform",
+							archivedAt: null,
+							canActAs: false,
+						},
+					]}
+					groups={[]}
+					refresh={() => {}}
+					onBack={() => {}}
+				/>
+			</ViewProvider>,
+		);
+		const text = element.textContent ?? "";
+		expect(text).toContain("Everyone in Platform can use this agent. Add someone to Platform to give them access.");
+		expect(text).toContain("Who can use it · 2");
+		expect(text).toContain("Can read");
+		expect(text).toContain("Can read and write");
+		expect(text).toContain("Through Platform");
+		expect(text).toContain("Also uses Ledger");
+		expect(text).toContain("Not classified");
+		expect(button("Give access")).toBeDefined();
+		expect([...element.querySelectorAll("button")].filter((item) => item.textContent === "Remove")).toHaveLength(2);
+		await act(async () => mounted?.unmount());
+		mounted = null;
+		const everyone = await render(
+			<ViewProvider>
+				<AgentDetailContent
+					access={access("everyone", 1)}
+					agents={[]}
+					groups={[]}
+					refresh={() => {}}
+					onBack={() => {}}
+				/>
+			</ViewProvider>,
+		);
+		expect(everyone.textContent).toContain("can use this agent. It needs no team.");
+		expect(button("Give access")).toBeUndefined();
+		expect([...everyone.querySelectorAll("button")].some((item) => item.textContent === "Remove")).toBe(false);
+		expect(everyone.querySelector('button[aria-label^="More actions"]')).toBeNull();
+	});
+
+	test("a new team agent can create its team in the same dialog", async () => {
+		const { NewAgentDialog } = await import("./agents");
+		const created: string[] = [];
+		writes.length = 0;
+		await render(<NewAgentDialog open groups={[]} onClose={() => {}} onCreated={(id) => created.push(id)} />);
+		const field = (id: string) => document.body.querySelector<HTMLInputElement>(`#${id}`);
+		expect(field("new-agent-team")?.value).toBe("__new__");
+		const type = async (id: string, value: string) => {
+			const input = field(id);
+			if (!input) throw new Error(`Missing ${id}`);
+			await act(async () => {
+				Reflect.get(Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value") ?? {}, "set")?.call(
+					input,
+					value,
+				);
+				input.dispatchEvent(new dom.Event("input", { bubbles: true }));
+			});
+		};
+		await type("new-agent-name", "Research assistant");
+		expect(button("Create agent")?.disabled).toBe(true);
+		await type("new-agent-team-name", "Research");
+		expect(page()).toContain("needs no team");
+		await act(async () => button("Create agent")?.click());
+		await act(async () => {
+			await Bun.sleep(10);
+		});
+		expect(writes).toEqual([
+			{
+				path: "/api/agents",
+				method: "POST",
+				body: { name: "Research assistant", kind: "team", newTeam: { name: "Research" } },
+			},
+		]);
+		expect(created).toEqual(["agent-new"]);
+	});
+
+	test("people rows open the person when an opener is given", async () => {
+		const { UsersContent } = await import("./people");
+		const opened: string[] = [];
+		const element = await render(
+			<UsersContent
+				users={[
+					{
+						id: "usr_bob",
+						username: "bob",
+						displayName: "Bob",
+						email: null,
+						role: "member",
+						compliance: false,
+						status: "active",
+					},
+				]}
+				refresh={() => {}}
+				onOpen={(id) => opened.push(id)}
+			/>,
+		);
+		await act(async () => element.querySelector<HTMLButtonElement>('button[aria-label="Open Bob"]')?.click());
+		expect(opened).toEqual(["usr_bob"]);
 	});
 }
