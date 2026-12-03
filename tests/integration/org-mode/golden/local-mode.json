@@ -266,6 +266,7 @@
 		"\"name\":\"signet_org_conversion_retry\"",
 		"\"name\":\"signet_org_conversion_status\"",
 		"\"name\":\"signet_org_job\"",
+		"\"name\":\"signet_org_settings\"",
 		"\"name\":\"signet_org_sso_set\"",
 		"\"name\":\"signet_org_upgrade\"",
 		"\"name\":\"signet_org_user_lookup\"",

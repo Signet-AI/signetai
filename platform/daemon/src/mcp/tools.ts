@@ -613,6 +613,34 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 	);
 	registerMcpTool(
 		server,
+		"signet_org_settings",
+		{
+			title: "Organization Settings",
+			description:
+				"Read the organization's name, sign-in policy, session lifetimes and audit retention, or change them. Changing requires an organization admin and is audited; single sign-on is set with signet_org_sso_set.",
+			inputSchema: z.discriminatedUnion("action", [
+				z.object({ action: z.literal("get") }).strict(),
+				z
+					.object({
+						action: z.literal("set"),
+						name: z.string().trim().min(1).max(128).optional(),
+						passwordLogin: z.boolean().optional(),
+						requireSso: z.boolean().optional(),
+						sessionTtlSeconds: z.number().int().min(60).max(31_536_000).optional(),
+						connectorKeyTtlSeconds: z.number().int().min(60).max(31_536_000).optional(),
+						auditRetentionDays: z.number().int().min(1).max(3650).optional(),
+					})
+					.strict(),
+			]),
+		},
+		async (input) => {
+			if (input.action === "get") return organizationResult("/api/org/settings");
+			const { action: _action, ...changes } = input;
+			return organizationResult("/api/org/settings", "PATCH", changes);
+		},
+	);
+	registerMcpTool(
+		server,
 		"signet_org_audit",
 		{
 			title: "Query Organization Audit",
