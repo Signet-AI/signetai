@@ -164,7 +164,7 @@ describe("identity-owned structural people", () => {
 				{ name: "Alex (bob)" },
 			]);
 			const person = db.query("SELECT id FROM entities WHERE agent_id='team' AND person_user_id='alice'").get();
-			db.exec("DELETE FROM group_members WHERE user_id='alice'");
+			db.exec("DELETE FROM group_members WHERE user_id='alice' AND group_id='eng'");
 			expect(db.query("SELECT status FROM entities WHERE agent_id='team' AND person_user_id='alice'").get()).toEqual({
 				status: "archived",
 			});
