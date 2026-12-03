@@ -141,43 +141,46 @@ export function TeamDirectory({
 	groups: readonly OrganizationGroup[];
 	onSelect: (id: string) => void;
 }) {
-	if (groups.length === 0)
-		return (
-			<SettingsGroup>
-				<GroupLabel>No teams yet</GroupLabel>
-				<p className="m-0 settings-row-description">
-					Create a team, add members, then create a team agent. Everyone in a team can use its agents. Your organization
-					administrator can create the team and name its owners; team owners then manage membership and agents. If your
-					organization uses SSO group sync, teams may appear here automatically.
-				</p>
-			</SettingsGroup>
-		);
+	const guide = !groups.some((group) => !group.builtIn) && (
+		<SettingsGroup>
+			<GroupLabel>No teams yet</GroupLabel>
+			<p className="m-0 settings-row-description">
+				Create a team, add members, then create a team agent. Everyone in a team can use its agents. Your organization
+				administrator can create the team and name its owners; team owners then manage membership and agents. If your
+				organization uses SSO group sync, teams may appear here automatically.
+			</p>
+		</SettingsGroup>
+	);
+	if (groups.length === 0) return guide;
 	return (
-		<SettingsRows label="Teams">
-			{groups.map((group) => (
-				<SettingsItem
-					key={group.id}
-					leading={
-						<span className="settings-item-icon">
-							<Department className="size-[18px]" aria-hidden="true" />
-						</span>
-					}
-					title={group.name}
-					meta={group.description ?? undefined}
-					cells={
-						<ItemCell width={190} optional>
-							{group.id === EVERYONE_TEAM_ID
-								? "Every active person"
-								: group.managed_by === "idp"
-									? "Managed by your identity provider"
-									: "Managed in Signet"}
-						</ItemCell>
-					}
-					openLabel={`Open ${group.name}`}
-					onOpen={() => onSelect(group.id)}
-				/>
-			))}
-		</SettingsRows>
+		<>
+			{guide}
+			<SettingsRows label="Teams">
+				{groups.map((group) => (
+					<SettingsItem
+						key={group.id}
+						leading={
+							<span className="settings-item-icon">
+								<Department className="size-[18px]" aria-hidden="true" />
+							</span>
+						}
+						title={group.name}
+						meta={group.description ?? undefined}
+						cells={
+							<ItemCell width={190} optional>
+								{group.id === EVERYONE_TEAM_ID
+									? "Every active person"
+									: group.managed_by === "idp"
+										? "Managed by your identity provider"
+										: "Managed in Signet"}
+							</ItemCell>
+						}
+						openLabel={`Open ${group.name}`}
+						onOpen={() => onSelect(group.id)}
+					/>
+				))}
+			</SettingsRows>
+		</>
 	);
 }
 
