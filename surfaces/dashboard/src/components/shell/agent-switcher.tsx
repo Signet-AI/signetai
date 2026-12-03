@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/select";
 import { Bot } from "@/components/mingcute-icons";
 import { useAgentContext, selectAgent } from "@/lib/agent-context";
+import { isEveryoneAgent } from "@/lib/organization";
 import { useWhoami } from "@/lib/session";
 import { usePanelQuery } from "@/lib/use-panel-query";
 
@@ -80,11 +81,17 @@ export function AgentContextSwitcher() {
 			.filter((agent) => !agent.archivedAt && agent.canActAs)
 			.map((agent) => ({ ...agent, name: contextAgentDisplayName(agent, whoami.organization.name) })) ?? [];
 	const groups = [
-		{ label: "Organization", agents: agents.filter((agent) => agent.kind === "organization") },
+		{
+			label: "Organization",
+			agents: agents.filter((agent) => agent.kind === "organization" || isEveryoneAgent(agent)),
+		},
 		{
 			label: "Teams",
 			agents: agents.filter(
-				(agent) => agent.kind === "team" && whoami.user.groups.some((group) => group.id === agent.ownerGroupId),
+				(agent) =>
+					agent.kind === "team" &&
+					!isEveryoneAgent(agent) &&
+					whoami.user.groups.some((group) => group.id === agent.ownerGroupId),
 			),
 		},
 		{

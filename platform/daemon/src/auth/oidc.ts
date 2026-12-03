@@ -1,4 +1,4 @@
-import { suggestUsername } from "@signet/core";
+import { EVERYONE_GROUP_ID, suggestUsername } from "@signet/core";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { CONVERSION_SETTLED_SQL, requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
@@ -261,7 +261,7 @@ export async function oidcCallback(
 		: [];
 	writes.push(statement("DELETE FROM group_members WHERE user_id = ? AND managed_by = 'idp'", [userId]));
 	for (const [providerGroup, groupId] of Object.entries(config.groupMap ?? {})) {
-		if (!claimGroups.includes(providerGroup)) continue;
+		if (!claimGroups.includes(providerGroup) || groupId === EVERYONE_GROUP_ID) continue;
 		writes.push(
 			statement(
 				"INSERT INTO groups (id,name,managed_by,idp_group,created_at,updated_at) VALUES (?,?,'idp',?,?,?) ON CONFLICT(id) DO UPDATE SET managed_by = 'idp',idp_group = excluded.idp_group,updated_at = excluded.updated_at",

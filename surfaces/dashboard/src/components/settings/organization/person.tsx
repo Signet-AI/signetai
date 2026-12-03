@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
 import { Field, NativeSelect } from "@/components/ui/field";
 import {
+	EVERYONE_TEAM_ID,
 	ORGANIZATION_ROLES,
 	type OrganizationAgent,
 	type OrganizationGroup,
@@ -188,7 +189,8 @@ export function PersonContent({
 							title={team.name}
 							cells={<ItemCell width={110}>{team.role === "owner" ? "Team owner" : "Member"}</ItemCell>}
 							actions={
-								team.managedBy !== "idp" && (
+								team.managedBy !== "idp" &&
+								team.id !== EVERYONE_TEAM_ID && (
 									<Button
 										variant="ghost"
 										size="compact"
@@ -219,7 +221,7 @@ export function PersonContent({
 							key={row.agentId}
 							dense
 							title={agentName(row.agentId)}
-							meta={KIND_LABELS[row.kind] ?? row.kind}
+							meta={row.team?.id === EVERYONE_TEAM_ID ? "Shared with everyone" : (KIND_LABELS[row.kind] ?? row.kind)}
 							cells={
 								<ItemCell width={240} optional>
 									{actAsReason(row, organizationName)}
@@ -270,7 +272,9 @@ export function PersonContent({
 			<AddToTeamDialog
 				open={addingTeam}
 				name={person.displayName}
-				groups={groups.filter((group) => group.managed_by !== "idp" && !teams.some((team) => team.id === group.id))}
+				groups={groups.filter(
+					(group) => group.managed_by !== "idp" && !group.builtIn && !teams.some((team) => team.id === group.id),
+				)}
 				agents={agents}
 				busy={busy}
 				onClose={() => setAddingTeam(false)}

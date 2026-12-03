@@ -24,6 +24,8 @@ import { getJSONResult } from "@/lib/api";
 import { getDesktopBridge } from "@/lib/desktop";
 import { refreshSession, useCan, useSession, useWhoami } from "@/lib/session";
 import { usePanelQuery } from "@/lib/use-panel-query";
+import { isEveryoneAgent } from "@/lib/organization";
+import { useOrganizationAgents } from "@/components/shell/attribution";
 import { CommandBlock, SecretReveal, sendJSON, QueryPanel } from "./shared";
 
 interface KeyRecord {
@@ -198,10 +200,15 @@ export function DevicesSection({ title, description }: { readonly title: string;
 	const sessions = usePanelQuery<{ sessions: readonly SessionRecord[] }>("/api/auth/sessions");
 	const [connect, setConnect] = useState(false);
 	const [confirm, setConfirm] = useState<{ path: string; name: string; refresh: () => void } | null>(null);
+	const [agentId, setAgentId] = useState("");
+	const sharedAgents = (useOrganizationAgents() ?? []).filter(
+		(agent) => agent.canActAs && !agent.archivedAt && agent.kind === "team",
+	);
 	const solo = whoami?.organization.solo === true;
+	const connectCommand = `signet connect <harness>${agentId ? ` --agent ${agentId}` : ""}`;
 	const commands = solo
-		? `signet setup --join ${location.origin}\nsignet connect <harness>`
-		: `signet login --url ${location.origin}\nsignet connect <harness>`;
+		? `signet setup --join ${location.origin}\n${connectCommand}`
+		: `signet login --url ${location.origin}\n${connectCommand}`;
 	return (
 		<>
 			<SettingsHeader
@@ -295,6 +302,22 @@ export function DevicesSection({ title, description }: { readonly title: string;
 						? "Run these on the other device. It signs in as you after you approve it here or with your password."
 						: "Run these on the other device. Signet opens a browser there so you can approve it."}
 				</p>
+				{sharedAgents.length > 0 && (
+					<Field
+						label="Agent"
+						htmlFor="connect-agent"
+						hint="The harness reads and writes through this agent. Run the command again to change it."
+					>
+						<NativeSelect id="connect-agent" value={agentId} onChange={(event) => setAgentId(event.target.value)}>
+							<option value="">Your default agent</option>
+							{sharedAgents.map((agent) => (
+								<option key={agent.id} value={agent.id}>
+									{isEveryoneAgent(agent) ? `${agent.name} · Everyone` : `${agent.name} · Team`}
+								</option>
+							))}
+						</NativeSelect>
+					</Field>
+				)}
 				<CommandBlock command={commands} label="Commands" />
 				<p className="m-0 settings-row-description">
 					Each harness gets its own connector key. It appears here once the device signs in.

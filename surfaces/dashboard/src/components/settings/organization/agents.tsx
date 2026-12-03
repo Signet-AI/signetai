@@ -28,6 +28,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Field, Input, NativeSelect, SearchField } from "@/components/ui/field";
 import {
+	EVERYONE_TEAM_ID,
+	isEveryoneAgent,
 	type OrganizationAgent,
 	type OrganizationGroup,
 	type OrganizationKey,
@@ -93,6 +95,15 @@ export function AgentsPage({ title, description }: { readonly title: string; rea
 	);
 }
 
+function pinRank(agent: OrganizationAgent, organizationAgentId: string | null): number {
+	if (agent.id === organizationAgentId) return 0;
+	return isEveryoneAgent(agent) ? 1 : 2;
+}
+
+function kindLabel(agent: Pick<OrganizationAgent, "kind" | "ownerGroupId">): string {
+	return isEveryoneAgent(agent) ? "Shared with everyone" : KIND_LABELS[agent.kind];
+}
+
 export function whoCanUse(
 	agent: OrganizationAgent,
 	organizationAgentId: string | null,
@@ -105,6 +116,7 @@ export function whoCanUse(
 		return agent.id === organizationAgentId ? `Everyone in ${organizationName}` : "Administrators only";
 	if (agent.kind === "personal")
 		return `Only ${users.find((user) => user.id === agent.ownerUserId)?.displayName ?? "its owner"}`;
+	if (isEveryoneAgent(agent)) return `Everyone in ${organizationName}`;
 	if (agent.kind === "team") {
 		const team = groups.find((group) => group.id === agent.ownerGroupId);
 		return team ? `Everyone in ${team.name}` : "Nobody · no team";
@@ -141,7 +153,7 @@ export function AgentsContent({
 				(!kind || agent.kind === kind) &&
 				`${agentDisplayName(agent, organizationAgentId)} ${agent.name} ${agent.id}`.toLowerCase().includes(needle),
 		)
-		.sort((left, right) => Number(right.id === organizationAgentId) - Number(left.id === organizationAgentId));
+		.sort((left, right) => pinRank(left, organizationAgentId) - pinRank(right, organizationAgentId));
 	return (
 		<>
 			<SettingsToolbar
@@ -179,7 +191,7 @@ export function AgentsContent({
 									</span>
 								}
 								title={name}
-								meta={`${KIND_LABELS[agent.kind]}${agent.archivedAt ? " · archived" : ""}`}
+								meta={`${kindLabel(agent)}${agent.archivedAt ? " · archived" : ""}`}
 								cells={
 									<ItemCell width={210} optional>
 										{whoCanUse(agent, organizationAgentId, organizationName, users, groups)}
@@ -214,23 +226,28 @@ export function NewAgentDialog({
 	onClose,
 	onCreated,
 	initialTeam = "",
+	admin,
 }: {
 	readonly open: boolean;
 	readonly groups: readonly OrganizationGroup[];
 	readonly onClose: () => void;
 	readonly onCreated: (agentId: string) => void;
 	readonly initialTeam?: string;
+	readonly admin?: boolean;
 }) {
 	const whoami = useWhoami();
 	const organizationName = whoami?.organization.name ?? "the organization";
-	const editable = groups.filter((group) => group.managed_by !== "idp");
+	const forEveryone = admin ?? whoami?.user.role === "admin";
+	const editable = groups.filter((group) => group.managed_by !== "idp" && !group.builtIn);
 	const [name, setName] = useState("");
-	const [audience, setAudience] = useState<"team" | "personal">("team");
+	const [audience, setAudience] = useState<"everyone" | "team" | "personal">(
+		forEveryone && !initialTeam ? "everyone" : "team",
+	);
 	const [team, setTeam] = useState(initialTeam || (editable[0]?.id ?? NEW_TEAM));
 	const [teamName, setTeamName] = useState("");
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-	const ready = name.trim() && (audience === "personal" || team !== NEW_TEAM || teamName.trim());
+	const ready = name.trim() && (audience !== "team" || team !== NEW_TEAM || teamName.trim());
 	const close = () => {
 		setName("");
 		setTeamName("");
@@ -245,9 +262,11 @@ export function NewAgentDialog({
 			"POST",
 			audience === "personal"
 				? { name: name.trim(), kind: "personal" }
-				: team === NEW_TEAM
-					? { name: name.trim(), kind: "team", newTeam: { name: teamName.trim() } }
-					: { name: name.trim(), kind: "team", ownerGroupId: team },
+				: audience === "everyone"
+					? { name: name.trim(), kind: "team", ownerGroupId: EVERYONE_TEAM_ID }
+					: team === NEW_TEAM
+						? { name: name.trim(), kind: "team", newTeam: { name: teamName.trim() } }
+						: { name: name.trim(), kind: "team", ownerGroupId: team },
 		);
 		setBusy(false);
 		setError(result.error);
@@ -273,16 +292,23 @@ export function NewAgentDialog({
 				label="Who will use it"
 				htmlFor="new-agent-audience"
 				hint={
-					audience === "team"
-						? "Everyone in the team can read and write through it."
-						: "Only you can use a personal agent. You can move it to a team later."
+					audience === "everyone"
+						? `Every active person in ${organizationName} can read and write through it, including people who join later.`
+						: audience === "team"
+							? "Everyone in the team can read and write through it."
+							: "Only you can use a personal agent. You can move it to a team later."
 				}
 			>
 				<NativeSelect
 					id="new-agent-audience"
 					value={audience}
-					onChange={(event) => setAudience(event.target.value === "personal" ? "personal" : "team")}
+					onChange={(event) =>
+						setAudience(
+							event.target.value === "personal" ? "personal" : event.target.value === "everyone" ? "everyone" : "team",
+						)
+					}
 				>
+					{forEveryone && <option value="everyone">Everyone in {organizationName}</option>}
 					<option value="team">A team</option>
 					<option value="personal">Only me</option>
 				</NativeSelect>
@@ -304,9 +330,6 @@ export function NewAgentDialog({
 					<Input id="new-agent-team-name" value={teamName} onChange={(event) => setTeamName(event.target.value)} />
 				</Field>
 			)}
-			<p className="m-0 settings-row-description">
-				Everyone in {organizationName} already shares the organization agent. It needs no team.
-			</p>
 			<ErrorLine error={error} />
 		</FormDialog>
 	);
@@ -373,7 +396,11 @@ export function AgentDetailContent({
 	const [archiving, setArchiving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-	const teamEditable = access.rule === "team" && access.team !== null && access.team.managedBy !== "idp";
+	const teamEditable =
+		access.rule === "team" &&
+		access.team !== null &&
+		access.team.managedBy !== "idp" &&
+		access.team.id !== EVERYONE_TEAM_ID;
 	const siblings = agents.filter(
 		(item) =>
 			item.ownerGroupId === agent.ownerGroupId && item.id !== agent.id && item.kind === "team" && !item.archivedAt,
@@ -394,7 +421,7 @@ export function AgentDetailContent({
 		<>
 			<SettingsHeader
 				title={name}
-				description={`${KIND_LABELS[agent.kind]}${access.team ? ` · ${access.team.name}` : agent.ownerName ? ` · ${agent.ownerName}` : ""}${agent.archivedAt ? " · archived" : ""}`}
+				description={`${isEveryoneAgent(agent) ? kindLabel(agent) : `${KIND_LABELS[agent.kind]}${access.team ? ` · ${access.team.name}` : agent.ownerName ? ` · ${agent.ownerName}` : ""}`}${agent.archivedAt ? " · archived" : ""}`}
 				action={
 					<div className="flex gap-2">
 						{teamEditable && !agent.archivedAt && (

@@ -190,6 +190,10 @@ replacement could not be installed.
 
 Connect, install, rotate, and disconnect accept `--url`, `--agent`, `--profile`
 (for Hermes), and `--json`. `--agent-id` is a compatibility spelling of `--agent`.
+Against an organization, `--agent` takes an agent ID or the name of an agent you
+can use, such as an agent for everyone; without it the key uses your default
+agent. When several usable agents share the name, connect lists their IDs and
+changes nothing.
 When automation supplies a credential, use `--api-key-stdin` with piped input,
 never an argv key. Team provisioning still requires a user session, not a
 connector key.

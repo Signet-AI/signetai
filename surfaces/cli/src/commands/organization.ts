@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { EVERYONE_GROUP_ID } from "@signet/core";
 import { attributeResults, printResultAttribution, resultField } from "../lib/result-attribution.js";
 import { SignetError, SignetNetworkError, SignetTimeoutError } from "../../../../libs/sdk/src/index.js";
 import { Command } from "commander";
@@ -25,6 +26,7 @@ interface Options {
 	audience?: string[];
 	newTeam?: string;
 	personal?: boolean;
+	everyone?: boolean;
 	description?: string;
 	export?: boolean;
 	user?: string;
@@ -354,15 +356,21 @@ export function registerOrganizationCommands(program: Command, deps: Organizatio
 	standard(agents.command("show <agent>").description("Who can use an agent, and why")).action(
 		run((transport, _opts, args) => transport.get(`/api/org/agents/${encoded(args)}/access`)),
 	);
-	standard(agents.command("create <name>").description("Create a team agent or a personal agent"))
+	standard(agents.command("create <name>").description("Create an agent for everyone, a team, or yourself"))
+		.option("--everyone", "Every active person in the organization will use the agent")
 		.option("--team <id>", "Existing team that will use the agent")
 		.option("--new-team <name>", "Create this team and give it the agent")
 		.option("--personal", "Create a personal agent for yourself")
 		.action(
 			run((transport, opts, args) => {
-				const team = Array.isArray(opts.team) ? opts.team[0] : opts.team;
-				const choices = [team, opts.newTeam, opts.personal].filter(Boolean).length;
-				if (choices !== 1) throw new Error("Choose one of --team <id>, --new-team <name> or --personal");
+				const team = opts.everyone ? EVERYONE_GROUP_ID : Array.isArray(opts.team) ? opts.team[0] : opts.team;
+				const choices = [
+					opts.everyone,
+					Array.isArray(opts.team) ? opts.team[0] : opts.team,
+					opts.newTeam,
+					opts.personal,
+				].filter(Boolean).length;
+				if (choices !== 1) throw new Error("Choose one of --everyone, --team <id>, --new-team <name> or --personal");
 				return transport.post(
 					"/api/agents",
 					opts.personal

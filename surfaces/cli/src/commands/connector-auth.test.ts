@@ -67,6 +67,79 @@ test("connect provisions a session-bound key without putting it in installer env
 	}
 });
 
+async function connectWithAgents(agentArg: string, agents: readonly Record<string, unknown>[]) {
+	const home = await mkdtemp(join(tmpdir(), "signet-connect-pick-"));
+	homes.push(home);
+	const secret = `sig_sk_${crypto.randomUUID()}`;
+	const requested: unknown[] = [];
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch(request) {
+			const path = new URL(request.url).pathname;
+			if (path === "/api/agents") return Response.json({ agents });
+			if (!path.startsWith("/api/auth/")) return Response.json({});
+			if (request.method === "GET" && request.headers.get("authorization") === `Bearer ${secret}`)
+				return Response.json({ mode: "team", credential: { kind: "api_key" } });
+			if (request.method === "GET")
+				return Response.json({ mode: "team", credential: { kind: "session", deviceId: "device" } });
+			const body = (await request.json()) as { agentId?: string };
+			requested.push(body.agentId);
+			return Response.json(
+				{ key: { id: "key-id", agentId: body.agentId, deviceId: "device", expiresAt: "2030-01-01" }, secret },
+				{ status: 201 },
+			);
+		},
+	});
+	const env = { HOME: home };
+	const keyring = {
+		get: async () => ({ state: "unsupported" as const }),
+		set: async () => ({ state: "unsupported" as const }),
+	};
+	await new LoginStore(server.url.origin, { env, keyring }).save({
+		accessToken: "user-session",
+		refreshToken: "refresh",
+		accessExpiresAt: new Date(Date.now() + 60000).toISOString(),
+		refreshExpiresAt: new Date(Date.now() + 120000).toISOString(),
+	});
+	const errors: string[] = [];
+	const write = process.stderr.write;
+	const exitCode = process.exitCode;
+	process.stderr.write = (chunk: string | Uint8Array) => {
+		errors.push(String(chunk));
+		return true;
+	};
+	try {
+		const program = new Command();
+		registerConnectorCommands(program, { agentsDir: home, env, keyring });
+		await program.parseAsync(["connect", "codex", "--url", server.url.origin, "--agent", agentArg], { from: "user" });
+		return { requested, errors: errors.join(""), entry: (await new ConnectorRegistry({ env }).read()).codex };
+	} finally {
+		process.stderr.write = write;
+		process.exitCode = exitCode;
+		server.stop(true);
+	}
+}
+
+test("connect binds a harness to a shared agent chosen by name or ID", async () => {
+	const agents = [
+		{ id: "personal-bob", name: "Bob", canActAs: true, usedBy: "owner" },
+		{ id: "agent-support", name: "Support bot", canActAs: true, usedBy: "everyone" },
+		{ id: "agent-docs", name: "Docs bot", canActAs: true, usedBy: "everyone" },
+		{ id: "agent-eng", name: "Docs bot", canActAs: true, usedBy: "team" },
+	];
+	const byName = await connectWithAgents("Support bot", agents);
+	expect(byName.requested).toEqual(["agent-support"]);
+	expect(byName.entry?.agentId).toBe("agent-support");
+	const byId = await connectWithAgents("agent-docs", agents);
+	expect(byId.requested).toEqual(["agent-docs"]);
+	const ambiguous = await connectWithAgents("Docs bot", agents);
+	expect(ambiguous.requested).toEqual([]);
+	expect(ambiguous.errors).toContain("agent-docs (everyone)");
+	expect(ambiguous.errors).toContain("agent-eng (team)");
+	expect(ambiguous.entry).toBeUndefined();
+});
+
 async function lifecycleFixture(mode: "local" | "team" = "team") {
 	const home = await mkdtemp(join(tmpdir(), "signet-connector-lifecycle-"));
 	homes.push(home);

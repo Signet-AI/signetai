@@ -206,10 +206,11 @@ export async function installConnector(
 			},
 		};
 	} else if (provision) {
+		const requested = options.agent ?? options.agentId;
 		issued = await transport.post<IssuedKey>("/api/auth/connector-keys", {
 			harness,
 			deviceId: identity.credential?.deviceId,
-			...((options.agent ?? options.agentId) ? { agentId: options.agent ?? options.agentId } : {}),
+			...(requested ? { agentId: await usableAgentId(transport, requested) } : {}),
 		});
 	}
 	const keyFile = issued ? connectorKeyFilePath(target.origin, registryKey, deps) : undefined;
@@ -361,11 +362,29 @@ async function disconnect(raw: string, options: ConnectorInstallOptions, deps: C
 		}),
 	);
 }
+interface UsableAgent {
+	readonly id: string;
+	readonly name: string;
+	readonly canActAs: boolean;
+	readonly usedBy?: string;
+}
+function agentChoice(agent: UsableAgent): string {
+	const who = agent.usedBy === "everyone" ? "everyone" : agent.usedBy === "owner" ? "personal" : agent.usedBy;
+	return who ? `${agent.id} (${who})` : agent.id;
+}
+async function usableAgentId(transport: NodeTransport, requested: string): Promise<string> {
+	const agents = (await transport.get<{ agents?: readonly UsableAgent[] }>("/api/agents")).agents ?? [];
+	if (agents.some((agent) => agent.id === requested)) return requested;
+	const named = agents.filter((agent) => agent.canActAs && agent.name === requested);
+	if (named.length > 1)
+		throw new Error(`Several agents are named ${requested}. Pass one ID: ${named.map(agentChoice).join(", ")}`);
+	return named[0]?.id ?? requested;
+}
 function addOptions(command: Command): Command {
 	return command
 		.option("--url <url>", "Signet instance URL")
 		.option("--api-key-stdin", "Read a key from stdin, never argv")
-		.option("--agent <id>", "Connector agent")
+		.option("--agent <id-or-name>", "Agent this harness uses (default: your own agent; see signet agent list)")
 		.option("--agent-id <id>", "Connector agent")
 		.option("--path <path>", "Signet workspace path")
 		.option("--profile <name>", "Hermes profile")

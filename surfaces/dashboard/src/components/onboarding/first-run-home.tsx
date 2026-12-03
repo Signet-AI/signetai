@@ -58,7 +58,7 @@ export function useOrganizationSetupChecklist(whoami: Whoami | null): SetupCheck
 			id: "teams",
 			title: "Create teams",
 			summary: "Group people and share team agents.",
-			done: known(groups, (data) => data.groups.length > 0),
+			done: known(groups, (data) => data.groups.some((group) => !group.builtIn)),
 			onOpen: open("teams"),
 		},
 		{

@@ -1,3 +1,4 @@
+import { EVERYONE_GROUP_ID } from "@signet/core";
 import { z } from "zod";
 const text = z.string().trim().min(1).max(128);
 export const oidcSchema = z
@@ -10,7 +11,12 @@ export const oidcSchema = z
 		clientSecretRef: text.optional(),
 		scopes: z.array(text).max(20).optional(),
 		groupClaim: text.optional(),
-		groupMap: z.record(z.string(), text).optional(),
+		groupMap: z
+			.record(z.string(), text)
+			.refine((map) => !Object.values(map).includes(EVERYONE_GROUP_ID), {
+				message: "Everyone is maintained by Signet and cannot be mapped to a provider group",
+			})
+			.optional(),
 		allowedDomains: z.array(text).max(100).default([]),
 	})
 	.strict();

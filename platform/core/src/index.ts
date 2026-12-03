@@ -545,6 +545,7 @@ export type {
 	ExportImportResult,
 } from "./export";
 export { runMigrations, hasPendingMigrations, MIGRATIONS, LATEST_SCHEMA_VERSION } from "./migrations/index";
+export { EVERYONE_GROUP_ID } from "./migrations/195-everyone-team";
 export type { MigrationDb, Migration, MigrationProgress } from "./migrations/index";
 export {
 	IDENTITY_FILES,

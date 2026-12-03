@@ -132,7 +132,7 @@ test("an administrator creates a team agent and its new team in one step, even a
 	);
 	expect(denied.status).toBe(403);
 	const groups = await (await call("/api/org/groups")).json();
-	expect(groups.groups.map((group: { name: string }) => group.name)).toEqual(["Research"]);
+	expect(groups.groups.map((group: { name: string }) => group.name)).toEqual(["Everyone", "Research"]);
 });
 
 test("agent access lists who can use an agent and why", async () => {
@@ -217,7 +217,10 @@ test("explain says in plain words why a person can or cannot use an agent", asyn
 	expect(notOwner).toMatchObject({ allowed: false, reason: "not_owner" });
 	expect(notOwner.summary).toBe(`carol cannot use bob. It is bob's personal agent, and only its owner can use it.`);
 	const effective = await (await call(`/api/org/access/${bob.userId}`)).json();
-	expect(effective.teams).toEqual([{ id: payments.groupId, name: "Platform", role: "member", managedBy: "signet" }]);
+	expect(effective.teams).toEqual([
+		{ id: "everyone", name: "Everyone", role: "member", managedBy: "signet" },
+		{ id: payments.groupId, name: "Platform", role: "member", managedBy: "signet" },
+	]);
 	expect(effective.actAs.find((row: { agentId: string }) => row.agentId === payments.agentId)).toMatchObject({
 		why: "group membership",
 		team: { id: payments.groupId, name: "Platform" },
@@ -414,4 +417,84 @@ test("agents a person can use leave out agents classified outside that person's 
 	expect(await canActAs(bob.token, legalId)).toBe(false);
 	const explained = await (await call(`/api/org/access/${bob.userId}/agents/${legalId}`)).json();
 	expect(explained).toMatchObject({ allowed: false, reason: "classified" });
+});
+
+test("everyone agents are team agents of the built-in Everyone team that every active person reaches", async () => {
+	const root = await claim();
+	const groups = await (await call("/api/org/groups")).json();
+	expect(groups.groups).toContainEqual(
+		expect.objectContaining({ id: "everyone", name: "Everyone", builtIn: "everyone" }),
+	);
+	const support = await call("/api/agents", "POST", { name: "Support bot", kind: "team", ownerGroupId: "everyone" });
+	expect(support.status).toBe(201);
+	const docs = await call("/api/agents", "POST", { name: "Docs bot", kind: "team", ownerGroupId: "everyone" });
+	expect(docs.status).toBe(201);
+	const supportId = ((await support.json()) as { agentId: string }).agentId;
+	const docsId = ((await docs.json()) as { agentId: string }).agentId;
+	const bob = await person("bob");
+	expect(await canActAs(bob.token, supportId)).toBe(true);
+	expect(await canActAs(bob.token, docsId)).toBe(true);
+	expect(await canActAs(bob.token, root.organizationAgentId)).toBe(true);
+	expect(bob.agentId).not.toBe(supportId);
+	const everyone = await (await call("/api/org/groups/everyone")).json();
+	expect(everyone.members.map((m: { id: string }) => m.id).sort()).toEqual([root.userId, bob.userId].sort());
+	const explained = await (await call(`/api/org/access/${bob.userId}/agents/${supportId}`)).json();
+	expect(explained).toMatchObject({ allowed: true, reason: "team_member", team: { id: "everyone", name: "Everyone" } });
+	const access = await (await call(`/api/org/agents/${supportId}/access`)).json();
+	expect(access).toMatchObject({ rule: "team", team: { id: "everyone", name: "Everyone" } });
+	expect(access.people.map((row: { userId: string }) => row.userId).sort()).toEqual([root.userId, bob.userId].sort());
+	const denied = await call(
+		"/api/agents",
+		"POST",
+		{ name: "Member bot", kind: "team", ownerGroupId: "everyone" },
+		bob.token,
+	);
+	expect(denied.status).toBe(403);
+	for (const [path, method, body] of [
+		["/api/org/groups/everyone", "PATCH", { name: "All" }],
+		["/api/org/groups/everyone", "DELETE", undefined],
+		[`/api/org/groups/everyone/members/${bob.userId}`, "DELETE", undefined],
+		[`/api/org/groups/everyone/members/${bob.userId}`, "PUT", { role: "owner" }],
+	] as const) {
+		const refused = await call(path, method, body);
+		expect(refused.status).toBe(409);
+		expect(await refused.json()).toMatchObject({ reason: "everyone_team" });
+	}
+	for (const [method, path] of [
+		["POST", `/api/org/agents/${supportId}/access`],
+		["DELETE", `/api/org/agents/${supportId}/access/${bob.userId}`],
+	] as const) {
+		const refused = await call(path, method, method === "POST" ? { userId: bob.userId } : undefined);
+		expect(refused.status).toBe(409);
+		expect(await refused.json()).toMatchObject({ reason: "everyone_has_access" });
+	}
+	for (const [path, method, body] of [
+		["/api/org/groups", "POST", { name: "everyone" }],
+		["/api/agents", "POST", { name: "X", kind: "team", newTeam: { name: "Everyone" } }],
+	] as const) {
+		const reserved = await call(path, method, body);
+		expect(reserved.status).toBe(409);
+		expect(await reserved.json()).toMatchObject({ reason: "everyone_team" });
+	}
+	expect((await call(`/api/org/users/${bob.userId}/deactivate`, "POST", { mode: "keep", dryRun: false })).ok).toBe(
+		true,
+	);
+	const gone = await (await call(`/api/org/access/${bob.userId}/agents/${supportId}`)).json();
+	expect(gone).toMatchObject({ allowed: false, reason: "deactivated" });
+	const after = await (await call("/api/org/groups/everyone")).json();
+	expect(after.members.map((m: { id: string }) => m.id)).toEqual([root.userId]);
+	expect((await call(`/api/org/users/${bob.userId}/reactivate`, "POST")).status).toBe(200);
+	const back = await (await call("/api/org/groups/everyone")).json();
+	expect(back.members.map((m: { id: string }) => m.id).sort()).toEqual([root.userId, bob.userId].sort());
+	const agents = await (await call("/api/agents")).json();
+	expect(agents.agents.find((agent: { id: string }) => agent.id === root.organizationAgentId)).toMatchObject({
+		kind: "organization",
+		ownerGroupId: null,
+		usedBy: "everyone",
+	});
+	expect(agents.agents.find((agent: { id: string }) => agent.id === supportId)).toMatchObject({
+		kind: "team",
+		ownerGroupId: "everyone",
+		usedBy: "everyone",
+	});
 });

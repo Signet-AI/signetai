@@ -37,6 +37,7 @@ if (!process.env.SIGNET_FIRST_RUN_HOME_CHILD) {
 	let home: typeof import("@/components/home/setup-checklist");
 	let ViewProvider: typeof import("@/lib/view-context").ViewProvider;
 	let connectorUsed = false;
+	let onlyEveryone = false;
 	const requests: string[] = [];
 	beforeAll(async () => {
 		Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
@@ -60,7 +61,13 @@ if (!process.env.SIGNET_FIRST_RUN_HOME_CHILD) {
 				});
 			if (path === "/api/org/invites") return Response.json({ invites: [] });
 			if (path === "/api/org/settings") return Response.json({ name: "Acme", oidc: null });
-			if (path === "/api/org/groups") return Response.json({ groups: [{ id: "eng", name: "Engineering" }] });
+			if (path === "/api/org/groups")
+				return Response.json({
+					groups: [
+						{ id: "everyone", name: "Everyone", builtIn: "everyone" },
+						...(onlyEveryone ? [] : [{ id: "eng", name: "Engineering" }]),
+					],
+				});
 			if (path === "/api/sources") return Response.json({ sources: [] });
 			if (path === "/api/auth/connector-keys")
 				return Response.json({
@@ -73,6 +80,7 @@ if (!process.env.SIGNET_FIRST_RUN_HOME_CHILD) {
 		localStorage.clear();
 		requests.length = 0;
 		connectorUsed = false;
+		onlyEveryone = false;
 		history.replaceState(null, "", "/");
 	});
 	afterAll(() => {
@@ -113,6 +121,18 @@ if (!process.env.SIGNET_FIRST_RUN_HOME_CHILD) {
 			expect(location.hash).toBe("#settings/security");
 			await act(async () => items[1]?.querySelector("button")?.click());
 			expect(location.hash).toBe("#settings/inference");
+		} finally {
+			await act(async () => root.unmount());
+			element.remove();
+		}
+	});
+	test("the built-in Everyone team does not count as creating teams", async () => {
+		onlyEveryone = true;
+		const { element, root } = await render(<Checklist whoami={admin} />);
+		try {
+			const items = [...element.querySelectorAll("li")];
+			const teams = items.find((item) => item.querySelector("p")?.textContent === "Create teams");
+			expect(teams?.dataset.done).toBe("false");
 		} finally {
 			await act(async () => root.unmount());
 			element.remove();
