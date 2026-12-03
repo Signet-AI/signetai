@@ -1,14 +1,12 @@
 import { stripInternalMemoryContext } from "@signet/core";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { getDbAccessor } from "./db-accessor";
-import {
-	enqueueTranscriptCaptureJob,
-	nudgeTranscriptCaptureWorker,
-	scheduleLiveSessionIndex,
-} from "./transcript-capture-worker";
+import { dbOwnerRecordLiveTurn, getDbOwnerForAccessor } from "./db-owner-runtime";
+import { nudgeTranscriptCaptureWorker, scheduleLiveSessionIndex } from "./transcript-capture-worker";
 import {
 	captureTranscriptOwned,
 	TranscriptCaptureDeferredError,
+	TranscriptCaptureQueuedError,
 	type TranscriptCaptureInput,
 } from "./session-transcript-lifecycle";
 import type { WriteAuthor } from "./auth/audit-owner";
@@ -72,26 +70,36 @@ export async function enqueueLivePromptCapture(params: {
 	readonly project: string | null;
 	readonly userMessage: string;
 	readonly lastAssistantMessage?: string;
-}): Promise<string | null> {
+}): Promise<{ readonly id: string; readonly captured: "pending" | "dropped" } | null> {
 	const turns = [
 		...(params.lastAssistantMessage
 			? [{ role: "assistant" as const, content: stripInternalMemoryContext(params.lastAssistantMessage) }]
 			: []),
 		{ role: "user" as const, content: stripInternalMemoryContext(params.userMessage) },
 	];
-	return enqueueTranscriptCaptureJob(getDbAccessor(), {
+	const captureId = randomUUID();
+	const transcript = formatLivePromptTranscript(params.userMessage, params.lastAssistantMessage);
+	const at = new Date().toISOString();
+	const intent = {
+		id: `tcj_${captureId.replaceAll("-", "")}`,
 		agentId: params.agentId,
 		harness: params.harness,
 		sessionKey: params.sessionKey,
-		sessionId: params.sessionKey,
 		project: params.project,
-		basePath: params.basePath,
-		transcript: formatLivePromptTranscript(params.userMessage, params.lastAssistantMessage),
+		sourceIdentity: `live-turns:${captureId}`,
+		sourceSha256: createHash("sha256").update(transcript).digest("hex"),
+		transcript,
 		rawTranscript: JSON.stringify({ schema: "signet.live-turns.v1", author: params.author, turns }),
-		capturedAt: new Date().toISOString(),
-		endedAt: null,
-		liveCaptureId: randomUUID(),
-	});
+		capturedAt: at,
+	};
+	const recorded = await dbOwnerRecordLiveTurn(
+		await getDbOwnerForAccessor(getDbAccessor()),
+		{ action: "record-turn", at, intent, inline: false, admit: true },
+		{ operation: "transcript-capture.record-turn", deadlineMs: 2_000 },
+	);
+	if (recorded === "rejected") return null;
+	nudgeTranscriptCaptureWorker(getDbAccessor());
+	return { id: intent.id, captured: recorded === "dropped" ? "dropped" : "pending" };
 }
 
 export async function appendCanonicalLiveTranscriptTurns(params: {
@@ -133,7 +141,8 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 	readonly project?: string | null;
 	readonly message: string;
 	readonly author?: WriteAuthor;
-}): Promise<boolean | "pending"> {
+	readonly queue?: boolean;
+}): Promise<boolean | "pending" | "dropped"> {
 	const capturedAt = new Date().toISOString();
 	await ensureCanonicalTranscriptHistory(params.basePath, params.agentId);
 	const appended = await captureTranscriptOwned({
@@ -147,11 +156,19 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 			capturedAt,
 			sourceFormat: "live",
 			projection: params.author
-				? { author: params.author, transcript: formatLiveAssistantTranscript(params.message) }
+				? {
+						author: params.author,
+						transcript: formatLiveAssistantTranscript(params.message),
+						...(params.queue ? { queue: true } : {}),
+					}
 				: undefined,
 			turns: [{ role: "assistant", content: stripInternalMemoryContext(params.message) }],
 		},
 	}).catch((error: unknown) => {
+		if (error instanceof TranscriptCaptureQueuedError) {
+			nudgeTranscriptCaptureWorker(getDbAccessor());
+			return error.captured;
+		}
 		if (!(error instanceof TranscriptCaptureDeferredError)) throw error;
 		nudgeTranscriptCaptureWorker(getDbAccessor());
 		return "pending" as const;

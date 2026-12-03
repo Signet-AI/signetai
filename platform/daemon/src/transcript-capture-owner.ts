@@ -54,12 +54,12 @@ const scalarString = (value: unknown): string | null =>
 function inlineBytes(transcript: string, raw: string | null): number {
 	return Buffer.byteLength(transcript) + Buffer.byteLength(raw ?? "");
 }
-function existingInlineBytes(db: WriteDb, excludeId: string | null): number {
+function existingInlineBytes(db: WriteDb, agentId: string, excludeId: string | null): number {
 	return (
 		prepareTypedStatement<{ bytes: number }>(
 			db,
-			`SELECT COALESCE(SUM(length(CAST(transcript AS BLOB)) + length(CAST(COALESCE(raw_transcript, '') AS BLOB))), 0) AS bytes FROM transcript_capture_jobs WHERE (? IS NULL OR id <> ?)`,
-		).get(excludeId, excludeId)?.bytes ?? 0
+			`SELECT COALESCE(SUM(length(CAST(transcript AS BLOB)) + length(CAST(COALESCE(raw_transcript, '') AS BLOB))), 0) AS bytes FROM transcript_capture_jobs WHERE agent_id = ? AND (? IS NULL OR id <> ?)`,
+		).get(agentId, excludeId, excludeId)?.bytes ?? 0
 	);
 }
 export class TranscriptCaptureBacklogFullError extends Error {
@@ -73,10 +73,6 @@ export class TranscriptCaptureBacklogFullError extends Error {
 function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 	const { input, source, stored, sourceIdentity, sourceSha256, id, createdAt, maxAttempts } = prepared;
 	const rawTranscript = input.rawTranscript ?? null;
-	if (input.liveCaptureId) {
-		if (liveTurnQueueFull(db, input.agentId, input.sessionKey))
-			throw new TranscriptCapturePressureError("transcript_capture_queue_full");
-	}
 	let resolvedId: string | null = id;
 	const existing = prepareTypedStatement<{
 		id: string;
@@ -110,7 +106,7 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 		throw new Error(`inline transcript capture exceeds ${MAX_INLINE_CAPTURE_BYTES} bytes; provide transcriptPath`);
 	}
 	if (
-		existingInlineBytes(db, existing?.id ? String(existing.id) : null) + payloadBytes >
+		existingInlineBytes(db, input.agentId, existing?.id ? String(existing.id) : null) + payloadBytes >
 		MAX_INLINE_CAPTURE_TOTAL_BYTES
 	) {
 		throw new TranscriptCaptureBacklogFullError(MAX_INLINE_CAPTURE_TOTAL_BYTES);
@@ -118,9 +114,7 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 	const preservedCompletedAt =
 		source && (!input.upload || existing?.ended_at !== null) ? scalarString(existing?.completed_at) : null;
 
-	const capturedAt = input.liveCaptureId
-		? distinctLiveCaptureTime(db, input.agentId, input.sessionKey, input.capturedAt)
-		: input.capturedAt;
+	const capturedAt = input.capturedAt;
 	if (existing?.id) {
 		db.prepare(
 			`UPDATE transcript_capture_jobs
@@ -183,13 +177,20 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 	);
 	return resolvedId;
 }
-function distinctLiveCaptureTime(db: WriteDb, agentId: string, sessionKey: string | null, capturedAt: string): string {
-	const latest = prepareTypedStatement<{ captured_at: string | null }>(
+function distinctLiveTimes(
+	db: WriteDb,
+	agentId: string,
+	sessionKey: string,
+	capturedAt: string,
+	createdAt: string,
+): { readonly capturedAt: string; readonly createdAt: string } {
+	const latest = prepareTypedStatement<{ captured_at: string | null; created_at: string | null }>(
 		db,
-		"SELECT MAX(captured_at) AS captured_at FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IS ? AND source_identity >= 'live-turns:' AND source_identity < 'live-turns;'",
-	).get(agentId, sessionKey)?.captured_at;
-	if (!latest || latest < capturedAt) return capturedAt;
-	return new Date(Date.parse(latest) + 1).toISOString();
+		`SELECT MAX(captured_at) AS captured_at, MAX(created_at) AS created_at FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IS ? AND ${LIVE_TURNS_RANGE_SQL}`,
+	).get(agentId, sessionKey);
+	const after = (value: string, previous: string | null | undefined) =>
+		!previous || previous < value ? value : new Date(Date.parse(previous) + 1).toISOString();
+	return { capturedAt: after(capturedAt, latest?.captured_at), createdAt: after(createdAt, latest?.created_at) };
 }
 export class TranscriptSessionClosedError extends Error {
 	readonly code = "session_closed";
@@ -480,7 +481,7 @@ export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnque
 		if (row.sha256 !== prepared.sourceSha256 || row.upload_size !== prepared.source?.sizeBytes)
 			throw new Error("Transcript upload metadata mismatch");
 	}
-	if (!admitSessionTranscriptInDb(db, { ...prepared.input, live: Boolean(prepared.input.liveCaptureId) })) return null;
+	if (!admitSessionTranscriptInDb(db, prepared.input)) return null;
 	prepared = composeHookSnapshot(db, prepared);
 	const id = enqueue(db, prepared);
 	if (filter) {
@@ -535,21 +536,62 @@ export interface LiveTurnIntent extends LiveIndexTarget {
 	readonly capturedAt: string;
 }
 const LIVE_TURN_MAX_ATTEMPTS = 5;
-function openLiveTurnInTx(db: WriteDb, intent: LiveTurnIntent, at: string): number {
-	if (liveTurnQueueFull(db, intent.agentId, intent.sessionKey))
-		throw new TranscriptCapturePressureError("transcript_capture_queue_full");
+export const LIVE_TURN_DROPPED_MARKER = "[signet: turn not captured (backlog full)]";
+const LIVE_TURN_DROPPED_ERROR = "transcript capture backlog full: the turn was not captured";
+export type LiveTurnRecordOutcome = "inline" | "pending" | "deferred" | "dropped" | "rejected";
+export interface LiveTurnRecordInput {
+	readonly action: "record-turn";
+	readonly at: string;
+	readonly intent: LiveTurnIntent;
+	readonly inline: boolean;
+	readonly admit: boolean;
+}
+function droppedLiveTurnPayload(raw: string): string {
+	const parsed: unknown = attempt(() => JSON.parse(raw));
+	const author = typeof parsed === "object" && parsed !== null && "author" in parsed ? parsed.author : null;
+	return JSON.stringify({
+		schema: "signet.live-turns.v1",
+		author,
+		dropped: "backlog_full",
+		turns: liveTurnsOf(raw).map((turn) => ({ role: turn.role, content: "" })),
+	});
+}
+function sessionHasDeferredLiveTurn(db: WriteDb, agentId: string, sessionKey: string): boolean {
+	return Boolean(
+		prepareTypedStatement<{ found: number }>(
+			db,
+			`SELECT 1 AS found FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IS ? AND status = 'deferred' AND ${LIVE_TURNS_RANGE_SQL} LIMIT 1`,
+		).get(agentId, sessionKey),
+	);
+}
+function recordLiveTurnInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRecordOutcome {
+	const { intent, at } = input;
 	if (
-		existingInlineBytes(db, null) + inlineBytes(intent.transcript, intent.rawTranscript) >
-		MAX_INLINE_CAPTURE_TOTAL_BYTES
+		input.admit &&
+		!admitSessionTranscriptInDb(db, {
+			agentId: intent.agentId,
+			sessionKey: intent.sessionKey,
+			capturedAt: intent.capturedAt,
+			live: true,
+		})
 	)
-		throw new TranscriptCaptureBacklogFullError(MAX_INLINE_CAPTURE_TOTAL_BYTES);
-	return prepareTypedStatement<{ id: string }>(
+		return "rejected";
+	promoteDeferredLiveTurnsInTx(db, intent.agentId, at);
+	const dropped =
+		existingInlineBytes(db, intent.agentId, null) + inlineBytes(intent.transcript, intent.rawTranscript) >
+		MAX_INLINE_CAPTURE_TOTAL_BYTES;
+	const deferred =
+		sessionHasDeferredLiveTurn(db, intent.agentId, intent.sessionKey) ||
+		liveTurnQueueFull(db, intent.agentId, intent.sessionKey);
+	const status = deferred ? "deferred" : input.inline && !dropped ? "processing" : "pending";
+	const times = distinctLiveTimes(db, intent.agentId, intent.sessionKey, intent.capturedAt, at);
+	const recorded = prepareTypedStatement<{ id: string }>(
 		db,
 		`INSERT INTO transcript_capture_jobs (
 			id, agent_id, harness, session_key, session_id, project, transcript, raw_transcript,
 			transcript_path, source_identity, source_sha256, source_format, captured_at, ended_at, summary_status,
-			status, attempts, max_attempts, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, NULL, 'not_requested', 'processing', 0, ?, ?, ?) RETURNING id`,
+			status, attempts, max_attempts, error, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, NULL, 'not_requested', ?, 0, ?, ?, ?, ?) RETURNING id`,
 	).get(
 		intent.id,
 		intent.agentId,
@@ -557,17 +599,67 @@ function openLiveTurnInTx(db: WriteDb, intent: LiveTurnIntent, at: string): numb
 		intent.sessionKey,
 		intent.sessionKey,
 		intent.project,
-		intent.transcript,
-		intent.rawTranscript,
+		dropped ? "" : intent.transcript,
+		dropped ? droppedLiveTurnPayload(intent.rawTranscript) : intent.rawTranscript,
 		intent.sourceIdentity,
-		intent.sourceSha256,
-		intent.capturedAt,
+		dropped ? createHash("sha256").update("").digest("hex") : intent.sourceSha256,
+		times.capturedAt,
+		status,
 		LIVE_TURN_MAX_ATTEMPTS,
+		dropped ? LIVE_TURN_DROPPED_ERROR : null,
+		times.createdAt,
 		at,
-		at,
-	)
-		? 1
-		: 0;
+	);
+	if (!recorded) throw new Error("Live turn was not recorded");
+	if (dropped) return "dropped";
+	if (deferred) return "deferred";
+	return status === "processing" ? "inline" : "pending";
+}
+const PROMOTE_BATCH = 256;
+export function promoteDeferredLiveTurnsInTx(db: WriteDb, agentId: string | null, at: string): number {
+	const rows = prepareTypedStatement<{ id: string; agent_id: string; session_key: string | null }>(
+		db,
+		`SELECT id, agent_id, session_key FROM transcript_capture_jobs WHERE status = 'deferred' AND (? IS NULL OR agent_id = ?) AND ${LIVE_TURNS_RANGE_SQL} ORDER BY created_at ASC, id ASC LIMIT ${PROMOTE_BATCH}`,
+	).all(agentId, agentId);
+	const loads = new Map<string, { agent: number; sessions: Map<string | null, number> }>();
+	const blocked = new Set<string>();
+	let promoted = 0;
+	for (const row of rows) {
+		const key = `${row.agent_id}\0${row.session_key ?? ""}`;
+		if (blocked.has(row.agent_id) || blocked.has(key)) continue;
+		let load = loads.get(row.agent_id);
+		if (!load) {
+			const counts = prepareTypedStatement<{ session_key: string | null; count: number }>(
+				db,
+				`SELECT session_key, COUNT(*) AS count FROM transcript_capture_jobs WHERE agent_id = ? AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL} GROUP BY session_key`,
+			).all(row.agent_id);
+			load = {
+				agent: counts.reduce((total, entry) => total + entry.count, 0),
+				sessions: new Map(counts.map((entry) => [entry.session_key, entry.count])),
+			};
+			loads.set(row.agent_id, load);
+		}
+		if (load.agent >= LIVE_TURN_AGENT_LIMIT) {
+			blocked.add(row.agent_id);
+			continue;
+		}
+		const session = load.sessions.get(row.session_key) ?? 0;
+		if (session >= LIVE_TURN_SESSION_LIMIT) {
+			blocked.add(key);
+			continue;
+		}
+		if (
+			!prepareTypedStatement<{ id: string }>(
+				db,
+				"UPDATE transcript_capture_jobs SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'deferred' RETURNING id",
+			).get(at, row.id)
+		)
+			continue;
+		load.agent++;
+		load.sessions.set(row.session_key, session + 1);
+		promoted++;
+	}
+	return promoted;
 }
 export function liveIndexJobId(agentId: string, sessionKey: string): string {
 	return `tcj_${createHash("sha256")
@@ -609,6 +701,7 @@ function markLiveSessionIndexInTx(db: WriteDb, target: LiveIndexTarget, at: stri
 export const LIVE_TURNS_RANGE_SQL = "source_identity >= 'live-turns:' AND source_identity < 'live-turns;'";
 export const PROGRESSING_LIVE_TURN_SQL =
 	"(status = 'processing' OR (status IN ('pending', 'failed') AND attempts < max_attempts))";
+export const UNFINISHED_LIVE_TURN_SQL = `(${PROGRESSING_LIVE_TURN_SQL} OR status = 'deferred')`;
 export const LIVE_TURN_SESSION_LIMIT = 32;
 export const LIVE_TURN_AGENT_LIMIT = 128;
 function liveTurnQueueFull(db: WriteDb, agentId: string, sessionKey: string | null): boolean {
@@ -621,12 +714,13 @@ function liveTurnQueueFull(db: WriteDb, agentId: string, sessionKey: string | nu
 		queued.filter((row) => row.session_key === sessionKey).length >= LIVE_TURN_SESSION_LIMIT
 	);
 }
-function countStuckLiveTurnSessionsInDb(db: WriteDb, agentId: string | null, scope: ReadScope | undefined): number {
-	const readable = readableCaptureSql(scope);
+function countStuckLiveTurnSessionsInDb(db: WriteDb, input: CaptureCountInput): number {
+	const { agentId } = input;
+	const readable = captureScopeSql(input.readScope, input.author);
 	return (
 		prepareTypedStatement<{ count: number }>(
 			db,
-			`SELECT COUNT(*) AS count FROM (SELECT 1 FROM transcript_capture_jobs WHERE ${LIVE_TURNS_RANGE_SQL} AND NOT ${PROGRESSING_LIVE_TURN_SQL} AND (? IS NULL OR agent_id = ?)${readable.sql} GROUP BY agent_id, session_key HAVING COUNT(*) >= ${LIVE_TURN_SESSION_LIMIT})`,
+			`SELECT COUNT(*) AS count FROM (SELECT 1 FROM transcript_capture_jobs WHERE ${LIVE_TURNS_RANGE_SQL} AND NOT ${UNFINISHED_LIVE_TURN_SQL} AND status <> 'dropped' AND (? IS NULL OR agent_id = ?)${readable.sql} GROUP BY agent_id, session_key HAVING COUNT(*) >= ${LIVE_TURN_SESSION_LIMIT})`,
 		).get(agentId, agentId, ...readable.args)?.count ?? 0
 	);
 }
@@ -659,7 +753,7 @@ function latestQueuedLiveTurnSessionInDb(
 	const row = prepareTypedStatement<{ session_key: string; created_at: string }>(
 		db,
 		`SELECT session_key, created_at FROM transcript_capture_jobs
-		 WHERE agent_id = ? AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL}
+		 WHERE agent_id = ? AND ${LIVE_TURNS_RANGE_SQL} AND ${UNFINISHED_LIVE_TURN_SQL}
 		   AND (? = '' OR harness = ?) AND (? = '' OR project = ?)
 		   AND session_key IS NOT NULL AND session_key <> ?
 		 ORDER BY created_at DESC LIMIT 1`,
@@ -709,9 +803,15 @@ function liveTurnsOf(raw: string | null): readonly LiveTurn[] {
 	return turns.length > 0 ? turns : [{ role: "user", content: "" }];
 }
 function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
-	const self = prepareTypedStatement<{ session_key: string | null; created_at: string }>(
+	const self = prepareTypedStatement<{
+		session_key: string | null;
+		created_at: string;
+		captured_at: string;
+		raw_transcript: string | null;
+		dropped: string | null;
+	}>(
 		db,
-		"SELECT session_key, created_at FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
+		"SELECT session_key, created_at, captured_at, raw_transcript, CASE WHEN json_valid(raw_transcript) THEN json_extract(raw_transcript, '$.dropped') END AS dropped FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
 	).get(input.jobId, input.agentId);
 	if (!self) throw new Error("Transcript capture lease was lost before its turn committed");
 	const earlier = prepareTypedStatement<{
@@ -724,12 +824,13 @@ function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
 	}>(
 		db,
 		`SELECT id, status, attempts, max_attempts, captured_at, raw_transcript FROM transcript_capture_jobs
-		 WHERE agent_id = ? AND session_key IS ? AND ${LIVE_TURNS_RANGE_SQL} AND id <> ?
+		 WHERE agent_id = ? AND session_key IS ? AND ${LIVE_TURNS_RANGE_SQL} AND id <> ? AND status <> 'dropped'
 		   AND (created_at < ? OR (created_at = ? AND id < ?))
 		 ORDER BY created_at ASC, id ASC LIMIT 64`,
 	).all(input.agentId, self.session_key, input.jobId, self.created_at, self.created_at, input.jobId);
 	const progressing = (row: (typeof earlier)[number]) =>
 		row.status === "processing" ||
+		row.status === "deferred" ||
 		((row.status === "pending" || row.status === "failed") && row.attempts < row.max_attempts);
 	return {
 		waiting: earlier.some(progressing),
@@ -742,7 +843,19 @@ function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
 					marker: liveTurnGapMarker(row.id),
 					turns: liveTurnsOf(row.raw_transcript),
 				};
-			}),
+			})
+			.concat(
+				self.dropped
+					? [
+							{
+								id: input.jobId,
+								capturedAt: self.captured_at,
+								marker: LIVE_TURN_DROPPED_MARKER,
+								turns: liveTurnsOf(self.raw_transcript),
+							},
+						]
+					: [],
+			),
 		marker: liveTurnGapMarker(input.jobId),
 	};
 }
@@ -758,15 +871,11 @@ export type CaptureTransitionInput =
 	| { readonly action: "cleanup"; readonly at: string }
 	| { readonly action: "release"; readonly job: CaptureGeneration; readonly at: string }
 	| { readonly action: "settle"; readonly idleBefore?: string }
-	| { readonly action: "quarantined"; readonly agentId: string | null; readonly readScope?: ReadScope }
-	| { readonly action: "stuck-sessions"; readonly agentId: string | null; readonly readScope?: ReadScope }
-	| {
-			readonly action: "waiting";
-			readonly agentId: string | null;
-			readonly olderThan: string;
-			readonly readScope?: ReadScope;
-	  }
-	| { readonly action: "open-turn"; readonly at: string; readonly intent: LiveTurnIntent }
+	| ({ readonly action: "quarantined" } & CaptureCountInput)
+	| ({ readonly action: "stuck-sessions" } & CaptureCountInput)
+	| ({ readonly action: "dropped" } & CaptureCountInput)
+	| { readonly action: "promote"; readonly at: string }
+	| ({ readonly action: "waiting"; readonly olderThan: string } & CaptureCountInput)
 	| { readonly action: "abandon-turn"; readonly job: CaptureGeneration }
 	| { readonly action: "defer-turn"; readonly job: CaptureGeneration; readonly at: string }
 	| {
@@ -776,6 +885,7 @@ export type CaptureTransitionInput =
 			readonly clear?: { readonly harness: string; readonly project: string };
 	  }
 	| LiveTurnPlanInput
+	| LiveTurnRecordInput
 	| {
 			readonly action: "commit-turn";
 			readonly job: CaptureGeneration;
@@ -879,8 +989,45 @@ function readableCaptureSql(scope: ReadScope | undefined): { readonly sql: strin
 		args: [...stored.args, own, own, projects, projects],
 	};
 }
-function countQuarantinedCapturesInDb(db: WriteDb, agentId: string | null, scope: ReadScope | undefined): number {
+export interface CaptureAuthor {
+	readonly userId: string;
+	readonly uploadPrincipal: string;
+}
+function authoredCaptureSql(author: CaptureAuthor): { readonly sql: string; readonly args: unknown[] } {
+	const upload =
+		"FROM hook_transcript_uploads u WHERE u.agent_id = transcript_capture_jobs.agent_id AND json_extract(u.result_json, '$.transcriptCaptureJobId') = transcript_capture_jobs.id";
+	return {
+		sql: `((${LIVE_TURNS_RANGE_SQL} AND CASE WHEN json_valid(raw_transcript) THEN json_extract(raw_transcript, '$.author.userId') END = ?) OR EXISTS (SELECT 1 ${upload} AND u.principal_id = ?) OR (NOT (${LIVE_TURNS_RANGE_SQL}) AND NOT EXISTS (SELECT 1 ${upload}) AND EXISTS (SELECT 1 FROM agents a WHERE a.id = transcript_capture_jobs.agent_id AND a.owner_user_id = ?)))`,
+		args: [author.userId, author.uploadPrincipal, author.userId],
+	};
+}
+function captureScopeSql(
+	scope: ReadScope | undefined,
+	author: CaptureAuthor | undefined,
+): { readonly sql: string; readonly args: unknown[] } {
 	const readable = readableCaptureSql(scope);
+	if (!author) return readable;
+	const authored = authoredCaptureSql(author);
+	if (!scope) return { sql: ` AND ${authored.sql}`, args: authored.args };
+	return { sql: ` AND (1 = 1${readable.sql} OR ${authored.sql})`, args: [...readable.args, ...authored.args] };
+}
+interface CaptureCountInput {
+	readonly agentId: string | null;
+	readonly readScope?: ReadScope;
+	readonly author?: CaptureAuthor;
+}
+function countDroppedCapturesInDb(db: WriteDb, input: CaptureCountInput): number {
+	const filter = captureScopeSql(input.readScope, input.author);
+	return (
+		prepareTypedStatement<{ count: number }>(
+			db,
+			`SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE status = 'dropped' AND ${LIVE_TURNS_RANGE_SQL} AND (? IS NULL OR agent_id = ?)${filter.sql}`,
+		).get(input.agentId, input.agentId, ...filter.args)?.count ?? 0
+	);
+}
+function countQuarantinedCapturesInDb(db: WriteDb, input: CaptureCountInput): number {
+	const { agentId } = input;
+	const readable = captureScopeSql(input.readScope, input.author);
 	return (
 		prepareTypedStatement<{ count: number }>(
 			db,
@@ -888,17 +1035,13 @@ function countQuarantinedCapturesInDb(db: WriteDb, agentId: string | null, scope
 		).get(agentId, agentId, ...readable.args)?.count ?? 0
 	);
 }
-function countWaitingCapturesInDb(
-	db: WriteDb,
-	agentId: string | null,
-	olderThan: string,
-	scope: ReadScope | undefined,
-): number {
-	const readable = readableCaptureSql(scope);
+function countWaitingCapturesInDb(db: WriteDb, input: CaptureCountInput & { readonly olderThan: string }): number {
+	const { agentId, olderThan } = input;
+	const readable = captureScopeSql(input.readScope, input.author);
 	return (
 		prepareTypedStatement<{ count: number }>(
 			db,
-			`SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE (status = 'processing' OR (status IN ('pending', 'failed') AND attempts < max_attempts)) AND created_at < ? AND NOT (${LIVE_INDEX_RANGE_SQL}) AND (? IS NULL OR agent_id = ?)${readable.sql}`,
+			`SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE (status IN ('processing', 'deferred') OR (status IN ('pending', 'failed') AND attempts < max_attempts)) AND created_at < ? AND NOT (${LIVE_INDEX_RANGE_SQL}) AND (? IS NULL OR agent_id = ?)${readable.sql}`,
 		).get(olderThan, agentId, agentId, ...readable.args)?.count ?? 0
 	);
 }
@@ -958,12 +1101,19 @@ export function requeueQuarantinedCapturesInTx(
 	return { affected, preview: [], totalMatching };
 }
 export function transitionTranscriptCaptureInTx(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan;
+export function transitionTranscriptCaptureInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRecordOutcome;
 export function transitionTranscriptCaptureInTx(
 	db: WriteDb,
-	input: Exclude<CaptureTransitionInput, LiveTurnPlanInput>,
+	input: Exclude<CaptureTransitionInput, LiveTurnPlanInput | LiveTurnRecordInput>,
 ): number;
-export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTransitionInput): number | LiveTurnPlan;
-export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTransitionInput): number | LiveTurnPlan {
+export function transitionTranscriptCaptureInTx(
+	db: WriteDb,
+	input: CaptureTransitionInput,
+): number | LiveTurnPlan | LiveTurnRecordOutcome;
+export function transitionTranscriptCaptureInTx(
+	db: WriteDb,
+	input: CaptureTransitionInput,
+): number | LiveTurnPlan | LiveTurnRecordOutcome {
 	if (input.action === "recover") {
 		recoverInterruptedCaptures(db, input.at);
 		return settleCompletedUploads(db);
@@ -989,15 +1139,17 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 		}
 		return settleCompletedUploads(db);
 	}
-	if (input.action === "quarantined") return countQuarantinedCapturesInDb(db, input.agentId, input.readScope);
-	if (input.action === "stuck-sessions") return countStuckLiveTurnSessionsInDb(db, input.agentId, input.readScope);
-	if (input.action === "waiting") return countWaitingCapturesInDb(db, input.agentId, input.olderThan, input.readScope);
-	if (input.action === "open-turn") return openLiveTurnInTx(db, input.intent, input.at);
+	if (input.action === "quarantined") return countQuarantinedCapturesInDb(db, input);
+	if (input.action === "stuck-sessions") return countStuckLiveTurnSessionsInDb(db, input);
+	if (input.action === "waiting") return countWaitingCapturesInDb(db, input);
+	if (input.action === "dropped") return countDroppedCapturesInDb(db, input);
+	if (input.action === "record-turn") return recordLiveTurnInTx(db, input);
+	if (input.action === "promote") return promoteDeferredLiveTurnsInTx(db, null, input.at);
 	if (input.action === "session-pending") {
 		const target = input.clear ? clearTargetInDb(db, input.agentId, input.sessionKey, input.clear) : null;
 		return prepareTypedStatement<{ id: string }>(
 			db,
-			`SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IN (?, ?) AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL} AND NOT (status = 'processing' AND attempts = 0) LIMIT 1`,
+			`SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IN (?, ?) AND ${LIVE_TURNS_RANGE_SQL} AND ${UNFINISHED_LIVE_TURN_SQL} AND NOT (status = 'processing' AND attempts = 0) LIMIT 1`,
 		).get(input.agentId, input.sessionKey, target ?? input.sessionKey)
 			? 1
 			: 0;
@@ -1022,6 +1174,20 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 			? 1
 			: 0;
 	if (input.action === "commit-turn") {
+		const dropped = prepareTypedStatement<{ dropped: string | null }>(
+			db,
+			"SELECT CASE WHEN json_valid(raw_transcript) THEN json_extract(raw_transcript, '$.dropped') END AS dropped FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
+		).get(job.id, job.agentId)?.dropped;
+		if (dropped) {
+			if (
+				!prepareTypedStatement<{ id: string }>(
+					db,
+					`UPDATE transcript_capture_jobs SET status = 'dropped', error = ?, updated_at = ? ${match} RETURNING id`,
+				).get(LIVE_TURN_DROPPED_ERROR, input.at, ...params)
+			)
+				throw new Error("Transcript capture lease was lost before its turn committed");
+			return 0;
+		}
 		const row = prepareTypedStatement<{ content: string; completed_at: string | null }>(
 			db,
 			"SELECT content, completed_at FROM session_transcripts WHERE agent_id = ? AND session_key = ?",

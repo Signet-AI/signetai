@@ -293,6 +293,42 @@ test("lists captures that have waited more than two minutes", async () => {
 	}
 });
 
+test("lists turns dropped because the capture backlog was full", async () => {
+	harnessPayload = { harnesses: [], configuredHarnesses: ["codex"] };
+	statusPayload = {
+		agentId: null,
+		transcripts: {
+			capture: {
+				pending: 0,
+				failed: 0,
+				dead: 0,
+				quarantined: 0,
+				stuckSessions: 0,
+				waiting: 0,
+				dropped: 3,
+				processing: 0,
+			},
+		},
+	};
+	const [container, root] = await renderHome();
+	try {
+		for (let attempt = 0; attempt < 50 && !container.textContent?.includes("backlog was full"); attempt += 1) {
+			await act(async () => {
+				await flush();
+			});
+		}
+		const item = [...container.querySelectorAll(".home-attention-item")].find((element) =>
+			element.textContent?.includes("3 turns were not captured because the capture backlog was full"),
+		);
+		expect(item?.textContent).toContain("marked by a gap in its transcript");
+		expect([...(item?.querySelectorAll("button") ?? [])].map((button) => button.textContent)).toEqual(["Logs"]);
+	} finally {
+		statusPayload = { agentId: null };
+		await unmountHome(root);
+		container.remove();
+	}
+});
+
 test("a failed connector refresh does not invite repair of an existing connection", async () => {
 	harnessPayload = { harnesses: [], connectors: [], configuredHarnesses: ["codex"] };
 	const [container, root] = await renderHome();

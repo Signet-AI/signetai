@@ -236,7 +236,8 @@ that were not captured (quarantined, dead, or out of retries); new turns of
 those sessions are still recorded. `capture.waiting` counts captures that can
 still complete but were admitted more than two minutes ago; they are kept and
 commit in order once the worker reaches them, and a growing count means capture
-is not keeping up. It also returns session transcript row age
+is not keeping up. `capture.dropped` counts turns that were not captured
+because the agent's capture backlog was full. It also returns session transcript row age
 metadata, manifest/artifact counts, pending or failed
 summary counts, missing transcript/summary artifact counts, and transcript audit
 log metadata. Agent-scoped requests do not expose legacy flat audit log counts
@@ -244,9 +245,10 @@ because those filenames are not agent-scoped.
 
 In organization mode the daemon-wide totals are omitted
 (`status: "unavailable"`, `reason: "scoped_totals_omitted"`), but the response
-includes `agentId`, `capture.quarantined`, `capture.stuckSessions`, and
-`capture.waiting` for the selected agent (`?agentId=`); the dashboard asks for
-each agent the caller can act as. The counts cover only captures the caller can read: those whose stored session transcript
+includes `agentId`, `capture.quarantined`, `capture.stuckSessions`,
+`capture.waiting`, and `capture.dropped` for the selected agent (`?agentId=`);
+the dashboard asks for each agent the caller can act as. The counts cover the
+captures the caller authored plus those the caller can read: those whose stored session transcript
 is in the caller's projects and classifications, plus captures of a session
 with no stored transcript yet in the caller's projects when the caller reads
 every classification. Retry them with the organization operator job

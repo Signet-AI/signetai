@@ -103,14 +103,14 @@ interface WriteScope extends HookUploadScope {
 }
 const read = { operation: "hooks.upload.read", lane: "read" } as const;
 const write = { operation: "hooks.upload.write", lane: "write" } as const;
-function principalId(principal: Principal): string {
+export function hookUploadPrincipalId(principal: Principal): string {
 	return JSON.stringify([principal.kind, principal.userId ?? principal.credential.id]);
 }
 export function createHookUploadAdmission(): (principal: Principal) => (() => void) | null {
 	let active = 0;
 	const principals = new Map<string, number>();
 	return (principal) => {
-		const key = principalId(principal),
+		const key = hookUploadPrincipalId(principal),
 			count = principals.get(key) ?? 0;
 		if (active >= 16 || count >= 4) return null;
 		active++;
@@ -683,7 +683,7 @@ export async function getHookUploadForSessionEnd(principal: Principal, id: strin
  CASE WHEN r.id IS NOT NULL THEN r.consumed_at <= datetime('now','-7 days') ELSE (u.updated_at <= datetime('now','-24 hours') OR (u.storage_state = 'uploading' AND u.updated_at <= datetime('now','-${UNSEALED_IDLE_SECONDS} seconds'))) END AS expired
  FROM (SELECT ? AS id) target LEFT JOIN hook_transcript_receipts r ON r.id = target.id LEFT JOIN hook_transcript_uploads u ON u.id = target.id
  WHERE (r.id IS NOT NULL OR u.id IS NOT NULL) AND COALESCE(r.principal_id,u.principal_id) = ? AND COALESCE(r.credential_kind,u.credential_kind) = ? AND COALESCE(r.credential_id,u.credential_id) = ?`,
-			params: [id, principalId(principal), principal.credential.kind, principal.credential.id],
+			params: [id, hookUploadPrincipalId(principal), principal.credential.kind, principal.credential.id],
 			result: "get",
 			readonly: true,
 		},
@@ -705,7 +705,7 @@ export async function getHookUpload(principal: Principal, id: string): Promise<H
 	const row = await dbOwnerQuery<HookUploadRow>(
 		{
 			sql: `SELECT *, ${IDLE_UPLOAD_SQL} AS expired FROM hook_transcript_uploads WHERE id = ? AND principal_id = ? AND credential_kind = ? AND credential_id = ?`,
-			params: [id, principalId(principal), principal.credential.kind, principal.credential.id],
+			params: [id, hookUploadPrincipalId(principal), principal.credential.kind, principal.credential.id],
 			result: "get",
 			readonly: true,
 		},
@@ -756,7 +756,7 @@ export async function createHookUpload(
 		{
 			sql: "SELECT id,agent_id,size_bytes FROM hook_transcript_receipts WHERE principal_id = ? AND credential_kind = ? AND credential_id = ? AND agent_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND json_extract(result_json,'$.captureFailed') IS NOT 1 AND NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_receipts.agent_id AND h.session_key = hook_transcript_receipts.session_key AND (h.upload_id <> hook_transcript_receipts.id OR h.sha256 <> json_extract(hook_transcript_receipts.result_json,'$.transcriptSha256'))) AND consumed_at > datetime('now','-7 days') ORDER BY consumed_at DESC,id LIMIT 1",
 			params: [
-				principalId(principal),
+				hookUploadPrincipalId(principal),
 				principal.credential.kind,
 				principal.credential.id,
 				agentId,
@@ -794,7 +794,7 @@ export async function createHookUpload(
 	);
 	const head = state?.size_bytes === null || state?.size_bytes === undefined ? null : state;
 	const extendsHead = extendsHookHead(head, baseOffset, baseSha256);
-	if (head && (head.principal_id !== principalId(principal) || head.harness !== input.harness))
+	if (head && (head.principal_id !== hookUploadPrincipalId(principal) || head.harness !== input.harness))
 		throw new TranscriptBaseMismatchError();
 	if (boundary === "turn" && !extendsHead && (head?.closed || state?.completed) && (baseOffset > 0 || !head))
 		throw new TranscriptSessionClosedError();
@@ -806,7 +806,7 @@ export async function createHookUpload(
 				sql: "DELETE FROM hook_transcript_uploads WHERE agent_id = ? AND principal_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND storage_state = 'consumed' AND NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id) AND NOT EXISTS (SELECT 1 FROM hook_transcript_uploads dependent WHERE dependent.principal_id = hook_transcript_uploads.principal_id AND dependent.agent_id = hook_transcript_uploads.agent_id AND dependent.harness = hook_transcript_uploads.harness AND dependent.session_key = hook_transcript_uploads.session_key AND json_extract(dependent.result_json,'$.baseUploadId') = hook_transcript_uploads.id)",
 				params: [
 					agentId,
-					principalId(principal),
+					hookUploadPrincipalId(principal),
 					principal.credential.kind,
 					principal.credential.id,
 					input.harness,
@@ -825,7 +825,7 @@ export async function createHookUpload(
 		{
 			sql: `SELECT *, ${IDLE_UPLOAD_SQL} AS expired FROM hook_transcript_uploads WHERE principal_id = ? AND agent_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND (storage_state <> 'consumed' OR EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id))`,
 			params: [
-				principalId(principal),
+				hookUploadPrincipalId(principal),
 				agentId,
 				principal.credential.kind,
 				principal.credential.id,
@@ -849,7 +849,7 @@ export async function createHookUpload(
 			await hookUploadStaging.begin({ ...hookUploadScope(row), generation: row.upload_generation }, input.totalBytes);
 		return getHookUpload(principal, row.id);
 	}
-	await expireIdleUploads(principalId(principal));
+	await expireIdleUploads(hookUploadPrincipalId(principal));
 	const id = crypto.randomUUID();
 	await dbOwnerTransaction(
 		[
@@ -858,7 +858,7 @@ export async function createHookUpload(
 				params: [
 					id,
 					agentId,
-					principalId(principal),
+					hookUploadPrincipalId(principal),
 					principal.credential.kind,
 					principal.credential.id,
 					input.harness,
@@ -867,9 +867,9 @@ export async function createHookUpload(
 					boundary,
 					baseOffset,
 					baseSha256,
-					principalId(principal),
+					hookUploadPrincipalId(principal),
 					UNSEALED_RESERVATION_BYTES,
-					principalId(principal),
+					hookUploadPrincipalId(principal),
 					input.totalBytes +
 						Math.ceil(input.totalBytes / TRANSCRIPT_CHUNK_BYTES) * HOOK_TRANSCRIPT_CHUNK_OVERHEAD_BYTES,
 					UNSEALED_RESERVATION_BYTES,
@@ -883,7 +883,7 @@ export async function createHookUpload(
 		{
 			sql: "SELECT id FROM hook_transcript_uploads WHERE principal_id = ? AND agent_id = ? AND credential_kind = ? AND credential_id = ? AND harness = ? AND session_key = ? AND sha256 = ? AND boundary = ? AND base_offset = ? AND base_sha256 = ? AND (storage_state <> 'consumed' OR EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = hook_transcript_uploads.agent_id AND h.upload_id = hook_transcript_uploads.id))",
 			params: [
-				principalId(principal),
+				hookUploadPrincipalId(principal),
 				agentId,
 				principal.credential.kind,
 				principal.credential.id,

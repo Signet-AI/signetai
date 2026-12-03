@@ -1140,6 +1140,69 @@ memory:
 		expect(stopRecords(sessionKey)).toEqual(evidence);
 	});
 
+	it("answers a prompt and a stop past the capture byte budget as dropped and keeps their place with gaps", async () => {
+		const sessionKey = `claude-backlog-${crypto.randomUUID()}`;
+		const post = async (userMessage: string) => {
+			const response = await app.request("/api/hooks/user-prompt-submit", {
+				method: "POST",
+				headers: { "Content-Type": "application/json", "x-signet-runtime-path": "legacy" },
+				body: JSON.stringify({ harness: "claude-code", sessionKey, userMessage }),
+			});
+			expect(response.status).toBe(200);
+			return (await response.json()) as Record<string, unknown>;
+		};
+		expect(await post("Prompt before the backlog.")).not.toHaveProperty("captured");
+		await waitForStored(sessionKey, "User: Prompt before the backlog.");
+		const filler = `tcj_${crypto.randomUUID().replaceAll("-", "")}`;
+		const now = new Date().toISOString();
+		getSyncDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
+				 VALUES (?, 'default', 'claude-code', ?, ?, ?, ?, 'filler', ?, 'not_requested', 'quarantined', 2, 5, ?, ?)`,
+			).run(
+				filler,
+				`${sessionKey}-filler`,
+				`${sessionKey}-filler`,
+				"x".repeat(64 * 1024 * 1024),
+				`live-turns:${filler}`,
+				now,
+				now,
+				now,
+			);
+		});
+		try {
+			expect(await post("Prompt past the budget.")).toMatchObject({
+				captured: "dropped",
+				captureReason: "backlog_full",
+				warnings: [expect.stringContaining("capture backlog is full")],
+			});
+			const stop = await postStop({
+				harness: "claude-code",
+				sessionKey,
+				lastAssistantMessage: "Reply past the budget.",
+			});
+			expect(stop.status).toBe(200);
+			expect(await stop.json()).toEqual({ recorded: false, captured: "dropped", captureReason: "backlog_full" });
+		} finally {
+			getSyncDbAccessor().withWriteTx((db) => {
+				db.prepare("DELETE FROM transcript_capture_jobs WHERE id = ?").run(filler);
+			});
+		}
+		expect(await post("Prompt after the backlog drained.")).not.toHaveProperty("captured");
+		expect(
+			await waitForStored(sessionKey, "User: Prompt before the backlog.\nUser: Prompt after the backlog drained."),
+		).toEqual({
+			content: "User: Prompt before the backlog.\nUser: Prompt after the backlog drained.",
+		});
+		const gap = "[signet: turn not captured (backlog full)]";
+		expect(stopRecords(sessionKey).map((record) => [record.role, record.content, record.synthetic ?? null])).toEqual([
+			["user", "Prompt before the backlog.", null],
+			["user", gap, "capture_gap"],
+			["assistant", gap, "capture_gap"],
+			["user", "Prompt after the backlog drained.", null],
+		]);
+	});
+
 	it("keeps a stop whose transcript row write fails pending for the capture worker", async () => {
 		const sessionKey = `claude-stop-row-failed-${crypto.randomUUID()}`;
 

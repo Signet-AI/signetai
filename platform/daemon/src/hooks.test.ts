@@ -1765,15 +1765,17 @@ describe("direct transcript regressions", () => {
 			};
 			await open("clear-scope-a");
 			const { enqueueLivePromptCapture } = await import("./transcript-capture");
-			const stalled = await enqueueLivePromptCapture({
-				author,
-				basePath: TEST_DIR,
-				agentId: "default",
-				harness: "claude-code",
-				sessionKey: "clear-scope-a",
-				project,
-				userMessage: "Stalled prompt in another session.",
-			});
+			const stalled = (
+				await enqueueLivePromptCapture({
+					author,
+					basePath: TEST_DIR,
+					agentId: "default",
+					harness: "claude-code",
+					sessionKey: "clear-scope-a",
+					project,
+					userMessage: "Stalled prompt in another session.",
+				})
+			)?.id;
 			if (!stalled) throw new Error("Prompt evidence was not admitted");
 			getSyncDbAccessor().withWriteTx((db) => {
 				db.prepare("UPDATE transcript_capture_jobs SET status = 'processing', attempts = 1 WHERE id = ?").run(stalled);

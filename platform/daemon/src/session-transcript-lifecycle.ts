@@ -16,6 +16,7 @@ import { indexCanonicalTranscriptJsonl } from "./memory-lineage";
 import {
 	dbOwnerCaptureTransition,
 	dbOwnerPlanLiveTurn,
+	dbOwnerRecordLiveTurn,
 	dbOwnerTranscriptOperation,
 	getDbOwnerForAccessor,
 } from "./db-owner-runtime";
@@ -64,6 +65,7 @@ export type TranscriptCaptureInput = (
 					readonly author: WriteAuthor;
 					readonly transcript: string;
 					readonly commit?: CaptureGeneration;
+					readonly queue?: boolean;
 				};
 			};
 	  }
@@ -224,6 +226,21 @@ export class TranscriptCaptureDeferredError extends Error {
 	}
 }
 
+export class TranscriptCaptureQueuedError extends Error {
+	readonly jobId: string;
+	readonly captured: "pending" | "dropped";
+	constructor(jobId: string, captured: "pending" | "dropped") {
+		super(
+			captured === "dropped"
+				? `Live turn ${jobId} was not captured: the capture backlog is full; a gap is recorded in its place`
+				: `Live turn ${jobId} is recorded and queued behind earlier turns of its session`,
+		);
+		this.name = "TranscriptCaptureQueuedError";
+		this.jobId = jobId;
+		this.captured = captured;
+	}
+}
+
 interface CaptureOptions {
 	readonly signal?: AbortSignal;
 }
@@ -345,12 +362,14 @@ async function openLiveTurn(
 		rawTranscript: JSON.stringify({ schema: "signet.live-turns.v1", author, turns: capture.input.turns }),
 		capturedAt: capture.input.capturedAt ?? new Date().toISOString(),
 	};
-	const opened = await dbOwnerCaptureTransition(
+	const recorded = await dbOwnerRecordLiveTurn(
 		await getDbOwnerForAccessor(accessor),
-		{ action: "open-turn", at: new Date().toISOString(), intent },
-		{ operation: "transcript-capture.open-turn" },
+		{ action: "record-turn", at: new Date().toISOString(), intent, inline: projection.queue !== true, admit: false },
+		{ operation: "transcript-capture.record-turn" },
 	);
-	if (opened !== 1) throw new Error("Live turn intent was not recorded");
+	if (recorded === "rejected") throw new Error("Live turn intent was not recorded");
+	if (recorded !== "inline")
+		throw new TranscriptCaptureQueuedError(intent.id, recorded === "dropped" ? "dropped" : "pending");
 	return {
 		id: intent.id,
 		agentId: intent.agentId,

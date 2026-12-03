@@ -236,16 +236,12 @@ test("organization diagnostic aggregates omit unscoped corpus state", async () =
 			status: "running",
 			content: { status: "unavailable", reason: "scoped_totals_omitted" },
 		});
-		for (const field of [
-			"activeSessions",
-			"bypassedSessions",
-			"sessions",
-			"transcripts",
-			"health",
-			"resources",
-			"embedding",
-		])
+		for (const field of ["activeSessions", "bypassedSessions", "sessions", "health", "resources", "embedding"])
 			expect(status).not.toHaveProperty(field);
+		if ("transcripts" in status)
+			expect(status.transcripts).toEqual({
+				capture: { scope: "own", quarantined: 0, stuckSessions: 0, waiting: 0, dropped: 0 },
+			});
 		result.push(status);
 		for (const path of paths) {
 			const response = await app.request(path);

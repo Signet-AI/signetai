@@ -445,7 +445,16 @@ silent fallback or hard-blocked extraction after boot.
   "bypassedSessions": 1,
   "agentCreatedAt": "2026-02-21T10:00:00.000Z",
   "transcripts": {
-    "capture": { "pending": 0, "processing": 0, "failed": 0, "dead": 0, "quarantined": 0 }
+    "capture": {
+      "pending": 0,
+      "processing": 0,
+      "failed": 0,
+      "dead": 0,
+      "quarantined": 0,
+      "stuckSessions": 0,
+      "waiting": 0,
+      "dropped": 0
+    }
   },
   "health": { "score": 0.97, "status": "healthy" },
   "update": {
@@ -528,6 +537,17 @@ The retired worker's load/overload telemetry is no longer reported.
 use `GET /api/diagnostics/transcripts` for detailed artifact/audit diagnostics.
 `quarantined` counts captures that were running during two consecutive daemon
 crashes. They are not retried until an administrator requeues them.
+`waiting` counts captures admitted more than two minutes ago that can still
+complete. `dropped` counts turns that were not captured because the agent's
+capture backlog was full; each one left a gap in its transcript.
+
+In organization mode the response omits workspace-wide totals but includes
+`transcripts.capture` with `scope: "own"`: the `quarantined`, `stuckSessions`,
+`waiting`, and `dropped` counts of the captures the caller authored, in every
+agent. Live turns count for the user who sent them, uploaded snapshots for the
+uploading principal, and captures with no recorded author for the owner of
+their agent. Any signed-in user gets their own counts; no `diagnostics`
+permission is needed, and other people's captures never change them.
 Use `GET /api/inference/status` for the shared inference control plane status.
 
 ### GET /api/status/workspace
