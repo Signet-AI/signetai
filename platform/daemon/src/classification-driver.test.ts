@@ -128,7 +128,7 @@ test("pending job polling backs off rather than spinning every fifty millisecond
 	expect(arrivals[3] - arrivals[2]).toBeGreaterThanOrEqual(360);
 });
 
-test("a caller waiting on a job another executor completed sees it complete", async () => {
+test("a caller executing a job another executor completed gets job_not_pending", async () => {
 	const db = currentClassificationFixture();
 	db.exec("INSERT INTO classifications(id,name) VALUES('cls_hr','HR')");
 	const jobId = job(db, "memory");
@@ -139,7 +139,9 @@ test("a caller waiting on a job another executor completed sees it complete", as
 	)
 		executeClassification(db, { op: "execute", jobId });
 	expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)).toEqual({ status: "complete" });
-	await executeClassificationJob(jobId, async (request: ClassificationRequest) => executeClassification(db, request));
+	await expect(
+		executeClassificationJob(jobId, async (request: ClassificationRequest) => executeClassification(db, request)),
+	).rejects.toThrow("job_not_pending");
 	expect(db.prepare("SELECT status,error FROM org_jobs WHERE id=?").get(jobId)).toEqual({
 		status: "complete",
 		error: null,
