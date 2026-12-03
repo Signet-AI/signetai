@@ -58,12 +58,19 @@ describe("listen address planning", () => {
 		);
 	});
 
-	test("an unauthenticated wildcard bind is reported as open with its auth mode", () => {
-		expect(planListenAddresses({ mode: "tailscale", bind: null, authMode: "local", interfaces })).toEqual({
-			addresses: ["0.0.0.0"],
-			status: "open",
-			reason: "auth_mode_local",
-		});
+	test("outside team mode a non-loopback bind is refused and stays on loopback", () => {
+		for (const authMode of ["local", "hybrid"])
+			for (const [mode, bind] of [
+				["tailscale", null],
+				["localhost", "0.0.0.0"],
+				["localhost", "192.168.1.5"],
+				["tailscale", "100.119.174.58"],
+			] as const)
+				expect(planListenAddresses({ mode, bind, authMode, interfaces })).toEqual({
+					addresses: ["127.0.0.1"],
+					status: "refused",
+					reason: `auth_mode_${authMode}`,
+				});
 	});
 
 	test("an explicit bind in team mode is honored and reported as open", () => {

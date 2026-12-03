@@ -26,7 +26,7 @@ Workspace status is `fresh` for an unconfigured default, `ready` when the config
 | `SIGNET_WORKSPACE` | CLI, connector/desktop resolver, daemon | Lower-precedence workspace alias. |
 | `SIGNET_PORT` | daemon and local clients | HTTP port. Default: `3850`. |
 | `SIGNET_HOST` | daemon and local clients | Explicit daemon host override. Without it, the daemon derives its host from `agent.yaml` network configuration. |
-| `SIGNET_BIND` | daemon | Explicit listen-address override. Without it, `network.mode: localhost` binds `127.0.0.1`; `network.mode: tailscale` binds loopback plus tailnet addresses in team mode and `0.0.0.0` otherwise. |
+| `SIGNET_BIND` | daemon | Explicit listen-address override. Without it, `network.mode: localhost` binds `127.0.0.1`; `network.mode: tailscale` binds loopback plus tailnet addresses in team mode. Outside team mode any non-loopback bind is refused and the daemon listens on `127.0.0.1`. |
 | `SIGNET_DAEMON_URL` | CLI and connector clients | Remote daemon origin. It takes precedence over the local host/port client URL. |
 | `SIGNET_API_KEY` | CLI and connector clients | Bearer credential for protected daemon calls. |
 | `SIGNET_API_KEY_FILE` | SDK-backed CLI clients | Private credential-file override. Connectors normally use their registry entry. |
