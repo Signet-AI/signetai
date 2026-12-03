@@ -25,7 +25,7 @@ import { executeClassificationJob } from "../memory/classifications/classificati
 import { hostFeatureSchema } from "../http/server/host-features";
 import { logger } from "../runtime/logging/logger";
 import { readRemoteHostFeaturesFile, replaceRemoteHostFeaturesFile } from "../runtime/operator/settings";
-import { applyOrganizationMode, type OrganizationMode } from "../auth/organization-mode-transition";
+import { applyOrganizationMode, type OrganizationMode, switchAuthority } from "../auth/organization-mode-transition";
 import { type RemoteAccessContext, teardownRemoteExposure } from "../http/server/remote-access";
 import { updateAuthSetting } from "../config/runtime-file";
 import { createConversionSnapshot } from "./snapshot";
@@ -52,8 +52,10 @@ import {
 	readOpenConversionJob,
 	rearmLabeling,
 	recordConversionError,
+	revertAuthoritySwitched,
 	revertWindowOpen,
 	revokeUnacknowledgedKeys,
+	switchRevertAuthority,
 	unlabelingState,
 	vectorClassificationStaged,
 } from "./conversion-owner";
@@ -604,6 +606,8 @@ async function restoreIdentityFiles(agentsDir: string, job: ConversionJob): Prom
 	return changed;
 }
 
+const REVERT_DRAIN_DEADLINE_MS = 30_000;
+
 export async function revertConversion(agentsDir: string, jobId: string, remote: RemoteAccessContext) {
 	let job = await readConversionJob(jobId);
 	if (!job) throw new IdentityError(404, "not_found");
@@ -630,19 +634,27 @@ export async function revertConversion(agentsDir: string, jobId: string, remote:
 		await beginRevert(jobId, job.progress, { ...job.progress, phase: "reverting" });
 		job = fresh(await readConversionJob(jobId), ["reverting"]);
 	}
-	setOrganizationRequiresTeam(false);
 	const classification = job.progress.classificationId;
 	if (!classification) throw new IdentityError(409, "conversion_phase");
-	for (const unlabel of await labelingJobIds(classification, true)) await executeClassificationJob(unlabel);
-	const remaining = await unlabelingState(classification);
-	if (remaining.pending > 0 || remaining.failed > 0) {
-		await recordConversionError(jobId, "unlabeling_incomplete");
-		throw new IdentityError(503, "conversion_unlabeling", "Removing private labels did not finish; run revert again");
+	const switched = await revertAuthoritySwitched(jobId);
+	if (!switched) {
+		for (const unlabel of await labelingJobIds(classification, true)) await executeClassificationJob(unlabel);
+		const remaining = await unlabelingState(classification);
+		if (remaining.pending > 0 || remaining.failed > 0) {
+			await recordConversionError(jobId, "unlabeling_incomplete");
+			throw new IdentityError(503, "conversion_unlabeling", "Removing private labels did not finish; run revert again");
+		}
 	}
-	const changedFiles = await restoreIdentityFiles(agentsDir, job);
-	if (job.progress.stubSha256) await replaceRemoteHostFeaturesFile(agentsDir, job.progress.previousHostFeatures);
-	await writeAuthMode(agentsDir, "local");
-	await finishConversion(jobId, { ...job.progress, phase: "reverted", changedFiles });
-	const applied = await applyOrganizationMode("local");
-	return { jobId, phase: "reverted" as const, modeApplied: true, mode: applied.mode, changedFiles };
+	const reverting = job;
+	return switchAuthority(REVERT_DRAIN_DEADLINE_MS, async () => {
+		if (!switched) await switchRevertAuthority(jobId, reverting.progress);
+		setOrganizationRequiresTeam(false);
+		const changedFiles = await restoreIdentityFiles(agentsDir, reverting);
+		if (reverting.progress.stubSha256)
+			await replaceRemoteHostFeaturesFile(agentsDir, reverting.progress.previousHostFeatures);
+		await writeAuthMode(agentsDir, "local");
+		await finishConversion(jobId, { ...reverting.progress, phase: "reverted", changedFiles });
+		const applied = await applyOrganizationMode("local");
+		return { jobId, phase: "reverted" as const, modeApplied: true, mode: applied.mode, changedFiles };
+	});
 }

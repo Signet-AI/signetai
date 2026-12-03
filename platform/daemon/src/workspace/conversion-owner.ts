@@ -143,6 +143,9 @@ export async function conversionInventory(): Promise<ConversionInventory> {
 	return { agents, nullAgentRows: nullRows.count, legacyKeys: legacy.count, users: users.count };
 }
 
+export const CONVERSION_SETTLED_SQL =
+	"NOT EXISTS(SELECT 1 FROM organization o JOIN org_jobs j ON j.id=o.conversion_job_id WHERE o.id=1 AND j.kind='workspace_conversion' AND j.status='running')";
+
 export async function requireConversionSettled(): Promise<void> {
 	const row = await organizationQuery<{ phase: string } | null>(
 		statement(
@@ -536,6 +539,9 @@ export async function revertWindowOpen(claimantId: string): Promise<boolean> {
 	return row.open === 1;
 }
 
+const REVERT_WINDOW_SQL =
+	"(SELECT count(*) FROM users WHERE id<>?)=0 AND NOT EXISTS(SELECT 1 FROM user_invites WHERE used_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM group_members WHERE user_id<>?)";
+
 export async function beginRevert(
 	jobId: string,
 	progress: ConversionProgress,
@@ -543,8 +549,7 @@ export async function beginRevert(
 ): Promise<void> {
 	const claimant = progress.claimantId;
 	const classification = progress.classificationId;
-	const organizationAgent = progress.organizationAgentId;
-	if (!claimant || !classification || !organizationAgent) throw new Error("conversion_incomplete");
+	if (!claimant || !classification) throw new Error("conversion_incomplete");
 	const now = new Date().toISOString();
 	const actor = JSON.stringify({
 		userId: null,
@@ -559,14 +564,40 @@ export async function beginRevert(
 		[
 			{
 				...statement(
-					"UPDATE org_jobs SET progress_json=?,status='running',finished_at=NULL WHERE id=? AND kind=? AND json_extract(progress_json,'$.phase') IN ('committed','credentials_stored','files_relocated','cutover','labeling','complete')",
-					[JSON.stringify(revertProgress), jobId, CONVERSION_KIND],
+					`UPDATE org_jobs SET progress_json=?,status='running',finished_at=NULL WHERE id=? AND kind=? AND json_extract(progress_json,'$.phase') IN ('committed','credentials_stored','files_relocated','cutover','labeling','complete') AND ${REVERT_WINDOW_SQL}`,
+					[JSON.stringify(revertProgress), jobId, CONVERSION_KIND, claimant, claimant],
 				),
 				requireChanges: true,
 			},
+			statement("UPDATE user_invites SET expires_at=? WHERE used_at IS NULL AND expires_at>?", [now, now]),
+			statement(
+				"INSERT INTO org_jobs(id,kind,status,params_json,created_by,created_at) SELECT 'job_'||lower(hex(randomblob(16))),'unclassify','pending',json_object('op','enqueue','id',?,'remove',json('true'),'target',json_object('kind','agent','id',target_id,'agentId',agent_id),'actor',json(?)),NULL,? FROM classification_assignments WHERE target_kind='agent' AND classification_id=?",
+				[classification, actor, now, classification],
+			),
+			statement("UPDATE classifications SET archived_at=?,updated_at=? WHERE id=?", [now, now, classification]),
+			auditStatement(null, "conversion.reverting", "job", jobId, { claimantId: claimant }),
+		],
+		409,
+	);
+}
+
+export async function revertAuthoritySwitched(jobId: string): Promise<boolean> {
+	const row = await organizationQuery<{ held: number }>(
+		statement("SELECT EXISTS(SELECT 1 FROM organization WHERE id=1 AND conversion_job_id=?) AS held", [jobId], "get"),
+	);
+	return row.held === 0;
+}
+
+export async function switchRevertAuthority(jobId: string, progress: ConversionProgress): Promise<void> {
+	const claimant = progress.claimantId;
+	const organizationAgent = progress.organizationAgentId;
+	if (!claimant || !organizationAgent) throw new Error("conversion_incomplete");
+	const now = new Date().toISOString();
+	await organizationWrite(
+		[
 			{
 				...statement(
-					"UPDATE organization SET claimed_at=NULL,claimed_by=NULL,name=NULL,organization_agent_id=?,conversion_job_id=NULL,updated_at=? WHERE id=1 AND conversion_job_id=? AND (SELECT count(*) FROM users WHERE id<>?)=0 AND NOT EXISTS(SELECT 1 FROM user_invites WHERE used_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM group_members WHERE user_id<>?)",
+					`UPDATE organization SET claimed_at=NULL,claimed_by=NULL,name=NULL,organization_agent_id=?,conversion_job_id=NULL,updated_at=? WHERE id=1 AND conversion_job_id=? AND ${REVERT_WINDOW_SQL}`,
 					[LOCAL_DEFAULT_AGENT, now, jobId, claimant, claimant],
 				),
 				requireChanges: true,
@@ -595,17 +626,12 @@ export async function beginRevert(
 				[now, now, organizationAgent],
 			),
 			statement("UPDATE users SET status='deactivated',deactivated_at=?,updated_at=? WHERE id=?", [now, now, claimant]),
-			statement(
-				"INSERT INTO org_jobs(id,kind,status,params_json,created_by,created_at) SELECT 'job_'||lower(hex(randomblob(16))),'unclassify','pending',json_object('op','enqueue','id',?,'remove',json('true'),'target',json_object('kind','agent','id',target_id,'agentId',agent_id),'actor',json(?)),NULL,? FROM classification_assignments WHERE target_kind='agent' AND classification_id=?",
-				[classification, actor, now, classification],
-			),
-			statement("UPDATE classifications SET archived_at=?,updated_at=? WHERE id=?", [now, now, classification]),
 			statement("UPDATE session_transcripts SET speaker_user_id=NULL WHERE speaker_user_id=?", [claimant]),
 			statement(
 				"UPDATE transcript_capture_jobs SET raw_transcript=json_set(raw_transcript,'$.author',json_object('userId',json('null'),'credential','local')) WHERE source_identity >= 'live-turns:' AND source_identity < 'live-turns;' AND json_valid(raw_transcript) AND json_extract(raw_transcript,'$.author.userId')=?",
 				[claimant],
 			),
-			auditStatement(null, "conversion.reverting", "job", jobId, { claimantId: claimant }),
+			auditStatement(null, "conversion.authority_switched", "job", jobId, { claimantId: claimant }),
 		],
 		409,
 	);
