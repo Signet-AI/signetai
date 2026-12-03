@@ -356,6 +356,14 @@ export function buildSessionStartFallback(
 	return readStaticIdentity(agentsDir);
 }
 
+function captureDropNotice(data: unknown): string | null {
+	if (typeof data !== "object" || data === null || !("captured" in data) || data.captured !== "dropped") return null;
+	const reason = "captureReason" in data && typeof data.captureReason === "string" ? data.captureReason : "unknown";
+	return reason === "backlog_full"
+		? "[signet] this turn was not captured: the capture backlog is full. A gap marks its place in the transcript; run `signet status` for details.\n"
+		: `[signet] this turn was not captured (${reason}). Run \`signet status\` for details.\n`;
+}
+
 function formatHookFailure(
 	name: string,
 	res: {
@@ -576,6 +584,8 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 				if (options.codexJson) printCodexHookOutput("UserPromptSubmit");
 				process.exit(0);
 			}
+			const dropped = captureDropNotice(data);
+			if (dropped) process.stderr.write(dropped);
 			const dynamicContext = [data.dynamicContext ?? data.inject, data.clockContext]
 				.filter((part): part is string => typeof part === "string" && part.trim().length > 0)
 				.join("\n\n");
@@ -727,7 +737,11 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 					return;
 				}
 				const res = await deps.fetchDaemonResult("/api/hooks/stop", { ...request, timeout: remaining });
-				if (res.ok) return;
+				if (res.ok) {
+					const dropped = captureDropNotice(res.data);
+					if (dropped) process.stderr.write(dropped);
+					return;
+				}
 				const busy = res.reason === "http" && res.status === 503;
 				if (busy && attempt < STOP_MAX_ATTEMPTS && deadline - now() > STOP_RETRY_SLEEP_MS) {
 					await sleep(STOP_RETRY_SLEEP_MS);

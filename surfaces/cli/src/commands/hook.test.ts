@@ -526,6 +526,40 @@ describe("buildUserPromptSubmitBody", () => {
 		expect(lines).toContain("recalled context");
 	});
 
+	test("user-prompt-submit tells the user on stderr when the turn was not captured", async () => {
+		const lines: string[] = [];
+		const stderr: string[] = [];
+		console.log = (line?: unknown) => {
+			lines.push(String(line ?? ""));
+		};
+		const origWrite = process.stderr.write;
+		process.stderr.write = ((chunk: unknown) => {
+			stderr.push(String(chunk));
+			return true;
+		}) as typeof process.stderr.write;
+		try {
+			const program = new Command();
+			registerHookCommands(program, {
+				AGENTS_DIR: "/tmp/agents",
+				fetchDaemonResult: async () => ({
+					ok: true,
+					data: {
+						inject: "recalled context",
+						dynamicContext: "recalled context",
+						captured: "dropped",
+						captureReason: "backlog_full",
+					},
+				}),
+				readStaticIdentity: () => null,
+			});
+			await program.parseAsync(["node", "test", "hook", "user-prompt-submit", "-H", "claude-code"]);
+		} finally {
+			process.stderr.write = origWrite;
+		}
+		expect(lines).toContain("recalled context");
+		expect(stderr).toEqual([expect.stringContaining("not captured: the capture backlog is full")]);
+	});
+
 	test("combines split session-start context for Codex hook output", async () => {
 		const lines: string[] = [];
 		console.log = (line?: unknown) => {
@@ -1048,6 +1082,17 @@ describe("hook stop", () => {
 		]);
 		expect(run.lines).toEqual([]);
 		expect(run.stderr).toEqual([]);
+		expect(hookExitCodes).toEqual([0]);
+	});
+
+	test("tells the user on stderr when the daemon could not capture the reply", async () => {
+		const run = await runStop(payload, {
+			ok: true,
+			data: { recorded: false, captured: "dropped", captureReason: "backlog_full" },
+		});
+		expect(run.calls).toHaveLength(1);
+		expect(run.lines).toEqual([]);
+		expect(run.stderr).toEqual([expect.stringContaining("not captured: the capture backlog is full")]);
 		expect(hookExitCodes).toEqual([0]);
 	});
 

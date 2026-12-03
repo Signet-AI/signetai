@@ -152,6 +152,8 @@ export interface UserPromptSubmitResult {
 	memoryCount: number;
 	queryTerms?: string;
 	engine?: string;
+	captured?: "dropped";
+	captureReason?: string;
 }
 
 function firstNonEmptyString(...values: readonly unknown[]): string | undefined {
@@ -1956,6 +1958,10 @@ const signetPlugin = {
 				if (!result) {
 					return pendingNotification ? { prependContext: pendingNotification } : undefined;
 				}
+				if (result.captured === "dropped")
+					api.logger.warn(
+						`signet-memory: this turn was not captured (${result.captureReason ?? "unknown"}); a gap marks its place in the transcript. Run \`signet status\` for details.`,
+					);
 				if (scopedKey) pendingNotifications.delete(scopedKey);
 				if (scopedKey && typeof count === "number") {
 					injectedTurns.set(scopedKey, { count, at: Date.now() });
