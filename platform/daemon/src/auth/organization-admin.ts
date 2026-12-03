@@ -157,21 +157,43 @@ export async function groupMember(p: Principal, groupId: string, userId: string,
 		`Ask a team owner (${Array.from(row.name, (character) => (character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127 ? " " : character)).join("")})`,
 	);
 	if (!(await readUser(userId))) throw new IdentityError(404, "not_found");
-	const writes =
-		input === null
-			? [statement("DELETE FROM group_members WHERE group_id = ? AND user_id = ?", [groupId, userId])]
-			: [
-					statement(
-						"INSERT INTO group_members (group_id,user_id,role,created_at) VALUES (?,?,?,?) ON CONFLICT(group_id,user_id) DO UPDATE SET role = excluded.role",
-						[
-							groupId,
-							userId,
-							z.object({ role: z.enum(["owner", "member"]) }).parse(input).role,
-							new Date().toISOString(),
-						],
-					),
-				];
-	await organizationWrite([...writes, auditStatement(p, "group.membership_updated", "group", groupId, { userId })]);
+	const role = input === null ? null : z.object({ role: z.enum(["owner", "member"]) }).parse(input).role;
+	const current = await organizationQuery<{ role: string; owners: number } | null>(
+		statement(
+			"SELECT m.role,(SELECT COUNT(*) FROM group_members o WHERE o.group_id=m.group_id AND o.role='owner') AS owners FROM group_members m WHERE m.group_id=? AND m.user_id=?",
+			[groupId, userId],
+			"get",
+		),
+	);
+	const leavesOwner = current?.role === "owner" && role !== "owner";
+	const lastOwner = new IdentityError(
+		409,
+		"last_owner",
+		`${row.name} needs at least one owner. Make someone else an owner of ${row.name} first, or delete the team`,
+	);
+	if (leavesOwner && (current?.owners ?? 0) <= 1) throw lastOwner;
+	const keepsAnOwner =
+		"(role<>'owner' OR (SELECT COUNT(*) FROM group_members o WHERE o.group_id=? AND o.role='owner')>1)";
+	const write: DbOwnerStatement =
+		role === null
+			? statement(`DELETE FROM group_members WHERE group_id = ? AND user_id = ? AND ${keepsAnOwner}`, [
+					groupId,
+					userId,
+					groupId,
+				])
+			: statement(
+					`INSERT INTO group_members (group_id,user_id,role,created_at) VALUES (?,?,?,?) ON CONFLICT(group_id,user_id) DO UPDATE SET role = excluded.role WHERE excluded.role='owner' OR ${keepsAnOwner}`,
+					[groupId, userId, role, new Date().toISOString(), groupId],
+				);
+	await organizationWrite(
+		[
+			leavesOwner ? { ...write, requireChanges: true } : write,
+			auditStatement(p, "group.membership_updated", "group", groupId, { userId }),
+		],
+		409,
+	).catch((error: unknown) => {
+		throw error instanceof IdentityError && error.status === 409 ? lastOwner : error;
+	});
 	return { ok: true };
 }
 interface NamedAgent extends AgentRecord {
@@ -551,15 +573,34 @@ export async function grantAgentAccess(p: Principal, agentId: string, input: unk
 }
 export async function revokeAgentAccess(p: Principal, agentId: string, userId: string) {
 	const target = await teamAgentTarget(p, agentId);
-	const member = await organizationQuery<{ role: string } | null>(
-		statement("SELECT role FROM group_members WHERE group_id=? AND user_id=?", [target.team.id, userId], "get"),
+	const member = await organizationQuery<{ role: string; display_name: string } | null>(
+		statement(
+			"SELECT m.role,u.display_name FROM group_members m JOIN users u ON u.id=m.user_id WHERE m.group_id=? AND m.user_id=?",
+			[target.team.id, userId],
+			"get",
+		),
 	);
 	if (!member)
 		throw new IdentityError(409, "not_through_team", `This person does not have access through ${target.team.name}`);
-	await organizationWrite([
-		statement("DELETE FROM group_members WHERE group_id=? AND user_id=?", [target.team.id, userId]),
-		auditStatement(p, "agent.access_revoked", "agent", target.agent.id, { userId, groupId: target.team.id }),
-	]);
+	if (member.role === "owner")
+		throw new IdentityError(
+			409,
+			"team_owner",
+			`${member.display_name} is an owner of ${target.team.name}. Removing their access would remove an owner; change their role in ${target.team.name} first`,
+		);
+	await organizationWrite(
+		[
+			{
+				...statement("DELETE FROM group_members WHERE group_id=? AND user_id=? AND role='member'", [
+					target.team.id,
+					userId,
+				]),
+				requireChanges: true,
+			},
+			auditStatement(p, "agent.access_revoked", "agent", target.agent.id, { userId, groupId: target.team.id }),
+		],
+		409,
+	);
 	return { revoked: true, team: target.team, alsoRevokes: target.siblings };
 }
 export async function effectiveAccess(p: Principal, userId: string) {

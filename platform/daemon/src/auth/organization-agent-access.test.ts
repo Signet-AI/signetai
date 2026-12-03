@@ -338,6 +338,52 @@ test("people and access views are identical with and without a classification th
 	expect(JSON.stringify(withHidden)).not.toContain("cls_hidden_hr");
 });
 
+test("removing access never removes a team owner and no path leaves a team without its last owner", async () => {
+	await claim();
+	const alice = await person("alice");
+	const bob = await person("bob");
+	const carol = await person("carol");
+	const eng = await teamAgent("Eng bot", "Eng");
+	const membership = (userId: string, role: "owner" | "member") =>
+		call(`/api/org/groups/${eng.groupId}/members/${userId}`, "PUT", { role });
+	const roles = async () =>
+		Object.fromEntries(
+			(await (await call(`/api/org/groups/${eng.groupId}`)).json()).members.map((row: { id: string; role: string }) => [
+				row.id,
+				row.role,
+			]),
+		);
+	expect((await membership(alice.userId, "owner")).status).toBe(200);
+	expect((await membership(carol.userId, "member")).status).toBe(200);
+	for (const bearer of [admin, alice.token]) {
+		const refused = await call(`/api/org/agents/${eng.agentId}/access/${alice.userId}`, "DELETE", undefined, bearer);
+		expect(refused.status).toBe(409);
+		const body = await refused.json();
+		expect(body.reason).toBe("team_owner");
+		expect(body.error).toContain("Eng");
+	}
+	const lastOwner = await call(`/api/org/groups/${eng.groupId}/members/${alice.userId}`, "DELETE");
+	expect(lastOwner.status).toBe(409);
+	expect((await lastOwner.json()).reason).toBe("last_owner");
+	const demoted = await membership(alice.userId, "member");
+	expect(demoted.status).toBe(409);
+	expect((await demoted.json()).reason).toBe("last_owner");
+	expect(await roles()).toEqual({ [alice.userId]: "owner", [carol.userId]: "member" });
+	const removed = await call(`/api/org/agents/${eng.agentId}/access/${carol.userId}`, "DELETE", undefined, alice.token);
+	expect(removed.status).toBe(200);
+	expect((await removed.json()).revoked).toBe(true);
+	expect((await membership(bob.userId, "owner")).status).toBe(200);
+	expect(
+		(await call(`/api/org/groups/${eng.groupId}/members/${alice.userId}`, "DELETE", undefined, bob.token)).status,
+	).toBe(200);
+	expect(await roles()).toEqual({ [bob.userId]: "owner" });
+	const leaving = await call(`/api/org/groups/${eng.groupId}/members/${bob.userId}`, "DELETE", undefined, bob.token);
+	expect(leaving.status).toBe(409);
+	expect((await leaving.json()).reason).toBe("last_owner");
+	expect(await roles()).toEqual({ [bob.userId]: "owner" });
+	expect((await call(`/api/org/groups/${eng.groupId}`, "DELETE")).status).toBe(200);
+});
+
 test("agents a person can use leave out agents classified outside that person's audience", async () => {
 	const root = await claim();
 	const bob = await person("bob");

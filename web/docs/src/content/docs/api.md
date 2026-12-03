@@ -348,8 +348,8 @@ All organization API bodies are JSON. Error responses include `error` and `reaso
 | GET | `/api/org/groups/:id` | Group and membership. |
 | PATCH | `/api/org/groups/:id` | Admin; `{ name?, description? }`. |
 | DELETE | `/api/org/groups/:id` | Admin; remove group membership. |
-| PUT | `/api/org/groups/:id/members/:userId` | Admin or group owner; `{ role: "owner" | "member" }`. |
-| DELETE | `/api/org/groups/:id/members/:userId` | Admin or group owner. Provider-managed groups reject manual edits with `409 managed_by_idp`. |
+| PUT | `/api/org/groups/:id/members/:userId` | Admin or group owner; `{ role: "owner" | "member" }`. Demoting the team's last owner returns `409 last_owner`. |
+| DELETE | `/api/org/groups/:id/members/:userId` | Admin or group owner. Provider-managed groups reject manual edits with `409 managed_by_idp`. Removing the team's last owner returns `409 last_owner`; make someone else an owner first or delete the team. |
 | GET | `/api/agents` | Visible agents only, with kind, owner user/group, archive state, and `canActAs`. Agent-target classifications hide the identity as well as content. |
 | GET | `/api/agents/:id` | Visible agent metadata; hidden and unknown IDs both return `404 not_found`. This applies to every by-ID agent route. |
 | POST | `/api/agents` | `{ name, kind: "personal" | "team", ownerGroupId?, newTeam?: { name, description? } }`; self-service personal policy or team ownership/admin required. A team agent needs `ownerGroupId` or `newTeam` (`400 team_required`); `newTeam` is administrator-only and creates the team and agent in one write, returning `{agentId, groupId}`. |
@@ -368,7 +368,7 @@ All organization API bodies are JSON. Error responses include `error` and `reaso
 | GET | `/api/org/access/:userId/agents/:agentId` | Same authority as above. `{allowed, reason, summary, team, permissions}`: whether one person can use one agent and why, in one sentence. `reason` is `organization_agent`, `personal_owner`, `team_member`, `administrator`, `not_owner`, `not_in_team`, `administrators_only`, `classified`, `archived` or `deactivated`. An agent the caller cannot see returns the same `404` as an unknown agent. |
 | GET | `/api/org/agents/:id/access` | Same authority. `{agent, rule, team, people, classifications}`: who can use the agent (`rule` is `everyone`, `owner`, `team`, `administrators` or `nobody`), each person's memory permissions and `via`, and the agent's classifications. People outside an agent classification's audience are omitted. |
 | POST | `/api/org/agents/:id/access` | Administrator, or a signed-in owner of the agent's team. Body `{userId}`. Adds the person to the team agent's team; returns `{granted, team, alsoGrants}` naming the other team agents the change affects. `409` with `everyone_has_access`, `personal_agent`, `administrators_only`, `team_required`, `archived` or `managed_by_idp` otherwise. |
-| DELETE | `/api/org/agents/:id/access/:userId` | Same authority. Removes the person from the team agent's team; returns `{revoked, team, alsoRevokes}`. `409 not_through_team` when their access does not come from that team. |
+| DELETE | `/api/org/agents/:id/access/:userId` | Same authority. Removes the person from the team agent's team; returns `{revoked, team, alsoRevokes}`. `409 not_through_team` when their access does not come from that team. Removes only `member` memberships: a team owner returns `409 team_owner`, and nothing changes; change their team role first. |
 | GET | `/api/org/settings` | Admin; organization policy and OIDC configuration, never client-secret values. |
 | PATCH | `/api/org/settings` | Admin; name, agent model, self-service, login policy, TTLs, legacy deadline, retention, public URL, OIDC. |
 | GET | `/api/org/keys` | Admin; filter by `userId`, `deviceId`, `harness`, `agentId`, `legacy`. |
