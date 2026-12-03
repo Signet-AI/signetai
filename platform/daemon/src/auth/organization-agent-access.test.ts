@@ -269,3 +269,71 @@ test("hidden agents answer every access operation exactly like unknown agents", 
 	expect(JSON.stringify(effective)).not.toContain(hidden.agentId);
 	expect(JSON.stringify(await (await call(`/api/org/groups/${hidden.groupId}`)).json())).not.toContain(hidden.agentId);
 });
+
+test("people and access views are identical with and without a classification the caller cannot read", async () => {
+	const root = await claim();
+	const alice = await person("alice");
+	const bob = await person("bob");
+	const carol = await person("carol");
+	const cora = await person("cora");
+	const eng = await teamAgent("Eng bot", "Eng");
+	for (const [userId, role] of [
+		[alice.userId, "owner"],
+		[bob.userId, "member"],
+		[carol.userId, "member"],
+	] as const)
+		expect((await call(`/api/org/groups/${eng.groupId}/members/${userId}`, "PUT", { role })).status).toBe(200);
+	expect((await call(`/api/org/users/${cora.userId}`, "PATCH", { compliance: true })).status).toBe(200);
+	await organizationWrite([
+		statement("INSERT INTO classifications(id,name) VALUES('cls_shared','Legal')"),
+		statement(
+			"INSERT INTO classification_audience(classification_id,principal_kind,principal_id) VALUES('cls_shared','user',?),('cls_shared','user',?)",
+			[root.userId, carol.userId],
+		),
+	]);
+	const callers = { admin, compliance: cora.token, owner: alice.token, member: bob.token };
+	const paths = [
+		`/api/org/access/${carol.userId}`,
+		`/api/org/access/${alice.userId}`,
+		`/api/org/access/${carol.userId}/agents/agent-hidden-hr`,
+		`/api/org/access/${carol.userId}/agents/${eng.agentId}`,
+		"/api/org/agents/agent-hidden-hr/access",
+		`/api/org/agents/${eng.agentId}/access`,
+		`/api/org/groups/${eng.groupId}`,
+		"/api/org/groups",
+		"/api/agents",
+		`/api/org/keys?userId=${carol.userId}`,
+	];
+	const observe = async () => {
+		const seen: Record<string, { status: number; body: unknown }> = {};
+		for (const [name, bearer] of Object.entries(callers))
+			for (const path of paths) {
+				const response = await call(path, "GET", undefined, bearer);
+				seen[`${name} ${path}`] = { status: response.status, body: await response.json() };
+			}
+		return seen;
+	};
+	const without = await observe();
+	const shared = await (await call(`/api/org/access/${carol.userId}`)).json();
+	expect(shared.readableClassifications).toEqual([
+		{ id: "cls_shared", name: "Legal", why: "Audience member directly or through a group" },
+	]);
+	const now = new Date().toISOString();
+	await organizationWrite([
+		statement("INSERT INTO classifications(id,name) VALUES('cls_hidden_hr','HR')"),
+		statement(
+			"INSERT INTO classification_audience(classification_id,principal_kind,principal_id) VALUES('cls_hidden_hr','user',?)",
+			[carol.userId],
+		),
+		statement(
+			"INSERT INTO agents (id,name,kind,read_policy,owner_group_id,created_at,updated_at) VALUES ('agent-hidden-hr','HR intake','team','isolated',?,?,?)",
+			[eng.groupId, now, now],
+		),
+		statement(
+			"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('agent','agent-hidden-hr','agent-hidden-hr','cls_hidden_hr')",
+		),
+	]);
+	const withHidden = await observe();
+	for (const key of Object.keys(without)) expect({ key, ...withHidden[key] }).toEqual({ key, ...without[key] });
+	expect(JSON.stringify(withHidden)).not.toContain("cls_hidden_hr");
+});

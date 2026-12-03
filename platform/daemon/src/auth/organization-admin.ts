@@ -609,8 +609,14 @@ export async function effectiveAccess(p: Principal, userId: string) {
 								? { team: teams.get(a.owner_group_id) }
 								: {}),
 						})),
-		readableClassifications: await readableClassificationsFor(userId),
+		readableClassifications: await readableClassificationsForCaller(p, userId),
 	};
+}
+async function readableClassificationsForCaller(p: Principal, userId: string) {
+	const target = await readableClassificationsFor(userId);
+	if (p.kind === "local") return target;
+	const caller = new Set((p.userId ? await readableClassificationsFor(p.userId) : []).map((label) => label.id));
+	return target.filter((label) => caller.has(label.id));
 }
 
 export async function settings(p: Principal) {
