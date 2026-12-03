@@ -153,8 +153,9 @@ and other no-op responses retain their existing no-context shape.
 The prompt is recorded as transcript evidence before recall runs. A turn that
 arrives while its session already has 32 turns in progress, or its agent 128,
 is still recorded and commits after the earlier turns, in order. Only when the
-agent's queued turn text exceeds 64 MiB is a turn not captured. The response
-then stays `200` and adds:
+text of the agent's turns that can still commit exceeds 64 MiB is a turn not
+captured; failed, quarantined, and dropped captures do not count toward that
+budget. The response then stays `200` and adds:
 
 ```json
 {
@@ -227,8 +228,9 @@ second turn barrier, is recorded the same way and also answers `202` pending.
 
 `200` with `{ "recorded": false, "captured": "dropped", "captureReason":
 "backlog_full" }` means the agent's capture backlog exceeded 64 MiB and the
-reply was not captured. A gap record marks its place, and `signet hook stop`
-prints a notice on stderr.
+reply was not captured. `captureReason: "speaker_conflict"` means the session
+already belongs to another person, so the reply was not captured. A gap record
+marks its place, and `signet hook stop` prints a notice on stderr.
 
 **Errors**
 
@@ -307,6 +309,10 @@ harness replaces it. A retried capture fills the gap in place with the same
 the retry adds nothing. A turn dropped because the capture backlog was full
 leaves a gap with the content `[signet: turn not captured (backlog full)]`,
 written when the turn's place in the session is reached; it is never filled.
+A queued turn whose author is not the person its session belongs to (for
+example a turn queued across an organization conversion that was later
+reverted) is not written into that session: it leaves a gap with the content
+`[signet: turn not captured (speaker conflict)]` and is counted as `dropped`.
 Queued and quarantined turns keep their text across
 restarts until they commit, an operator retries them, or the session is
 deleted. Stuck turns do not count toward the live-turn limits; a session with
@@ -382,7 +388,10 @@ harness, session, and agent, plus `transcriptUpload: {"uploadId": "<upload UUID>
 The daemon verifies the whole-file digest and uses normal session-end speaker,
 compartment, and transcript-admission policy. Capture admission, consumption,
 and the original replay receipt commit in one transaction. Repeating session-end
-with that upload returns the original result, including after daemon restart.
+with that upload returns the original result, including after daemon restart
+and when the repeats arrive concurrently: a delivery that loses the race reads
+the winner's result (the same refusal, such as `409 transcript_base_mismatch`),
+or answers a retryable `503` if no result is recorded yet.
 `queued: true` acknowledges capture admission, not completed processing; poll
 the capture receipt when completion matters.
 

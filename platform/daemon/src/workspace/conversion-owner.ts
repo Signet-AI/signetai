@@ -600,6 +600,11 @@ export async function beginRevert(
 				[classification, actor, now, classification],
 			),
 			statement("UPDATE classifications SET archived_at=?,updated_at=? WHERE id=?", [now, now, classification]),
+			statement("UPDATE session_transcripts SET speaker_user_id=NULL WHERE speaker_user_id=?", [claimant]),
+			statement(
+				"UPDATE transcript_capture_jobs SET raw_transcript=json_set(raw_transcript,'$.author',json_object('userId',json('null'),'credential','local')) WHERE source_identity >= 'live-turns:' AND source_identity < 'live-turns;' AND json_valid(raw_transcript) AND json_extract(raw_transcript,'$.author.userId')=?",
+				[claimant],
+			),
 			auditStatement(null, "conversion.reverting", "job", jobId, { claimantId: claimant }),
 		],
 		409,

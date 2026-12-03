@@ -293,7 +293,7 @@ test("lists captures that have waited more than two minutes", async () => {
 	}
 });
 
-test("lists turns dropped because the capture backlog was full", async () => {
+test("lists turns that were not captured", async () => {
 	harnessPayload = { harnesses: [], configuredHarnesses: ["codex"] };
 	statusPayload = {
 		agentId: null,
@@ -318,7 +318,7 @@ test("lists turns dropped because the capture backlog was full", async () => {
 			});
 		}
 		const item = [...container.querySelectorAll(".home-attention-item")].find((element) =>
-			element.textContent?.includes("3 turns were not captured because the capture backlog was full"),
+			element.textContent?.includes("3 turns were not captured"),
 		);
 		expect(item?.textContent).toContain("marked by a gap in its transcript");
 		expect([...(item?.querySelectorAll("button") ?? [])].map((button) => button.textContent)).toEqual(["Logs"]);

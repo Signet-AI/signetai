@@ -14,6 +14,11 @@ export class UploadOffsetConflict extends Error {
 		super("Upload offset conflict");
 	}
 }
+export class UploadGenerationChanged extends Error {
+	constructor() {
+		super("stale upload generation");
+	}
+}
 export class UploadIncomplete extends Error {
 	constructor(readonly receivedBytes: number) {
 		super("Upload incomplete");
@@ -199,7 +204,7 @@ export function createStagingOwner<
 	async function seal(scope: Write, active: () => boolean = () => true): Promise<StagedSealResult<Upload>> {
 		const file = await store.get(scope);
 		if (file.storage_state === "consumed") return sealedResult(file);
-		if (file.upload_generation !== scope.generation) throw new Error("stale upload generation");
+		if (file.upload_generation !== scope.generation) throw new UploadGenerationChanged();
 		if (file.storage_state === "sealed" || file.storage_state === "consumed") return sealedResult(file);
 		if (
 			(file.storage_state !== "uploading" && file.storage_state !== "legacy") ||

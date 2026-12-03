@@ -26,8 +26,10 @@ row as missing forever and turns the backfill into an endless corpus scan.
 
 Whether the vector admission projection is ready decides whether recall is
 hybrid or keyword-only for every reader. Its readiness is instance maintenance:
-the owner builds or repairs it at boot and from the periodic pass in
-`platform/daemon/src/embeddings/vectors/projection-maintenance.ts`. A classification fence
+`platform/daemon/src/embeddings/vectors/projection-maintenance.ts` runs its
+first pass as soon as the DB owner has initialized a writable database, then
+every ten seconds. Classifications right after boot wait only for that first
+pass, not for the deferred post-ready runtime. A classification fence
 never builds, resets, or steps a projection that is not ready; it reports
 `waiting-vector-projection` and waits. If an audience-restricted action could
 build it, an outsider would see their recall switch from keyword to hybrid at

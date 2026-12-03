@@ -577,6 +577,72 @@ test("A21 resumed hidden-context sessions recover through a canonical full snaps
 	}
 }, 240_000);
 
+test("A21 concurrent duplicate deliveries of a rejected snapshot all get its receipt", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const session = "duplicate-rejected";
+		const hidden =
+			'User: visible question\n<signet-memory source="x">RESUMECANARY412 recall</signet-memory>\nAssistant: visible answer\n';
+		const delta = "User: after resume\nAssistant: resumed answer\n";
+		const final = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "final", "", hidden),
+			"hidden final",
+		);
+		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "hidden final committed");
+		await settleIdleHeads(daemon);
+		const replies = new Map<string, number>();
+		for (let round = 0; round < 12; round++) {
+			const declared = success(
+				await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", {
+					agentId: user.agentId,
+					sessionKey: session,
+					harness: "codex",
+					boundary: "turn",
+					baseOffset: Buffer.byteLength(hidden),
+					baseSha256: hash(hidden),
+					totalBytes: Buffer.byteLength(delta),
+					sha256: hash(delta),
+				}),
+				"declare a mismatched base",
+			);
+			const id = text(declared.uploadId);
+			const uploaded = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
+				method: "PATCH",
+				headers: {
+					authorization: `Bearer ${user.connector.bearer}`,
+					"content-type": "application/octet-stream",
+					"upload-offset": "0",
+					"upload-checksum": hash(delta),
+				},
+				body: delta,
+			});
+			assert.equal(uploaded.status, 200, await uploaded.text());
+			const deliveries = await Promise.all(
+				Array.from({ length: 4 }, () =>
+					request(daemon.origin, "/api/hooks/session-end", user.connector, "POST", {
+						agentId: user.agentId,
+						sessionKey: session,
+						harness: "codex",
+						reason: "turn_snapshot",
+						transcriptUpload: { uploadId: id },
+					}),
+				),
+			);
+			for (const reply of deliveries) {
+				const key = `${reply.status} ${JSON.stringify(reply.body)}`;
+				replies.set(key, (replies.get(key) ?? 0) + 1);
+			}
+		}
+		assert.deepEqual(Object.fromEntries(replies), {
+			'409 {"error":"Transcript base mismatch","reason":"transcript_base_mismatch"}': 48,
+		});
+	} finally {
+		await daemon.dispose();
+	}
+}, 240_000);
+
 function claudeRecord(role: "user" | "assistant", content: string, turn = 0): string {
 	const meta = {
 		parentUuid: `parent-${turn}`,

@@ -359,9 +359,11 @@ export function buildSessionStartFallback(
 function captureDropNotice(data: unknown): string | null {
 	if (typeof data !== "object" || data === null || !("captured" in data) || data.captured !== "dropped") return null;
 	const reason = "captureReason" in data && typeof data.captureReason === "string" ? data.captureReason : "unknown";
-	return reason === "backlog_full"
-		? "[signet] this turn was not captured: the capture backlog is full. A gap marks its place in the transcript; run `signet status` for details.\n"
-		: `[signet] this turn was not captured (${reason}). Run \`signet status\` for details.\n`;
+	if (reason === "backlog_full")
+		return "[signet] this turn was not captured: the capture backlog is full. A gap marks its place in the transcript; run `signet status` for details.\n";
+	if (reason === "speaker_conflict")
+		return "[signet] this turn was not captured: its session belongs to another person. A gap marks its place in the transcript; run `signet status` for details.\n";
+	return `[signet] this turn was not captured (${reason}). Run \`signet status\` for details.\n`;
 }
 
 function formatHookFailure(

@@ -43,6 +43,7 @@ test("a personal workspace converts in place: private by default, harnesses keep
 		await seedPersonalWorkspace(daemon);
 		const workspace = daemon.workspace;
 		const db = new Database(resolveWorkspaceLayout(workspace).database);
+		db.exec("PRAGMA busy_timeout = 30000");
 		db.query("UPDATE memories SET agent_id='' WHERE content LIKE ?").run(`%${researchMarker}%`);
 		db.query("DELETE FROM agents WHERE id='scratchpad'").run();
 		db.close();
@@ -50,6 +51,7 @@ test("a personal workspace converts in place: private by default, harnesses keep
 		expect(refused.code).not.toBe(0);
 		expect(refused.stderr + refused.stdout).toContain("null_agent_rows");
 		const repaired = new Database(resolveWorkspaceLayout(workspace).database);
+		repaired.exec("PRAGMA busy_timeout = 30000");
 		repaired.query("UPDATE memories SET agent_id='research' WHERE agent_id=''").run();
 		repaired.close();
 		const before = evidenceRows(daemon);

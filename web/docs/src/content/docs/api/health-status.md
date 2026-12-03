@@ -538,8 +538,9 @@ use `GET /api/diagnostics/transcripts` for detailed artifact/audit diagnostics.
 `quarantined` counts captures that were running during two consecutive daemon
 crashes. They are not retried until an administrator requeues them.
 `waiting` counts captures admitted more than two minutes ago that can still
-complete. `dropped` counts turns that were not captured because the agent's
-capture backlog was full; each one left a gap in its transcript.
+complete. `dropped` counts turns that were not captured, because the agent's
+capture backlog was full or because the turn's session belongs to another
+person; each one left a gap in its transcript.
 
 In organization mode the response omits workspace-wide totals but includes
 `transcripts.capture` with `scope: "own"`: the `quarantined`, `stuckSessions`,

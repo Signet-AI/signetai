@@ -1096,6 +1096,15 @@ describe("hook stop", () => {
 		expect(hookExitCodes).toEqual([0]);
 	});
 
+	test("tells the user on stderr when the reply's session belongs to another person", async () => {
+		const run = await runStop(payload, {
+			ok: true,
+			data: { recorded: false, captured: "dropped", captureReason: "speaker_conflict" },
+		});
+		expect(run.lines).toEqual([]);
+		expect(run.stderr).toEqual([expect.stringContaining("not captured: its session belongs to another person")]);
+	});
+
 	test("keeps the Claude Code subagent id out of the Signet agent scope", async () => {
 		const native = await runStop({ ...payload, agent_id: "claude-subagent" });
 		expect(native.calls[0]?.body.agentId).toBeUndefined();

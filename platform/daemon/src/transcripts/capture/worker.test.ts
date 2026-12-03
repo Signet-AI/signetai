@@ -615,7 +615,7 @@ describe("transcript capture worker", () => {
 			getDbAccessor().withWriteTx((db) => {
 				db.prepare(
 					`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
-					 VALUES (?, ?, 'codex', 'filler', 'filler', ?, ?, 'filler', ?, 'not_requested', 'quarantined', 2, 5, ?, ?)`,
+					 VALUES (?, ?, 'codex', 'filler', 'filler', ?, ?, 'filler', ?, 'not_requested', 'processing', 1, 5, ?, ?)`,
 				).run(id, agentId, "x".repeat(64 * 1024 * 1024), `live-turns:${id}`, now, now, now);
 			});
 			return () =>
@@ -627,7 +627,7 @@ describe("transcript capture worker", () => {
 		const release = fill("agent-a");
 		const dropped = await recordPrompt("budget", "Lost past the budget.");
 		expect(dropped).toMatchObject({ captured: "dropped" });
-		expect(await reply("budget")).toBe("dropped");
+		expect(await reply("budget")).toEqual({ dropped: "backlog_full" });
 		expect(
 			await enqueueLivePromptCapture({
 				author: { userId: null, credential: "local" },
@@ -689,6 +689,116 @@ describe("transcript capture worker", () => {
 			expect(row.raw_transcript).not.toContain("Lost past the budget");
 			expect(row.raw_transcript).not.toContain("Reply in budget");
 		}
+	}, 60_000);
+
+	it("terminal capture rows keep their payload outside the live byte budget", async () => {
+		const now = new Date().toISOString();
+		await getDbAccessor().withWriteDbAsync((db) => {
+			const insert = db.prepare(
+				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, error, created_at, updated_at)
+				 VALUES (?, 'agent-a', 'codex', 'stuck', 'stuck', ?, ?, 'stuck', ?, 'not_requested', ?, ?, 5, 'stuck', ?, ?)`,
+			);
+			for (const [index, status, attempts] of [
+				[0, "dead", 5],
+				[1, "failed", 5],
+				[2, "quarantined", 2],
+				[3, "dropped", 1],
+			] as const)
+				insert.run(
+					`tcj_stuck_${index}`,
+					"x".repeat(24 * 1024 * 1024),
+					`live-turns:stuck-${index}`,
+					now,
+					status,
+					attempts,
+					now,
+					now,
+				);
+		});
+		expect(await recordPrompt("fresh", "Stuck rows do not crowd out a fresh turn.")).toMatchObject({
+			captured: "pending",
+		});
+	}, 60_000);
+
+	it("promotes another agent's deferred turns while one agent's deferred backlog is blocked", async () => {
+		const at = (offset: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, 0, offset)).toISOString();
+		await getDbAccessor().withWriteDbAsync((db) => {
+			const insert = db.prepare(
+				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, raw_transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
+				 VALUES (?, ?, 'codex', ?, ?, 'User: queued', NULL, ?, 'sha', ?, 'not_requested', ?, 0, 5, ?, ?)`,
+			);
+			let offset = 0;
+			const row = (agentId: string, sessionKey: string, status: string) => {
+				const id = `tcj_${agentId}_${status}_${offset}`;
+				const time = at(offset++);
+				insert.run(id, agentId, sessionKey, sessionKey, `live-turns:${id}`, time, status, time, time);
+			};
+			for (let index = 0; index < 32; index++) row("agent-a", "flooded", "pending");
+			for (let index = 0; index < 300; index++) row("agent-a", "flooded", "deferred");
+			for (let index = 0; index < 3; index++) row("agent-b", "patient", "deferred");
+			for (let index = 0; index < 3; index++) row("agent-a", "quiet", "deferred");
+		});
+		await getDbAccessor().withWriteDbAsync((db) => {
+			transitionTranscriptCaptureInTx(db, { action: "promote", at: new Date().toISOString() });
+		});
+		const statuses = getDbAccessor().withReadDb(
+			(db) =>
+				db
+					.prepare(
+						"SELECT agent_id, session_key, status, COUNT(*) AS count FROM transcript_capture_jobs GROUP BY agent_id, session_key, status ORDER BY agent_id, session_key, status",
+					)
+					.all() as { agent_id: string; session_key: string; status: string; count: number }[],
+		);
+		expect(statuses).toEqual([
+			{ agent_id: "agent-a", session_key: "flooded", status: "deferred", count: 300 },
+			{ agent_id: "agent-a", session_key: "flooded", status: "pending", count: 32 },
+			{ agent_id: "agent-a", session_key: "quiet", status: "pending", count: 3 },
+			{ agent_id: "agent-b", session_key: "patient", status: "pending", count: 3 },
+		]);
+	});
+
+	it("drops a turn whose author conflicts with its session's speaker as a counted gap", async () => {
+		await getDbAccessor().withWriteDbAsync((db) => {
+			db.prepare(
+				"INSERT INTO session_transcripts (session_key, content, harness, project, agent_id, created_at, speaker_user_id) VALUES (?, '', 'codex', '/repo', 'agent-a', ?, 'usr_other')",
+			).run("bound", new Date().toISOString());
+		});
+		expect(await recordPrompt("bound", "A local turn into a bound session.")).toMatchObject({ captured: "pending" });
+		const rows = () =>
+			getDbAccessor().withReadDb(
+				(db) =>
+					db
+						.prepare(
+							"SELECT status, error, length(transcript) AS bytes, raw_transcript FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%'",
+						)
+						.all() as { status: string; error: string | null; bytes: number; raw_transcript: string }[],
+			);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			expect(await waitFor(() => rows().every((row) => row.status === "dropped"), 30_000)).toBe(true);
+			expect(await reply("bound")).toEqual({ dropped: "speaker_conflict" });
+		} finally {
+			await worker.stop();
+		}
+		const left = rows();
+		expect(left).toHaveLength(2);
+		for (const row of left) {
+			expect(row).toMatchObject({ status: "dropped", bytes: 0 });
+			expect(row.error).toContain("another speaker");
+			expect(row.raw_transcript).not.toContain("A local turn into a bound session.");
+			expect(row.raw_transcript).not.toContain("Reply in bound");
+		}
+		const gap = "[signet: turn not captured (speaker conflict)]";
+		expect(promptThenReply("bound")).toEqual([
+			["user", gap],
+			["assistant", gap],
+		]);
+		expect(storedTranscript("bound")).toEqual({ content: "" });
+		expect(
+			await getDbAccessor().withWriteDbAsync((db) =>
+				transitionTranscriptCaptureInTx(db, { action: "dropped", agentId: "agent-a" }),
+			),
+		).toBe(2);
 	}, 60_000);
 
 	it("coalesces source generations without storing transcript payloads", async () => {
@@ -2755,15 +2865,15 @@ describe("transcript capture worker", () => {
 			sessionKey,
 			project: null,
 		});
-		await getDbAccessor().withWriteTxAsync((db) => {
-			db.prepare(
-				"INSERT INTO session_transcripts(session_key,content,harness,agent_id,created_at,speaker_user_id) VALUES('conflicted','','codex','agent-a','2026-06-20T10:00:00.000Z','usr_someone_else')",
-			).run();
-		});
-		const failing = (
-			await enqueueLivePromptCapture({ ...target("conflicted"), userMessage: "Refused by the speaker." })
-		)?.id;
+		const failing = (await enqueueLivePromptCapture({ ...target("corrupt"), userMessage: "An unreadable payload." }))
+			?.id;
 		if (!failing) throw new Error("Failing prompt was not admitted");
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare("UPDATE transcript_capture_jobs SET raw_transcript = ? WHERE id = ?").run(
+				JSON.stringify({ schema: "signet.live-turns.v1", turns: [] }),
+				failing,
+			);
+		});
 		const healthy = (await enqueueLivePromptCapture({ ...target("healthy"), userMessage: "The healthy session." }))?.id;
 		if (!healthy) throw new Error("Healthy prompt was not admitted");
 		const stored = () =>

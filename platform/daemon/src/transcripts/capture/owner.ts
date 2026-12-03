@@ -54,11 +54,13 @@ const scalarString = (value: unknown): string | null =>
 function inlineBytes(transcript: string, raw: string | null): number {
 	return Buffer.byteLength(transcript) + Buffer.byteLength(raw ?? "");
 }
+const PROGRESSABLE_CAPTURE_SQL =
+	"(status IN ('pending', 'deferred', 'processing') OR (status = 'failed' AND attempts < max_attempts))";
 function existingInlineBytes(db: WriteDb, agentId: string, excludeId: string | null): number {
 	return (
 		prepareTypedStatement<{ bytes: number }>(
 			db,
-			`SELECT COALESCE(SUM(length(CAST(transcript AS BLOB)) + length(CAST(COALESCE(raw_transcript, '') AS BLOB))), 0) AS bytes FROM transcript_capture_jobs WHERE agent_id = ? AND (? IS NULL OR id <> ?)`,
+			`SELECT COALESCE(SUM(length(CAST(transcript AS BLOB)) + length(CAST(COALESCE(raw_transcript, '') AS BLOB))), 0) AS bytes FROM transcript_capture_jobs WHERE agent_id = ? AND ${PROGRESSABLE_CAPTURE_SQL} AND (? IS NULL OR id <> ?)`,
 		).get(agentId, excludeId, excludeId)?.bytes ?? 0
 	);
 }
@@ -536,8 +538,25 @@ export interface LiveTurnIntent extends LiveIndexTarget {
 	readonly capturedAt: string;
 }
 const LIVE_TURN_MAX_ATTEMPTS = 5;
+export type LiveTurnDropReason = "backlog_full" | "speaker_conflict";
+export const LIVE_TURN_DROP_REASONS = [
+	"backlog_full",
+	"speaker_conflict",
+] as const satisfies readonly LiveTurnDropReason[];
 export const LIVE_TURN_DROPPED_MARKER = "[signet: turn not captured (backlog full)]";
-const LIVE_TURN_DROPPED_ERROR = "transcript capture backlog full: the turn was not captured";
+const LIVE_TURN_DROPS: Record<LiveTurnDropReason, { readonly marker: string; readonly error: string }> = {
+	backlog_full: {
+		marker: LIVE_TURN_DROPPED_MARKER,
+		error: "transcript capture backlog full: the turn was not captured",
+	},
+	speaker_conflict: {
+		marker: "[signet: turn not captured (speaker conflict)]",
+		error: "transcript capture speaker conflict: the session belongs to another speaker, so the turn was not captured",
+	},
+};
+function liveTurnDropReason(value: unknown): LiveTurnDropReason | null {
+	return value === "backlog_full" || value === "speaker_conflict" ? value : null;
+}
 export type LiveTurnRecordOutcome = "inline" | "pending" | "deferred" | "dropped" | "rejected";
 export interface LiveTurnRecordInput {
 	readonly action: "record-turn";
@@ -546,13 +565,21 @@ export interface LiveTurnRecordInput {
 	readonly inline: boolean;
 	readonly admit: boolean;
 }
-function droppedLiveTurnPayload(raw: string): string {
+function liveTurnAuthorOf(raw: string | null): { readonly userId: string | null; readonly credential: string } | null {
+	const parsed: unknown = raw ? attempt(() => JSON.parse(raw)) : null;
+	const author = typeof parsed === "object" && parsed !== null && "author" in parsed ? parsed.author : null;
+	if (typeof author !== "object" || author === null || !("userId" in author) || !("credential" in author)) return null;
+	const { userId, credential } = author;
+	if ((userId !== null && typeof userId !== "string") || typeof credential !== "string") return null;
+	return { userId, credential };
+}
+function droppedLiveTurnPayload(raw: string, reason: LiveTurnDropReason): string {
 	const parsed: unknown = attempt(() => JSON.parse(raw));
 	const author = typeof parsed === "object" && parsed !== null && "author" in parsed ? parsed.author : null;
 	return JSON.stringify({
 		schema: "signet.live-turns.v1",
 		author,
-		dropped: "backlog_full",
+		dropped: reason,
 		turns: liveTurnsOf(raw).map((turn) => ({ role: turn.role, content: "" })),
 	});
 }
@@ -600,13 +627,13 @@ function recordLiveTurnInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRe
 		intent.sessionKey,
 		intent.project,
 		dropped ? "" : intent.transcript,
-		dropped ? droppedLiveTurnPayload(intent.rawTranscript) : intent.rawTranscript,
+		dropped ? droppedLiveTurnPayload(intent.rawTranscript, "backlog_full") : intent.rawTranscript,
 		intent.sourceIdentity,
 		dropped ? createHash("sha256").update("").digest("hex") : intent.sourceSha256,
 		times.capturedAt,
 		status,
 		LIVE_TURN_MAX_ATTEMPTS,
-		dropped ? LIVE_TURN_DROPPED_ERROR : null,
+		dropped ? LIVE_TURN_DROPS.backlog_full.error : null,
 		times.createdAt,
 		at,
 	);
@@ -615,37 +642,52 @@ function recordLiveTurnInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRe
 	if (deferred) return "deferred";
 	return status === "processing" ? "inline" : "pending";
 }
-const PROMOTE_BATCH = 256;
-export function promoteDeferredLiveTurnsInTx(db: WriteDb, agentId: string | null, at: string): number {
-	const rows = prepareTypedStatement<{ id: string; agent_id: string; session_key: string | null }>(
+const PROMOTE_AGENTS_PER_PASS = 32;
+const PROMOTE_PER_AGENT = 32;
+const PROMOTE_AGENT_SCAN = 4096;
+const PROMOTE_WINDOW = 256;
+function deferredLiveTurnAgentsInDb(db: WriteDb): string[] {
+	return prepareTypedStatement<{ id: string }>(
 		db,
-		`SELECT id, agent_id, session_key FROM transcript_capture_jobs WHERE status = 'deferred' AND (? IS NULL OR agent_id = ?) AND ${LIVE_TURNS_RANGE_SQL} ORDER BY created_at ASC, id ASC LIMIT ${PROMOTE_BATCH}`,
-	).all(agentId, agentId);
-	const loads = new Map<string, { agent: number; sessions: Map<string | null, number> }>();
-	const blocked = new Set<string>();
+		`WITH RECURSIVE ids(id) AS (
+			SELECT (SELECT MIN(agent_id) FROM transcript_capture_jobs)
+			UNION ALL
+			SELECT (SELECT MIN(agent_id) FROM transcript_capture_jobs WHERE agent_id > ids.id) FROM ids WHERE ids.id IS NOT NULL
+			LIMIT ${PROMOTE_AGENT_SCAN}
+		)
+		SELECT id FROM ids
+		WHERE id IS NOT NULL
+			AND EXISTS (SELECT 1 FROM transcript_capture_jobs d WHERE d.agent_id = ids.id AND d.status = 'deferred' AND ${LIVE_TURNS_RANGE_SQL})
+			AND (SELECT COUNT(*) FROM transcript_capture_jobs p WHERE p.agent_id = ids.id AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL}) < ${LIVE_TURN_AGENT_LIMIT}
+		ORDER BY (SELECT MIN(created_at) FROM transcript_capture_jobs d WHERE d.agent_id = ids.id AND d.status = 'deferred' AND ${LIVE_TURNS_RANGE_SQL}), id
+		LIMIT ${PROMOTE_AGENTS_PER_PASS}`,
+	)
+		.all()
+		.map((row) => row.id);
+}
+function promoteAgentDeferredLiveTurnsInDb(db: WriteDb, agentId: string, at: string): number {
+	const counts = prepareTypedStatement<{ session_key: string | null; count: number }>(
+		db,
+		`SELECT session_key, COUNT(*) AS count FROM transcript_capture_jobs WHERE agent_id = ? AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL} GROUP BY session_key`,
+	).all(agentId);
+	let agentLoad = counts.reduce((total, entry) => total + entry.count, 0);
+	if (agentLoad >= LIVE_TURN_AGENT_LIMIT) return 0;
+	const sessions = new Map(counts.map((entry) => [entry.session_key, entry.count]));
+	const rows = prepareTypedStatement<{ id: string; session_key: string | null }>(
+		db,
+		`SELECT id, session_key FROM (
+			SELECT id, session_key, created_at, ROW_NUMBER() OVER (PARTITION BY session_key ORDER BY created_at ASC, id ASC) AS position
+			FROM transcript_capture_jobs WHERE agent_id = ? AND status = 'deferred' AND ${LIVE_TURNS_RANGE_SQL}
+		) WHERE position <= ${LIVE_TURN_SESSION_LIMIT} ORDER BY created_at ASC, id ASC LIMIT ${PROMOTE_WINDOW}`,
+	).all(agentId);
+	const blocked = new Set<string | null>();
 	let promoted = 0;
 	for (const row of rows) {
-		const key = `${row.agent_id}\0${row.session_key ?? ""}`;
-		if (blocked.has(row.agent_id) || blocked.has(key)) continue;
-		let load = loads.get(row.agent_id);
-		if (!load) {
-			const counts = prepareTypedStatement<{ session_key: string | null; count: number }>(
-				db,
-				`SELECT session_key, COUNT(*) AS count FROM transcript_capture_jobs WHERE agent_id = ? AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL} GROUP BY session_key`,
-			).all(row.agent_id);
-			load = {
-				agent: counts.reduce((total, entry) => total + entry.count, 0),
-				sessions: new Map(counts.map((entry) => [entry.session_key, entry.count])),
-			};
-			loads.set(row.agent_id, load);
-		}
-		if (load.agent >= LIVE_TURN_AGENT_LIMIT) {
-			blocked.add(row.agent_id);
-			continue;
-		}
-		const session = load.sessions.get(row.session_key) ?? 0;
+		if (promoted >= PROMOTE_PER_AGENT || agentLoad >= LIVE_TURN_AGENT_LIMIT) break;
+		if (blocked.has(row.session_key)) continue;
+		const session = sessions.get(row.session_key) ?? 0;
 		if (session >= LIVE_TURN_SESSION_LIMIT) {
-			blocked.add(key);
+			blocked.add(row.session_key);
 			continue;
 		}
 		if (
@@ -653,13 +695,19 @@ export function promoteDeferredLiveTurnsInTx(db: WriteDb, agentId: string | null
 				db,
 				"UPDATE transcript_capture_jobs SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'deferred' RETURNING id",
 			).get(at, row.id)
-		)
+		) {
+			blocked.add(row.session_key);
 			continue;
-		load.agent++;
-		load.sessions.set(row.session_key, session + 1);
+		}
+		agentLoad++;
+		sessions.set(row.session_key, session + 1);
 		promoted++;
 	}
 	return promoted;
+}
+export function promoteDeferredLiveTurnsInTx(db: WriteDb, agentId: string | null, at: string): number {
+	const agents = agentId === null ? deferredLiveTurnAgentsInDb(db) : [agentId];
+	return agents.reduce((total, agent) => total + promoteAgentDeferredLiveTurnsInDb(db, agent, at), 0);
 }
 export function liveIndexJobId(agentId: string, sessionKey: string): string {
 	return `tcj_${createHash("sha256")
@@ -745,6 +793,7 @@ export interface LiveTurnPlan {
 	readonly waiting: boolean;
 	readonly gaps: readonly LiveTurnGap[];
 	readonly marker: string;
+	readonly dropped: LiveTurnDropReason | null;
 }
 function latestQueuedLiveTurnSessionInDb(
 	db: Parameters<typeof prepareTypedStatement>[0],
@@ -814,6 +863,7 @@ function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
 		"SELECT session_key, created_at, captured_at, raw_transcript, CASE WHEN json_valid(raw_transcript) THEN json_extract(raw_transcript, '$.dropped') END AS dropped FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
 	).get(input.jobId, input.agentId);
 	if (!self) throw new Error("Transcript capture lease was lost before its turn committed");
+	const dropped = liveTurnDropReason(self.dropped) ?? dropConflictingLiveTurnInDb(db, input, self);
 	const earlier = prepareTypedStatement<{
 		id: string;
 		status: string;
@@ -845,19 +895,42 @@ function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
 				};
 			})
 			.concat(
-				self.dropped
+				dropped
 					? [
 							{
 								id: input.jobId,
 								capturedAt: self.captured_at,
-								marker: LIVE_TURN_DROPPED_MARKER,
+								marker: LIVE_TURN_DROPS[dropped].marker,
 								turns: liveTurnsOf(self.raw_transcript),
 							},
 						]
 					: [],
 			),
 		marker: liveTurnGapMarker(input.jobId),
+		dropped,
 	};
+}
+function sessionSpeakerInDb(db: WriteDb, agentId: string, sessionKey: string | null): string | null {
+	if (sessionKey === null) return null;
+	return (
+		prepareTypedStatement<{ speaker_user_id: string | null }>(
+			db,
+			"SELECT speaker_user_id FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+		).get(agentId, sessionKey)?.speaker_user_id ?? null
+	);
+}
+function dropConflictingLiveTurnInDb(
+	db: WriteDb,
+	input: LiveTurnPlanInput,
+	self: { readonly session_key: string | null; readonly raw_transcript: string | null },
+): LiveTurnDropReason | null {
+	const author = liveTurnAuthorOf(self.raw_transcript);
+	const speaker = sessionSpeakerInDb(db, input.agentId, self.session_key);
+	if (!author || speaker === null || speaker === author.userId || self.raw_transcript === null) return null;
+	db.prepare(
+		"UPDATE transcript_capture_jobs SET transcript = '', raw_transcript = ? WHERE id = ? AND agent_id = ?",
+	).run(droppedLiveTurnPayload(self.raw_transcript, "speaker_conflict"), input.jobId, input.agentId);
+	return "speaker_conflict";
 }
 export interface CaptureGeneration {
 	readonly id: string;
@@ -1174,20 +1247,22 @@ export function transitionTranscriptCaptureInTx(
 			? 1
 			: 0;
 	if (input.action === "commit-turn") {
-		const dropped = prepareTypedStatement<{ dropped: string | null }>(
+		const leased = prepareTypedStatement<{ dropped: string | null; raw_transcript: string | null }>(
 			db,
-			"SELECT CASE WHEN json_valid(raw_transcript) THEN json_extract(raw_transcript, '$.dropped') END AS dropped FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
-		).get(job.id, job.agentId)?.dropped;
+			"SELECT CASE WHEN json_valid(raw_transcript) THEN json_extract(raw_transcript, '$.dropped') END AS dropped, raw_transcript FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
+		).get(job.id, job.agentId);
+		const dropped = liveTurnDropReason(leased?.dropped);
 		if (dropped) {
 			if (
 				!prepareTypedStatement<{ id: string }>(
 					db,
 					`UPDATE transcript_capture_jobs SET status = 'dropped', error = ?, updated_at = ? ${match} RETURNING id`,
-				).get(LIVE_TURN_DROPPED_ERROR, input.at, ...params)
+				).get(LIVE_TURN_DROPS[dropped].error, input.at, ...params)
 			)
 				throw new Error("Transcript capture lease was lost before its turn committed");
 			return 0;
 		}
+		const author = liveTurnAuthorOf(leased?.raw_transcript ?? null) ?? input.projection.author;
 		const row = prepareTypedStatement<{ content: string; completed_at: string | null }>(
 			db,
 			"SELECT content, completed_at FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
@@ -1199,6 +1274,7 @@ export function transitionTranscriptCaptureInTx(
 			(rebuild || own.length > 0) &&
 			writeSessionTranscriptRow(db, {
 				...input.projection,
+				author,
 				transcript: own.join("\n"),
 				append: true,
 				...(rebuild ? { replace: { from: rebuild.from, to: rebuild.to } } : {}),

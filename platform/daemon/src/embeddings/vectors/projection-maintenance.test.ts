@@ -8,9 +8,9 @@ import { getDbOwner } from "../../db/owner/runtime";
 import { ensureEmbeddingIndexState } from "../index/state";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { loadMemoryConfig } from "../../config/memory-config";
-import { startVectorProjectionMaintenance } from "./projection-maintenance";
+import { startVectorProjectionMaintenance, VECTOR_PROJECTION_MAINTENANCE_INTERVAL_MS } from "./projection-maintenance";
 
-test("owner maintenance builds a missing vector projection without any classification", async () => {
+async function withMissingProjection(run: (ready: () => boolean) => Promise<void>): Promise<void> {
 	const dir = mkdtempSync(join(tmpdir(), "signet-vector-maintenance-"));
 	const previous = process.env.SIGNET_PATH;
 	process.env.SIGNET_PATH = dir;
@@ -33,11 +33,26 @@ test("owner maintenance builds a missing vector projection without any classific
 		const ready = () =>
 			getSyncDbAccessor().withReadDb((db) => vectorAdmissionProjectionReady(db, "vec_embeddings", "embeddings"));
 		expect(ready()).toBe(false);
+		await run(ready);
+	} finally {
+		await closeDbAccessor();
+		if (previous === undefined) delete process.env.SIGNET_PATH;
+		else process.env.SIGNET_PATH = previous;
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+async function waitReady(ready: () => boolean, ms: number): Promise<boolean> {
+	const deadline = Date.now() + ms;
+	while (!ready() && Date.now() < deadline) await Bun.sleep(20);
+	return ready();
+}
+
+test("owner maintenance builds a missing vector projection without any classification", async () => {
+	await withMissingProjection(async (ready) => {
 		const handle = startVectorProjectionMaintenance(await getDbOwner(), 20);
 		try {
-			const deadline = Date.now() + 20_000;
-			while (!ready() && Date.now() < deadline) await Bun.sleep(20);
-			expect(ready()).toBe(true);
+			expect(await waitReady(ready, 20_000)).toBe(true);
 			expect(
 				getSyncDbAccessor().withReadDb((db) =>
 					db.prepare("SELECT COUNT(*) AS n FROM org_jobs WHERE kind LIKE 'classify%'").get(),
@@ -46,10 +61,16 @@ test("owner maintenance builds a missing vector projection without any classific
 		} finally {
 			await handle.stop();
 		}
-	} finally {
-		await closeDbAccessor();
-		if (previous === undefined) delete process.env.SIGNET_PATH;
-		else process.env.SIGNET_PATH = previous;
-		rmSync(dir, { recursive: true, force: true });
-	}
+	});
+}, 60_000);
+
+test("owner maintenance runs its first pass as soon as it starts, not after the interval", async () => {
+	await withMissingProjection(async (ready) => {
+		const handle = startVectorProjectionMaintenance(await getDbOwner(), VECTOR_PROJECTION_MAINTENANCE_INTERVAL_MS);
+		try {
+			expect(await waitReady(ready, VECTOR_PROJECTION_MAINTENANCE_INTERVAL_MS / 2)).toBe(true);
+		} finally {
+			await handle.stop();
+		}
+	});
 }, 60_000);

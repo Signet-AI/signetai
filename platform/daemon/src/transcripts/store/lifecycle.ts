@@ -20,7 +20,7 @@ import {
 	dbOwnerTranscriptOperation,
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
-import type { CaptureGeneration } from "../capture/owner";
+import type { CaptureGeneration, LiveTurnDropReason } from "../capture/owner";
 import { computeContent } from "../content/client";
 import { bypassSession, unbypassSession } from "../../sessions/tracker";
 import type { writeTranscriptAudit } from "./audit";
@@ -229,15 +229,21 @@ export class TranscriptCaptureDeferredError extends Error {
 export class TranscriptCaptureQueuedError extends Error {
 	readonly jobId: string;
 	readonly captured: "pending" | "dropped";
-	constructor(jobId: string, captured: "pending" | "dropped") {
+	readonly reason: LiveTurnDropReason | null;
+	constructor(jobId: string, captured: "pending");
+	constructor(jobId: string, captured: "dropped", reason: LiveTurnDropReason);
+	constructor(jobId: string, captured: "pending" | "dropped", reason: LiveTurnDropReason | null = null) {
 		super(
-			captured === "dropped"
-				? `Live turn ${jobId} was not captured: the capture backlog is full; a gap is recorded in its place`
-				: `Live turn ${jobId} is recorded and queued behind earlier turns of its session`,
+			captured === "pending"
+				? `Live turn ${jobId} is recorded and queued behind earlier turns of its session`
+				: reason === "speaker_conflict"
+					? `Live turn ${jobId} was not captured: its session belongs to another speaker; a gap is recorded in its place`
+					: `Live turn ${jobId} was not captured: the capture backlog is full; a gap is recorded in its place`,
 		);
 		this.name = "TranscriptCaptureQueuedError";
 		this.jobId = jobId;
 		this.captured = captured;
+		this.reason = reason;
 	}
 }
 
@@ -368,8 +374,8 @@ async function openLiveTurn(
 		{ operation: "transcript-capture.record-turn" },
 	);
 	if (recorded === "rejected") throw new Error("Live turn intent was not recorded");
-	if (recorded !== "inline")
-		throw new TranscriptCaptureQueuedError(intent.id, recorded === "dropped" ? "dropped" : "pending");
+	if (recorded === "dropped") throw new TranscriptCaptureQueuedError(intent.id, "dropped", "backlog_full");
+	if (recorded !== "inline") throw new TranscriptCaptureQueuedError(intent.id, "pending");
 	return {
 		id: intent.id,
 		agentId: intent.agentId,
@@ -390,6 +396,7 @@ async function commitLiveTurns(
 	if (!sessionKey) throw new Error("Live capture projection requires a session");
 	const owner = await getDbOwnerForAccessor(accessor);
 	let appended = false;
+	let dropped: LiveTurnDropReason | null = null;
 	try {
 		const plan = await dbOwnerPlanLiveTurn(
 			owner,
@@ -398,9 +405,11 @@ async function commitLiveTurns(
 		);
 		if (plan.waiting && projection.commit)
 			throw new TranscriptCapturePendingError("An earlier live turn of this session is still queued");
+		dropped = plan.dropped;
 		const { outcome, rebuild } = await appendCanonicalLiveTurns(
 			{
 				...capture.input,
+				...(dropped ? { turns: [] } : {}),
 				replay: projection.commit !== undefined,
 				gaps: plan.gaps,
 				gapMarker: plan.marker,
@@ -441,7 +450,6 @@ async function commitLiveTurns(
 			},
 			{ operation: "transcript-capture.commit-turn" },
 		);
-		return true;
 	} catch (error) {
 		if (projection.commit) throw error;
 		if (!appended) {
@@ -467,6 +475,8 @@ async function commitLiveTurns(
 			});
 		throw new TranscriptCaptureDeferredError(commit.id, error);
 	}
+	if (dropped && !projection.commit) throw new TranscriptCaptureQueuedError(commit.id, "dropped", dropped);
+	return true;
 }
 
 async function projectCanonicalCapture(

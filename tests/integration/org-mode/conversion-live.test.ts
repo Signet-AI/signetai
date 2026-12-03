@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	bodyText,
+	cli,
 	connectorKey,
 	convert,
 	invite,
@@ -17,7 +18,7 @@ import {
 	waitConverted,
 } from "./conversion-support";
 import type { OrgDaemon } from "./daemon";
-import { type Reply, record, request, success } from "./http";
+import { type Reply, record, request, success, until } from "./http";
 
 async function mode(daemon: OrgDaemon): Promise<unknown> {
 	return record((await request(daemon.origin, "/api/mode")).body).mode;
@@ -200,3 +201,107 @@ test("the converting administrator reads conversion status and retries labeling 
 	}
 	expect(daemon.child).toBeUndefined();
 }, 600_000);
+
+test("turns in the same sessions keep landing across convert, revert and convert again", async () => {
+	const daemon = await personalDaemon();
+	const database = resolveWorkspaceLayout(daemon.workspace).database;
+	const query = <T>(sql: string, ...args: string[]): T[] => {
+		const db = new Database(database, { readonly: true });
+		try {
+			return db.query(sql).all(...args) as T[];
+		} finally {
+			db.close();
+		}
+	};
+	const sessions = [
+		["default", "personal-session"],
+		["default", "second-session"],
+	] as const;
+	const sent: string[] = [];
+	const prompt = async (phase: string, credential: { bearer?: string }) => {
+		for (const [agentId, sessionKey] of sessions) {
+			const userMessage = `R16 ${phase} turn in ${sessionKey}`;
+			const reply = await request(daemon.origin, "/api/hooks/user-prompt-submit", credential, "POST", {
+				agentId,
+				sessionKey,
+				harness: "claude-code",
+				userMessage,
+			});
+			expect(reply.status, bodyText(reply)).toBe(200);
+			expect(record(reply.body).captured).toBeUndefined();
+			sent.push(userMessage);
+		}
+		await until(
+			async () =>
+				query<{ n: number }>(
+					"SELECT count(*) AS n FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%' AND status IN ('pending','deferred','processing','failed')",
+				)[0]?.n === 0,
+			`${phase} turns drain`,
+			60_000,
+		);
+		expect(
+			query("SELECT status, error FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%'"),
+		).toEqual([]);
+		for (const [agentId, sessionKey] of sessions) {
+			const content =
+				query<{ content: string }>(
+					"SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
+					agentId,
+					sessionKey,
+				)[0]?.content ?? "";
+			for (const text of sent.filter((entry) => entry.endsWith(sessionKey))) expect(content).toContain(text);
+		}
+	};
+	const speakers = () =>
+		query<{ speaker: string | null }>(
+			"SELECT DISTINCT speaker_user_id AS speaker FROM session_transcripts WHERE session_key IN ('personal-session','second-session')",
+		).map((row) => row.speaker);
+	const claimant = (username: string) =>
+		query<{ id: string }>("SELECT id FROM users WHERE username = ?", username)[0]?.id ?? null;
+	try {
+		await seedPersonalWorkspace(daemon);
+		await prompt("local", {});
+
+		const first = await convert(daemon);
+		expect(first.code, first.stderr).toBe(0);
+		await waitConverted(daemon);
+		await prompt("first organization", { bearer: await connectorKey(daemon, "claude-code") });
+		expect(speakers()).toEqual([claimant("alice")]);
+
+		const reverted = await cli(daemon, ["org", "convert", "--revert", "--json"]);
+		expect(reverted.code, reverted.stderr).toBe(0);
+		expect(await mode(daemon)).toBe("local");
+		expect(speakers()).toEqual([null]);
+		await prompt("reverted local", {});
+		expect(speakers()).toEqual([null]);
+
+		const second = await cli(
+			daemon,
+			[
+				"org",
+				"convert",
+				"--username",
+				"carol",
+				"--display-name",
+				"Carol",
+				"--org-name",
+				"Carol Co",
+				"--password-stdin",
+				"--harness",
+				"claude-code",
+				"--backup-root",
+				join(daemon.root, "backups-again"),
+				"--json",
+				"--non-interactive",
+			],
+			password,
+		);
+		expect(second.code, second.stderr).toBe(0);
+		await waitConverted(daemon);
+		await prompt("second organization", { bearer: await connectorKey(daemon, "claude-code") });
+		expect(speakers()).toEqual([claimant("carol")]);
+	} finally {
+		await daemon.dispose();
+	}
+	expect(daemon.child).toBeUndefined();
+}, 900_000);
