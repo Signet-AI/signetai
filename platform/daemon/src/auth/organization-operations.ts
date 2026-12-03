@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { EVERYONE_GROUP_ID } from "@signet/core";
 import { localTransportIdentity } from "../http/server/local-endpoint";
 import { requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
@@ -681,6 +682,7 @@ export async function createInvite(p: Principal, input: unknown, origin: string)
 	requireAdmin(p);
 	const data = z
 		.object({ email: z.email().optional(), role: roleSchema, groupIds: z.array(text).max(100) })
+		.transform((value) => ({ ...value, groupIds: value.groupIds.filter((group) => group !== EVERYONE_GROUP_ID) }))
 		.parse(input);
 	const token = secret();
 	const now = new Date().toISOString();

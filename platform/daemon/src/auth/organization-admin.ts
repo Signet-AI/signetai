@@ -2,7 +2,7 @@ import { readableCompartments } from "../recall/scope/read-scope";
 import { AuthRateLimiter } from "./rate-limiter";
 import { oidcSchema, settingsSchema } from "./organization-settings-contract";
 import { operatorActor, operatorRequest } from "../runtime/operator/jobs";
-import { attemptAsync } from "@signet/core";
+import { EVERYONE_GROUP_ID, attemptAsync } from "@signet/core";
 import { z } from "zod";
 import { readableClassificationsFor } from "../memory/classifications/access";
 import { audienceSubjectFromPrincipal, inFlightClassificationSql, resolveReadScope } from "../recall/scope/read-scope";
@@ -87,8 +87,28 @@ interface GroupRow {
 	description: string | null;
 	managed_by: "signet" | "idp";
 }
+function everyoneTeam(): IdentityError {
+	return new IdentityError(
+		409,
+		"everyone_team",
+		"Everyone always includes every active person. Invite or offboard people to change it",
+	);
+}
+function requireOrdinaryTeamName(name: string | undefined): void {
+	if (name?.trim().toLowerCase() === "everyone") throw everyoneTeam();
+}
+function builtIn(row: GroupRow) {
+	return row.id === EVERYONE_GROUP_ID ? { ...row, builtIn: "everyone" as const } : row;
+}
 export async function groups(_p: Principal) {
-	return { groups: await organizationQuery(statement("SELECT * FROM groups ORDER BY name LIMIT 1000", [], "all")) };
+	const rows = await organizationQuery<GroupRow[]>(
+		statement(
+			"SELECT * FROM groups ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END,name LIMIT 1000",
+			[EVERYONE_GROUP_ID],
+			"all",
+		),
+	);
+	return { groups: rows.map(builtIn) };
 }
 export async function group(_p: Principal, groupId: string) {
 	const row = await organizationQuery<GroupRow | null>(
@@ -96,7 +116,7 @@ export async function group(_p: Principal, groupId: string) {
 	);
 	if (!row) throw new IdentityError(404, "not_found");
 	return {
-		...row,
+		...builtIn(row),
 		members: await organizationQuery(
 			statement(
 				"SELECT u.id,u.username,u.display_name,m.role,m.managed_by FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? ORDER BY u.username LIMIT 1000",
@@ -109,6 +129,7 @@ export async function group(_p: Principal, groupId: string) {
 export async function createGroup(p: Principal, input: unknown) {
 	requireAdmin(p);
 	const data = z.object({ name: text, description: z.string().max(2048).optional() }).parse(input);
+	requireOrdinaryTeamName(data.name);
 	const groupId = id("grp"),
 		now = new Date().toISOString();
 	await organizationWrite([
@@ -126,6 +147,7 @@ export async function createGroup(p: Principal, input: unknown) {
 export async function changeGroup(p: Principal, groupId: string, input: unknown | null) {
 	requireAdmin(p);
 	const row = await group(p, groupId);
+	if (row.id === EVERYONE_GROUP_ID) throw everyoneTeam();
 	if (row.managed_by === "idp") throw new IdentityError(409, "managed_by_idp");
 	let writes: DbOwnerStatement[];
 	if (input === null)
@@ -135,6 +157,7 @@ export async function changeGroup(p: Principal, groupId: string, input: unknown 
 		];
 	else {
 		const data = z.object({ name: text.optional(), description: z.string().max(2048).optional() }).parse(input);
+		requireOrdinaryTeamName(data.name);
 		writes = [
 			statement(
 				"UPDATE groups SET name = COALESCE(?,name),description = COALESCE(?,description),updated_at = ? WHERE id = ?",
@@ -150,6 +173,7 @@ export async function changeGroup(p: Principal, groupId: string, input: unknown 
 }
 export async function groupMember(p: Principal, groupId: string, userId: string, input: unknown | null) {
 	const row = await group(p, groupId);
+	if (row.id === EVERYONE_GROUP_ID) throw everyoneTeam();
 	if (row.managed_by === "idp") throw new IdentityError(409, "managed_by_idp");
 	await requireGroupOwnerOrAdmin(
 		p,
@@ -237,6 +261,7 @@ export async function createAgent(p: Principal, input: unknown) {
 	if (data.kind === "team" && !data.ownerGroupId && !data.newTeam)
 		throw new IdentityError(400, "team_required", "A team agent needs a team");
 	if (data.newTeam) requireAdmin(p);
+	requireOrdinaryTeamName(data.newTeam?.name);
 	const org = await readOrganization();
 	if (data.kind === "personal" && !org.personal_agents_self_service) throw new IdentityError(403, "org_policy");
 	if (data.kind === "team" && data.ownerGroupId) await requireGroupOwnerOrAdmin(p, data.ownerGroupId);
@@ -545,6 +570,8 @@ async function teamAgentTarget(p: Principal, agentId: string) {
 		throw new IdentityError(409, "administrators_only", "Only administrators can use this agent");
 	const team = await teamRef(agent.owner_group_id);
 	if (!team) throw new IdentityError(409, "team_required", "This team agent has no team");
+	if (team.id === EVERYONE_GROUP_ID)
+		throw new IdentityError(409, "everyone_has_access", "Everyone in the organization can already use this agent");
 	await requireGroupOwnerOrAdmin(p, team.id, `Ask an owner of ${team.name}`);
 	if (team.managedBy === "idp") throw new IdentityError(409, "managed_by_idp");
 	const visible = visibleAgentSql(p);
