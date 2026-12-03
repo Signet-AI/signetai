@@ -1,4 +1,4 @@
-import { execFileHidden as execFile } from "@signet/core";
+import { attempt, execFileHidden as execFile } from "@signet/core";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { IdentityError, readOrganization, setOrganizationPublicUrl } from "../../auth/organization-store";
@@ -77,25 +77,99 @@ export async function tailnetHost(run: TailscaleRunner, signal: AbortSignal): Pr
 	return name.replace(/\.$/, "").toLowerCase();
 }
 
-interface ServeState {
-	readonly proxy: string | null;
+interface ServeEntry {
+	readonly where: string;
+	readonly path: string | null;
+	readonly target: string;
 	readonly funnel: boolean;
 }
 
-async function serveState(run: TailscaleRunner, host: string, signal: AbortSignal): Promise<ServeState> {
-	const status = parse(await run(["serve", "status", "--json"], signal), "serve status");
-	const key = `${host}:443`;
-	const handler = object(object(object(object(status.Web)[key]).Handlers)["/"]).Proxy;
-	return { proxy: typeof handler === "string" ? handler : null, funnel: object(status.AllowFunnel)[key] === true };
+function serveEntries(config: Record<string, unknown>): ServeEntry[] {
+	const funnel = object(config.AllowFunnel);
+	const entries: ServeEntry[] = [];
+	for (const [where, web] of Object.entries(object(config.Web)))
+		for (const [path, handler] of Object.entries(object(object(web).Handlers))) {
+			const proxy = object(handler).Proxy;
+			if (typeof proxy === "string") entries.push({ where, path, target: proxy, funnel: funnel[where] === true });
+		}
+	for (const [port, handler] of Object.entries(object(config.TCP))) {
+		const forward = object(handler).TCPForward;
+		if (typeof forward === "string")
+			entries.push({
+				where: `:${port}`,
+				path: null,
+				target: forward,
+				funnel: Object.entries(funnel).some(([where, on]) => on === true && where.endsWith(`:${port}`)),
+			});
+	}
+	for (const nested of [...Object.values(object(config.Foreground)), ...Object.values(object(config.Services))])
+		entries.push(...serveEntries(object(nested)));
+	return entries;
 }
 
-async function enableServe(run: TailscaleRunner, host: string, target: string, signal: AbortSignal) {
-	const state = await serveState(run, host, signal);
-	if (state.funnel)
+const LOOPBACK_TARGETS = new Set(["127.0.0.1", "localhost", "[::1]", "::1", "0.0.0.0", "[::]"]);
+
+function reachesPort(target: string, port: number): boolean {
+	const raw = target.trim();
+	if (/^\d+$/.test(raw)) return Number(raw) === port;
+	const url = attempt(() => new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`));
+	if (!url || !LOOPBACK_TARGETS.has(url.hostname.toLowerCase())) return false;
+	const explicit = url.port || (url.protocol === "http:" ? "80" : url.protocol === "https:" ? "443" : "");
+	return explicit === String(port);
+}
+
+interface ServeState {
+	readonly proxy: string | null;
+	readonly funnel: boolean;
+	readonly own: readonly ServeEntry[];
+	readonly exposures: readonly ServeEntry[];
+}
+
+function signetHandler(entry: ServeEntry, backend: string): boolean {
+	return entry.path === "/" && entry.where.endsWith(":443") && entry.target === backend;
+}
+
+async function serveState(
+	run: TailscaleRunner,
+	host: string | null,
+	port: number,
+	signal: AbortSignal,
+): Promise<ServeState> {
+	const config = parse(await run(["serve", "status", "--json"], signal), "serve status");
+	const backend = `http://127.0.0.1:${port}`;
+	const entries = serveEntries(config);
+	const own = entries.filter((entry) => signetHandler(entry, backend));
+	const root = entries.find(
+		(entry) => entry.path === "/" && (host ? entry.where === `${host}:443` : entry.where.endsWith(":443")),
+	);
+	return {
+		proxy: root?.target ?? null,
+		funnel: host !== null && object(config.AllowFunnel)[`${host}:443`] === true,
+		own,
+		exposures: entries.filter((entry) => !signetHandler(entry, backend) && reachesPort(entry.target, port)),
+	};
+}
+
+function exposureView(entries: readonly ServeEntry[]) {
+	return entries.map((entry) => ({ where: entry.where, path: entry.path, target: entry.target, funnel: entry.funnel }));
+}
+
+async function enableServe(run: TailscaleRunner, host: string, port: number, signal: AbortSignal) {
+	const target = `http://127.0.0.1:${port}`;
+	const state = await serveState(run, host, port, signal);
+	const funneled = state.exposures.find((entry) => entry.funnel);
+	if (state.funnel || funneled || state.own.some((entry) => entry.funnel))
 		throw new RemoteAccessError(
 			409,
 			"tailscale_funnel_on",
-			`Tailscale Funnel is on for ${host}, which publishes this machine to the internet. Signet does not run behind Funnel. Turn it off with \`tailscale funnel --https=443 off\`.`,
+			`Tailscale Funnel publishes ${funneled ? funneled.where : `${host}:443`} to the internet and it reaches this Signet. Signet does not run behind Funnel. Turn it off with \`tailscale funnel --https=${(funneled?.where ?? ":443").split(":").at(-1)} off\`.`,
+		);
+	const other = state.exposures[0];
+	if (other)
+		throw new RemoteAccessError(
+			409,
+			"tailscale_exposed_elsewhere",
+			`tailscale serve already forwards ${other.where}${other.path ?? ""} to this Signet (${other.target}). Remove that entry first so Signet's only tailnet route is the one it manages.`,
 		);
 	if (state.proxy === target) return "unchanged" as const;
 	if (state.proxy !== null)
@@ -105,17 +179,16 @@ async function enableServe(run: TailscaleRunner, host: string, target: string, s
 			`tailscale serve already sends https://${host}/ to ${state.proxy}. Signet won't replace another app's handler. Remove it first, or use your own HTTPS proxy with a public URL.`,
 		);
 	await run(["serve", "--bg", "--https=443", target], signal);
-	if ((await serveState(run, host, signal)).proxy !== target)
+	if ((await serveState(run, host, port, signal)).proxy !== target)
 		throw new RemoteAccessError(503, "tailscale_serve_failed", "tailscale serve did not apply the Signet handler");
 	return "configured" as const;
 }
 
-async function disableServe(run: TailscaleRunner, host: string, target: string, signal: AbortSignal) {
-	const state = await serveState(run, host, signal);
-	if (state.proxy === null) return "absent" as const;
-	if (state.proxy !== target) return "foreign" as const;
+async function disableServe(run: TailscaleRunner, port: number, signal: AbortSignal) {
+	const state = await serveState(run, null, port, signal);
+	if (!state.own.length) return state.proxy === null ? ("absent" as const) : ("foreign" as const);
 	await run(["serve", "--https=443", "off"], signal);
-	if ((await serveState(run, host, signal)).proxy !== null)
+	if ((await serveState(run, null, port, signal)).own.length)
 		throw new RemoteAccessError(503, "tailscale_serve_failed", "tailscale serve still has the Signet handler");
 	return "removed" as const;
 }
@@ -236,13 +309,14 @@ export async function remoteAccessStatus(context: RemoteAccessContext) {
 	let tailscale: Record<string, unknown>;
 	try {
 		const host = await tailnetHost(run, signal);
-		const state = await serveState(run, host, signal);
+		const state = await serveState(run, host, context.port, signal);
 		tailscale = {
 			available: true,
 			host,
 			funnel: state.funnel,
 			handler: state.proxy === null ? "absent" : state.proxy === backend ? "signet" : "foreign",
 			proxy: state.proxy,
+			exposures: exposureView(state.exposures),
 		};
 	} catch (error) {
 		tailscale = {
@@ -260,14 +334,13 @@ export async function enableRemoteAccess(p: Principal, context: RemoteAccessCont
 		.strict()
 		.parse(raw ?? {});
 	const run = context.run ?? tailscaleCommand;
-	const backend = `http://127.0.0.1:${context.port}`;
 	return exclusive(120_000, async (signal) => {
 		let serve: "configured" | "unchanged" | "not-used" = "not-used";
 		let origin: string;
 		if (input.publicUrl) origin = publicUrlOrigin(input.publicUrl);
 		else {
 			const host = await tailnetHost(run, signal);
-			serve = await enableServe(run, host, backend, signal);
+			serve = await enableServe(run, host, context.port, signal);
 			origin = `https://${host}`;
 		}
 		await writeOperatorSettings(
@@ -293,7 +366,6 @@ export async function enableRemoteAccess(p: Principal, context: RemoteAccessCont
 
 export async function disableRemoteAccess(p: Principal, context: RemoteAccessContext) {
 	const run = context.run ?? tailscaleCommand;
-	const backend = `http://127.0.0.1:${context.port}`;
 	return exclusive(60_000, async (signal) => {
 		let host: string | null = null;
 		try {
@@ -301,7 +373,7 @@ export async function disableRemoteAccess(p: Principal, context: RemoteAccessCon
 		} catch (error) {
 			if (!(error instanceof RemoteAccessError)) throw error;
 		}
-		const serve = host === null ? ("unavailable" as const) : await disableServe(run, host, backend, signal);
+		const serve = host === null ? ("unavailable" as const) : await disableServe(run, context.port, signal);
 		await setOrganizationPublicUrl(p, null);
 		return { enabled: false, serve, publicUrl: null };
 	});

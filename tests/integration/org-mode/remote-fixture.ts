@@ -138,21 +138,10 @@ export async function fakeTailscale(
 	const state = join(root, "fake-tailscale-state.json");
 	const log = join(root, "fake-tailscale.log");
 	await mkdir(bin, { recursive: true });
+	const script = join(import.meta.dir, "fake-tailscale.ts");
 	await writeFile(
 		join(bin, "tailscale"),
-		[
-			"#!/bin/sh",
-			`state='${state}'`,
-			`echo "$*" >> '${log}'`,
-			'case "$*" in',
-			`  "status --json") printf '{"BackendState":"Running","Self":{"DNSName":"${tailnetHost}."}}' ;;`,
-			'  "serve status --json") if [ -f "$state" ]; then cat "$state"; else printf "{}"; fi ;;',
-			`  "serve --bg --https=443 "*) printf '{"TCP":{"443":{"HTTPS":true}},"Web":{"${tailnetHost}:443":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "$4" > "$state" ;;`,
-			'  "serve --https=443 off") printf "{}" > "$state" ;;',
-			'  *) echo "unexpected tailscale $*" >&2; exit 9 ;;',
-			"esac",
-			"",
-		].join("\n"),
+		`#!/bin/sh\nexec '${process.execPath}' '${script}' '${state}' '${log}' '${tailnetHost}' "$@"\n`,
 		{ mode: 0o755 },
 	);
 	return { bin, state, log };

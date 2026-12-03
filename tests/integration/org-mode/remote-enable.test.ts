@@ -7,6 +7,7 @@ import { OrgDaemon } from "./daemon";
 import { record, request, success, text } from "./http";
 import { enableRemote, type HostTransport, type RemoteSetupError } from "../../../surfaces/cli/src/commands/remote";
 import {
+	bodyText,
 	cli,
 	convert,
 	personalDaemon,
@@ -318,3 +319,74 @@ test("remote enable on a personal workspace chains convert, the host check and e
 		await daemon.dispose();
 	}
 }, 300_000);
+
+function signetHandlers(state: string, backend: string): string[] {
+	const config = record(JSON.parse(state || "{}"));
+	return Object.entries(record(config.Web)).flatMap(([where, web]) =>
+		Object.values(record(record(web).Handlers))
+			.filter((handler) => record(handler).Proxy === backend)
+			.map(() => where),
+	);
+}
+
+test("remote enable refuses Funnel or serve entries on any port that reach Signet", async () => {
+	const host = await tailnetDaemon();
+	const { daemon } = host;
+	const backend = `http://127.0.0.1:${daemon.port}`;
+	try {
+		await claimSolo(daemon);
+		const cases = [
+			[
+				"funnel on 8443",
+				{
+					TCP: { "8443": { HTTPS: true } },
+					Web: { [`${tailnetHost}:8443`]: { Handlers: { "/": { Proxy: backend } } } },
+					AllowFunnel: { [`${tailnetHost}:8443`]: true },
+				},
+				"tailscale_funnel_on",
+			],
+			[
+				"serve on 10000 by localhost name",
+				{
+					TCP: { "10000": { HTTPS: true } },
+					Web: { [`${tailnetHost}:10000`]: { Handlers: { "/signet": { Proxy: `localhost:${daemon.port}` } } } },
+				},
+				"tailscale_exposed_elsewhere",
+			],
+			[
+				"raw TCP forward",
+				{ TCP: { "5432": { TCPForward: `127.0.0.1:${daemon.port}` } } },
+				"tailscale_exposed_elsewhere",
+			],
+		] as const;
+		for (const [label, state, reason] of cases) {
+			await writeFile(host.state, JSON.stringify(state));
+			const status = await socketRequest(daemon, "/api/org/remote");
+			expect(status.status, label).toBe(200);
+			const exposures = record(record(status.body).tailscale).exposures;
+			expect(Array.isArray(exposures) ? exposures.length : -1, label).toBe(1);
+			const refused = await socketRequest(daemon, "/api/org/remote/enable", "POST", {});
+			expect(refused.status, `${label}: ${bodyText(refused)}`).toBe(409);
+			expect(record(refused.body).reason, label).toBe(reason);
+			expect(await readFile(host.state, "utf8"), label).toBe(JSON.stringify(state));
+		}
+		expect((await readFile(host.log, "utf8")).includes("serve --bg")).toBe(false);
+		expect(await readFile(join(daemon.workspace, "agent.yaml"), "utf8")).not.toContain("trustedProxies");
+
+		await writeFile(
+			host.state,
+			JSON.stringify({
+				TCP: { "8443": { HTTPS: true } },
+				Web: { [`${tailnetHost}:8443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:9" } } } },
+				AllowFunnel: { [`${tailnetHost}:8443`]: true },
+			}),
+		);
+		const unrelated = await socketRequest(daemon, "/api/org/remote/enable", "POST", {});
+		expect(unrelated.status, bodyText(unrelated)).toBe(200);
+		expect(signetHandlers(await readFile(host.state, "utf8"), backend)).toEqual([`${tailnetHost}:443`]);
+		expect(JSON.parse(await readFile(host.state, "utf8")).AllowFunnel).toEqual({ [`${tailnetHost}:8443`]: true });
+	} finally {
+		host.stop();
+		await daemon.dispose();
+	}
+}, 240_000);
