@@ -175,6 +175,32 @@ export interface DisposableRestoreResult extends RestoreVerificationResult {
 	readonly workspace: string;
 }
 
+function degradedReason(body: Readonly<Record<string, unknown>>): string | null {
+	if (body.status !== "degraded") return null;
+	const owner = body.dbOwner;
+	const initialization =
+		typeof owner === "object" && owner !== null && "initialization" in owner ? owner.initialization : null;
+	if (initialization === "not_started" || initialization === "running" || initialization === "migrating") return null;
+	const liveness = body.dbOwnerLiveness;
+	if (typeof liveness === "object" && liveness !== null && "checkedAtMs" in liveness && liveness.checkedAtMs === null)
+		return null;
+	const reasons: string[] = [];
+	const workspace = body.workspace;
+	if (typeof workspace === "object" && workspace !== null && "reasons" in workspace && Array.isArray(workspace.reasons))
+		for (const reason of workspace.reasons) if (typeof reason === "string") reasons.push(reason);
+	const integrity = body.databaseIntegrity;
+	if (
+		typeof integrity === "object" &&
+		integrity !== null &&
+		"state" in integrity &&
+		typeof integrity.state === "string"
+	)
+		if (integrity.state !== "healthy" && integrity.state !== "unknown" && integrity.state !== "repaired")
+			reasons.push(`database integrity ${integrity.state}`);
+	if (body.db === false) reasons.push("database unavailable");
+	return reasons.length > 0 ? reasons.join(", ") : "health status degraded";
+}
+
 async function waitForDaemonReady(child: ReturnType<typeof spawn>, port: number, root: string): Promise<void> {
 	const origin = `http://127.0.0.1:${port}`;
 	const exited = () => child.exitCode !== null || child.signalCode !== null;
@@ -182,6 +208,9 @@ async function waitForDaemonReady(child: ReturnType<typeof spawn>, port: number,
 	const probe = async () => {
 		if (exited()) throw new Error("daemon exited before readiness");
 		const state = await probeDaemonHealth(origin, { timeoutMs: 1000 });
+		if (state.kind === "down") return state;
+		const degraded = degradedReason(state.body);
+		if (degraded) throw new Error(`restored daemon is degraded: ${degraded}`);
 		if (state.kind !== "ready") return state;
 		const workspace = state.body.workspace;
 		const path = typeof workspace === "object" && workspace !== null && "path" in workspace ? workspace.path : null;
@@ -266,7 +295,12 @@ export async function executeDisposableRestore(input: DisposableRestoreInput): P
 				: "probe";
 		const failures = [
 			...base.failures.filter((entry) => entry.component !== component),
-			failure(component, daemonReady ? "restore probe failed" : "daemon startup failed"),
+			failure(
+				component,
+				daemonReady
+					? "restore probe failed"
+					: `daemon startup failed${error instanceof Error ? `: ${error.message}` : ""}`,
+			),
 		];
 		result = { ok: false, failures, receipt: { ...base.receipt, ok: false, failures } };
 	} finally {
