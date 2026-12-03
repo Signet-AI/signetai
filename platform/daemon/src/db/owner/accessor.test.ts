@@ -782,7 +782,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db-accessor.test.ts:777" },
+				{ siteToken: "db/owner/accessor.test.ts:785" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -815,7 +815,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db-accessor.test.ts:812");
+			}, "db/owner/accessor.test.ts:818");
 		} finally {
 			Date.now = realNow;
 		}
@@ -849,7 +849,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db-accessor.test.ts:842" },
+				{ siteToken: "db/owner/accessor.test.ts:852" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -2075,7 +2075,7 @@ describe("sqlite runtime ordering", () => {
 
 		for await (const file of new Bun.Glob("**/*.ts").scan({ cwd: join(import.meta.dir, "..", "..") })) {
 			if (file.endsWith(".test.ts") || file.endsWith(".bench.ts")) continue;
-			if (file.startsWith("__tests__/")) continue;
+			if (file.split("/").includes("__tests__")) continue;
 
 			const text = readFileSync(join(import.meta.dir, "..", "..", file), "utf8");
 			if (text.includes("new Database(")) {
