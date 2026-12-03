@@ -44,6 +44,7 @@ export {
 	Loading2Regular as Loader2,
 	Loading2Regular as Loader2Icon,
 	LockRegular as Lock,
+	MailRegular as Mail,
 	MenuRegular as Menu,
 	Message1Regular as MessageCircle,
 	MindMapRegular as Network,

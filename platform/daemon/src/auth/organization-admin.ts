@@ -1,5 +1,6 @@
 import { readableCompartments } from "../recall/scope/read-scope";
 import { AuthRateLimiter } from "./rate-limiter";
+import { cancelInviteEmailStatement } from "./organization-email";
 import { oidcSchema, settingsSchema } from "./organization-settings-contract";
 import { operatorActor, operatorRequest } from "../runtime/operator/jobs";
 import { EVERYONE_GROUP_ID, attemptAsync } from "@signet/core";
@@ -66,7 +67,7 @@ export async function invites(p: Principal) {
 	return {
 		invites: await organizationQuery(
 			statement(
-				"SELECT id,email,role,group_ids_json,created_by,created_at,expires_at,used_at,used_by FROM user_invites ORDER BY created_at DESC LIMIT 1000",
+				"SELECT i.id,i.email,i.role,i.group_ids_json,i.created_by,i.created_at,i.expires_at,i.used_at,i.used_by,o.status AS email_status,o.last_error AS email_error,o.sent_at AS email_sent_at,o.attempts AS email_attempts FROM user_invites i LEFT JOIN email_outbox o ON o.id=(SELECT id FROM email_outbox WHERE ref_id=i.id AND kind='invite' ORDER BY created_at DESC LIMIT 1) ORDER BY i.created_at DESC LIMIT 1000",
 				[],
 				"all",
 			),
@@ -77,6 +78,7 @@ export async function deleteInvite(p: Principal, inviteId: string) {
 	requireAdmin(p);
 	await organizationWrite([
 		statement("DELETE FROM user_invites WHERE id = ?", [inviteId]),
+		cancelInviteEmailStatement(inviteId),
 		auditStatement(p, "invite.deleted", "invite", inviteId),
 	]);
 	return { ok: true };

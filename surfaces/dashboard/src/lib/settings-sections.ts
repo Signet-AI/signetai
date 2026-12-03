@@ -17,6 +17,7 @@ export const SETTINGS_SECTIONS = [
 	"teams",
 	"org-agents",
 	"security",
+	"email",
 	"access",
 	"audit",
 	"health",
@@ -30,6 +31,8 @@ const SECTION_ALIASES: Readonly<Record<string, SettingsSection>> = {
 	"org-teams": "teams",
 	"org-keys": "api-keys",
 	authentication: "security",
+	smtp: "email",
+	mail: "email",
 };
 
 export function settingsSection(value: string | undefined): SettingsSection | undefined {

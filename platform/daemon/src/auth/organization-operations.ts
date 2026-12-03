@@ -5,6 +5,7 @@ import { requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { principalAccess, resolveReadAgent, resolveWriteAgent } from "./agent-access";
+import { inviteEmailStatements, inviteLink, kickEmailOutbox, passwordResetOffered } from "./organization-email";
 import {
 	activeUser,
 	auditStatement,
@@ -270,9 +271,11 @@ export async function passwordLogin(input: unknown) {
 	await activeUser(user.id, null);
 	return issueSession(user.id, "browser");
 }
-export function authProviders(org: OrganizationRow) {
+export function authProviders(org: OrganizationRow, passwordReset = false) {
 	return [
-		...(org.password_login && !org.require_sso ? [{ id: "password" }] : []),
+		...(org.password_login && !org.require_sso
+			? [{ id: "password", ...(passwordReset ? { passwordReset: true } : {}) }]
+			: []),
 		...(org.oidc_json ? [{ id: "oidc", label: "Single sign-on", startPath: "/api/auth/sso/start" }] : []),
 	];
 }
@@ -343,7 +346,7 @@ export async function whoami(p: Principal | undefined, org: OrganizationRow, hyb
 			),
 		},
 		hybridProxyDetected,
-		providers: authProviders(org),
+		providers: authProviders(org, await passwordResetOffered(org)),
 	};
 }
 function requireSessionManagement(p: Principal): void {
@@ -681,7 +684,7 @@ export async function createInvite(p: Principal, input: unknown, origin: string)
 	await requireConversionSettled();
 	requireAdmin(p);
 	const data = z
-		.object({ email: z.email().optional(), role: roleSchema, groupIds: z.array(text).max(100) })
+		.object({ email: z.email().max(320).optional(), role: roleSchema, groupIds: z.array(text).max(100) })
 		.transform((value) => ({ ...value, groupIds: value.groupIds.filter((group) => group !== EVERYONE_GROUP_ID) }))
 		.parse(input);
 	const token = secret();
@@ -691,15 +694,28 @@ export async function createInvite(p: Principal, input: unknown, origin: string)
 	for (const group of data.groupIds)
 		if (!(await organizationQuery(statement("SELECT id FROM groups WHERE id = ?", [group], "get"))))
 			throw new IdentityError(400, "unknown_group");
+	const org = await readOrganization();
+	const link = inviteLink(org, origin, token);
+	const prepared = await inviteEmailStatements({
+		inviteId,
+		email: data.email ?? null,
+		link: link.inviteUrl,
+		role: data.role,
+		expiresAt,
+		inviter: p,
+		organization: org,
+		now,
+	});
 	await organizationWrite([
 		statement(
 			"INSERT INTO user_invites (id,token_hash,email,role,group_ids_json,created_by,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?)",
 			[inviteId, digest(token), data.email ?? null, data.role, JSON.stringify(data.groupIds), p.userId, now, expiresAt],
 		),
+		...prepared.statements,
 		auditStatement(p, "invite.created", "invite", inviteId),
 	]);
-	const org = await readOrganization();
-	return { inviteUrl: `${org.public_url ?? origin}/auth/invite/${token}`, expiresAt };
+	if (prepared.email.status === "queued") kickEmailOutbox();
+	return { inviteId, ...link, expiresAt, email: prepared.email };
 }
 export interface InviteRow {
 	id: string;

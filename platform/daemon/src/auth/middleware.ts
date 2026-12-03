@@ -39,6 +39,8 @@ export function isAuthOpenPath(path: string): boolean {
 			"/api/org/bootstrap",
 			"/api/org/remote/probe",
 			"/api/auth/invites/accept",
+			"/api/auth/password-reset/request",
+			"/api/auth/password-reset/complete",
 		].includes(path)
 	)
 		return true;

@@ -12,6 +12,7 @@ import { GeneralPage, OrganizationInferencePage } from "@/components/settings/or
 import { AccessPage, AuditPageView, HealthPage } from "@/components/settings/organization/oversight";
 import { PeoplePage } from "@/components/settings/organization/people";
 import { SecurityPage } from "@/components/settings/organization/security";
+import { EmailPage } from "@/components/settings/organization/mail";
 import { ManagedOnServer, useRemoteFeature } from "@/components/settings/organization/shared";
 import { TeamsPage } from "@/components/settings/organization/teams";
 import { SettingsHeader } from "@/components/settings/rows";
@@ -121,6 +122,8 @@ export function OrganizationSettingsPage({ entry }: { readonly entry: Organizati
 			return <AgentsPage {...props} />;
 		case "security":
 			return <SecurityPage {...props} />;
+		case "email":
+			return <EmailPage {...props} />;
 		case "classifications":
 			return <ClassificationsPage {...props} />;
 		case "access":

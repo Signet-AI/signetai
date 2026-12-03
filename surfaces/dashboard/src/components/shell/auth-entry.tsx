@@ -25,10 +25,11 @@ import {
 } from "./auth-card";
 import { usePanelQuery } from "@/lib/use-panel-query";
 
-export function authEntryKind(path: string, mode: string): "claim" | "invite" | "device" | null {
+export function authEntryKind(path: string, mode: string): "claim" | "invite" | "device" | "reset" | null {
 	if (mode !== "team") return null;
 	if (path === "/auth/setup" || path === "/auth/claim") return "claim";
 	if (path === "/auth/invite" || path.startsWith("/auth/invite/")) return "invite";
+	if (path === "/auth/reset" || path.startsWith("/auth/reset/")) return "reset";
 	return path === "/auth/device" ? "device" : null;
 }
 
@@ -487,6 +488,93 @@ export function InvitationPage({ providers = [] }: { readonly providers?: readon
 						</Button>
 					)}
 				</form>
+			</AuthCard>
+		</AuthScreen>
+	);
+}
+
+export function ResetPasswordPage() {
+	const [token] = useState(() => {
+		const value = location.pathname.startsWith("/auth/reset/") ? location.pathname.slice("/auth/reset/".length) : "";
+		history.replaceState(null, "", "/auth/reset");
+		return value;
+	});
+	const [password, setPassword] = useState("");
+	const [repeat, setRepeat] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const [done, setDone] = useState<number | null>(null);
+	const submit = async (event: FormEvent) => {
+		event.preventDefault();
+		if (password !== repeat) {
+			setError("The passwords don't match.");
+			return;
+		}
+		setBusy(true);
+		setError(null);
+		const response = await getJSONResult<{ reset: boolean; revokedSessions: number }>(
+			"/api/auth/password-reset/complete",
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ token, password }),
+			},
+		);
+		setBusy(false);
+		setPassword("");
+		setRepeat("");
+		if (response.data?.reset) setDone(response.data.revokedSessions);
+		else setError(response.error ?? "This reset link is invalid or has expired. Request a new one.");
+	};
+	if (done !== null)
+		return (
+			<AuthScreen>
+				<AuthCard title="Password changed" description="You're signed out everywhere. Sign in with your new password.">
+					<Button asChild className={AUTH_PRIMARY}>
+						<a href="/">Sign in</a>
+					</Button>
+				</AuthCard>
+			</AuthScreen>
+		);
+	return (
+		<AuthScreen footer={<AuthLink href="/">Back to sign in</AuthLink>}>
+			<AuthCard
+				title="Choose a new password"
+				description="At least 12 characters. Changing it signs you out on every device."
+			>
+				{token ? (
+					<form className="flex flex-col gap-4" onSubmit={submit} aria-label="Choose a new password">
+						<AuthInput
+							id="auth-new-password"
+							name="password"
+							label="New password"
+							type="password"
+							autoComplete="new-password"
+							minLength={12}
+							value={password}
+							onChange={(event) => setPassword(event.target.value)}
+							required
+							autoFocus
+						/>
+						<AuthInput
+							id="auth-repeat-password"
+							name="repeat"
+							label="Repeat it"
+							type="password"
+							autoComplete="new-password"
+							minLength={12}
+							value={repeat}
+							onChange={(event) => setRepeat(event.target.value)}
+							required
+						/>
+						{error && <AuthMessage tone="error">{error}</AuthMessage>}
+						<Button type="submit" disabled={busy} className={`mt-1 ${AUTH_PRIMARY}`}>
+							{busy ? "Saving…" : "Change password"}
+						</Button>
+					</form>
+				) : (
+					<AuthMessage tone="error">This reset link is incomplete. Open the link from your email again.</AuthMessage>
+				)}
 			</AuthCard>
 		</AuthScreen>
 	);

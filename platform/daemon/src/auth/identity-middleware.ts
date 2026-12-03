@@ -93,6 +93,8 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 		"/api/auth/device/token",
 		"/api/auth/invites/lookup",
 		"/api/auth/invites/accept",
+		"/api/auth/password-reset/request",
+		"/api/auth/password-reset/complete",
 		"/api/auth/sso/start",
 		"/api/auth/sso/callback",
 	]);

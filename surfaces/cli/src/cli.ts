@@ -54,6 +54,7 @@ import { registerOrganizationCommands } from "./commands/organization.js";
 import { registerRemoteCommands } from "./commands/remote.js";
 import { convertWorkspace, registerOrganizationConvert } from "./commands/organization-convert.js";
 import { registerOrganizationPassword } from "./commands/organization-password.js";
+import { registerOrganizationEmail } from "./commands/organization-email.js";
 import { cliTarget, cliTransport, registerOrganizationTarget } from "./lib/organization-target.js";
 import {
 	organizationDashboard,
@@ -872,6 +873,7 @@ registerOrganizationCommands(program, {
 });
 registerOrganizationConvert(program);
 registerOrganizationPassword(program);
+registerOrganizationEmail(program, { configUrl: readDaemonUrlConfig(AGENTS_DIR) });
 registerCliPreAction(program, {
 	agentsDir: AGENTS_DIR,
 	version: VERSION,

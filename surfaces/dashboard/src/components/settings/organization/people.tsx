@@ -127,6 +127,35 @@ interface InviteRow {
 	readonly created_at: string;
 	readonly expires_at: string;
 	readonly used_at: string | null;
+	readonly email_status?: "queued" | "sent" | "failed" | "cancelled" | null;
+	readonly email_error?: string | null;
+}
+
+type InviteEmail =
+	| { readonly status: "queued"; readonly to: string }
+	| { readonly status: "not_sent"; readonly reason: "email_not_configured" | "no_address" };
+
+interface CreatedInvite {
+	readonly inviteUrl: string;
+	readonly linkWarning: string | null;
+	readonly email: InviteEmail;
+}
+
+export function inviteEmailMessage(email: InviteEmail): string {
+	if (email.status === "queued")
+		return `Invitation created. Email queued to ${email.to}; its status shows under Pending invitations.`;
+	if (email.reason === "email_not_configured")
+		return "Invitation created. Email isn't set up, so send this link yourself.";
+	return "Invitation created. Send this link to the person you're inviting.";
+}
+
+export function inviteEmailState(invite: Pick<InviteRow, "email" | "email_status" | "email_error">): string | null {
+	if (!invite.email || !invite.email_status) return null;
+	if (invite.email_status === "sent") return "Email sent";
+	if (invite.email_status === "queued")
+		return invite.email_error ? `Email retrying: ${invite.email_error}` : "Email queued";
+	if (invite.email_status === "failed") return `Email failed: ${invite.email_error ?? "unknown reason"}`;
+	return null;
 }
 
 function expiresIn(value: string): string {
@@ -145,7 +174,9 @@ export function InviteDialog({
 }) {
 	const [email, setEmail] = useState("");
 	const [role, setRole] = useState("member");
-	const [invite, setInvite] = useState<string | null>(null);
+	const [invite, setInvite] = useState<CreatedInvite | null>(null);
+	const emailSetup = usePanelQuery<{ configured: boolean }>(open ? "/api/org/email" : null);
+	const emailConfigured = emailSetup.result?.data?.configured === true;
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const close = () => {
@@ -158,14 +189,14 @@ export function InviteDialog({
 	const create = async () => {
 		setBusy(true);
 		setError(null);
-		const result = await sendJSON<{ inviteUrl: string }>("/api/org/invites", "POST", {
+		const result = await sendJSON<CreatedInvite>("/api/org/invites", "POST", {
 			email: email || undefined,
 			role,
 			groupIds: [],
 		});
 		setBusy(false);
 		setError(result.error);
-		setInvite(result.data?.inviteUrl ?? null);
+		setInvite(result.data ?? null);
 		if (result.data) onInvited?.();
 	};
 	const desktop = Boolean(getDesktopBridge());
@@ -187,15 +218,29 @@ export function InviteDialog({
 			{desktop ? (
 				<p className="m-0 settings-row-description">Create invitations from the browser dashboard or the CLI</p>
 			) : invite ? (
-				<SecretReveal
-					title="This invitation is shown once. Copy it now."
-					value={invite}
-					label="Invitation link"
-					note="Send it to the person you're inviting. It expires in 7 days and works once."
-				/>
+				<>
+					<p role="status" className="m-0 settings-row-description">
+						{inviteEmailMessage(invite.email)}
+					</p>
+					{invite.linkWarning && <p className="m-0 settings-row-description">{invite.linkWarning}</p>}
+					<SecretReveal
+						title="This link is shown once. Copy it if you need it."
+						value={invite.inviteUrl}
+						label="Invitation link"
+						note="It expires in 7 days and works once."
+					/>
+				</>
 			) : (
 				<>
-					<Field label="Email" htmlFor="invite-email" hint="Optional. Only this address can accept it.">
+					<Field
+						label="Email"
+						htmlFor="invite-email"
+						hint={
+							emailConfigured
+								? "Optional. Signet emails the invitation to this address."
+								: "Optional. Set up Email in Settings to send invitations automatically."
+						}
+					>
 						<Input
 							id="invite-email"
 							type="email"
@@ -334,6 +379,24 @@ function PendingInvites() {
 	const { result, refresh } = usePanelQuery<{ invites: readonly InviteRow[] }>("/api/org/invites");
 	const [revoking, setRevoking] = useState<InviteRow | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [notice, setNotice] = useState<string | null>(null);
+	const [resending, setResending] = useState<string | null>(null);
+	const emailSetup = usePanelQuery<{ configured: boolean }>("/api/org/email");
+	const emailConfigured = emailSetup.result?.data?.configured === true;
+	const resend = async (invite: InviteRow) => {
+		setResending(invite.id);
+		setError(null);
+		setNotice(null);
+		const response = await sendJSON<{ email: InviteEmail }>(
+			`/api/org/invites/${encodeURIComponent(invite.id)}/resend`,
+			"POST",
+			{},
+		);
+		setResending(null);
+		setError(response.error);
+		if (response.data) setNotice(`${inviteEmailMessage(response.data.email)} The previous link no longer works.`);
+		refresh();
+	};
 	const now = new Date().toISOString();
 	const pending = (result?.data?.invites ?? []).filter((invite) => !invite.used_at && invite.expires_at > now);
 	if (!result?.data || pending.length === 0) return null;
@@ -346,16 +409,35 @@ function PendingInvites() {
 						key={invite.id}
 						leading={<Initials name={invite.email ?? "?"} />}
 						title={invite.email ?? "Anyone with the link"}
-						meta={`${roleLabel(invite.role)} · ${expiresIn(invite.expires_at)}`}
+						meta={[inviteEmailState(invite), roleLabel(invite.role), expiresIn(invite.expires_at)]
+							.filter(Boolean)
+							.join(" · ")}
 						actions={
-							<Button variant="outline" size="compact" onClick={() => setRevoking(invite)}>
-								Revoke
-							</Button>
+							<div className="flex items-center gap-2">
+								{invite.email && emailConfigured && (
+									<Button
+										variant="ghost"
+										size="compact"
+										disabled={resending !== null}
+										onClick={() => void resend(invite)}
+									>
+										{resending === invite.id ? "Sending…" : "Resend"}
+									</Button>
+								)}
+								<Button variant="outline" size="compact" onClick={() => setRevoking(invite)}>
+									Revoke
+								</Button>
+							</div>
 						}
 					/>
 				))}
 			</SettingsRows>
 			<ErrorLine error={error} />
+			{notice && (
+				<p role="status" className="m-0 settings-row-description">
+					{notice}
+				</p>
+			)}
 			<ConfirmationDialog
 				open={revoking !== null}
 				onOpenChange={(open) => {

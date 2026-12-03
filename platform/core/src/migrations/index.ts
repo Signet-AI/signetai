@@ -204,6 +204,7 @@ import {
 } from "./192-supersede-audience-records";
 import { up as organizationAgent, artifacts as organizationAgentArtifacts } from "./193-organization-agent";
 import { up as everyoneTeam, artifacts as everyoneTeamArtifacts } from "./195-everyone-team";
+import { up as organizationEmail, artifacts as organizationEmailArtifacts } from "./196-organization-email";
 import type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
 
 export type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
@@ -1796,6 +1797,7 @@ export const MIGRATIONS: readonly Migration[] = [
 	},
 	{ version: 193, name: "organization-agent", up: organizationAgent, artifacts: organizationAgentArtifacts },
 	{ version: 195, name: "everyone-team", up: everyoneTeam, artifacts: everyoneTeamArtifacts },
+	{ version: 196, name: "organization-email", up: organizationEmail, artifacts: organizationEmailArtifacts },
 ];
 function checksum(m: Migration): string {
 	let h = 0;

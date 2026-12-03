@@ -41,3 +41,13 @@ An organization shares any number of agents with every active person by giving t
 Why not make the organization agent "the first Everyone agent": it is not a shared agent with its own memories. Reads through it use `{kind:"all"}` reach, in the `personal` model writes addressed to it are filed to the writer's personal agent, and Dreaming skips it. Turning it into a team agent would silently narrow every member's default read scope and start storing and dreaming over writes it never held, so it keeps its own kind and semantics, and Everyone agents are ordinary team agents.
 
 Owner: `platform/core/src/migrations/195-everyone-team.ts` (membership and guards); `platform/daemon/src/auth/organization-admin.ts` (refusals with `everyone_team` / `everyone_has_access`).
+
+## Email is SMTP only, sent from a daemon outbox
+
+Signet sends invitation and password reset email through one SMTP transport (`nodemailer`) with provider presets. It does not call provider HTTP APIs: every provider in scope accepts SMTP, so one transport, one credential shape and one failure model cover them. A provider API transport can be added behind `sendSmtp`'s caller without touching the outbox.
+
+Messages go through the `email_outbox` table, owned by the daemon's organization runtime. A run claims at most five due rows by moving `next_attempt_at` forward (a lease), sends each with a deadline, and records `sent`, a retry with backoff, or `failed`. Claims are atomic, so no message is sent twice by one daemon; a crash mid-send retries after the lease, so delivery is at-least-once. The stored body holds the plaintext link, so it is cleared on every terminal state and on expiry, which matches the link's own expiry. Invitation and reset tokens themselves are stored only as hashes, which is why **Resend** issues a new link.
+
+Password reset requests do all lookups in a bounded background queue after the response is chosen, so the response and its latency never depend on whether the address belongs to an account (A14). Reset links use the configured public URL, or the daemon's loopback address, never a request header, so a forged `Host` can't redirect a link.
+
+Owner: `platform/daemon/src/auth/organization-email.ts` (settings, outbox, reset) and `platform/daemon/src/auth/smtp.ts` (transport and presets).

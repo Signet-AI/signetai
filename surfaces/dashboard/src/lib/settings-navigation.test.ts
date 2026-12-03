@@ -55,6 +55,14 @@ describe("organization settings navigation", () => {
 		expect(ids(nav.groups)).toEqual(["security"]);
 	});
 
+	test("email setup is an administrator's organization section", () => {
+		const nav = organizationSettingsNavigation({ user: admin, section: "profile", search: "smtp" });
+		expect(ids(nav.groups)).toEqual(["email"]);
+		expect(settingsSection("smtp")).toBe("email");
+		expect(visibleOrganizationSettings(member).map((entry) => entry.id)).not.toContain("email");
+		expect(visibleOrganizationSettings(compliance).map((entry) => entry.id)).not.toContain("email");
+	});
+
 	test("a single-user Signet keeps People, Teams, Agents and Access in reach", () => {
 		const organization = organizationSettingsNavigation({ user: admin, section: "people", search: "" });
 		for (const id of ["people", "teams", "org-agents", "access"]) expect(ids(organization.groups)).toContain(id);
