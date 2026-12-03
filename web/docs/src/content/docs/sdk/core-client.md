@@ -27,7 +27,7 @@ const client = new SignetClient({
 });
 ```
 
-Cookie mode sends `credentials: "include"` and the current `signet_csrf` cookie as `x-signet-csrf`. Bearer callers instead supply `credentialProvider: async () => currentCredential`. The SDK never sends actor headers. Use `runtimePath` only for non-authoritative provenance. The old `token`, `actor`, and `actorType` options are removed.
+Cookie mode sends `credentials: "include"` and this daemon's `signet_csrf_<suffix>` cookie as `x-signet-csrf`; the SDK learns the cookie name from the `x-signet-csrf-cookie` response header, with one `GET /api/auth/methods` before the first write if needed. Bearer callers instead supply `credentialProvider: async () => currentCredential`. The SDK never sends actor headers. Use `runtimePath` only for non-authoritative provenance. The old `token`, `actor`, and `actorType` options are removed.
 
 Every method accepts an optional final control argument with `signal`, `deadline` (Unix milliseconds), `timeoutMs`, and per-call `headers`. The default total request deadline is ten seconds; polling helpers default to thirty seconds. Cancellation also stops backoff and polling waits.
 

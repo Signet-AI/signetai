@@ -12,9 +12,9 @@ function cookieToken(response: Response): string {
 	return (
 		response.headers
 			.getSetCookie()
-			.find((cookie) => cookie.startsWith("signet_session="))
+			.find((cookie) => /^signet_session_[0-9a-f]{16}=/.test(cookie))
 			?.split(";")[0]
-			?.slice("signet_session=".length) ?? ""
+			?.replace(/^[^=]*=/, "") ?? ""
 	);
 }
 const sessionSchema = z.object({ accessToken: z.string(), user: z.object({ id: z.string() }) });
@@ -199,9 +199,9 @@ test("real team daemon claims, provisions a connector, writes attributed evidenc
 		const memory = z.object({ id: z.string() }).parse(await saved.json());
 		const csrf = accepted.headers
 			.getSetCookie()
-			.find((value) => value.startsWith("signet_csrf="))
+			.find((value) => /^signet_csrf_[0-9a-f]{16}=/.test(value))
 			?.split(";")[0]
-			?.slice("signet_csrf=".length);
+			?.replace(/^[^=]*=/, "");
 		if (!csrf) throw new Error("Invite acceptance omitted CSRF cookie");
 		const cookieHook = await fetch(`${base}/api/hooks/remember`, {
 			method: "POST",

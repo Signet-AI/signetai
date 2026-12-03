@@ -58,9 +58,9 @@ beforeEach(async () => {
 	token =
 		claimed.headers
 			.getSetCookie()
-			.find((cookie) => cookie.startsWith("signet_session="))
+			.find((cookie) => /^signet_session_[0-9a-f]{16}=/.test(cookie))
 			?.split(";")[0]
-			?.slice("signet_session=".length) ?? "";
+			?.replace(/^[^=]*=/, "") ?? "";
 	userId = (await (await call("/api/auth/whoami")).json()).user.id;
 	groupId = (await (await call("/api/org/groups", "POST", { name: "Engineering" })).json()).id;
 	await organizationWrite([
@@ -159,9 +159,9 @@ test("upgrade routes deny members and narrowed credentials without exposing job 
 	const memberToken =
 		accepted.headers
 			.getSetCookie()
-			.find((cookie) => cookie.startsWith("signet_session="))
+			.find((cookie) => /^signet_session_[0-9a-f]{16}=/.test(cookie))
 			?.split(";")[0]
-			?.slice("signet_session=".length) ?? "";
+			?.replace(/^[^=]*=/, "") ?? "";
 	expect((await call("/api/org/upgrade", "GET", undefined, memberToken)).status).toBe(403);
 	const detailed = await (await call(`/api/org/jobs/${draft.id}`)).json();
 	expect(detailed).toEqual(draft);

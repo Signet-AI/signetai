@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { CSRF_COOKIE_HEADER, authCookieNames } from "@signet/core/auth-cookies";
 import { Window } from "happy-dom";
 import { installDashboardDomGlobals } from "@/test/dom-globals";
 
@@ -20,9 +21,12 @@ if (!process.env.SIGNET_ORG_SESSION_CHILD) {
 	let authenticated = true;
 	let whoamiOverride: Record<string, unknown> = {};
 	const expiresAt = new Date(Date.now() + 600_000).toISOString();
+	const csrfCookie = authCookieNames("0123456789abcdef", true).csrf;
 	beforeAll(async () => {
 		restore = installDashboardDomGlobals(new Window({ url: "https://org.example/" }));
-		document.cookie = "__Host-signet_csrf=csrf-secret; Secure; Path=/";
+		document.cookie = "__Host-signet_csrf=legacy-unscoped; Secure; Path=/";
+		document.cookie = `${authCookieNames("fedcba9876543210", true).csrf}=other-instance; Secure; Path=/`;
+		document.cookie = `${csrfCookie}=csrf-secret; Secure; Path=/`;
 		localStorage.setItem("signet-token", "obsolete-secret");
 		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 			const path = String(input);
@@ -57,6 +61,7 @@ if (!process.env.SIGNET_ORG_SESSION_CHILD) {
 							...whoamiOverride,
 						}
 					: { expiresAt, csrf: "csrf-secret" },
+				{ headers: { [CSRF_COOKIE_HEADER]: csrfCookie } },
 			);
 		}) as typeof fetch;
 		session = await import("./session");

@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { authCookieNames } from "@signet/core/auth-cookies";
 import { Hono } from "hono";
 import { closeDbAccessor, initDbAccessor } from "../db-accessor";
 import { parseAuthConfig } from "./config";
+import { authCookieSuffix } from "./cookies";
 import { createIdentityMiddleware } from "./identity-middleware";
 import {
 	claimOrganization,
@@ -23,6 +25,7 @@ let token = "";
 let csrf = "";
 let userId = "";
 const config = parseAuthConfig({ mode: "team" }, "/isolated");
+let browserCookies = authCookieNames("0000000000000000", false);
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "org-auth-"));
 	initDbAccessor(join(dir, "data.db"), { agentsDir: dir });
@@ -35,8 +38,10 @@ beforeEach(async () => {
 	token = result.accessToken;
 	csrf = result.csrf ?? "";
 	userId = result.user.id;
+	const secret = generateSecret();
+	browserCookies = authCookieNames(authCookieSuffix(secret) ?? "", false);
 	app = new Hono();
-	app.use("*", createIdentityMiddleware(config, generateSecret()));
+	app.use("*", createIdentityMiddleware(config, secret));
 	app.get("/private", (c) => c.json({ userId: c.get("principal")?.userId }));
 	app.post("/private", (c) => c.json({ ok: true }));
 });
@@ -765,10 +770,12 @@ describe("organization credential boundary", () => {
 			]),
 		]);
 		const startedAt = Date.now();
-		const res = await app.request("/private", { headers: { cookie: `signet_session=${token}; signet_csrf=${csrf}` } });
+		const res = await app.request("/private", {
+			headers: { cookie: `${browserCookies.session}=${token}; signet_csrf=${csrf}` },
+		});
 		const finishedAt = Date.now();
 		expect(res.status).toBe(200);
-		const cookie = res.headers.getSetCookie().find((value) => value.startsWith("signet_session="));
+		const cookie = res.headers.getSetCookie().find((value) => /^signet_session_[0-9a-f]{16}=/.test(value));
 		if (!cookie) throw new Error("Sliding session cookie missing");
 		expect(cookie).toContain("HttpOnly");
 		const maxAge = Number(/Max-Age=(\d+)/.exec(cookie)?.[1]);
@@ -892,7 +899,7 @@ describe("organization credential boundary", () => {
 		expect(await response.json()).toMatchObject({ reason: "user_deactivated" });
 	});
 	test("cookie writes require matching server-bound CSRF; bearer writes do not", async () => {
-		const cookie = `signet_session=${token}; signet_csrf=${csrf}`;
+		const cookie = `${browserCookies.session}=${token}; ${browserCookies.csrf}=${csrf}`;
 		expect((await app.request("/private", { method: "POST", headers: { cookie } })).status).toBe(403);
 		expect((await app.request("/private", { method: "POST", headers: { cookie, "x-signet-csrf": csrf } })).status).toBe(
 			200,
@@ -924,10 +931,11 @@ describe("organization credential boundary", () => {
 
 test("trusted proxy HTTPS selects secure cookies and accepts its canonical public origin", async () => {
 	const { authCookies } = await import("./cookies");
+	const proxySecret = generateSecret();
 	const probe = new Hono();
 	probe.use(
 		"*",
-		createIdentityMiddleware(parseAuthConfig({ mode: "team", trustedProxies: ["127.0.0.1"] }, "/unused"), null),
+		createIdentityMiddleware(parseAuthConfig({ mode: "team", trustedProxies: ["127.0.0.1"] }, "/unused"), proxySecret),
 	);
 	probe.post("/api/auth/login", (c) => c.json(authCookies(c)));
 	for (const peer of ["127.0.0.1", "::ffff:127.0.0.1"]) {
@@ -947,8 +955,7 @@ test("trusted proxy HTTPS selects secure cookies and accepts its canonical publi
 		expect(response.status).toBe(200);
 		expect(await response.json()).toMatchObject({
 			secure: true,
-			session: "__Host-signet_session",
-			csrf: "__Host-signet_csrf",
+			...authCookieNames(authCookieSuffix(proxySecret) ?? "", true),
 		});
 	}
 });

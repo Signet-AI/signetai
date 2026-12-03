@@ -1,4 +1,5 @@
 import { DASHBOARD_HANDOFF_PARAM } from "../../../../libs/sdk/src/dashboard-handoff";
+import { CSRF_COOKIE_HEADER, isCsrfCookieName, readCookie } from "@signet/core/auth-cookies";
 import { useSyncExternalStore } from "react";
 export const TOKEN_KEY = "signet-token";
 
@@ -151,6 +152,7 @@ export async function confirmDashboardHandoff(): Promise<void> {
 }
 
 let legacyToken: string | null = null;
+let csrfCookieName: string | null = null;
 
 export function readToken(): string | null {
 	return legacyToken;
@@ -163,14 +165,8 @@ function writeToken(token: string | null): void {
 export function authHeaders(): HeadersInit {
 	const token = readToken();
 	if (token) return { Authorization: `Bearer ${token}` };
-	if (typeof document === "undefined") return {};
-	const cookies = new Map(
-		document.cookie.split("; ").map((entry) => {
-			const index = entry.indexOf("=");
-			return [entry.slice(0, index), entry.slice(index + 1)];
-		}),
-	);
-	const csrf = cookies.get("__Host-signet_csrf") ?? cookies.get("signet_csrf");
+	if (typeof document === "undefined" || !csrfCookieName) return {};
+	const csrf = readCookie(document.cookie, csrfCookieName);
 	return csrf ? { "x-signet-csrf": csrf } : {};
 }
 
@@ -221,7 +217,11 @@ export function sessionFetch(path: string, init: RequestInit = {}): Promise<Resp
 	new Headers(init.headers).forEach((value, key) => {
 		headers.set(key, value);
 	});
-	return fetch(path, { ...init, credentials: "same-origin", headers });
+	return fetch(path, { ...init, credentials: "same-origin", headers }).then((response) => {
+		const name = response.headers.get(CSRF_COOKIE_HEADER);
+		if (name && isCsrfCookieName(name)) csrfCookieName = name;
+		return response;
+	});
 }
 
 async function request(
@@ -345,6 +345,10 @@ async function check(retry = true): Promise<void> {
 	const token = readToken();
 	const res = await request("/api/auth/whoami", { headers: authHeaders() });
 	if (retry && readToken() !== token) return check(false);
+	if (res?.status === 401) {
+		await rejected(token, res.body);
+		return;
+	}
 	if (res?.status !== 200 || !isRecord(res.body)) {
 		set({ kind: "unreachable", error: res ? `Signet answered with HTTP ${res.status}.` : "Signet is not reachable." });
 		return;
@@ -392,6 +396,32 @@ async function check(retry = true): Promise<void> {
 		providers: readProviders(body.providers),
 		...(isRecord(body.organization) && text(body.organization.name)
 			? { organizationName: String(body.organization.name) }
+			: {}),
+		reason,
+		expired: signedInOnce,
+		renewal: false,
+		permissions: knownPermissions(),
+		...(current.kind === "signed-in" && current.whoami ? { whoami: current.whoami } : {}),
+	});
+}
+
+async function rejected(token: string | null, body: unknown): Promise<void> {
+	if (token && readToken() === token) writeToken(null);
+	const methods = await request("/api/auth/methods", {});
+	const available = methods?.status === 200 && isRecord(methods.body) ? methods.body : {};
+	const reason =
+		pendingReason ??
+		describeRejection(
+			isRecord(body) ? text(body.error) : null,
+			signedInOnce ? "Your session ended. Sign in again." : "Your saved sign-in is no longer valid. Sign in again.",
+		);
+	pendingReason = null;
+	set({
+		kind: "signed-out",
+		mode: text(available.mode) ?? "team",
+		providers: readProviders(available.providers),
+		...(isRecord(available.organization) && text(available.organization.name)
+			? { organizationName: String(available.organization.name) }
 			: {}),
 		reason,
 		expired: signedInOnce,

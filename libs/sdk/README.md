@@ -80,7 +80,7 @@ await signet.recall("project context", undefined, {
 });
 ```
 
-`daemonUrl` is required unless a transport is supplied. Browser cookie mode sends `credentials: "include"` and reads the current `signet_csrf` cookie into `x-signet-csrf`. A server-side or plugin caller can instead pass `credentialProvider: async () => currentCredential`; do not place a raw key in a client options object. `token`, `actor`, and `actorType` options are removed. `runtimePath` remains non-authoritative provenance. Actor headers are stripped even when supplied to the raw transport.
+`daemonUrl` is required unless a transport is supplied. Browser cookie mode sends `credentials: "include"` and reads this daemon's `signet_csrf_<suffix>` cookie, named by the `x-signet-csrf-cookie` response header, into `x-signet-csrf`. A server-side or plugin caller can instead pass `credentialProvider: async () => currentCredential`; do not place a raw key in a client options object. `token`, `actor`, and `actorType` options are removed. `runtimePath` remains non-authoritative provenance. Actor headers are stripped even when supplied to the raw transport.
 
 Every client method accepts an optional final `RequestControl`: `{ signal?, deadline?, timeoutMs?, headers? }`. `deadline` is an absolute Unix timestamp in milliseconds. The ten-second default deadline covers credential lookup, request/body reads, retries, and backoff; polling helpers have a thirty-second default overall limit. Earlier caller deadlines always win.
 

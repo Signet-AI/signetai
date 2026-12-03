@@ -71,7 +71,7 @@ export function browser(reply: Reply): Credential {
 		.getSetCookie()
 		.map((cookie) => cookie.split(";")[0])
 		.join("; ");
-	assert(cookies.includes("signet_session="), "Browser response must set signet_session");
+	assert(/(^|; )signet_session_[0-9a-f]{16}=/.test(cookies), "Browser response must set the instance session cookie");
 	return { cookie: cookies, csrf: text(record(reply.body).csrf) };
 }
 export async function until(check: () => Promise<boolean>, label: string, timeout = 30_000): Promise<void> {

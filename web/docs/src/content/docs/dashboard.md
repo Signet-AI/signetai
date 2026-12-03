@@ -22,7 +22,7 @@ In `local` mode the dashboard needs no sign-in. To set up a daemon for several p
 - **Use an API key instead** accepts an existing API key. The dashboard exchanges the key for a browser session and never stores the key itself.
 - **`signet dashboard`** opens the page already signed in when `SIGNET_API_KEY` (or the older `SIGNET_TOKEN`) is set. The CLI asks the daemon for a single-use code that expires after 60 seconds and opens the dashboard with it in the URL fragment. The page redeems the code and removes it from the address bar. The credential itself never appears in the URL. The CLI skips this when the daemon is in `local` mode. If the code can't be issued, the CLI says why and opens the page without it. If no daemon answers at a remote address, the CLI says so instead of starting a local one.
 
-A browser session lasts for `auth.sessionTokenTtlSeconds`, and never longer than the credential it came from. Its claims match that credential: role, scope, and permissions are copied, never widened. Five minutes before it ends, a notice offers to sign in again; the dialog it opens can be dismissed while the session is still valid. When a session ends while you work, a sign-in dialog opens over the current page so your place and any unsaved input stay put. After too many failed sign-ins, the form counts down the wait before it accepts another attempt. The topbar shows the mode and address. Select it to see who you are signed in as, your role, when the session expires, and **Sign out of this browser**.
+A browser session lasts for `auth.sessionTokenTtlSeconds`, and never longer than the credential it came from. Its claims match that credential: role, scope, and permissions are copied, never widened. Five minutes before it ends, a notice offers to sign in again; the dialog it opens can be dismissed while the session is still valid. When a session ends while you work, a sign-in dialog opens over the current page so your place and any unsaved input stay put. If the browser still holds a session cookie this Signet no longer accepts (it expired, was revoked, or the workspace was reset), the dashboard opens on the sign-in screen instead of loading a partial page. After too many failed sign-ins, the form counts down the wait before it accepts another attempt. The topbar shows the mode and address. Select it to see who you are signed in as, your role, when the session expires, and **Sign out of this browser**.
 
 The dashboard asks `GET /api/auth/whoami` which permissions the signed-in credential has. Areas that need a permission the credential lacks, such as Dreams and most Settings sections for non-admin keys, say what they require instead of failing, and the Settings list marks them **Admin**. Any other refused request reads as the missing permission or scope. When the daemon doesn't report permissions, for example an older daemon, nothing is hidden. The daemon enforces every request regardless.
 
@@ -52,6 +52,13 @@ Home, Memory, Dreams, Board, and Settings are client-rendered hash routes. Home 
 sources and memory search; Settings has its own sections for data and files,
 connectors, network, inference, secrets, logs, advanced options, and licenses.
 Select the three dots at the bottom of the sidebar to open Settings.
+
+The daily brief on Home is written by the AI provider set up in Settings >
+Inference. Until one is set up, Home says so and links to that section, and the
+daemon skips scheduled brief generation, logging one info line instead of a
+warning on every check. `POST /api/reflections/generate` answers `409` with
+reason `inference_not_configured` in that state, and `503` with reason
+`inference_starting` while the daemon is still bringing inference up.
 
 Dashboard reads share a session-only cache. Returning to a page shows its last
 successful result immediately. Fresh results avoid another daemon request;

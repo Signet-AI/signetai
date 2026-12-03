@@ -57,15 +57,16 @@ function sessionCookies(
 	const maxAge = result.accessExpiresAt
 		? Math.max(0, Math.floor((Date.parse(result.accessExpiresAt) - Date.now()) / 1000))
 		: (org?.session_ttl_seconds ?? 604800);
-	const secure = new URL(c.req.url).protocol === "https:" || org?.public_url?.startsWith("https:") === true;
-	setCookie(c, authCookies(c).session, result.accessToken, {
+	const names = authCookies(c, org);
+	const secure = names.secure;
+	setCookie(c, names.session, result.accessToken, {
 		httpOnly: true,
 		sameSite: "Lax",
 		path: "/",
 		secure,
 		maxAge,
 	});
-	setCookie(c, authCookies(c).csrf, result.csrf, {
+	setCookie(c, names.csrf, result.csrf, {
 		httpOnly: false,
 		sameSite: "Lax",
 		path: "/",
@@ -259,12 +260,12 @@ export function registerOrganizationRoutes(
 			const code = c.req.query("continuation");
 			const invite = code ? await operations.consumeInvitationContinuation(code) : undefined;
 			const result = await oidcStart(origin(c), invite);
-			setCookie(c, authCookies(c).state, result.state, {
+			const names = authCookies(c);
+			setCookie(c, names.state, result.state, {
 				httpOnly: true,
 				sameSite: "Lax",
 				path: "/",
-				secure:
-					new URL(c.req.url).protocol === "https:" || c.get("organization")?.public_url?.startsWith("https:") === true,
+				secure: names.secure,
 				maxAge: 600,
 			});
 			return c.redirect(result.url);

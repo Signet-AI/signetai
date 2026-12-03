@@ -403,6 +403,7 @@ export function startReflectionWorker(
 	let stopped = false;
 	let running = false;
 	let generating = false;
+	let pausedForProvider = false;
 
 	async function runReflection(agentId: string): Promise<void> {
 		try {
@@ -439,7 +440,16 @@ export function startReflectionWorker(
 		return agentIds.length > 0 ? agentIds : ["default"];
 	}
 
+	async function providerConfigured(): Promise<boolean> {
+		const configured = await deps.getInferenceProvider("default").available();
+		if (!configured && !pausedForProvider)
+			deps.logger.info("reflections", "Daily briefs are paused: no AI provider is set up for the default workload");
+		pausedForProvider = !configured;
+		return configured;
+	}
+
 	async function runDueAgents(): Promise<void> {
+		if (!(await providerConfigured())) return;
 		const date = todayDateInTimeZone(config.timezone);
 		for (const agentId of await listActiveAgentIds()) {
 			const lastDate = readLastReflectionTime(agentId);
@@ -505,7 +515,7 @@ export function startReflectionWorker(
 		},
 		async triggerNow(agentId?: string) {
 			if (agentId) {
-				await runReflection(agentId);
+				if (await providerConfigured()) await runReflection(agentId);
 				return;
 			}
 			await runDueAgents();

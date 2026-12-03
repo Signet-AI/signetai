@@ -824,6 +824,7 @@ export interface TodayReflectionResponse {
 	generated?: number;
 	message?: string;
 	error?: string;
+	reason?: string;
 }
 
 export interface ContinuityScore {
@@ -1320,8 +1321,13 @@ export const api = {
 				headers: authHeaders(),
 			});
 			if (!res.ok) {
-				const body = (await res.json().catch(() => null)) as { error?: string } | null;
-				return { reflection: null, reflections: [], error: body?.error ?? "Failed to generate Daily Brief" };
+				const body = (await res.json().catch(() => null)) as { error?: string; reason?: string } | null;
+				return {
+					reflection: null,
+					reflections: [],
+					error: body?.error ?? "Failed to generate Daily Brief",
+					...(body?.reason ? { reason: body.reason } : {}),
+				};
 			}
 			return (await res.json()) as TodayReflectionResponse;
 		} catch {

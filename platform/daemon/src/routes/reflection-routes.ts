@@ -1,6 +1,6 @@
 import { registerPublicReadResponse, publicReadValue } from "../public-read-response";
 import { randomUUID } from "node:crypto";
-import { resolveDefaultBasePath } from "@signet/core";
+import { attempt, resolveDefaultBasePath } from "@signet/core";
 import type { Hono } from "hono";
 import { requirePermission } from "../auth";
 import { getDbAccessor } from "../db-accessor";
@@ -117,12 +117,26 @@ export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = 
 			return c.json({ error: "Reflections are disabled in pipeline config" }, 400);
 		}
 		const count = parseGenerateCount(c.req.query("count"), cfg.count);
+		const resolveProvider = deps.getInferenceProvider ?? getInferenceProvider;
+		const provider = attempt(() => resolveProvider("default"));
+		if (!provider) {
+			c.header("Retry-After", "5");
+			return c.json({ error: "Inference is still starting. Try again shortly.", reason: "inference_starting" }, 503);
+		}
+		if (!(await provider.available()))
+			return c.json(
+				{
+					error: "No AI provider is set up. Set one up in Settings > Inference to generate daily briefs.",
+					reason: "inference_not_configured",
+				},
+				409,
+			);
 
 		let ids: string[];
 		try {
 			ids = await generateDailyBriefInsights(agentId, cfg, count, {
 				getDbAccessor: resolveDbAccessor,
-				getInferenceProvider: deps.getInferenceProvider ?? getInferenceProvider,
+				getInferenceProvider: resolveProvider,
 				logger,
 			});
 		} catch (e) {
