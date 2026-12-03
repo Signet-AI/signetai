@@ -88,6 +88,7 @@ signet org teams create Platform --description "Core services"
 signet org agents create "Payments bot" --team grp_platform        # team agent for an existing team
 signet org agents create "Research assistant" --new-team Research  # creates the team too
 signet org agents create "My notes" --personal
+signet org agents create "Support bot" --everyone                  # every active person uses it
 signet org agents show agent-123            # who can use it, how, and why
 signet org access usr_bob                   # everything Bob can reach
 signet org access explain usr_bob agent-123 # why Bob can or cannot use one agent
@@ -95,7 +96,7 @@ signet org access grant usr_bob agent-123   # adds Bob to the agent's team
 signet org access revoke usr_bob agent-123  # removes Bob from the agent's team
 ```
 
-`grant` and `revoke` work only on team agents, because a team agent's access comes from its team; the reply names the team and the other team agents the change affects. The organization agent is already shared with everyone, and a personal agent belongs to one person. All commands accept `--json` and `--url`. See [Who can use an agent](/organization/#who-can-use-an-agent).
+`grant` and `revoke` work only on team agents, because a team agent's access comes from its team; the reply names the team and the other team agents the change affects. The organization agent and agents for everyone are already shared with every active person (`409 everyone_has_access`), and a personal agent belongs to one person. All commands accept `--json` and `--url`. See [Who can use an agent](/organization/#who-can-use-an-agent).
 
 ## `signet status`
 
