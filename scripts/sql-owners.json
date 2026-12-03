@@ -47,6 +47,7 @@
 	"platform/daemon/src/auth/organization-purge.ts",
 	"platform/daemon/src/auth/oidc.ts",
 	"platform/daemon/src/auth/organization-runtime.ts",
+	"platform/daemon/src/auth/organization-email.ts",
 	"platform/daemon/src/auth/audit-owner.ts",
 	"platform/daemon/src/workers/reflection-owner.ts",
 	"platform/daemon/src/agents/cross-agent/message-owner.ts",

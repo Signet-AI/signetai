@@ -1,0 +1,597 @@
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Hono } from "hono";
+import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { type FakeSmtpServer, startFakeSmtp } from "./test-support/fake-smtp";
+import { registerOrganizationRoutes } from "../http/routes/organization-routes";
+import { logger } from "../runtime/logging/logger";
+import { getSecret, invalidateSecretsCache, setSecretKeyringAdapterForTests } from "../secrets/secrets";
+import { parseAuthConfig } from "./config";
+import { createIdentityMiddleware } from "./identity-middleware";
+import {
+	drainEmailOutbox,
+	OUTBOX_MAX_ATTEMPTS,
+	requestPasswordReset,
+	retryDelayMs,
+	settleResetRequests,
+	startEmailRuntime,
+	stopEmailRuntime,
+} from "./organization-email";
+import { ensureSetupToken, organizationQuery, organizationWrite, statement } from "./organization-store";
+import { generateSecret } from "./tokens";
+
+const PASSWORD = "re_test_fixture_api_key_value";
+let dir = "";
+let app: Hono;
+let setup = "";
+let admin = "";
+let smtp: FakeSmtpServer | null = null;
+const initialSignetPath = process.env.SIGNET_PATH;
+const config = parseAuthConfig({ mode: "team" }, "/isolated");
+
+function keyring() {
+	let stored: string | undefined;
+	return {
+		platform: "test",
+		service: "ai.signet.secrets",
+		account: "test",
+		async get() {
+			return stored === undefined ? { state: "missing" as const } : { state: "found" as const, value: stored };
+		},
+		async set(value: string) {
+			stored = value;
+			return { state: "found" as const, value };
+		},
+		async getStatus() {
+			return stored === undefined ? { state: "missing" as const } : { state: "found" as const, value: stored };
+		},
+	};
+}
+
+async function call(path: string, method = "GET", body?: unknown, bearer = admin) {
+	return app.request(path, {
+		method,
+		headers: { "content-type": "application/json", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+		...(body ? { body: JSON.stringify(body) } : {}),
+	});
+}
+function sessionCookie(response: Response): string {
+	return (
+		response.headers
+			.getSetCookie()
+			.find((cookie) => /^(__Host-)?signet_session_[0-9a-f]{16}=/.test(cookie))
+			?.split(";")[0]
+			?.replace(/^[^=]*=/, "") ?? ""
+	);
+}
+async function claim() {
+	const res = await call(
+		"/api/org/claim",
+		"POST",
+		{
+			setupToken: setup,
+			organizationName: "Acme",
+			admin: { username: "admin", displayName: "Ada Admin", email: "admin@acme.test", password: "admin password 1" },
+		},
+		"",
+	);
+	expect(res.status).toBe(200);
+	admin = sessionCookie(res);
+	return res.json();
+}
+async function member(username: string, email: string | null = null) {
+	const invite = await (await call("/api/org/invites", "POST", { role: "member", groupIds: [] })).json();
+	const accepted = await call(
+		"/api/auth/invites/accept",
+		"POST",
+		{
+			token: new URL(invite.inviteUrl).pathname.split("/").pop(),
+			username,
+			displayName: username,
+			password: "member password 1",
+		},
+		"",
+	);
+	expect(accepted.status).toBe(200);
+	const token = sessionCookie(accepted);
+	const identity = await (await call("/api/auth/whoami", "GET", undefined, token)).json();
+	if (email) await organizationWrite([statement("UPDATE users SET email=? WHERE id=?", [email, identity.user.id])]);
+	return { token, userId: identity.user.id };
+}
+async function configure(server: FakeSmtpServer, extra: Record<string, unknown> = {}) {
+	const res = await call("/api/org/email", "PUT", {
+		preset: "other",
+		host: "127.0.0.1",
+		port: server.port,
+		security: "none",
+		username: "resend",
+		password: PASSWORD,
+		fromName: "Acme Signet",
+		fromAddress: "signet@acme.test",
+		...extra,
+	});
+	expect(res.status).toBe(200);
+	return res.json();
+}
+function server(): FakeSmtpServer {
+	if (!smtp) throw new Error("Fake SMTP server is not running");
+	return smtp;
+}
+function linkFrom(text: string, kind: "invite" | "reset"): string {
+	const match = new RegExp(`https?://\\S+/auth/${kind}/[A-Za-z0-9_-]+`).exec(text);
+	if (!match) throw new Error(`No ${kind} link in email`);
+	return match[0];
+}
+async function outbox() {
+	return organizationQuery<
+		readonly {
+			id: string;
+			kind: string;
+			status: string;
+			attempts: number;
+			next_attempt_at: string;
+			last_error: string | null;
+			body_text: string | null;
+			ref_id: string;
+		}[]
+	>(statement("SELECT * FROM email_outbox ORDER BY created_at", [], "all"));
+}
+
+beforeEach(async () => {
+	dir = mkdtempSync(join(tmpdir(), "org-email-"));
+	process.env.SIGNET_PATH = dir;
+	setSecretKeyringAdapterForTests(keyring());
+	initDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
+	writeFileSync(join(dir, "agent.yaml"), "auth:\n  mode: team\nembedding:\n  provider: none\n");
+	setup = (await ensureSetupToken()) ?? "";
+	admin = "";
+	app = new Hono();
+	app.use("*", createIdentityMiddleware(config, generateSecret()));
+	registerOrganizationRoutes(app, config, dir);
+});
+afterEach(async () => {
+	await stopEmailRuntime();
+	await smtp?.close();
+	smtp = null;
+	(await import("./organization-mode-guard")).setOrganizationRequiresTeam(false);
+	await (await import("../db/owner/runtime")).closeDbOwner();
+	await closeDbAccessor();
+	setSecretKeyringAdapterForTests(null);
+	invalidateSecretsCache();
+	rmSync(dir, { recursive: true, force: true });
+	if (initialSignetPath === undefined) delete process.env.SIGNET_PATH;
+	else process.env.SIGNET_PATH = initialSignetPath;
+});
+
+describe("organization email settings", () => {
+	test("stores the SMTP password in Signet Secrets and never returns or logs it", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: "a different key", authFailureEcho: true });
+		const logged: unknown[] = [];
+		for (const level of ["debug", "info", "warn", "error"] as const)
+			spyOn(logger, level).mockImplementation((...args: unknown[]) => {
+				logged.push(args);
+			});
+		await claim();
+		const configured = await configure(smtp);
+		expect(JSON.stringify(configured)).not.toContain(PASSWORD);
+		expect(configured.settings).toMatchObject({ host: "127.0.0.1", username: "resend", passwordSet: true });
+		const row = await organizationQuery<{ password_ref: string } & Record<string, unknown>>(
+			statement("SELECT * FROM email_settings WHERE id=1", [], "get"),
+		);
+		expect(JSON.stringify(row)).not.toContain(PASSWORD);
+		expect(row.password_ref).toMatch(/^SIGNET_SMTP_[0-9a-f]{32}$/);
+		expect(await getSecret(row.password_ref)).toBe(PASSWORD);
+		expect(readFileSync(join(dir, "agent.yaml"), "utf8")).not.toContain(PASSWORD);
+		const shown = await (await call("/api/org/email")).json();
+		expect(JSON.stringify(shown)).not.toContain(PASSWORD);
+		const failed = await call("/api/org/email/test", "POST", {});
+		expect(failed.status).toBe(502);
+		const failure = await failed.json();
+		expect(failure.reason).toBe("email_send_failed");
+		expect(failure.error).toContain("535");
+		expect(failure.error).toContain("[redacted]");
+		expect(JSON.stringify(failure)).not.toContain(PASSWORD);
+		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "new@acme.test" });
+		await drainEmailOutbox({ sendDeadlineMs: 5_000 });
+		const [message] = await outbox();
+		expect(message?.status).toBe("failed");
+		expect(message?.last_error).toContain("[redacted]");
+		expect(message?.last_error).not.toContain(PASSWORD);
+		const audit = await organizationQuery<readonly { detail_json: string | null }[]>(
+			statement("SELECT detail_json FROM audit_events", [], "all"),
+		);
+		expect(JSON.stringify(audit)).not.toContain(PASSWORD);
+		expect(JSON.stringify(logged)).not.toContain(PASSWORD);
+		expect(logged.length).toBeGreaterThan(0);
+	});
+
+	test("keeps the stored password when settings change without one and retires it on disable", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp);
+		const first = await organizationQuery<{ password_ref: string }>(
+			statement("SELECT password_ref FROM email_settings WHERE id=1", [], "get"),
+		);
+		const { password: _password, ...withoutPassword } = {
+			preset: "other",
+			host: "127.0.0.1",
+			port: smtp.port,
+			security: "none",
+			username: "resend",
+			password: "",
+			fromName: "Acme team",
+			fromAddress: "team@acme.test",
+		};
+		expect((await call("/api/org/email", "PUT", withoutPassword)).status).toBe(200);
+		const second = await organizationQuery<{ password_ref: string; from_name: string }>(
+			statement("SELECT password_ref,from_name FROM email_settings WHERE id=1", [], "get"),
+		);
+		expect(second).toEqual({ password_ref: first.password_ref, from_name: "Acme team" });
+		const sent = await call("/api/org/email/test", "POST", {});
+		expect(await sent.json()).toEqual({ sent: true, to: "admin@acme.test" });
+		expect(smtp.received[0]?.user).toBe("resend");
+		expect(smtp.received[0]?.to).toEqual(["admin@acme.test"]);
+		const disabled = await (await call("/api/org/email", "DELETE")).json();
+		expect(disabled.configured).toBe(false);
+		await expect(getSecret(first.password_ref)).rejects.toThrow();
+		expect((await (await call("/api/org/email")).json()).configured).toBe(false);
+	});
+
+	test("refuses unencrypted delivery to a remote host and narrowed or non-admin callers", async () => {
+		await claim();
+		const remote = await call("/api/org/email", "PUT", {
+			preset: "other",
+			host: "smtp.example.com",
+			port: 25,
+			security: "none",
+			fromName: "Acme",
+			fromAddress: "signet@acme.test",
+		});
+		expect(remote.status).toBe(400);
+		const alice = await member("alice");
+		expect((await call("/api/org/email", "GET", undefined, alice.token)).status).toBe(403);
+		expect((await call("/api/org/email/test", "POST", {}, alice.token)).status).toBe(403);
+		expect(
+			(
+				await call(
+					"/api/org/email",
+					"PUT",
+					{
+						preset: "other",
+						host: "127.0.0.1",
+						port: 2525,
+						security: "none",
+						fromName: "A",
+						fromAddress: "a@acme.test",
+					},
+					alice.token,
+				)
+			).status,
+		).toBe(403);
+		expect((await call("/api/org/email", "DELETE", undefined, alice.token)).status).toBe(403);
+	});
+});
+
+describe("organization email outbox", () => {
+	test("emails the invitation link, records its status and resends with a new link", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp);
+		const created = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "bob@acme.test" })
+		).json();
+		expect(created.email).toEqual({ status: "queued", to: "bob@acme.test" });
+		expect(typeof created.inviteId).toBe("string");
+		expect(await drainEmailOutbox()).toMatchObject({ sent: 1, failed: 0 });
+		const [email] = smtp.received;
+		expect(email?.to).toEqual(["bob@acme.test"]);
+		expect(email?.from).toBe("signet@acme.test");
+		expect(email?.raw).toContain("Subject: Join Acme on Signet");
+		expect(email?.text).toContain("Ada Admin invited you to join Acme on Signet as a member.");
+		const link = linkFrom(email?.text ?? "", "invite");
+		expect(link).toBe(created.inviteUrl);
+		const token = link.split("/").pop();
+		expect((await call("/api/auth/invites/lookup", "POST", { token }, "")).status).toBe(200);
+		const [row] = await outbox();
+		expect(row).toMatchObject({ status: "sent", body_text: null, attempts: 1 });
+		const listed = await (await call("/api/org/invites")).json();
+		expect(listed.invites[0]).toMatchObject({ id: created.inviteId, email_status: "sent", email_error: null });
+		const resent = await (await call(`/api/org/invites/${created.inviteId}/resend`, "POST", {})).json();
+		expect(resent.email.status).toBe("queued");
+		expect(resent.inviteUrl).not.toBe(created.inviteUrl);
+		expect((await call("/api/auth/invites/lookup", "POST", { token }, "")).status).toBe(404);
+		await drainEmailOutbox();
+		expect(linkFrom(smtp.received[1]?.text ?? "", "invite")).toBe(resent.inviteUrl);
+		const noAddress = await (await call("/api/org/invites", "POST", { role: "member", groupIds: [] })).json();
+		expect(noAddress.email).toEqual({ status: "not_sent", reason: "no_address" });
+		expect((await call(`/api/org/invites/${noAddress.inviteId}/resend`, "POST", {})).status).toBe(409);
+		const alice = await member("alice-resend");
+		expect((await call(`/api/org/invites/${created.inviteId}/resend`, "POST", {}, alice.token)).status).toBe(403);
+	});
+
+	test("reports invitations as not emailed when email is not configured and warns about local links", async () => {
+		await claim();
+		const created = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "carol@acme.test" })
+		).json();
+		expect(created.email).toEqual({ status: "not_sent", reason: "email_not_configured" });
+		expect(created.linkWarning).toContain("only works on this machine");
+		expect((await outbox()).length).toBe(0);
+		await organizationWrite([statement("UPDATE organization SET public_url='https://signet.acme.test' WHERE id=1")]);
+		const published = await (await call("/api/org/invites", "POST", { role: "member", groupIds: [] })).json();
+		expect(published.linkWarning).toBeNull();
+		expect(published.inviteUrl.startsWith("https://signet.acme.test/auth/invite/")).toBe(true);
+	});
+
+	test("retries transient failures with backoff and fails permanent ones with the reason", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp);
+		smtp.failNext(1, 451);
+		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "dan@acme.test" });
+		let clock = Date.now() + 1;
+		const now = () => clock;
+		expect(await drainEmailOutbox({ now })).toMatchObject({ sent: 0, retried: 1 });
+		let [row] = await outbox();
+		expect(row).toMatchObject({ status: "queued", attempts: 1 });
+		expect(row?.last_error).toContain("451");
+		expect(Date.parse(row?.next_attempt_at ?? "")).toBe(clock + retryDelayMs(1));
+		expect(await drainEmailOutbox({ now })).toMatchObject({ sent: 0, retried: 0 });
+		clock += retryDelayMs(1);
+		expect(await drainEmailOutbox({ now })).toMatchObject({ sent: 1 });
+		[row] = await outbox();
+		expect(row).toMatchObject({ status: "sent", attempts: 2, last_error: null });
+		smtp.failNext(1, 550);
+		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "erin@acme.test" });
+		clock = Math.max(clock, Date.now() + 1);
+		expect(await drainEmailOutbox({ now })).toMatchObject({ failed: 1 });
+		const rejected = (await outbox()).at(-1);
+		expect(rejected).toMatchObject({ status: "failed", attempts: 1, body_text: null });
+		expect(rejected?.last_error).toContain("550");
+		const listed = await (await call("/api/org/invites")).json();
+		expect(listed.invites[0]).toMatchObject({ email_status: "failed" });
+		expect(listed.invites[0].email_error).toContain("550");
+		smtp.failNext(100, 451);
+		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "fay@acme.test" });
+		clock = Math.max(clock, Date.now() + 1);
+		for (let attempt = 1; attempt <= OUTBOX_MAX_ATTEMPTS; attempt++) {
+			await drainEmailOutbox({ now });
+			clock += retryDelayMs(attempt);
+		}
+		expect((await outbox()).at(-1)).toMatchObject({ status: "failed", attempts: OUTBOX_MAX_ATTEMPTS });
+	});
+
+	test("bounds every send with a deadline and releases claimed mail on cancellation", async () => {
+		smtp = await startFakeSmtp({ silent: true });
+		await claim();
+		await configure(smtp, { username: null, password: undefined });
+		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "gil@acme.test" });
+		const started = Date.now();
+		expect(await drainEmailOutbox({ sendDeadlineMs: 300 })).toMatchObject({ retried: 1 });
+		expect(Date.now() - started).toBeLessThan(5_000);
+		const [timedOut] = await outbox();
+		expect(timedOut?.status).toBe("queued");
+		expect(timedOut?.last_error).toMatch(/ETIMEDOUT|timeout/i);
+		await organizationWrite([statement("UPDATE email_outbox SET next_attempt_at=?", [new Date().toISOString()])]);
+		const controller = new AbortController();
+		const running = drainEmailOutbox({ sendDeadlineMs: 60_000, signal: controller.signal });
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		const cancelledAt = Date.now();
+		controller.abort();
+		await running;
+		expect(Date.now() - cancelledAt).toBeLessThan(2_000);
+		const [released] = await outbox();
+		expect(released).toMatchObject({ status: "queued", attempts: 1 });
+		expect(Date.parse(released?.next_attempt_at ?? "")).toBeLessThanOrEqual(Date.now());
+	});
+
+	test("expires mail that could not be sent before its link expired", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp);
+		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "hal@acme.test" });
+		await organizationWrite([
+			statement("UPDATE email_outbox SET expires_at=?", [new Date(Date.now() - 1).toISOString()]),
+		]);
+		expect(await drainEmailOutbox()).toMatchObject({ expired: 1, sent: 0 });
+		expect((await outbox())[0]).toMatchObject({ status: "failed", body_text: null });
+		expect(smtp.received.length).toBe(0);
+	});
+
+	test("revoking an invitation cancels its queued email", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp);
+		const created = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "ivy@acme.test" })
+		).json();
+		expect((await call(`/api/org/invites/${created.inviteId}`, "DELETE")).status).toBe(200);
+		expect((await outbox())[0]).toMatchObject({ status: "cancelled", body_text: null });
+		await drainEmailOutbox();
+		expect(smtp.received.length).toBe(0);
+	});
+});
+
+describe("password reset by email", () => {
+	async function resetReady() {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		const claimed = await claim();
+		await configure(smtp);
+		await organizationWrite([statement("UPDATE organization SET public_url='https://signet.acme.test' WHERE id=1")]);
+		startEmailRuntime("http://127.0.0.1:1");
+		return claimed;
+	}
+
+	test("sign-in offers reset only when email is configured and enabled", async () => {
+		await claim();
+		const methods = async () =>
+			(await (await call("/api/auth/methods", "GET", undefined, "")).json()).providers.find(
+				(provider: { id: string }) => provider.id === "password",
+			);
+		expect((await methods()).passwordReset).toBeUndefined();
+		expect((await call("/api/auth/password-reset/request", "POST", { email: "admin@acme.test" }, "")).status).toBe(404);
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await configure(smtp);
+		expect((await methods()).passwordReset).toBe(true);
+		await configure(smtp, { passwordReset: false });
+		expect((await methods()).passwordReset).toBeUndefined();
+	});
+
+	test("emails a single-use link that revokes every session of that person", async () => {
+		await resetReady();
+		const bob = await member("bob", "bob@acme.test");
+		const second = await call("/api/auth/login", "POST", { username: "bob", password: "member password 1" }, "");
+		const otherSession = sessionCookie(second);
+		for (const session of [bob.token, otherSession])
+			expect((await call("/api/auth/profile", "GET", undefined, session)).status).toBe(200);
+		const accepted = await call("/api/auth/password-reset/request", "POST", { email: "Bob@Acme.test" }, "");
+		expect(accepted.status).toBe(202);
+		expect(await accepted.json()).toEqual({ accepted: true });
+		const [email] = await server().waitFor(1);
+		expect(email?.to).toEqual(["bob@acme.test"]);
+		expect(email?.raw).toContain("Subject: Reset your Acme password");
+		const link = linkFrom(email?.text ?? "", "reset");
+		expect(link.startsWith("https://signet.acme.test/auth/reset/")).toBe(true);
+		const token = link.split("/").pop() ?? "";
+		const stored = await organizationQuery<readonly { token_hash: string }[]>(
+			statement("SELECT token_hash FROM password_reset_tokens", [], "all"),
+		);
+		expect(JSON.stringify(stored)).not.toContain(token);
+		const done = await call("/api/auth/password-reset/complete", "POST", { token, password: "brand new password" }, "");
+		expect(done.status).toBe(200);
+		expect(await done.json()).toEqual({ reset: true, revokedSessions: 2 });
+		for (const session of [bob.token, otherSession]) {
+			expect((await call("/api/auth/profile", "GET", undefined, session)).status).toBe(401);
+		}
+		expect((await call("/api/auth/login", "POST", { username: "bob", password: "member password 1" }, "")).status).toBe(
+			401,
+		);
+		expect(
+			(await call("/api/auth/login", "POST", { username: "bob", password: "brand new password" }, "")).status,
+		).toBe(200);
+		const reused = await call(
+			"/api/auth/password-reset/complete",
+			"POST",
+			{ token, password: "another new password" },
+			"",
+		);
+		expect(reused.status).toBe(400);
+		expect((await reused.json()).reason).toBe("invalid_reset_token");
+	});
+
+	test("expired links fail and a newer request supersedes the older link", async () => {
+		await resetReady();
+		await member("cy", "cy@acme.test");
+		await call("/api/auth/password-reset/request", "POST", { email: "cy@acme.test" }, "");
+		const first = linkFrom((await server().waitFor(1))[0]?.text ?? "", "reset")
+			.split("/")
+			.pop();
+		await call("/api/auth/password-reset/request", "POST", { email: "cy@acme.test" }, "");
+		const latest = linkFrom((await server().waitFor(2))[1]?.text ?? "", "reset")
+			.split("/")
+			.pop();
+		expect(latest).not.toBe(first);
+		const superseded = await call(
+			"/api/auth/password-reset/complete",
+			"POST",
+			{ token: first, password: "brand new password" },
+			"",
+		);
+		expect(superseded.status).toBe(400);
+		await organizationWrite([
+			statement("UPDATE password_reset_tokens SET expires_at=?", [new Date(Date.now() - 1).toISOString()]),
+		]);
+		const expired = await call(
+			"/api/auth/password-reset/complete",
+			"POST",
+			{ token: latest, password: "brand new password" },
+			"",
+		);
+		expect(expired.status).toBe(400);
+		expect((await expired.json()).reason).toBe("invalid_reset_token");
+	});
+
+	test("answers identically for unknown, deactivated and single sign-on accounts (A14)", async () => {
+		await resetReady();
+		await member("dee", "dee@acme.test");
+		await member("sso-only", "sso@acme.test");
+		const gone = await member("gone", "gone@acme.test");
+		await organizationWrite([
+			statement("UPDATE users SET password_hash=NULL WHERE username='sso-only'"),
+			statement("UPDATE users SET status='deactivated' WHERE id=?", [gone.userId]),
+		]);
+		const shape = async (address: string) => {
+			const response = await call("/api/auth/password-reset/request", "POST", { email: address }, "");
+			return {
+				status: response.status,
+				body: await response.text(),
+				headers: [...response.headers.entries()].filter(([name]) => name !== "date").sort(),
+			};
+		};
+		const known = await shape("dee@acme.test");
+		expect(known.status).toBe(202);
+		for (const other of ["nobody@acme.test", "sso@acme.test", "gone@acme.test"])
+			expect(await shape(other)).toEqual(known);
+		await settleResetRequests();
+		await server().waitFor(1);
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		expect(server().received.map((email) => email.to[0])).toEqual(["dee@acme.test"]);
+	});
+
+	test("request latency does not depend on whether the account exists", async () => {
+		await resetReady();
+		const known: string[] = [];
+		for (let index = 0; index < 8; index++) {
+			const address = `timing${index}@acme.test`;
+			await member(`timing-${index}`, address);
+			known.push(address);
+		}
+		const sample = async (address: string, client: string) => {
+			await settleResetRequests();
+			const started = performance.now();
+			await requestPasswordReset({ email: address }, client);
+			return performance.now() - started;
+		};
+		const existing: number[] = [];
+		const missing: number[] = [];
+		for (let round = 0; round < 8; round++) {
+			existing.push(await sample(known[round] ?? "", `10.0.0.${round}`));
+			missing.push(await sample(`ghost${round}@acme.test`, `10.0.1.${round}`));
+		}
+		const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0;
+		expect(Math.abs(median(existing) - median(missing))).toBeLessThan(5);
+		await settleResetRequests();
+	});
+
+	test("rate-limits per address without revealing it and per client with 429", async () => {
+		await resetReady();
+		await member("eve", "eve@acme.test");
+		for (let index = 0; index < 4; index++)
+			expect(await requestPasswordReset({ email: "eve@acme.test" }, `192.0.2.${index}`)).toEqual({ accepted: true });
+		await settleResetRequests();
+		expect((await outbox()).filter((row) => row.kind === "password_reset").length).toBe(3);
+		for (let index = 0; index < 10; index++)
+			await requestPasswordReset({ email: `n${index}@acme.test` }, "198.51.100.7");
+		await expect(requestPasswordReset({ email: "n11@acme.test" }, "198.51.100.7")).rejects.toMatchObject({
+			status: 429,
+		});
+		await settleResetRequests();
+	});
+
+	test("an administrator can turn reset off, which also voids outstanding links", async () => {
+		await resetReady();
+		await member("fin", "fin@acme.test");
+		await call("/api/auth/password-reset/request", "POST", { email: "fin@acme.test" }, "");
+		const [email] = await server().waitFor(1);
+		const token = linkFrom(email?.text ?? "", "reset")
+			.split("/")
+			.pop();
+		await configure(server(), { passwordReset: false, password: undefined });
+		expect((await call("/api/auth/password-reset/request", "POST", { email: "fin@acme.test" }, "")).status).toBe(404);
+		expect(
+			(await call("/api/auth/password-reset/complete", "POST", { token, password: "brand new password" }, "")).status,
+		).toBe(400);
+	});
+});

@@ -6,6 +6,8 @@ import {
 	setRemoteHostFeature,
 } from "../../runtime/operator/settings";
 import { setOrganizationSso } from "../../auth/organization-sso";
+import * as email from "../../auth/organization-email";
+import { rateLimitClientAddress } from "../../auth/request-network";
 import { contentRead } from "../../recall/scope/content-read";
 import { resolveRouteReadScope } from "./read-scope";
 import { audienceSubjectFromPrincipal } from "../../recall/scope/read-scope";
@@ -206,7 +208,7 @@ export function registerOrganizationRoutes(
 			return c.json({
 				mode: "team",
 				organization: { name: org.name, claimed: org.claimed_at !== null },
-				providers: operations.authProviders(org),
+				providers: operations.authProviders(org, await email.passwordResetOffered(org)),
 				...(hostAccount ? { suggestedUsername: suggestUsername(hostAccount), suggestedDisplayName: hostAccount } : {}),
 			});
 		})(c, next);
@@ -441,6 +443,45 @@ export function registerOrganizationRoutes(
 			}
 			return c.json(result);
 		}),
+	);
+	app.post(
+		"/api/auth/password-reset/request",
+		active(async (c) => {
+			c.header("Cache-Control", "no-store");
+			return c.json(await email.requestPasswordReset(await body(c), rateLimitClientAddress(c)), 202);
+		}),
+	);
+	app.post(
+		"/api/auth/password-reset/complete",
+		active(async (c) => {
+			c.header("Cache-Control", "no-store");
+			return c.json(await email.completePasswordReset(await body(c)));
+		}),
+	);
+	app.get(
+		"/api/org/email",
+		active(async (c) => c.json(await email.emailStatus(user(c)))),
+	);
+	app.put(
+		"/api/org/email",
+		active(async (c) => c.json(await email.setEmailSettings(user(c), await body(c)))),
+	);
+	app.delete(
+		"/api/org/email",
+		active(async (c) => c.json(await email.disableEmail(user(c)))),
+	);
+	app.post(
+		"/api/org/email/test",
+		active(async (c) => {
+			z.object({})
+				.strict()
+				.parse(await body(c));
+			return c.json(await email.sendTestEmail(user(c)));
+		}),
+	);
+	app.post(
+		"/api/org/invites/:id/resend",
+		active(async (c) => c.json(await email.resendInvite(user(c), c.req.param("id") ?? "", origin(c)))),
 	);
 	app.post(
 		"/api/org/invites",

@@ -9,6 +9,7 @@ import { dbOwnerQuery, dbOwnerTransaction } from "../db/owner/runtime";
 import { logger } from "../runtime/logging/logger";
 import { auditStatement, ensureSetupToken, organizationWrite, readOrganization, statement } from "./organization-store";
 import type { Principal } from "./principal";
+import { pauseEmailRuntime, startEmailRuntime, stopEmailRuntime } from "./organization-email";
 
 const queue: DbOwnerStatement[] = [];
 const controllers = new Set<AbortController>();
@@ -145,6 +146,7 @@ export async function startOrganizationRuntime(baseUrl: string, agentsDir: strin
 	]);
 	if (timer) return;
 	startOrganizationUpgradeRuntime();
+	startEmailRuntime(baseUrl);
 	paused = false;
 	stopping = null;
 	timer = setInterval(() => {
@@ -162,6 +164,7 @@ export async function startOrganizationRuntime(baseUrl: string, agentsDir: strin
 }
 export function pauseOrganizationRuntime(): void {
 	pauseOrganizationUpgradeRuntime();
+	pauseEmailRuntime();
 	paused = true;
 	if (timer) clearInterval(timer);
 	if (pruneTimer) clearInterval(pruneTimer);
@@ -173,7 +176,7 @@ export function stopOrganizationRuntime(): Promise<void> {
 	if (stopping) return stopping;
 	pauseOrganizationRuntime();
 	stopping = (async () => {
-		await Promise.allSettled([flushing, pruning, stopOrganizationUpgradeRuntime()]);
+		await Promise.allSettled([flushing, pruning, stopOrganizationUpgradeRuntime(), stopEmailRuntime()]);
 		try {
 			await flushReadAudit(2000);
 		} catch (error) {
