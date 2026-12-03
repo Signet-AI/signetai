@@ -336,8 +336,14 @@ test("settings, invitation and key commands call the same daemon routes as the d
 		{ path: "/api/org/keys/revoke", method: "POST", body: { ids: ["key_1", "key_2"] } },
 		{ path: "/api/org/keys/key_1", method: "PATCH", body: { userId: "usr_bob" } },
 	]);
-	const refused = await recordCalls([["org", "settings", "set", "--password-login", "maybe"]]);
-	expect(refused).toEqual([]);
+	const originalExit = process.exitCode;
+	try {
+		const refused = await recordCalls([["org", "settings", "set", "--password-login", "maybe"]]);
+		expect(refused).toEqual([]);
+		expect(process.exitCode).toBe(1);
+	} finally {
+		process.exitCode = originalExit ?? 0;
+	}
 });
 
 test("upgrade review commands send the reviewed revision and plan", async () => {
