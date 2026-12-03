@@ -153,6 +153,7 @@ import { assembleInheritedContextBlock, resolveParentSession } from "./subagent-
 import { awaitPressureClear, isSystemPressureHigh } from "./system-pressure";
 import { getActiveTelemetry } from "./telemetry";
 import * as transcriptCapture from "./transcript-capture";
+import { TranscriptCapturePressureError } from "./transcript-capture-queue";
 import {
 	enqueueTranscriptCaptureJob,
 	getTranscriptCaptureStatus,
@@ -342,6 +343,8 @@ export interface UserPromptSubmitResponse {
 	queryTerms?: string;
 	engine?: string;
 	warnings?: string[];
+	captured?: "dropped";
+	captureReason?: "backlog_full" | "admission_failed";
 }
 export function formatPromptClockContext(date: Date, requestedTimeZone?: string): string {
 	let localTimeZone = "UTC";
@@ -414,7 +417,8 @@ export interface StopRequest {
 
 export interface StopResponse {
 	recorded: boolean;
-	captured?: "pending";
+	captured?: "pending" | "dropped";
+	captureReason?: "backlog_full";
 	skipped?: true;
 	duplicateRuntimePath?: true;
 	claimedBy?: string;
@@ -1554,6 +1558,17 @@ export async function handleUserPromptSubmit(
 	overrides: Partial<UserPromptSubmitDeps> | undefined,
 	scope: { readonly project?: string; readonly principal?: Principal; readonly readScope: ReadScope },
 ): Promise<UserPromptSubmitResponse> {
+	const capture: { dropped?: "backlog_full" | "admission_failed" } = {};
+	const response = await submitUserPrompt(req, overrides, scope, capture);
+	return capture.dropped ? { ...response, captured: "dropped", captureReason: capture.dropped } : response;
+}
+
+async function submitUserPrompt(
+	req: UserPromptSubmitRequest,
+	overrides: Partial<UserPromptSubmitDeps> | undefined,
+	scope: { readonly project?: string; readonly principal?: Principal; readonly readScope: ReadScope },
+	capture: { dropped?: "backlog_full" | "admission_failed" },
+): Promise<UserPromptSubmitResponse> {
 	const promptScope = requireReadScope(scope.readScope);
 	requireWriteAuthor(req.author);
 	const deps = { ...DEFAULT_USER_PROMPT_SUBMIT_DEPS, ...overrides };
@@ -1620,7 +1635,7 @@ export async function handleUserPromptSubmit(
 	let captureWarning: string | undefined;
 	if (req.sessionKey && userMessage.trim().length > 0) {
 		try {
-			await transcriptCapture.enqueueLivePromptCapture({
+			const recorded = await transcriptCapture.enqueueLivePromptCapture({
 				author: req.author,
 				basePath: getAgentsDir(),
 				agentId,
@@ -1630,7 +1645,13 @@ export async function handleUserPromptSubmit(
 				userMessage,
 				lastAssistantMessage: req.lastAssistantMessage,
 			});
+			if (recorded?.captured === "dropped") {
+				capture.dropped = "backlog_full";
+				captureWarning =
+					"Signet's capture backlog is full, so this turn was not recorded; a gap marks its place in the transcript.";
+			}
 		} catch (error) {
+			capture.dropped = "admission_failed";
 			captureWarning = "Prompt evidence admission failed; transcript capture must be retried from the source.";
 			logger.warn("hooks", "Prompt transcript admission failed", {
 				error: error instanceof Error ? error.message : String(error),
@@ -1999,12 +2020,22 @@ async function appendLiveAssistantTurn(params: {
 	readonly agentId: string;
 	readonly project: string | null;
 	readonly message: string;
-}): Promise<boolean | "pending"> {
+}): Promise<boolean | "pending" | "dropped"> {
 	const assistantLine = transcriptCapture.formatLiveAssistantTranscript(params.message);
 	if (!assistantLine) return false;
-	await waitForPendingPromptCaptures(getDbAccessor(), params.agentId, params.sessionKey);
-	const appended = await transcriptCapture.appendCanonicalLiveAssistantTurn({ basePath: getAgentsDir(), ...params });
-	return appended === "pending" ? "pending" : true;
+	let queue = false;
+	try {
+		await waitForPendingPromptCaptures(getDbAccessor(), params.agentId, params.sessionKey);
+	} catch (error) {
+		if (!(error instanceof TranscriptCapturePressureError)) throw error;
+		queue = true;
+	}
+	const appended = await transcriptCapture.appendCanonicalLiveAssistantTurn({
+		basePath: getAgentsDir(),
+		...params,
+		queue,
+	});
+	return appended === "pending" || appended === "dropped" ? appended : true;
 }
 
 export async function handleStop(req: StopRequest): Promise<StopResponse> {
@@ -2017,6 +2048,7 @@ export async function handleStop(req: StopRequest): Promise<StopResponse> {
 		project: req.cwd ?? null,
 		message: req.lastAssistantMessage,
 	});
+	if (recorded === "dropped") return { recorded: false, captured: "dropped", captureReason: "backlog_full" };
 	return recorded === "pending" ? { recorded: true, captured: "pending" } : { recorded };
 }
 

@@ -114,15 +114,17 @@ describe("transcript capture worker", () => {
 	});
 
 	it("recovers admitted prompt evidence after restart and consumes its intent only after commit", async () => {
-		const id = await enqueueLivePromptCapture({
-			author: { userId: null, credential: "local" },
-			basePath: dir,
-			agentId: "agent-a",
-			harness: "codex",
-			sessionKey: "durable-prompt",
-			project: "/repo",
-			userMessage: "The amber telescope survives a restart.",
-		});
+		const id = (
+			await enqueueLivePromptCapture({
+				author: { userId: null, credential: "local" },
+				basePath: dir,
+				agentId: "agent-a",
+				harness: "codex",
+				sessionKey: "durable-prompt",
+				project: "/repo",
+				userMessage: "The amber telescope survives a restart.",
+			})
+		)?.id;
 		if (!id) throw new Error("Prompt evidence was not admitted");
 		expect((await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id))?.status).toBe("pending");
 		expect(existsSync(join(dir, "memory/codex/transcripts/transcript.jsonl"))).toBe(false);
@@ -174,15 +176,17 @@ describe("transcript capture worker", () => {
 		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
 		try {
 			reportStartupGrace(600);
-			const id = await enqueueLivePromptCapture({
-				author: { userId: null, credential: "local" },
-				basePath: dir,
-				agentId: "agent-a",
-				harness: "codex",
-				sessionKey: "delayed-prompt",
-				project: "/repo",
-				userMessage: "The delayed prompt lands first.",
-			});
+			const id = (
+				await enqueueLivePromptCapture({
+					author: { userId: null, credential: "local" },
+					basePath: dir,
+					agentId: "agent-a",
+					harness: "codex",
+					sessionKey: "delayed-prompt",
+					project: "/repo",
+					userMessage: "The delayed prompt lands first.",
+				})
+			)?.id;
 			if (!id) throw new Error("Prompt evidence was not admitted");
 			expect(await stopAfterPrompt("delayed-prompt")).toBeLessThanOrEqual(3);
 			expect(promptThenReply("delayed-prompt")).toEqual([
@@ -196,15 +200,17 @@ describe("transcript capture worker", () => {
 	});
 
 	it("a stop after restart waits for the recovered prompt capture before its own turn", async () => {
-		const id = await enqueueLivePromptCapture({
-			author: { userId: null, credential: "local" },
-			basePath: dir,
-			agentId: "agent-a",
-			harness: "codex",
-			sessionKey: "restarted-prompt",
-			project: "/repo",
-			userMessage: "The prompt admitted before restart.",
-		});
+		const id = (
+			await enqueueLivePromptCapture({
+				author: { userId: null, credential: "local" },
+				basePath: dir,
+				agentId: "agent-a",
+				harness: "codex",
+				sessionKey: "restarted-prompt",
+				project: "/repo",
+				userMessage: "The prompt admitted before restart.",
+			})
+		)?.id;
 		if (!id) throw new Error("Prompt evidence was not admitted");
 		await closeDbAccessor();
 		initDbAccessor(join(dir, "memory/memories.db"));
@@ -302,7 +308,7 @@ describe("transcript capture worker", () => {
 			).length;
 		return { count, turnAdmissions, restore: () => submit.mockRestore() };
 	};
-	const prompt = (sessionKey: string, userMessage: string) =>
+	const recordPrompt = (sessionKey: string, userMessage: string) =>
 		enqueueLivePromptCapture({
 			author: { userId: null, credential: "local" },
 			basePath: dir,
@@ -312,6 +318,8 @@ describe("transcript capture worker", () => {
 			project: "/repo",
 			userMessage,
 		});
+	const prompt = async (sessionKey: string, userMessage: string) =>
+		(await recordPrompt(sessionKey, userMessage))?.id ?? null;
 	const waitFor = async (done: () => boolean, ms: number) => {
 		const until = Date.now() + ms;
 		while (!done() && Date.now() < until) await Bun.sleep(10);
@@ -468,7 +476,7 @@ describe("transcript capture worker", () => {
 		});
 		for (const agentId of ["agent-a", "agent-b"]) {
 			expect(
-				await enqueueLivePromptCapture({ ...target(agentId), userMessage: `Only ${agentId} asked this.` }),
+				(await enqueueLivePromptCapture({ ...target(agentId), userMessage: `Only ${agentId} asked this.` }))?.id,
 			).toBeString();
 			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 			await appendCanonicalLiveAssistantTurn({ ...target(agentId), message: `Only ${agentId} heard this.` });
@@ -562,23 +570,126 @@ describe("transcript capture worker", () => {
 		}
 	});
 
-	it("bounds durable prompt intents for a session without discarding admitted evidence", async () => {
-		const input = {
-			author: { userId: null, credential: "local" },
-			basePath: dir,
-			agentId: "agent-a",
-			harness: "codex",
-			sessionKey: "bounded-prompts",
-			project: "/repo",
+	it("records live turns past the session and agent caps and drains every turn in order", async () => {
+		const expected = new Map<string, [string, string][]>();
+		const send = async (sessionKey: string, text: string) => {
+			expect(await prompt(sessionKey, text)).toBeTruthy();
+			expected.set(sessionKey, [...(expected.get(sessionKey) ?? []), ["user", text]]);
 		};
-		for (let index = 0; index < 32; index++) {
-			expect(await enqueueLivePromptCapture({ ...input, userMessage: `Prompt ${index}.` })).toBeString();
+		for (let turn = 0; turn < 40; turn++) await send("flood-a", `Flood A question ${turn}.`);
+		for (const session of ["flood-b", "flood-c", "flood-d"])
+			for (let turn = 0; turn < 32; turn++) await send(session, `${session} question ${turn}.`);
+		expect(await reply("flood-a")).toBe("pending");
+		expected.set("flood-a", [...(expected.get("flood-a") ?? []), ["assistant", "Reply in flood-a."]]);
+		await send("flood-a", "Flood A after the reply.");
+		const counts = () =>
+			getDbAccessor().withReadDb(
+				(db) =>
+					db
+						.prepare(
+							"SELECT status, COUNT(*) AS count FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%' GROUP BY status",
+						)
+						.all() as { status: string; count: number }[],
+			);
+		const before = Object.fromEntries(counts().map((row) => [row.status, row.count]));
+		expect(Object.values(before).reduce((total, count) => total + count, 0)).toBe(138);
+		expect(before.pending).toBe(128);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			expect(await waitFor(() => counts().length === 0, 60_000)).toBe(true);
+		} finally {
+			await worker.stop();
 		}
-		await expect(
-			enqueueLivePromptCapture({ ...input, userMessage: "Overflow must remain unacknowledged." }),
-		).rejects.toMatchObject({ code: "transcript_capture_queue_full" });
-		expect((await getTranscriptCaptureStatus(getDbAccessor(), "agent-a")).pending).toBe(32);
-	});
+		for (const [sessionKey, turns] of expected) {
+			expect(promptThenReply(sessionKey)).toEqual(turns);
+			expect(storedTranscript(sessionKey)?.content).toBe(
+				turns.map(([role, text]) => `${role === "user" ? "User" : "Assistant"}: ${text}`).join("\n"),
+			);
+		}
+	}, 90_000);
+
+	it("records a turn past an agent's capture byte budget as a dropped gap without losing other turns", async () => {
+		const fill = (agentId: string) => {
+			const id = `tcj_filler_${agentId}`;
+			const now = new Date().toISOString();
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
+					 VALUES (?, ?, 'codex', 'filler', 'filler', ?, ?, 'filler', ?, 'not_requested', 'quarantined', 2, 5, ?, ?)`,
+				).run(id, agentId, "x".repeat(64 * 1024 * 1024), `live-turns:${id}`, now, now, now);
+			});
+			return () =>
+				getDbAccessor().withWriteTx((db) => {
+					db.prepare("DELETE FROM transcript_capture_jobs WHERE id = ?").run(id);
+				});
+		};
+		expect(await recordPrompt("budget", "Kept before the backlog.")).toMatchObject({ captured: "pending" });
+		const release = fill("agent-a");
+		const dropped = await recordPrompt("budget", "Lost past the budget.");
+		expect(dropped).toMatchObject({ captured: "dropped" });
+		expect(await reply("budget")).toBe("dropped");
+		expect(
+			await enqueueLivePromptCapture({
+				author: { userId: null, credential: "local" },
+				basePath: dir,
+				agentId: "agent-b",
+				harness: "codex",
+				sessionKey: "budget",
+				project: "/repo",
+				userMessage: "Another agent keeps its own budget.",
+			}),
+		).toMatchObject({ captured: "pending" });
+		release();
+		expect(await recordPrompt("budget", "Kept after the backlog drained.")).toMatchObject({ captured: "pending" });
+		const liveRows = () =>
+			getDbAccessor().withReadDb(
+				(db) =>
+					db
+						.prepare(
+							"SELECT agent_id, status, error, length(transcript) AS bytes, raw_transcript FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%' ORDER BY created_at",
+						)
+						.all() as {
+						agent_id: string;
+						status: string;
+						error: string | null;
+						bytes: number;
+						raw_transcript: string;
+					}[],
+			);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			expect(await waitFor(() => liveRows().every((row) => row.status === "dropped"), 30_000)).toBe(true);
+		} finally {
+			await worker.stop();
+		}
+		const gap = "[signet: turn not captured (backlog full)]";
+		const records = readFileSync(join(dir, "memory/codex/transcripts/transcript.jsonl"), "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.filter((record) => record.session_key === "budget" && record.agent_id === "agent-a");
+		expect(records.map((record) => [record.role, record.content, record.synthetic ?? null, record.seq])).toEqual([
+			["user", "Kept before the backlog.", null, 1],
+			["user", gap, "capture_gap", 2],
+			["assistant", gap, "capture_gap", 3],
+			["user", "Kept after the backlog drained.", null, 4],
+		]);
+		expect(storedTranscript("budget")).toEqual({
+			content: "User: Kept before the backlog.\nUser: Kept after the backlog drained.",
+		});
+		const other = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-b' AND session_key = 'budget'").get(),
+		);
+		expect(other).toEqual({ content: "User: Another agent keeps its own budget." });
+		const left = liveRows();
+		expect(left).toHaveLength(2);
+		for (const row of left) {
+			expect(row).toMatchObject({ agent_id: "agent-a", status: "dropped", bytes: 0 });
+			expect(row.error).toContain("backlog full");
+			expect(row.raw_transcript).not.toContain("Lost past the budget");
+			expect(row.raw_transcript).not.toContain("Reply in budget");
+		}
+	}, 60_000);
 
 	it("coalesces source generations without storing transcript payloads", async () => {
 		const sourcePath = join(dir, "session.jsonl");
@@ -2566,9 +2677,11 @@ describe("transcript capture worker", () => {
 				"INSERT INTO session_transcripts(session_key,content,harness,agent_id,created_at,speaker_user_id) VALUES('conflicted','','codex','agent-a','2026-06-20T10:00:00.000Z','usr_someone_else')",
 			).run();
 		});
-		const failing = await enqueueLivePromptCapture({ ...target("conflicted"), userMessage: "Refused by the speaker." });
+		const failing = (
+			await enqueueLivePromptCapture({ ...target("conflicted"), userMessage: "Refused by the speaker." })
+		)?.id;
 		if (!failing) throw new Error("Failing prompt was not admitted");
-		const healthy = await enqueueLivePromptCapture({ ...target("healthy"), userMessage: "The healthy session." });
+		const healthy = (await enqueueLivePromptCapture({ ...target("healthy"), userMessage: "The healthy session." }))?.id;
 		if (!healthy) throw new Error("Healthy prompt was not admitted");
 		const stored = () =>
 			getDbAccessor().withReadDbAsync((db) =>
@@ -2601,7 +2714,7 @@ describe("transcript capture worker", () => {
 				sessionKey: "interactive",
 				project: null,
 				userMessage,
-			});
+			}).then((recorded) => recorded?.id ?? null);
 		expect(await prompt("Opened the session.")).toBeString();
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		await getDbAccessor().withWriteTxAsync((db) => {

@@ -34,7 +34,15 @@ import {
 	type TranscriptSourceFormat,
 } from "./transcript-jsonl";
 
-export type TranscriptCaptureJobStatus = "pending" | "processing" | "completed" | "failed" | "dead" | "quarantined";
+export type TranscriptCaptureJobStatus =
+	| "pending"
+	| "processing"
+	| "completed"
+	| "failed"
+	| "dead"
+	| "quarantined"
+	| "deferred"
+	| "dropped";
 
 export interface TranscriptCaptureJobInput {
 	readonly agentId: string;
@@ -52,7 +60,6 @@ export interface TranscriptCaptureJobInput {
 	readonly upload?: HookUploadScope;
 	readonly expectedSourceSha256?: string;
 	readonly uploadBytes?: number;
-	readonly liveCaptureId?: string;
 }
 
 interface TranscriptCaptureJobRow {
@@ -111,6 +118,7 @@ const activeCaptureWorkers = new WeakMap<DbAccessor, TranscriptCaptureWorkerHand
 const liveCapture = z.object({
 	schema: z.literal("signet.live-turns.v1"),
 	author: z.object({ userId: z.string().nullable(), credential: z.string().min(1) }),
+	dropped: z.literal("backlog_full").optional(),
 	turns: z
 		.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string() }))
 		.min(1)
@@ -196,7 +204,6 @@ function sourceLockPath(basePath: string, agentId: string, sourceIdentity: strin
 }
 
 function sourceIdentityFor(input: TranscriptCaptureJobInput, sourcePath: string | null): string {
-	if (input.liveCaptureId) return `live-turns:${input.liveCaptureId}`;
 	if (sourcePath) return `file:${input.harness.trim().toLowerCase()}:${sourcePath}`;
 	if (input.sessionKey?.trim()) return `session:${input.sessionKey.trim()}`;
 	return `inline:${input.sessionId.trim()}`;
@@ -238,7 +245,7 @@ export async function enqueueTranscriptCaptureJob(
 		}
 	}
 	const stored =
-		!source && !input.liveCaptureId && input.sessionKey?.trim()
+		!source && input.sessionKey?.trim()
 			? await getStoredSessionTranscriptInfoAsync(input.sessionKey.trim(), input.agentId, dbAccessor, signal)
 			: undefined;
 	const inlineTranscript =
@@ -276,7 +283,6 @@ export async function enqueueTranscriptCaptureJob(
 				{
 					operation: "transcript-capture.enqueue",
 					signal,
-					deadlineMs: input.liveCaptureId ? 2_000 : undefined,
 				},
 			);
 		} catch (error) {
@@ -284,7 +290,7 @@ export async function enqueueTranscriptCaptureJob(
 			throw error;
 		}
 	};
-	const result = await (input.upload || input.liveCaptureId ? submit() : withTranscriptFileLock(lockPath, submit));
+	const result = await (input.upload ? submit() : withTranscriptFileLock(lockPath, submit));
 	activeCaptureWorkers.get(dbAccessor)?.nudge();
 	return result;
 }
@@ -335,6 +341,11 @@ function nextLiveIndexMs(dbAccessor: DbAccessor): number | null {
 async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): Promise<TranscriptCaptureJobRow | null> {
 	let leased: TranscriptCaptureJobRow | null = null;
 	deferredLiveIndexes.delete(dbAccessor);
+	await dbOwnerCaptureTransition(
+		await getDbOwnerForAccessor(dbAccessor),
+		{ action: "promote", at: nowIso() },
+		{ operation: "transcript-capture.promote" },
+	);
 	await runWriteTxAsync(dbAccessor, (db) => {
 		const now = Date.now();
 		const row = db
@@ -355,7 +366,7 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 				       AND earlier.id <> transcript_capture_jobs.id
 				       AND (earlier.created_at < transcript_capture_jobs.created_at
 				         OR (earlier.created_at = transcript_capture_jobs.created_at AND earlier.id < transcript_capture_jobs.id))
-				       AND (earlier.status = 'processing'
+				       AND (earlier.status IN ('processing', 'deferred')
 				         OR (earlier.status IN ('pending', 'failed') AND earlier.attempts < earlier.max_attempts))))
 				 ORDER BY defer_ms ASC,
 				   CASE WHEN ${LIVE_TURNS_RANGE_SQL} AND NOT EXISTS (

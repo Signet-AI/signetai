@@ -1165,7 +1165,7 @@ export function appendCanonicalLiveTurns(
 	options?: { readonly timeoutMs?: number; readonly lockHeld?: boolean },
 ): Promise<{ readonly outcome: CanonicalLiveTurnAppend; readonly rebuild?: SessionTextRebuild }> {
 	const turns = input.turns.filter((turn) => cleanTurnContent(turn.content).length > 0);
-	if (turns.length === 0) return Promise.resolve({ outcome: "unchanged" });
+	if (turns.length === 0 && !input.gaps?.length) return Promise.resolve({ outcome: "unchanged" });
 	if (input.exact && !input.capturedAt) throw new Error("Exact live turn replay requires a capture time");
 	const path = canonicalTranscriptPath(input.basePath, input.harness);
 	const write = async (): Promise<{
@@ -1199,12 +1199,12 @@ export function appendCanonicalLiveTurns(
 			(gap) =>
 				!session.some(
 					(record) =>
-						record.content === gap.marker ||
+						record.capture_id === gap.id ||
 						(record.captured_at === gap.capturedAt &&
 							gap.turns.some((turn) => cleanTurnContent(turn.content) === record.content)),
 				),
 		);
-		const appended = !hasTrailingTurns(tail, input, turns, input.exact === true);
+		const appended = turns.length > 0 && !hasTrailingTurns(tail, input, turns, input.exact === true);
 		if (gaps.length > 0 || appended) {
 			const current = await loadSessionSeqIndex(path);
 			let seq = lastSessionSeq(current, input);

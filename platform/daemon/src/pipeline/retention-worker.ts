@@ -376,7 +376,7 @@ async function executeRetentionSweep(
 		},
 		{
 			table: "transcript_capture_jobs",
-			where: "status = 'dead' AND updated_at IS NOT NULL AND updated_at < ?",
+			where: "status IN ('dead', 'dropped') AND updated_at IS NOT NULL AND updated_at < ?",
 			cutoff: deadJobCutoff,
 			allowMissingTable: true,
 		},
