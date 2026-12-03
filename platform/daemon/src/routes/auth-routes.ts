@@ -130,7 +130,12 @@ function authProviderResponse() {
 }
 
 export function registerAuthRoutes(app: Hono): void {
-	registerWorkspaceConversionRoutes(app, AGENTS_DIR, () => authConfig.mode);
+	registerWorkspaceConversionRoutes(
+		app,
+		AGENTS_DIR,
+		() => authConfig.mode,
+		() => authSecret,
+	);
 	registerRemoteAccessRoutes(app, AGENTS_DIR, () => authConfig, PORT);
 	registerOrganizationRoutes(app, () => authConfig, AGENTS_DIR);
 	app.get("/api/auth/whoami", (c) => {

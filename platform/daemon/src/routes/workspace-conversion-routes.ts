@@ -1,10 +1,11 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { userInfo } from "node:os";
 import { attempt, suggestUsername } from "@signet/core";
+import { CSRF_COOKIE_HEADER } from "@signet/core/auth-cookies";
 import type { Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
-import { sessionCookies } from "../auth/cookies";
+import { authCookieSuffix, authCookies, sessionCookies } from "../auth/cookies";
 import { failure } from "../auth/identity-middleware";
 import { isLoopbackRequest } from "../auth/middleware";
 import { IdentityError, readOrganization } from "../auth/organization-store";
@@ -146,6 +147,7 @@ export function registerWorkspaceConversionRoutes(
 	app: Hono,
 	agentsDir: string,
 	authMode: () => "local" | "hybrid" | "team",
+	authSecret: () => Buffer | null,
 ): void {
 	app.get(
 		"/api/org/convert/browser",
@@ -197,7 +199,9 @@ export function registerWorkspaceConversionRoutes(
 				caller === "browser" && typeof raw === "object" && raw !== null ? { ...raw, client: "browser" } : raw;
 			const result = await commitWorkspaceConversion(agentsDir, authMode(), c.req.param("id") ?? "", input);
 			if (result.client !== "browser") return c.json(result);
+			c.set("authCookieSuffix", authCookieSuffix(authSecret()));
 			sessionCookies(c, result.session, await readOrganization());
+			c.header(CSRF_COOKIE_HEADER, authCookies(c).csrf);
 			const { session, ...visible } = result;
 			return c.json({ ...visible, csrf: session.csrf, expiresAt: session.accessExpiresAt });
 		}),

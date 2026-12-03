@@ -154,6 +154,8 @@ test("the dashboard converts from a loopback browser, lands signed in and revert
 		expect(committed.status, bodyText(committed)).toBe(200);
 		expect(record(committed.body)).toMatchObject({ mode: "team", modeApplied: true, client: "browser" });
 		expect(bodyText(committed)).not.toContain("accessToken");
+		expect(cookies(committed)).toMatch(/^signet_session_[0-9a-f]{16}=[^;]+; signet_csrf_[0-9a-f]{16}=/);
+		expect(committed.headers.get("x-signet-csrf-cookie")).toMatch(/^signet_csrf_[0-9a-f]{16}$/);
 		const session = { cookie: cookies(committed), csrf: String(record(committed.body).csrf) };
 		const whoami = record(success(await request(daemon.origin, "/api/auth/whoami", session), "whoami"));
 		expect(record(whoami.user)).toMatchObject({ username: "alice", displayName: "Alice Smith", role: "admin" });
