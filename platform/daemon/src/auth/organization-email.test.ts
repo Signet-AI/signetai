@@ -426,10 +426,16 @@ describe("password reset by email", () => {
 
 	test("sign-in offers reset only when email is configured and enabled", async () => {
 		await claim();
-		const methods = async () =>
-			(await (await call("/api/auth/methods", "GET", undefined, "")).json()).providers.find(
+		const methods = async () => {
+			const listed = (await (await call("/api/auth/methods", "GET", undefined, "")).json()).providers.find(
 				(provider: { id: string }) => provider.id === "password",
 			);
+			const anonymous = (await (await call("/api/auth/whoami", "GET", undefined, "")).json()).providers.find(
+				(provider: { id: string }) => provider.id === "password",
+			);
+			expect(anonymous).toEqual(listed);
+			return listed;
+		};
 		expect((await methods()).passwordReset).toBeUndefined();
 		expect((await call("/api/auth/password-reset/request", "POST", { email: "admin@acme.test" }, "")).status).toBe(404);
 		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });

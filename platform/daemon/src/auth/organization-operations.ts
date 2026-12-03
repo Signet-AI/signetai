@@ -4,7 +4,7 @@ import { requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { principalAccess, resolveReadAgent, resolveWriteAgent } from "./agent-access";
-import { inviteEmailStatements, inviteLink, kickEmailOutbox } from "./organization-email";
+import { inviteEmailStatements, inviteLink, kickEmailOutbox, passwordResetOffered } from "./organization-email";
 import {
 	activeUser,
 	auditStatement,
@@ -345,7 +345,7 @@ export async function whoami(p: Principal | undefined, org: OrganizationRow, hyb
 			),
 		},
 		hybridProxyDetected,
-		providers: authProviders(org),
+		providers: authProviders(org, await passwordResetOffered(org)),
 	};
 }
 function requireSessionManagement(p: Principal): void {
