@@ -153,7 +153,7 @@ Creating an invitation reports what happened to the email: `queued`, or `not_sen
 
 ### Password reset by email
 
-With email set up, the sign-in page offers **Forgot password?**. Signet emails a link to the address on the account. The link works once, expires in 30 minutes, and is stored only as a hash. Asking again replaces the previous link. Choosing a new password signs the person out of every browser, CLI and desktop session, including refresh tokens; API and connector keys keep working.
+With email set up, the sign-in page offers **Forgot password?**. Signet emails a link to the address on the account. The link works once, expires in 30 minutes, and is stored only as a hash. Asking again replaces the previous link. A reset email that is still waiting to be sent, for example while the mail server asks Signet to retry, is never sent once its link stops working: when a newer link replaces it, when the password changes or is reset by any route, when the account is deactivated, or when reset is turned off. Choosing a new password signs the person out of every browser, CLI and desktop session, including refresh tokens; API and connector keys keep working.
 
 The answer to a reset request is the same whether or not an account uses that address, and whether that account is deactivated or signs in only with SSO, so it can't be used to find out who has an account. Requests are limited to three per address and ten per client every 15 minutes; past the address limit Signet still answers normally but sends nothing.
 

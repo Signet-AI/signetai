@@ -538,6 +538,105 @@ describe("password reset by email", () => {
 		expect((await expired.json()).reason).toBe("invalid_reset_token");
 	});
 
+	async function queuedReset(address: string) {
+		server().failNext(1, 451);
+		await call("/api/auth/password-reset/request", "POST", { email: address }, "");
+		await settleResetRequests();
+		for (let waited = 0; waited < 100; waited++) {
+			const [row] = (await outbox()).filter((entry) => entry.kind === "password_reset");
+			if (row?.attempts === 1 && row.status === "queued" && row.last_error) return row;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		throw new Error("The reset email never reached its retry state");
+	}
+	async function retryNow() {
+		await organizationWrite([statement("UPDATE email_outbox SET next_attempt_at=?", [new Date().toISOString()])]);
+		return drainEmailOutbox();
+	}
+
+	test("a newer request cancels a reset email still waiting to retry", async () => {
+		await resetReady();
+		await member("gus", "gus@acme.test");
+		const older = await queuedReset("gus@acme.test");
+		await call("/api/auth/password-reset/request", "POST", { email: "gus@acme.test" }, "");
+		const [email] = await server().waitFor(1);
+		await retryNow();
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(server().received.length).toBe(1);
+		const rows = (await outbox()).filter((row) => row.kind === "password_reset");
+		expect(rows.find((row) => row.id === older.id)).toMatchObject({ status: "cancelled", body_text: null });
+		const token = linkFrom(email?.text ?? "", "reset")
+			.split("/")
+			.pop();
+		const done = await call("/api/auth/password-reset/complete", "POST", { token, password: "brand new password" }, "");
+		expect(done.status).toBe(200);
+	});
+
+	test("changing the password cancels a reset email still waiting to retry and voids its link", async () => {
+		await resetReady();
+		const hal = await member("hal", "hal@acme.test");
+		const queued = await queuedReset("hal@acme.test");
+		const changed = await call(
+			"/api/auth/password",
+			"POST",
+			{ currentPassword: "member password 1", password: "changed password 1" },
+			hal.token,
+		);
+		expect(changed.status).toBe(200);
+		expect((await outbox()).find((row) => row.id === queued.id)).toMatchObject({
+			status: "cancelled",
+			body_text: null,
+		});
+		expect(await retryNow()).toMatchObject({ sent: 0 });
+		expect(server().received.length).toBe(0);
+		const open = await organizationQuery<{ n: number }>(
+			statement("SELECT count(*) AS n FROM password_reset_tokens WHERE used_at IS NULL", [], "get"),
+		);
+		expect(open.n).toBe(0);
+	});
+
+	test("a completed reset cancels any other reset email for that person", async () => {
+		await resetReady();
+		await member("ida", "ida@acme.test");
+		await call("/api/auth/password-reset/request", "POST", { email: "ida@acme.test" }, "");
+		const [email] = await server().waitFor(1);
+		const token = linkFrom(email?.text ?? "", "reset")
+			.split("/")
+			.pop();
+		const at = new Date().toISOString();
+		await organizationWrite([
+			statement(
+				"INSERT INTO email_outbox (id,kind,ref_id,recipient,subject,body_text,body_html,status,attempts,next_attempt_at,expires_at,created_at,updated_at) SELECT 'eml_stale','password_reset',ref_id,recipient,subject,body_text,body_html,'queued',1,?,expires_at,?,? FROM email_outbox WHERE kind='password_reset'",
+				[new Date(Date.now() + 60_000).toISOString(), at, at],
+			),
+		]);
+		const done = await call("/api/auth/password-reset/complete", "POST", { token, password: "brand new password" }, "");
+		expect(done.status).toBe(200);
+		expect((await outbox()).find((row) => row.id === "eml_stale")).toMatchObject({ status: "cancelled" });
+		expect(await retryNow()).toMatchObject({ sent: 0 });
+		expect(server().received.length).toBe(1);
+	});
+
+	test("never emails a reset link whose account was deactivated while it waited", async () => {
+		await resetReady();
+		const jo = await member("jo", "jo@acme.test");
+		const queued = await queuedReset("jo@acme.test");
+		await organizationWrite([statement("UPDATE users SET status='deactivated' WHERE id=?", [jo.userId])]);
+		expect(await retryNow()).toMatchObject({ sent: 0, expired: 1 });
+		expect((await outbox()).find((row) => row.id === queued.id)).toMatchObject({ status: "failed", body_text: null });
+		expect(server().received.length).toBe(0);
+	});
+
+	test("never emails a reset link after an administrator turned reset off", async () => {
+		await resetReady();
+		await member("kai", "kai@acme.test");
+		const queued = await queuedReset("kai@acme.test");
+		await configure(server(), { passwordReset: false, password: undefined });
+		expect(await retryNow()).toMatchObject({ sent: 0, expired: 1 });
+		expect((await outbox()).find((row) => row.id === queued.id)).toMatchObject({ status: "failed", body_text: null });
+		expect(server().received.length).toBe(0);
+	});
+
 	test("answers identically for unknown, deactivated and single sign-on accounts (A14)", async () => {
 		await resetReady();
 		await member("dee", "dee@acme.test");

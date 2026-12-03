@@ -61,8 +61,8 @@ const SECRET_DEADLINE_MS = 10_000;
 export const RESET_TOKEN_TTL_MS = 30 * 60_000;
 const INVITE_TTL_MS = 7 * 86400_000;
 const RESET_QUEUE_LIMIT = 64;
-const INVITE_STILL_OPEN_SQL =
-	"(email_outbox.kind<>'invite' OR EXISTS (SELECT 1 FROM user_invites WHERE user_invites.id=email_outbox.ref_id AND user_invites.used_at IS NULL AND user_invites.expires_at>?))";
+const LINK_STILL_OPEN_SQL =
+	"(CASE email_outbox.kind WHEN 'invite' THEN EXISTS (SELECT 1 FROM user_invites WHERE user_invites.id=email_outbox.ref_id AND user_invites.used_at IS NULL AND user_invites.expires_at>?) ELSE EXISTS (SELECT 1 FROM password_reset_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=email_outbox.ref_id AND t.used_at IS NULL AND t.expires_at>? AND u.status='active' AND u.password_hash IS NOT NULL) AND EXISTS (SELECT 1 FROM organization o JOIN email_settings s ON s.id=1 WHERE o.id=1 AND o.claimed_at IS NOT NULL AND o.password_login=1 AND o.require_sso=0 AND s.password_reset=1) END)";
 
 const address = z.email().max(320);
 const singleLine = (max: number) =>
@@ -411,6 +411,16 @@ function outboxStatement(input: {
 	);
 }
 
+export function voidPasswordResetStatements(userId: string, reason: string, now: string): DbOwnerStatement[] {
+	return [
+		statement(
+			"UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE kind='password_reset' AND status='queued' AND ref_id IN (SELECT id FROM password_reset_tokens WHERE user_id=?)",
+			[reason, now, userId],
+		),
+		statement("UPDATE password_reset_tokens SET used_at=? WHERE user_id=? AND used_at IS NULL", [now, userId]),
+	];
+}
+
 function cancelQueuedStatement(refId: string, reason: string, now: string): DbOwnerStatement {
 	return statement(
 		"UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE ref_id=? AND status='queued'",
@@ -564,8 +574,8 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 	const [expired] = await ownerWrite(
 		[
 			statement(
-				`UPDATE email_outbox SET status='failed',body_text=NULL,body_html=NULL,last_error=COALESCE(last_error||'; ','')||'Expired before it could be sent',updated_at=? WHERE id IN (SELECT id FROM email_outbox WHERE status='queued' AND (expires_at<=? OR NOT ${INVITE_STILL_OPEN_SQL}) LIMIT 100) RETURNING id`,
-				[iso(), iso(), iso()],
+				`UPDATE email_outbox SET status='failed',body_text=NULL,body_html=NULL,last_error=COALESCE(last_error||'; ','')||'Expired before it could be sent',updated_at=? WHERE id IN (SELECT id FROM email_outbox WHERE status='queued' AND (expires_at<=? OR NOT ${LINK_STILL_OPEN_SQL}) LIMIT 100) RETURNING id`,
+				[iso(), iso(), iso(), iso()],
 				"all",
 			),
 		],
@@ -584,8 +594,16 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 		const [claimed] = await ownerWrite(
 			[
 				statement(
-					`UPDATE email_outbox SET attempts=attempts+1,next_attempt_at=?,updated_at=? WHERE id IN (SELECT id FROM email_outbox WHERE status='queued' AND next_attempt_at<=? AND expires_at>? AND ${INVITE_STILL_OPEN_SQL} ORDER BY next_attempt_at LIMIT ?) RETURNING id,recipient,subject,body_text,body_html,attempts`,
-					[new Date(now() + OUTBOX_LEASE_MS).toISOString(), claimedAt, claimedAt, claimedAt, claimedAt, OUTBOX_BATCH],
+					`UPDATE email_outbox SET attempts=attempts+1,next_attempt_at=?,updated_at=? WHERE id IN (SELECT id FROM email_outbox WHERE status='queued' AND next_attempt_at<=? AND expires_at>? AND ${LINK_STILL_OPEN_SQL} ORDER BY next_attempt_at LIMIT ?) RETURNING id,recipient,subject,body_text,body_html,attempts`,
+					[
+						new Date(now() + OUTBOX_LEASE_MS).toISOString(),
+						claimedAt,
+						claimedAt,
+						claimedAt,
+						claimedAt,
+						claimedAt,
+						OUTBOX_BATCH,
+					],
 					"all",
 				),
 			],
@@ -837,8 +855,7 @@ async function issueResetTokens(email: string): Promise<void> {
 		const token = secret();
 		const tokenId = id("prt");
 		writes.push(
-			statement("UPDATE password_reset_tokens SET used_at=? WHERE user_id=? AND used_at IS NULL", [now, user.id]),
-			cancelQueuedStatement(user.id, "Replaced by a newer password reset email", now),
+			...voidPasswordResetStatements(user.id, "Replaced by a newer password reset email", now),
 			statement("INSERT INTO password_reset_tokens (id,user_id,token_hash,created_at,expires_at) VALUES (?,?,?,?,?)", [
 				tokenId,
 				user.id,
@@ -848,7 +865,7 @@ async function issueResetTokens(email: string): Promise<void> {
 			]),
 			outboxStatement({
 				kind: "password_reset",
-				refId: user.id,
+				refId: tokenId,
 				message: resetEmail({
 					organization: org.name ?? "Signet",
 					link: `${base}/auth/reset/${token}`,
@@ -902,7 +919,7 @@ export async function completePasswordReset(input: unknown) {
 					),
 					requireChanges: true,
 				},
-				statement("UPDATE password_reset_tokens SET used_at=? WHERE user_id=? AND used_at IS NULL", [at, row.user_id]),
+				...voidPasswordResetStatements(row.user_id, "The password was reset before this email was sent", at),
 				statement(
 					"UPDATE auth_sessions SET revoked_at=?,revoked_reason='password_reset',refresh_retry_json='[]' WHERE user_id=? AND revoked_at IS NULL RETURNING id",
 					[at, row.user_id],
@@ -916,6 +933,6 @@ export async function completePasswordReset(input: unknown) {
 		if (error instanceof IdentityError && error.status === 401) throw invalid();
 		throw error;
 	}
-	const revoked = results[3];
+	const revoked = results[4];
 	return { reset: true, revokedSessions: Array.isArray(revoked) ? revoked.length : 0 };
 }

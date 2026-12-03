@@ -5,7 +5,13 @@ import { requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { principalAccess, resolveReadAgent, resolveWriteAgent } from "./agent-access";
-import { inviteEmailStatements, inviteLink, kickEmailOutbox, passwordResetOffered } from "./organization-email";
+import {
+	inviteEmailStatements,
+	inviteLink,
+	kickEmailOutbox,
+	passwordResetOffered,
+	voidPasswordResetStatements,
+} from "./organization-email";
 import {
 	activeUser,
 	auditStatement,
@@ -909,6 +915,7 @@ export async function changePassword(principal: Principal | undefined, input: un
 				"all",
 			),
 			auditStatement(p, "user.password_changed", "user", user.id),
+			...voidPasswordResetStatements(user.id, "The password was changed before this email was sent", now),
 		],
 		409,
 	);
@@ -951,6 +958,7 @@ export async function resetSoloPassword(p: Principal, input: unknown) {
 				"all",
 			),
 			auditStatement(p, "user.password_reset", "user", only.id, { via: "local_socket", ...p.osIdentity }),
+			...voidPasswordResetStatements(only.id, "The password was reset before this email was sent", now),
 		],
 		409,
 	);
