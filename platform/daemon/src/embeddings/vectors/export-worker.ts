@@ -1,6 +1,6 @@
 import { parentPort } from "node:worker_threads";
 import { buildExportTranscriptRecord, redactCredentials } from "@signet/core";
-import type { ExportWorkerInput } from "../../embeddings/vectors/projection-worker-client";
+import type { ExportWorkerInput } from "./projection-worker-client";
 const port = parentPort;
 if (!port) throw new Error("Export requires a worker thread");
 port.on("message", (data: ExportWorkerInput) => {

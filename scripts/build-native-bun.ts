@@ -158,7 +158,7 @@ const workerEntries = [
 	["harness-install-worker", "platform/daemon/src/harness/install/harness-install-worker.ts"],
 	["harness-health-worker", "platform/daemon/src/harness/health/harness-health-worker.ts"],
 	["projection-worker", "platform/daemon/src/embeddings/vectors/projection-worker.ts"],
-	["export-worker", "platform/daemon/src/transcripts/store/export-worker.ts"],
+	["export-worker", "platform/daemon/src/embeddings/vectors/export-worker.ts"],
 	["content-compute-worker", "platform/daemon/src/transcripts/content/content-compute-worker.ts"],
 	["embedding-worker", "platform/daemon/src/inference/embeddings/embedding-worker.ts"],
 	["dreaming-token-worker", "platform/daemon/src/inference/providers/dreaming-token-worker.ts"],

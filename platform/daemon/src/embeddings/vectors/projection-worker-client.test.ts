@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { runProjectionWorker, stopProjectionWorkers } from "./projection-worker-client";
+import { encodeExportRecord, runProjectionWorker, stopProjectionWorkers } from "./projection-worker-client";
 import type { ProjectionInputRow } from "./umap-projection";
 const rows: ProjectionInputRow[] = Array.from({ length: 5000 }, (_, i) => ({
 	id: `w-${i}`,
@@ -16,6 +16,10 @@ const rows: ProjectionInputRow[] = Array.from({ length: 5000 }, (_, i) => ({
 	dimensions: 64,
 	vectorHex: Buffer.from(Float32Array.from({ length: 64 }, (_, n) => Math.sin(i + n)).buffer).toString("hex"),
 }));
+test("export records encode in the export worker beside the client", async () => {
+	const encoded = await encodeExportRecord({ id: "export-1" }, [Buffer.from("exported text")]);
+	expect(JSON.parse(Buffer.from(encoded).toString("utf8"))).toEqual({ id: "export-1", content: "exported text" });
+});
 test("B1 worker request abort terminates computation before rejection", async () => {
 	const controller = new AbortController();
 	const work = runProjectionWorker(rows, 2, controller.signal);
