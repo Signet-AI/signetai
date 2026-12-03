@@ -210,7 +210,7 @@ export class HostFixture {
 				const config = join(host.workspace, "agent.yaml");
 				await writeFile(
 					config,
-					`${await readFile(config, "utf8")}\ninference:\n  defaultPolicy: host-fixture\n  accounts:\n    fixture:\n      kind: api\n      providerFamily: groq\n      credentialRef: HOST_MODEL\n  targets:\n    local:\n      executor: openai-compatible\n      account: fixture\n      endpoint: ${external.url.origin}/v1\n      models:\n        default:\n          model: llama-3.3-70b-versatile\n          streaming: true\n  policies:\n    host-fixture:\n      mode: strict\n      defaultTargets: [local/default]\n  workloads:\n    interactive:\n      policy: host-fixture\n`,
+					`${await readFile(config, "utf8")}\ninference:\n  defaultPolicy: host-fixture\n  accounts:\n    fixture:\n      kind: api\n      providerFamily: groq\n      credentialRef: HOST_MODEL\n  targets:\n    local:\n      executor: openai-compatible\n      account: fixture\n      endpoint: ${external.url.origin}/v1\n      models:\n        default:\n          model: openai/gpt-oss-120b\n          streaming: true\n  policies:\n    host-fixture:\n      mode: strict\n      defaultTargets: [local/default]\n  workloads:\n    interactive:\n      policy: host-fixture\n`,
 				);
 				const peer = join(host.root, "peer");
 				const upstream = join(host.root, "upstream.git");

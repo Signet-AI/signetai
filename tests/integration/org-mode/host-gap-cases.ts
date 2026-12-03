@@ -499,7 +499,7 @@ for (const path of [
 		else if (path === "/api/assistant/models")
 			expect(
 				rows(value.models).some(
-					(model) => model.targetRef === "local/default" && model.model === "llama-3.3-70b-versatile",
+					(model) => model.targetRef === "local/default" && model.model === "openai/gpt-oss-120b",
 				),
 			).toBe(true);
 		else if (path.endsWith("/providers"))
@@ -547,7 +547,7 @@ proof("POST /api/assistant/chat", async (host) => {
 		requestId: randomUUID(),
 		conversationId: randomUUID(),
 		agentId: "default",
-		modelSelection: { targetRef: "local/default", model: "llama-3.3-70b-versatile" },
+		modelSelection: { targetRef: "local/default", model: "openai/gpt-oss-120b" },
 		messages: [{ role: "user", content: "Reply briefly without calling tools." }],
 	});
 	expect(response.status, response.status === 200 ? "" : await response.text()).toBe(200);
