@@ -54,11 +54,13 @@ const scalarString = (value: unknown): string | null =>
 function inlineBytes(transcript: string, raw: string | null): number {
 	return Buffer.byteLength(transcript) + Buffer.byteLength(raw ?? "");
 }
+const PROGRESSABLE_CAPTURE_SQL =
+	"(status IN ('pending', 'deferred', 'processing') OR (status = 'failed' AND attempts < max_attempts))";
 function existingInlineBytes(db: WriteDb, agentId: string, excludeId: string | null): number {
 	return (
 		prepareTypedStatement<{ bytes: number }>(
 			db,
-			`SELECT COALESCE(SUM(length(CAST(transcript AS BLOB)) + length(CAST(COALESCE(raw_transcript, '') AS BLOB))), 0) AS bytes FROM transcript_capture_jobs WHERE agent_id = ? AND (? IS NULL OR id <> ?)`,
+			`SELECT COALESCE(SUM(length(CAST(transcript AS BLOB)) + length(CAST(COALESCE(raw_transcript, '') AS BLOB))), 0) AS bytes FROM transcript_capture_jobs WHERE agent_id = ? AND ${PROGRESSABLE_CAPTURE_SQL} AND (? IS NULL OR id <> ?)`,
 		).get(agentId, excludeId, excludeId)?.bytes ?? 0
 	);
 }

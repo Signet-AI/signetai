@@ -615,7 +615,7 @@ describe("transcript capture worker", () => {
 			getDbAccessor().withWriteTx((db) => {
 				db.prepare(
 					`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
-					 VALUES (?, ?, 'codex', 'filler', 'filler', ?, ?, 'filler', ?, 'not_requested', 'quarantined', 2, 5, ?, ?)`,
+					 VALUES (?, ?, 'codex', 'filler', 'filler', ?, ?, 'filler', ?, 'not_requested', 'processing', 1, 5, ?, ?)`,
 				).run(id, agentId, "x".repeat(64 * 1024 * 1024), `live-turns:${id}`, now, now, now);
 			});
 			return () =>
@@ -689,6 +689,35 @@ describe("transcript capture worker", () => {
 			expect(row.raw_transcript).not.toContain("Lost past the budget");
 			expect(row.raw_transcript).not.toContain("Reply in budget");
 		}
+	}, 60_000);
+
+	it("terminal capture rows keep their payload outside the live byte budget", async () => {
+		const now = new Date().toISOString();
+		await getDbAccessor().withWriteDbAsync((db) => {
+			const insert = db.prepare(
+				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, error, created_at, updated_at)
+				 VALUES (?, 'agent-a', 'codex', 'stuck', 'stuck', ?, ?, 'stuck', ?, 'not_requested', ?, ?, 5, 'stuck', ?, ?)`,
+			);
+			for (const [index, status, attempts] of [
+				[0, "dead", 5],
+				[1, "failed", 5],
+				[2, "quarantined", 2],
+				[3, "dropped", 1],
+			] as const)
+				insert.run(
+					`tcj_stuck_${index}`,
+					"x".repeat(24 * 1024 * 1024),
+					`live-turns:stuck-${index}`,
+					now,
+					status,
+					attempts,
+					now,
+					now,
+				);
+		});
+		expect(await recordPrompt("fresh", "Stuck rows do not crowd out a fresh turn.")).toMatchObject({
+			captured: "pending",
+		});
 	}, 60_000);
 
 	it("coalesces source generations without storing transcript payloads", async () => {

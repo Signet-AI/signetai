@@ -1158,7 +1158,7 @@ memory:
 		getSyncDbAccessor().withWriteTx((db) => {
 			db.prepare(
 				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
-				 VALUES (?, 'default', 'claude-code', ?, ?, ?, ?, 'filler', ?, 'not_requested', 'quarantined', 2, 5, ?, ?)`,
+				 VALUES (?, 'default', 'claude-code', ?, ?, ?, ?, 'filler', ?, 'not_requested', 'processing', 1, 5, ?, ?)`,
 			).run(
 				filler,
 				`${sessionKey}-filler`,
