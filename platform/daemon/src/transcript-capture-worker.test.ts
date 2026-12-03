@@ -1987,6 +1987,91 @@ describe("transcript capture worker", () => {
 		).toBe(0);
 	});
 
+	it("counts a principal's own captures, including sessionless ones, without reading anyone else's", async () => {
+		const worker = await import("./transcript-capture-worker");
+		const alice = { userId: "alice", uploadPrincipal: JSON.stringify(["user", "alice"]) };
+		const bob = { userId: "bob", uploadPrincipal: JSON.stringify(["user", "bob"]) };
+		const say = (author: string, agentId: string, sessionKey: string, userMessage: string) =>
+			enqueueLivePromptCapture({
+				author: { userId: author, credential: `session:${author}` },
+				basePath: dir,
+				agentId,
+				harness: "codex",
+				sessionKey,
+				project: "/repo",
+				userMessage,
+			}).then((recorded) => recorded?.id ?? "");
+		const health = async (author: typeof alice, readScope?: Parameters<typeof worker.getTranscriptCaptureHealth>[2]) =>
+			worker.getTranscriptCaptureHealth(getDbAccessor(), null, readScope, author);
+		const age = (ids: string[], status?: string) =>
+			getDbAccessor().withWriteTx((db) => {
+				for (const id of ids)
+					db.prepare(
+						"UPDATE transcript_capture_jobs SET created_at = '2026-01-01T00:00:00.000Z', status = COALESCE(?, status) WHERE id = ?",
+					).run(status ?? null, id);
+			});
+		getDbAccessor().withWriteTx((db) => {
+			const now = new Date().toISOString();
+			db.prepare(
+				"INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES ('agent-alice', 'alice', ?, ?)",
+			).run(now, now);
+			db.prepare("UPDATE agents SET owner_user_id = 'alice' WHERE id = 'agent-alice'").run();
+		});
+		const waiting = await say("alice", "agent-alice", "alice-live", "Alice waits.");
+		const quarantined = await say("alice", "agent-alice", "alice-live", "Alice is held.");
+		age([waiting]);
+		age([quarantined], "quarantined");
+		const sessionless = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-alice",
+			harness: "codex",
+			sessionKey: "alice-backlog",
+			sessionId: "alice-backlog",
+			project: "/repo",
+			transcript: "User: imported before conversion",
+			capturedAt: new Date().toISOString(),
+			endedAt: null,
+		});
+		if (!sessionless) throw new Error("Sessionless capture was not admitted");
+		age([sessionless]);
+		const expected = { quarantined: 1, stuckSessions: 0, waiting: 2, dropped: 0 };
+		expect(await health(alice)).toEqual(expected);
+		expect(await health(bob)).toEqual({ quarantined: 0, stuckSessions: 0, waiting: 0, dropped: 0 });
+		const hidden = [
+			await say("bob", "agent-alice", "bob-hidden", "Bob waits in Alice's agent."),
+			await say("bob", "agent-bob", "bob-own", "Bob waits in his agent."),
+			await say("bob", "agent-bob", "bob-own", "Bob is held."),
+		];
+		age(hidden.slice(0, 2));
+		age(hidden.slice(2), "quarantined");
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, raw_transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, error, created_at, updated_at) VALUES ('tcj_bob_dropped', 'agent-bob', 'codex', 'bob-own', 'bob-own', '', ?, 'live-turns:bob-dropped', 'x', '2026-01-01T00:00:00.000Z', 'not_requested', 'dropped', 1, 5, 'backlog', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+			).run(
+				JSON.stringify({
+					schema: "signet.live-turns.v1",
+					author: { userId: "bob", credential: "session:bob" },
+					dropped: "backlog_full",
+					turns: [{ role: "user", content: "" }],
+				}),
+			);
+		});
+		expect(await health(alice)).toEqual(expected);
+		expect(await health(bob)).toEqual({ quarantined: 1, stuckSessions: 0, waiting: 2, dropped: 1 });
+		const noSessions = {
+			reach: { kind: "own", agentId: "agent-bob" },
+			projects: ["/elsewhere"],
+			compartments: "all",
+		} as const;
+		expect(await health(alice, noSessions)).toEqual(expected);
+		expect(await worker.getTranscriptCaptureHealth(getDbAccessor(), "agent-alice", undefined, alice)).toEqual(expected);
+		expect(await worker.getTranscriptCaptureHealth(getDbAccessor(), "agent-bob", undefined, alice)).toEqual({
+			quarantined: 0,
+			stuckSessions: 0,
+			waiting: 0,
+			dropped: 0,
+		});
+	});
+
 	it("a clean completion resets the consecutive crash count", async () => {
 		const input = {
 			agentId: "agent-a",

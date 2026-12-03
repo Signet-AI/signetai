@@ -87,6 +87,7 @@ interface DaemonStatus {
 		readonly quarantined?: number;
 		readonly stuckSessions?: number;
 		readonly waiting?: number;
+		readonly dropped?: number;
 	} | null;
 	readonly health?: {
 		readonly score: number | null;
@@ -352,7 +353,8 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 		const transcripts = report.daemon.transcripts;
 		if (transcripts) {
 			const quarantined = transcripts.quarantined ?? 0;
-			const unhealthy = transcripts.failed > 0 || transcripts.dead > 0 || quarantined > 0;
+			const dropped = transcripts.dropped ?? 0;
+			const unhealthy = transcripts.failed > 0 || transcripts.dead > 0 || quarantined > 0 || dropped > 0;
 			const pending = transcripts.pending > 0;
 			const icon = unhealthy ? chalk.red("✗") : pending ? chalk.yellow("◐") : chalk.green("✓");
 			const label = unhealthy
@@ -374,6 +376,12 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 				console.log(
 					chalk.yellow(
 						`      ${stuckSessions} session${stuckSessions === 1 ? " has" : "s have"} 32 or more live turns that were not captured. New turns are still recorded after them; requeue or inspect the stuck captures.`,
+					),
+				);
+			if (dropped > 0)
+				console.log(
+					chalk.red(
+						`      ${dropped} turn${dropped === 1 ? " was" : "s were"} not captured because the capture backlog was full. A gap marks each one in its transcript; the turns around it were kept.`,
 					),
 				);
 			const waiting = transcripts.waiting ?? 0;

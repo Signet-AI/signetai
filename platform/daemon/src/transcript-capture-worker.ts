@@ -12,6 +12,7 @@ import { dbOwnerEnqueueTranscriptCapture, dbOwnerCaptureTransition, getDbOwnerFo
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-transcript-uploads";
 export { TranscriptCaptureBacklogFullError } from "./transcript-capture-owner";
 import {
+	type CaptureAuthor,
 	CRASH_MARKER_SQL,
 	LIVE_INDEX_IDENTITY_PREFIX,
 	LIVE_INDEX_RANGE_SQL,
@@ -1087,10 +1088,11 @@ export async function countQuarantinedTranscriptCaptures(
 	dbAccessor: DbAccessor,
 	agentId?: string | null,
 	readScope?: ReadScope,
+	author?: CaptureAuthor,
 ): Promise<number> {
 	return await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
-		{ action: "quarantined", agentId: agentId ?? null, readScope },
+		{ action: "quarantined", agentId: agentId ?? null, readScope, author },
 		{ operation: "transcript-capture.quarantined", deadlineMs: 2_000 },
 	);
 }
@@ -1098,10 +1100,11 @@ export async function countStuckLiveTurnSessions(
 	dbAccessor: DbAccessor,
 	agentId?: string | null,
 	readScope?: ReadScope,
+	author?: CaptureAuthor,
 ): Promise<number> {
 	return await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
-		{ action: "stuck-sessions", agentId: agentId ?? null, readScope },
+		{ action: "stuck-sessions", agentId: agentId ?? null, readScope, author },
 		{ operation: "transcript-capture.stuck-sessions", deadlineMs: 2_000 },
 	);
 }
@@ -1110,6 +1113,7 @@ export async function countWaitingTranscriptCaptures(
 	dbAccessor: DbAccessor,
 	agentId?: string | null,
 	readScope?: ReadScope,
+	author?: CaptureAuthor,
 ): Promise<number> {
 	return await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
@@ -1118,9 +1122,41 @@ export async function countWaitingTranscriptCaptures(
 			agentId: agentId ?? null,
 			olderThan: new Date(Date.now() - CAPTURE_WAITING_AFTER_MS).toISOString(),
 			readScope,
+			author,
 		},
 		{ operation: "transcript-capture.waiting", deadlineMs: 2_000 },
 	);
+}
+export async function countDroppedTranscriptCaptures(
+	dbAccessor: DbAccessor,
+	agentId?: string | null,
+	readScope?: ReadScope,
+	author?: CaptureAuthor,
+): Promise<number> {
+	return await dbOwnerCaptureTransition(
+		await getDbOwnerForAccessor(dbAccessor),
+		{ action: "dropped", agentId: agentId ?? null, readScope, author },
+		{ operation: "transcript-capture.dropped", deadlineMs: 2_000 },
+	);
+}
+export interface TranscriptCaptureHealth {
+	readonly quarantined: number;
+	readonly stuckSessions: number;
+	readonly waiting: number;
+	readonly dropped: number;
+}
+export async function getTranscriptCaptureHealth(
+	dbAccessor: DbAccessor,
+	agentId?: string | null,
+	readScope?: ReadScope,
+	author?: CaptureAuthor,
+): Promise<TranscriptCaptureHealth> {
+	return {
+		quarantined: await countQuarantinedTranscriptCaptures(dbAccessor, agentId, readScope, author),
+		stuckSessions: await countStuckLiveTurnSessions(dbAccessor, agentId, readScope, author),
+		waiting: await countWaitingTranscriptCaptures(dbAccessor, agentId, readScope, author),
+		dropped: await countDroppedTranscriptCaptures(dbAccessor, agentId, readScope, author),
+	};
 }
 export async function getTranscriptCaptureJobStatus(
 	dbAccessor: DbAccessor,

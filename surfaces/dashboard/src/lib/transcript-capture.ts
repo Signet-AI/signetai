@@ -2,6 +2,7 @@ export interface TranscriptCaptureCounts {
 	readonly quarantined?: number;
 	readonly stuckSessions?: number;
 	readonly waiting?: number;
+	readonly dropped?: number;
 }
 
 export function stuckCaptureTitle(count: number): string {
@@ -28,6 +29,18 @@ export function waitingCaptureCount(capture: TranscriptCaptureCounts | null | un
 	return typeof count === "number" && Number.isFinite(count) && count > 0 ? count : 0;
 }
 
+export function droppedCaptureTitle(count: number): string {
+	return `${count} turn${count === 1 ? " was" : "s were"} not captured because the capture backlog was full`;
+}
+
+export const DROPPED_CAPTURE_DETAIL =
+	"Each one is marked by a gap in its transcript. Turns before and after it were kept. Check the daemon logs for why capture fell behind.";
+
+export function droppedCaptureCount(capture: TranscriptCaptureCounts | null | undefined): number {
+	const count = capture?.dropped;
+	return typeof count === "number" && Number.isFinite(count) && count > 0 ? count : 0;
+}
+
 export function sumCaptureCounts(
 	counts: readonly (TranscriptCaptureCounts | null | undefined)[],
 ): TranscriptCaptureCounts {
@@ -35,5 +48,6 @@ export function sumCaptureCounts(
 		quarantined: counts.reduce((total, capture) => total + (capture?.quarantined ?? 0), 0),
 		stuckSessions: counts.reduce((total, capture) => total + stuckSessionCount(capture), 0),
 		waiting: counts.reduce((total, capture) => total + waitingCaptureCount(capture), 0),
+		dropped: counts.reduce((total, capture) => total + droppedCaptureCount(capture), 0),
 	};
 }

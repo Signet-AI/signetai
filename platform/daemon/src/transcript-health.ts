@@ -3,21 +3,16 @@ import { join } from "node:path";
 import { type WorkspaceLayoutVersion, currentArtifactRelativePath, resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor } from "./db-accessor";
 import {
+	type TranscriptCaptureHealth,
 	type TranscriptCaptureStatusSummary,
-	countQuarantinedTranscriptCaptures,
-	countStuckLiveTurnSessions,
-	countWaitingTranscriptCaptures,
+	getTranscriptCaptureHealth,
 	getTranscriptCaptureStatus,
 } from "./transcript-capture-worker";
 
 export interface TranscriptHealthReport {
 	readonly ok: boolean;
 	readonly agentId: string | null;
-	readonly capture: TranscriptCaptureStatusSummary & {
-		readonly quarantined: number;
-		readonly stuckSessions: number;
-		readonly waiting: number;
-	};
+	readonly capture: TranscriptCaptureStatusSummary & TranscriptCaptureHealth;
 	readonly sessionStore: {
 		readonly rows: number;
 		readonly oldestUpdatedAt: string | null;
@@ -105,9 +100,7 @@ export async function getTranscriptHealthReport(
 ): Promise<TranscriptHealthReport> {
 	const capture = {
 		...(await getTranscriptCaptureStatus(dbAccessor, agentId)),
-		quarantined: await countQuarantinedTranscriptCaptures(dbAccessor, agentId),
-		stuckSessions: await countStuckLiveTurnSessions(dbAccessor, agentId),
-		waiting: await countWaitingTranscriptCaptures(dbAccessor, agentId),
+		...(await getTranscriptCaptureHealth(dbAccessor, agentId)),
 	};
 	const sessionStore = await dbAccessor.withReadDbAsync(
 		async (db) => {

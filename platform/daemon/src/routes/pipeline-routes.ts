@@ -79,12 +79,9 @@ import { activeSessionCount, getBypassedSessionKeys, getSessionTrackerStats } fr
 import { getSseDiagnosticsSnapshot, openBoundedSse } from "../sse-stream.js";
 import { getWorkspaceStatusSummary } from "../status-summary.js";
 import { telemetryDisabledByEnv } from "../telemetry.js";
-import {
-	countQuarantinedTranscriptCaptures,
-	countStuckLiveTurnSessions,
-	countWaitingTranscriptCaptures,
-	getTranscriptCaptureStatus,
-} from "../transcript-capture-worker.js";
+import { hookUploadPrincipalId } from "../hook-transcript-uploads";
+import type { CaptureAuthor } from "../transcript-capture-owner";
+import { getTranscriptCaptureHealth, getTranscriptCaptureStatus } from "../transcript-capture-worker.js";
 import { getTranscriptHealthReport } from "../transcript-health.js";
 import { readWorkspaceLayoutStatus } from "../workspace-layout-upgrade";
 import { isRetryableWritePressure, WRITE_PRESSURE_RETRY_AFTER_SECONDS } from "../write-pressure";
@@ -363,6 +360,11 @@ async function togglePipelinePause(c: Context, paused: boolean): Promise<Respons
 
 const scopedTotalsUnavailable = { status: "unavailable", reason: "scoped_totals_omitted" } as const;
 
+function captureAuthor(principal: Principal | undefined): CaptureAuthor | undefined {
+	if (!principal?.userId) return undefined;
+	return { userId: principal.userId, uploadPrincipal: hookUploadPrincipalId(principal) };
+}
+
 export function registerPipelineRoutes(app: Hono): void {
 	registerPublicReadResponse(app, "/api/dream/*");
 	app.use("/api/diagnostics", async (c, next) => {
@@ -378,11 +380,12 @@ export function registerPipelineRoutes(app: Hono): void {
 			return c.json({
 				...scopedTotalsUnavailable,
 				agentId: scoped.agentId,
-				capture: {
-					quarantined: await countQuarantinedTranscriptCaptures(getDbAccessor(), scoped.agentId, scoped.readScope),
-					stuckSessions: await countStuckLiveTurnSessions(getDbAccessor(), scoped.agentId, scoped.readScope),
-					waiting: await countWaitingTranscriptCaptures(getDbAccessor(), scoped.agentId, scoped.readScope),
-				},
+				capture: await getTranscriptCaptureHealth(
+					getDbAccessor(),
+					scoped.agentId,
+					scoped.readScope,
+					captureAuthor(c.get("principal")),
+				),
 			});
 		}
 		const requestedAgentId = c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id");
@@ -399,7 +402,8 @@ export function registerPipelineRoutes(app: Hono): void {
 	);
 
 	app.get("/api/status", async (c) => {
-		if (c.get("organization"))
+		if (c.get("organization")) {
+			const author = captureAuthor(c.get("principal"));
 			return c.json({
 				...operatorRestartCapabilities(),
 				status: "running",
@@ -409,7 +413,18 @@ export function registerPipelineRoutes(app: Hono): void {
 				auth: { hybridProxyDetected },
 				audit: { dropped: auditRuntimeStatus().dropped },
 				content: scopedTotalsUnavailable,
+				...(author
+					? {
+							transcripts: {
+								capture: {
+									scope: "own",
+									...(await getTranscriptCaptureHealth(getDbAccessor(), null, undefined, author)),
+								},
+							},
+						}
+					: {}),
 			});
+		}
 		const config = loadMemoryConfig(AGENTS_DIR);
 		const extractionWorkload = getExtractionWorkloadState({
 			enabled: false,
@@ -457,6 +472,7 @@ export function registerPipelineRoutes(app: Hono): void {
 					quarantined: number;
 					stuckSessions: number;
 					waiting: number;
+					dropped: number;
 					processing: number;
 			  }
 			| undefined;
@@ -466,9 +482,7 @@ export function registerPipelineRoutes(app: Hono): void {
 				pending: capture.pending,
 				failed: capture.failed,
 				dead: capture.dead,
-				quarantined: await countQuarantinedTranscriptCaptures(getDbAccessor(), resolveDaemonAgentId()),
-				stuckSessions: await countStuckLiveTurnSessions(getDbAccessor(), resolveDaemonAgentId()),
-				waiting: await countWaitingTranscriptCaptures(getDbAccessor(), resolveDaemonAgentId()),
+				...(await getTranscriptCaptureHealth(getDbAccessor(), resolveDaemonAgentId())),
 				processing: capture.processing,
 			};
 		} catch {}

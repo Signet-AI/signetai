@@ -19,6 +19,9 @@ import {
 	WAITING_CAPTURE_DETAIL,
 	stuckCaptureTitle,
 	stuckSessionCount,
+	DROPPED_CAPTURE_DETAIL,
+	droppedCaptureCount,
+	droppedCaptureTitle,
 	sumCaptureCounts,
 	waitingCaptureCount,
 	waitingCaptureTitle,
@@ -115,6 +118,7 @@ function LocalSystem({ status, sourcesQuery }: { status: DaemonStatusQuery; sour
 					section: "logs",
 				}}
 				waitingCaptures={waitingCaptureCount(status.data?.transcripts?.capture)}
+				droppedCaptures={droppedCaptureCount(status.data?.transcripts?.capture)}
 				sources={sources}
 				connectors={harnessesQuery.data?.error ? undefined : harnessesQuery.data?.data?.connectors}
 				onShowSource={(id) => setSourceFocus({ id, at: Date.now() })}
@@ -196,6 +200,7 @@ function OrganizationSystem({
 				: null,
 		{ key: `transcript-capture:${admin ? captureAgents.join(",") : "none"}`, intervalMs: 60_000 },
 	);
+	const captureCounts = admin ? capture.data : status.data?.transcripts?.capture;
 
 	return (
 		<section className="home-system" aria-labelledby="system-title">
@@ -213,8 +218,12 @@ function OrganizationSystem({
 					onAction: () => openSettings("devices"),
 				}}
 				waitingForProvider={status.data?.dreaming?.enabled === true && status.data.dreaming.blockedBy === "no_provider"}
-				stuckCaptures={{ count: stuckSessionCount(capture.data), action: "Details", section: "health" }}
-				waitingCaptures={waitingCaptureCount(capture.data)}
+				stuckCaptures={{
+					count: stuckSessionCount(captureCounts),
+					...(admin ? { action: "Details", section: "health" } : {}),
+				}}
+				waitingCaptures={waitingCaptureCount(captureCounts)}
+				droppedCaptures={droppedCaptureCount(captureCounts)}
 				sources={sources}
 				onShowSource={(id) => setSourceFocus({ id, at: Date.now() })}
 				onSourcesChanged={sourcesQuery.refresh}
@@ -273,6 +282,7 @@ function NeedsAttention({
 	waitingForProvider,
 	stuckCaptures,
 	waitingCaptures = 0,
+	droppedCaptures = 0,
 	sources,
 	connectors,
 	onShowSource,
@@ -281,8 +291,9 @@ function NeedsAttention({
 	setupNeeded: boolean;
 	setupItem?: SetupAttention;
 	waitingForProvider: boolean;
-	stuckCaptures: { readonly count: number; readonly action: string; readonly section: "logs" | "health" };
+	stuckCaptures: { readonly count: number; readonly action?: string; readonly section?: "logs" | "health" };
 	waitingCaptures?: number;
+	droppedCaptures?: number;
 	sources?: readonly SignetSource[];
 	connectors?: readonly HarnessConnector[];
 	onShowSource: (id: string) => void;
@@ -303,11 +314,14 @@ function NeedsAttention({
 		return issue ? [{ connector, issue }] : [];
 	});
 	const proposalsFailed = !proposals.loading && proposals.data === null;
+	const captureSection = stuckCaptures.section;
+	const captureAction = captureSection ? () => openSettings(captureSection) : undefined;
 	const count =
 		(setupNeeded ? 1 : 0) +
 		(waitingForProvider ? 1 : 0) +
 		(stuckCaptures.count > 0 ? 1 : 0) +
 		(waitingCaptures > 0 ? 1 : 0) +
+		(droppedCaptures > 0 ? 1 : 0) +
 		sourceIssues.length +
 		connectorIssues.length +
 		suggestions.length +
@@ -346,7 +360,16 @@ function NeedsAttention({
 						title={stuckCaptureTitle(stuckCaptures.count)}
 						detail={STUCK_CAPTURE_DETAIL}
 						action={stuckCaptures.action}
-						onAction={() => openSettings(stuckCaptures.section)}
+						onAction={captureAction}
+					/>
+				)}
+				{droppedCaptures > 0 && (
+					<AttentionItem
+						tone="warn"
+						title={droppedCaptureTitle(droppedCaptures)}
+						detail={DROPPED_CAPTURE_DETAIL}
+						action={stuckCaptures.action}
+						onAction={captureAction}
 					/>
 				)}
 				{waitingCaptures > 0 && (
@@ -355,7 +378,7 @@ function NeedsAttention({
 						title={waitingCaptureTitle(waitingCaptures)}
 						detail={WAITING_CAPTURE_DETAIL}
 						action={stuckCaptures.action}
-						onAction={() => openSettings(stuckCaptures.section)}
+						onAction={captureAction}
 					/>
 				)}
 				{sourceIssues.map(({ source, issue }) =>
@@ -443,7 +466,7 @@ function AttentionItem({
 	tone: StatusTone;
 	title: string;
 	detail?: string;
-	action: string;
+	action?: string;
 	pendingLabel?: string;
 	doneLabel?: string;
 	onAction?: () => void;
@@ -479,7 +502,7 @@ function AttentionItem({
 					</p>
 				)}
 			</div>
-			{state !== "done" && (
+			{state !== "done" && action && (
 				<SectionAction disabled={state === "pending"} onClick={() => void run()}>
 					{state === "pending" ? (pendingLabel ?? action) : action}
 				</SectionAction>

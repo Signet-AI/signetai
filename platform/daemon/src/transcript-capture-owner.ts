@@ -714,8 +714,9 @@ function liveTurnQueueFull(db: WriteDb, agentId: string, sessionKey: string | nu
 		queued.filter((row) => row.session_key === sessionKey).length >= LIVE_TURN_SESSION_LIMIT
 	);
 }
-function countStuckLiveTurnSessionsInDb(db: WriteDb, agentId: string | null, scope: ReadScope | undefined): number {
-	const readable = readableCaptureSql(scope);
+function countStuckLiveTurnSessionsInDb(db: WriteDb, input: CaptureCountInput): number {
+	const { agentId } = input;
+	const readable = captureScopeSql(input.readScope, input.author);
 	return (
 		prepareTypedStatement<{ count: number }>(
 			db,
@@ -870,15 +871,11 @@ export type CaptureTransitionInput =
 	| { readonly action: "cleanup"; readonly at: string }
 	| { readonly action: "release"; readonly job: CaptureGeneration; readonly at: string }
 	| { readonly action: "settle"; readonly idleBefore?: string }
-	| { readonly action: "quarantined"; readonly agentId: string | null; readonly readScope?: ReadScope }
-	| { readonly action: "stuck-sessions"; readonly agentId: string | null; readonly readScope?: ReadScope }
+	| ({ readonly action: "quarantined" } & CaptureCountInput)
+	| ({ readonly action: "stuck-sessions" } & CaptureCountInput)
+	| ({ readonly action: "dropped" } & CaptureCountInput)
 	| { readonly action: "promote"; readonly at: string }
-	| {
-			readonly action: "waiting";
-			readonly agentId: string | null;
-			readonly olderThan: string;
-			readonly readScope?: ReadScope;
-	  }
+	| ({ readonly action: "waiting"; readonly olderThan: string } & CaptureCountInput)
 	| { readonly action: "abandon-turn"; readonly job: CaptureGeneration }
 	| { readonly action: "defer-turn"; readonly job: CaptureGeneration; readonly at: string }
 	| {
@@ -992,8 +989,45 @@ function readableCaptureSql(scope: ReadScope | undefined): { readonly sql: strin
 		args: [...stored.args, own, own, projects, projects],
 	};
 }
-function countQuarantinedCapturesInDb(db: WriteDb, agentId: string | null, scope: ReadScope | undefined): number {
+export interface CaptureAuthor {
+	readonly userId: string;
+	readonly uploadPrincipal: string;
+}
+function authoredCaptureSql(author: CaptureAuthor): { readonly sql: string; readonly args: unknown[] } {
+	const upload =
+		"FROM hook_transcript_uploads u WHERE u.agent_id = transcript_capture_jobs.agent_id AND json_extract(u.result_json, '$.transcriptCaptureJobId') = transcript_capture_jobs.id";
+	return {
+		sql: `((${LIVE_TURNS_RANGE_SQL} AND CASE WHEN json_valid(raw_transcript) THEN json_extract(raw_transcript, '$.author.userId') END = ?) OR EXISTS (SELECT 1 ${upload} AND u.principal_id = ?) OR (NOT (${LIVE_TURNS_RANGE_SQL}) AND NOT EXISTS (SELECT 1 ${upload}) AND EXISTS (SELECT 1 FROM agents a WHERE a.id = transcript_capture_jobs.agent_id AND a.owner_user_id = ?)))`,
+		args: [author.userId, author.uploadPrincipal, author.userId],
+	};
+}
+function captureScopeSql(
+	scope: ReadScope | undefined,
+	author: CaptureAuthor | undefined,
+): { readonly sql: string; readonly args: unknown[] } {
 	const readable = readableCaptureSql(scope);
+	if (!author) return readable;
+	const authored = authoredCaptureSql(author);
+	if (!scope) return { sql: ` AND ${authored.sql}`, args: authored.args };
+	return { sql: ` AND (1 = 1${readable.sql} OR ${authored.sql})`, args: [...readable.args, ...authored.args] };
+}
+interface CaptureCountInput {
+	readonly agentId: string | null;
+	readonly readScope?: ReadScope;
+	readonly author?: CaptureAuthor;
+}
+function countDroppedCapturesInDb(db: WriteDb, input: CaptureCountInput): number {
+	const filter = captureScopeSql(input.readScope, input.author);
+	return (
+		prepareTypedStatement<{ count: number }>(
+			db,
+			`SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE status = 'dropped' AND ${LIVE_TURNS_RANGE_SQL} AND (? IS NULL OR agent_id = ?)${filter.sql}`,
+		).get(input.agentId, input.agentId, ...filter.args)?.count ?? 0
+	);
+}
+function countQuarantinedCapturesInDb(db: WriteDb, input: CaptureCountInput): number {
+	const { agentId } = input;
+	const readable = captureScopeSql(input.readScope, input.author);
 	return (
 		prepareTypedStatement<{ count: number }>(
 			db,
@@ -1001,13 +1035,9 @@ function countQuarantinedCapturesInDb(db: WriteDb, agentId: string | null, scope
 		).get(agentId, agentId, ...readable.args)?.count ?? 0
 	);
 }
-function countWaitingCapturesInDb(
-	db: WriteDb,
-	agentId: string | null,
-	olderThan: string,
-	scope: ReadScope | undefined,
-): number {
-	const readable = readableCaptureSql(scope);
+function countWaitingCapturesInDb(db: WriteDb, input: CaptureCountInput & { readonly olderThan: string }): number {
+	const { agentId, olderThan } = input;
+	const readable = captureScopeSql(input.readScope, input.author);
 	return (
 		prepareTypedStatement<{ count: number }>(
 			db,
@@ -1109,9 +1139,10 @@ export function transitionTranscriptCaptureInTx(
 		}
 		return settleCompletedUploads(db);
 	}
-	if (input.action === "quarantined") return countQuarantinedCapturesInDb(db, input.agentId, input.readScope);
-	if (input.action === "stuck-sessions") return countStuckLiveTurnSessionsInDb(db, input.agentId, input.readScope);
-	if (input.action === "waiting") return countWaitingCapturesInDb(db, input.agentId, input.olderThan, input.readScope);
+	if (input.action === "quarantined") return countQuarantinedCapturesInDb(db, input);
+	if (input.action === "stuck-sessions") return countStuckLiveTurnSessionsInDb(db, input);
+	if (input.action === "waiting") return countWaitingCapturesInDb(db, input);
+	if (input.action === "dropped") return countDroppedCapturesInDb(db, input);
 	if (input.action === "record-turn") return recordLiveTurnInTx(db, input);
 	if (input.action === "promote") return promoteDeferredLiveTurnsInTx(db, null, input.at);
 	if (input.action === "session-pending") {
