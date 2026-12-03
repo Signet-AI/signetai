@@ -69,7 +69,7 @@ test("every module SQL statement is either shadowed or rejected by the scope bou
 	for (const file of files) {
 		const source = ts.createSourceFile(
 			file,
-			readFileSync(join(import.meta.dir, "..", "..", file), "utf8"),
+			readFileSync(join(import.meta.dir, "..", file), "utf8"),
 			ts.ScriptTarget.Latest,
 			true,
 		);
