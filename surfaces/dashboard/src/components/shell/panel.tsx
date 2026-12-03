@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { LoadingRows } from "@/components/ui/skeleton";
 import type { ApiReadResult } from "@/lib/api";
 import { requestRenewal, useSession } from "@/lib/session";
+import { PanelEpoch } from "@/lib/use-panel-query";
 
 export type PanelState = "loading" | "empty" | "signed-out" | "forbidden" | "degraded" | "ready";
 
@@ -30,7 +31,8 @@ export function Panel<T>({
 	const renewing = useSession().kind === "signed-out";
 	const state = panelState(result, empty);
 	if (state === "loading") return <LoadingRows label="Loading" rows={2} />;
-	if (state === "ready" && result?.data !== null && result?.data !== undefined) return children(result.data);
+	if (state === "ready" && result?.data !== null && result?.data !== undefined)
+		return <PanelEpoch.Provider value={result}>{children(result.data)}</PanelEpoch.Provider>;
 	if (state === "empty")
 		return (
 			<p role="status" data-panel-state={state} className="m-0 py-2 text-small text-muted-foreground">

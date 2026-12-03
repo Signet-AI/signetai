@@ -185,6 +185,63 @@ if (!process.env.SIGNET_PANEL_QUERY_TEST_CHILD) {
 		expect(document.body.textContent).toContain("Platform, HR");
 	});
 
+	test("refreshing an outer panel re-reads its nested panels in place", async () => {
+		const { OrgQuery } = await import("@/components/settings/organization/shared");
+		let reload = () => {};
+		await render(
+			<OrgQuery<{ name: string }> path="/api/org/groups/platform">
+				{(group, onRefresh) => {
+					reload = onRefresh;
+					return (
+						<OrgQuery<{ agents: string[] }> path="/api/agents">
+							{(data) => (
+								<ul id="team-agents">
+									{data.agents.map((agent) => (
+										<li key={agent}>{`${group.name}: ${agent}`}</li>
+									))}
+								</ul>
+							)}
+						</OrgQuery>
+					);
+				}}
+			</OrgQuery>,
+		);
+		await answer(/platform$/, { name: "Platform" });
+		await answer(/^\/api\/agents$/, { agents: ["deploy-agent"] });
+		const list = document.body.querySelector("#team-agents");
+		expect(list?.textContent).toBe("Platform: deploy-agent");
+		await act(async () => reload());
+		await answer(/platform$/, { name: "Platform" });
+		expect(pending.map((request) => request.path)).toEqual(["/api/agents"]);
+		expect(loading()).toBeNull();
+		expect(document.body.querySelector("#team-agents") === list).toBe(true);
+		await answer(/^\/api\/agents$/, { agents: ["deploy-agent", "owner-agent"] });
+		expect(document.body.querySelector("#team-agents") === list).toBe(true);
+		expect(list?.textContent).toBe("Platform: deploy-agentPlatform: owner-agent");
+	});
+
+	test("retrying a failed panel shows loading instead of the stale failure", async () => {
+		let retry = () => {};
+		const { usePanelQuery } = await import("./use-panel-query");
+		const { Panel } = await import("@/components/shell/panel");
+		function Probe() {
+			const { result, refresh } = usePanelQuery<{ name: string }>("/api/org/settings");
+			retry = refresh;
+			return <Panel result={result}>{(data) => <p>{data.name}</p>}</Panel>;
+		}
+		await render(<Probe />);
+		const failed = pending.splice(0, 1)[0];
+		await act(async () => {
+			failed?.resolve(null);
+			await Bun.sleep(5);
+		});
+		expect(loading()).toBeNull();
+		await act(async () => retry());
+		expect(loading()).not.toBeNull();
+		await answer(/settings$/, { name: "Acme" });
+		expect(document.body.textContent).toContain("Acme");
+	});
+
 	test("a different resource never shows the previous resource's data", async () => {
 		const { usePanelQuery } = await import("./use-panel-query");
 		const { Panel } = await import("@/components/shell/panel");
