@@ -3,7 +3,7 @@ import { useState } from "react";
 import type {
 	OperatorSettings,
 	OperatorSettingsInput,
-} from "../../../../../../platform/daemon/src/operator-settings-contract";
+} from "../../../../../../platform/daemon/src/runtime/operator/settings-contract";
 import { AddSecretDialog } from "@/components/secrets/add-secret-dialog";
 import {
 	SettingInput,

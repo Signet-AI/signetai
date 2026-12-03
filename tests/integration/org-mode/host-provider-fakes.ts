@@ -3,9 +3,12 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { mock } from "bun:test";
-import { setBitwardenClientFactoryForTests, type BitwardenItemDetails } from "../../../platform/daemon/src/bitwarden";
-import { registerOAuthProviderForTests } from "../../../platform/daemon/src/inference-oauth";
-import { setSecretKeyringAdapterForTests } from "../../../platform/daemon/src/secrets";
+import {
+	setBitwardenClientFactoryForTests,
+	type BitwardenItemDetails,
+} from "../../../platform/daemon/src/secrets/bitwarden";
+import { registerOAuthProviderForTests } from "../../../platform/daemon/src/inference/providers/oauth";
+import { setSecretKeyringAdapterForTests } from "../../../platform/daemon/src/secrets/secrets";
 import { record, text } from "./http";
 
 const root = process.env.TMPDIR;
@@ -80,7 +83,10 @@ setBitwardenClientFactoryForTests(async () => ({
 	},
 }));
 mock.module(
-	import.meta.resolve("@1password/sdk", new URL("../../../platform/daemon/src/onepassword.ts", import.meta.url).href),
+	import.meta.resolve(
+		"@1password/sdk",
+		new URL("../../../platform/daemon/src/secrets/onepassword.ts", import.meta.url).href,
+	),
 	() => ({
 		async createClient() {
 			return {

@@ -42,9 +42,9 @@ test("A16 actual HTTP writes reject classified destinations without persisted si
 			);
 		const forbiddenRoot = join(sweep.daemon.root, "forbidden-vault");
 		await mkdir(forbiddenRoot);
-		const { loadMemoryConfig } = await import("../../../platform/daemon/src/memory-config");
+		const { loadMemoryConfig } = await import("../../../platform/daemon/src/config/memory-config");
 		const { embeddingProfileFingerprint, recommendedEmbeddingProfileId } = await import(
-			"../../../platform/daemon/src/embedding-profile"
+			"../../../platform/daemon/src/embeddings/index/profile"
 		);
 		const configured = loadMemoryConfig(sweep.daemon.workspace).embedding;
 		const fingerprint = embeddingProfileFingerprint({

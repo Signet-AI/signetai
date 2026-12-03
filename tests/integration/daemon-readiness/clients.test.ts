@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..", "..", "..");
-const fixtureEntry = join(root, "platform/daemon/src/__tests__/migration-startup-daemon.ts");
+const fixtureEntry = join(root, "platform/daemon/src/runtime/testing/migration-startup-daemon.ts");
 
 async function unusedPort(): Promise<number> {
 	const server = createServer();
@@ -107,7 +107,7 @@ test("clients treat a migrating daemon as alive and wait for its readiness", asy
 	expect(printed).not.toContain("unresponsive");
 	expect(printed).not.toContain("wedged");
 
-	const { resolveAgentsDir } = await import("../../../platform/daemon/src/mcp-stdio-runtime");
+	const { resolveAgentsDir } = await import("../../../platform/daemon/src/http/mcp/stdio-runtime");
 	expect(await resolveAgentsDir(endpoint)).toBe(workspace);
 
 	mock.module("electron", () => ({

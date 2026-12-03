@@ -1,5 +1,5 @@
 import type { Principal } from "./principal";
-import { audienceSubjectFromPrincipal, resolveReadScope, type ReadScope } from "../read-scope";
+import { audienceSubjectFromPrincipal, resolveReadScope, type ReadScope } from "../recall/scope/read-scope";
 
 export async function principalMessageReadScope(
 	principal: Principal | undefined,

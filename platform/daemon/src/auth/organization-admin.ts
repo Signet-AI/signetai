@@ -1,14 +1,14 @@
-import { readableCompartments } from "../read-scope";
+import { readableCompartments } from "../recall/scope/read-scope";
 import { AuthRateLimiter } from "./rate-limiter";
 import { oidcSchema, settingsSchema } from "./organization-settings-contract";
-import { operatorActor, operatorRequest } from "../operator-jobs";
+import { operatorActor, operatorRequest } from "../runtime/operator/jobs";
 import { attemptAsync } from "@signet/core";
 import { z } from "zod";
-import { readableClassificationsFor } from "../classification-access";
-import { audienceSubjectFromPrincipal, inFlightClassificationSql, resolveReadScope } from "../read-scope";
-import { dbOwnerOrganizationPurgePlan } from "../db-owner-runtime";
-import type { DbOwnerStatement } from "../db-owner-protocol";
-import { logger } from "../logger";
+import { readableClassificationsFor } from "../memory/classifications/access";
+import { audienceSubjectFromPrincipal, inFlightClassificationSql, resolveReadScope } from "../recall/scope/read-scope";
+import { dbOwnerOrganizationPurgePlan } from "../db/owner/runtime";
+import type { DbOwnerStatement } from "../db/owner/protocol";
+import { logger } from "../runtime/logging/logger";
 import { type AgentRecord, canActAs, organizationAgentOf } from "./agent-access";
 import {
 	requireAuthority,
@@ -335,7 +335,7 @@ export async function mapAgent(p: Principal, agentId: string, input: unknown) {
 		.parse(input);
 	if (data.kind === "organization" && agentId !== (await readOrganization()).organization_agent_id)
 		throw new IdentityError(403, "org_policy");
-	const { upgradeMappingSchema } = await import("../organization-upgrade-contract");
+	const { upgradeMappingSchema } = await import("../workspace/organization-upgrade-contract");
 	const mapping = upgradeMappingSchema.parse({ ...data, agentId });
 	return operatorRequest<{ ok: boolean }>({
 		op: "organization-upgrade",
@@ -796,8 +796,8 @@ const CLASSIFICATION_JOB_KINDS: ReadonlySet<string> = new Set([
 	"supersede-restore",
 ]);
 function jobView(
-	row: import("../operator-job-contract").OperatorJobRow,
-): import("../operator-job-contract").OperatorJobRow {
+	row: import("../runtime/operator/job-contract").OperatorJobRow,
+): import("../runtime/operator/job-contract").OperatorJobRow {
 	if (!CLASSIFICATION_JOB_KINDS.has(row.kind)) return row;
 	return {
 		...row,
@@ -809,20 +809,20 @@ export async function jobs(p: Principal, kind?: string) {
 	return {
 		jobs: [
 			...(p.boundAgentId === null && p.allowedProjects === null && (!kind || kind === "organization_upgrade")
-				? await operatorRequest<readonly import("../organization-upgrade-contract").UpgradeView[]>({
+				? await operatorRequest<readonly import("../workspace/organization-upgrade-contract").UpgradeView[]>({
 						op: "organization-upgrade",
 						actor: operatorActor(p),
 						command: { action: "list" },
 					})
 				: []),
 			...(
-				await operatorRequest<readonly import("../operator-job-contract").OperatorJobRow[]>({
+				await operatorRequest<readonly import("../runtime/operator/job-contract").OperatorJobRow[]>({
 					op: "list",
 					actor: operatorActor(p),
 				})
 			).filter(() => !kind || kind === "operator"),
 			...(
-				await organizationQuery<readonly import("../operator-job-contract").OperatorJobRow[]>(
+				await organizationQuery<readonly import("../runtime/operator/job-contract").OperatorJobRow[]>(
 					statement(
 						"SELECT * FROM org_jobs WHERE kind NOT IN ('operator','organization_upgrade','classification_author_purge') AND (kind<>'offboard' OR created_by=?) AND (kind NOT IN ('restart','agent_purge') OR (? IS NULL AND ? IS NULL)) AND (? IS NULL OR kind = ?) ORDER BY created_at DESC LIMIT 1000",
 						[p.userId, p.boundAgentId, p.allowedProjects === null ? null : "restricted", kind ?? null, kind ?? null],
@@ -836,7 +836,7 @@ export async function jobs(p: Principal, kind?: string) {
 	};
 }
 export async function job(p: Principal, jobId: string) {
-	const result = await organizationQuery<import("../operator-job-contract").OperatorJobRow | null>(
+	const result = await organizationQuery<import("../runtime/operator/job-contract").OperatorJobRow | null>(
 		statement("SELECT * FROM org_jobs WHERE id = ?", [jobId], "get"),
 	);
 	if (!result || (["offboard", "classification_author_purge"].includes(result.kind) && result.created_by !== p.userId))
@@ -844,7 +844,7 @@ export async function job(p: Principal, jobId: string) {
 	if (result.kind === "organization_upgrade") {
 		if (p.role !== "admin" || !p.permissions.has("admin") || p.boundAgentId !== null || p.allowedProjects !== null)
 			throw new IdentityError(404, "not_found");
-		return operatorRequest<import("../organization-upgrade-contract").UpgradeView>({
+		return operatorRequest<import("../workspace/organization-upgrade-contract").UpgradeView>({
 			op: "organization-upgrade",
 			actor: operatorActor(p),
 			command: { action: "read", jobId },

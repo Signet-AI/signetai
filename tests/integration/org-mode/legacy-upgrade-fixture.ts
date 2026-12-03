@@ -21,7 +21,7 @@ export async function legacyUpgradeFixture() {
 			seed,
 			`
 import {writeFile} from "node:fs/promises";
-import {initDbAccessor,getDbAccessor,closeDbAccessor} from ${JSON.stringify(join(repo, "platform/daemon/src/db-accessor.ts"))};
+import {initDbAccessor,getDbAccessor,closeDbAccessor} from ${JSON.stringify(join(repo, "platform/daemon/src/db/owner/accessor.ts"))};
 import {createApiKey} from ${JSON.stringify(join(repo, "platform/daemon/src/auth/api-keys.ts"))};
 initDbAccessor(${JSON.stringify(join(daemon.workspace, "data/signet.db"))},{agentsDir:${JSON.stringify(daemon.workspace)}});
 const db=getDbAccessor();

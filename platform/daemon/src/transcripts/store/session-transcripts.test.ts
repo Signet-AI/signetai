@@ -1,0 +1,351 @@
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { type DbAccessor, closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import {
+	ensureCanonicalTranscriptHistory,
+	getStoredSessionTranscriptInfoAsync,
+	upsertSessionTranscriptAsync,
+} from "./session-transcripts";
+import { captureTranscriptOwned } from "./lifecycle";
+import { appendCanonicalLiveAssistantTurn } from "../capture/capture";
+import { TRANSCRIPT_CAPTURE_SESSION_LIMIT } from "../capture/queue";
+import { canonicalTranscriptPath } from "./jsonl";
+
+let dir = "";
+
+describe("canonical transcript backfill of legacy records", () => {
+	const roots: string[] = [];
+
+	afterEach(async () => {
+		await closeDbAccessor();
+		for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+	});
+
+	const collapsedLegacyTurns = [
+		{ role: "user", content: "legacy prompt" },
+		{ role: "unknown", content: "with a second line" },
+		{ role: "assistant", content: "reply with spaces" },
+	];
+	const originalLegacyTranscript = "User:  legacy   prompt\n  with  a second line\n\nAssistant: reply\twith  spaces  ";
+
+	function makeRoot(): string {
+		const root = mkdtempSync(join(tmpdir(), "signet-session-transcripts-backfill-"));
+		roots.push(root);
+		return root;
+	}
+
+	function markerExists(root: string): boolean {
+		return existsSync(join(root, "memory", ".canonical-transcript-backfill-v1.default"));
+	}
+
+	function readJsonlLines(root: string): ReadonlyArray<string> {
+		return readFileSync(canonicalTranscriptPath(root, "codex"), "utf8")
+			.split(/\r?\n/)
+			.filter((line) => line.trim().length > 0);
+	}
+
+	function writeCollapsedLegacyRecords(
+		root: string,
+		sessionKey: string,
+		turns: ReadonlyArray<{ readonly role: string; readonly content: string }>,
+	): void {
+		const jsonlPath = canonicalTranscriptPath(root, "codex");
+		mkdirSync(dirname(jsonlPath), { recursive: true });
+		const lines = turns.map((turn, index) =>
+			JSON.stringify({
+				schema: "signet.transcript.v1",
+				id: `legacy-${index + 1}`,
+				captured_at: "2026-04-28T00:00:00.000Z",
+				agent_id: "default",
+				harness: "codex",
+				session_key: sessionKey,
+				session_id: sessionKey,
+				project: null,
+				seq: index + 1,
+				role: turn.role,
+				content: turn.content,
+				source_format: "markdown",
+				source_sha256: "legacy",
+			}),
+		);
+		writeFileSync(jsonlPath, `${lines.join("\n")}\n`, "utf8");
+	}
+
+	function writeTranscriptArtifact(root: string, sessionKey: string, transcript: string): void {
+		const artifact = join(root, "memory", `2026-04-28T00-00-00Z--${sessionKey}--transcript.md`);
+		mkdirSync(dirname(artifact), { recursive: true });
+		writeFileSync(
+			artifact,
+			[
+				"---",
+				'kind: "transcript"',
+				'agent_id: "default"',
+				'harness: "codex"',
+				`session_key: ${JSON.stringify(sessionKey)}`,
+				`session_id: ${JSON.stringify(sessionKey)}`,
+				'captured_at: "2026-04-28T00:00:00.000Z"',
+				"---",
+				transcript,
+				"",
+			].join("\n"),
+			"utf8",
+		);
+	}
+
+	async function insertTranscriptRow(root: string, sessionKey: string, content: string): Promise<void> {
+		initDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.exec(
+				`CREATE TABLE IF NOT EXISTS session_transcripts (
+					session_key TEXT NOT NULL,
+					content TEXT NOT NULL,
+					harness TEXT,
+					project TEXT,
+					agent_id TEXT,
+					created_at TEXT,
+					updated_at TEXT
+				)`,
+			);
+			db.prepare(
+				`INSERT INTO session_transcripts (session_key, content, harness, project, agent_id, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			).run(sessionKey, content, "codex", null, "default", "2026-04-28", "2026-04-28");
+		});
+	}
+
+	it("settles the marker when legacy records match the Markdown they were written from", async () => {
+		const root = makeRoot();
+		writeCollapsedLegacyRecords(root, "legacy-session", collapsedLegacyTurns);
+		writeTranscriptArtifact(root, "legacy-session", originalLegacyTranscript);
+
+		await ensureCanonicalTranscriptHistory(root, "default");
+
+		expect(readJsonlLines(root)).toHaveLength(3);
+		expect(markerExists(root)).toBe(true);
+	});
+
+	it("settles the marker when legacy records match the DB row they were written from", async () => {
+		const root = makeRoot();
+		writeCollapsedLegacyRecords(root, "legacy-db-session", collapsedLegacyTurns);
+		await insertTranscriptRow(root, "legacy-db-session", originalLegacyTranscript);
+
+		await ensureCanonicalTranscriptHistory(root, "default");
+
+		expect(readJsonlLines(root)).toHaveLength(3);
+		expect(markerExists(root)).toBe(true);
+	});
+
+	it("withholds the marker when legacy records and Markdown differ by a word", async () => {
+		const root = makeRoot();
+		writeCollapsedLegacyRecords(root, "legacy-session", collapsedLegacyTurns);
+		writeTranscriptArtifact(root, "legacy-session", originalLegacyTranscript.replace("spaces", "tabs"));
+
+		await ensureCanonicalTranscriptHistory(root, "default");
+
+		expect(markerExists(root)).toBe(false);
+	});
+
+	it("withholds the marker when a DB row is a whitespace-poorer copy of a current-format record", async () => {
+		const root = makeRoot();
+		writeTranscriptArtifact(root, "fresh-session", "User:  fresh   prompt\nAssistant: fresh\treply  ");
+		await insertTranscriptRow(root, "fresh-session", "User: fresh prompt\nAssistant: fresh reply");
+
+		await ensureCanonicalTranscriptHistory(root, "default");
+
+		expect(readJsonlLines(root)).toHaveLength(2);
+		expect(markerExists(root)).toBe(false);
+	});
+});
+
+describe("session transcript live turns", () => {
+	afterEach(async () => {
+		await closeDbAccessor();
+		if (dir) rmSync(dir, { recursive: true, force: true });
+		dir = "";
+	});
+
+	function init(): DbAccessor {
+		dir = mkdtempSync(join(tmpdir(), "signet-session-transcripts-append-"));
+		mkdirSync(join(dir, "memory"), { recursive: true });
+		initDbAccessor(join(dir, "memory", "memories.db"));
+		return getDbAccessor();
+	}
+
+	const author = { userId: null, credential: "system" } as const;
+
+	function stop(
+		sessionKey: string,
+		harness: string,
+		project: string | null,
+		message: string,
+	): Promise<boolean | "pending"> {
+		return appendCanonicalLiveAssistantTurn({
+			basePath: dir,
+			agentId: "agent-a",
+			harness,
+			sessionKey,
+			project,
+			message,
+			author,
+		});
+	}
+
+	function userTurn(sessionKey: string, harness: string, project: string | null, content: string) {
+		return {
+			kind: "turns",
+			input: {
+				basePath: dir,
+				agentId: "agent-a",
+				harness,
+				sessionKey,
+				project,
+				capturedAt: new Date().toISOString(),
+				sourceFormat: "live",
+				turns: [{ role: "user", content }],
+				projection: { author, transcript: `User: ${content}` },
+			},
+		} as const;
+	}
+
+	function jsonlRecords(harness: string): ReadonlyArray<string> {
+		const path = canonicalTranscriptPath(dir, harness);
+		if (!existsSync(path)) return [];
+		return readFileSync(path, "utf8")
+			.split(/\r?\n/)
+			.filter((line) => line.trim().length > 0);
+	}
+
+	it("rejects a live turn without an author before any transcript mutation", async () => {
+		const accessor = init();
+		const turn = userTurn("missing-author", "codex", null, "missing attribution");
+		Reflect.deleteProperty(turn.input.projection, "author");
+		await expect(captureTranscriptOwned(turn)).rejects.toThrow("explicit author");
+		expect(
+			await accessor.withReadDbAsync((db) =>
+				db
+					.prepare(
+						"SELECT (SELECT count(*) FROM session_transcripts WHERE session_key='missing-author') AS sessions, (SELECT count(*) FROM transcript_capture_jobs WHERE session_key='missing-author') AS jobs",
+					)
+					.get(),
+			),
+		).toEqual({ sessions: 0, jobs: 0 });
+		expect(jsonlRecords("codex").some((line) => line.includes("missing attribution"))).toBe(false);
+	});
+
+	it("appends a Stop to the stored row through the committed turn", async () => {
+		const accessor = init();
+		await upsertSessionTranscriptAsync("live-session", "User: first", "claude-code", "/repo", "agent-a");
+
+		expect(await stop("live-session", "claude-code", "/repo", "second")).toBe(true);
+
+		const stored = await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor);
+		expect(stored).toMatchObject({
+			content: "User: first\nAssistant: second",
+			project: "/repo",
+			harness: "claude-code",
+		});
+	});
+
+	it("commits upserts and concurrent live turns through the database owner without a local write", async () => {
+		const accessor = init();
+		const { dbOwnerQuery, getDbOwner, ownerStatement } = await import("../../db/owner/runtime");
+		await dbOwnerQuery(ownerStatement("SELECT 1", [], "get"), { operation: "test.transcript.owner.ready" });
+		const owner = await getDbOwner();
+		expect(owner.health().pid).toBeGreaterThan(0);
+		expect(owner.health().pid).not.toBe(process.pid);
+		const local = spyOn(accessor, "withWriteTxAsync").mockImplementation(() => {
+			throw new Error("request-thread transcript write");
+		});
+		try {
+			expect(
+				await upsertSessionTranscriptAsync("owner-session", "User: first", "claude-code", "/repo", "agent-a"),
+			).toBe(true);
+			const replies = Array.from({ length: 2 * TRANSCRIPT_CAPTURE_SESSION_LIMIT }, (_, i) => `concurrent ${i}`);
+			for (let offset = 0; offset < replies.length; offset += TRANSCRIPT_CAPTURE_SESSION_LIMIT) {
+				const batch = replies.slice(offset, offset + TRANSCRIPT_CAPTURE_SESSION_LIMIT);
+				expect(await Promise.all(batch.map((reply) => stop("owner-session", "claude-code", null, reply)))).toEqual(
+					batch.map(() => true),
+				);
+			}
+			expect(await stop("owner-session", "claude-code", null, "retried")).toBe(true);
+			expect(await captureTranscriptOwned(userTurn("owner-session", "claude-code", null, "again"))).toBe(true);
+			expect(await stop("owner-session", "claude-code", null, "retried")).toBe(true);
+			const row = await dbOwnerQuery<{ content: string; project: string; agent_id: string }>(
+				ownerStatement(
+					"SELECT content, project, agent_id FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
+					["owner-session", "agent-a"],
+					"get",
+				),
+				{ operation: "test.transcript.owner.readback" },
+			);
+			expect(row.agent_id).toBe("agent-a");
+			expect(row.project).toBe("/repo");
+			const lines = row.content.split("\n");
+			expect([...lines].sort()).toEqual(
+				[
+					"User: first",
+					...replies.map((reply) => `Assistant: ${reply}`),
+					"Assistant: retried",
+					"User: again",
+					"Assistant: retried",
+				].sort(),
+			);
+			expect(lines.slice(-3)).toEqual(["Assistant: retried", "User: again", "Assistant: retried"]);
+			expect(local).not.toHaveBeenCalled();
+		} finally {
+			local.mockRestore();
+		}
+	});
+
+	it("keeps the Stop pending without overwriting the row when the store read fails", async () => {
+		const accessor = init();
+		await upsertSessionTranscriptAsync("live-session", "User: first", "claude-code", "/repo", "agent-a");
+		const { dbOwnerQuery, ownerStatement } = await import("../../db/owner/runtime");
+		const rename = (from: string, to: string) =>
+			dbOwnerQuery(ownerStatement(`ALTER TABLE session_transcripts RENAME COLUMN ${from} TO ${to}`, [], "run"), {
+				operation: "test.transcript.owner.rename",
+				lane: "write",
+			});
+		await rename("content", "unavailable_content");
+		try {
+			expect(await stop("live-session", "claude-code", "/repo", "second")).toBe("pending");
+		} finally {
+			await rename("unavailable_content", "content");
+		}
+
+		const stored = await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor);
+		expect(stored?.content).toBe("User: first");
+	});
+
+	it("keeps the stored project when a Stop has no project", async () => {
+		const accessor = init();
+		await upsertSessionTranscriptAsync("live-session", "User: first", "claude-code", "/repo", "agent-a");
+
+		expect(await stop("live-session", "claude-code", null, "second")).toBe(true);
+
+		const stored = await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor);
+		expect(stored).toMatchObject({ content: "User: first\nAssistant: second", project: "/repo" });
+	});
+
+	it("commits a Stop to the exact session key without copying a row stored under an alias", async () => {
+		const accessor = init();
+		const hyphenKey = "019f3a7a-218f-7000-b6a3-0dcc8801a625";
+		const colonKey = "019f3a7a-218f:7000:b6a3-0dcc8801a625";
+		await upsertSessionTranscriptAsync(hyphenKey, "User: first", "oh-my-pi", "/repo", "agent-a");
+
+		expect(await stop(colonKey, "oh-my-pi", "/repo", "second")).toBe(true);
+
+		const rows = await accessor.withReadDbAsync(
+			(db) =>
+				db
+					.prepare("SELECT session_key, content FROM session_transcripts WHERE agent_id = ? ORDER BY session_key")
+					.all("agent-a") as Array<{ session_key: string; content: string }>,
+		);
+		expect(rows).toEqual([
+			{ session_key: hyphenKey, content: "User: first" },
+			{ session_key: colonKey, content: "Assistant: second" },
+		]);
+	});
+});

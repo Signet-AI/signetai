@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { OrgDaemon } from "./daemon";
 import { Fixture, device } from "./fixture";
 import { record, request, success, text, until } from "./http";
-import effects from "../../../platform/daemon/src/route-effects.json";
+import effects from "../../../platform/daemon/src/http/routes/route-effects.json";
 
 test("real HTTP and MCP hide another admin's job and HR write log metadata", async () => {
 	const daemon = await OrgDaemon.create();

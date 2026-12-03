@@ -3,15 +3,15 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { ownerRequestProfiling } from "../db-request-profile";
-import { closeDbAccessor, initDbAccessor } from "../db-accessor";
-import { registerOrganizationRoutes } from "../routes/organization-routes";
+import { ownerRequestProfiling } from "../db/observability/request-profile";
+import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { registerOrganizationRoutes } from "../http/routes/organization-routes";
 import { parseAuthConfig } from "./config";
 import { createIdentityMiddleware } from "./identity-middleware";
 import { ensureSetupToken, organizationQuery, statement } from "./organization-store";
 import { generateSecret } from "./tokens";
 import { PERMISSIONS, type Permission } from "./types";
-import { WriteProject } from "../write-project";
+import { WriteProject } from "../memory/write-project";
 import { CSRF_COOKIE_HEADER, authCookieNames } from "@signet/core/auth-cookies";
 import { authCookieSuffix } from "./cookies";
 
@@ -74,8 +74,8 @@ async function member(username: string) {
 	return { token, userId: identity.user.id, agentId: identity.agents.defaultWrite };
 }
 async function maintainVectorProjections() {
-	const { getDbOwner } = await import("../db-owner-runtime");
-	const { repairVectorAdmissionThroughOwner } = await import("../embedding-projection");
+	const { getDbOwner } = await import("../db/owner/runtime");
+	const { repairVectorAdmissionThroughOwner } = await import("../embeddings/vectors/projection");
 	await repairVectorAdmissionThroughOwner(await getDbOwner());
 }
 beforeEach(async () => {
@@ -93,7 +93,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
 	(await import("./organization-mode-guard")).setOrganizationRequiresTeam(false);
-	await (await import("../db-owner-runtime")).closeDbOwner();
+	await (await import("../db/owner/runtime")).closeDbOwner();
 	await closeDbAccessor();
 	rmSync(dir, { recursive: true, force: true });
 	if (initialSignetPath === undefined) delete process.env.SIGNET_PATH;
@@ -490,7 +490,7 @@ describe("organization HTTP flows", () => {
 		expect(inventory.agents.some((agent: { id: string }) => agent.id === hidden.agentId)).toBe(false);
 		const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 		const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
-		const { createMcpServer } = await import("../mcp/tools");
+		const { createMcpServer } = await import("../http/mcp/tools");
 		const server = await createMcpServer({
 			daemonUrl: "http://isolated.test",
 			authorizationHeader: `Bearer ${admin}`,
@@ -536,7 +536,7 @@ describe("organization HTTP flows", () => {
 		const warm: unknown = JSON.parse(second.headers.get("x-signet-owner-profile") ?? "null");
 		expect(cold).toEqual(expect.arrayContaining([expect.objectContaining({ operation: "organization.read" })]));
 		expect(warm).toEqual([]);
-		await (await import("../db-owner-runtime")).closeDbOwner();
+		await (await import("../db/owner/runtime")).closeDbOwner();
 		const restarted = await call("/api/cache-proof");
 		expect(restarted.status).toBe(200);
 		expect(JSON.parse(restarted.headers.get("x-signet-owner-profile") ?? "null")).toEqual(
@@ -577,7 +577,7 @@ describe("organization HTTP flows", () => {
 		const first = await call("/api/observation-proof", "GET", undefined, key.secret);
 		expect(first.status).toBe(200);
 		const profile: unknown = JSON.parse(first.headers.get("x-signet-owner-profile") ?? "null");
-		const { getDbOwner } = await import("../db-owner-runtime");
+		const { getDbOwner } = await import("../db/owner/runtime");
 		const observations = await import("./observations");
 		const submit = spyOn(await getDbOwner(), "submit");
 		try {
@@ -1224,7 +1224,7 @@ describe("organization HTTP flows", () => {
 		expect((await call("/api/auth/onboarding", "GET", undefined, "")).status).toBe(401);
 		expect((await call("/api/auth/onboarding?userId=" + bob.userId, "GET", undefined, alice.token)).status).toBe(400);
 		expect((await call("/api/auth/onboarding", "POST", { action: "complete" }, alice.token)).status).toBe(200);
-		await (await import("../db-owner-runtime")).closeDbOwner();
+		await (await import("../db/owner/runtime")).closeDbOwner();
 		expect((await (await call("/api/auth/onboarding", "GET", undefined, alice.token)).json()).complete).toBe(true);
 		const audit = await (await call("/api/org/audit?action=user.visibility_acknowledged")).json();
 		expect(
@@ -1429,7 +1429,7 @@ describe("organization HTTP flows", () => {
 		).toEqual({ jobs: 1000, audits: 10000 });
 	});
 	test("operator repairs are durable scoped jobs rather than unscoped dispatch", async () => {
-		const { registerClassificationRoutes } = await import("../routes/classification-routes");
+		const { registerClassificationRoutes } = await import("../http/routes/classification-routes");
 		registerClassificationRoutes(app);
 		await claim();
 		const bob = await member("repair-owner");
@@ -1536,7 +1536,7 @@ describe("organization HTTP flows", () => {
 		expect((await call(`/api/org/jobs/${job.jobId}`, "GET", undefined, key.secret)).status).toBe(404);
 	});
 	test("classified transcript material includes source IDs only inside read scope", async () => {
-		const { registerClassificationRoutes } = await import("../routes/classification-routes");
+		const { registerClassificationRoutes } = await import("../http/routes/classification-routes");
 		registerClassificationRoutes(app);
 		await claim();
 		const bob = await member("import-reviewer");
@@ -1592,8 +1592,8 @@ describe("organization HTTP flows", () => {
 		}
 	});
 	test("Dreaming review metadata follows pass audience and agent scope", async () => {
-		const { registerPipelineRoutes } = await import("../routes/pipeline-routes");
-		const { registerClassificationRoutes } = await import("../routes/classification-routes");
+		const { registerPipelineRoutes } = await import("../http/routes/pipeline-routes");
+		const { registerClassificationRoutes } = await import("../http/routes/classification-routes");
 		registerPipelineRoutes(app);
 		registerClassificationRoutes(app);
 		await claim();
@@ -1664,8 +1664,8 @@ describe("organization HTTP flows", () => {
 		expect((await call(path, "GET", undefined, key.secret)).status).toBe(403);
 	});
 	test("memory review filters and totals stay inside audience and agent scope", async () => {
-		const { registerMemoryRoutes } = await import("../routes/memory-routes");
-		const { registerClassificationRoutes } = await import("../routes/classification-routes");
+		const { registerMemoryRoutes } = await import("../http/routes/memory-routes");
+		const { registerClassificationRoutes } = await import("../http/routes/classification-routes");
 		registerMemoryRoutes(app);
 		registerClassificationRoutes(app);
 		await claim();
@@ -1807,7 +1807,7 @@ describe("organization HTTP flows", () => {
 		expect((await call("/api/org/users/lookup?q=alice", "GET", undefined, scoped.secret)).status).toBe(403);
 	});
 	test("log streams end promptly after their credential is revoked", async () => {
-		const { registerMiscRoutes } = await import("../routes/misc-routes");
+		const { registerMiscRoutes } = await import("../http/routes/misc-routes");
 		registerMiscRoutes(app);
 		await claim();
 		const response = await call("/api/logs/stream");
@@ -1826,8 +1826,8 @@ describe("organization HTTP flows", () => {
 		expect(text).toContain("scope_changed");
 	});
 	test("hidden content logs have no event, timestamp, count or stream budget footprint", async () => {
-		const { registerMiscRoutes } = await import("../routes/misc-routes");
-		const { logger } = await import("../logger");
+		const { registerMiscRoutes } = await import("../http/routes/misc-routes");
+		const { logger } = await import("../runtime/logging/logger");
 		registerMiscRoutes(app);
 		await claim();
 		const before = await (await call("/api/logs?limit=500")).json();
@@ -1846,7 +1846,7 @@ describe("organization HTTP flows", () => {
 		expect((await reader.read()).done).toBe(true);
 	});
 	test("log snapshot and stream audit opens coalesce per principal per minute", async () => {
-		const { registerMiscRoutes } = await import("../routes/misc-routes");
+		const { registerMiscRoutes } = await import("../http/routes/misc-routes");
 		registerMiscRoutes(app);
 		await claim();
 		for (let n = 0; n < 5; n++) expect((await call("/api/logs")).status).toBe(200);
@@ -1859,8 +1859,8 @@ describe("organization HTTP flows", () => {
 		).toEqual({ n: 1 });
 	});
 	test("operator log queue saturation emits a terminal event before closing", async () => {
-		const { registerMiscRoutes } = await import("../routes/misc-routes");
-		const { logger } = await import("../logger");
+		const { registerMiscRoutes } = await import("../http/routes/misc-routes");
+		const { logger } = await import("../runtime/logging/logger");
 		registerMiscRoutes(app);
 		await claim();
 		const listeners = logger.listenerCount("log");
@@ -1879,8 +1879,8 @@ describe("organization HTTP flows", () => {
 		}
 	});
 	test("operator log streams are scoped, content-free and cancelled cleanly", async () => {
-		const { registerMiscRoutes } = await import("../routes/misc-routes");
-		const { logger } = await import("../logger");
+		const { registerMiscRoutes } = await import("../http/routes/misc-routes");
+		const { logger } = await import("../runtime/logging/logger");
 		registerMiscRoutes(app);
 		await claim();
 		const alice = await member("alice");
@@ -1963,8 +1963,8 @@ describe("organization HTTP flows", () => {
 		expect(logger.listenerCount("log")).toBe(listeners);
 	});
 	test("classified import admission is atomic and hidden staging jobs stay absent", async () => {
-		const { registerClassificationRoutes } = await import("../routes/classification-routes");
-		const { registerTranscriptImportRoutes } = await import("../routes/transcript-import-routes");
+		const { registerClassificationRoutes } = await import("../http/routes/classification-routes");
+		const { registerTranscriptImportRoutes } = await import("../http/routes/transcript-import-routes");
 		registerClassificationRoutes(app);
 		registerTranscriptImportRoutes(app);
 		await claim();
@@ -2366,7 +2366,7 @@ describe("organization HTTP flows", () => {
 		});
 	});
 	test("classification principal metadata is visible only to definition managers", async () => {
-		const { registerClassificationRoutes } = await import("../routes/classification-routes");
+		const { registerClassificationRoutes } = await import("../http/routes/classification-routes");
 		registerClassificationRoutes(app);
 		await claim();
 		const alice = await member("alice");
@@ -2445,7 +2445,7 @@ describe("organization HTTP flows", () => {
 	});
 
 	test("offboarding purge removes exactly the actor-visible preview", async () => {
-		const { registerClassificationRoutes } = await import("../routes/classification-routes");
+		const { registerClassificationRoutes } = await import("../http/routes/classification-routes");
 		registerClassificationRoutes(app);
 		await claim();
 		const departed = await member("departed");
@@ -2578,7 +2578,7 @@ describe("organization HTTP flows", () => {
 	});
 
 	test("offboarding preview excludes HR evidence and reports only active sessions", async () => {
-		const { registerClassificationRoutes } = await import("../routes/classification-routes");
+		const { registerClassificationRoutes } = await import("../http/routes/classification-routes");
 		registerClassificationRoutes(app);
 		const root = await claim();
 		const bob = await member("bob");
@@ -2804,8 +2804,8 @@ describe("organization HTTP flows", () => {
 
 	test("R6 POST recalls audit the published resolved agent and result count", async () => {
 		await claim();
-		const { registerGlobalMiddleware } = await import("../middleware");
-		const { reloadAuthState } = await import("../routes/state");
+		const { registerGlobalMiddleware } = await import("../http/server/middleware");
+		const { reloadAuthState } = await import("../http/routes/state");
 		const { flushReadAudit } = await import("./organization-runtime");
 		writeFileSync(join(dir, "agent.yaml"), "auth:\n  mode: team\n");
 		reloadAuthState(dir);
@@ -2895,8 +2895,8 @@ describe("organization HTTP flows", () => {
 		expect((await call(`/api/auth/invites/${token}`, "GET", undefined, "")).status).not.toBe(200);
 	});
 	test("R8 request logs use the device route template not its code", async () => {
-		const { logger } = await import("../logger");
-		const { registerGlobalMiddleware } = await import("../middleware");
+		const { logger } = await import("../runtime/logging/logger");
+		const { registerGlobalMiddleware } = await import("../http/server/middleware");
 		const probe = new Hono();
 		registerGlobalMiddleware(probe);
 		probe.get("/api/auth/device/:userCode", (c) => c.json({ ok: true }));
@@ -3162,7 +3162,7 @@ describe("organization HTTP flows", () => {
 		const record = await organizationQuery<{ personal_agent_id: string }>(
 			statement("SELECT personal_agent_id FROM users WHERE id=?", [root.user.id], "get"),
 		);
-		const { commitCuratedMemoryHead, readCuratedMemoryHead } = await import("../memory-head");
+		const { commitCuratedMemoryHead, readCuratedMemoryHead } = await import("../dreaming/head/head");
 		const { organizationWrite } = await import("./organization-store");
 		await organizationWrite([
 			statement("INSERT INTO dreaming_passes(id,agent_id,mode,status) VALUES (?,?, 'incremental-content','running')", [
@@ -3231,7 +3231,7 @@ describe("organization HTTP flows", () => {
 		const later = clock() + 61_000;
 		try {
 			Date.now = () => later;
-			await (await import("../db-owner-runtime")).closeDbOwner();
+			await (await import("../db/owner/runtime")).closeDbOwner();
 			const retry = await call("/api/auth/refresh", "POST", { refreshToken: session.refreshToken }, "");
 			expect(retry.status).toBe(200);
 			const same = await retry.json();
@@ -3386,8 +3386,8 @@ describe("organization HTTP flows", () => {
 			"",
 		);
 		const departing = await accepted.json();
-		const { getDbAccessor, runWriteTxAsync } = await import("../db-accessor");
-		const { txIngestEnvelope } = await import("../transactions");
+		const { getDbAccessor, runWriteTxAsync } = await import("../db/owner/accessor");
+		const { txIngestEnvelope } = await import("../memory/transactions");
 		const { organizationWrite } = await import("./organization-store");
 		await runWriteTxAsync(getDbAccessor(), (db) => {
 			for (const [memoryId, owner] of [
@@ -3567,8 +3567,8 @@ describe("organization HTTP flows", () => {
 				"",
 			);
 			const departing = await accepted.json();
-			const { getDbAccessor, runWriteTxAsync } = await import("../db-accessor");
-			const { txIngestEnvelope } = await import("../transactions");
+			const { getDbAccessor, runWriteTxAsync } = await import("../db/owner/accessor");
+			const { txIngestEnvelope } = await import("../memory/transactions");
 			const { organizationWrite } = await import("./organization-store");
 			await runWriteTxAsync(getDbAccessor(), (db) => {
 				for (const [memoryId, owner] of [

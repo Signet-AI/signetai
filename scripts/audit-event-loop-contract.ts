@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import ts from "typescript";
-import { isSemanticSyncDbSiteToken } from "../platform/daemon/src/sync-db-site-token";
+import { isSemanticSyncDbSiteToken } from "../platform/daemon/src/db/observability/sync-site-token";
 export const SYNC_APIS = [
 	"withWriteTx",
 	"withReadDb",

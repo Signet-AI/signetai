@@ -8,7 +8,7 @@ Why: rewriting `agent_id` would touch every evidence, derived, index, session-ke
 
 Consequences: invites and new accounts wait until labeling completes, because a staged vector classification is not fenced until its shards are prepared. Revert is logical, not a snapshot restore, and is allowed only while the claimant is the only user who has ever existed, so evidence captured after conversion survives and no other person's material can be exposed to a local-mode daemon. A claimed database never runs outside team mode.
 
-Owner: `platform/daemon/src/workspace-conversion-owner.ts` (transactions) and `platform/daemon/src/workspace-conversion.ts` (phases, files, config).
+Owner: `platform/daemon/src/workspace/conversion-owner.ts` (transactions) and `platform/daemon/src/workspace/conversion.ts` (phases, files, config).
 
 ## Mode changes happen in the running daemon
 
@@ -16,10 +16,10 @@ Cutover and revert write `auth.mode` and then call `applyOrganizationMode`, whic
 
 Why: a restart-based switch depended on how the daemon was launched and left unsupervised daemons converted on disk but not in memory.
 
-Owner: `platform/daemon/src/organization-mode-transition.ts` (serialization) and the applier in `platform/daemon/src/daemon.ts`.
+Owner: `platform/daemon/src/auth/organization-mode-transition.ts` (serialization) and the applier in `platform/daemon/src/daemon.ts`.
 
 ## Remote access is a host-only daemon operation
 
-`tailscale serve`, the public URL and `auth.trustedProxies` change together in `platform/daemon/src/remote-access.ts`. Only the private socket or an admin browser session at a loopback `Host`, same-origin and not forwarded, may call it, because the operation runs a host binary and widens who can reach the daemon. The public URL is proven by an unauthenticated one-time probe the daemon sends to itself through that URL before it is saved.
+`tailscale serve`, the public URL and `auth.trustedProxies` change together in `platform/daemon/src/http/server/remote-access.ts`. Only the private socket or an admin browser session at a loopback `Host`, same-origin and not forwarded, may call it, because the operation runs a host binary and widens who can reach the daemon. The public URL is proven by an unauthenticated one-time probe the daemon sends to itself through that URL before it is saved.
 
 Browser cookie names follow the request's own transport, never the configured public URL (`platform/daemon/src/auth/cookies.ts`). Deriving the `__Host-` prefix from an HTTPS public URL signed out the loopback dashboard the moment remote access was turned on. An HTTPS front end is recognized only when it is a trusted proxy that sends `X-Forwarded-Proto`; `signet remote enable` records loopback as trusted for `tailscale serve`.

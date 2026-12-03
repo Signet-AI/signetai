@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import type { DbOwnerStatement } from "../db-owner-protocol";
+import type { DbOwnerStatement } from "../db/owner/protocol";
 import { cacheableAuthorityStatement } from "./authority-epoch";
 
 interface Entry {

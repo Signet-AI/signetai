@@ -54,8 +54,8 @@ export async function connectorErrorsInOwner(db: MigrationDb, databasePath: stri
 	}
 	return errors.map(({ requestId: _requestId, ...error }) => error);
 }
-import type { WriteDb } from "../db-accessor";
-import type { DbOwnerStatement } from "../db-owner-protocol";
+import type { WriteDb } from "../db/owner/accessor";
+import type { DbOwnerStatement } from "../db/owner/protocol";
 export function authoredAuditStatements(
 	author: WriteAuthor | undefined,
 	action: string,

@@ -5,7 +5,7 @@ import {
 	withCredentialAuthority,
 	withoutCredentialAuthority,
 } from "./authority-cache";
-import type { DbOwnerStatement } from "../db-owner-protocol";
+import type { DbOwnerStatement } from "../db/owner/protocol";
 
 const statement: DbOwnerStatement = { sql: "SELECT role FROM users WHERE id=?", params: ["fixture"], result: "get" };
 

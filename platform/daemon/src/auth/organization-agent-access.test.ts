@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { closeDbAccessor, initDbAccessor } from "../db-accessor";
-import { registerOrganizationRoutes } from "../routes/organization-routes";
+import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { registerOrganizationRoutes } from "../http/routes/organization-routes";
 import { parseAuthConfig } from "./config";
 import { createIdentityMiddleware } from "./identity-middleware";
 import { ensureSetupToken, organizationQuery, organizationWrite, statement } from "./organization-store";
@@ -94,7 +94,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-	await (await import("../db-owner-runtime")).closeDbOwner();
+	await (await import("../db/owner/runtime")).closeDbOwner();
 	await closeDbAccessor();
 	rmSync(dir, { recursive: true, force: true });
 	if (initialSignetPath === undefined) delete process.env.SIGNET_PATH;

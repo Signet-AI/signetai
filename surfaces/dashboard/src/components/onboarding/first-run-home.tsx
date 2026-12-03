@@ -1,6 +1,6 @@
 import { attempt } from "@signet/core/attempt";
 import { useState } from "react";
-import type { OperatorSettings } from "../../../../../platform/daemon/src/operator-settings-contract";
+import type { OperatorSettings } from "../../../../../platform/daemon/src/runtime/operator/settings-contract";
 import type { OrganizationGroup, OrganizationSettings } from "@/lib/organization";
 import { useWhoami, type Whoami } from "@/lib/session";
 import type { SetupChecklistModel } from "@/lib/setup-checklist";

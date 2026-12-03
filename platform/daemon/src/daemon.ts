@@ -1,17 +1,17 @@
 #!/usr/bin/env node
-import { workspaceLayoutStartup } from "./workspace-layout-startup";
+import { workspaceLayoutStartup } from "./workspace/layout-startup";
 import { localAllReadScope } from "@signet/core";
-import { stopProjectionWorkers } from "./projection-worker-client";
-import { stopContentCompute } from "./content-compute-client";
-import { abortHookUploadWork, purgeExpiredHookUploads } from "./hook-transcript-uploads";
+import { stopProjectionWorkers } from "./embeddings/vectors/projection-worker-client";
+import { stopContentCompute } from "./transcripts/content/client";
+import { abortHookUploadWork, purgeExpiredHookUploads } from "./transcripts/capture/hook-uploads";
 import type { Server } from "node:net";
 import { stopAuthObservations } from "./auth/observations";
 import { SYSTEM_AUTHOR } from "./auth/audit-owner";
-import { startClassificationRecovery } from "./classifications";
-import { requestMemoryHead } from "./memory-head";
-import { stopPiAgentWorkers } from "./pipeline/pi-agent-client";
+import { startClassificationRecovery } from "./memory/classifications/classifications";
+import { requestMemoryHead } from "./dreaming/head/head";
+import { stopPiAgentWorkers } from "./inference/providers/pi-agent-client";
 
-import "./bun-socket-polyfill";
+import "./http/server/bun-socket-polyfill";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { opendir, readFile as readFileAsync, stat as statAsync, unlink as unlinkAsync } from "node:fs/promises";
@@ -44,16 +44,16 @@ import {
 } from "@signet/core";
 import { watch } from "chokidar";
 import { Hono } from "hono";
-import { resolveDaemonAgentId } from "./agent-id";
-import { yieldEvery } from "./async-yield";
+import { resolveDaemonAgentId } from "./agents/identity/agent-id";
+import { yieldEvery } from "./runtime/concurrency/async-yield";
 import { createAuthMiddleware, createToken, requirePermission } from "./auth";
 import {
 	pauseOrganizationRuntime,
 	startOrganizationRuntime,
 	stopOrganizationRuntime,
 } from "./auth/organization-runtime";
-import { bindWithRetry } from "./bind-with-retry";
-import { internalSelfHost, planDaemonListen } from "./listen-plan";
+import { bindWithRetry } from "./http/server/bind-with-retry";
+import { internalSelfHost, planDaemonListen } from "./http/server/listen-plan";
 import {
 	migrateConfig,
 	migrateEmbeddingBaseUrl,
@@ -62,22 +62,22 @@ import {
 	migrateRetiredExtractionWriterConfig,
 	migrateRetiredMemoryPipelineRoutingV9,
 	migrateSessionSynthesisRoute,
-} from "./config-migration";
-import { clearAllPresence, reconcileAcpDeliveries } from "./cross-agent";
-import { readRetainedMigrationVerifyStatus } from "./daemon-migration-startup";
-import { initializeOperatorRestart, reconcileSupervisedRestart } from "./operator-restart";
-import { resolveDaemonRestartMode } from "./daemon-restart";
+} from "./config/migration";
+import { clearAllPresence, reconcileAcpDeliveries } from "./agents/cross-agent/messages";
+import { readRetainedMigrationVerifyStatus } from "./db/integrity/migration-startup";
+import { initializeOperatorRestart, reconcileSupervisedRestart } from "./runtime/operator/restart";
+import { resolveDaemonRestartMode } from "./runtime/shutdown/restart";
 import {
 	closeDbOwnerDuringShutdown,
 	createShutdownRequestGate,
 	forceExitDuringShutdownFlush,
 	runShutdownCleanup,
-} from "./daemon-shutdown";
+} from "./runtime/shutdown/shutdown";
 import {
 	getDatabaseIntegrityStatus,
 	publishDatabaseIntegrityStatus,
 	resetGlobalIntegrityLatch,
-} from "./database-integrity";
+} from "./db/integrity/integrity";
 import {
 	closeDbAccessor,
 	DatabaseIntegrityCorruptError,
@@ -91,14 +91,14 @@ import {
 	resolveSqliteRuntimeConfig,
 	setDatabaseIntegrityWritesBlocked,
 	VEC_EMBEDDING_POST_READY_BUDGET_MS,
-} from "./db-accessor";
+} from "./db/owner/accessor";
 import {
 	createDbOwnerClient,
 	DB_OWNER_SURVIVABLE_CODES,
 	type DbOwnerClient,
 	type DbOwnerClientOptions,
 	DbOwnerError,
-} from "./db-owner-client";
+} from "./db/owner/client";
 import {
 	closeRegisteredDbOwnerMaintenance,
 	createDbOwnerMaintenance,
@@ -109,7 +109,7 @@ import {
 	ownerTransaction,
 	registerDbOwnerMaintenance,
 	ownerHasPendingVecBackfill,
-} from "./db-owner-maintenance";
+} from "./db/maintenance/maintenance";
 import {
 	closeDbOwner,
 	dbOwnerBatch,
@@ -117,64 +117,64 @@ import {
 	dbOwnerTransaction,
 	getDbOwnerForAccessor,
 	ownerStatement,
-} from "./db-owner-runtime";
-import { ownerReadOne } from "./db-owner-sql";
-import { startVacuumConversionWorker, type VacuumConversionHandle } from "./db-vacuum-worker";
+} from "./db/owner/runtime";
+import { ownerReadOne } from "./db/owner/sql";
+import { startVacuumConversionWorker, type VacuumConversionHandle } from "./db/maintenance/vacuum-worker";
 import {
 	createDeferredRuntimeGate,
 	createDeferredRuntimeScheduler,
 	releaseDeferredRuntimeGateIfSafe,
-} from "./deferred-runtime-gate";
-import type { QueuePressureSnapshot } from "./diagnostics-queue";
-import { importDocument } from "./document-import-service";
-import { startDeferredRuntimeAfterDreaming } from "./dreaming-startup";
-import { fetchEmbedding } from "./embedding-fetch";
-import { type EmbeddingIndexMigrationHandle, startEmbeddingIndexMigration } from "./embedding-index-migration";
+} from "./runtime/startup/deferred-runtime-gate";
+import type { QueuePressureSnapshot } from "./telemetry/diagnostics/queue";
+import { importDocument } from "./sources/imports/document-import-service";
+import { startDeferredRuntimeAfterDreaming } from "./dreaming/passes/startup";
+import { fetchEmbedding } from "./inference/embeddings/fetch";
+import { type EmbeddingIndexMigrationHandle, startEmbeddingIndexMigration } from "./embeddings/index/migration";
 import {
 	type VectorProjectionMaintenanceHandle,
 	startVectorProjectionMaintenance,
-} from "./vector-projection-maintenance";
+} from "./embeddings/vectors/projection-maintenance";
 import {
 	type EmbeddingIndexStateRow,
 	parseEmbeddingIndexStateRow,
 	resolveActiveEmbeddingConfigFromState,
-} from "./embedding-index-state";
-import { type EmbeddingTrackerHandle, startEmbeddingTracker } from "./embedding-tracker";
-import { initFeatureFlags } from "./feature-flags";
-import { writeFileIfChangedAsync } from "./file-sync";
-import { completeFtsStartupRecovery } from "./fts-startup-recovery";
-import { stopHarnessHealth } from "./harness-health";
+} from "./embeddings/index/state";
+import { type EmbeddingTrackerHandle, startEmbeddingTracker } from "./embeddings/index/tracker";
+import { initFeatureFlags } from "./config/feature-flags";
+import { writeFileIfChangedAsync } from "./sources/providers/filesystem/file-sync";
+import { completeFtsStartupRecovery } from "./db/integrity/fts-startup-recovery";
+import { stopHarnessHealth } from "./harness/health/health";
 import {
 	getSynthesisWorker as getSynthesisRenderWorker,
 	setSynthesisWorker as setSynthesisRenderWorker,
 	sweepStaleSessions,
-} from "./hooks";
-import { closeSignetHttpServer, createSignetHttpServer } from "./http-server";
+} from "./http/hooks/hooks";
+import { closeSignetHttpServer, createSignetHttpServer } from "./http/server/server";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
 import { blockOrganizationWithoutTeamMode, setOrganizationRequiresTeam } from "./auth/organization-mode-guard";
 import { organizationRequiresTeamMode } from "./auth/organization-store";
-import { resumeConversionAfterBoot } from "./workspace-conversion";
+import { resumeConversionAfterBoot } from "./workspace/conversion";
 import { attemptAsync } from "@signet/core";
-import { bindLocalEndpoint, unavailableLocalEndpoint } from "./local-endpoint";
-import { loadRemoteHostFeatures } from "./operator-settings";
-import { registerOrganizationModeApplier } from "./organization-mode-transition";
-import { cancelRemoteAccess } from "./remote-access";
-import { syncAgentWorkspaces } from "./identity-sync";
-import { DbOwnedImportAdmissionLedger } from "./import-admission-ledger";
-import { admitImport } from "./import-inbox";
+import { bindLocalEndpoint, unavailableLocalEndpoint } from "./http/server/local-endpoint";
+import { loadRemoteHostFeatures } from "./runtime/operator/settings";
+import { registerOrganizationModeApplier } from "./auth/organization-mode-transition";
+import { cancelRemoteAccess } from "./http/server/remote-access";
+import { syncAgentWorkspaces } from "./harness/identity/sync";
+import { DbOwnedImportAdmissionLedger } from "./sources/imports/admission-ledger";
+import { admitImport } from "./sources/imports/inbox";
 import {
 	MIGRATION_VERIFY_FAILED_STATUS,
 	MIGRATION_VERIFY_PARKED_STATUS,
 	nextIncrementalIntegrityRetryDelay,
 	readMigrationVerifyCheckpoint,
 	runIncrementalDatabaseIntegrityCheck,
-} from "./incremental-database-integrity";
+} from "./db/integrity/incremental";
 import {
 	getOrCreateInferenceRouter,
 	type InferenceStatusSummary,
 	isInferenceRouterConfigPath,
-} from "./inference-router.js";
-import { fetchInternal } from "./internal-fetch";
+} from "./inference/router/router.js";
+import { fetchInternal } from "./http/server/internal-fetch";
 import {
 	classifyPreviousDaemonExit,
 	type DaemonLifecycle,
@@ -182,31 +182,35 @@ import {
 	readDaemonLifecycle,
 	terminalLifecycleFields,
 	writeDaemonLifecycle,
-} from "./lifecycle";
-import { closeInferenceProviderResolver, initInferenceProviderResolver } from "./llm";
-import { logger } from "./logger";
-import { type ManualInboxAdmission, type ManualInboxWorkerHandle, startManualInboxWorker } from "./manual-inbox-worker";
-import { mountMcpRoute } from "./mcp";
+} from "./runtime/service/lifecycle";
+import { closeInferenceProviderResolver, initInferenceProviderResolver } from "./inference/router/llm";
+import { logger } from "./runtime/logging/logger";
+import {
+	type ManualInboxAdmission,
+	type ManualInboxWorkerHandle,
+	startManualInboxWorker,
+} from "./sources/imports/manual-inbox-worker";
+import { mountMcpRoute } from "./http/mcp";
 import {
 	graphWriteCaps,
 	loadMemoryConfig,
 	type ResolvedMemoryConfig,
 	readRuntimeConfig,
 	retiredDreamingIdentityFiles,
-} from "./memory-config";
-import { registerGlobalMiddleware } from "./middleware";
+} from "./config/memory-config";
+import { registerGlobalMiddleware } from "./http/server/middleware";
 import {
 	createMigrationVerifySetupRetry,
 	migrationVerifyCheckpointKey,
 	runMigrationIntegrityVerifyGate,
-} from "./migration-integrity-verify";
+} from "./db/integrity/migration-verify";
 import {
 	configuredNativeMemorySources,
 	type NativeMemoryBridgeHandle,
 	resolveEmbeddingBridgeOptions,
 	startNativeMemoryBridge,
-} from "./native-memory-sources";
-import { materializeEmbeddedWasmAssets, resolveEmbeddedWorkerPath } from "./native-runtime-assets";
+} from "./sources/providers/native-memory/provider";
+import { materializeEmbeddedWasmAssets, resolveEmbeddedWorkerPath } from "./runtime/update/native-runtime-assets";
 import {
 	DEFAULT_RETENTION,
 	ensureRetentionWorker,
@@ -214,30 +218,30 @@ import {
 	setDreamingWorker,
 	startPipeline,
 	stopPipeline,
-} from "./pipeline";
-import { recordDreamingPassTelemetry } from "./pipeline/dreaming";
-import { type DreamingWorkerHandle, startDreamingWorker } from "./pipeline/dreaming-worker";
-import { retireLegacyExtractionJobsAsync } from "./pipeline/extraction-fallback";
-import { invalidateTraversalCache } from "./pipeline/graph-traversal";
-import { stopModelRegistry } from "./pipeline/model-registry";
-import { configureLlmConcurrency } from "./pipeline/provider";
-import { type ReflectionWorkerHandle, startReflectionWorker } from "./pipeline/reflection-worker";
-import { startReconciler } from "./pipeline/skill-reconciler";
-import { mountProtectionRoutes } from "./protection.js";
+} from "./workers";
+import { recordDreamingPassTelemetry } from "./dreaming/passes/dreaming";
+import { type DreamingWorkerHandle, startDreamingWorker } from "./dreaming/passes/worker";
+import { retireLegacyExtractionJobsAsync } from "./ontology/extraction/fallback";
+import { invalidateTraversalCache } from "./recall/graph/traversal";
+import { stopModelRegistry } from "./inference/router/model-registry";
+import { configureLlmConcurrency } from "./inference/router/provider";
+import { type ReflectionWorkerHandle, startReflectionWorker } from "./workers/reflection";
+import { startReconciler } from "./workers/skills/reconciler";
+import { mountProtectionRoutes } from "./workspace/protection.js";
 import {
 	getResourceSnapshot,
 	logFdSnapshot,
 	startEventLoopMonitor,
 	startFdPollMonitor,
 	stopResourceMonitors,
-} from "./resource-monitor";
-import { buildResourceUtilizationTelemetry } from "./resource-telemetry";
-import { registerAuthRoutes } from "./routes/auth-routes.js";
-import { registerBoardRoutes } from "./routes/board-routes.js";
-import { mountChangelogRoutes } from "./routes/changelog.js";
-import { registerConnectorRoutes } from "./routes/connectors-routes.js";
-import { setupDashboardRoutes } from "./routes/dashboard.js";
-import { registerDatabaseDiagnosticsRoutes } from "./routes/database-diagnostics.js";
+} from "./telemetry/pressure/resource-monitor";
+import { buildResourceUtilizationTelemetry } from "./telemetry/pressure/resource-telemetry";
+import { registerAuthRoutes } from "./http/routes/auth-routes.js";
+import { registerBoardRoutes } from "./http/routes/board-routes.js";
+import { mountChangelogRoutes } from "./http/routes/changelog.js";
+import { registerConnectorRoutes } from "./http/routes/connectors-routes.js";
+import { setupDashboardRoutes } from "./http/routes/dashboard.js";
+import { registerDatabaseDiagnosticsRoutes } from "./http/routes/database-diagnostics.js";
 import {
 	ensureWorkspaceGitignore,
 	getGitStatus,
@@ -249,33 +253,33 @@ import {
 	setGitMigrationControl,
 	startGitSyncTimer,
 	stopGitSyncTimer,
-} from "./routes/git-sync.js";
-import { registerGraphiqRoutes } from "./routes/graphiq-routes.js";
-import { registerHarnessInstallRoutes, stopHarnessInstall } from "./routes/harness-install";
-import { mountHealthRoutes } from "./routes/health.js";
-import { registerHooksRoutes } from "./routes/hooks-routes.js";
-import { registerImportRoutes } from "./routes/import-routes.js";
-import { mountInferenceRoutes } from "./routes/inference.js";
-import { registerKnowledgeRoutes } from "./routes/knowledge-routes.js";
-import { mountMarketplaceReviewsRoutes } from "./routes/marketplace-reviews.js";
-import { registerMemoryRoutes } from "./routes/memory-routes.js";
-import { registerMiscRoutes } from "./routes/misc-routes.js";
-import { registerOntologyRoutes } from "./routes/ontology-routes.js";
-import { registerPipelineRoutes } from "./routes/pipeline-routes.js";
-import { registerPluginRoutes } from "./routes/plugins-routes.js";
-import { registerQueueDiagnosticsRoutes } from "./routes/queue-diagnostics.js";
-import { registerReflectionRoutes } from "./routes/reflection-routes.js";
-import { registerRepairRoutes } from "./routes/repair-routes.js";
-import { registerSecretRoutes } from "./routes/secrets-routes.js";
-import { registerSessionRoutes } from "./routes/session-routes.js";
-import { mountSkillAnalyticsRoutes } from "./routes/skill-analytics.js";
-import { mountSkillsRoutes, setFetchEmbedding } from "./routes/skills.js";
+} from "./http/routes/git-sync.js";
+import { registerGraphiqRoutes } from "./http/routes/graphiq-routes.js";
+import { registerHarnessInstallRoutes, stopHarnessInstall } from "./http/routes/harness-install";
+import { mountHealthRoutes } from "./http/routes/health.js";
+import { registerHooksRoutes } from "./http/routes/hooks-routes.js";
+import { registerImportRoutes } from "./http/routes/import-routes.js";
+import { mountInferenceRoutes } from "./http/routes/inference.js";
+import { registerKnowledgeRoutes } from "./http/routes/knowledge-routes.js";
+import { mountMarketplaceReviewsRoutes } from "./http/routes/marketplace-reviews.js";
+import { registerMemoryRoutes } from "./http/routes/memory-routes.js";
+import { registerMiscRoutes } from "./http/routes/misc-routes.js";
+import { registerOntologyRoutes } from "./http/routes/ontology-routes.js";
+import { registerPipelineRoutes } from "./http/routes/pipeline-routes.js";
+import { registerPluginRoutes } from "./http/routes/plugins-routes.js";
+import { registerQueueDiagnosticsRoutes } from "./http/routes/queue-diagnostics.js";
+import { registerReflectionRoutes } from "./http/routes/reflection-routes.js";
+import { registerRepairRoutes } from "./http/routes/repair-routes.js";
+import { registerSecretRoutes } from "./http/routes/secrets-routes.js";
+import { registerSessionRoutes } from "./http/routes/session-routes.js";
+import { mountSkillAnalyticsRoutes } from "./http/routes/skill-analytics.js";
+import { mountSkillsRoutes, setFetchEmbedding } from "./http/routes/skills.js";
 import {
 	cleanupSourceDeletionTombstones,
 	finalizeCancelledSourceIndexJob,
 	registerSourcesRoutes,
 	stopSourceIndexJobs,
-} from "./routes/sources-routes.js";
+} from "./http/routes/sources-routes.js";
 import {
 	AGENTS_DIR,
 	analyticsCollector,
@@ -307,18 +311,18 @@ import {
 	setTelemetryRef,
 	embeddingTrackerHandle as sharedEmbeddingTrackerHandle,
 	shuttingDown,
-} from "./routes/state.js";
-import { registerTelemetryRoutes } from "./routes/telemetry-routes.js";
-import { registerTranscriptImportRoutes } from "./routes/transcript-import-routes.js";
-import { checkEmbeddingProvider } from "./routes/utils.js";
+} from "./http/routes/state.js";
+import { registerTelemetryRoutes } from "./http/routes/telemetry-routes.js";
+import { registerTranscriptImportRoutes } from "./http/routes/transcript-import-routes.js";
+import { checkEmbeddingProvider } from "./http/routes/utils.js";
 import {
 	buildRuntimePressureEnvelope,
 	countActiveWorkers,
 	type PressureRecoveryOutcome,
 	setRuntimePressureEnvelope,
-} from "./runtime-pressure";
-import { flushPendingCheckpoints, initCheckpointFlush, pruneCheckpointsAsync } from "./session-checkpoints";
-import { createSessionClaimStore } from "./session-claims";
+} from "./telemetry/pressure/runtime-pressure";
+import { flushPendingCheckpoints, initCheckpointFlush, pruneCheckpointsAsync } from "./sessions/checkpoints";
+import { createSessionClaimStore } from "./sessions/claims";
 import {
 	releaseAllSessions,
 	restorePersistedSessionsAsync,
@@ -326,11 +330,11 @@ import {
 	setSessionEvictionHandler,
 	startSessionCleanup,
 	stopSessionCleanup,
-} from "./session-tracker";
-import { restoreTranscriptBypasses } from "./session-transcript-lifecycle";
-import { createTtlEvictionHandler } from "./session-ttl-finalizer";
-import { createSingleFlightRunner } from "./single-flight-runner";
-import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "./single-instance-lock";
+} from "./sessions/tracker";
+import { restoreTranscriptBypasses } from "./transcripts/store/lifecycle";
+import { createTtlEvictionHandler } from "./sessions/ttl-finalizer";
+import { createSingleFlightRunner } from "./runtime/concurrency/single-flight-runner";
+import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "./runtime/service/single-instance-lock";
 import {
 	beginSourceIndexJob,
 	clearSourceIndexInFlight,
@@ -343,17 +347,25 @@ import {
 	trackSourceIndexRun,
 	updateSourceIndexJobProgress,
 	waitForSourceIndexRuns,
-} from "./source-index-progress";
+} from "./sources/lifecycle/index-progress";
 import {
 	flushPendingSourceLifecycleTelemetry,
 	recordSourceConnected,
 	recordSourceIndexOperation,
 	sourceFailureClass,
 	trackSourceLifecycleWrite,
-} from "./source-lifecycle-telemetry";
-import { getStartupRecoveryCompletion, observeStartupRecoveryCompletion, runStartupRecovery } from "./startup-recovery";
-import { isReadyResponse } from "./synthesis-worker-protocol";
-import { getPressureRecoveryOutcome, getSystemPressure, reportStartupGrace } from "./system-pressure";
+} from "./telemetry/search/source-lifecycle";
+import {
+	getStartupRecoveryCompletion,
+	observeStartupRecoveryCompletion,
+	runStartupRecovery,
+} from "./db/integrity/startup-recovery";
+import { isReadyResponse } from "./workers/synthesis/protocol";
+import {
+	getPressureRecoveryOutcome,
+	getSystemPressure,
+	reportStartupGrace,
+} from "./telemetry/pressure/system-pressure";
 import {
 	createTelemetryCollector,
 	defaultTelemetryLogPath,
@@ -364,17 +376,20 @@ import {
 	type TelemetryCollector,
 	type TelemetryConfigSnapshot,
 	telemetryDisabledByEnv,
-} from "./telemetry";
-import { startTranscriptCaptureWorker, type TranscriptCaptureWorkerHandle } from "./transcript-capture-worker";
-import { stageTranscriptImport } from "./transcript-import-admission";
-import { nextTranscriptImportAgent } from "./transcript-import-commit";
-import { registerClassificationRoutes } from "./routes/classification-routes";
-import { createOwnerTranscriptImportStore } from "./transcript-import-store";
-import { startTranscriptImportWorker, type TranscriptImportWorkerHandle } from "./transcript-import-worker";
-import { startTranscriptRecoveryWorker, type TranscriptRecoveryWorkerHandle } from "./transcript-recovery-worker";
-import { initUpdateSystem, startUpdateTimer, stopUpdateTimer } from "./update-system";
-import { createAgentsWatcherIgnoreMatcher } from "./watcher-ignore";
-import { MigrationControlBoundary } from "./workspace-writer-barrier";
+} from "./telemetry/usage/telemetry";
+import { startTranscriptCaptureWorker, type TranscriptCaptureWorkerHandle } from "./transcripts/capture/worker";
+import { stageTranscriptImport } from "./transcripts/import/admission";
+import { nextTranscriptImportAgent } from "./transcripts/import/commit";
+import { registerClassificationRoutes } from "./http/routes/classification-routes";
+import { createOwnerTranscriptImportStore } from "./transcripts/import/store";
+import { startTranscriptImportWorker, type TranscriptImportWorkerHandle } from "./transcripts/import/worker";
+import {
+	startTranscriptRecoveryWorker,
+	type TranscriptRecoveryWorkerHandle,
+} from "./transcripts/recovery/transcript-recovery-worker";
+import { initUpdateSystem, startUpdateTimer, stopUpdateTimer } from "./runtime/update/system";
+import { createAgentsWatcherIgnoreMatcher } from "./sources/providers/filesystem/watcher-ignore";
+import { MigrationControlBoundary } from "./db/maintenance/workspace-writer-barrier";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -2074,7 +2089,7 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 			retentionConfig,
 		);
 		if (activeEmbeddingCfg.provider === "native" && activeEmbeddingCfg.warmNative !== false) {
-			const { configureNativeEmbeddingAssets } = await import("./native-embedding");
+			const { configureNativeEmbeddingAssets } = await import("./inference/embeddings/native");
 			configureNativeEmbeddingAssets({
 				embeddingWorkerPath: resolveEmbeddedWorkerPath("embedding-worker"),
 				wasmAssetDir: materializeEmbeddedWasmAssets(),
@@ -2268,11 +2283,11 @@ async function cleanup() {
 	}
 
 	try {
-		const { shutdownNativeProvider } = await import("./native-embedding");
+		const { shutdownNativeProvider } = await import("./inference/embeddings/native");
 		await shutdownNativeProvider();
 	} catch {}
 	try {
-		const { shutdownNativeReranker } = await import("./native-rerank");
+		const { shutdownNativeReranker } = await import("./inference/rerank/native");
 		await shutdownNativeReranker();
 	} catch {}
 

@@ -1,11 +1,11 @@
 import { withWritePrincipal } from "@signet/core";
-import { getDbAccessorPath, hasDbAccessor } from "../db-accessor";
-import { registerDbAccessorCloseParticipant } from "../db-accessor-lifecycle";
-import { DbOwnerAdmissionError, type DbOwnerClient } from "../db-owner-client";
-import type { AuthObservation } from "../db-owner-protocol";
-import { getDbOwner } from "../db-owner-runtime";
-import { withoutRequestOwnerProfile } from "../db-request-profile";
-import { logger } from "../logger";
+import { getDbAccessorPath, hasDbAccessor } from "../db/owner/accessor";
+import { registerDbAccessorCloseParticipant } from "../db/owner/accessor-lifecycle";
+import { DbOwnerAdmissionError, type DbOwnerClient } from "../db/owner/client";
+import type { AuthObservation } from "../db/owner/protocol";
+import { getDbOwner } from "../db/owner/runtime";
+import { withoutRequestOwnerProfile } from "../db/observability/request-profile";
+import { logger } from "../runtime/logging/logger";
 
 const pending = new Map<string, AuthObservation>();
 const observedAt = new Map<string, { at: string; previousAt: string | null | undefined }>();

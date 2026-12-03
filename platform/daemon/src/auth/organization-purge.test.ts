@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
-import { closeDbAccessor, initDbAccessor } from "../db-accessor";
-import { closeDbOwner } from "../db-owner-runtime";
-import { logger } from "../logger";
+import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbOwner } from "../db/owner/runtime";
+import { logger } from "../runtime/logging/logger";
 import { settleOffboardPurge } from "./organization-admin";
 import { organizationQuery, organizationWrite, statement } from "./organization-store";
 

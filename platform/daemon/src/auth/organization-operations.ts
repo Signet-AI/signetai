@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { localTransportIdentity } from "../local-endpoint";
-import { requireConversionSettled } from "../workspace-conversion-owner";
+import { localTransportIdentity } from "../http/server/local-endpoint";
+import { requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
-import type { DbOwnerStatement } from "../db-owner-protocol";
+import type { DbOwnerStatement } from "../db/owner/protocol";
 import { principalAccess, resolveReadAgent, resolveWriteAgent } from "./agent-access";
 import {
 	activeUser,

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { closeDbAccessor, initDbAccessor } from "../db-accessor";
+import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
 import { oidcCallback, oidcStart } from "./oidc";
 import {
 	claimOrganization,
@@ -25,7 +25,7 @@ beforeEach(async () => {
 	});
 });
 afterEach(async () => {
-	await (await import("../db-owner-runtime")).closeDbOwner();
+	await (await import("../db/owner/runtime")).closeDbOwner();
 	Bun.gc(true);
 	await closeDbAccessor();
 	rmSync(dir, { recursive: true, force: true });

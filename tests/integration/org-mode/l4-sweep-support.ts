@@ -121,7 +121,9 @@ export class WriteSweep {
 					"pipelineV2:\n    enabled: true\n    telemetry:\n      retentionDays: 1\n    hints:\n      enabled: false\n    semanticContradictionEnabled: false",
 				),
 		);
-		const { initDbAccessor, getDbAccessor, closeDbAccessor } = await import("../../../platform/daemon/src/db-accessor");
+		const { initDbAccessor, getDbAccessor, closeDbAccessor } = await import(
+			"../../../platform/daemon/src/db/owner/accessor"
+		);
 		initDbAccessor(join(this.daemon.workspace, "data/signet.db"), { agentsDir: this.daemon.workspace });
 		try {
 			await getDbAccessor().withWriteTxAsync((db) => {

@@ -1,5 +1,5 @@
 import { type FormEvent, type ReactNode, useCallback, useState } from "react";
-import type { OperatorSettings } from "../../../../../platform/daemon/src/operator-settings-contract";
+import type { OperatorSettings } from "../../../../../platform/daemon/src/runtime/operator/settings-contract";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Input, NativeSelect } from "@/components/ui/field";

@@ -105,7 +105,7 @@ export function registerVectorCommands(program: Command, deps: VectorDeps): void
 				)
 					return;
 				const { acquireSingleInstanceLock, releaseSingleInstanceLock } = await import(
-					"../../../../platform/daemon/src/single-instance-lock"
+					"../../../../platform/daemon/src/runtime/service/single-instance-lock"
 				);
 				const lock = acquireSingleInstanceLock(join(layout.runtime, "daemon.lock"));
 				if (!lock) throw new Error("The workspace lock is owned or unavailable; vector migration refused");

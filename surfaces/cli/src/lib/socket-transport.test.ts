@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveDefaultBasePath } from "@signet/core";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
-import { bindLocalEndpoint } from "../../../../platform/daemon/src/local-endpoint";
+import { bindLocalEndpoint } from "../../../../platform/daemon/src/http/server/local-endpoint";
 import { createDaemonClient } from "./daemon";
 import { cliTarget, registerOrganizationTarget } from "./organization-target";
 import { createCliNodeTransport } from "./socket-transport";

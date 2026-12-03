@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import type {
 	OperatorSettings,
 	OperatorSettingsInput,
-} from "../../../../../../platform/daemon/src/operator-settings-contract";
+} from "../../../../../../platform/daemon/src/runtime/operator/settings-contract";
 import { HomeSourceRow } from "@/components/home/sources";
 import { agentDisplayName } from "@/components/organization/controls";
 import { GroupLabel, SettingRow, SettingSelect, SettingsGroup } from "@/components/settings/controls";

@@ -1,0 +1,86 @@
+import { stat } from "node:fs/promises";
+import { attemptAsync } from "@signet/core";
+import type { TranscriptSkillScan } from "../content/compute";
+import { computeContent } from "../content/client";
+import { logger } from "../../runtime/logging/logger.js";
+import { recordSkillInvocation } from "./skill-invocations";
+
+export const MAX_TRANSCRIPT_SCAN_BYTES = 50 * 1024 * 1024;
+
+export async function recordSkillsFromTranscript(args: {
+	readonly transcriptPath: string;
+	readonly harness: string;
+	readonly agentId: string;
+	readonly origin?: string;
+	readonly expectedSessionId?: string;
+}): Promise<void> {
+	if (args.transcriptPath.trim().length === 0) return;
+
+	const expectedBytes = (await attemptAsync(() => stat(args.transcriptPath)))?.size ?? null;
+	let scan: TranscriptSkillScan;
+	try {
+		scan = await computeContent({
+			op: "skills",
+			path: args.transcriptPath,
+			maxBytes: MAX_TRANSCRIPT_SCAN_BYTES,
+			expectedBytes,
+		});
+	} catch (err) {
+		logger.warn("skills", "Transcript skill scan failed (non-fatal)", err instanceof Error ? err : undefined);
+		return;
+	}
+	if (scan.status === "skipped") {
+		if (scan.reason === "not_file")
+			logger.debug("skills", "Transcript scan skipped for non-file path", { path: args.transcriptPath });
+		else
+			logger.warn("skills", "Transcript scan skipped for oversized file", {
+				path: args.transcriptPath,
+				size: scan.size,
+				maxSize: MAX_TRANSCRIPT_SCAN_BYTES,
+			});
+		return;
+	}
+	if (scan.status === "unreadable") {
+		logger.debug("skills", "Transcript read failed (non-fatal)", { path: args.transcriptPath, error: scan.error });
+		return;
+	}
+	if (scan.status === "failed") {
+		logger.warn("skills", "Transcript skill scan failed (non-fatal)", new Error(scan.error));
+		return;
+	}
+	try {
+		const { records, skipped } = scan;
+		const origin = args.origin ?? "scan";
+
+		let skippedSessionMismatch = 0;
+		for (const rec of records) {
+			if (args.expectedSessionId && rec.sessionId !== args.expectedSessionId) {
+				skippedSessionMismatch++;
+				continue;
+			}
+			recordSkillInvocation({
+				skillName: rec.skillName,
+				agentId: args.agentId,
+				source: "agent",
+				latencyMs: rec.latencyMs,
+				success: rec.success,
+				harness: args.harness,
+				sessionId: rec.sessionId || args.expectedSessionId,
+				toolUseId: rec.toolUseId,
+				cwd: rec.cwd,
+				args: rec.args,
+				origin,
+				createdAt: rec.createdAtMs > 0 ? new Date(rec.createdAtMs).toISOString() : undefined,
+			});
+		}
+
+		logger.debug("skills", "Transcript skill scan complete", {
+			path: args.transcriptPath,
+			records: records.length - skippedSessionMismatch,
+			skipped,
+			skippedSessionMismatch,
+		});
+	} catch (err) {
+		logger.warn("skills", "Transcript skill scan failed (non-fatal)", err instanceof Error ? err : undefined);
+	}
+}

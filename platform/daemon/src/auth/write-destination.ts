@@ -1,7 +1,7 @@
 import { attempt, type CompartmentWriteScope } from "@signet/core";
-import type { LogSubject } from "../log-subject";
+import type { LogSubject } from "../runtime/logging/subject";
 import { IdentityError } from "./organization-store";
-import { classificationRequest } from "../classifications";
+import { classificationRequest } from "../memory/classifications/classifications";
 
 export async function admitWriteDestination(
 	agentId: string,

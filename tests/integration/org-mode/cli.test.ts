@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, writeFile, rm, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { OrgDaemon, repo } from "./daemon";
-import { canonicalTranscriptPath } from "../../../platform/daemon/src/transcript-jsonl";
+import { canonicalTranscriptPath } from "../../../platform/daemon/src/transcripts/store/jsonl";
 import { Fixture, device, connector, captureThread } from "./fixture";
 import { browser, record, request, success, text } from "./http";
 

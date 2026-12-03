@@ -1,7 +1,12 @@
-import { audienceSubjectFromPrincipal, readScopeSql, resolveReadScope, type ReadScope } from "../read-scope";
-import { prepareTypedStatement, type WriteDb } from "../db-accessor";
-import { dbOwnerOrganizationPurge, dbOwnerTranscriptOperation, getDbOwner } from "../db-owner-runtime";
-import type { TranscriptDeleteResult } from "../session-transcript-lifecycle";
+import {
+	audienceSubjectFromPrincipal,
+	readScopeSql,
+	resolveReadScope,
+	type ReadScope,
+} from "../recall/scope/read-scope";
+import { prepareTypedStatement, type WriteDb } from "../db/owner/accessor";
+import { dbOwnerOrganizationPurge, dbOwnerTranscriptOperation, getDbOwner } from "../db/owner/runtime";
+import type { TranscriptDeleteResult } from "../transcripts/store/lifecycle";
 import {
 	derivedPurgeOutcome,
 	purgeArtifactRecordInTx,
@@ -9,11 +14,11 @@ import {
 	purgeMemoryEmbeddingsInTx,
 	purgeMemoryInTx,
 	purgeSummaryRecordInTx,
-} from "../source-purge-tx";
+} from "../sources/lifecycle/purge-tx";
 import { auditAuthoredWriteInTx, type WriteAuthor } from "./audit-owner";
 import { auditStatement, organizationQuery, organizationWrite, statement } from "./organization-store";
-import { markDerivedMemoriesStaleForSourceInTx } from "../derived-memory-provenance";
-import { enqueueDreamingAttentionInTx } from "../pipeline/dreaming-attention";
+import { markDerivedMemoriesStaleForSourceInTx } from "../memory/derived-memory-provenance";
+import { enqueueDreamingAttentionInTx } from "../dreaming/passes/attention";
 import type { Principal } from "./principal";
 
 export interface PurgeBatchResult {

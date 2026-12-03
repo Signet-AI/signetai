@@ -50,7 +50,7 @@ error → syncing → idle      (next sync succeeds)
 ```
 
 The `status` field is updated via `updateConnectorStatus()` in
-`platform/daemon/src/connectors/registry.ts`.
+`platform/daemon/src/sources/providers/filesystem/connector-registry.ts`.
 
 
 ## Connector Lifecycle

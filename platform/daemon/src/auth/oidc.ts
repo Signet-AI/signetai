@@ -1,9 +1,9 @@
 import { suggestUsername } from "@signet/core";
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { requireConversionSettled } from "../workspace-conversion-owner";
+import { requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
-import type { DbOwnerStatement } from "../db-owner-protocol";
-import { getSecret } from "../secrets";
+import type { DbOwnerStatement } from "../db/owner/protocol";
+import { getSecret } from "../secrets/secrets";
 import { readInvite } from "./organization-operations";
 import {
 	auditStatement,

@@ -1,13 +1,13 @@
 import { attemptAsync, inFlightClassificationSql, USERNAME_PATTERN, USERNAME_RULE } from "@signet/core";
-import { logger } from "../logger";
+import { logger } from "../runtime/logging/logger";
 import { recordAuthObservation } from "./observations";
 import { publishSetupToken, removeSetupToken } from "./setup-token-file";
 import { createHash, pbkdf2, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { requestOrganizationUpgradeContinuation } from "../organization-upgrade";
-import type { DbOwnerStatement } from "../db-owner-protocol";
-import { prepareTypedStatement, type ReadDb } from "../db-accessor";
-import { dbOwnerQuery, dbOwnerTransaction, ownerStatement } from "../db-owner-runtime";
+import { requestOrganizationUpgradeContinuation } from "../workspace/organization-upgrade";
+import type { DbOwnerStatement } from "../db/owner/protocol";
+import { prepareTypedStatement, type ReadDb } from "../db/owner/accessor";
+import { dbOwnerQuery, dbOwnerTransaction, ownerStatement } from "../db/owner/runtime";
 import { type AgentRecord, bindPrincipalAccess, principalAccess } from "./agent-access";
 import type { Principal } from "./principal";
 import { rolePermissions } from "./principal";
@@ -814,7 +814,7 @@ async function rotateSession(
 export async function connectorErrorHistory(
 	input: import("./audit-owner").ConnectorErrorRequest,
 ): Promise<readonly { at: string; status: number; reason: string }[]> {
-	const { getDbOwner } = await import("../db-owner-runtime");
+	const { getDbOwner } = await import("../db/owner/runtime");
 	return (await getDbOwner()).submit<readonly { at: string; status: number; reason: string }[]>(
 		{ kind: "connector_errors", input },
 		{ operation: "organization.connector-errors", lane: "write", deadlineMs: 10_000, estimatedWorkUnits: 10 },

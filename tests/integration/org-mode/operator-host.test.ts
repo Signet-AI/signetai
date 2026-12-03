@@ -5,7 +5,7 @@ import { setMode } from "./conversion-support";
 import { OrgDaemon } from "./daemon";
 import { Fixture, device } from "./fixture";
 import { record, request, success, text, until } from "./http";
-import effects from "../../../platform/daemon/src/route-effects.json";
+import effects from "../../../platform/daemon/src/http/routes/route-effects.json";
 
 test("organization admin sessions cannot execute host commands or inspect execution jobs", async () => {
 	const daemon = await OrgDaemon.create();

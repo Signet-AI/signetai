@@ -18,13 +18,13 @@ mock.module("../../platform/core/dist/index", () => ({
 		return result;
 	},
 }));
-const { txIngestEnvelope } = await import("../../platform/daemon/src/transactions");
-const { WriteProject } = await import("../../platform/daemon/src/write-project");
-const { writeSessionTranscriptRow } = await import("../../platform/daemon/src/session-transcripts");
+const { txIngestEnvelope } = await import("../../platform/daemon/src/memory/transactions");
+const { WriteProject } = await import("../../platform/daemon/src/memory/write-project");
+const { writeSessionTranscriptRow } = await import("../../platform/daemon/src/transcripts/store/session-transcripts");
 const root = await mkdtemp(join(tmpdir(), "signet-bench-benchmark-"));
 process.env.SIGNET_PATH = root;
 process.env.SIGNET_WORKSPACE = root;
-const { initDbAccessor, getDbAccessor, closeDbAccessor } = await import("../../platform/daemon/src/db-accessor");
+const { initDbAccessor, getDbAccessor, closeDbAccessor } = await import("../../platform/daemon/src/db/owner/accessor");
 initDbAccessor(join(root, "signet.db"), { agentsDir: root });
 const accessor = getDbAccessor();
 await accessor.withWriteTxAsync((db) =>

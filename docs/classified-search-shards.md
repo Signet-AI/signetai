@@ -2,8 +2,8 @@
 
 Owner: `platform/core/src/compartment-shards.ts`; schema installation:
 `platform/core/src/migrations/177-classifications.ts`; atomic transitions:
-`platform/daemon/src/classification-owner.ts`; vector rebuilds:
-`platform/daemon/src/embedding-projection-owner.ts`.
+`platform/daemon/src/memory/classifications/owner.ts`; vector rebuilds:
+`platform/daemon/src/embeddings/vectors/projection-owner.ts`.
 
 A SQL visibility condition on a shared FTS index does not isolate BM25 scores:
 hidden documents still change corpus statistics. A join after a shared vec0 KNN
@@ -27,13 +27,13 @@ row as missing forever and turns the backfill into an endless corpus scan.
 Whether the vector admission projection is ready decides whether recall is
 hybrid or keyword-only for every reader. Its readiness is instance maintenance:
 the owner builds or repairs it at boot and from the periodic pass in
-`platform/daemon/src/vector-projection-maintenance.ts`. A classification fence
+`platform/daemon/src/embeddings/vectors/projection-maintenance.ts`. A classification fence
 never builds, resets, or steps a projection that is not ready; it reports
 `waiting-vector-projection` and waits. If an audience-restricted action could
 build it, an outsider would see their recall switch from keyword to hybrid at
 the moment of a classification they cannot read.
 
-`platform/daemon/src/read-scope.ts` hides matching content immediately while an
+`platform/daemon/src/recall/scope/read-scope.ts` hides matching content immediately while an
 apply job is pending or running. Until its batches move those rows, the base
 index can still include their BM25 corpus statistics and vec0 top-k candidates.
 This temporary ranking-statistics window closes when the job completes; the
@@ -128,7 +128,7 @@ and key ids are reused once the highest key is gone. Removing keys outside
 `purgeFtsAgentPartitionsInTx` (owned by `platform/core/src/compartment-shards.ts`)
 leaves that table behind, and the next partition that gets the reused id fails
 every keyword write with `table ... already exists`. Agent purge
-(`platform/daemon/src/agent-removal.ts`) therefore leaves `fts_shard_keys` out
+(`platform/daemon/src/agents/identity/removal.ts`) therefore leaves `fts_shard_keys` out
 of its generic `agent_id` sweep and drops the agent's partitions through the
 owner.
 

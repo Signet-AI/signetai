@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bindLocalEndpoint, localTransportIdentity } from "../local-endpoint";
+import { bindLocalEndpoint, localTransportIdentity } from "../http/server/local-endpoint";
 import { resetSoloPassword } from "./organization-operations";
 import { IdentityError } from "./organization-store";
 import { localPrincipal } from "./principal";

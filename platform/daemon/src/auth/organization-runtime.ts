@@ -2,11 +2,11 @@ import {
 	startOrganizationUpgradeRuntime,
 	pauseOrganizationUpgradeRuntime,
 	stopOrganizationUpgradeRuntime,
-} from "../organization-upgrade";
+} from "../workspace/organization-upgrade";
 import { setupTokenPath } from "./setup-token-file";
-import type { DbOwnerStatement } from "../db-owner-protocol";
-import { dbOwnerQuery, dbOwnerTransaction } from "../db-owner-runtime";
-import { logger } from "../logger";
+import type { DbOwnerStatement } from "../db/owner/protocol";
+import { dbOwnerQuery, dbOwnerTransaction } from "../db/owner/runtime";
+import { logger } from "../runtime/logging/logger";
 import { auditStatement, ensureSetupToken, organizationWrite, readOrganization, statement } from "./organization-store";
 import type { Principal } from "./principal";
 

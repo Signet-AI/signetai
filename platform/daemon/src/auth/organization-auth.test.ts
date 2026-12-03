@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { authCookieNames } from "@signet/core/auth-cookies";
 import { Hono } from "hono";
-import { closeDbAccessor, initDbAccessor } from "../db-accessor";
+import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
 import { parseAuthConfig } from "./config";
 import { authCookieSuffix } from "./cookies";
 import { createIdentityMiddleware } from "./identity-middleware";
@@ -17,7 +17,7 @@ import {
 	statement,
 } from "./organization-store";
 import { generateSecret } from "./tokens";
-import { WriteProject } from "../write-project";
+import { WriteProject } from "../memory/write-project";
 
 let dir = "";
 let app: Hono;
@@ -46,15 +46,15 @@ beforeEach(async () => {
 	app.post("/private", (c) => c.json({ ok: true }));
 });
 afterEach(async () => {
-	await (await import("../db-owner-runtime")).closeDbOwner();
+	await (await import("../db/owner/runtime")).closeDbOwner();
 	await closeDbAccessor();
 	rmSync(dir, { recursive: true, force: true });
 });
 
 describe("organization credential boundary", () => {
 	test("A16 hook uploads deny classified sessions before staging", async () => {
-		const { registerHookUploadRoutes, hookUploadErrorResponse } = await import("../routes/hook-upload-routes");
-		const { createHookUpload } = await import("../hook-transcript-uploads");
+		const { registerHookUploadRoutes, hookUploadErrorResponse } = await import("../http/routes/hook-upload-routes");
+		const { createHookUpload } = await import("../transcripts/capture/hook-uploads");
 		registerHookUploadRoutes(app);
 		const agentId = `personal-${userId.slice(4)}`;
 		const input = { sessionKey: "classified-upload", harness: "codex", totalBytes: 1, sha256: "a".repeat(64) };
@@ -232,7 +232,7 @@ describe("organization credential boundary", () => {
 		).toEqual({ author_user_id: null, compartment_id: expect.any(Number) });
 	});
 	test("A16 classified session denies outsiders and audience retries dedupe", async () => {
-		const { registerMemoryRoutes } = await import("../routes/memory-routes");
+		const { registerMemoryRoutes } = await import("../http/routes/memory-routes");
 		let embeddingCalls = 0;
 		registerMemoryRoutes(app, {
 			fetchEmbedding: async () => {
@@ -295,7 +295,7 @@ describe("organization credential boundary", () => {
 		expect(await organizationQuery(statement("SELECT count(*) n FROM memories", [], "get"))).toEqual({ n: 1 });
 	});
 	test("A14 hidden hash duplicates write fresh rows and an author's idempotent retry returns its write", async () => {
-		const { registerMemoryRoutes } = await import("../routes/memory-routes");
+		const { registerMemoryRoutes } = await import("../http/routes/memory-routes");
 		registerMemoryRoutes(app, { fetchEmbedding: async () => null });
 		const agentId = `personal-${userId.slice(4)}`;
 		for (const idempotencyKey of [undefined, "hidden-write-key"]) {
@@ -362,7 +362,7 @@ describe("organization credential boundary", () => {
 				[userId],
 			),
 		]);
-		const { createAgentMessageAsync } = await import("../cross-agent");
+		const { createAgentMessageAsync } = await import("../agents/cross-agent/messages");
 		const message = await createAgentMessageAsync({
 			fromAgentId: "default",
 			fromSessionKey: "classified-sender",
@@ -377,7 +377,7 @@ describe("organization credential boundary", () => {
 		).toEqual({ compartment_id: expect.any(Number), author_user_id: userId });
 	});
 	test("R2 attribution does not manufacture organization jobs", async () => {
-		const { createAgentMessageAsync } = await import("../cross-agent");
+		const { createAgentMessageAsync } = await import("../agents/cross-agent/messages");
 		await createAgentMessageAsync({
 			fromAgentId: "default",
 			toAgentId: "default",
@@ -393,7 +393,7 @@ describe("organization credential boundary", () => {
 
 	test("R16 workspace native notes require an administrator", async () => {
 		await organizationWrite([statement("UPDATE users SET role='member' WHERE id=?", [userId])]);
-		const { registerMemoryRoutes } = await import("../routes/memory-routes");
+		const { registerMemoryRoutes } = await import("../http/routes/memory-routes");
 		registerMemoryRoutes(app);
 		const response = await app.request("/api/memory/codex-native-note", {
 			method: "POST",
@@ -404,7 +404,7 @@ describe("organization credential boundary", () => {
 	});
 
 	test("R2 reflection answers resolve the personal agent and principal author", async () => {
-		const { registerReflectionRoutes } = await import("../routes/reflection-routes");
+		const { registerReflectionRoutes } = await import("../http/routes/reflection-routes");
 		registerReflectionRoutes(app, { agentsDir: dir });
 		const agentId = `personal-${userId.slice(4)}`;
 		await organizationWrite([
@@ -427,8 +427,8 @@ describe("organization credential boundary", () => {
 		).toEqual({ agent_id: agentId, author_user_id: userId });
 	});
 	test("R2 compaction summaries retain their explicit principal author", async () => {
-		const { commitCompactionSummary } = await import("../session-transcripts");
-		const { getDbAccessor } = await import("../db-accessor");
+		const { commitCompactionSummary } = await import("../transcripts/store/session-transcripts");
+		const { getDbAccessor } = await import("../db/owner/accessor");
 		const agentId = `personal-${userId.slice(4)}`;
 		expect(
 			await commitCompactionSummary(getDbAccessor(), {
@@ -490,7 +490,7 @@ describe("organization credential boundary", () => {
 	});
 
 	test("documents retain the resolved personal agent and principal author", async () => {
-		const { registerMemoryRoutes } = await import("../routes/memory-routes");
+		const { registerMemoryRoutes } = await import("../http/routes/memory-routes");
 		registerMemoryRoutes(app);
 		const response = await app.request("/api/documents", {
 			method: "POST",
@@ -515,7 +515,7 @@ describe("organization credential boundary", () => {
 		).toEqual({ actor_user_id: userId });
 	});
 	test("file import rejects a missing author before source registration", async () => {
-		const { importDocument } = await import("../document-import-service");
+		const { importDocument } = await import("../sources/imports/document-import-service");
 		const input = {
 			author: { userId, credential: "session:source" },
 			fileName: "missing.md",
@@ -528,7 +528,7 @@ describe("organization credential boundary", () => {
 		expect((await import("node:fs")).existsSync(join(dir, "sources.json"))).toBe(false);
 	});
 	test("file imports retain the explicit principal on their evidence artifacts", async () => {
-		const { importDocument } = await import("../document-import-service");
+		const { importDocument } = await import("../sources/imports/document-import-service");
 		const result = await importDocument({
 			fileName: "authored.txt",
 			bytes: new TextEncoder().encode("Authored file import evidence"),
@@ -568,7 +568,7 @@ describe("organization credential boundary", () => {
 	});
 
 	test("cross-agent message creation carries its principal through the DB owner", async () => {
-		const { createAgentMessageAsync } = await import("../cross-agent");
+		const { createAgentMessageAsync } = await import("../agents/cross-agent/messages");
 		const author = { userId, credential: "session:test" };
 		const message = await createAgentMessageAsync({
 			fromAgentId: "default",
@@ -587,8 +587,8 @@ describe("organization credential boundary", () => {
 		).toEqual(author);
 	});
 	test("Dreaming pass admission records the initiating principal without changing claim authorship", async () => {
-		const { createDreamingPass } = await import("../pipeline/dreaming");
-		const { getDbAccessor } = await import("../db-accessor");
+		const { createDreamingPass } = await import("../dreaming/passes/dreaming");
+		const { getDbAccessor } = await import("../db/owner/accessor");
 		const author = { userId, credential: "session:test" };
 		const passId = await createDreamingPass(
 			getDbAccessor(),
@@ -608,8 +608,8 @@ describe("organization credential boundary", () => {
 		).toEqual(author);
 	});
 	test("ontology proposal writes retain the explicit principal author", async () => {
-		const { createOntologyProposal } = await import("../ontology-proposals");
-		const { getDbAccessor } = await import("../db-accessor");
+		const { createOntologyProposal } = await import("../ontology/proposals/proposals");
+		const { getDbAccessor } = await import("../db/owner/accessor");
 		const proposal = await createOntologyProposal(getDbAccessor(), {
 			agentId: `personal-${userId.slice(4)}`,
 			operation: "create_entity",
@@ -624,7 +624,7 @@ describe("organization credential boundary", () => {
 		).toEqual({ author_user_id: userId });
 	});
 	test("board projections retain their principal author across projection retries", async () => {
-		const { createBoardThread, projectBoardPost } = await import("../board");
+		const { createBoardThread, projectBoardPost } = await import("../agents/board/board");
 		const author = { userId, credential: "session:test" };
 		const result = await createBoardThread({
 			viewer: { kind: "operator" },
@@ -641,7 +641,7 @@ describe("organization credential boundary", () => {
 		).toEqual({ author_user_id: userId });
 	});
 	test("queued transcript imports retain their principal author through the durable admission record", async () => {
-		const { createJob } = await import("../transcript-import-store");
+		const { createJob } = await import("../transcripts/import/store");
 		const jobId = crypto.randomUUID();
 		const author = { userId, credential: "session:test" };
 		await createJob({ jobId, agentId: "default", author });
@@ -660,10 +660,10 @@ describe("organization credential boundary", () => {
 			),
 		).toBeNull();
 		const { buildCompletedTranscriptCommit, commitCompletedTranscriptBatchInTx } = await import(
-			"../transcript-import-commit"
+			"../transcripts/import/commit"
 		);
-		const { signetExportV1Adapter } = await import("../transcript-import-adapter");
-		const { runWriteTxAsync, getDbAccessor } = await import("../db-accessor");
+		const { signetExportV1Adapter } = await import("../transcripts/import/adapter");
+		const { runWriteTxAsync, getDbAccessor } = await import("../db/owner/accessor");
 		const record = signetExportV1Adapter.parse({
 			source: "signet",
 			id: "imported-original",
@@ -716,7 +716,7 @@ describe("organization credential boundary", () => {
 		);
 	});
 	test("transcript artifact projections inherit the durable session speaker, not file metadata", async () => {
-		const { dbOwnerSourceArtifactUpsert } = await import("../db-owner-runtime");
+		const { dbOwnerSourceArtifactUpsert } = await import("../db/owner/runtime");
 		await organizationWrite([
 			statement(
 				"INSERT INTO session_transcripts (agent_id,session_key,content,harness,created_at,speaker_user_id) VALUES ('default','speaker-session','User: hello','test',?,?)",
@@ -835,9 +835,9 @@ describe("organization credential boundary", () => {
 		expect(await response.json()).toMatchObject({ reason: "revoked" });
 	});
 	test("evidence writes persist an explicit principal author", async () => {
-		const { txIngestEnvelope } = await import("../transactions");
-		const { runWriteTxAsync } = await import("../db-accessor");
-		const { getDbAccessor } = await import("../db-accessor");
+		const { txIngestEnvelope } = await import("../memory/transactions");
+		const { runWriteTxAsync } = await import("../db/owner/accessor");
+		const { getDbAccessor } = await import("../db/owner/accessor");
 		await runWriteTxAsync(getDbAccessor(), (db) =>
 			txIngestEnvelope(db, {
 				id: "authored",
@@ -860,7 +860,7 @@ describe("organization credential boundary", () => {
 		expect(
 			await organizationQuery(statement("SELECT author_user_id FROM memories WHERE id = 'authored'", [], "get")),
 		).toEqual({ author_user_id: userId });
-		const { txForgetMemory } = await import("../transactions");
+		const { txForgetMemory } = await import("../memory/transactions");
 		await runWriteTxAsync(getDbAccessor(), (db) =>
 			txForgetMemory(db, {
 				memoryId: "authored",

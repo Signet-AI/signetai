@@ -115,7 +115,7 @@ export class OrgDaemon {
 			await mkdir(daemon.home, { recursive: true });
 			await mkdir(join(daemon.workspace, "data"), { recursive: true });
 			await writeFile(join(daemon.workspace, "workspace-layout.json"), JSON.stringify({ version: 2 }));
-			const migration = await readFile(join(repo, "platform/daemon/src/config-migration.ts"), "utf8");
+			const migration = await readFile(join(repo, "platform/daemon/src/config/migration.ts"), "utf8");
 			const version = Math.max(
 				...Array.from(migration.matchAll(/stampConfigVersion\(doc, (\d+)\)/g), (match) => Number(match[1])),
 			);
@@ -124,7 +124,7 @@ export class OrgDaemon {
 				join(daemon.workspace, "agent.yaml"),
 				`version: 1\nconfigVersion: ${version}\nembedding:\n  provider: none\nharnesses: []\ncapabilities:\n  identity:\n    mode: off\nhooks:\n  userPromptSubmit:\n    minScore: 0.01\nauth:\n  mode: team\nsearch:\n  rehearsal_enabled: false\n  temporal_prior_enabled: false\nmemory:\n  dreaming:\n    enabled: false\n  pipelineV2:\n    enabled: false\n    reranker:\n      enabled: false\n`,
 			);
-			const modulePath = join(repo, "platform/daemon/src/db-accessor.ts");
+			const modulePath = join(repo, "platform/daemon/src/db/owner/accessor.ts");
 			const initializer = Bun.spawn(
 				[
 					process.execPath,

@@ -110,7 +110,7 @@ function extractRoutesFromSource(): RouteEntry[] {
 	const files = [
 		"platform/daemon/src/daemon.ts",
 		...listTsFilesRecursive("platform/daemon/src/routes"),
-		"platform/daemon/src/mcp/route.ts",
+		"platform/daemon/src/http/mcp/route.ts",
 	];
 	const routePattern = /app\.(get|post|put|patch|delete|all)\(\s*([`"'])(.*?)\2/g;
 

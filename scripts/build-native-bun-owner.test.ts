@@ -13,7 +13,7 @@ test.each(["kernel", "inline"])("bundled owner %s loads its native scan without 
 	try {
 		const suffix = `${process.platform}-${process.arch}${process.platform === "linux" ? "-gnu" : process.platform === "win32" ? "-msvc" : ""}`;
 		const addon = join(root, "platform/native", `signet-native.${suffix}.node`);
-		const registry = join(root, "platform/daemon/src/native-runtime-assets.ts");
+		const registry = join(root, "platform/daemon/src/runtime/update/native-runtime-assets.ts");
 		const entry = join(directory, "owner.ts");
 		writeFileSync(
 			entry,
@@ -41,10 +41,10 @@ db.query("INSERT INTO vec_embeddings(id,embedding) VALUES('inline-vector',?)").r
 core.beginVectorAdmissionRepairInTx(db,"vec_embeddings","embeddings");
 for(let n=0;n<10;n++){const step=core.stepVectorAdmissionRepairInTx(db,"vec_embeddings");if(step.phase==="prepared"){core.publishVectorAdmissionRepairInTx(db,"vec_embeddings");break;}}
 db.close();
-const accessor=await import(${JSON.stringify(join(root, "platform/daemon/src/db-accessor.ts"))});
+const accessor=await import(${JSON.stringify(join(root, "platform/daemon/src/db/owner/accessor.ts"))});
 accessor.initDbAccessor(dbPath,{agentsDir:workspace});
-const runtime=await import(${JSON.stringify(join(root, "platform/daemon/src/db-owner-runtime.ts"))});
-const recall=await import(${JSON.stringify(join(root, "platform/daemon/src/db-owner-recall.ts"))});
+const runtime=await import(${JSON.stringify(join(root, "platform/daemon/src/db/owner/runtime.ts"))});
+const recall=await import(${JSON.stringify(join(root, "platform/daemon/src/db/owner/recall.ts"))});
 const response=await recall.vectorSearchThroughDbOwner(await runtime.getDbRecallOwner(dbPath),[...vector],{limit:1,readScope:{reach:{kind:"own",agentId:"default"},projects:null,compartments:"all"}});
 result.inline={completeness:response.completeness,ids:response.results.map(row=>row.id)};
 `

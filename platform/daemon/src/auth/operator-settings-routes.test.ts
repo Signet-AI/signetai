@@ -3,8 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { closeDbAccessor, initDbAccessor } from "../db-accessor";
-import { registerOrganizationRoutes } from "../routes/organization-routes";
+import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { registerOrganizationRoutes } from "../http/routes/organization-routes";
 import { parseAuthConfig } from "./config";
 import { createIdentityMiddleware } from "./identity-middleware";
 import { ensureSetupToken } from "./organization-store";
@@ -82,7 +82,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
 	(await import("./organization-mode-guard")).setOrganizationRequiresTeam(false);
-	await (await import("../db-owner-runtime")).closeDbOwner();
+	await (await import("../db/owner/runtime")).closeDbOwner();
 	await closeDbAccessor();
 	rmSync(dir, { recursive: true, force: true });
 	if (initialSignetPath === undefined) delete process.env.SIGNET_PATH;
@@ -138,7 +138,7 @@ describe("constrained operator settings", () => {
 		const audit = await (await call("/api/org/audit?action=operator.settings_updated")).json();
 		expect(audit.events).toHaveLength(5);
 		expect(JSON.stringify(audit)).not.toContain("Use reproducible examples.");
-		await (await import("../db-owner-runtime")).closeDbOwner();
+		await (await import("../db/owner/runtime")).closeDbOwner();
 		expect(await (await call("/api/org/operator/settings")).json()).toEqual(result);
 	});
 	test("members, compliance and agent keys cannot read or change instance settings", async () => {
@@ -194,7 +194,7 @@ describe("constrained operator settings", () => {
 	test("secret references are verified without returning or writing secret values", async () => {
 		writeFileSync(join(dir, "agent.yaml"), "embedding:\n  provider: none\n");
 		await claim();
-		const secrets = await import("../secrets");
+		const secrets = await import("../secrets/secrets");
 		const check = spyOn(secrets, "hasSecret").mockResolvedValue(true);
 		try {
 			const value = {

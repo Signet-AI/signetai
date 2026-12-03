@@ -1,4 +1,4 @@
-import { logger } from "../logger";
+import { logger } from "../runtime/logging/logger";
 import type { AuthMode, Permission, PolicyDecision, TokenClaims, TokenRole, TokenScope } from "./types";
 
 const warnedEmptyScope = new Set<string>();

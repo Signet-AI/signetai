@@ -273,7 +273,7 @@ exist.
 
 ## Embedding Tracker
 
-The embedding tracker (`platform/daemon/src/embedding-tracker.ts`) is a
+The embedding tracker (`platform/daemon/src/embeddings/index/tracker.ts`) is a
 background polling loop that detects stale or missing embeddings and
 refreshes them in small batches. It is separate from the extraction
 pipeline and runs alongside it.

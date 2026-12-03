@@ -3,7 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { EXTERNAL_NODE } from "../platform/daemon/build-externals";
-import { NATIVE_BINARY_MAX_BYTES, NATIVE_DAEMON_JS_MAX_BYTES } from "../platform/daemon/src/native-release-limits";
+import {
+	NATIVE_BINARY_MAX_BYTES,
+	NATIVE_DAEMON_JS_MAX_BYTES,
+} from "../platform/daemon/src/runtime/update/native-release-limits";
 
 import {
 	collectManifestIssues,

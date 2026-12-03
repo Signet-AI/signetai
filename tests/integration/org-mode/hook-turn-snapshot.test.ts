@@ -5,8 +5,8 @@ import { test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { OrgDaemon } from "./daemon";
-import { transitionTranscriptCaptureInTx } from "../../../platform/daemon/src/transcript-capture-owner";
-import { initDbAccessor, getDbAccessor, closeDbAccessor } from "../../../platform/daemon/src/db-accessor";
+import { transitionTranscriptCaptureInTx } from "../../../platform/daemon/src/transcripts/capture/owner";
+import { initDbAccessor, getDbAccessor, closeDbAccessor } from "../../../platform/daemon/src/db/owner/accessor";
 import { Fixture, connector } from "./fixture";
 import { record, request, success, text, until, type Credential } from "./http";
 

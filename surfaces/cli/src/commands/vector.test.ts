@@ -15,7 +15,7 @@ import { registerVectorCommands } from "./vector";
 import {
 	acquireSingleInstanceLock,
 	releaseSingleInstanceLock,
-} from "../../../../platform/daemon/src/single-instance-lock";
+} from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
 
 function fixture() {
 	const root = mkdtempSync(join(tmpdir(), "vector-migration-org-"));

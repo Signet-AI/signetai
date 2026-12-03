@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
-import { HOST_FEATURES, NEVER_REMOTE_ROUTES, type HostFeature } from "../../../platform/daemon/src/host-features";
+import {
+	HOST_FEATURES,
+	NEVER_REMOTE_ROUTES,
+	type HostFeature,
+} from "../../../platform/daemon/src/http/server/host-features";
 import { sourceBody } from "./host-gap-cases";
 import { HostFixture, fixtureAnswer, rows } from "./host-fixture";
 import { browser, record, success, text, type Credential, type Reply } from "./http";

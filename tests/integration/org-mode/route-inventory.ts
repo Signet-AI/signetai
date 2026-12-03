@@ -3,7 +3,7 @@ import { Glob } from "bun";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import ts from "typescript";
-import effects from "../../../platform/daemon/src/route-effects.json";
+import effects from "../../../platform/daemon/src/http/routes/route-effects.json";
 
 export interface RouteRegistration {
 	readonly file: string;

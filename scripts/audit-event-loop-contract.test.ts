@@ -474,7 +474,7 @@ test("a marker above the call line keeps the site marked, a distant marker does 
 		rmSync(root, { recursive: true, force: true });
 	}
 });
-const productionAccessorType = readFileSync(resolve("platform/daemon/src/db-accessor.ts"), "utf8");
+const productionAccessorType = readFileSync(resolve("platform/daemon/src/db/owner/accessor.ts"), "utf8");
 const syncAccessorType = readFileSync(resolve("platform/daemon/legacy-sync/db-accessor-sync.ts"), "utf8");
 expect(productionAccessorType).toContain("export interface DbAccessor extends AsyncDbAccessor {}");
 expect(productionAccessorType).not.toContain("export interface SyncDbAccessorCompat");

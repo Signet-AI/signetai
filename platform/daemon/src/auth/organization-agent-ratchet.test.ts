@@ -6,12 +6,12 @@ const root = resolve(import.meta.dir, "../../../..");
 const scanned = [
 	"platform/daemon/src/auth",
 	"platform/daemon/src/mcp",
-	"platform/daemon/src/operator-jobs-owner.ts",
-	"platform/daemon/src/operator-settings.ts",
-	"platform/daemon/src/operator-jobs.ts",
-	"platform/daemon/src/operator-logs.ts",
-	"platform/daemon/src/organization-upgrade-contract.ts",
-	"platform/daemon/src/workspace-conversion-owner.ts",
+	"platform/daemon/src/runtime/operator/jobs-owner.ts",
+	"platform/daemon/src/runtime/operator/settings.ts",
+	"platform/daemon/src/runtime/operator/jobs.ts",
+	"platform/daemon/src/runtime/operator/logs.ts",
+	"platform/daemon/src/workspace/organization-upgrade-contract.ts",
+	"platform/daemon/src/workspace/conversion-owner.ts",
 	"surfaces/dashboard/src/components/organization",
 	"surfaces/dashboard/src/lib/organization-upgrade.ts",
 ];

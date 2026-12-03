@@ -1,4 +1,4 @@
-import type { DbOwnerStatement } from "../db-owner-protocol";
+import type { DbOwnerStatement } from "../db/owner/protocol";
 
 export const AUTHORITY_TABLES = [
 	"users",

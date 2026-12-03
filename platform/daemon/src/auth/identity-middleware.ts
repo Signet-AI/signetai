@@ -1,18 +1,18 @@
-import { localTransportIdentity } from "../local-endpoint";
-import { globalHostOperation } from "../host-route-guard";
+import { localTransportIdentity } from "../http/server/local-endpoint";
+import { globalHostOperation } from "../http/server/host-route-guard";
 import { auditStatement, organizationWrite } from "./organization-store";
 import { bodyLimit } from "hono/body-limit";
 import { acceptCredentialAuthority, withCredentialAuthority, withoutCredentialAuthority } from "./authority-cache";
 import { withWritePrincipal, classifiedDestinationDenied } from "@signet/core";
 import { admitWriteDestination } from "./write-destination";
-import { withLogSubject, type LogSubject } from "../log-subject";
+import { withLogSubject, type LogSubject } from "../runtime/logging/subject";
 import { LOCAL_AUTHOR } from "./audit-owner";
-import { withStopAdmission } from "../stop-admission";
+import { withStopAdmission } from "../http/hooks/stop-admission";
 import type { Context, MiddlewareHandler, Next } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
-import { hasDbAccessor } from "../db-accessor";
-import { JsonBodyError, prepareJsonBody } from "../request-body";
+import { hasDbAccessor } from "../db/owner/accessor";
+import { JsonBodyError, prepareJsonBody } from "../http/server/request-body";
 import {
 	checkPrincipalProject,
 	organizationReadRequest,

@@ -49,7 +49,7 @@ test("purge composite keys are built without string replacement", () => {
 });
 test("source indexing cannot invent a daemon agent for an unadopted source", () => {
 	const fallbacks: string[] = [];
-	visit(source("platform/daemon/src/routes/sources-routes.ts"), (node) => {
+	visit(source("platform/daemon/src/http/routes/sources-routes.ts"), (node) => {
 		if (!ts.isFunctionDeclaration(node) || node.name?.text !== "executeSourceIndexJob") return;
 		visit(node, (child) => {
 			if (ts.isCallExpression(child) && child.expression.getText() === "resolveDaemonAgentId")
