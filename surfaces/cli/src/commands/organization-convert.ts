@@ -384,16 +384,18 @@ export async function convertWorkspace(options: ConvertOptions, deps: ConvertDep
 	}
 	if (current && current.status === "running" && current.phase === "labeling") {
 		const path = `/api/org/convert/${encodeURIComponent(current.jobId)}`;
-		const status =
+		const retried =
 			current.error === "labeling_failed"
 				? await host.post<ConversionView & { rearmed: number }>(`${path}/labeling/retry`, {})
-				: await host.get<ConversionView>(path);
-		if (!options.json && "rearmed" in status && status.rearmed > 0)
+				: null;
+		const status = retried ?? (await host.get<ConversionView>(path));
+		const rearmed = retried?.rearmed ?? 0;
+		if (!options.json && rearmed > 0)
 			print(
-				`Retrying ${status.rearmed} labeling job${status.rearmed === 1 ? "" : "s"} that failed (${current.labeling.errors?.join(", ") || "see signet logs"}).`,
+				`Retrying ${rearmed} labeling job${rearmed === 1 ? "" : "s"} that failed (${current.labeling.errors?.join(", ") || "see signet logs"}).`,
 			);
 		const settled = await waitForLabeling(workspace, current.jobId, options, deps);
-		return { ...(settled ?? status), ...("rearmed" in status ? { rearmed: status.rearmed } : {}) };
+		return { ...(settled ?? status), ...(retried ? { rearmed } : {}) };
 	}
 	let jobId: string;
 	let phase: string;

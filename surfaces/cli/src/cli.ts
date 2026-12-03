@@ -866,7 +866,10 @@ Examples:
 );
 
 registerOrganizationTarget(program, { configUrl: readDaemonUrlConfig(AGENTS_DIR) });
-registerOrganizationCommands(program, { configUrl: readDaemonUrlConfig(AGENTS_DIR) });
+registerOrganizationCommands(program, {
+	configUrl: readDaemonUrlConfig(AGENTS_DIR),
+	fetchStream: (path, opts) => fetchDaemonStream(path, opts),
+});
 registerOrganizationConvert(program);
 registerOrganizationPassword(program);
 registerCliPreAction(program, {

@@ -1,7 +1,10 @@
 import "../../../../tests/support/connector-safety.js";
 import { expect, test } from "bun:test";
 import { Command } from "commander";
-import { registerOrganizationCommands } from "./organization.js";
+import { rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { exportAudit, registerOrganizationCommands } from "./organization.js";
 
 test("admin commands preserve typed payloads and audit filters", async () => {
 	const calls: { path: string; method: string; body: unknown }[] = [];
@@ -203,4 +206,118 @@ test("remote feature commands use the same explicit target as organization admin
 		await target.stop(true);
 		await decoy.stop(true);
 	}
+});
+
+async function recordCalls(commands: readonly (readonly string[])[], respond = () => Response.json({ ok: true })) {
+	const calls: { path: string; method: string; body: unknown }[] = [];
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch(request) {
+			const text = await request.text();
+			calls.push({
+				path: new URL(request.url).pathname + new URL(request.url).search,
+				method: request.method,
+				body: text ? JSON.parse(text) : null,
+			});
+			return respond();
+		},
+	});
+	try {
+		for (const args of commands) {
+			const program = new Command();
+			registerOrganizationCommands(program, {
+				env: { SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "fixture" },
+				print: () => {},
+			});
+			await program.parseAsync([...args, "--json"], { from: "user" });
+		}
+	} finally {
+		server.stop(true);
+	}
+	return calls;
+}
+
+test("settings, invitation and key commands call the same daemon routes as the dashboard", async () => {
+	expect(
+		await recordCalls([
+			["org", "settings", "show"],
+			["org", "settings", "set", "--name", "Acme", "--audit-retention-days", "30", "--password-login", "off"],
+			["org", "invites", "list"],
+			["org", "invites", "revoke", "inv_1"],
+			["org", "keys", "list", "--user", "usr_bob", "--kind", "connector"],
+			["org", "keys", "revoke", "key_1", "key_2"],
+			["org", "keys", "assign", "key_1", "usr_bob"],
+		]),
+	).toEqual([
+		{ path: "/api/org/settings", method: "GET", body: null },
+		{
+			path: "/api/org/settings",
+			method: "PATCH",
+			body: { name: "Acme", auditRetentionDays: 30, passwordLogin: false },
+		},
+		{ path: "/api/org/invites", method: "GET", body: null },
+		{ path: "/api/org/invites/inv_1", method: "DELETE", body: null },
+		{ path: "/api/org/keys?user=usr_bob&kind=connector", method: "GET", body: null },
+		{ path: "/api/org/keys/revoke", method: "POST", body: { ids: ["key_1", "key_2"] } },
+		{ path: "/api/org/keys/key_1", method: "PATCH", body: { userId: "usr_bob" } },
+	]);
+	const refused = await recordCalls([["org", "settings", "set", "--password-login", "maybe"]]);
+	expect(refused).toEqual([]);
+});
+
+test("upgrade review commands send the reviewed revision and plan", async () => {
+	const plan = join(tmpdir(), `upgrade-plan-${process.pid}.json`);
+	await writeFile(plan, JSON.stringify({ agents: [{ id: "legacy", owner: "usr_alice" }] }));
+	try {
+		expect(
+			await recordCalls([
+				["org", "upgrade", "status"],
+				["org", "upgrade", "status", "job_1"],
+				["org", "upgrade", "preview", "--plan", plan],
+				["org", "upgrade", "revise", "job_1", "--revision", "r1", "--plan", plan],
+				["org", "upgrade", "confirm", "job_1", "--revision", "r2"],
+				["org", "upgrade", "cancel", "job_1", "--revision", "r2"],
+			]),
+		).toEqual([
+			{ path: "/api/org/upgrade", method: "GET", body: null },
+			{ path: "/api/org/upgrade/job_1", method: "GET", body: null },
+			{ path: "/api/org/upgrade/preview", method: "POST", body: { agents: [{ id: "legacy", owner: "usr_alice" }] } },
+			{
+				path: "/api/org/upgrade/job_1",
+				method: "PUT",
+				body: { revision: "r1", plan: { agents: [{ id: "legacy", owner: "usr_alice" }] } },
+			},
+			{ path: "/api/org/upgrade/job_1/confirm", method: "POST", body: { revision: "r2" } },
+			{ path: "/api/org/upgrade/job_1/cancel", method: "POST", body: { revision: "r2" } },
+		]);
+	} finally {
+		await rm(plan, { force: true });
+	}
+});
+
+test("audit export streams the daemon's NDJSON through the CLI's daemon stream", async () => {
+	const requested: string[] = [];
+	const written: string[] = [];
+	const lines = '{"action":"user.invited"}\n{"action":"user.deactivated"}\n';
+	const program = new Command();
+	registerOrganizationCommands(program, {
+		env: { SIGNET_DAEMON_URL: "http://127.0.0.1:9", SIGNET_API_KEY: "fixture" },
+		print: () => {},
+		write: (chunk) => written.push(chunk),
+		fetchStream: async (path) => {
+			requested.push(path);
+			return { ok: true, response: new Response(lines, { headers: { "content-type": "application/x-ndjson" } }) };
+		},
+	});
+	await program.parseAsync(["audit", "--export", "--action", "user.invited"], { from: "user" });
+	expect(requested).toEqual(["/api/org/audit/export?action=user.invited"]);
+	expect(written.join("")).toBe(lines);
+	await expect(
+		exportAudit(
+			async () => ({ ok: false, reason: "http", status: 403, error: "permission" }),
+			new URLSearchParams(),
+			() => {},
+		),
+	).rejects.toThrow("Audit export failed (HTTP 403): permission");
 });
