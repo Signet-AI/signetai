@@ -720,6 +720,43 @@ describe("transcript capture worker", () => {
 		});
 	}, 60_000);
 
+	it("promotes another agent's deferred turns while one agent's deferred backlog is blocked", async () => {
+		const at = (offset: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, 0, offset)).toISOString();
+		await getDbAccessor().withWriteDbAsync((db) => {
+			const insert = db.prepare(
+				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, raw_transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
+				 VALUES (?, ?, 'codex', ?, ?, 'User: queued', NULL, ?, 'sha', ?, 'not_requested', ?, 0, 5, ?, ?)`,
+			);
+			let offset = 0;
+			const row = (agentId: string, sessionKey: string, status: string) => {
+				const id = `tcj_${agentId}_${status}_${offset}`;
+				const time = at(offset++);
+				insert.run(id, agentId, sessionKey, sessionKey, `live-turns:${id}`, time, status, time, time);
+			};
+			for (let index = 0; index < 32; index++) row("agent-a", "flooded", "pending");
+			for (let index = 0; index < 300; index++) row("agent-a", "flooded", "deferred");
+			for (let index = 0; index < 3; index++) row("agent-b", "patient", "deferred");
+			for (let index = 0; index < 3; index++) row("agent-a", "quiet", "deferred");
+		});
+		await getDbAccessor().withWriteDbAsync((db) => {
+			transitionTranscriptCaptureInTx(db, { action: "promote", at: new Date().toISOString() });
+		});
+		const statuses = getDbAccessor().withReadDb(
+			(db) =>
+				db
+					.prepare(
+						"SELECT agent_id, session_key, status, COUNT(*) AS count FROM transcript_capture_jobs GROUP BY agent_id, session_key, status ORDER BY agent_id, session_key, status",
+					)
+					.all() as { agent_id: string; session_key: string; status: string; count: number }[],
+		);
+		expect(statuses).toEqual([
+			{ agent_id: "agent-a", session_key: "flooded", status: "deferred", count: 300 },
+			{ agent_id: "agent-a", session_key: "flooded", status: "pending", count: 32 },
+			{ agent_id: "agent-a", session_key: "quiet", status: "pending", count: 3 },
+			{ agent_id: "agent-b", session_key: "patient", status: "pending", count: 3 },
+		]);
+	});
+
 	it("coalesces source generations without storing transcript payloads", async () => {
 		const sourcePath = join(dir, "session.jsonl");
 		writeFileSync(sourcePath, "User: first\nAssistant: reply\n", "utf8");

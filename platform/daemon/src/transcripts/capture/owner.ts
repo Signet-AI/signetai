@@ -617,37 +617,52 @@ function recordLiveTurnInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRe
 	if (deferred) return "deferred";
 	return status === "processing" ? "inline" : "pending";
 }
-const PROMOTE_BATCH = 256;
-export function promoteDeferredLiveTurnsInTx(db: WriteDb, agentId: string | null, at: string): number {
-	const rows = prepareTypedStatement<{ id: string; agent_id: string; session_key: string | null }>(
+const PROMOTE_AGENTS_PER_PASS = 32;
+const PROMOTE_PER_AGENT = 32;
+const PROMOTE_AGENT_SCAN = 4096;
+const PROMOTE_WINDOW = 256;
+function deferredLiveTurnAgentsInDb(db: WriteDb): string[] {
+	return prepareTypedStatement<{ id: string }>(
 		db,
-		`SELECT id, agent_id, session_key FROM transcript_capture_jobs WHERE status = 'deferred' AND (? IS NULL OR agent_id = ?) AND ${LIVE_TURNS_RANGE_SQL} ORDER BY created_at ASC, id ASC LIMIT ${PROMOTE_BATCH}`,
-	).all(agentId, agentId);
-	const loads = new Map<string, { agent: number; sessions: Map<string | null, number> }>();
-	const blocked = new Set<string>();
+		`WITH RECURSIVE ids(id) AS (
+			SELECT (SELECT MIN(agent_id) FROM transcript_capture_jobs)
+			UNION ALL
+			SELECT (SELECT MIN(agent_id) FROM transcript_capture_jobs WHERE agent_id > ids.id) FROM ids WHERE ids.id IS NOT NULL
+			LIMIT ${PROMOTE_AGENT_SCAN}
+		)
+		SELECT id FROM ids
+		WHERE id IS NOT NULL
+			AND EXISTS (SELECT 1 FROM transcript_capture_jobs d WHERE d.agent_id = ids.id AND d.status = 'deferred' AND ${LIVE_TURNS_RANGE_SQL})
+			AND (SELECT COUNT(*) FROM transcript_capture_jobs p WHERE p.agent_id = ids.id AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL}) < ${LIVE_TURN_AGENT_LIMIT}
+		ORDER BY (SELECT MIN(created_at) FROM transcript_capture_jobs d WHERE d.agent_id = ids.id AND d.status = 'deferred' AND ${LIVE_TURNS_RANGE_SQL}), id
+		LIMIT ${PROMOTE_AGENTS_PER_PASS}`,
+	)
+		.all()
+		.map((row) => row.id);
+}
+function promoteAgentDeferredLiveTurnsInDb(db: WriteDb, agentId: string, at: string): number {
+	const counts = prepareTypedStatement<{ session_key: string | null; count: number }>(
+		db,
+		`SELECT session_key, COUNT(*) AS count FROM transcript_capture_jobs WHERE agent_id = ? AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL} GROUP BY session_key`,
+	).all(agentId);
+	let agentLoad = counts.reduce((total, entry) => total + entry.count, 0);
+	if (agentLoad >= LIVE_TURN_AGENT_LIMIT) return 0;
+	const sessions = new Map(counts.map((entry) => [entry.session_key, entry.count]));
+	const rows = prepareTypedStatement<{ id: string; session_key: string | null }>(
+		db,
+		`SELECT id, session_key FROM (
+			SELECT id, session_key, created_at, ROW_NUMBER() OVER (PARTITION BY session_key ORDER BY created_at ASC, id ASC) AS position
+			FROM transcript_capture_jobs WHERE agent_id = ? AND status = 'deferred' AND ${LIVE_TURNS_RANGE_SQL}
+		) WHERE position <= ${LIVE_TURN_SESSION_LIMIT} ORDER BY created_at ASC, id ASC LIMIT ${PROMOTE_WINDOW}`,
+	).all(agentId);
+	const blocked = new Set<string | null>();
 	let promoted = 0;
 	for (const row of rows) {
-		const key = `${row.agent_id}\0${row.session_key ?? ""}`;
-		if (blocked.has(row.agent_id) || blocked.has(key)) continue;
-		let load = loads.get(row.agent_id);
-		if (!load) {
-			const counts = prepareTypedStatement<{ session_key: string | null; count: number }>(
-				db,
-				`SELECT session_key, COUNT(*) AS count FROM transcript_capture_jobs WHERE agent_id = ? AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL} GROUP BY session_key`,
-			).all(row.agent_id);
-			load = {
-				agent: counts.reduce((total, entry) => total + entry.count, 0),
-				sessions: new Map(counts.map((entry) => [entry.session_key, entry.count])),
-			};
-			loads.set(row.agent_id, load);
-		}
-		if (load.agent >= LIVE_TURN_AGENT_LIMIT) {
-			blocked.add(row.agent_id);
-			continue;
-		}
-		const session = load.sessions.get(row.session_key) ?? 0;
+		if (promoted >= PROMOTE_PER_AGENT || agentLoad >= LIVE_TURN_AGENT_LIMIT) break;
+		if (blocked.has(row.session_key)) continue;
+		const session = sessions.get(row.session_key) ?? 0;
 		if (session >= LIVE_TURN_SESSION_LIMIT) {
-			blocked.add(key);
+			blocked.add(row.session_key);
 			continue;
 		}
 		if (
@@ -655,13 +670,19 @@ export function promoteDeferredLiveTurnsInTx(db: WriteDb, agentId: string | null
 				db,
 				"UPDATE transcript_capture_jobs SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'deferred' RETURNING id",
 			).get(at, row.id)
-		)
+		) {
+			blocked.add(row.session_key);
 			continue;
-		load.agent++;
-		load.sessions.set(row.session_key, session + 1);
+		}
+		agentLoad++;
+		sessions.set(row.session_key, session + 1);
 		promoted++;
 	}
 	return promoted;
+}
+export function promoteDeferredLiveTurnsInTx(db: WriteDb, agentId: string | null, at: string): number {
+	const agents = agentId === null ? deferredLiveTurnAgentsInDb(db) : [agentId];
+	return agents.reduce((total, agent) => total + promoteAgentDeferredLiveTurnsInDb(db, agent, at), 0);
 }
 export function liveIndexJobId(agentId: string, sessionKey: string): string {
 	return `tcj_${createHash("sha256")
