@@ -800,9 +800,10 @@ function processResetQueue(): void {
 			const email = resetQueue.shift();
 			if (!email) continue;
 			await issueResetTokens(email).catch((error: unknown) => {
-				logger.warn("auth", "Password reset request could not be processed", {
-					error: error instanceof Error ? error.message : String(error),
-				});
+				if (!signal.aborted)
+					logger.warn("auth", "Password reset request could not be processed", {
+						error: error instanceof Error ? error.message : String(error),
+					});
 			});
 		}
 	})().finally(() => {
