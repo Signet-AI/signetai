@@ -1,3 +1,4 @@
+import { suggestUsername } from "@signet/core";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { requireConversionSettled } from "../workspace-conversion-owner";
 import { z } from "zod";
@@ -223,10 +224,7 @@ export async function oidcCallback(
 				"An account with this email already exists; ask an administrator to link it",
 			);
 		const name = typeof claims.name === "string" ? claims.name.slice(0, 128) : email;
-		const username = `${email
-			.split("@")[0]
-			?.replace(/[^a-zA-Z0-9._-]/g, "-")
-			.slice(0, 80)}-${userId.slice(-8)}`;
+		const username = `${suggestUsername(email.split("@")[0], "user").slice(0, 55)}-${userId.slice(-8).toLowerCase()}`;
 		writes.push(
 			statement(
 				"INSERT INTO users (id,username,email,display_name,role,oidc_issuer,oidc_subject,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",

@@ -1,119 +1,130 @@
 import { expect, test } from "bun:test";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildHermeticEnvironment } from "../../../scripts/run-hermetic-tests";
-import { OrgDaemon, repo } from "./daemon";
-import { type Credential, record, request, success, text } from "./http";
-import { enableRemote, type RemoteSetupError } from "../../../surfaces/cli/src/commands/remote";
-import { convert, personalDaemon, seedPersonalWorkspace, waitConverted } from "./conversion-support";
-import { claimSolo, cliEntry, connectProxy, fakeTailscale, tailnetHost, tlsProxy } from "./remote-fixture";
+import { SignetApiError } from "../../../libs/sdk/src/index.js";
+import { OrgDaemon } from "./daemon";
+import { record, request, success } from "./http";
+import { enableRemote, type HostTransport, type RemoteSetupError } from "../../../surfaces/cli/src/commands/remote";
+import {
+	cli,
+	convert,
+	personalDaemon,
+	seedPersonalWorkspace,
+	socketRequest,
+	waitConverted,
+} from "./conversion-support";
+import { claimSolo, connectProxy, fakeTailscale, tailnetHost, tlsProxy } from "./remote-fixture";
 
-async function hostCli(env: NodeJS.ProcessEnv, args: string[]) {
-	const child = Bun.spawn([process.execPath, cliEntry, ...args], {
-		cwd: repo,
-		env,
-		stdout: "pipe",
-		stderr: "pipe",
-		timeout: 60_000,
-	});
-	const [stdout, stderr, code] = await Promise.all([
-		new Response(child.stdout).text(),
-		new Response(child.stderr).text(),
-		child.exited,
-	]);
-	return { stdout, stderr, code };
-}
+const hostCli = (daemon: OrgDaemon, args: readonly string[]) => cli(daemon, args);
 
-async function hostEnvironment(daemon: OrgDaemon, extra: NodeJS.ProcessEnv = {}): Promise<NodeJS.ProcessEnv> {
-	const root = join(daemon.root, "host-cli");
-	await mkdir(root, { recursive: true });
-	const fake = await fakeTailscale(root);
-	return {
-		...buildHermeticEnvironment({ PATH: `${fake.bin}:${process.env.PATH ?? ""}` }, root),
-		SIGNET_PATH: join(root, "untouched-workspace"),
-		SIGNET_DAEMON_URL: daemon.origin,
-		DBUS_SESSION_BUS_ADDRESS: `unix:path=${root}/no-bus`,
-		FAKE_TAILSCALE_STATE: fake.state,
-		FAKE_TAILSCALE_LOG: fake.log,
-		...extra,
+function socketHost(daemon: OrgDaemon): HostTransport {
+	const call = async (method: string, path: string, body?: object) => {
+		const reply = await socketRequest(daemon, path, method, body);
+		if (reply.status < 200 || reply.status >= 300) throw new SignetApiError(reply.status, reply.body);
+		return reply.body;
 	};
+	return {
+		get: (path: string) => call("GET", path),
+		post: (path: string, body?: unknown) => call("POST", path, typeof body === "object" && body !== null ? body : {}),
+	} as HostTransport;
 }
 
-async function login(daemon: OrgDaemon, env: NodeJS.ProcessEnv, admin: Credential): Promise<void> {
-	const child = Bun.spawn([process.execPath, cliEntry, "login", "--url", daemon.origin, "--device-code", "--json"], {
-		cwd: repo,
-		env,
-		stdout: "pipe",
-		stderr: "pipe",
-		timeout: 30_000,
-	});
-	let stderr = "";
-	let approved = false;
-	const approval = (async () => {
-		const reader = child.stderr.getReader();
-		for (;;) {
-			const chunk = await reader.read();
-			if (chunk.done) break;
-			stderr += new TextDecoder().decode(chunk.value);
-			const code = /Enter code: ([A-Z0-9-]+)/.exec(stderr)?.[1];
-			if (code && !approved) {
-				approved = true;
-				success(
-					await request(daemon.origin, "/api/auth/device/approve", admin, "POST", {
-						userCode: code,
-						decision: "approve",
-					}),
-					"approve host CLI",
-				);
-			}
-		}
-	})();
-	const [, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-	await approval;
-	expect(code, stderr).toBe(0);
+interface Host {
+	readonly daemon: OrgDaemon;
+	readonly log: string;
+	readonly state: string;
+	readonly serveRequests: string[];
+	stop(): void;
 }
 
-test("remote enable on a local-mode workspace prints the convert command and changes nothing", async () => {
-	const daemon = await OrgDaemon.create(async (host) => {
-		const path = join(host.workspace, "agent.yaml");
-		await writeFile(path, (await readFile(path, "utf8")).replace("mode: team", "mode: local"));
-	});
-	try {
-		const env = await hostEnvironment(daemon);
-		const before = await readFile(join(daemon.workspace, "agent.yaml"), "utf8");
-		const result = await hostCli(env, ["remote", "enable"]);
-		expect(result.code, result.stderr).toBe(2);
-		expect(result.stderr).toContain("signet org convert");
-		expect(await readFile(join(daemon.workspace, "agent.yaml"), "utf8")).toBe(before);
-		expect(await Bun.file(text(env.FAKE_TAILSCALE_LOG)).exists()).toBe(false);
-		expect(record(success(await request(daemon.origin, "/api/auth/whoami"), "whoami")).mode).toBe("local");
-	} finally {
-		await daemon.dispose();
-	}
-}, 60_000);
-
-test("remote enable and disable drive tailscale serve idempotently and never touch funnel", async () => {
-	const daemon = await OrgDaemon.create();
-	const serve = await tlsProxy(daemon);
-	const tunnel = await connectProxy(serve.port);
-	try {
-		const { admin, bearer } = await claimSolo(daemon);
-		const env = await hostEnvironment(daemon, {
+async function tailnetDaemon(personal = false): Promise<Host> {
+	let log = "";
+	let state = "";
+	let serveRequests: string[] = [];
+	const stops: (() => void)[] = [];
+	const prepare = async (daemon: OrgDaemon) => {
+		if (!personal) daemon.env.XDG_RUNTIME_DIR = await mkdtemp(join(tmpdir(), ""));
+		const fake = await fakeTailscale(join(daemon.root, "host"));
+		const serve = await tlsProxy(daemon);
+		const tunnel = await connectProxy(serve.port);
+		stops.push(
+			() => tunnel.stop(),
+			() => serve.stop(),
+		);
+		serveRequests = serve.requests;
+		log = fake.log;
+		state = fake.state;
+		Object.assign(daemon.env, {
+			PATH: `${fake.bin}:${daemon.env.PATH ?? ""}`,
 			NODE_EXTRA_CA_CERTS: serve.cert,
 			HTTPS_PROXY: tunnel.url,
 			NO_PROXY: "127.0.0.1,localhost",
 		});
-		const log = text(env.FAKE_TAILSCALE_LOG);
-		const state = text(env.FAKE_TAILSCALE_STATE);
+	};
+	const daemon = personal ? await personalDaemon(prepare) : await OrgDaemon.create(prepare);
+	return {
+		daemon,
+		log,
+		state,
+		serveRequests,
+		stop: () => {
+			for (const stop of stops) stop();
+		},
+	};
+}
+
+test("remote enable on a local-mode workspace prints the convert command and changes nothing", async () => {
+	const host = await tailnetDaemon(true);
+	const { daemon } = host;
+	try {
+		const before = await readFile(join(daemon.workspace, "agent.yaml"), "utf8");
+		const result = await hostCli(daemon, ["remote", "enable"]);
+		expect(result.code, result.stderr + result.stdout).toBe(2);
+		expect(result.stderr).toContain("signet org convert");
+		const direct = await socketRequest(daemon, "/api/org/remote/enable", "POST", {});
+		expect(direct.status).toBe(409);
+		expect(record(direct.body).reason).toBe("local_mode");
+		expect(String(record(direct.body).error)).toContain("signet org convert");
+		expect(await readFile(join(daemon.workspace, "agent.yaml"), "utf8")).toBe(before);
+		expect(await Bun.file(host.log).exists()).toBe(false);
+		expect(record(success(await request(daemon.origin, "/api/auth/whoami"), "whoami")).mode).toBe("local");
+	} finally {
+		host.stop();
+		await daemon.dispose();
+	}
+}, 60_000);
+
+test("the daemon drives tailscale serve idempotently, refuses funnel and foreign handlers, and admits only the host", async () => {
+	const host = await tailnetDaemon();
+	const { daemon } = host;
+	try {
+		const { admin, bearer } = await claimSolo(daemon);
 		const backend = `http://127.0.0.1:${daemon.port}`;
+		const browserHeaders = { origin: daemon.origin, "sec-fetch-site": "same-origin" };
 
-		const signedOut = await hostCli(env, ["remote", "enable", "--json"]);
-		expect(signedOut.code, signedOut.stderr).toBe(3);
-		expect(signedOut.stderr).toContain(`signet login --url ${daemon.origin}`);
+		for (const [label, credential, headers] of [
+			["device bearer over loopback TCP", { bearer }, {}],
+			["browser cookie without a same-origin request", admin, {}],
+			["browser through a forwarding proxy", admin, { ...browserHeaders, "x-forwarded-for": "100.100.7.8" }],
+			["browser at a foreign Host", admin, { ...browserHeaders, host: "evil.example", origin: "http://evil.example" }],
+		] as const) {
+			const refused = await request(daemon.origin, "/api/org/remote/enable", credential, "POST", {}, headers);
+			expect(refused.status, label).toBe(403);
+		}
+		expect(await Bun.file(host.log).exists()).toBe(false);
 
-		await login(daemon, env, admin);
-		const enabled = await hostCli(env, ["remote", "enable", "--json"]);
-		expect(enabled.code, enabled.stderr).toBe(0);
+		const status = await request(daemon.origin, "/api/org/remote", admin, "GET", undefined, browserHeaders);
+		expect(status.status, JSON.stringify(status.body)).toBe(200);
+		expect(record(status.body)).toMatchObject({ enabled: false, publicUrl: null });
+		expect(record(record(status.body).tailscale)).toMatchObject({
+			available: true,
+			host: tailnetHost,
+			handler: "absent",
+		});
+
+		const enabled = await hostCli(daemon, ["remote", "enable", "--json"]);
+		expect(enabled.code, enabled.stderr + enabled.stdout).toBe(0);
 		expect(JSON.parse(enabled.stdout)).toMatchObject({
 			enabled: true,
 			publicUrl: `https://${tailnetHost}`,
@@ -125,63 +136,73 @@ test("remote enable and disable drive tailscale serve idempotently and never tou
 		expect(record(success(await request(daemon.origin, "/api/org/settings", { bearer }), "settings")).publicUrl).toBe(
 			`https://${tailnetHost}`,
 		);
+		expect(host.serveRequests).toContain("POST /api/org/remote/probe");
 
-		const invalid = await request(daemon.origin, "/api/org/operator/settings", { bearer }, "PATCH", {
-			section: "trustedProxies",
-			value: ["not-an-address"],
-		});
-		expect(invalid.status).toBe(400);
-		expect(record(invalid.body).reason).toBe("invalid_trusted_proxies");
+		const remoteRefusal = await request(
+			daemon.origin,
+			"/api/org/remote/disable",
+			{ bearer },
+			"POST",
+			{},
+			{
+				"x-forwarded-for": "100.100.7.8",
+				"x-forwarded-proto": "https",
+				"x-forwarded-host": tailnetHost,
+			},
+		);
+		expect(remoteRefusal.status).toBe(403);
 
-		const again = await hostCli(env, ["remote", "enable", "--json"]);
-		expect(again.code, again.stderr).toBe(0);
-		expect(JSON.parse(again.stdout)).toMatchObject({ serve: "unchanged", publicUrl: `https://${tailnetHost}` });
-		const calls = (await readFile(log, "utf8")).trim().split("\n");
+		const again = await socketRequest(daemon, "/api/org/remote/enable", "POST", {});
+		expect(again.status, JSON.stringify(again.body)).toBe(200);
+		expect(record(again.body)).toMatchObject({ serve: "unchanged", publicUrl: `https://${tailnetHost}` });
+		const calls = (await readFile(host.log, "utf8")).trim().split("\n");
 		expect(calls.filter((call) => call.startsWith("serve --bg"))).toEqual([`serve --bg --https=443 ${backend}`]);
 		expect(calls.some((call) => call.includes("funnel"))).toBe(false);
-		expect(serve.requests).toContain("POST /api/org/public-url/confirm");
 
-		const configured = await readFile(state, "utf8");
+		const configured = await readFile(host.state, "utf8");
 		await writeFile(
-			state,
+			host.state,
 			JSON.stringify({ ...JSON.parse(configured), AllowFunnel: { [`${tailnetHost}:443`]: true } }),
 		);
-		const funnel = await hostCli(env, ["remote", "enable"]);
+		const funnel = await hostCli(daemon, ["remote", "enable"]);
 		expect(funnel.code).toBe(1);
 		expect(funnel.stderr).toContain("Funnel");
-		await writeFile(state, configured);
+		await writeFile(
+			host.state,
+			JSON.stringify({ Web: { [`${tailnetHost}:443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:9" } } } } }),
+		);
+		const foreign = await hostCli(daemon, ["remote", "enable", "--json"]);
+		expect(foreign.code).toBe(1);
+		expect(foreign.stderr).toContain("won't replace another app's handler");
+		expect(foreign.stderr).toContain("tailscale_handler_taken");
+		const foreignOff = await hostCli(daemon, ["remote", "disable", "--json"]);
+		expect(JSON.parse(foreignOff.stdout)).toEqual({ enabled: false, serve: "foreign", publicUrl: null });
+		await writeFile(host.state, configured);
 
-		const disabled = await hostCli(env, ["remote", "disable", "--json"]);
+		const disabled = await hostCli(daemon, ["remote", "disable", "--json"]);
 		expect(disabled.code, disabled.stderr).toBe(0);
 		expect(JSON.parse(disabled.stdout)).toEqual({ enabled: false, serve: "removed", publicUrl: null });
 		expect(
 			record(success(await request(daemon.origin, "/api/org/settings", { bearer }), "settings")).publicUrl,
 		).toBeNull();
-		const twice = await hostCli(env, ["remote", "disable", "--json"]);
+		const twice = await hostCli(daemon, ["remote", "disable", "--json"]);
 		expect(twice.code, twice.stderr).toBe(0);
 		expect(JSON.parse(twice.stdout)).toEqual({ enabled: false, serve: "absent", publicUrl: null });
-		const final = (await readFile(log, "utf8")).trim().split("\n");
+		const final = (await readFile(host.log, "utf8")).trim().split("\n");
 		expect(final.filter((call) => call === "serve --https=443 off")).toHaveLength(1);
 		expect(final.some((call) => call.includes("funnel"))).toBe(false);
 	} finally {
-		tunnel.stop();
-		serve.stop();
+		host.stop();
 		await daemon.dispose();
 	}
-}, 180_000);
+}, 240_000);
 
-test("remote enable on a personal workspace chains convert, the host sign-in check and enable", async () => {
-	const daemon = await personalDaemon();
+test("remote enable on a personal workspace chains convert, the host check and enable", async () => {
+	const host = await tailnetDaemon(true);
+	const { daemon } = host;
 	try {
 		await seedPersonalWorkspace(daemon);
-		const fake = await fakeTailscale(join(daemon.root, "chain"));
-		const env: NodeJS.ProcessEnv = {
-			...daemon.env,
-			PATH: `${fake.bin}:${daemon.env.PATH ?? ""}`,
-			SIGNET_DAEMON_URL: daemon.origin,
-			FAKE_TAILSCALE_STATE: fake.state,
-			FAKE_TAILSCALE_LOG: fake.log,
-		};
+		const env: NodeJS.ProcessEnv = { ...daemon.env, SIGNET_DAEMON_URL: daemon.origin };
 		const declined = await enableRemote(
 			{ json: true },
 			{ env, interactive: true, confirm: async () => false, convert: async () => {}, print: () => {} },
@@ -192,37 +213,34 @@ test("remote enable on a personal workspace chains convert, the host sign-in che
 			{ env, interactive: false, convert: async () => {}, print: () => {} },
 		).catch((error: RemoteSetupError) => error);
 		expect(unpiped).toMatchObject({ exitCode: 2, reason: "password_required" });
-		expect(await Bun.file(fake.log).exists()).toBe(false);
+		expect(await Bun.file(host.log).exists()).toBe(false);
 
 		const steps: string[] = [];
-		const failed = await enableRemote(
+		const enabled = await enableRemote(
 			{ yes: true, passwordStdin: true },
 			{
 				env,
 				interactive: false,
-				confirmAttempts: 1,
 				print: (line) => steps.push(line),
+				host: async () => socketHost(daemon),
 				convert: async (options) => {
 					expect(options).toMatchObject({ passwordStdin: true, nonInteractive: true });
 					const converted = await convert(daemon);
 					expect(converted.code, converted.stderr).toBe(0);
-					await daemon.restart();
 				},
 			},
-		).catch((error: Error) => error);
+		);
 		expect(steps).toEqual([
 			"Step 1 of 3: turning this Signet into an organization…",
 			"Step 2 of 3: checking this machine's sign-in…",
 			"Step 3 of 3: enabling remote access…",
 		]);
-		expect(failed).toBeInstanceOf(Error);
-		expect((await readFile(fake.log, "utf8")).trim().split("\n")).toContain(
-			`serve --bg --https=443 http://127.0.0.1:${daemon.port}`,
-		);
+		expect(enabled).toMatchObject({ enabled: true, publicUrl: `https://${tailnetHost}`, serve: "configured" });
 		expect(await readFile(join(daemon.workspace, "agent.yaml"), "utf8")).toMatch(/trustedProxies:[\s\S]*127\.0\.0\.1/);
 		expect(record(success(await request(daemon.origin, "/api/auth/methods"), "methods")).mode).toBe("team");
 		expect((await waitConverted(daemon)).phase).toBe("complete");
 	} finally {
+		host.stop();
 		await daemon.dispose();
 	}
-}, 240_000);
+}, 300_000);

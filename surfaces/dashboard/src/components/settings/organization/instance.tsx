@@ -1,3 +1,4 @@
+import { ConversionGroup } from "./conversion";
 import { useState } from "react";
 import type {
 	OperatorSettings,
@@ -28,6 +29,7 @@ export function GeneralPage({ title, description }: { readonly title: string; re
 	return (
 		<>
 			<SettingsHeader title={title} description={description} />
+			<ConversionGroup />
 			<OrgQuery<OrganizationSettings> path="/api/org/settings">
 				{(settings, refreshSettings) => (
 					<OrgQuery<OperatorSettings> path={OPERATOR}>

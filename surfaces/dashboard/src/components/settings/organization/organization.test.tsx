@@ -280,8 +280,11 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		expect(text).toContain("Allowed remotely");
 		expect(text).toContain("plugins.manage");
 		expect(text).toContain("Server only");
-		expect(text).toContain("Changed on the server");
-		expect(element.querySelector("button, input, form, select")).toBeNull();
+		expect(text).toContain("Only on the machine that runs Signet");
+		expect(element.querySelector("input, form, select")).toBeNull();
+		expect([...element.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toEqual([
+			"Copy command",
+		]);
 	});
 
 	test("instance health counts stuck and quarantined transcript captures", async () => {

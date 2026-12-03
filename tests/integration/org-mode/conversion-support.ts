@@ -24,7 +24,7 @@ export async function setMode(daemon: OrgDaemon, mode: "local" | "team"): Promis
 	await writeFile(path, yaml.replace(/auth:\n {2}mode: \w+/, `auth:\n  mode: ${mode}`));
 }
 
-export async function personalDaemon(): Promise<OrgDaemon> {
+export async function personalDaemon(prepare?: (daemon: OrgDaemon) => Promise<void>): Promise<OrgDaemon> {
 	return OrgDaemon.create(async (daemon) => {
 		daemon.env.XDG_RUNTIME_DIR = await mkdtemp(join(tmpdir(), ""));
 		await setMode(daemon, "local");
@@ -37,6 +37,7 @@ export async function personalDaemon(): Promise<OrgDaemon> {
 		await writeFile(join(daemon.workspace, "USER.md"), `# User\n\n${userMarker}\n`);
 		await writeFile(join(daemon.workspace, "IDENTITY.md"), "# Identity\n\nname: Personal\n");
 		await writeFile(join(daemon.workspace, "AGENTS.md"), "# Personal instructions\n");
+		await prepare?.(daemon);
 	});
 }
 
@@ -158,7 +159,6 @@ export async function convert(daemon: OrgDaemon, extra: readonly string[] = []) 
 			"claude-code",
 			"--backup-root",
 			join(daemon.root, "backups"),
-			"--no-restart",
 			"--json",
 			"--non-interactive",
 			...extra,

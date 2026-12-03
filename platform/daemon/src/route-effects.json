@@ -272,7 +272,6 @@
 		"DELETE /api/org/groups/:id": "records",
 		"DELETE /api/org/groups/:id/members/:userId": "records",
 		"DELETE /api/org/invites/:id": "records",
-		"DELETE /api/org/public-url": "records",
 		"GET /api/agents": "records",
 		"GET /api/agents/:id": "records",
 		"GET /api/auth/api-keys": "records",
@@ -328,6 +327,7 @@
 		"POST /api/auth/login": "records",
 		"POST /api/auth/logout": "records",
 		"POST /api/auth/onboarding": "records",
+		"POST /api/auth/password": "records",
 		"POST /api/auth/refresh": "records",
 		"POST /api/auth/session": "records",
 		"POST /api/classifications/:id/purge-author": "records",
@@ -340,11 +340,9 @@
 		"POST /api/org/invites": "records",
 		"POST /api/org/keys/revoke": "records",
 		"POST /api/org/operator/jobs": "records",
+		"POST /api/org/operator/restart": "supervised",
 		"POST /api/org/password-reset": "records",
 		"POST /api/org/remote-features/:feature": "records",
-		"POST /api/org/operator/restart": "supervised",
-		"POST /api/org/public-url/confirm": "records",
-		"POST /api/org/public-url/verify": "records",
 		"POST /api/org/sso": "records",
 		"POST /api/org/users/:id/deactivate": "records",
 		"POST /api/org/users/:id/reactivate": "records",
@@ -404,6 +402,12 @@
 		"GET /api/reflections/today": "records",
 		"POST /api/reflections/:id/answer": "evidence",
 		"POST /api/reflections/generate": "records"
+	},
+	"routes/remote-access-routes.ts": {
+		"GET /api/org/remote": "records",
+		"POST /api/org/remote/disable": "records",
+		"POST /api/org/remote/enable": "records",
+		"POST /api/org/remote/probe": "records"
 	},
 	"routes/repair-routes.ts": {
 		"GET /api/repair/cold-stats": "records",
@@ -528,6 +532,7 @@
 	"routes/workspace-conversion-routes.ts": {
 		"GET /api/org/convert": "records",
 		"GET /api/org/convert/:id": "records",
+		"GET /api/org/convert/browser": "records",
 		"POST /api/org/convert/:id/ack": "records",
 		"POST /api/org/convert/:id/commit": "records",
 		"POST /api/org/convert/:id/cutover": "records",

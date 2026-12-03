@@ -1,6 +1,8 @@
+import { readFile } from "node:fs/promises";
 import { attributeResults, printResultAttribution, resultField } from "../lib/result-attribution.js";
 import { SignetError, SignetNetworkError, SignetTimeoutError } from "../../../../libs/sdk/src/index.js";
 import { Command } from "commander";
+import type { DaemonStreamResult } from "../lib/daemon.js";
 import type { NodeTransport } from "../../../../libs/sdk/src/node.js";
 import { cliTransport } from "../lib/organization-target.js";
 import { authTransport, reportAuthError, type AuthCommandDeps } from "./auth.js";
@@ -24,6 +26,29 @@ interface Options {
 	newTeam?: string;
 	personal?: boolean;
 	description?: string;
+	export?: boolean;
+	user?: string;
+	kind?: string;
+	revision?: string;
+	plan?: string;
+	name?: string;
+	auditRetentionDays?: string;
+	sessionTtl?: string;
+	connectorKeyTtl?: string;
+	passwordLogin?: string;
+	requireSso?: string;
+}
+function flag(value: string | undefined, name: string): boolean | undefined {
+	if (value === undefined) return undefined;
+	if (value === "on") return true;
+	if (value === "off") return false;
+	throw new SignetError(`${name} must be on or off`, "invalid_request");
+}
+function whole(value: string | undefined, name: string): number | undefined {
+	if (value === undefined) return undefined;
+	const parsed = Number(value);
+	if (!Number.isInteger(parsed)) throw new SignetError(`${name} must be a whole number`, "invalid_request");
+	return parsed;
 }
 export async function waitForOrganizationJob(
 	transport: NodeTransport,
@@ -54,7 +79,37 @@ export async function waitForOrganizationJob(
 	}
 	throw new Error(`Timed out waiting for ${jobId}; the job may still be running. Check signet org jobs ${jobId}.`);
 }
-export function registerOrganizationCommands(program: Command, deps: AuthCommandDeps = {}): void {
+export type AuditStream = (path: string, opts?: RequestInit & { timeout?: number }) => Promise<DaemonStreamResult>;
+export interface OrganizationCommandDeps extends AuthCommandDeps {
+	readonly fetchStream?: AuditStream;
+	readonly write?: (chunk: string) => void;
+}
+export async function exportAudit(
+	fetchStream: AuditStream,
+	query: URLSearchParams,
+	write: (chunk: string) => void,
+): Promise<number> {
+	const response = await fetchStream(`/api/org/audit/export${query.size ? `?${query}` : ""}`, { timeout: 120_000 });
+	if (!response.ok)
+		throw new SignetError(
+			`Audit export failed${response.status ? ` (HTTP ${response.status})` : ""}: ${response.error ?? response.reason}`,
+			"audit_export_failed",
+		);
+	const body = response.response.body;
+	if (!body) throw new SignetError("Audit export returned no body", "audit_export_failed");
+	const reader = body.getReader();
+	const decoder = new TextDecoder("utf-8", { fatal: true });
+	let bytes = 0;
+	for (;;) {
+		const chunk = await reader.read();
+		if (chunk.done) break;
+		bytes += chunk.value.byteLength;
+		write(decoder.decode(chunk.value, { stream: true }));
+	}
+	write(decoder.decode());
+	return bytes;
+}
+export function registerOrganizationCommands(program: Command, deps: OrganizationCommandDeps = {}): void {
 	const print = deps.print ?? console.log;
 	const standard = (command: Command) =>
 		command.option("--url <url>", "Instance URL").option("--json", "Machine-readable output");
@@ -69,7 +124,7 @@ export function registerOrganizationCommands(program: Command, deps: AuthCommand
 				const result = await work(
 					transport,
 					opts,
-					args.filter((arg): arg is string => typeof arg === "string"),
+					args.flat().filter((arg): arg is string => typeof arg === "string"),
 				);
 				if (command.name() === "audit" && !opts.json && typeof result === "object" && result !== null) {
 					const entries: unknown = Reflect.get(result, "events");
@@ -84,7 +139,7 @@ export function registerOrganizationCommands(program: Command, deps: AuthCommand
 						return;
 					}
 				}
-				print(JSON.stringify(result, null, opts.json ? undefined : 2));
+				if (result !== undefined) print(JSON.stringify(result, null, opts.json ? undefined : 2));
 			} catch (error) {
 				reportAuthError(error, opts.json);
 			}
@@ -195,13 +250,105 @@ export function registerOrganizationCommands(program: Command, deps: AuthCommand
 		.option("--actor <id>", "Actor user ID")
 		.option("--action <action>", "Audit action")
 		.option("--since <iso>", "Inclusive UTC timestamp")
+		.option("--export", "Print every matching event as newline-delimited JSON")
+		.action(
+			run(async (transport, opts) => {
+				const query = new URLSearchParams();
+				for (const key of ["actor", "action", "since"] as const) if (opts[key]) query.set(key, opts[key]);
+				if (!opts.export) return transport.get(`/api/org/audit${query.size ? `?${query}` : ""}`);
+				const stream = deps.fetchStream;
+				if (!stream) throw new SignetError("Audit export is unavailable in this build", "unsupported");
+				await exportAudit(stream, query, deps.write ?? ((chunk) => process.stdout.write(chunk)));
+				return undefined;
+			}),
+		);
+	const settings = org
+		.command("settings")
+		.description("Organization name, sign-in, session lifetimes and audit retention");
+	standard(settings.command("show")).action(run((transport) => transport.get("/api/org/settings")));
+	standard(settings.command("set"))
+		.option("--name <name>", "Organization name")
+		.option("--audit-retention-days <days>", "Days to keep audit events")
+		.option("--session-ttl <seconds>", "Browser session lifetime in seconds")
+		.option("--connector-key-ttl <seconds>", "Connector key lifetime in seconds")
+		.option("--password-login <on|off>", "Allow username and password sign-in")
+		.option("--require-sso <on|off>", "Require single sign-on")
+		.action(
+			run((transport, opts) => {
+				const body = Object.fromEntries(
+					Object.entries({
+						name: opts.name,
+						auditRetentionDays: whole(opts.auditRetentionDays, "--audit-retention-days"),
+						sessionTtlSeconds: whole(opts.sessionTtl, "--session-ttl"),
+						connectorKeyTtlSeconds: whole(opts.connectorKeyTtl, "--connector-key-ttl"),
+						passwordLogin: flag(opts.passwordLogin, "--password-login"),
+						requireSso: flag(opts.requireSso, "--require-sso"),
+					}).filter(([, value]) => value !== undefined),
+				);
+				if (Object.keys(body).length === 0)
+					throw new SignetError("Pass at least one setting to change", "invalid_request");
+				return transport.request("PATCH", "/api/org/settings", { body });
+			}),
+		);
+	const invites = org.command("invites").description("Pending invitations");
+	standard(invites.command("list")).action(run((transport) => transport.get("/api/org/invites")));
+	standard(invites.command("revoke <id>")).action(
+		run((transport, _opts, args) => transport.request("DELETE", `/api/org/invites/${encoded(args)}`)),
+	);
+	const keys = org.command("keys").description("Every API and connector key in the organization");
+	standard(keys.command("list"))
+		.option("--user <id>", "Only keys owned by this user")
+		.option("--kind <kind>", "Only this key kind")
 		.action(
 			run((transport, opts) => {
 				const query = new URLSearchParams();
-				for (const key of ["actor", "action", "since"] as const) if (opts[key]) query.set(key, opts[key]);
-				return transport.get(`/api/org/audit${query.size ? `?${query}` : ""}`);
+				if (opts.user) query.set("user", opts.user);
+				if (opts.kind) query.set("kind", opts.kind);
+				return transport.get(`/api/org/keys${query.size ? `?${query}` : ""}`);
 			}),
 		);
+	standard(keys.command("revoke <ids...>"))
+		.option("--wait", "Wait for the tracked job")
+		.action(
+			run(async (transport, opts, args) => {
+				const result = await transport.post<{ jobId?: string }>("/api/org/keys/revoke", { ids: [...args] });
+				return opts.wait && result.jobId ? waitForOrganizationJob(transport, result.jobId) : result;
+			}),
+		);
+	standard(keys.command("assign <id> <user>")).action(
+		run((transport, _opts, args) =>
+			transport.request("PATCH", `/api/org/keys/${encoded(args)}`, { body: { userId: args[1] } }),
+		),
+	);
+	const upgrade = org.command("upgrade").description("Review and run the upgrade of a legacy team workspace");
+	standard(upgrade.command("status [job]")).action(
+		run((transport, _opts, args) => transport.get(args[0] ? `/api/org/upgrade/${encoded(args)}` : "/api/org/upgrade")),
+	);
+	const plan = async (path: string | undefined) => {
+		if (!path) throw new SignetError("Pass --plan <file> with the upgrade plan JSON", "invalid_request");
+		return JSON.parse(await readFile(path, "utf8"));
+	};
+	standard(upgrade.command("preview"))
+		.requiredOption("--plan <file>", "Upgrade plan JSON")
+		.action(run(async (transport, opts) => transport.post("/api/org/upgrade/preview", await plan(opts.plan))));
+	standard(upgrade.command("revise <job>"))
+		.requiredOption("--revision <revision>", "Revision you reviewed")
+		.requiredOption("--plan <file>", "Revised upgrade plan JSON")
+		.action(
+			run(async (transport, opts, args) =>
+				transport.request("PUT", `/api/org/upgrade/${encoded(args)}`, {
+					body: { revision: opts.revision, plan: await plan(opts.plan) },
+				}),
+			),
+		);
+	for (const step of ["confirm", "cancel", "resume"] as const)
+		standard(upgrade.command(`${step} <job>`))
+			.requiredOption("--revision <revision>", "Revision you reviewed")
+			.action(
+				run((transport, opts, args) =>
+					transport.post(`/api/org/upgrade/${encoded(args)}/${step}`, { revision: opts.revision }),
+				),
+			);
 	const agents = org.command("agents").description("Create and inspect organization agents");
 	standard(agents.command("list")).action(run((transport) => transport.get("/api/agents")));
 	standard(agents.command("show <agent>").description("Who can use an agent, and why")).action(

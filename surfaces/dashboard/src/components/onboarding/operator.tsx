@@ -1,6 +1,7 @@
 import { type FormEvent, type ReactNode, useCallback, useState } from "react";
 import type { OperatorSettings } from "../../../../../platform/daemon/src/operator-settings-contract";
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
 import { Input, NativeSelect } from "@/components/ui/field";
 import { getJSONResult } from "@/lib/api";
 import type { Whoami } from "@/lib/session";
@@ -136,7 +137,6 @@ interface CreatedInvite {
 	readonly email: string;
 	readonly role: string;
 	readonly url: string;
-	readonly copied: boolean;
 }
 
 export function InviteTeam({
@@ -170,14 +170,9 @@ export function InviteTeam({
 			setInviteError(result.error ?? "The invitation was not created. Try again.");
 			return;
 		}
-		setInvites((rows) => [{ id: crypto.randomUUID(), email: email.trim(), role, url, copied: false }, ...rows]);
+		setInvites((rows) => [{ id: crypto.randomUUID(), email: email.trim(), role, url }, ...rows]);
 		setEmail("");
 	};
-	const copy = (invite: CreatedInvite) =>
-		void navigator.clipboard
-			.writeText(invite.url)
-			.then(() => setInvites((rows) => rows.map((row) => (row.id === invite.id ? { ...row, copied: true } : row))))
-			.catch(() => setInviteError("Could not copy the invitation. Select the link and copy it manually."));
 	return (
 		<OnboardingFrame
 			label="Invite your team"
@@ -242,9 +237,7 @@ export function InviteTeam({
 									<code className="min-w-0 flex-1 truncate font-mono text-small text-muted-foreground">
 										{invite.url}
 									</code>
-									<Button size="compact" variant="outline" onClick={() => copy(invite)}>
-										{invite.copied ? "Copied" : "Copy"}
-									</Button>
+									<CopyButton value={invite.url} label="Invitation link" />
 								</li>
 							))}
 						</ul>

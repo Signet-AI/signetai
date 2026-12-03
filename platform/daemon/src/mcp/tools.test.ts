@@ -268,6 +268,16 @@ describe("createMcpServer", () => {
 		expect(capture.url).toBe("http://localhost:3850/api/org/access/usr_alice/agents/agent-pay");
 		await callTool(server, "signet_org_job", { jobId: "job_123" });
 		expect(capture.url).toBe("http://localhost:3850/api/org/jobs/job_123");
+		await callTool(server, "signet_org_conversion_status", {});
+		expect(capture.url).toBe("http://localhost:3850/api/org/convert");
+		await callTool(server, "signet_org_conversion_status", { jobId: "job_convert" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/convert/job_convert");
+		await callTool(server, "signet_org_settings", { action: "get" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/settings");
+		await callTool(server, "signet_org_settings", { action: "set", auditRetentionDays: 30 });
+		expect(capture.url).toBe("http://localhost:3850/api/org/settings");
+		await callTool(server, "signet_org_conversion_retry", { jobId: "job_convert" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/convert/job_convert/labeling/retry");
 		mockFetch(202, { jobId: "job_classify" }, capture);
 		await callTool(server, "signet_classify_cancel", { jobId: "job_classify" });
 		expect(capture.url).toBe("http://localhost:3850/api/classifications/jobs/job_classify/cancel");
@@ -463,6 +473,9 @@ describe("createMcpServer", () => {
 		expect(names).toContain("signet_org_access");
 		expect(names).toContain("signet_org_audit");
 		expect(names).toContain("signet_org_job");
+		expect(names).toContain("signet_org_conversion_status");
+		expect(names).toContain("signet_org_conversion_retry");
+		expect(names).toContain("signet_org_settings");
 		expect(names).toContain("signet_classify");
 		expect(names).toContain("signet_operator_logs");
 		expect(names).toContain("signet_operator_doctor");
@@ -480,7 +493,7 @@ describe("createMcpServer", () => {
 		expect(names).toContain("signet_classify_cancel");
 		expect(names).toContain("signet_pipeline_pause");
 		expect(names).toContain("memory_recover");
-		expect(names.length).toBe(81);
+		expect(names.length).toBe(84);
 	});
 
 	it("forwards bounded claim trace inputs to the canonical daemon route", async () => {

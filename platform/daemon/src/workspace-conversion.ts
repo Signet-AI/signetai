@@ -28,13 +28,16 @@ import { hostFeatureSchema } from "./host-features";
 import { logger } from "./logger";
 import { loadMemoryConfigFromText } from "./memory-config";
 import { readRemoteHostFeaturesFile, replaceRemoteHostFeaturesFile } from "./operator-settings";
+import { applyOrganizationMode, type OrganizationMode } from "./organization-mode-transition";
 import { publishRuntimeConfigFile, readRuntimeConfigFile } from "./runtime-config-file";
+import { createConversionSnapshot } from "./workspace-snapshot";
 import {
 	abandonPreparedConversion,
 	advanceConversion,
 	agentIdTaken,
 	beginRevert,
 	classificationNameTaken,
+	clearConversionError,
 	commitConversion,
 	type ConversionJob,
 	type ConversionPhase,
@@ -69,13 +72,17 @@ export const harnessBindingSchema = z
 		agentId: z.string().min(1).max(200),
 	})
 	.strict();
-export const prepareSchema = z.object({ snapshot: z.string().min(1).max(4096) }).strict();
+export const prepareSchema = z
+	.object({ snapshot: z.string().min(1).max(4096).optional(), backupRoot: z.string().min(1).max(4096).optional() })
+	.strict()
+	.refine((input) => !(input.snapshot && input.backupRoot), "Pass a snapshot or a backup root, not both");
 export const commitSchema = claimSchema
 	.extend({
 		harnesses: z.array(harnessBindingSchema).max(32).default([]),
 		legacyKeys: z.enum(["assign", "revoke"]).default("assign"),
 		hostFeatures: z.array(hostFeatureSchema).max(32).default([]),
 		deviceName: z.string().trim().min(1).max(128).default("Host CLI"),
+		client: z.enum(["cli", "browser"]).default("cli"),
 	})
 	.strict();
 export const acknowledgeSchema = z
@@ -132,18 +139,27 @@ function emptyProgress(snapshot: string): ConversionProgress {
 	};
 }
 
-export function conversionView(job: ConversionJob, authMode: string, labeling: LabelingState | null = null) {
+export function conversionView(
+	job: ConversionJob,
+	authMode: string,
+	labeling: LabelingState | null = null,
+	revertAvailable = false,
+) {
 	const phase = job.progress.phase;
 	return {
+		revertAvailable,
 		jobId: job.id,
 		kind: "workspace_conversion",
 		status: job.status,
 		phase,
 		organizationAgentId: job.progress.organizationAgentId,
+		snapshot: job.progress.snapshot,
 		labeling: { done: phase === "complete", ...(labeling ?? {}) },
-		restartRequired:
+		mode: authMode,
+		modeApplied: !(
 			((phase === "cutover" || phase === "labeling" || phase === "complete") && authMode !== "team") ||
-			(phase === "reverted" && authMode === "team"),
+			(phase === "reverted" && authMode === "team")
+		),
 		changedFiles: job.progress.changedFiles,
 		error: job.error,
 	};
@@ -162,19 +178,32 @@ export async function conversionStatusView(jobId: string, authMode: string) {
 		classification && (job.progress.phase === "cutover" || job.progress.phase === "labeling")
 			? await labelingState(classification)
 			: null;
-	return conversionView(job, authMode, labeling);
+	const claimant = job.progress.claimantId;
+	const revertAvailable =
+		job.status === "running" || job.progress.phase === "complete"
+			? Boolean(claimant && job.progress.phase !== "prepared" && (await revertWindowOpen(claimant)))
+			: false;
+	return conversionView(job, authMode, labeling, revertAvailable);
 }
 
 export function controlTokenMatches(job: ConversionJob, token: string | undefined): boolean {
 	return Boolean(token && matchesHash(token, job.progress.controlTokenHash));
 }
 
-export async function prepareConversion(agentsDir: string, authMode: string, raw: unknown) {
+export async function prepareConversion(
+	agentsDir: string,
+	authMode: string,
+	raw: unknown,
+	options: { readonly browser?: boolean } = {},
+) {
 	const input = prepareSchema.parse(raw);
+	if (options.browser && (input.snapshot || input.backupRoot))
+		throw new IdentityError(400, "invalid_request", "The dashboard always snapshots to the default location");
 	if (authMode !== "local")
 		throw new IdentityError(409, "conversion_requires_local_mode", "Conversion starts from a local workspace");
 	const open = await readOpenConversionJob();
-	if (open && open.progress.phase !== "prepared") return { jobId: open.id, phase: open.progress.phase, resumed: true };
+	if (open && open.progress.phase !== "prepared")
+		return { jobId: open.id, phase: open.progress.phase, resumed: true, snapshot: open.progress.snapshot };
 	const organization = await readOrganization();
 	if (organization.claimed_at) throw new IdentityError(409, "org_policy", "This Signet is already an organization");
 	const inventory = await conversionInventory();
@@ -184,13 +213,16 @@ export async function prepareConversion(agentsDir: string, authMode: string, raw
 			"null_agent_rows",
 			`${inventory.nullAgentRows} rows have no agent; attribute them with an audited repair before converting`,
 		);
-	const snapshot = await verifySnapshot(agentsDir, input.snapshot);
+	const snapshot = await verifySnapshot(
+		agentsDir,
+		input.snapshot ?? (await createConversionSnapshot(agentsDir, input.backupRoot)),
+	);
 	if (open) await abandonPreparedConversion(open.id);
 	const jobId = id("job");
 	await createConversionJob(jobId, emptyProgress(snapshot), inventory);
 	const setupToken = await ensureSetupToken(agentsDir);
 	if (!setupToken) throw new IdentityError(409, "org_policy");
-	return { jobId, phase: "prepared" as const, resumed: false, inventory, setupToken };
+	return { jobId, phase: "prepared" as const, resumed: false, snapshot, inventory, setupToken };
 }
 
 async function uniqueAgentId(): Promise<string> {
@@ -228,14 +260,17 @@ export async function commitWorkspaceConversion(agentsDir: string, authMode: str
 			throw new IdentityError(400, "conversion_agent_unknown", `Unknown agent ${binding.agentId}`);
 	if (new Set(input.harnesses.map((binding) => binding.registryKey)).size !== input.harnesses.length)
 		throw new IdentityError(400, "conversion_harness_duplicate");
+	const browser = input.client === "browser";
+	if (browser && input.harnesses.length > 0)
+		throw new IdentityError(400, "invalid_request", "Connect harnesses with signet connect after converting");
 	const claimantId = id("usr");
-	const deviceId = id("dev");
+	const deviceId = browser ? null : id("dev");
 	const organizationAgentId = await uniqueAgentId();
 	const classification = {
 		id: id("cls"),
 		name: await uniqueClassificationName(input.admin.displayName),
 	};
-	const session = sessionMaterial(claimantId, "cli", deviceId, organization);
+	const session = sessionMaterial(claimantId, browser ? "browser" : "cli", deviceId, organization);
 	const expiresAt = new Date(Date.now() + organization.connector_key_ttl_seconds * 1000).toISOString();
 	const keys = await Promise.all(
 		input.harnesses.map(async (binding) => ({
@@ -305,7 +340,22 @@ export async function commitWorkspaceConversion(agentsDir: string, authMode: str
 	void runLabeling(jobId, classification.id);
 	const user = await readUser(claimantId);
 	if (!user) throw new Error("Conversion did not persist its claimant");
+	if (browser) {
+		await acknowledgeConversion(jobId, { keyIds: [], sessionStored: true });
+		const cutover = await cutoverConversion(agentsDir, jobId);
+		return {
+			jobId,
+			phase: cutover.phase,
+			client: "browser" as const,
+			organizationAgentId,
+			mode: cutover.mode,
+			modeApplied: cutover.modeApplied,
+			user: userView(user),
+			session: { accessToken: session.accessToken, csrf: session.csrf, accessExpiresAt: session.accessExpiresAt },
+		};
+	}
 	return {
+		client: "cli" as const,
 		jobId,
 		phase: "committed" as const,
 		controlToken,
@@ -468,6 +518,17 @@ async function writeAuthMode(agentsDir: string, mode: "team" | "local"): Promise
 	});
 }
 
+async function applyMode(jobId: string, mode: OrganizationMode) {
+	try {
+		const applied = await applyOrganizationMode(mode);
+		await clearConversionError(jobId, "mode_transition_failed");
+		return applied;
+	} catch (error) {
+		await recordConversionError(jobId, "mode_transition_failed");
+		throw error;
+	}
+}
+
 export async function cutoverConversion(agentsDir: string, jobId: string) {
 	let job = fresh(await readConversionJob(jobId), ["credentials_stored", "files_relocated", "cutover"]);
 	if (job.progress.phase === "credentials_stored") {
@@ -479,8 +540,9 @@ export async function cutoverConversion(agentsDir: string, jobId: string) {
 		await advanceConversion(jobId, ["files_relocated"], { ...job.progress, phase: "cutover" });
 	setOrganizationRequiresTeam(true);
 	await writeAuthMode(agentsDir, "team");
+	const applied = await applyMode(jobId, "team");
 	await settleConversion(jobId);
-	return { jobId, phase: "cutover" as const, restartRequired: true };
+	return { jobId, phase: "cutover" as const, modeApplied: true, mode: applied.mode, listeners: applied.listeners };
 }
 
 export async function settleConversion(jobId?: string): Promise<void> {
@@ -545,6 +607,9 @@ async function restoreIdentityFiles(agentsDir: string, job: ConversionJob): Prom
 			}
 		}
 	}
+	const derived = join(agentDir, "workspace");
+	const derivedEntries = await attemptAsync(() => readdir(derived));
+	if (derivedEntries?.every((entry) => entry === "AGENTS.md")) await rm(derived, { recursive: true, force: true });
 	if ((await attemptAsync(() => readdir(agentDir)))?.length === 0) await rmdir(agentDir);
 	await rm(join(resolveWorkspaceLayout(agentsDir).runtime, "conversions", job.id), { recursive: true, force: true });
 	return changed;
@@ -553,7 +618,10 @@ async function restoreIdentityFiles(agentsDir: string, job: ConversionJob): Prom
 export async function revertConversion(agentsDir: string, jobId: string) {
 	let job = await readConversionJob(jobId);
 	if (!job) throw new IdentityError(404, "not_found");
-	if (job.progress.phase === "reverted") return { jobId, phase: "reverted" as const, restartRequired: true };
+	if (job.progress.phase === "reverted") {
+		const applied = await applyOrganizationMode("local");
+		return { jobId, phase: "reverted" as const, modeApplied: true, mode: applied.mode, changedFiles: [] };
+	}
 	if (job.progress.phase === "prepared") throw new IdentityError(409, "conversion_phase", "Nothing to revert yet");
 	if (job.progress.phase !== "reverting") {
 		const claimant = job.progress.claimantId;
@@ -583,5 +651,6 @@ export async function revertConversion(agentsDir: string, jobId: string) {
 	if (job.progress.stubSha256) await replaceRemoteHostFeaturesFile(agentsDir, job.progress.previousHostFeatures);
 	await writeAuthMode(agentsDir, "local");
 	await finishConversion(jobId, { ...job.progress, phase: "reverted", changedFiles });
-	return { jobId, phase: "reverted" as const, restartRequired: true, changedFiles };
+	const applied = await applyOrganizationMode("local");
+	return { jobId, phase: "reverted" as const, modeApplied: true, mode: applied.mode, changedFiles };
 }

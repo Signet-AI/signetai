@@ -1,4 +1,5 @@
-import type { ComponentProps, ReactNode } from "react";
+import { DISPLAY_NAME_HELP, USERNAME_HELP, usernameProblem } from "@signet/core/username";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import { SignetMark } from "@/components/icons";
 import { Field, Input } from "@/components/ui/field";
 import { cn } from "@/lib/utils";
@@ -60,6 +61,46 @@ export function AuthInput({
 		<Field label={label} htmlFor={id} hint={hint}>
 			<Input id={id} {...props} />
 		</Field>
+	);
+}
+
+export function UsernameInput({
+	id,
+	value,
+	validate = true,
+	onBlur,
+	...props
+}: Omit<ComponentProps<"input">, "value"> & {
+	readonly id: string;
+	readonly value: string;
+	readonly validate?: boolean;
+}) {
+	const [touched, setTouched] = useState(false);
+	const problem = validate ? usernameProblem(value.trim()) : null;
+	const visible = Boolean(problem && (touched || value.length > 0));
+	return (
+		<AuthInput
+			id={id}
+			label="Username"
+			autoComplete="username"
+			autoCapitalize="none"
+			spellCheck={false}
+			maxLength={validate ? 64 : 128}
+			value={value}
+			aria-invalid={visible ? true : undefined}
+			onBlur={(event) => {
+				setTouched(true);
+				onBlur?.(event);
+			}}
+			hint={visible ? <span className="text-destructive">{problem}</span> : USERNAME_HELP}
+			{...props}
+		/>
+	);
+}
+
+export function DisplayNameInput({ id, ...props }: ComponentProps<"input"> & { readonly id: string }) {
+	return (
+		<AuthInput id={id} label="Display name" autoComplete="name" maxLength={128} hint={DISPLAY_NAME_HELP} {...props} />
 	);
 }
 

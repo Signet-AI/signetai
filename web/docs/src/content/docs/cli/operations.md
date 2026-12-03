@@ -23,20 +23,50 @@ Agent-targeted host requests need `--agent <id>`; the local identity never selec
 
 ## `signet org convert`
 
-Turns the personal workspace on this machine into an organization in place, and back again while you are still its only user. It runs over the private socket (on Windows, over loopback with the one-time setup token and a per-conversion control token), never from a browser.
+Turns the personal workspace on this machine into an organization in place, and back again while you are still its only user. It runs over the private socket (on Windows, over loopback with the one-time setup token and a per-conversion control token). **Settings → Organization** in a dashboard opened on this machine runs the same daemon operation.
 
 ```bash
 signet org convert [--org-name <name>] [--username <name>] [--display-name <name>] [--email <email>]
                    [--password-stdin] [--harness <name[=agent]>...] [--legacy-keys assign|revoke]
-                   [--host-feature <feature>...] [--backup-root <path>] [--no-restart] [--json]
-signet org convert --revert [--no-restart] [--json]
+                   [--host-feature <feature>...] [--backup-root <path>] [--no-wait] [--json]
+signet org convert --status [--json]
+signet org convert --revert [--json]
 ```
 
-The command snapshots the workspace, commits the conversion, stores your login and one connector key per harness before switching to team mode, and restarts the daemon. Rerun it to continue an interrupted conversion. `--non-interactive` requires `--password-stdin`; there is no password argument. See [Convert a personal workspace](/organization/#convert-a-personal-workspace) for what changes and when revert is allowed.
+The daemon snapshots the workspace, the command commits the conversion and stores your login and one connector key per harness, then the daemon switches itself to team mode without a restart. Interactive runs ask for the organization name, a **Username** (what you type to sign in: lowercase letters, numbers, dots or dashes; your account name on this machine is suggested), a **Display name** and a password. The command then waits for private labeling and prints each agent's progress; `--no-wait` returns once the mode has switched, and `--status` only reports. Rerun it to continue an interrupted conversion. `--non-interactive` requires `--password-stdin`; there is no password argument. See [Convert a personal workspace](/organization/#convert-a-personal-workspace) for what changes and when revert is allowed.
 
 While private labeling is still running, rerunning `signet org convert` prints how many of your agents are labeled. If labeling failed, it shows the failure and retries the failed agents without restarting the daemon. `--json` returns the conversion status, including `labeling.pending`, `labeling.failed`, `labeling.complete`, and `labeling.errors`.
 
 `--harness name=agent` binds that harness's connector key to the agent. When a harness is bound to only one agent, its key is stored under the harness's own name, so the harness picks it up without `signet connect`. When one harness is bound to several agents, only the `default` agent's key uses the plain name; the others are stored as `name.agent`, and harnesses do not read those yet.
+
+## `signet remote`
+
+```bash
+signet remote enable [--public-url <https-origin>] [--yes] [--password-stdin] [--json]
+signet remote status [--json]
+signet remote disable [--json]
+```
+
+Run on the machine that hosts Signet. Each command asks the daemon over the private socket to change remote access, the same operation as **Settings → Devices → Remote access**. `enable` shares this Signet over your tailnet with `tailscale serve`, or uses the public URL of your own HTTPS proxy, and prints the `signet setup --join` command for your other devices. It refuses while Tailscale Funnel is on and never replaces another app's serve handler. On a personal workspace it offers to convert first (`--yes` converts without asking). Exit codes: 2 for a personal workspace or missing password input, 4 when the daemon refuses a caller that isn't the host, 1 for other failures.
+
+## `signet auth password`, `profile`, `approve`
+
+`signet auth password` changes your password (prompts, or `--password-stdin` with the current and new password on two lines) and signs out your other browser sessions. `signet auth profile [--display-name <name>]` shows or changes your display name. `signet auth approve <code> [--deny]` approves or denies a device sign-in code shown on another device.
+
+## `signet org settings`, `invites`, `keys`, `upgrade`
+
+```bash
+signet org settings show
+signet org settings set [--name <name>] [--audit-retention-days <n>] [--session-ttl <seconds>]
+                        [--connector-key-ttl <seconds>] [--password-login on|off] [--require-sso on|off]
+signet org invites list | revoke <id>
+signet org keys list [--user <id>] [--kind <kind>] | revoke <id...> [--wait] | assign <id> <user>
+signet org upgrade status [job] | preview --plan <file> | revise <job> --revision <r> --plan <file>
+                   | confirm|cancel|resume <job> --revision <r>
+signet audit --export [--actor <id>] [--action <action>] [--since <iso>]
+```
+
+These call the same daemon routes as the dashboard's settings, invitations, key, upgrade and audit views. `audit --export` streams newline-delimited JSON to stdout.
 
 ## `signet org password reset`
 

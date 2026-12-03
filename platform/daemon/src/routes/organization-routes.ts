@@ -15,9 +15,11 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import type { AuthConfig } from "../auth/config";
-import { authCookies } from "../auth/cookies";
+import { authCookies, sessionCookies } from "../auth/cookies";
 import { failure } from "../auth/identity-middleware";
-import { hybridProxyDetected } from "../auth/middleware";
+import { hybridProxyDetected, isLoopbackRequest } from "../auth/middleware";
+import { userInfo } from "node:os";
+import { attempt, suggestUsername } from "@signet/core";
 import { oidcCallback, oidcStart } from "../auth/oidc";
 import { operatorRestartCapabilities, restartOrganization } from "../operator-restart";
 import { startOperatorJob } from "../operator-jobs";
@@ -28,14 +30,12 @@ import {
 	prepareOrganizationBootstrap,
 	claimSchema,
 	IdentityError,
-	type OrganizationRow,
 	readOrganization,
 	issueKeyBrowserSession,
 	refreshSession,
 	requireVisibleAgent,
 } from "../auth/organization-store";
-import { getRequestOrigin, resolveRequestNetwork } from "../auth/request-network";
-import { clearPublicUrl, confirmPublicUrl, startPublicUrlVerification } from "../auth/public-url";
+import { getRequestOrigin } from "../auth/request-network";
 import { setOrganizationRequiresTeam } from "../auth/organization-mode-guard";
 import { jsonBody } from "../request-body";
 
@@ -47,32 +47,6 @@ function origin(c: Context): string {
 }
 async function body(c: Context): Promise<unknown> {
 	return jsonBody(c)();
-}
-function sessionCookies(
-	c: Context,
-	result: { accessToken?: string; csrf?: string | null; accessExpiresAt?: string },
-	org: OrganizationRow | null,
-) {
-	if (!result.accessToken || !result.csrf) return;
-	const maxAge = result.accessExpiresAt
-		? Math.max(0, Math.floor((Date.parse(result.accessExpiresAt) - Date.now()) / 1000))
-		: (org?.session_ttl_seconds ?? 604800);
-	const names = authCookies(c, org);
-	const secure = names.secure;
-	setCookie(c, names.session, result.accessToken, {
-		httpOnly: true,
-		sameSite: "Lax",
-		path: "/",
-		secure,
-		maxAge,
-	});
-	setCookie(c, names.csrf, result.csrf, {
-		httpOnly: false,
-		sameSite: "Lax",
-		path: "/",
-		secure,
-		maxAge,
-	});
 }
 function endpoint(fn: (c: Context) => Promise<Response>): MiddlewareHandler {
 	return async (c) => {
@@ -227,10 +201,13 @@ export function registerOrganizationRoutes(
 		if (getConfig().mode !== "team") return next();
 		return endpoint(async (c) => {
 			const org = await readOrganization();
+			const hostAccount =
+				org.claimed_at === null && isLoopbackRequest(c) ? (attempt(() => userInfo().username) ?? null) : null;
 			return c.json({
 				mode: "team",
 				organization: { name: org.name, claimed: org.claimed_at !== null },
 				providers: operations.authProviders(org),
+				...(hostAccount ? { suggestedUsername: suggestUsername(hostAccount), suggestedDisplayName: hostAccount } : {}),
 			});
 		})(c, next);
 	});
@@ -309,6 +286,13 @@ export function registerOrganizationRoutes(
 	app.patch(
 		"/api/auth/profile",
 		active(async (c) => c.json(await operations.updateProfile(user(c), await body(c)))),
+	);
+	app.post(
+		"/api/auth/password",
+		active(async (c) => {
+			c.header("Cache-Control", "no-store");
+			return c.json(await operations.changePassword(c.get("principal"), await body(c)));
+		}),
 	);
 	app.post(
 		"/api/auth/logout",
@@ -607,21 +591,6 @@ export function registerOrganizationRoutes(
 	app.patch(
 		"/api/org/settings",
 		active(async (c) => c.json(await admin.updateSettings(user(c), await body(c)))),
-	);
-	app.post(
-		"/api/org/public-url/verify",
-		active(async (c) => c.json(startPublicUrlVerification(user(c), await body(c)))),
-	);
-	app.post(
-		"/api/org/public-url/confirm",
-		active(async (c) => {
-			const network = resolveRequestNetwork(c, getConfig());
-			return c.json(await confirmPublicUrl(user(c), await body(c), network));
-		}),
-	);
-	app.delete(
-		"/api/org/public-url",
-		active(async (c) => c.json(await clearPublicUrl(user(c)))),
 	);
 	app.get(
 		"/api/org/keys",

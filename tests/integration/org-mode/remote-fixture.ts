@@ -1,20 +1,12 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { repo, type OrgDaemon } from "./daemon";
 import { device } from "./fixture";
 import { browser, type Credential, id, record, request, success, text } from "./http";
-
-export async function trustLoopbackProxies(daemon: OrgDaemon): Promise<void> {
-	const path = join(daemon.workspace, "agent.yaml");
-	await writeFile(
-		path,
-		(await readFile(path, "utf8")).replace("mode: team", "mode: team\n  trustedProxies: [127.0.0.1, '::1']"),
-	);
-}
 
 export async function claimSolo(daemon: OrgDaemon): Promise<{ admin: Credential; bearer: string; userId: string }> {
 	const claimed = await request(daemon.origin, "/api/org/claim", {}, "POST", {

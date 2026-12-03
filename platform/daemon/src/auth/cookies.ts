@@ -1,7 +1,8 @@
 import { createHmac } from "node:crypto";
 import { authCookieNames } from "@signet/core/auth-cookies";
 import type { Context } from "hono";
-import { IdentityError } from "./organization-store";
+import { setCookie } from "hono/cookie";
+import { IdentityError, type OrganizationRow } from "./organization-store";
 
 declare module "hono" {
 	interface ContextVariableMap {
@@ -21,4 +22,31 @@ export function authCookies(c: Context, org: { readonly public_url: string | nul
 		new URL(c.req.url).protocol === "https:" ||
 		org?.public_url?.startsWith("https:") === true;
 	return { secure, ...authCookieNames(suffix, secure) };
+}
+
+export function sessionCookies(
+	c: Context,
+	result: { accessToken?: string; csrf?: string | null; accessExpiresAt?: string },
+	org: OrganizationRow | null,
+) {
+	if (!result.accessToken || !result.csrf) return;
+	const maxAge = result.accessExpiresAt
+		? Math.max(0, Math.floor((Date.parse(result.accessExpiresAt) - Date.now()) / 1000))
+		: (org?.session_ttl_seconds ?? 604800);
+	const names = authCookies(c, org);
+	const secure = names.secure;
+	setCookie(c, names.session, result.accessToken, {
+		httpOnly: true,
+		sameSite: "Lax",
+		path: "/",
+		secure,
+		maxAge,
+	});
+	setCookie(c, names.csrf, result.csrf, {
+		httpOnly: false,
+		sameSite: "Lax",
+		path: "/",
+		secure,
+		maxAge,
+	});
 }
