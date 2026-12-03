@@ -73,6 +73,11 @@ async function member(username: string) {
 	const identity = await (await call("/api/auth/whoami", "GET", undefined, token)).json();
 	return { token, userId: identity.user.id, agentId: identity.agents.defaultWrite };
 }
+async function maintainVectorProjections() {
+	const { getDbOwner } = await import("../db-owner-runtime");
+	const { repairVectorAdmissionThroughOwner } = await import("../embedding-projection");
+	await repairVectorAdmissionThroughOwner(await getDbOwner());
+}
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "org-routes-"));
 	process.env.SIGNET_PATH = dir;
@@ -1691,6 +1696,7 @@ describe("organization HTTP flows", () => {
 				bob.token,
 			)
 		).json();
+		await maintainVectorProjections();
 		expect(
 			(
 				await call(
@@ -2464,6 +2470,7 @@ describe("organization HTTP flows", () => {
 				[departed.agentId, departed.userId],
 			),
 		]);
+		await maintainVectorProjections();
 		expect(
 			(
 				await call(
@@ -2627,6 +2634,7 @@ describe("organization HTTP flows", () => {
 				bob.token,
 			)
 		).json();
+		await maintainVectorProjections();
 		expect(
 			(
 				await call(
