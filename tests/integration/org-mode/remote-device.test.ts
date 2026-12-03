@@ -1,69 +1,72 @@
 import { expect, test } from "bun:test";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildHermeticEnvironment } from "../../../scripts/run-hermetic-tests";
 import { OrgDaemon, repo } from "./daemon";
 import { id, record, request, success, text } from "./http";
-import { claimSolo, cliEntry, secureRequest, tlsProxy, trustLoopbackProxies } from "./remote-fixture";
+import { socketRequest } from "./conversion-support";
+import { claimSolo, cliEntry, secureRequest, type TlsProxy, tlsProxy } from "./remote-fixture";
 
-test("public URL verification proves the HTTPS origin and refuses replay, wrong host and plain HTTP", async () => {
-	const daemon = await OrgDaemon.create(trustLoopbackProxies);
-	const proxy = await tlsProxy(daemon);
+async function proxiedDaemon(): Promise<{ daemon: OrgDaemon; proxy: TlsProxy }> {
+	let proxy: TlsProxy | undefined;
+	const daemon = await OrgDaemon.create(async (host) => {
+		host.env.XDG_RUNTIME_DIR = await mkdtemp(join(tmpdir(), ""));
+		proxy = await tlsProxy(host);
+		host.env.NODE_EXTRA_CA_CERTS = proxy.cert;
+	});
+	if (!proxy) throw new Error("TLS proxy was not created");
+	return { daemon, proxy };
+}
+
+test("the daemon proves a public URL over HTTPS before saving it and refuses forged or replayed checks", async () => {
+	const { daemon, proxy } = await proxiedDaemon();
 	try {
 		const { bearer } = await claimSolo(daemon);
-		const start = async (publicUrl: string) =>
-			request(daemon.origin, "/api/org/public-url/verify", { bearer }, "POST", { publicUrl });
+		const enable = (publicUrl: string) => socketRequest(daemon, "/api/org/remote/enable", "POST", { publicUrl });
 
-		const plain = await start(`http://127.0.0.1:${new URL(proxy.origin).port}`);
+		const plain = await enable(`http://127.0.0.1:${new URL(proxy.origin).port}`);
 		expect(plain.status).toBe(400);
 		expect(record(plain.body).reason).toBe("public_url_not_https");
 
-		const first = record(success(await start(proxy.origin), "verify"));
-		const overHttp = await request(daemon.origin, "/api/org/public-url/confirm", { bearer }, "POST", {
-			nonce: first.nonce,
+		const forged = await request(daemon.origin, "/api/org/remote/probe", {}, "POST", { nonce: "x".repeat(43) });
+		expect(forged.status).toBe(409);
+		expect(record(forged.body).reason).toBe("invalid_nonce");
+		const forgedOverHttps = await secureRequest(proxy.origin, "/api/org/remote/probe", undefined, "POST", {
+			nonce: "y".repeat(43),
 		});
-		expect(overHttp.status).toBe(400);
-		expect(record(overHttp.body).reason).toBe("public_url_not_https");
-		const consumed = await secureRequest(proxy.origin, "/api/org/public-url/confirm", bearer, "POST", {
-			nonce: first.nonce,
-		});
-		expect(consumed.status).toBe(409);
-		expect(consumed.body.reason).toBe("invalid_nonce");
+		expect(forgedOverHttps.status).toBe(409);
 
-		const second = record(success(await start(proxy.origin), "verify"));
-		const wrongHost = await request(
-			daemon.origin,
-			"/api/org/public-url/confirm",
-			{ bearer },
-			"POST",
-			{ nonce: second.nonce },
-			{ "x-forwarded-proto": "https", "x-forwarded-host": "evil.example.ts.net" },
-		);
-		expect(wrongHost.status).toBe(409);
-		expect(record(wrongHost.body).reason).toBe("public_url_mismatch");
+		const unreachable = await enable("https://127.0.0.1:9");
+		expect(unreachable.status).toBe(503);
+		expect(record(unreachable.body).reason).toBe("public_url_unverified");
+		expect(
+			record(success(await request(daemon.origin, "/api/org/settings", { bearer }), "settings")).publicUrl,
+		).toBeNull();
 
-		const third = record(success(await start(proxy.origin), "verify"));
-		const confirmed = await secureRequest(proxy.origin, "/api/org/public-url/confirm", bearer, "POST", {
-			nonce: third.nonce,
+		const enabled = await enable(proxy.origin);
+		expect(enabled.status, JSON.stringify(enabled.body)).toBe(200);
+		expect(record(enabled.body)).toMatchObject({
+			enabled: true,
+			publicUrl: proxy.origin,
+			exposure: "public-url",
+			serve: "not-used",
 		});
-		expect(confirmed.status).toBe(200);
-		expect(confirmed.body).toEqual({ verified: true, publicUrl: proxy.origin });
-		const replay = await secureRequest(proxy.origin, "/api/org/public-url/confirm", bearer, "POST", {
-			nonce: third.nonce,
-		});
-		expect(replay.status).toBe(409);
-		expect(replay.body.reason).toBe("invalid_nonce");
+		expect(proxy.requests).toContain("POST /api/org/remote/probe");
 		expect(record(success(await request(daemon.origin, "/api/org/settings", { bearer }), "settings")).publicUrl).toBe(
 			proxy.origin,
 		);
+		const viaPublicUrl = await secureRequest(proxy.origin, "/api/org/remote/enable", bearer, "POST", {});
+		expect(viaPublicUrl.status).toBe(403);
 
-		const forged = await secureRequest(proxy.origin, "/api/auth/whoami");
-		expect(forged.status === 401 || forged.body.authenticated === false).toBe(true);
+		const forgedWhoami = await secureRequest(proxy.origin, "/api/auth/whoami");
+		expect(forgedWhoami.status === 401 || forgedWhoami.body.authenticated === false).toBe(true);
 
-		for (let i = 0; i < 2; i++)
-			expect(success(await request(daemon.origin, "/api/org/public-url", { bearer }, "DELETE"), "clear")).toEqual({
-				publicUrl: null,
-			});
+		for (let i = 0; i < 2; i++) {
+			const disabled = await socketRequest(daemon, "/api/org/remote/disable", "POST", {});
+			expect(disabled.status, JSON.stringify(disabled.body)).toBe(200);
+			expect(record(disabled.body).publicUrl).toBeNull();
+		}
 		expect(
 			record(success(await request(daemon.origin, "/api/org/settings", { bearer }), "settings")).publicUrl,
 		).toBeNull();
@@ -71,23 +74,15 @@ test("public URL verification proves the HTTPS origin and refuses replay, wrong 
 		proxy.stop();
 		await daemon.dispose();
 	}
-}, 60_000);
+}, 120_000);
 
 test("a laptop joins over a serve-style HTTPS origin, connects, and is refused after revocation", async () => {
-	const daemon = await OrgDaemon.create(trustLoopbackProxies);
-	const proxy = await tlsProxy(daemon);
+	const { daemon, proxy } = await proxiedDaemon();
 	try {
 		const { bearer } = await claimSolo(daemon);
-		const started = record(
-			success(
-				await request(daemon.origin, "/api/org/public-url/verify", { bearer }, "POST", { publicUrl: proxy.origin }),
-				"verify",
-			),
+		expect((await socketRequest(daemon, "/api/org/remote/enable", "POST", { publicUrl: proxy.origin })).status).toBe(
+			200,
 		);
-		expect(
-			(await secureRequest(proxy.origin, "/api/org/public-url/confirm", bearer, "POST", { nonce: started.nonce }))
-				.status,
-		).toBe(200);
 
 		const root = join(daemon.root, "laptop");
 		await mkdir(root);

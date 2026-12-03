@@ -3,19 +3,9 @@ import { attemptAsync } from "@signet/core/attempt";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import type { Command } from "commander";
 import { SignetApiError, SignetTransport, SignetUnauthorizedError } from "../../../../libs/sdk/src/index.js";
-import {
-	NodeTransport,
-	type ResolveTargetOptions,
-	type ResolvedTarget,
-	resolveTarget,
-} from "../../../../libs/sdk/src/node.js";
-import {
-	type TailscaleRunner,
-	disableServe,
-	enableServe,
-	tailnetHost,
-	tailscaleRunner,
-} from "../lib/tailscale-serve.js";
+import type { NodeTransport, ResolveTargetOptions } from "../../../../libs/sdk/src/node.js";
+import { resolveCliTarget } from "../lib/organization-target.js";
+import { createCliNodeTransport } from "../lib/socket-transport.js";
 
 export interface RemoteConvertOptions {
 	readonly passwordStdin?: boolean;
@@ -27,8 +17,7 @@ export interface RemoteConvertOptions {
 
 export interface RemoteCommandDeps extends ResolveTargetOptions {
 	readonly print?: (value: string) => void;
-	readonly tailscale?: TailscaleRunner;
-	readonly confirmAttempts?: number;
+	readonly host?: () => Promise<HostTransport>;
 	readonly convert?: (options: RemoteConvertOptions) => Promise<void>;
 	readonly confirm?: (message: string) => Promise<boolean>;
 	readonly interactive?: boolean;
@@ -60,7 +49,6 @@ export class RemoteSetupError extends Error {
 }
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
-const PROXIES = ["127.0.0.1", "::1"];
 
 function localUrl(env: NodeJS.ProcessEnv): string {
 	const url = resolveSignetDaemonUrl({ env });
@@ -147,96 +135,73 @@ async function convertFirst(url: string, options: RemoteOptions, deps: RemoteCom
 	return true;
 }
 
-async function session(
-	url: string,
-	deps: RemoteCommandDeps,
-): Promise<{ target: ResolvedTarget; transport: NodeTransport }> {
-	const target = await resolveTarget({ ...deps, flagUrl: url, harness: undefined });
-	if (target.credential.source === "none")
-		throw new RemoteSetupError(
-			`Sign in on this machine first: signet login --url ${new URL(url).origin}`,
-			3,
-			"missing_credential",
-		);
-	return { target, transport: new NodeTransport(target, { env: deps.env }) };
+export type HostTransport = Pick<NodeTransport, "get" | "post">;
+
+async function hostTransport(deps: RemoteCommandDeps): Promise<HostTransport> {
+	if (deps.host) return deps.host();
+	return createCliNodeTransport(await resolveCliTarget({ local: true }), { timeoutMs: 180_000, retries: 0 });
 }
 
-async function verify(
-	local: NodeTransport,
-	target: ResolvedTarget,
-	publicUrl: string,
-	deps: RemoteCommandDeps,
-): Promise<string> {
-	const attempts = Math.max(1, deps.confirmAttempts ?? 20);
-	let last: unknown;
-	for (let attempt = 0; attempt < attempts; attempt++) {
-		const started = await local.post<{ nonce: string; publicUrl: string }>("/api/org/public-url/verify", { publicUrl });
-		const remote = new NodeTransport(
-			{ ...target, url: started.publicUrl, origin: started.publicUrl, remote: true },
-			{ env: deps.env, retries: 0 },
-		);
-		try {
-			const confirmed = await remote.post<{ publicUrl: string }>("/api/org/public-url/confirm", {
-				nonce: started.nonce,
-			});
-			return confirmed.publicUrl;
-		} catch (error) {
-			last = error;
-			if (
-				!(error instanceof SignetApiError) ||
-				error.status === 401 ||
-				(error.status !== 400 && error.status !== 409 && error.status < 500)
-			)
-				throw error;
-			await new Promise((resolve) => setTimeout(resolve, 500));
-		}
-	}
-	throw new RemoteSetupError(
-		`${publicUrl} did not reach this Signet over HTTPS (${last instanceof Error ? last.message : String(last)}). Check that the proxy forwards to ${target.origin} and sets X-Forwarded-Proto and X-Forwarded-Host.`,
-		1,
-		"public_url_unverified",
+function hostError(error: unknown): unknown {
+	if (!(error instanceof SignetApiError)) return error;
+	const body = error.body;
+	const reason = typeof body === "object" && body !== null ? Reflect.get(body, "reason") : undefined;
+	const message = typeof body === "object" && body !== null ? Reflect.get(body, "error") : undefined;
+	if (reason === "local_mode") return localModeError(true);
+	if (typeof reason !== "string") return error;
+	return new RemoteSetupError(
+		typeof message === "string" ? message : error.message,
+		reason === "host_operation_local_only" ? 4 : 1,
+		reason,
 	);
 }
 
-export async function enableRemote(options: RemoteOptions, deps: RemoteCommandDeps = {}) {
+export interface RemoteEnabled {
+	readonly enabled: true;
+	readonly publicUrl: string;
+	readonly exposure: "public-url" | "tailscale-serve";
+	readonly serve: "configured" | "unchanged" | "not-used";
+	readonly trustedProxies: readonly string[];
+	readonly joinCommand: string;
+}
+
+export async function enableRemote(options: RemoteOptions, deps: RemoteCommandDeps = {}): Promise<RemoteEnabled> {
 	const env = deps.env ?? process.env;
 	const url = localUrl(env);
 	const converted = await convertFirst(url, options, deps);
 	await requireClaimed(url);
-	const { target, transport } = await session(url, deps);
 	if (converted && !options.json) (deps.print ?? console.log)("Step 3 of 3: enabling remote access…");
-	const backend = `http://127.0.0.1:${new URL(url).port || "80"}`;
-	let serve: "configured" | "unchanged" | "not-used" = "not-used";
-	let publicUrl = options.publicUrl;
-	if (!publicUrl) {
-		const run = deps.tailscale ?? tailscaleRunner("tailscale", env);
-		const host = await tailnetHost(run);
-		serve = await enableServe(run, host, backend);
-		publicUrl = `https://${host}`;
+	try {
+		return await (await hostTransport(deps)).post<RemoteEnabled>(
+			"/api/org/remote/enable",
+			options.publicUrl ? { publicUrl: options.publicUrl } : {},
+		);
+	} catch (error) {
+		throw hostError(error);
 	}
-	await transport.patch("/api/org/operator/settings", { section: "trustedProxies", value: PROXIES });
-	const verified = await verify(transport, target, publicUrl, deps);
-	return {
-		enabled: true,
-		publicUrl: verified,
-		exposure: options.publicUrl ? "public-url" : "tailscale-serve",
-		serve,
-		trustedProxies: PROXIES,
-		joinCommand: `signet setup --join ${verified}`,
-	};
 }
 
 export async function disableRemote(deps: RemoteCommandDeps = {}) {
 	const env = deps.env ?? process.env;
-	const url = localUrl(env);
-	await requireClaimed(url);
-	const { transport } = await session(url, deps);
-	const run = deps.tailscale ?? tailscaleRunner("tailscale", env);
-	const host = await attemptAsync(() => tailnetHost(run));
-	const serve =
-		host === undefined ? "unavailable" : await disableServe(run, host, `http://127.0.0.1:${new URL(url).port || "80"}`);
-	await transport.del("/api/org/public-url");
-	return { enabled: false, serve, publicUrl: null };
+	await requireClaimed(localUrl(env));
+	try {
+		return await (await hostTransport(deps)).post<{ enabled: false; serve: string; publicUrl: null }>(
+			"/api/org/remote/disable",
+			{},
+		);
+	} catch (error) {
+		throw hostError(error);
+	}
+}
+
+export async function remoteStatus(deps: RemoteCommandDeps = {}) {
+	const env = deps.env ?? process.env;
+	await requireClaimed(localUrl(env));
+	try {
+		return await (await hostTransport(deps)).get<Record<string, unknown>>("/api/org/remote");
+	} catch (error) {
+		throw hostError(error);
+	}
 }
 
 function report(error: unknown, json: boolean): void {
@@ -258,7 +223,7 @@ function report(error: unknown, json: boolean): void {
 					: "remote_failed";
 	const message =
 		exit === 3 && !(error instanceof RemoteSetupError)
-			? "Your session for this machine expired. Run `signet login` against the local daemon and retry."
+			? "The daemon refused this request. Run signet remote on the machine that runs Signet."
 			: error instanceof Error
 				? error.message
 				: String(error);
@@ -294,6 +259,25 @@ export function registerRemoteCommands(program: Command, deps: RemoteCommandDeps
 								"",
 								"Approve the sign-in there with your Signet password, or from this machine's dashboard.",
 							].join("\n"),
+				);
+			} catch (error) {
+				report(error, json);
+			}
+		});
+	remote
+		.command("status")
+		.description("Show whether this Signet is reachable from other devices")
+		.option("--json", "Machine-readable output")
+		.action(async (options: RemoteOptions) => {
+			const json = options.json === true || program.opts().json === true;
+			try {
+				const result = await remoteStatus(deps);
+				print(
+					json
+						? JSON.stringify(result)
+						: result.enabled
+							? `Remote access is on at ${String(result.publicUrl)}`
+							: "Remote access is off.",
 				);
 			} catch (error) {
 				report(error, json);

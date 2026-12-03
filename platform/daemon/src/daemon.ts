@@ -154,6 +154,7 @@ import { attemptAsync } from "@signet/core";
 import { bindLocalEndpoint, unavailableLocalEndpoint } from "./local-endpoint";
 import { loadRemoteHostFeatures } from "./operator-settings";
 import { registerOrganizationModeApplier } from "./organization-mode-transition";
+import { cancelRemoteAccess } from "./remote-access";
 import { syncAgentWorkspaces } from "./identity-sync";
 import { DbOwnedImportAdmissionLedger } from "./import-admission-ledger";
 import { admitImport } from "./import-inbox";
@@ -2155,6 +2156,7 @@ async function cleanup() {
 	}
 	const closing = httpServers.splice(0);
 	listenerAddresses.clear();
+	cancelRemoteAccess();
 	if ((await Promise.all(closing.map((server) => closeSignetHttpServer(server)))).some(Boolean))
 		logger.warn("daemon", "HTTP server drain timed out, forcing close");
 	await stopAuthObservations();

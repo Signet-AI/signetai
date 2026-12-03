@@ -33,7 +33,7 @@ import { normalizeTrustedProxies } from "./auth/request-network";
 function record(value: unknown): Record<string, unknown> {
 	return value === undefined ? {} : z.record(z.string(), z.unknown()).parse(value);
 }
-async function authorize(p: Principal) {
+export async function authorizeOperator(p: Principal) {
 	try {
 		requireAdmin(p);
 		if (!unrestrictedAdministratorSession(p))
@@ -117,7 +117,7 @@ function requireOrganizationAgent(p: Principal): string {
 	return agentId;
 }
 export async function getOperatorSettings(p: Principal, workspace: string): Promise<OperatorSettings> {
-	await authorize(p);
+	await authorizeOperator(p);
 	if (pipelineTransition) throw new IdentityError(409, "config_transition");
 	const config = await readRuntimeConfigFile(workspace, true);
 	const result = projection(
@@ -129,7 +129,15 @@ export async function getOperatorSettings(p: Principal, workspace: string): Prom
 	return result;
 }
 export async function setOperatorSettings(p: Principal, workspace: string, raw: unknown): Promise<OperatorSettings> {
-	await authorize(p);
+	await authorizeOperator(p);
+	return writeOperatorSettings(p, workspace, raw, authorizeOperator);
+}
+export async function writeOperatorSettings(
+	p: Principal,
+	workspace: string,
+	raw: unknown,
+	recheck: (p: Principal) => Promise<void>,
+): Promise<OperatorSettings> {
 	const input = operatorSettingsInputSchema.parse(raw);
 	if (pipelineTransition) throw new IdentityError(409, "config_transition");
 	setPipelineTransition(true);
@@ -222,7 +230,7 @@ export async function setOperatorSettings(p: Principal, workspace: string, raw: 
 		await organizationWrite([
 			auditStatement(p, "operator.settings_update_started", "operator", "settings", { section: input.section }),
 		]);
-		await authorize(p);
+		await recheck(p);
 		try {
 			await publishRuntimeConfigFile(file, text);
 			await organizationWrite([

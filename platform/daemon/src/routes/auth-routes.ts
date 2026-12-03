@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { registerRemoteAccessRoutes } from "./remote-access-routes";
 import { registerWorkspaceConversionRoutes } from "./workspace-conversion-routes";
 import type { Context, Hono, Next } from "hono";
 import {
@@ -21,7 +22,15 @@ import { hybridProxyDetected } from "../auth/middleware";
 import { getDbAccessor } from "../db-accessor.js";
 import { jsonBody } from "../request-body";
 import { registerOrganizationRoutes } from "./organization-routes";
-import { AGENTS_DIR, authAdminLimiter, authConfig, authLoginLimiter, authSecret, readEnvTrimmed } from "./state.js";
+import {
+	AGENTS_DIR,
+	authAdminLimiter,
+	authConfig,
+	authLoginLimiter,
+	authSecret,
+	PORT,
+	readEnvTrimmed,
+} from "./state.js";
 
 const MAX_USERNAME_LENGTH = 128;
 const MAX_PASSWORD_LENGTH = 1024;
@@ -122,6 +131,7 @@ function authProviderResponse() {
 
 export function registerAuthRoutes(app: Hono): void {
 	registerWorkspaceConversionRoutes(app, AGENTS_DIR, () => authConfig.mode);
+	registerRemoteAccessRoutes(app, AGENTS_DIR, () => authConfig, PORT);
 	registerOrganizationRoutes(app, () => authConfig, AGENTS_DIR);
 	app.get("/api/auth/whoami", (c) => {
 		const auth = c.get("auth");
