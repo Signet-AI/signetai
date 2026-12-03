@@ -3,8 +3,6 @@ import { constants } from "node:fs";
 import { copyFile, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { attemptAsync, resolveWorkspaceLayout } from "@signet/core";
-import { withFileLock } from "@signet/sdk/node";
-import { parseDocument } from "yaml";
 import { z } from "zod";
 import { setOrganizationRequiresTeam } from "../auth/organization-mode-guard";
 import {
@@ -26,10 +24,9 @@ import { removeSetupToken } from "../auth/setup-token-file";
 import { executeClassificationJob } from "../memory/classifications/classifications";
 import { hostFeatureSchema } from "../http/server/host-features";
 import { logger } from "../runtime/logging/logger";
-import { loadMemoryConfigFromText } from "../config/memory-config";
 import { readRemoteHostFeaturesFile, replaceRemoteHostFeaturesFile } from "../runtime/operator/settings";
 import { applyOrganizationMode, type OrganizationMode } from "../auth/organization-mode-transition";
-import { publishRuntimeConfigFile, readRuntimeConfigFile } from "../config/runtime-file";
+import { updateAuthSetting } from "../config/runtime-file";
 import { createConversionSnapshot } from "./snapshot";
 import {
 	abandonPreparedConversion,
@@ -506,16 +503,7 @@ async function relocateIdentityFiles(agentsDir: string, job: ConversionJob): Pro
 }
 
 async function writeAuthMode(agentsDir: string, mode: "team" | "local"): Promise<void> {
-	await withFileLock(join(agentsDir, ".pipeline-config.lock"), async () => {
-		const previous = await readRuntimeConfigFile(agentsDir, true);
-		const document = parseDocument(previous.text);
-		if (document.errors.length) throw new IdentityError(400, "invalid_config");
-		if (document.getIn(["auth", "mode"]) === mode) return;
-		document.setIn(["auth", "mode"], mode);
-		const next = document.toString();
-		loadMemoryConfigFromText(agentsDir, next, previous.file);
-		await publishRuntimeConfigFile(previous.file, next);
-	});
+	await updateAuthSetting(agentsDir, "mode", mode);
 }
 
 async function applyMode(jobId: string, mode: OrganizationMode) {

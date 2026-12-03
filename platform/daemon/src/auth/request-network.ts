@@ -57,6 +57,12 @@ declare module "hono" {
 export function resolveRequestNetwork(c: Context, config: AuthConfig): RequestNetwork {
 	const existing = c.get("requestNetwork");
 	if (existing) return existing;
+	const result = computeRequestNetwork(c, config.trustedProxies);
+	c.set("requestNetwork", result);
+	return result;
+}
+export function computeRequestNetwork(c: Context, trustedProxies: readonly string[]): RequestNetwork {
+	const config = { trustedProxies };
 	const peer = getPeerAddress(c),
 		trustedProxy = peer !== null && trusted(config.trustedProxies, peer);
 	let client = peer;
@@ -88,9 +94,7 @@ export function resolveRequestNetwork(c: Context, config: AuthConfig): RequestNe
 			}
 		}
 	}
-	const result = { peer, client, origin: url.origin, trustedProxy, secure: url.protocol === "https:" };
-	c.set("requestNetwork", result);
-	return result;
+	return { peer, client, origin: url.origin, trustedProxy, secure: url.protocol === "https:" };
 }
 export function getRequestOrigin(c: Context): string {
 	return c.get("requestNetwork")?.origin ?? new URL(c.req.url).origin;

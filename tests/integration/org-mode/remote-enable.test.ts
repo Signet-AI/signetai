@@ -390,3 +390,45 @@ test("remote enable refuses Funnel or serve entries on any port that reach Signe
 		await daemon.dispose();
 	}
 }, 240_000);
+
+test("a failed remote enable persists nothing and removes the serve handler it created", async () => {
+	const host = await tailnetDaemon();
+	const { daemon } = host;
+	const backend = `http://127.0.0.1:${daemon.port}`;
+	let serving = true;
+	try {
+		const { bearer } = await claimSolo(daemon);
+		const config = join(daemon.workspace, "agent.yaml");
+		const before = await readFile(config, "utf8");
+		const bad = await socketRequest(daemon, "/api/org/remote/enable", "POST", {
+			publicUrl: "https://does-not-exist.invalid",
+		});
+		expect(bad.status, bodyText(bad)).toBe(503);
+		expect(record(bad.body).reason).toBe("public_url_unverified");
+		expect(await readFile(config, "utf8")).toBe(before);
+		expect(
+			record(success(await request(daemon.origin, "/api/org/settings", { bearer }), "settings")).publicUrl,
+		).toBeNull();
+		expect(await Bun.file(host.log).exists()).toBe(false);
+
+		host.stop();
+		serving = false;
+		const unreachable = await socketRequest(daemon, "/api/org/remote/enable", "POST", {});
+		expect(unreachable.status, bodyText(unreachable)).toBe(503);
+		expect(record(unreachable.body).reason).toBe("public_url_unverified");
+		expect(await readFile(config, "utf8")).toBe(before);
+		expect(signetHandlers(await readFile(host.state, "utf8"), backend)).toEqual([]);
+		const calls = (await readFile(host.log, "utf8")).trim().split("\n");
+		const configured = calls.indexOf(`serve --bg --https=443 ${backend}`);
+		expect(configured).toBeGreaterThan(-1);
+		expect(calls.slice(configured)).toContain("serve --https=443 off");
+		expect(
+			record(success(await request(daemon.origin, "/api/org/settings", { bearer }), "settings")).publicUrl,
+		).toBeNull();
+		const status = await socketRequest(daemon, "/api/org/remote");
+		expect(record(status.body)).toMatchObject({ enabled: false, publicUrl: null });
+	} finally {
+		if (serving) host.stop();
+		await daemon.dispose();
+	}
+}, 240_000);

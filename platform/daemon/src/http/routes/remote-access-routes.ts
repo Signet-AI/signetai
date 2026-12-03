@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { AuthConfig } from "../../auth/config";
 import { failure } from "../../auth/identity-middleware";
 import { IdentityError } from "../../auth/organization-store";
-import { resolveRequestNetwork } from "../../auth/request-network";
+import { computeRequestNetwork } from "../../auth/request-network";
 import { localTransportIdentity } from "../server/local-endpoint";
 import {
 	acceptProbe,
@@ -79,7 +79,7 @@ export function registerRemoteAccessRoutes(app: Hono, agentsDir: string, config:
 		"/api/org/remote/probe",
 		handler(async (c) => {
 			requireOrganizationMode(config().mode);
-			return c.json(acceptProbe(await jsonBody(c)(), resolveRequestNetwork(c, config())));
+			return c.json(acceptProbe(await jsonBody(c)(), (trusted) => computeRequestNetwork(c, trusted)));
 		}),
 	);
 }

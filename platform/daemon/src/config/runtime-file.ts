@@ -1,8 +1,10 @@
 import { type FileHandle, open, lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { atomicPrivateWrite } from "@signet/sdk/node";
+import { atomicPrivateWrite, withFileLock } from "@signet/sdk/node";
 import { PIPELINE_CONFIG_FILES } from "@signet/core";
+import { parseDocument } from "yaml";
 import { IdentityError } from "../auth/organization-store";
+import { loadMemoryConfigFromText } from "./memory-config";
 import { constants } from "node:fs";
 const MAX_CONFIG_BYTES = 1_048_576;
 export async function readRuntimeConfigFile(agentsDir: string, refuseSymlinks = false) {
@@ -43,4 +45,33 @@ export async function publishRuntimeConfigFile(file: string, text: string): Prom
 	});
 	if (info?.isSymbolicLink()) throw new IdentityError(409, "config_symlink");
 	await atomicPrivateWrite(file, text);
+}
+
+export type AuthSetting = "mode" | "trustedProxies";
+
+function authSetting(document: ReturnType<typeof parseDocument>, key: AuthSetting): unknown {
+	const root: unknown = document.toJS();
+	const auth: unknown = typeof root === "object" && root !== null ? Reflect.get(root, "auth") : undefined;
+	return typeof auth === "object" && auth !== null ? Reflect.get(auth, key) : undefined;
+}
+
+export async function updateAuthSetting(
+	agentsDir: string,
+	key: AuthSetting,
+	value: unknown,
+): Promise<{ readonly changed: boolean; readonly previous: unknown }> {
+	return withFileLock(join(agentsDir, ".pipeline-config.lock"), async () => {
+		const current = await readRuntimeConfigFile(agentsDir, true);
+		const document = parseDocument(current.text);
+		if (document.errors.length) throw new IdentityError(400, "invalid_config");
+		const path = ["auth", key];
+		const previous = authSetting(document, key);
+		if (JSON.stringify(previous) === JSON.stringify(value)) return { changed: false, previous };
+		if (value === undefined) document.deleteIn(path);
+		else document.setIn(path, value);
+		const next = document.toString();
+		loadMemoryConfigFromText(agentsDir, next, current.file);
+		await publishRuntimeConfigFile(current.file, next);
+		return { changed: true, previous };
+	});
 }

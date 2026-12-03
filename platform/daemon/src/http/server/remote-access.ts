@@ -3,7 +3,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { IdentityError, readOrganization, setOrganizationPublicUrl } from "../../auth/organization-store";
 import type { Principal } from "../../auth/principal";
-import { authorizeOperator, writeOperatorSettings } from "../../runtime/operator/settings";
+import { reloadAuthority } from "../../auth/organization-mode-transition";
+import { normalizeTrustedProxies } from "../../auth/request-network";
+import { updateAuthSetting } from "../../config/runtime-file";
+import { logger } from "../../runtime/logging/logger";
+import { authorizeOperator } from "../../runtime/operator/settings";
 
 const COMMAND_TIMEOUT_MS = 15_000;
 const PROBE_TIMEOUT_MS = 10_000;
@@ -12,6 +16,7 @@ const PROBE_INTERVAL_MS = 500;
 const NONCE_TTL_MS = 60_000;
 const PENDING_LIMIT = 32;
 export const TRUSTED_LOOPBACK_PROXIES = ["127.0.0.1", "::1"] as const;
+const PROBE_TRUSTED_PROXIES = normalizeTrustedProxies(TRUSTED_LOOPBACK_PROXIES);
 
 export type TailscaleRunner = (args: readonly string[], signal: AbortSignal) => Promise<string>;
 
@@ -223,7 +228,10 @@ function startProbe(origin: string): string {
 	return nonce;
 }
 
-export function acceptProbe(raw: unknown, arrival: { readonly origin: string; readonly secure: boolean }) {
+export function acceptProbe(
+	raw: unknown,
+	arrival: (trustedProxies: readonly string[]) => { readonly origin: string; readonly secure: boolean },
+) {
 	const input = z
 		.object({ nonce: z.string().min(16).max(256) })
 		.strict()
@@ -232,10 +240,11 @@ export function acceptProbe(raw: unknown, arrival: { readonly origin: string; re
 	const entry = pending.get(key);
 	if (!entry || entry.expiresAt <= Date.now())
 		throw new IdentityError(409, "invalid_nonce", "This check expired or was already used");
-	if (!arrival.secure)
+	const network = arrival(PROBE_TRUSTED_PROXIES);
+	if (!network.secure)
 		throw new IdentityError(400, "public_url_not_https", "The check must arrive over HTTPS through the public URL");
-	if (arrival.origin !== entry.origin)
-		throw new IdentityError(409, "public_url_mismatch", `The check arrived through ${arrival.origin}`);
+	if (network.origin !== entry.origin)
+		throw new IdentityError(409, "public_url_mismatch", `The check arrived through ${network.origin}`);
 	pending.delete(key);
 	return { verified: true };
 }
@@ -335,32 +344,63 @@ export async function enableRemoteAccess(p: Principal, context: RemoteAccessCont
 		.parse(raw ?? {});
 	const run = context.run ?? tailscaleCommand;
 	return exclusive(120_000, async (signal) => {
+		const previousUrl = (await readOrganization()).public_url;
 		let serve: "configured" | "unchanged" | "not-used" = "not-used";
-		let origin: string;
-		if (input.publicUrl) origin = publicUrlOrigin(input.publicUrl);
-		else {
-			const host = await tailnetHost(run, signal);
-			serve = await enableServe(run, host, context.port, signal);
-			origin = `https://${host}`;
+		let proxies: { readonly changed: boolean; readonly previous: unknown } | null = null;
+		let urlChanged = false;
+		try {
+			let origin: string;
+			if (input.publicUrl) origin = publicUrlOrigin(input.publicUrl);
+			else {
+				const host = await tailnetHost(run, signal);
+				serve = await enableServe(run, host, context.port, signal);
+				origin = `https://${host}`;
+			}
+			await verifyPublicUrl(origin, signal);
+			if (!p.osIdentity) await authorizeOperator(p);
+			proxies = await updateAuthSetting(context.workspace, "trustedProxies", [...TRUSTED_LOOPBACK_PROXIES]);
+			await reloadAuthority();
+			urlChanged = origin !== previousUrl;
+			await setOrganizationPublicUrl(p, origin);
+			return {
+				enabled: true,
+				publicUrl: origin,
+				exposure: input.publicUrl ? ("public-url" as const) : ("tailscale-serve" as const),
+				serve,
+				trustedProxies: [...TRUSTED_LOOPBACK_PROXIES],
+				joinCommand: `signet setup --join ${origin}`,
+			};
+		} catch (error) {
+			const undo: Array<() => Promise<unknown>> = [];
+			if (urlChanged) undo.push(() => setOrganizationPublicUrl(p, previousUrl));
+			if (proxies?.changed)
+				undo.push(async () => {
+					await updateAuthSetting(context.workspace, "trustedProxies", proxies?.previous);
+					await reloadAuthority();
+				});
+			if (serve === "configured")
+				undo.push(() => disableServe(run, context.port, AbortSignal.timeout(COMMAND_TIMEOUT_MS * 3)));
+			let incomplete = false;
+			for (const step of undo) {
+				try {
+					await step();
+				} catch (undoError) {
+					incomplete = true;
+					logger.error(
+						"auth",
+						"Could not undo a remote access change",
+						undoError instanceof Error ? undoError : new Error(String(undoError)),
+					);
+				}
+			}
+			if (incomplete)
+				throw new RemoteAccessError(
+					503,
+					"remote_enable_rollback_failed",
+					`Remote access was not enabled (${error instanceof Error ? error.message : String(error)}), and Signet could not undo every change it made. Run signet remote disable, then check signet remote status.`,
+				);
+			throw error;
 		}
-		await writeOperatorSettings(
-			p,
-			context.workspace,
-			{ section: "trustedProxies", value: [...TRUSTED_LOOPBACK_PROXIES] },
-			async (principal) => {
-				if (!principal.osIdentity) await authorizeOperator(principal);
-			},
-		);
-		await verifyPublicUrl(origin, signal);
-		await setOrganizationPublicUrl(p, origin);
-		return {
-			enabled: true,
-			publicUrl: origin,
-			exposure: input.publicUrl ? ("public-url" as const) : ("tailscale-serve" as const),
-			serve,
-			trustedProxies: [...TRUSTED_LOOPBACK_PROXIES],
-			joinCommand: `signet setup --join ${origin}`,
-		};
 	});
 }
 
