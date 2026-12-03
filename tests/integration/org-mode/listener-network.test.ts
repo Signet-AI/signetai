@@ -209,8 +209,7 @@ test("a hot reload to local mode closes the open listener before local authority
 		const watch = watchLan(url);
 		await setMode(daemon, "local");
 		await until(
-			async () =>
-				record((await request(daemon.origin, "/api/mode").catch(() => ({ body: null }))).body).mode === "local",
+			async () => record((await request(daemon.origin, "/api/mode").catch(() => ({ body: {} }))).body).mode === "local",
 			"hot reload applies local mode",
 			20_000,
 		);
