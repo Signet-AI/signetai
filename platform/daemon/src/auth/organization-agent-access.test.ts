@@ -29,9 +29,9 @@ function sessionCookie(response: Response): string {
 	return (
 		response.headers
 			.getSetCookie()
-			.find((cookie) => cookie.startsWith("signet_session="))
+			.find((cookie) => /^signet_session_[0-9a-f]{16}=/.test(cookie))
 			?.split(";")[0]
-			?.slice("signet_session=".length) ?? ""
+			?.split("=")[1] ?? ""
 	);
 }
 
