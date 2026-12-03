@@ -1,3 +1,4 @@
+import { DiagnosticsGroup, ExportGroup, HostCommand, REMOTE_FEATURE_COMMAND } from "./operations";
 import { useState } from "react";
 import { StatusLabel } from "@/components/dashboard/heading";
 import { agentDisplayName } from "@/components/organization/controls";
@@ -489,11 +490,12 @@ export function RemoteHostFeaturesContent({ features }: RemoteHostFeatures) {
 	return (
 		<SettingsGroup aria-label="Server tasks">
 			<GroupLabel>Server tasks</GroupLabel>
-			<p className="m-0 settings-row-description">
-				Changed on the server with{" "}
-				<code className="font-mono">signet org remote-features allow|deny &lt;feature&gt;</code>. This view is
-				read-only.
-			</p>
+			<SettingRow
+				title="Change what's allowed remotely"
+				desc="Only on the machine that runs Signet, over its private socket, so a remote session can't widen its own reach. Use allow or deny with a feature name below."
+			>
+				<HostCommand command={REMOTE_FEATURE_COMMAND} label="Command" />
+			</SettingRow>
 			<SettingsRows label="Server tasks">
 				{features.map(({ name, allowed }) => (
 					<SettingsItem
@@ -526,9 +528,18 @@ export function HealthPage({ title, description }: { readonly title: string; rea
 				{(diagnostics) => <TranscriptCaptureContent capture={diagnostics.capture} />}
 			</OrgQuery>
 			{whoami?.user.role === "admin" && (
-				<OrgQuery<RemoteHostFeatures> path="/api/org/remote-features">
-					{(policy) => <RemoteHostFeaturesContent features={policy.features} />}
-				</OrgQuery>
+				<>
+					<OrgQuery<RemoteHostFeatures> path="/api/org/remote-features">
+						{(policy) => <RemoteHostFeaturesContent features={policy.features} />}
+					</OrgQuery>
+					<OrgQuery<{
+						readonly restart: boolean;
+						readonly supervisor: { readonly kind: string } | null;
+					}> path="/api/org/operator/capabilities">
+						{(capabilities) => <DiagnosticsGroup capabilities={capabilities} />}
+					</OrgQuery>
+					<ExportGroup />
+				</>
 			)}
 		</>
 	);

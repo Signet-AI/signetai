@@ -1,3 +1,4 @@
+import { ChangePasswordGroup } from "./operations";
 import { type FormEvent, useState } from "react";
 import { toast } from "sonner";
 import { Laptop, Monitor, Plus } from "@/components/mingcute-icons";
@@ -141,6 +142,7 @@ export function ProfileSection({ title, description }: { readonly title: string;
 					))}
 				</SettingsRows>
 			</SettingsGroup>
+			{!whoami.user.ssoManaged && <ChangePasswordGroup />}
 		</>
 	);
 }
