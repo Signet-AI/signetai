@@ -1,4 +1,5 @@
 import { ChangePasswordGroup } from "./operations";
+import { RemoteAccessGroup } from "./remote-access";
 import { type FormEvent, useState } from "react";
 import { toast } from "sonner";
 import { Laptop, Monitor, Plus } from "@/components/mingcute-icons";
@@ -216,6 +217,7 @@ export function DevicesSection({ title, description }: { readonly title: string;
 					</Button>
 				}
 			/>
+			{whoami?.user.role === "admin" && <RemoteAccessGroup />}
 			<SettingsGroup aria-label="Devices">
 				<GroupLabel>Devices</GroupLabel>
 				<QueryPanel
