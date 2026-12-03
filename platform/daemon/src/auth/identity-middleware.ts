@@ -314,6 +314,13 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 				!admit(deviceLimits, p.userId ?? p.credential.id, c)
 			)
 				return failure(c, new IdentityError(429, "rate_limit"));
+			if (
+				c.req.method === "POST" &&
+				c.req.path === "/api/auth/password" &&
+				(!admit(ipLimits, `${c.req.path}:${rateLimitClientAddress(c) ?? "unknown"}`, c) ||
+					!admit(pairLimits, JSON.stringify([p.userId ?? `${p.credential.kind}:${p.credential.id}`]), c))
+			)
+				return failure(c, new IdentityError(429, "rate_limit"));
 			c.set("author", { userId: p.userId, credential: `${p.credential.kind}:${p.credential.id}` });
 			if (osIdentity)
 				await organizationWrite([

@@ -950,6 +950,25 @@ describe("organization HTTP flows", () => {
 		expect((await signIn("test password")).status).toBe(401);
 		expect((await signIn("a brand new passphrase")).status).toBe(200);
 	});
+	test("password change guesses are throttled like sign-in, with no difference for a right guess", async () => {
+		await claim();
+		const bob = await member("throttle-bob");
+		const change = (currentPassword: string, bearer = admin) =>
+			call("/api/auth/password", "POST", { currentPassword, password: "a brand new passphrase" }, bearer);
+		const statuses: number[] = [];
+		for (let attempt = 0; attempt < 5; attempt++) statuses.push((await change(`wrong guess ${attempt}`)).status);
+		expect(statuses).toEqual([401, 401, 401, 401, 401]);
+		const wrong = await change("wrong guess again");
+		const right = await change("test password");
+		expect(wrong.status).toBe(429);
+		expect(right.status).toBe(429);
+		expect(await right.json()).toEqual(await wrong.json());
+		expect(Number(right.headers.get("retry-after"))).toBeGreaterThan(0);
+		expect((await call("/api/auth/login", "POST", { username: "admin", password: "test password" }, "")).status).toBe(
+			200,
+		);
+		expect((await change("wrong guess", bob.token)).status).toBe(401);
+	});
 	test("R5 logout reports zero revocations for a key credential", async () => {
 		await claim();
 		const key = await (
