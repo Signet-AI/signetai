@@ -2132,7 +2132,8 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 			error: error instanceof Error ? error.message : String(error),
 		});
 	}
-	if (dbOwnerClient) vectorProjectionMaintenanceHandle = startVectorProjectionMaintenance(dbOwnerClient);
+	if (dbOwnerClient && !vectorProjectionMaintenanceHandle)
+		vectorProjectionMaintenanceHandle = startVectorProjectionMaintenance(dbOwnerClient);
 
 	if (memoryCfg.pipelineV2.reflections.enabled && !pipelinePaused) {
 		try {
@@ -2735,6 +2736,7 @@ async function main() {
 	if (authConfig.mode === "team" && !migrationIntegrityWritesBlocked)
 		await startOrganizationRuntime(`http://127.0.0.1:${PORT}`, AGENTS_DIR);
 	if (!migrationIntegrityWritesBlocked) {
+		vectorProjectionMaintenanceHandle ??= startVectorProjectionMaintenance(owner);
 		runStartupRecovery(getDbAccessor(), { owner: dbOwnerClient });
 		void startClassificationRecovery(dbOwnerClient).then(() =>
 			attemptAsync(async () => {

@@ -37,7 +37,7 @@ export function startVectorProjectionMaintenance(
 		}
 		schedule(delayMs);
 	};
-	schedule(intervalMs);
+	schedule(0);
 	return {
 		async stop() {
 			stopping.abort();
