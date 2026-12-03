@@ -1,11 +1,13 @@
 import type { Principal } from "../../auth/principal";
 import {
+	HookUploadBusy,
 	hookUploadScope,
 	hookUploadStaging,
 	hookUploadResult,
 	hookUploadWorkSignal,
 	type HookUploadRow,
 } from "../../transcripts/capture/hook-uploads";
+import { UploadGenerationChanged } from "../../transcripts/import/staged-upload-owner";
 import { requestMemoryHead } from "../../dreaming/head/head";
 import { buildCrossAgentSessionSection } from "../../agents/cross-agent/session-section";
 import { budgetIdentityContent } from "../../harness/identity/context";
@@ -2149,11 +2151,19 @@ export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUplo
 	if (upload) {
 		const cached = hookUploadResult(upload);
 		if (cached) return cached;
-		const sealed = await hookUploadStaging.seal({
-			...hookUploadScope(upload),
-			generation: upload.upload_generation,
-			signal: hookUploadWorkSignal(60_000),
-		});
+		const sealed = await hookUploadStaging
+			.seal({
+				...hookUploadScope(upload),
+				generation: upload.upload_generation,
+				signal: hookUploadWorkSignal(60_000),
+			})
+			.catch(async (error: unknown) => {
+				if (!(error instanceof UploadGenerationChanged)) throw error;
+				const settled = hookUploadResult(await hookUploadStaging.get(hookUploadScope(upload)));
+				if (settled) return { kind: "settled", receipt: settled } as const;
+				throw new HookUploadBusy();
+			});
+		if (sealed.kind === "settled") return sealed.receipt;
 		if (sealed.kind === "consumed") {
 			const replay = hookUploadResult(sealed.upload);
 			if (replay) return replay;
