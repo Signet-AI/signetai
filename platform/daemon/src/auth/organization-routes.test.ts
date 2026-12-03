@@ -901,9 +901,9 @@ describe("organization HTTP flows", () => {
 		const other =
 			(await signIn("test password")).headers
 				.getSetCookie()
-				.find((value) => value.startsWith("signet_session="))
+				.find((value) => /^signet_session_[0-9a-f]{16}=/.test(value))
 				?.split(";")[0]
-				?.slice("signet_session=".length) ?? "";
+				?.split("=")[1] ?? "";
 		expect(other).not.toBe("");
 		const change = (currentPassword: string, password: string) =>
 			call("/api/auth/password", "POST", { currentPassword, password });
