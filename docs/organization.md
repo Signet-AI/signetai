@@ -36,11 +36,11 @@ Browser cookie names follow the request's own transport, never the configured pu
 
 ## Agents for everyone are team agents of a built-in Everyone team
 
-An organization shares any number of agents with every active person by giving them to the built-in team `everyone` (`groups.id = 'everyone'`). Membership is a schema invariant, not application code: migration 195 creates the team and installs triggers on `users` that add a person when they become active and remove them when they are deactivated or deleted, plus guards that refuse renaming, deleting, provider management, owners, or hand edits of its membership. Every existing path that creates, claims, converts, invites, reactivates, offboards, or reverts a person therefore keeps Everyone correct without knowing about it, and every SQL authority check that joins `group_members` (act-as, classification audiences, explain, effective access) treats Everyone like any team.
+An organization shares any number of agents with every active person by giving them to the built-in team `everyone` (`groups.id = 'everyone'`). Membership is a schema invariant, not application code: migration 194 creates the team and installs triggers on `users` that add a person when they become active and remove them when they are deactivated or deleted, plus guards that refuse renaming, deleting, provider management, owners, or hand edits of its membership. Every existing path that creates, claims, converts, invites, reactivates, offboards, or reverts a person therefore keeps Everyone correct without knowing about it, and every SQL authority check that joins `group_members` (act-as, classification audiences, explain, effective access) treats Everyone like any team.
 
 Why not make the organization agent "the first Everyone agent": it is not a shared agent with its own memories. Reads through it use `{kind:"all"}` reach, in the `personal` model writes addressed to it are filed to the writer's personal agent, and Dreaming skips it. Turning it into a team agent would silently narrow every member's default read scope and start storing and dreaming over writes it never held, so it keeps its own kind and semantics, and Everyone agents are ordinary team agents.
 
-Owner: `platform/core/src/migrations/195-everyone-team.ts` (membership and guards); `platform/daemon/src/auth/organization-admin.ts` (refusals with `everyone_team` / `everyone_has_access`).
+Owner: `platform/core/src/migrations/194-everyone-team.ts` (membership and guards); `platform/daemon/src/auth/organization-admin.ts` (refusals with `everyone_team` / `everyone_has_access`).
 
 ## Email is SMTP only, sent from a daemon outbox
 

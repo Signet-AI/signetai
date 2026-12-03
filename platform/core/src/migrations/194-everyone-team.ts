@@ -12,7 +12,7 @@ const MEMBER_INSERT = `INSERT OR IGNORE INTO group_members (group_id,user_id,rol
 export function up(db: MigrationDb): void {
 	for (const table of ["groups", "group_members", "users"])
 		if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))
-			throw new Error(`Migration 195 requires the ${table} table`);
+			throw new Error(`Migration 194 requires the ${table} table`);
 	const now = new Date().toISOString();
 	const taken = db.prepare("SELECT id FROM groups WHERE name=? AND id<>?").get(NAME, EVERYONE_GROUP_ID);
 	if (taken) {

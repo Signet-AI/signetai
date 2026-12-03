@@ -203,8 +203,8 @@ import {
 	artifacts as supersedeAudienceRecordsArtifacts,
 } from "./192-supersede-audience-records";
 import { up as organizationAgent, artifacts as organizationAgentArtifacts } from "./193-organization-agent";
-import { up as everyoneTeam, artifacts as everyoneTeamArtifacts } from "./195-everyone-team";
-import { up as organizationEmail, artifacts as organizationEmailArtifacts } from "./196-organization-email";
+import { up as everyoneTeam, artifacts as everyoneTeamArtifacts } from "./194-everyone-team";
+import { up as organizationEmail, artifacts as organizationEmailArtifacts } from "./195-organization-email";
 import type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
 
 export type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
@@ -1796,8 +1796,8 @@ export const MIGRATIONS: readonly Migration[] = [
 		artifacts: supersedeAudienceRecordsArtifacts,
 	},
 	{ version: 193, name: "organization-agent", up: organizationAgent, artifacts: organizationAgentArtifacts },
-	{ version: 195, name: "everyone-team", up: everyoneTeam, artifacts: everyoneTeamArtifacts },
-	{ version: 196, name: "organization-email", up: organizationEmail, artifacts: organizationEmailArtifacts },
+	{ version: 194, name: "everyone-team", up: everyoneTeam, artifacts: everyoneTeamArtifacts },
+	{ version: 195, name: "organization-email", up: organizationEmail, artifacts: organizationEmailArtifacts },
 ];
 function checksum(m: Migration): string {
 	let h = 0;
@@ -1952,7 +1952,7 @@ export function hasPendingMigrations(db: MigrationDb): boolean {
 	return isBogus || hasNew || phantoms.size > 0;
 }
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
-const RESERVED_PARALLEL_MIGRATIONS = new Set([178, 179, 194]);
+const RESERVED_PARALLEL_MIGRATIONS = new Set([178, 179]);
 function assertMigrationsSequence(): void {
 	for (let i = 1; i < MIGRATIONS.length; i++) {
 		const prev = MIGRATIONS[i - 1];

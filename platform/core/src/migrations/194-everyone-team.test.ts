@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
-import { EVERYONE_GROUP_ID } from "./195-everyone-team";
+import { EVERYONE_GROUP_ID } from "./194-everyone-team";
 import { MIGRATIONS, runMigrations } from "./index";
 
 const PRE_195_TRIGGERS = [
@@ -24,7 +24,7 @@ function rewindTo194(db: Database): void {
 	for (const trigger of PRE_195_TRIGGERS) db.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
 	db.exec(`DELETE FROM group_members WHERE group_id='${EVERYONE_GROUP_ID}'`);
 	db.exec(`DELETE FROM groups WHERE id='${EVERYONE_GROUP_ID}'`);
-	db.exec("DELETE FROM schema_migrations WHERE version=195");
+	db.exec("DELETE FROM schema_migrations WHERE version=194");
 }
 
 function seedClaimedOrganization(db: Database): void {
@@ -54,7 +54,7 @@ function golden(db: Database) {
 	};
 }
 
-describe("migration 195 everyone team", () => {
+describe("migration 194 everyone team", () => {
 	it("creates the built-in team on a fresh database and keeps it in step with active people", () => {
 		const db = new Database(":memory:");
 		try {
@@ -112,8 +112,8 @@ describe("migration 195 everyone team", () => {
 			seedClaimedOrganization(db);
 			const before = golden(db);
 			runMigrations(db);
-			const migration = MIGRATIONS.find((m) => m.version === 195);
-			if (!migration) throw new Error("missing migration 195");
+			const migration = MIGRATIONS.find((m) => m.version === 194);
+			if (!migration) throw new Error("missing migration 194");
 			migration.up(db);
 			const after = golden(db);
 			expect(after.organization).toEqual(before.organization);
