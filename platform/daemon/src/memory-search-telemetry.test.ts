@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compartmentFor, findSqliteVecExtension } from "@signet/core";
+import { compartmentFor, findSqliteVecExtension, repairVectorAdmissionStepInTx } from "@signet/core";
 import { executeClassification } from "./classification-owner";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./db-accessor";
 import type { RecallResponse } from "./memory-search";
@@ -355,6 +355,15 @@ describe("memory search telemetry", () => {
 				const extension = findSqliteVecExtension();
 				if (!extension) throw new Error("sqlite-vec required for classification fixture");
 				db.loadExtension(extension);
+				for (const [projection, store] of [
+					["vec_embeddings", "embeddings"],
+					["vec_embeddings_staging", "embeddings_staging"],
+				] as const)
+					for (
+						let step = 0;
+						step < 100 && repairVectorAdmissionStepInTx(db, projection, store).phase !== "ready";
+						step++
+					);
 				const actor = {
 					userId: "carol",
 					groupIds: [],

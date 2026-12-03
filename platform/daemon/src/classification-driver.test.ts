@@ -127,3 +127,22 @@ test("pending job polling backs off rather than spinning every fifty millisecond
 	expect(arrivals[2] - arrivals[1]).toBeGreaterThanOrEqual(180);
 	expect(arrivals[3] - arrivals[2]).toBeGreaterThanOrEqual(360);
 });
+
+test("a caller waiting on a job another executor completed sees it complete", async () => {
+	const db = currentClassificationFixture();
+	db.exec("INSERT INTO classifications(id,name) VALUES('cls_hr','HR')");
+	const jobId = job(db, "memory");
+	for (
+		let turn = 0;
+		turn < 20 && db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)?.status !== "complete";
+		turn++
+	)
+		executeClassification(db, { op: "execute", jobId });
+	expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)).toEqual({ status: "complete" });
+	await executeClassificationJob(jobId, async (request: ClassificationRequest) => executeClassification(db, request));
+	expect(db.prepare("SELECT status,error FROM org_jobs WHERE id=?").get(jobId)).toEqual({
+		status: "complete",
+		error: null,
+	});
+	db.close();
+});

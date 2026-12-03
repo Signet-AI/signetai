@@ -255,6 +255,8 @@ export async function executeClassificationJob(
 			}
 			const failure = error instanceof Error ? error : new Error(String(error));
 			const recorded = errorResult.parse(await request({ op: "record-error", jobId, error: failure.message }));
+			if (failure.message === "job_not_pending" && (recorded.status === "complete" || recorded.status === "cancelled"))
+				return;
 			if (recorded.status === "running" && recorded.failures < 5) {
 				logger.warn("startup-recovery", "Classification batch failed; retrying its durable cursor", {
 					jobId,
@@ -273,6 +275,7 @@ export async function executeClassificationJob(
 		}
 		const result = jobResult.parse(value);
 		if (result.status === "complete" || result.status === "cancelled") return;
+		const waitingForProjection = result.status === "running" && result.phase === "waiting-vector-projection";
 		const waiting = result.status === "running" && result.phase === "preparing-shards";
 		if (result.status === "pending") {
 			pendingPolls++;
@@ -284,7 +287,13 @@ export async function executeClassificationJob(
 		await new Promise<void>((resolve) =>
 			setTimeout(
 				resolve,
-				result.status === "pending" ? Math.min(100 * 2 ** Math.min(pendingPolls - 1, 6), 5000) : waiting ? 50 : 0,
+				result.status === "pending"
+					? Math.min(100 * 2 ** Math.min(pendingPolls - 1, 6), 5000)
+					: waitingForProjection
+						? 500
+						: waiting
+							? 50
+							: 0,
 			),
 		);
 	}

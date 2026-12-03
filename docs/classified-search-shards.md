@@ -24,6 +24,15 @@ need projecting" check, including the owner's backfill probe, must use
 `missingCompartmentVectorPredicate`; a base-only check reports every classified
 row as missing forever and turns the backfill into an endless corpus scan.
 
+Whether the vector admission projection is ready decides whether recall is
+hybrid or keyword-only for every reader. Its readiness is instance maintenance:
+the owner builds or repairs it at boot and from the periodic pass in
+`platform/daemon/src/vector-projection-maintenance.ts`. A classification fence
+never builds, resets, or steps a projection that is not ready; it reports
+`waiting-vector-projection` and waits. If an audience-restricted action could
+build it, an outsider would see their recall switch from keyword to hybrid at
+the moment of a classification they cannot read.
+
 `platform/daemon/src/read-scope.ts` hides matching content immediately while an
 apply job is pending or running. Until its batches move those rows, the base
 index can still include their BM25 corpus statistics and vec0 top-k candidates.

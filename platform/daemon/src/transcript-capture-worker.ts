@@ -343,7 +343,9 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 					(julianday(updated_at) - 2440587.5) * 86400000.0 + CASE WHEN ended_at IS NULL THEN ? ELSE ? END,
 					(julianday(created_at) - 2440587.5) * 86400000.0 + ?) - ?) ELSE 0 END AS defer_ms
 				 FROM transcript_capture_jobs
-				 WHERE status IN ('pending', 'failed') AND attempts < max_attempts
+				 WHERE (status = 'pending' OR (status = 'failed' AND (${CRASH_MARKER_SQL}
+				   OR (julianday('now') - julianday(updated_at)) * 86400000.0 >= MIN(60000, 1000 << MIN(attempts, 6)))))
+				   AND attempts < max_attempts
 				   AND id NOT IN (SELECT value FROM json_each(?))
 				   AND NOT (${LIVE_TURNS_RANGE_SQL} AND EXISTS (
 				     SELECT 1 FROM transcript_capture_jobs earlier
@@ -355,7 +357,18 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 				         OR (earlier.created_at = transcript_capture_jobs.created_at AND earlier.id < transcript_capture_jobs.id))
 				       AND (earlier.status = 'processing'
 				         OR (earlier.status IN ('pending', 'failed') AND earlier.attempts < earlier.max_attempts))))
-				 ORDER BY defer_ms ASC, created_at ASC
+				 ORDER BY defer_ms ASC,
+				   CASE WHEN ${LIVE_TURNS_RANGE_SQL} AND NOT EXISTS (
+				     SELECT 1 FROM transcript_capture_jobs bulk
+				     WHERE bulk.agent_id = transcript_capture_jobs.agent_id
+				       AND bulk.session_key IS transcript_capture_jobs.session_key
+				       AND NOT (bulk.source_identity >= 'live-turns:' AND bulk.source_identity < 'live-turns;')
+				       AND NOT (bulk.source_identity >= 'live-index:' AND bulk.source_identity < 'live-index;')
+				       AND bulk.created_at <= transcript_capture_jobs.created_at
+				       AND (bulk.status = 'processing'
+				         OR (bulk.status IN ('pending', 'failed') AND bulk.attempts < bulk.max_attempts)))
+				   THEN 0 ELSE 1 END,
+				   created_at ASC
 				 LIMIT 1`,
 			)
 			.get(LIVE_INDEX_UNANSWERED_MS, LIVE_INDEX_IDLE_MS, LIVE_INDEX_MAX_WAIT_MS, now, JSON.stringify(backedOff)) as
@@ -763,8 +776,13 @@ async function runTranscriptCaptureOnceInternal(
 					if (lockContended(error)) return await contended();
 					contendedJobs.get(dbAccessor)?.delete(job.id);
 					await markFailed(dbAccessor, job, error);
-					if (error instanceof CanonicalTranscriptMismatchError) return true;
-					throw error;
+					logger.warn("transcripts", "Transcript capture job failed; other captures continue", {
+						jobId: job.id,
+						attempts: job.attempts,
+						maxAttempts: job.maxAttempts,
+						error: error instanceof Error ? error.message : String(error),
+					});
+					return true;
 				}
 				return true;
 			},
@@ -1074,6 +1092,23 @@ export async function countStuckLiveTurnSessions(
 		await getDbOwnerForAccessor(dbAccessor),
 		{ action: "stuck-sessions", agentId: agentId ?? null, readScope },
 		{ operation: "transcript-capture.stuck-sessions", deadlineMs: 2_000 },
+	);
+}
+export const CAPTURE_WAITING_AFTER_MS = 120_000;
+export async function countWaitingTranscriptCaptures(
+	dbAccessor: DbAccessor,
+	agentId?: string | null,
+	readScope?: ReadScope,
+): Promise<number> {
+	return await dbOwnerCaptureTransition(
+		await getDbOwnerForAccessor(dbAccessor),
+		{
+			action: "waiting",
+			agentId: agentId ?? null,
+			olderThan: new Date(Date.now() - CAPTURE_WAITING_AFTER_MS).toISOString(),
+			readScope,
+		},
+		{ operation: "transcript-capture.waiting", deadlineMs: 2_000 },
 	);
 }
 export async function getTranscriptCaptureJobStatus(

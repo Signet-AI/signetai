@@ -6,13 +6,12 @@ import {
 	syncEmbeddingCompartment,
 	beginVectorAdmissionRepairInTx,
 	cachedStatement,
-	prepareVectorAdmissionWriter,
 	activeVectorSearchTables,
 	prepareFtsAdmissionFenceInTx,
 	publishFtsAdmissionFenceInTx,
 	cancelFtsAdmissionFenceInTx,
 	stepVectorAdmissionRepairInTx,
-	repairVectorAdmissionStepInTx,
+	vectorAdmissionProjectionReady,
 	publishVectorAdmissionRepairInTx,
 	cancelVectorAdmissionRepairInTx,
 	COMPARTMENT_TABLES,
@@ -1332,40 +1331,46 @@ function changeAssignment(
 		}
 	}
 }
-function prepareClassificationFenceInTx(db: MigrationDb, jobId: string, deadline: number): boolean {
+type ClassificationFence = "published" | "preparing" | "waiting-vector-projection";
+function prepareClassificationFenceInTx(db: MigrationDb, jobId: string, deadline: number): ClassificationFence {
 	const roots = db
 		.prepare(
 			"SELECT r.projection FROM vector_shard_repairs r JOIN sqlite_master s ON s.name=r.projection AND s.type='table' WHERE lower(s.sql) LIKE '%using vec0%' ORDER BY r.projection LIMIT 3",
 		)
 		.all();
 	const active = activeVectorSearchTables(db);
-	let remaining = 100;
-	for (let round = 0; round < 3; round++) {
-		let prepared = true;
-		for (const root of roots) {
-			if (remaining === 0 || performance.now() >= deadline) return false;
-			if (root.projection !== "vec_embeddings" && root.projection !== "vec_embeddings_staging")
+	const bound = roots.map(
+		(
+			root,
+		): {
+			readonly projection: "vec_embeddings" | "vec_embeddings_staging";
+			readonly store: "embeddings" | "embeddings_staging";
+		} => {
+			const projection = root.projection;
+			if (projection !== "vec_embeddings" && projection !== "vec_embeddings_staging")
 				throw new Error("vector_projection_binding_invalid");
-			const store =
-				root.projection === active.projection
+			const store: "embeddings" | "embeddings_staging" =
+				projection === active.projection
 					? active.embeddings
 					: active.embeddings === "embeddings"
 						? "embeddings_staging"
 						: "embeddings";
-			const read = () =>
-				db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection=?").get(root.projection);
-			let state = read();
-			if (state?.job_id !== null && state?.job_id !== jobId) return false;
-			if (state?.job_id === null) {
-				prepareVectorAdmissionWriter(db, root.projection, store);
-				state = read();
-			}
-			if (state?.job_id === null && state.phase !== "ready") {
-				remaining = Math.max(0, remaining - repairVectorAdmissionStepInTx(db, root.projection, store).updated);
-				prepared = false;
-				continue;
-			}
-			if (state?.phase === "ready") beginVectorAdmissionRepairInTx(db, root.projection, store, jobId);
+			return { projection, store };
+		},
+	);
+	for (const root of bound) {
+		const state = db.prepare("SELECT job_id FROM vector_shard_repairs WHERE projection=?").get(root.projection);
+		if (state?.job_id === jobId) continue;
+		if (state?.job_id !== null) return "preparing";
+		if (!vectorAdmissionProjectionReady(db, root.projection, root.store)) return "waiting-vector-projection";
+	}
+	let remaining = 100;
+	for (let round = 0; round < 3; round++) {
+		let prepared = true;
+		for (const root of bound) {
+			if (remaining === 0 || performance.now() >= deadline) return "preparing";
+			let state = db.prepare("SELECT phase FROM vector_shard_repairs WHERE projection=?").get(root.projection);
+			if (state?.phase === "ready") beginVectorAdmissionRepairInTx(db, root.projection, root.store, jobId);
 			state = db.prepare("SELECT phase FROM vector_shard_repairs WHERE projection=?").get(root.projection);
 			if (state?.phase !== "prepared") {
 				const result = stepVectorAdmissionRepairInTx(db, root.projection, remaining, deadline);
@@ -1378,18 +1383,14 @@ function prepareClassificationFenceInTx(db: MigrationDb, jobId: string, deadline
 		remaining -= fts.updated;
 		prepared = prepared && fts.prepared;
 		if (prepared) {
-			for (const root of roots) {
-				if (root.projection !== "vec_embeddings" && root.projection !== "vec_embeddings_staging")
-					throw new Error("vector_projection_binding_invalid");
-				publishVectorAdmissionRepairInTx(db, root.projection, jobId);
-			}
+			for (const root of bound) publishVectorAdmissionRepairInTx(db, root.projection, jobId);
 			publishFtsAdmissionFenceInTx(db, jobId);
 			if (roots.length === 0)
 				db.prepare("UPDATE org_jobs SET kind='classify' WHERE id=? AND kind='classify-preparing'").run(jobId);
-			return true;
+			return "published";
 		}
 	}
-	return false;
+	return "preparing";
 }
 function executeCancellation(db: MigrationDb, jobId: string): unknown {
 	const pending = transaction(db, () => {
@@ -1512,11 +1513,12 @@ function executeJob(db: MigrationDb, jobId: string): unknown {
 	if (!parsed.success) throw new Error("invalid_job");
 	const request = parsed.data;
 	if (job.kind === "classify-preparing") {
-		const published = transaction(db, () => {
+		const fence = transaction(db, () => {
 			authorize(db, request.target, request.id, request.actor, request.remove);
 			return prepareClassificationFenceInTx(db, jobId, deadline);
 		});
-		if (!published) return { status: "running", phase: "preparing-shards" };
+		if (fence === "waiting-vector-projection") return { status: "running", phase: fence };
+		if (fence !== "published") return { status: "running", phase: "preparing-shards" };
 		if (performance.now() >= deadline) return { status: "running", phase: "prepared-shards" };
 		job = db.prepare("SELECT * FROM org_jobs WHERE id=?").get(jobId);
 		if (!job) throw new Error("job_not_pending");

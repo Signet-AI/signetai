@@ -1,6 +1,7 @@
 export interface TranscriptCaptureCounts {
 	readonly quarantined?: number;
 	readonly stuckSessions?: number;
+	readonly waiting?: number;
 }
 
 export function stuckCaptureTitle(count: number): string {
@@ -13,4 +14,26 @@ export const STUCK_CAPTURE_DETAIL =
 export function stuckSessionCount(capture: TranscriptCaptureCounts | null | undefined): number {
 	const count = capture?.stuckSessions;
 	return typeof count === "number" && Number.isFinite(count) && count > 0 ? count : 0;
+}
+
+export function waitingCaptureTitle(count: number): string {
+	return `${count} capture${count === 1 ? " has" : "s have"} waited more than two minutes`;
+}
+
+export const WAITING_CAPTURE_DETAIL =
+	"These turns are recorded and queued; they are written to your transcripts in order once capture catches up. If the number keeps growing, check the daemon logs.";
+
+export function waitingCaptureCount(capture: TranscriptCaptureCounts | null | undefined): number {
+	const count = capture?.waiting;
+	return typeof count === "number" && Number.isFinite(count) && count > 0 ? count : 0;
+}
+
+export function sumCaptureCounts(
+	counts: readonly (TranscriptCaptureCounts | null | undefined)[],
+): TranscriptCaptureCounts {
+	return {
+		quarantined: counts.reduce((total, capture) => total + (capture?.quarantined ?? 0), 0),
+		stuckSessions: counts.reduce((total, capture) => total + stuckSessionCount(capture), 0),
+		waiting: counts.reduce((total, capture) => total + waitingCaptureCount(capture), 0),
+	};
 }

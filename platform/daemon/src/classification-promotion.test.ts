@@ -7,6 +7,7 @@ import { currentClassificationFixture } from "./test-support/classification-fixt
 import { createDbOwnerClient } from "./db-owner-client";
 import { initDbAccessorLite, getDbAccessor, closeDbAccessor } from "./db-accessor";
 import { promoteStagingIndex } from "./embedding-index-migration";
+import { repairVectorAdmissionThroughOwner } from "./embedding-projection";
 
 async function promotion(virtual: boolean, fault = false): Promise<void> {
 	const directory = mkdtempSync(join(tmpdir(), "classified-promotion-")),
@@ -131,6 +132,7 @@ async function promotion(virtual: boolean, fault = false): Promise<void> {
 		).result;
 		expect(result).toEqual([{ id: "new" }]);
 		expect(state).toMatchObject({ dimensions: 4, state: "ready" });
+		if (virtual) await repairVectorAdmissionThroughOwner(owner);
 		const job = await owner.submit(
 			{
 				kind: "classification",

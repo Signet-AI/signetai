@@ -794,6 +794,7 @@ export {
 	publishVectorAdmissionRepairInTx,
 	cancelVectorAdmissionRepairInTx,
 	repairVectorAdmissionStepInTx,
+	vectorAdmissionProjectionReady,
 	admittedVectorPartitions,
 	VectorAdmissionLimitError,
 	purgeFtsAgentPartitionsInTx,

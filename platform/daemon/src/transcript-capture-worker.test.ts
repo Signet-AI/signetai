@@ -972,10 +972,26 @@ describe("transcript capture worker", () => {
 			},
 		);
 		try {
-			await expect(runTranscriptCaptureOnce(getDbAccessor(), dir)).rejects.toThrow("commit failed");
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		} finally {
 			submit.mockRestore();
 		}
+		expect(
+			getDbAccessor().withReadDb((db) =>
+				db
+					.prepare(
+						"SELECT status, error FROM transcript_capture_jobs WHERE session_key = 'repeat' AND status = 'failed'",
+					)
+					.all(),
+			),
+		).toEqual([{ status: "failed", error: "commit failed after the JSONL append" }]);
+		getDbAccessor().withWriteTx((db) =>
+			db
+				.prepare(
+					"UPDATE transcript_capture_jobs SET updated_at = '2000-01-01T00:00:00.000Z' WHERE session_key = 'repeat' AND status = 'failed'",
+				)
+				.run(),
+		);
 		for (let run = 0; run < 3; run++) await runTranscriptCaptureOnce(getDbAccessor(), dir);
 		expect(storedTranscript("repeat")).toEqual({ content: "User: continue\nUser: continue" });
 		expect(promptThenReply("repeat")).toEqual([
@@ -1823,6 +1839,43 @@ describe("transcript capture worker", () => {
 		).toBe(0);
 	});
 
+	it("counts captures still waiting after two minutes only in sessions the reader can see", async () => {
+		const { countWaitingTranscriptCaptures } = await import("./transcript-capture-worker");
+		expect(await prompt("waiting-stored", "Stored opening turn.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const stored = await prompt("waiting-stored", "Waiting in a stored session.");
+		const fresh = await prompt("waiting-fresh", "Waiting before any stored turn.");
+		const recent = await prompt("waiting-recent", "Admitted a moment ago.");
+		if (!stored || !fresh || !recent) throw new Error("Prompt evidence was not admitted");
+		const label = getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE transcript_capture_jobs SET created_at = '2026-01-01T00:00:00.000Z' WHERE id IN (?, ?)").run(
+				stored,
+				fresh,
+			);
+			const created = db
+				.prepare("INSERT INTO compartments(key, created_at) VALUES ('waiting-stored', '2026-01-01') RETURNING id")
+				.get() as { id: number };
+			db.prepare("UPDATE session_transcripts SET compartment_id = ? WHERE session_key = 'waiting-stored'").run(
+				created.id,
+			);
+			return created.id;
+		});
+		const scope = (compartments: "all" | number[], projects: string[] | null) =>
+			({ reach: { kind: "own", agentId: "agent-a" }, projects, compartments }) as const;
+		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a")).toBe(2);
+		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a", scope("all", null))).toBe(2);
+		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a", scope("all", ["/elsewhere"]))).toBe(0);
+		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a", scope([label], null))).toBe(1);
+		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a", scope([label + 1], null))).toBe(0);
+		expect(
+			await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a", {
+				reach: { kind: "own", agentId: "agent-b" },
+				projects: null,
+				compartments: "all",
+			}),
+		).toBe(0);
+	});
+
 	it("a clean completion resets the consecutive crash count", async () => {
 		const input = {
 			agentId: "agent-a",
@@ -2498,5 +2551,83 @@ describe("transcript capture worker", () => {
 			receipt: { reason: "transcript_record_too_large" },
 			reserved: { bytes: 0 },
 		});
+	});
+	it("a failing live turn does not stall other sessions' captures", async () => {
+		const target = (sessionKey: string) => ({
+			author: { userId: null, credential: "local" },
+			basePath: dir,
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey,
+			project: null,
+		});
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO session_transcripts(session_key,content,harness,agent_id,created_at,speaker_user_id) VALUES('conflicted','','codex','agent-a','2026-06-20T10:00:00.000Z','usr_someone_else')",
+			).run();
+		});
+		const failing = await enqueueLivePromptCapture({ ...target("conflicted"), userMessage: "Refused by the speaker." });
+		if (!failing) throw new Error("Failing prompt was not admitted");
+		const healthy = await enqueueLivePromptCapture({ ...target("healthy"), userMessage: "The healthy session." });
+		if (!healthy) throw new Error("Healthy prompt was not admitted");
+		const stored = () =>
+			getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = 'healthy'")
+					.get(),
+			);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		try {
+			const deadline = Date.now() + 5_000;
+			while (!(await stored()) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+			expect(await stored()).toEqual({ content: "User: The healthy session." });
+			expect(
+				await getDbAccessor().withReadDbAsync((db) =>
+					db.prepare("SELECT status, attempts FROM transcript_capture_jobs WHERE id = ?").get(failing),
+				),
+			).toEqual({ status: "failed", attempts: 1 });
+		} finally {
+			await worker.stop();
+		}
+	}, 20_000);
+
+	it("a live turn commits ahead of an older bulk capture backlog", async () => {
+		const prompt = (userMessage: string) =>
+			enqueueLivePromptCapture({
+				author: { userId: null, credential: "local" },
+				basePath: dir,
+				agentId: "agent-a",
+				harness: "codex",
+				sessionKey: "interactive",
+				project: null,
+				userMessage,
+			});
+		expect(await prompt("Opened the session.")).toBeString();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		await getDbAccessor().withWriteTxAsync((db) => {
+			const insert = db.prepare(
+				"INSERT INTO transcript_capture_jobs(id,agent_id,harness,session_key,session_id,transcript,captured_at,summary_status,status,attempts,max_attempts,created_at,updated_at) VALUES (?,'agent-a','codex',?,?,?,'2026-05-01T00:00:00.000Z','not_requested','pending',0,5,?,?)",
+			);
+			for (let index = 0; index < 20; index++) {
+				const at = new Date(Date.parse("2026-05-01T00:00:00.000Z") + index * 60_000).toISOString();
+				insert.run(`bulk-${index}`, `bulk-session-${index}`, `bulk-session-${index}`, `User: backlog ${index}`, at, at);
+			}
+		});
+		expect(await prompt("Typed while the backlog drains.")).toBeString();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = 'interactive'")
+					.get(),
+			),
+		).toEqual({ content: "User: Opened the session.\nUser: Typed while the backlog drains." });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare("SELECT COUNT(*) AS n FROM transcript_capture_jobs WHERE status = 'pending' AND id LIKE 'bulk-%'")
+					.get(),
+			),
+		).toEqual({ n: 20 });
 	});
 });
