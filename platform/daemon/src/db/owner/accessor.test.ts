@@ -782,7 +782,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:785" },
+				{ siteToken: "db/owner/accessor.test.ts:777" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -815,7 +815,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db/owner/accessor.test.ts:818");
+			}, "db/owner/accessor.test.ts:812");
 		} finally {
 			Date.now = realNow;
 		}
@@ -849,7 +849,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:852" },
+				{ siteToken: "db/owner/accessor.test.ts:844" },
 			);
 		} finally {
 			Date.now = realNow;
