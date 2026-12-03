@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { legacyPrincipal, localPrincipal } from "../../auth/principal";
-import { closeCrossAgentFixture, createAgentMessage } from "../../runtime/testing/cross-agent-fixture";
+import { closeCrossAgentFixture, createAgentMessage } from "../../agents/cross-agent/__tests__/cross-agent-fixture";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id";
 import type { TokenClaims } from "../../auth";
 import { resetCrossAgentStateForTest, upsertAgentPresence } from "../../agents/cross-agent/messages";

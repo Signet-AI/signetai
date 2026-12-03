@@ -34,7 +34,7 @@ import { ownerBytesFromHex, ownerReadAll } from "../../db/owner/sql";
 import type { RecallResult } from "./memory-search";
 import { HINT_ONLY_SCORE_CAP } from "../graph/structured-evidence";
 import { setActiveTelemetry } from "../../telemetry/usage/telemetry";
-import { type LocalScopeHint, localTestReadScope, withLocalReadScope } from "../../runtime/testing/local-read-scope";
+import { type LocalScopeHint, localTestReadScope, withLocalReadScope } from "../scope/test-support/local-read-scope";
 import type { RecallParams } from "./memory-search";
 
 type ScopedHybridRecallRest = Parameters<typeof scopedHybridRecall> extends [unknown, ...infer Rest] ? Rest : never;

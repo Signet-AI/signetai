@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { hybridRecall as scopedHybridRecall } from "./memory-search";
-import { type LocalScopeHint, withLocalReadScope } from "../../runtime/testing/local-read-scope";
+import { type LocalScopeHint, withLocalReadScope } from "../scope/test-support/local-read-scope";
 import type { RecallParams } from "./memory-search";
 
 type ScopedHybridRecallRest = Parameters<typeof scopedHybridRecall> extends [unknown, ...infer Rest] ? Rest : never;

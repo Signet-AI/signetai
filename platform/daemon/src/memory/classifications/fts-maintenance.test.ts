@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureFtsTable } from "../../db/owner/accessor";
 import { compartmentFor } from "@signet/core";
-import { classificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { classificationFixture } from "./test-support/classification-fixture.test";
 import { createDbOwnerClient } from "../../db/owner/client";
 import { createDbOwnerMaintenance } from "../../db/maintenance/maintenance";
 

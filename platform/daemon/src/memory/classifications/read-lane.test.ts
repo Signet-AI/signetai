@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { classificationFixture } from "./test-support/classification-fixture.test";
 import { classificationRequest } from "./classifications";
 import { initDbAccessorLite, closeDbAccessor } from "../../db/owner/accessor";
 import { createDbOwnerClient } from "../../db/owner/client";

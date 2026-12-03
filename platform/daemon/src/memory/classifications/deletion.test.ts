@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { currentClassificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { purgeMemoryInTx, purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
 import { removeAgentInTx } from "../../agents/identity/removal";
 import { compartmentFor } from "@signet/core";

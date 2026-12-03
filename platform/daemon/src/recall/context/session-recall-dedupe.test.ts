@@ -29,7 +29,7 @@ const getDbAccessorSpy = spyOn(dbAccessor, "getDbAccessor").mockImplementation((
 
 const dedupe = await import("./session-recall-dedupe");
 const { advanceRecallContextEpoch } = dedupe;
-const { localTestReadScope } = await import("../../runtime/testing/local-read-scope");
+const { localTestReadScope } = await import("../scope/test-support/local-read-scope");
 type ApplyOptions<T extends RecallDedupeItem> = Omit<Parameters<typeof dedupe.applyRecallDedupe<T>>[0], "readScope"> & {
 	readonly readScope?: ReadScope;
 };

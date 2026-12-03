@@ -1,4 +1,4 @@
-import { migrationFixtureDb } from "../../runtime/testing/migration-fixture-db";
+import { migrationFixtureDb } from "../../db/owner/test-support/migration-fixture-db";
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ensureCompartmentShards } from "../../../../core/src/compartment-shards";

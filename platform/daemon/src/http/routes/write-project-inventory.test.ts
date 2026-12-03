@@ -19,7 +19,6 @@ const skippedDirectories = new Set([
 	"build",
 	"__tests__",
 	"test-support",
-	"testing",
 	"test",
 	"tests",
 ]);

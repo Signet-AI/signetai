@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..", "..", "..");
-const fixtureEntry = join(root, "platform/daemon/src/runtime/testing/migration-startup-daemon.ts");
+const fixtureEntry = join(root, "platform/daemon/src/db/owner/__tests__/migration-startup-daemon.ts");
 
 async function unusedPort(): Promise<number> {
 	const server = createServer();

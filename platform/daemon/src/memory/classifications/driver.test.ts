@@ -1,7 +1,7 @@
 import * as recovery from "../../db/integrity/startup-recovery";
 import { readScopeSql, readVisibilitySchema } from "../../recall/scope/read-scope";
 import { expect, test, spyOn } from "bun:test";
-import { currentClassificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { executeClassification } from "./owner";
 import { resumeClassificationJobs, executeClassificationJob } from "./classifications";
 import type { ClassificationActor, ClassificationRequest } from "./classifications";

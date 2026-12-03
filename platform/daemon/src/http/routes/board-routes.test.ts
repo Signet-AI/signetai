@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { closeCrossAgentFixture, createAgentMessage } from "../../runtime/testing/cross-agent-fixture";
+import { closeCrossAgentFixture, createAgentMessage } from "../../agents/cross-agent/__tests__/cross-agent-fixture";
 import type { TokenClaims } from "../../auth";
 import { localPrincipal, legacyPrincipal } from "../../auth/principal";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";

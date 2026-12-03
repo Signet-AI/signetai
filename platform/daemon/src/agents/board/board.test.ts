@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeCrossAgentFixture, createAgentMessage } from "../../runtime/testing/cross-agent-fixture";
+import { closeCrossAgentFixture, createAgentMessage } from "../cross-agent/__tests__/cross-agent-fixture";
 import { invalidateAgentScopeCache } from "../identity/agent-id";
 import {
 	BoardConflictError,

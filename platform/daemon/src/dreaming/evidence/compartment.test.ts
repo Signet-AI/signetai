@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { compartmentForWrite } from "@signet/core";
 import { evidenceCompartmentInTx, recordEvidenceCitationsInTx } from "../../db/owner/helpers";
-import { classificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { classificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 
 test("derived writes union evidence labels and retain citations atomically", () => {
 	const db = classificationFixture();

@@ -17,7 +17,7 @@ import { loadMemoryConfig } from "../../config/memory-config";
 import type { RecallParams, RecallResponse, RecallResult } from "./memory-search";
 import { txIngestEnvelope } from "../../memory/transactions";
 import { WriteProject } from "../../memory/write-project";
-import { type LocalScopeHint, withLocalReadScope } from "../../runtime/testing/local-read-scope";
+import { type LocalScopeHint, withLocalReadScope } from "../scope/test-support/local-read-scope";
 
 type ScopedAggregateRecallDeps = Parameters<typeof scopedAggregateRecall>[2];
 function aggregateRecall(

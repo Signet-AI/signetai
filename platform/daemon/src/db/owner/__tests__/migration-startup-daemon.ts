@@ -7,11 +7,11 @@ const { root } = await prepareOwnerDaemonFixture();
 const db = new Database(join(root, "data", "signet.db"));
 db.exec("DELETE FROM schema_migrations WHERE version=183");
 db.close();
-const client = await import("../../db/owner/client");
+const client = await import("../client");
 const createClient = client.createDbOwnerClient;
-mock.module("../../db/owner/client", () => ({
+mock.module("../client", () => ({
 	...client,
 	createDbOwnerClient: (options: Parameters<typeof createClient>[0]) =>
 		createClient({ ...options, workerPath: join(import.meta.dir, "migration-progress-worker.ts") }),
 }));
-await import("../../daemon");
+await import("../../../daemon");

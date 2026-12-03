@@ -9,7 +9,7 @@ import { vectorSearchThroughDbOwner, hybridRecallThroughDbOwner } from "./recall
 import { getDbRecallOwner } from "./runtime";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
 import { hybridRecall, type RecallResponse } from "../../recall/search/memory-search";
-import { localTestReadScope } from "../../runtime/testing/local-read-scope";
+import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
 import { setActiveTelemetry } from "../../telemetry/usage/telemetry";
 
 const ownerVectorFixture = new Float32Array(768);

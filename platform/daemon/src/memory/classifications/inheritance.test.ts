@@ -3,7 +3,7 @@ import { executeClassificationJob } from "./classifications";
 import { up as writeMigration } from "../../../../core/src/migrations/178-write-inheritance";
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import * as shards from "../../../../core/src/compartment-shards";
-import { classificationFixture, currentClassificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { classificationFixture, currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { txIngestEnvelope, txModifyMemory, txSupersedeMemory } from "../transactions";
 import { commitCompletedTranscriptBatchInTx } from "../../transcripts/import/commit";
 import { upsertMemoryArtifactInTx } from "../../sources/lifecycle/memory-lineage";

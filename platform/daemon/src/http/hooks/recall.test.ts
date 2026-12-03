@@ -15,7 +15,7 @@ import {
 	preferHookRecallCause,
 } from "../routes/hooks-routes";
 import { claimRecallItemsAsync } from "../../recall/context/session-recall-dedupe";
-import { localTestReadScope } from "../../runtime/testing/local-read-scope";
+import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
 import {
 	clearSessionStartDedupe,
 	hasSessionStartDedupe,

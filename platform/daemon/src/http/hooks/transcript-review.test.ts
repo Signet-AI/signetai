@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hono } from "hono";
-import { closeCrossAgentFixture, createAgentMessage } from "../../runtime/testing/cross-agent-fixture";
+import { closeCrossAgentFixture, createAgentMessage } from "../../agents/cross-agent/__tests__/cross-agent-fixture";
 import { resetCrossAgentStateForTest } from "../../agents/cross-agent/messages";
 import { resetDirectMessageWakeStateForTest, waitForDirectMessageWake } from "../../agents/cross-agent/wake";
 import { initDbAccessor } from "../../db/owner/accessor";

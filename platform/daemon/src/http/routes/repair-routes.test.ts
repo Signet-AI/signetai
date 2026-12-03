@@ -5,7 +5,7 @@ import { createConnection } from "node:net";
 import { PassThrough } from "node:stream";
 import { Hono } from "hono";
 import { spawnHidden, runMigrations } from "@signet/core";
-import { migrationFixtureDb } from "../../runtime/testing/migration-fixture-db";
+import { migrationFixtureDb } from "../../db/owner/test-support/migration-fixture-db";
 import { parseAuthConfig } from "../../auth";
 import type { DbAccessor, ReadAdmissionOptions, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { resetPressureState } from "../../telemetry/pressure/system-pressure";

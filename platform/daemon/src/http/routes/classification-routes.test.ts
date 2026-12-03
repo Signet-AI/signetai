@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Hono } from "hono";
 import { executeClassification } from "../../memory/classifications/owner";
-import { currentClassificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { currentClassificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 import { registerClassificationRoutes } from "./classification-routes";
 
 function routeFixture(eager = false) {

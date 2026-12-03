@@ -3356,34 +3356,6 @@
       "category": "hot-path"
     },
     {
-      "path": "runtime/testing/isolated-owner-daemon-fixture.ts",
-      "line": 8,
-      "api": "mkdirSync",
-      "source": "mkdirSync(join(root, \"data\"), { recursive: true });",
-      "category": "hot-path"
-    },
-    {
-      "path": "runtime/testing/isolated-owner-daemon-fixture.ts",
-      "line": 9,
-      "api": "mkdirSync",
-      "source": "mkdirSync(join(root, \".daemon\", \"logs\"), { recursive: true });",
-      "category": "hot-path"
-    },
-    {
-      "path": "runtime/testing/isolated-owner-daemon-fixture.ts",
-      "line": 10,
-      "api": "writeFileSync",
-      "source": "writeFileSync(join(root, \"workspace-layout.json\"), JSON.stringify({ version: 2 }));",
-      "category": "hot-path"
-    },
-    {
-      "path": "runtime/testing/isolated-owner-daemon-fixture.ts",
-      "line": 11,
-      "api": "writeFileSync",
-      "source": "writeFileSync(",
-      "category": "hot-path"
-    },
-    {
       "path": "runtime/testing/test-temp-dir.ts",
       "line": 18,
       "api": "rmSync",

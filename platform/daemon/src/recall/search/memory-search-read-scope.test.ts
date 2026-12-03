@@ -13,7 +13,7 @@ import { setFtsIndexIncomplete } from "../../db/integrity/fts-index-state";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
 import { type RecallParams, type RecallResponse, hybridRecall } from "./memory-search";
 import { buildMemorySearchFilterClause } from "./filters";
-import { localTestReadScope } from "../../runtime/testing/local-read-scope";
+import { localTestReadScope } from "../scope/test-support/local-read-scope";
 import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "../../sources/providers/native-memory/constants";
 import { setActiveTelemetry } from "../../telemetry/usage/telemetry";
 

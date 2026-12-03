@@ -10,7 +10,7 @@ import { formatPromptClockContext, handleSessionEnd, handleUserPromptSubmit } fr
 import { hybridRecall } from "../../recall/search/memory-search";
 import { SIGNET_SECRETS_PLUGIN_ID, getDefaultPluginHost, resetDefaultPluginHostForTests } from "../../plugins/index";
 import { setActiveTelemetry } from "../../telemetry/usage/telemetry";
-import { localTestReadScope } from "../../runtime/testing/local-read-scope";
+import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
 
 type PromptDeps = Required<NonNullable<Parameters<typeof handleUserPromptSubmit>[1]>>;
 

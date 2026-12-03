@@ -1,5 +1,5 @@
 import { MIGRATIONS, type MigrationDb } from "@signet/core";
-import { runDbOwnerWorker } from "../../db/owner/db-owner-worker";
+import { runDbOwnerWorker } from "../db-owner-worker";
 
 const migration = MIGRATIONS.find((entry) => entry.version === 183);
 if (!migration) throw new Error("Fixture migration missing");

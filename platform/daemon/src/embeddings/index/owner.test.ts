@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { findSqliteVecExtension, runMigrations } from "@signet/core";
-import { migrationFixtureDb } from "../../runtime/testing/migration-fixture-db";
+import { migrationFixtureDb } from "../../db/owner/test-support/migration-fixture-db";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
 import { createDbOwnerClient, DbOwnerDeadlineError, DbOwnerError, type DbOwnerClient } from "../../db/owner/client";
 import { stageEmbeddingBatch, startEmbeddingIndexMigration } from "./migration";

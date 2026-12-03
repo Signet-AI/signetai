@@ -4,7 +4,7 @@ import { ClassifiedDestinationError, compartmentFor, withWritePrincipal } from "
 import { classificationVisibilityInDb } from "../../memory/classifications/owner";
 import { memoryWriteDedupeSql, tableExists } from "./helpers";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
-import { currentClassificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { currentClassificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 
 test("tableExists returns false for a missing Bun SQLite table", () => {
 	const db = new Database(":memory:");

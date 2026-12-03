@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDbOwnerClient } from "../../db/owner/client";
 import { executeClassificationJob, type ClassificationRequest } from "./classifications";
-import { currentClassificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { executeClassification } from "./owner";
 import { readScopeSql } from "../../recall/scope/read-scope";
 

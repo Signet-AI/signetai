@@ -34,7 +34,7 @@ async function launchFixture(root: string, entrypoint: string, budgetMs: number)
 	};
 	delete env.HERMES_HOME;
 	delete env.CODEX_HOME;
-	const child = spawn(process.execPath, [join(import.meta.dir, "..", "..", "runtime", "testing", entrypoint)], {
+	const child = spawn(process.execPath, [join(import.meta.dir, "__tests__", entrypoint)], {
 		env,
 		detached: true,
 		stdio: ["ignore", "pipe", "pipe"],

@@ -19,7 +19,7 @@ import {
 	purgeObsidianSourceFileEmbeddings,
 	type SourceEmbeddingFetch,
 } from "./embeddings";
-import { type LocalScopeHint, withLocalReadScope } from "../../../runtime/testing/local-read-scope";
+import { type LocalScopeHint, withLocalReadScope } from "../../../recall/scope/test-support/local-read-scope";
 import type { RecallParams } from "../../../recall/search/memory-search";
 
 type ScopedHybridRecallRest = Parameters<typeof scopedHybridRecall> extends [unknown, ...infer Rest] ? Rest : never;

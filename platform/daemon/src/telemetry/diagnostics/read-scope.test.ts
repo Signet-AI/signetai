@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { classificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { classificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 import { getQueueDiagnosticsSnapshot } from "./queue";
 import { readDatabaseSchemaAsync, readTableSampleAsync } from "../../http/routes/database-diagnostics";
 import type { ReadDb } from "../../db/owner/accessor";

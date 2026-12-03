@@ -1,8 +1,8 @@
-import { getDbOwner } from "../../db/owner/runtime";
+import { getDbOwner } from "../runtime";
 import { prepareOwnerDaemonFixture } from "./isolated-owner-daemon-fixture";
 
 const { root, endpoint } = await prepareOwnerDaemonFixture();
-await import("../../daemon");
+await import("../../../daemon");
 const until = async (predicate: () => boolean | Promise<boolean>): Promise<void> => {
 	const deadline = Date.now() + 10000;
 	while (!(await predicate())) {

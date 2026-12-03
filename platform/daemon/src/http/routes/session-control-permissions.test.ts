@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Hono } from "hono";
 import type { Permission, TokenRole, TokenScope } from "../../auth";
 import { legacyPrincipal } from "../../auth/principal";
-import { localTestReadScope } from "../../runtime/testing/local-read-scope";
+import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
 
 const previousSignetPath = process.env.SIGNET_PATH;
 let agentsDir: string;

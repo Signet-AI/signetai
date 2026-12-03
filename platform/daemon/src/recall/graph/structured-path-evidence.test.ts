@@ -6,7 +6,7 @@ import type { ReadDb } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
 import type { DbOwnerRequest } from "../../db/owner/client";
 import type { ReadScope } from "../scope/read-scope";
-import { localTestReadScope } from "../../runtime/testing/local-read-scope";
+import { localTestReadScope } from "../scope/test-support/local-read-scope";
 import {
 	findStructuredClaimCandidates,
 	findStructuredClaimCandidatesViaOwner,

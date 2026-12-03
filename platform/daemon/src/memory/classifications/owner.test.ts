@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classificationFixture as legacyClassificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { classificationFixture as legacyClassificationFixture } from "./test-support/classification-fixture.test";
 import {
 	compartmentFor,
 	findSqliteVecExtension,
@@ -16,7 +16,7 @@ import {
 	withFtsAdmissionWrites,
 } from "@signet/core";
 import { executeClassificationJob, resumeClassificationJobs } from "./classifications";
-import { currentClassificationFixture as classificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { currentClassificationFixture as classificationFixture } from "./test-support/classification-fixture.test";
 import { expect, test, describe, beforeAll, afterAll } from "bun:test";
 import { purgeMemoryInTx } from "../../sources/lifecycle/purge-tx";
 import { executeClassification } from "./owner";

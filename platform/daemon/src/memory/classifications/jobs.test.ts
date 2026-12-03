@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { currentClassificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { executeClassification } from "./owner";
 import type { ClassificationActor } from "./classifications";
 const actor: ClassificationActor = {

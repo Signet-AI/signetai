@@ -1,13 +1,9 @@
-import {
-	buildAgentMessageRow,
-	type CreateAgentMessageInput,
-	publishAgentMessage,
-} from "../../agents/cross-agent/messages";
-import { AgentMessageCapacityError, agentMessageWriteStatements } from "../../agents/cross-agent/message-owner";
-import { closeDbAccessor } from "../../db/owner/accessor";
-import { dbOwnerTransaction, ownerStatement } from "../../db/owner/runtime";
+import { buildAgentMessageRow, type CreateAgentMessageInput, publishAgentMessage } from "../messages";
+import { AgentMessageCapacityError, agentMessageWriteStatements } from "../message-owner";
+import { closeDbAccessor } from "../../../db/owner/accessor";
+import { dbOwnerTransaction, ownerStatement } from "../../../db/owner/runtime";
 export async function closeCrossAgentFixture() {
-	await (await import("../../db/owner/runtime")).closeDbOwner();
+	await (await import("../../../db/owner/runtime")).closeDbOwner();
 	await closeDbAccessor();
 }
 export async function createAgentMessage(input: CreateAgentMessageInput) {

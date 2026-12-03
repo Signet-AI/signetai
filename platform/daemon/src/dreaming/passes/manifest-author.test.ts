@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { currentClassificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { currentClassificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 import { compartmentForWrite } from "../../../../core/src/compartment-shards";
 import { finalizeDreamingPassInDb } from "./dreaming";
 

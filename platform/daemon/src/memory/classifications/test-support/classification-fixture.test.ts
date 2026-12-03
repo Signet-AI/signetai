@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
-import { MIGRATIONS } from "../../../../core/src/migrations";
-import { up } from "../../../../core/src/migrations/177-classifications";
+import { MIGRATIONS } from "../../../../../core/src/migrations";
+import { up } from "../../../../../core/src/migrations/177-classifications";
 export function classificationFixture(path = ":memory:") {
 	const db = new Database(path);
 	if (path !== ":memory:") db.exec("PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL");

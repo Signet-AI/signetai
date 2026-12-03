@@ -65,7 +65,7 @@ const {
 const { getAgentScope, resolveAgentId } = await import("../../agents/identity/agent-id");
 const { internalHookReadScope, reachForPolicy } = await import("./read-scope");
 const { localAllReadScope } = await import("../../recall/scope/read-scope");
-const { localTestReadScope } = await import("../../runtime/testing/local-read-scope");
+const { localTestReadScope } = await import("../../recall/scope/test-support/local-read-scope");
 type PromptSubmitArgs = Parameters<typeof scopedHandleUserPromptSubmit>;
 async function handleSessionStart(req: Parameters<typeof scopedHandleSessionStart>[0]) {
 	return await scopedHandleSessionStart(req, await internalHookReadScope(resolveAgentId(req)));

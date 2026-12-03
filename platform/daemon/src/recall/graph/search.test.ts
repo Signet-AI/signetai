@@ -1,4 +1,4 @@
-import { migrationFixtureDb } from "../../runtime/testing/migration-fixture-db";
+import { migrationFixtureDb } from "../../db/owner/test-support/migration-fixture-db";
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { runMigrations } from "../../../../core/src/migrations";

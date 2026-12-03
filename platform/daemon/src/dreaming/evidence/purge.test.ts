@@ -1,6 +1,9 @@
 import { up as up178 } from "../../../../core/src/migrations/178-write-inheritance";
 import { expect, test } from "bun:test";
-import { classificationFixture, currentClassificationFixture } from "../../runtime/testing/classification-fixture.test";
+import {
+	classificationFixture,
+	currentClassificationFixture,
+} from "../../memory/classifications/test-support/classification-fixture.test";
 import { writeCommunityProjectionInTx } from "../../db/owner/helpers";
 
 test("missing community evidence fails only its item and removes stale citations", () => {

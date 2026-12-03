@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { currentClassificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { executeClassification } from "./owner";
 import { readScopeSql, readVisibilitySchema, resolveReadScope, type ReadScope } from "../../recall/scope/read-scope";
 import type { ClassificationTarget } from "./classifications";

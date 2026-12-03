@@ -6,7 +6,7 @@ import { ensureCompartmentShards } from "../../../../core/src/compartment-shards
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
 import type { ReadScope } from "../scope/read-scope";
 import { parseTemporalRecallIntent, resolveTemporalRecall as scopedResolveTemporalRecall } from "./recall";
-import { type LocalScopeHint, withLocalReadScope } from "../../runtime/testing/local-read-scope";
+import { type LocalScopeHint, withLocalReadScope } from "../scope/test-support/local-read-scope";
 import type { TemporalRecallParams } from "./recall";
 
 type ScopedResolveTemporalRecallRest =

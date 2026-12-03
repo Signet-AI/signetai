@@ -2,9 +2,9 @@ import { afterEach, beforeEach, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resetCrossAgentStateForTest } from "../../agents/cross-agent/messages";
-import { initDbAccessor } from "../../db/owner/accessor";
-import { dbOwnerQuery, dbOwnerTransaction, ownerStatement } from "../../db/owner/runtime";
+import { resetCrossAgentStateForTest } from "../messages";
+import { initDbAccessor } from "../../../db/owner/accessor";
+import { dbOwnerQuery, dbOwnerTransaction, ownerStatement } from "../../../db/owner/runtime";
 import { closeCrossAgentFixture, createAgentMessage } from "./cross-agent-fixture";
 
 let tempDir = "";

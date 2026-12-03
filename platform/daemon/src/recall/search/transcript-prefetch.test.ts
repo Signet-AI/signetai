@@ -8,7 +8,7 @@ import { getDbOwner } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { TRANSCRIPT_PAGE_BYTES, hybridRecall as scopedHybridRecall, prefetchTranscriptEvidence } from "./memory-search";
-import { type LocalScopeHint, localTestReadScope, withLocalReadScope } from "../../runtime/testing/local-read-scope";
+import { type LocalScopeHint, localTestReadScope, withLocalReadScope } from "../scope/test-support/local-read-scope";
 import type { RecallParams } from "./memory-search";
 
 const TRANSCRIPT_EVIDENCE_TEST_DEADLINE_MS = 30_000;

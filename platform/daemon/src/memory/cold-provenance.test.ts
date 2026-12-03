@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { currentClassificationFixture } from "../runtime/testing/classification-fixture.test";
+import { currentClassificationFixture } from "./classifications/test-support/classification-fixture.test";
 import { executeClassification } from "./classifications/owner";
 import { archiveToCold } from "../workers/retention";
 import { purgeColdEvidenceInTx, purgeMemoryInTx } from "../sources/lifecycle/purge-tx";

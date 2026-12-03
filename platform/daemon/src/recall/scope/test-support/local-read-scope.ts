@@ -1,6 +1,6 @@
 import type { AgentRosterReadPolicy } from "@signet/core";
-import { localAgentReach } from "../../recall/search/filters";
-import { type ReadScope, localAllReadScope } from "../../recall/scope/read-scope";
+import { localAgentReach } from "../../search/filters";
+import { type ReadScope, localAllReadScope } from "../read-scope";
 
 export interface LocalScopeHint {
 	readonly agentId?: string;

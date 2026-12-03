@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { compartmentFor, findSqliteVecExtension } from "@signet/core";
-import { currentClassificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { currentClassificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 import { readMemoriesFtsSql } from "../../../../core/src/fts-schema";
 import { runMigrations } from "../../../../core/src/migrations";
 import { normalizeAndHashContent } from "../../recall/text/content-normalization";

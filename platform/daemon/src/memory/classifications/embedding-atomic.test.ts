@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { stageEmbeddingBatch } from "../../embeddings/index/migration";
 import { initDbAccessorLite, getDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
 import { compartmentFor, findSqliteVecExtension } from "@signet/core";
-import { classificationFixture } from "../../runtime/testing/classification-fixture.test";
+import { classificationFixture } from "./test-support/classification-fixture.test";
 import { executeEmbeddingProjection } from "../../embeddings/vectors/projection-owner";
 import { syncVecInsert } from "../../db/owner/helpers";
 import { createDbOwnerClient } from "../../db/owner/client";
