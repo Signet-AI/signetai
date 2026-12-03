@@ -5,6 +5,7 @@ import { test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { ConnectorRegistry } from "../../../libs/sdk/src/node";
 import { OrgDaemon, repo } from "./daemon";
+import { isTempProject } from "../../../platform/daemon/src/sessions/noise";
 import { Fixture, connector } from "./fixture";
 import { deriveClaim } from "./graph";
 import { record, request, text, until } from "./http";
@@ -19,6 +20,11 @@ for (const harness of ["claude-code", "codex", "kimi", "muse-code"]) {
 			const sessionKey = `caller-capture-${harness}`;
 			const marker = `ceruleanotter ${harness} preserves the amber telescope protocol`;
 			const transcriptPath = join(daemon.root, `${harness}.txt`);
+			const project = repo;
+			assert(
+				!isTempProject(project),
+				"The harness cwd must not be a temporary directory: sessions in temp projects are noise and are never projected",
+			);
 			let transcript = "";
 			let lastAssistantMessage = "";
 			await writeFile(transcriptPath, transcript);
@@ -58,7 +64,7 @@ for (const harness of ["claude-code", "codex", "kimi", "muse-code"]) {
 										: {}),
 								session_id: key,
 								transcript_path: transcriptPath,
-								cwd: daemon.root,
+								cwd: project,
 								prompt,
 								user_message: prompt,
 								...(key === sessionKey ? { last_assistant_message: lastAssistantMessage } : {}),
