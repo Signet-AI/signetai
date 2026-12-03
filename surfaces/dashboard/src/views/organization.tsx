@@ -1,7 +1,6 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import type { ReactNode } from "react";
 import { Panel } from "@/components/shell/panel";
 import { usePanelQuery } from "@/lib/use-panel-query";
-import { useAgentContext } from "@/lib/agent-context";
 
 export function OrganizationResource<T>({
 	path,
@@ -12,15 +11,7 @@ export function OrganizationResource<T>({
 	empty?: (data: T) => boolean;
 	children: (data: T, refresh: () => void) => ReactNode;
 }) {
-	const agentId = useAgentContext();
-	const resource = usePanelQuery<T>(path);
-	const previousAgent = useRef(agentId);
-	useEffect(() => {
-		if (agentId && agentId !== previousAgent.current) {
-			previousAgent.current = agentId;
-			resource.refresh();
-		}
-	}, [agentId, resource.refresh]);
+	const resource = usePanelQuery<T>(path, { agentScoped: true });
 	return (
 		<Panel result={resource.result} onRetry={resource.refresh}>
 			{(data) => (
