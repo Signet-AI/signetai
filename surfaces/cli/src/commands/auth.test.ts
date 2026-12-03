@@ -343,3 +343,46 @@ test("non-interactive secret prompts are refused before secret-store access", as
 	).rejects.toMatchObject({ code: "interactive_required" });
 	expect(calls).toBe(0);
 });
+
+test("device approval, profile and password commands call the dashboard's daemon routes", async () => {
+	const calls: { path: string; method: string; body: unknown }[] = [];
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch(request) {
+			const text = await request.text();
+			calls.push({ path: new URL(request.url).pathname, method: request.method, body: text ? JSON.parse(text) : null });
+			return Response.json({ ok: true });
+		},
+	});
+	const output: string[] = [];
+	const errors = spyOn(process.stderr, "write").mockImplementation(() => true);
+	try {
+		for (const args of [
+			["auth", "approve", "ABCD-EFGH"],
+			["auth", "approve", "WXYZ-1234", "--deny"],
+			["auth", "profile"],
+			["auth", "profile", "--display-name", "Nicholai Vogel"],
+			["auth", "password", "--non-interactive"],
+		]) {
+			const program = new Command();
+			program.exitOverride();
+			registerAuthCommands(program, {
+				env: { SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "fixture" },
+				print: (value) => output.push(value),
+			});
+			await program.parseAsync([...args, "--json"], { from: "user" }).catch(() => undefined);
+		}
+		expect(calls).toEqual([
+			{ path: "/api/auth/device/approve", method: "POST", body: { userCode: "ABCD-EFGH", decision: "approve" } },
+			{ path: "/api/auth/device/approve", method: "POST", body: { userCode: "WXYZ-1234", decision: "deny" } },
+			{ path: "/api/auth/profile", method: "GET", body: null },
+			{ path: "/api/auth/profile", method: "PATCH", body: { displayName: "Nicholai Vogel" } },
+		]);
+		expect(JSON.stringify(errors.mock.calls)).toContain("interactive_required");
+	} finally {
+		errors.mockRestore();
+		server.stop(true);
+		process.exitCode = 0;
+	}
+});

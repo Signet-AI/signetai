@@ -12,7 +12,7 @@ import {
 } from "../../../../libs/sdk/src/index.js";
 import {
 	LoginStore,
-	NodeTransport,
+	type NodeTransport,
 	resolveTarget,
 	type ResolveTargetOptions,
 	type ResolvedTarget,
@@ -42,6 +42,9 @@ interface AuthOptions {
 	all?: boolean;
 	deviceCode?: boolean;
 	nonInteractive?: boolean;
+	deny?: boolean;
+	displayName?: string;
+	passwordStdin?: boolean;
 }
 interface DeviceStart {
 	deviceCode: string;
@@ -327,4 +330,56 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 			});
 		}
 	}
+	options(auth.command("approve <code>").description("Approve or deny a device sign-in code shown on another device"))
+		.option("--deny", "Deny the request instead of approving it")
+		.action(async (code: string, opts: AuthOptions) => {
+			try {
+				const resolved = { ...program.opts<AuthOptions>(), ...opts };
+				const result = await (await authTransport(resolved, deps)).post("/api/auth/device/approve", {
+					userCode: code,
+					decision: resolved.deny ? "deny" : "approve",
+				});
+				print(JSON.stringify(result, null, resolved.json ? undefined : 2));
+			} catch (error) {
+				reportAuthError(error, opts.json ?? program.opts<AuthOptions>().json);
+			}
+		});
+	options(auth.command("profile").description("Show your profile, or change your display name"))
+		.option("--display-name <name>", "New display name")
+		.action(
+			action(async (opts) => {
+				const transport = await authTransport(opts, deps);
+				const result = opts.displayName
+					? await transport.request("PATCH", "/api/auth/profile", { body: { displayName: opts.displayName } })
+					: await transport.get("/api/auth/profile");
+				print(JSON.stringify(result, null, opts.json ? undefined : 2));
+			}),
+		);
+	options(auth.command("password").description("Change your password; your other browser sessions end"))
+		.option("--password-stdin", "Read the current and new password from stdin, one per line")
+		.option("--non-interactive", "Never prompt")
+		.action(
+			action(async (opts) => {
+				let currentPassword: string;
+				let password: string;
+				if (opts.passwordStdin) {
+					const [current = "", next = ""] = (await readSecretFromStdin(4096)).split(/\r?\n/);
+					currentPassword = current;
+					password = next;
+				} else {
+					if (opts.nonInteractive || program.opts().nonInteractive || !process.stdin.isTTY)
+						throw new SignetError("Pass --password-stdin in non-interactive mode", "interactive_required");
+					const { password: hidden } = await import("@inquirer/prompts");
+					currentPassword = await hidden({ message: "Current password" });
+					password = await hidden({ message: "New password (12 or more characters)" });
+					if ((await hidden({ message: "Repeat the new password" })) !== password)
+						throw new SignetError("Passwords do not match", "password_mismatch");
+				}
+				const result = await (await authTransport(opts, deps)).post("/api/auth/password", {
+					currentPassword,
+					password,
+				});
+				print(JSON.stringify(result, null, opts.json ? undefined : 2));
+			}),
+		);
 }
