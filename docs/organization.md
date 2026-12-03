@@ -9,3 +9,17 @@ Why: rewriting `agent_id` would touch every evidence, derived, index, session-ke
 Consequences: invites and new accounts wait until labeling completes, because a staged vector classification is not fenced until its shards are prepared. Revert is logical, not a snapshot restore, and is allowed only while the claimant is the only user who has ever existed, so evidence captured after conversion survives and no other person's material can be exposed to a local-mode daemon. A claimed database never runs outside team mode.
 
 Owner: `platform/daemon/src/workspace-conversion-owner.ts` (transactions) and `platform/daemon/src/workspace-conversion.ts` (phases, files, config).
+
+## Mode changes happen in the running daemon
+
+Cutover and revert write `auth.mode` and then call `applyOrganizationMode`, which runs the applier `daemon.ts` registers after bootstrap: reload auth state, start or stop the organization runtime, reload remote host features, and reconcile listen addresses. No supervisor or restart is involved, so conversion behaves the same under systemd, launchd, a plain `signet daemon start` or a sandbox. Status reports `modeApplied` by comparing the live mode with the conversion phase, so a failed switch is visible and rerunning the conversion completes it.
+
+Why: a restart-based switch depended on how the daemon was launched and left unsupervised daemons converted on disk but not in memory.
+
+Owner: `platform/daemon/src/organization-mode-transition.ts` (serialization) and the applier in `platform/daemon/src/daemon.ts`.
+
+## Remote access is a host-only daemon operation
+
+`tailscale serve`, the public URL and `auth.trustedProxies` change together in `platform/daemon/src/remote-access.ts`. Only the private socket or an admin browser session at a loopback `Host`, same-origin and not forwarded, may call it, because the operation runs a host binary and widens who can reach the daemon. The public URL is proven by an unauthenticated one-time probe the daemon sends to itself through that URL before it is saved.
+
+Trap: setting an HTTPS public URL switches session cookie names to the `__Host-` prefix (`platform/daemon/src/auth/cookies.ts`), so a loopback dashboard session created before enabling remote access is no longer read and the browser must sign in again.
