@@ -45,13 +45,13 @@ mode expectations across harness paths.
 
 | Harness path | Prompt retrieval order | Thread-head continuity | Compaction artifact persistence | Forced post-event MEMORY refresh |
 |---|---|---|---|---|
-| TS daemon (primary) | entity-gated memory recall, deduplicated per session; transcripts via explicit `session_search` | yes | yes | yes (session-summary + compaction-complete) |
+| TS daemon (primary) | entity-gated memory recall, deduplicated per session; transcripts via explicit `session_search` | yes | yes | no: Dreaming owns `MEMORY.md`; compaction-complete runs the retained synthesis renderer, which does not publish ([#2349](https://github.com/Signet-AI/signetai/issues/2349)) |
 
 Degraded mode rules:
 
 - When a harness/runtime path cannot emit every lifecycle event, Signet must
   document the missing surface explicitly instead of implying full parity.
-- Compaction/session-summary forced-refresh guarantees are full in the TS daemon.
+- No lifecycle event forces a `MEMORY.md` refresh. A Dreaming content pass publishes the head.
 - Watcher-driven harness identity sync (batched `AGENTS.md` / `USER.md` /
   `MEMORY.md` propagation, queued reruns during active sync, and generated
   `SIGNET-ARCHITECTURE.md` refresh) is full in the TS daemon.
