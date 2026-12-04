@@ -124,12 +124,19 @@ export function organizationLink(base: string, path: string): string {
 }
 const CONVERSION_JOB_SQL = "kind='workspace_conversion' AND status IN ('pending','running')";
 const OWNING_CONVERSION_SQL = `EXISTS (SELECT 1 FROM org_jobs WHERE ${CONVERSION_JOB_SQL} AND json_extract(progress_json,'$.phase') IS NOT 'prepared')`;
-export function abandonPreparedConversionStatements(jobId: string, reason: string): DbOwnerStatement[] {
+const ABANDONED_CONVERSION = {
+	organization_claimed: "This conversion was cancelled because the organization was claimed",
+	prepared_again: "This conversion was replaced by a newer prepared conversion",
+} as const;
+export function abandonPreparedConversionStatements(
+	jobId: string,
+	reason: keyof typeof ABANDONED_CONVERSION,
+): DbOwnerStatement[] {
 	return [
 		{
 			...statement(
-				`UPDATE org_jobs SET status='cancelled',finished_at=? WHERE id=? AND ${CONVERSION_JOB_SQL} AND json_extract(progress_json,'$.phase')='prepared'`,
-				[new Date().toISOString(), jobId],
+				`UPDATE org_jobs SET status='cancelled',error=?,finished_at=? WHERE id=? AND ${CONVERSION_JOB_SQL} AND json_extract(progress_json,'$.phase')='prepared'`,
+				[ABANDONED_CONVERSION[reason], new Date().toISOString(), jobId],
 			),
 			requireChanges: true,
 		},
@@ -635,6 +642,7 @@ export async function prepareOrganizationBootstrap(raw: unknown) {
 	const org = await readOrganization();
 	if (org.claimed_at) throw new IdentityError(409, "org_policy");
 	if (!matchesHash(data.setupToken, org.setup_token_hash)) throw new IdentityError(401, "invalid_credential");
+	await conversionClaimGate();
 	await organizationWrite([
 		{
 			...statement(
@@ -642,7 +650,6 @@ export async function prepareOrganizationBootstrap(raw: unknown) {
 				[origin, new Date().toISOString(), org.setup_token_hash],
 			),
 			requireChanges: true,
-	await conversionClaimGate();
 		},
 		auditStatement(null, "organization.bootstrap", "instance", null),
 	]);
@@ -673,6 +680,7 @@ export async function claimOrganization(input: z.infer<typeof claimSchema>, agen
 	const org = await readOrganization();
 	if (org.claimed_at) throw new IdentityError(409, "org_policy");
 	if (!matchesHash(input.setupToken, org.setup_token_hash)) throw new IdentityError(401, "invalid_credential");
+	const abandoned = await conversionClaimGate();
 	const userId = id("usr");
 	const agentId = `personal-${userId.slice(4)}`;
 	const now = new Date().toISOString();
@@ -680,7 +688,6 @@ export async function claimOrganization(input: z.infer<typeof claimSchema>, agen
 	await organizationWrite(
 		[
 			{
-	const abandoned = await conversionClaimGate();
 				...statement(
 					`UPDATE organization SET name = ?,claimed_at = ?,claimed_by = ?,setup_token_hash = NULL,legacy_key_deadline = ?,updated_at = ? WHERE id = 1 AND claimed_at IS NULL AND setup_token_hash = ? AND NOT ${OWNING_CONVERSION_SQL}`,
 					[

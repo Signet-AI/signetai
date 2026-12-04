@@ -175,6 +175,18 @@ test("a conversion abandoned after prepare does not lock out claim or bootstrap"
 		} finally {
 			db.close();
 		}
+		await daemon.stop();
+		await setMode(daemon, "local");
+		await daemon.start();
+		const late = await socketRequest(daemon, `/api/org/convert/${String(prepared.jobId)}/commit`, "POST", {
+			setupToken,
+			organizationName: "Late Co",
+			admin: { username: "late", displayName: "Late", password: "late password long 1234" },
+		});
+		expect([late.status, record(late.body).error]).toEqual([
+			409,
+			"This conversion was cancelled because the organization was claimed",
+		]);
 	} finally {
 		await daemon.dispose();
 	}

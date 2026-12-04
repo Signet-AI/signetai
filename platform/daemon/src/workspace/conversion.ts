@@ -96,6 +96,8 @@ export const acknowledgeSchema = z
 
 function fresh(job: ConversionJob | null, phases: readonly ConversionPhase[]): ConversionJob {
 	if (!job) throw new IdentityError(404, "not_found");
+	if (job.status === "cancelled")
+		throw new IdentityError(409, "conversion_phase", job.error ?? "This conversion was cancelled");
 	if (job.status !== "running" || !phases.includes(job.progress.phase))
 		throw new IdentityError(409, "conversion_phase", `Conversion is ${job.progress.phase}`);
 	return job;
