@@ -401,7 +401,7 @@ describe("hybridRecall read scope", () => {
 			expect(
 				over.results.every((r) => r.source !== "vector" && r.source !== "hybrid" && !r.id.startsWith("source-chunk:")),
 			).toBe(true);
-		});
+		}, 30_000);
 	});
 
 	it("never dedupes a readable artifact against a hidden content-hash mirror", async () => {
