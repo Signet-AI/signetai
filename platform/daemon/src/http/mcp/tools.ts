@@ -674,6 +674,17 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 	);
 	registerMcpTool(
 		server,
+		"signet_org_invite_link",
+		{
+			title: "Copy an Invitation Link",
+			description:
+				"Return a fresh one-use link for a pending invitation that the administrator can copy. The link copied before stops working; an emailed link keeps working. Requires an organization admin and is audited.",
+			inputSchema: z.object({ inviteId: z.string().min(1).max(128) }).strict(),
+		},
+		async ({ inviteId }) => organizationResult(`/api/org/invites/${encodeURIComponent(inviteId)}/link`, "POST", {}),
+	);
+	registerMcpTool(
+		server,
 		"signet_org_audit",
 		{
 			title: "Query Organization Audit",
