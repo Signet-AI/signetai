@@ -302,6 +302,11 @@ export function registerOrganizationCommands(program: Command, deps: Organizatio
 			.command("resend <id>")
 			.description("Email a new invitation link and print one to copy; earlier links stop working"),
 	).action(run((transport, _opts, args) => transport.post(`/api/org/invites/${encoded(args)}/resend`, {})));
+	standard(
+		invites
+			.command("link <id>")
+			.description("Print a new link to copy for a pending invitation; the previous copied link stops working"),
+	).action(run((transport, _opts, args) => transport.post(`/api/org/invites/${encoded(args)}/link`, {})));
 	const keys = org.command("keys").description("Every API and connector key in the organization");
 	standard(keys.command("list"))
 		.option("--user <id>", "Only keys owned by this user")

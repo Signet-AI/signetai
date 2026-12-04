@@ -550,8 +550,15 @@ export async function prepareOrganizationBootstrap(raw: unknown) {
 	return { prepared: true, publicUrl: url.origin };
 }
 export async function setOrganizationPublicUrl(p: Principal | null, origin: string | null): Promise<void> {
+	const now = new Date().toISOString();
 	await organizationWrite([
-		statement("UPDATE organization SET public_url=?,updated_at=? WHERE id=1", [origin, new Date().toISOString()]),
+		statement("UPDATE organization SET public_url=?,updated_at=? WHERE id=1", [origin, now]),
+		...(origin
+			? []
+			: [
+					unsendableMailStatement(NO_PUBLIC_URL_MAIL, now),
+					...voidPasswordResetStatements(null, NO_PUBLIC_URL_MAIL, now),
+				]),
 		auditStatement(p, origin ? "organization.public_url_set" : "organization.public_url_cleared", "organization", "1", {
 			publicUrl: origin,
 		}),

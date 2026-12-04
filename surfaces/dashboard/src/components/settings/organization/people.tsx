@@ -157,6 +157,10 @@ export function inviteEmailState(invite: Pick<InviteRow, "email" | "email_status
 	if (invite.email_status === "queued")
 		return invite.email_error ? `Email retrying: ${invite.email_error}` : "Email queued";
 	if (invite.email_status === "failed") return `Email failed: ${invite.email_error ?? "unknown reason"}`;
+	if (invite.email_status === "cancelled")
+		return invite.email_error?.startsWith("Not sent")
+			? invite.email_error
+			: `Not sent: ${invite.email_error ?? "cancelled"}`;
 	return null;
 }
 
@@ -385,21 +389,43 @@ function PendingInvites() {
 	const [error, setError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [resending, setResending] = useState<string | null>(null);
-	const emailSetup = usePanelQuery<{ configured: boolean }>("/api/org/email");
-	const emailConfigured = emailSetup.result?.data?.configured === true;
+	const [copied, setCopied] = useState<{ readonly url: string; readonly note: string } | null>(null);
+	const emailSetup = usePanelQuery<{ configured: boolean; publicUrl: string | null }>("/api/org/email");
+	const canEmail = emailSetup.result?.data?.configured === true && Boolean(emailSetup.result.data.publicUrl);
 	const resend = async (invite: InviteRow) => {
 		setResending(invite.id);
 		setError(null);
 		setNotice(null);
-		const response = await sendJSON<{ email: InviteEmail }>(
+		setCopied(null);
+		const response = await sendJSON<{ email: InviteEmail; inviteUrl: string | null }>(
 			`/api/org/invites/${encodeURIComponent(invite.id)}/resend`,
 			"POST",
 			{},
 		);
 		setResending(null);
 		setError(response.error);
-		if (response.data) setNotice(`${inviteEmailMessage(response.data.email)} The previous link no longer works.`);
+		if (response.data) {
+			setNotice(`${inviteEmailMessage(response.data.email)} Earlier links no longer work.`);
+			if (response.data.inviteUrl)
+				setCopied({ url: response.data.inviteUrl, note: "It works once, alongside the emailed link." });
+		}
 		refresh();
+	};
+	const copyLink = async (invite: InviteRow) => {
+		setError(null);
+		setNotice(null);
+		setCopied(null);
+		const response = await sendJSON<{ inviteUrl: string }>(
+			`/api/org/invites/${encodeURIComponent(invite.id)}/link`,
+			"POST",
+			{},
+		);
+		setError(response.error);
+		if (response.data)
+			setCopied({
+				url: response.data.inviteUrl,
+				note: "The link you copied before no longer works. An emailed link keeps working.",
+			});
 	};
 	const now = new Date().toISOString();
 	const pending = (result?.data?.invites ?? []).filter((invite) => !invite.used_at && invite.expires_at > now);
@@ -418,7 +444,10 @@ function PendingInvites() {
 							.join(" · ")}
 						actions={
 							<div className="flex items-center gap-2">
-								{invite.email && emailConfigured && (
+								<Button variant="ghost" size="compact" onClick={() => void copyLink(invite)}>
+									Copy link
+								</Button>
+								{invite.email && canEmail && (
 									<Button
 										variant="ghost"
 										size="compact"
@@ -441,6 +470,14 @@ function PendingInvites() {
 				<p role="status" className="m-0 settings-row-description">
 					{notice}
 				</p>
+			)}
+			{copied && (
+				<SecretReveal
+					title="This link is shown once. Copy it if you need it."
+					value={copied.url}
+					label="Invitation link"
+					note={copied.note}
+				/>
 			)}
 			<ConfirmationDialog
 				open={revoking !== null}

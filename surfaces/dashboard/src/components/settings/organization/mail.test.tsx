@@ -57,4 +57,14 @@ test("invitation email state is honest about queued, retrying, sent and failed m
 		"Email failed: 550 rejected",
 	);
 	expect(inviteEmailState({ email: null, email_status: null, email_error: null })).toBeNull();
+	expect(inviteEmailState({ ...row, email_status: "cancelled", email_error: "Not sent: email was turned off" })).toBe(
+		"Not sent: email was turned off",
+	);
+	expect(
+		inviteEmailState({
+			...row,
+			email_status: "cancelled",
+			email_error: "Email was turned off before this message was sent",
+		}),
+	).toBe("Not sent: Email was turned off before this message was sent");
 });

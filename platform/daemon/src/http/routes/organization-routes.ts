@@ -486,6 +486,10 @@ export function registerOrganizationRoutes(
 		active(async (c) => c.json(await email.resendInvite(user(c), c.req.param("id") ?? "", daemonOrigin))),
 	);
 	app.post(
+		"/api/org/invites/:id/link",
+		active(async (c) => c.json(await operations.copyInviteLink(user(c), c.req.param("id") ?? "", daemonOrigin))),
+	);
+	app.post(
 		"/api/org/invites",
 		active(async (c) => c.json(await operations.createInvite(user(c), await body(c), daemonOrigin), 201)),
 	);

@@ -343,6 +343,7 @@
 		"POST /api/org/email/test": "records",
 		"POST /api/org/groups": "records",
 		"POST /api/org/invites": "records",
+		"POST /api/org/invites/:id/link": "records",
 		"POST /api/org/invites/:id/resend": "records",
 		"POST /api/org/keys/revoke": "records",
 		"POST /api/org/operator/jobs": "records",

@@ -20,7 +20,15 @@ import {
 	startEmailRuntime,
 	stopEmailRuntime,
 } from "./organization-email";
-import { digest, ensureSetupToken, organizationQuery, organizationWrite, statement } from "./organization-store";
+import {
+	digest,
+	ensureSetupToken,
+	NO_PUBLIC_URL_MAIL,
+	organizationQuery,
+	organizationWrite,
+	setOrganizationPublicUrl,
+	statement,
+} from "./organization-store";
 import { generateSecret } from "./tokens";
 
 const PASSWORD = "re_test_fixture_api_key_value";
@@ -662,6 +670,54 @@ describe("organization email outbox", () => {
 			status: "cancelled",
 			last_error: "Not sent: set a public URL (Settings > Devices > Remote access)",
 		});
+	});
+
+	test("turning email off or clearing the public URL marks waiting invitation mail not sent and keeps the invitation usable", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp);
+		smtp.failNext(1, 451);
+		const created = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "bob@acme.test" })
+		).json();
+		expect(await drain()).toMatchObject({ retried: 1 });
+		expect((await outbox())[0]).toMatchObject({ status: "queued", attempts: 1 });
+		expect((await call("/api/org/email", "DELETE")).status).toBe(200);
+		const listed = async () =>
+			(await (await call("/api/org/invites")).json()).invites.find(
+				(invite: { id: string }) => invite.id === created.inviteId,
+			);
+		expect(await listed()).toMatchObject({ email_status: "cancelled", email_error: "Not sent: email was turned off" });
+		const copied = created.inviteUrl.split("/").pop();
+		expect((await call("/api/auth/invites/lookup", "POST", { token: copied }, "")).status).toBe(200);
+		const relinked = await call(`/api/org/invites/${created.inviteId}/link`, "POST", {});
+		expect(relinked.status).toBe(200);
+		const link = await relinked.json();
+		expect(link.inviteUrl.startsWith(`${LINK_BASE}/auth/invite/`)).toBe(true);
+		expect((await call("/api/auth/invites/lookup", "POST", { token: copied }, "")).status).toBe(404);
+		expect(
+			(await call("/api/auth/invites/lookup", "POST", { token: link.inviteUrl.split("/").pop() }, "")).status,
+		).toBe(200);
+		expect((await call(`/api/org/invites/${created.inviteId}/resend`, "POST", {})).status).toBe(409);
+		await configure(smtp);
+		expect((await call(`/api/org/invites/${created.inviteId}/resend`, "POST", {})).status).toBe(200);
+		await organizationWrite([statement("UPDATE email_outbox SET next_attempt_at=?", [new Date().toISOString()])]);
+		expect(await drain()).toMatchObject({ sent: 1 });
+		expect(await listed()).toMatchObject({ email_status: "sent" });
+		const alice = await member("alice-link");
+		expect((await call(`/api/org/invites/${created.inviteId}/link`, "POST", {}, alice.token)).status).toBe(403);
+
+		smtp.failNext(1, 451);
+		const second = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "cy@acme.test" })
+		).json();
+		await drain();
+		await setOrganizationPublicUrl(null, null);
+		const waiting = (await outbox()).find((row) => row.ref_id === second.inviteId);
+		expect(waiting).toMatchObject({ status: "cancelled", last_error: NO_PUBLIC_URL_MAIL });
+		expect(
+			(await call("/api/auth/invites/lookup", "POST", { token: second.inviteUrl.split("/").pop() }, "")).status,
+		).toBe(200);
 	});
 
 	test("revoking an invitation cancels its queued email", async () => {

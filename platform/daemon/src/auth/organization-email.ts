@@ -272,11 +272,7 @@ export async function disableEmail(p: Principal) {
 	const now = new Date().toISOString();
 	const [, cancelled] = await organizationWrite([
 		statement("DELETE FROM email_settings WHERE id=1"),
-		statement(
-			"UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error='Email was turned off before this message was sent',updated_at=? WHERE status='queued' RETURNING id",
-			[now],
-			"all",
-		),
+		unsendableMailStatement("Not sent: email was turned off", now),
 		...voidPasswordResetStatements(null, "Email was turned off before this email was sent", now),
 		auditStatement(p, "email.disabled", "email", "smtp"),
 	]);

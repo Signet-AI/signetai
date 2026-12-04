@@ -722,6 +722,26 @@ export async function createInvite(p: Principal, input: unknown, origin: string)
 		email: prepared.email,
 	};
 }
+export async function copyInviteLink(p: Principal, inviteId: string, origin: string) {
+	requireAdmin(p);
+	const token = secret();
+	const now = new Date().toISOString();
+	await organizationWrite(
+		[
+			{
+				...statement("UPDATE user_invites SET token_hash=? WHERE id=? AND used_at IS NULL AND expires_at>?", [
+					digest(token),
+					inviteId,
+					now,
+				]),
+				requireChanges: true,
+			},
+			auditStatement(p, "invite.link_copied", "invite", inviteId),
+		],
+		409,
+	);
+	return { inviteId, ...inviteLink(await readOrganization(), origin, token) };
+}
 export interface InviteRow {
 	id: string;
 	email: string | null;
