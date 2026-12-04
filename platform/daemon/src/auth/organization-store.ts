@@ -319,18 +319,15 @@ export function voidPasswordResetSql(
 }
 export const NO_PUBLIC_URL_MAIL = "Not sent: set a public URL (Settings > Devices > Remote access)";
 const PUBLIC_URL_CHANGED_MAIL = "The public URL changed before this email was sent";
-function unsendableMailSql(reason: string, now: string, sending: readonly string[] = []): OwnerSql {
+function unsendableMailSql(reason: string, now: string, scope: MailVoidScope = {}): OwnerSql {
+	const when = scope.when ?? { sql: "1=1", args: [] };
 	return {
-		sql: "UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE status='queued' AND id NOT IN (SELECT value FROM json_each(?))",
-		args: [reason, now, JSON.stringify(sending)],
+		sql: `UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE status='queued' AND id NOT IN (SELECT value FROM json_each(?)) AND ${when.sql}`,
+		args: [reason, now, JSON.stringify(scope.sending ?? []), ...when.args],
 	};
 }
-export function unsendableMailStatement(
-	reason: string,
-	now: string,
-	sending: readonly string[] = [],
-): DbOwnerStatement {
-	const entry = unsendableMailSql(reason, now, sending);
+export function unsendableMailStatement(reason: string, now: string, scope: MailVoidScope = {}): DbOwnerStatement {
+	const entry = unsendableMailSql(reason, now, scope);
 	return statement(`${entry.sql} RETURNING id`, [...entry.args], "all");
 }
 export function voidPasswordResetStatements(

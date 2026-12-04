@@ -283,9 +283,10 @@ export async function disableEmail(p: Principal) {
 }
 
 function emailOffStatements(now: string, sending: readonly string[]): DbOwnerStatement[] {
+	const scope = { sending, when: { sql: "NOT EXISTS (SELECT 1 FROM email_settings WHERE id=1)", args: [] } };
 	return [
-		unsendableMailStatement("Not sent: email was turned off", now, sending),
-		...voidPasswordResetStatements(null, "Email was turned off before this email was sent", now, { sending }),
+		unsendableMailStatement("Not sent: email was turned off", now, scope),
+		...voidPasswordResetStatements(null, "Email was turned off before this email was sent", now, scope),
 	];
 }
 

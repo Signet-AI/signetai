@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import * as ownerRuntime from "../db/owner/runtime";
 import { type FakeSmtpServer, startFakeSmtp } from "./test-support/fake-smtp";
 import { registerOrganizationRoutes } from "../http/routes/organization-routes";
 import { remoteAccessStatus } from "../http/server/remote-access";
@@ -912,6 +913,30 @@ describe("organization email outbox", () => {
 		expect(results.filter((result) => result.status !== 200)).toEqual([used, used, used]);
 		expect((await organizationQuery<{ n: number }>(statement("SELECT count(*) AS n FROM users", [], "get"))).n).toBe(2);
 	}, 30_000);
+
+	test("a drain that saw email off never cancels mail queued after email was turned back on", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		const original = ownerRuntime.dbOwnerTransaction;
+		let invited: { inviteId: string } | null = null;
+		const transaction = spyOn(ownerRuntime, "dbOwnerTransaction").mockImplementation(async (statements, options) => {
+			if (options.operation === "email.outbox.email_off" && !invited) {
+				transaction.mockRestore();
+				await configure(server());
+				invited = await (
+					await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "hana@acme.test" })
+				).json();
+			}
+			return original(statements, options);
+		});
+		expect(await drain()).toMatchObject({ sent: 0 });
+		expect(invited).not.toBeNull();
+		expect((await outbox()).map((row) => [row.ref_id, row.status, row.last_error])).toEqual([
+			[invited?.inviteId, "queued", null],
+		]);
+		expect(await drain()).toMatchObject({ sent: 1 });
+		expect(smtp.received.map((email) => email.to)).toEqual([["hana@acme.test"]]);
+	});
 
 	test("revoking an invitation cancels its queued email", async () => {
 		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
