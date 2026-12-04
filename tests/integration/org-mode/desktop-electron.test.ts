@@ -227,7 +227,14 @@ test.skipIf(process.platform !== "linux" || !process.env.SIGNET_ELECTRON_TEST_EX
 				30_000,
 			);
 			if (!websocket) throw new Error("No Electron page target");
-			cdp = await DesktopCdp.connect(websocket);
+			const workspaceWindow = await DesktopCdp.connect(websocket);
+			cdp = workspaceWindow;
+			await until(
+				async () =>
+					(await workspaceWindow.evaluate("document.getElementById('status-title')?.textContent")) !==
+					"Checking session",
+				"Electron workspace status rendered",
+			);
 			expect(await cdp.evaluate("window.signetDesktop.getWorkspace()")).toEqual({
 				mode: "organization",
 				origin,
