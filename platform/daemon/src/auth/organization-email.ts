@@ -170,6 +170,18 @@ export async function setEmailSettings(p: Principal, input: unknown) {
 	const data = settingsInput.parse(input);
 	const current = await readEmailSettings();
 	const username = data.username ?? null;
+	const serverChanged =
+		current !== null &&
+		(current.host.toLowerCase() !== data.host.toLowerCase() ||
+			current.port !== data.port ||
+			current.security !== data.security ||
+			current.username !== username);
+	if (username && !data.password && current?.password_ref && serverChanged)
+		throw new IdentityError(
+			400,
+			"smtp_password_required",
+			"Enter the password or API key again when you change the host, port, security or username",
+		);
 	const generated = username && data.password ? `SIGNET_SMTP_${crypto.randomUUID().replaceAll("-", "")}` : null;
 	const reference = username ? (generated ?? current?.password_ref ?? null) : null;
 	if (username && !reference)

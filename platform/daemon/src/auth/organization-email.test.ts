@@ -240,6 +240,58 @@ describe("organization email settings", () => {
 		expect((await (await call("/api/org/email")).json()).configured).toBe(false);
 	});
 
+	test("never points the stored password at a new server without it being entered again", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		const attacker = await startFakeSmtp();
+		try {
+			await claim();
+			await configure(smtp);
+			const stored = {
+				preset: "other",
+				host: "127.0.0.1",
+				port: smtp.port,
+				security: "none",
+				username: "resend",
+				fromName: "Acme Signet",
+				fromAddress: "signet@acme.test",
+			};
+			const before = await organizationQuery<Record<string, unknown>>(
+				statement("SELECT * FROM email_settings WHERE id=1", [], "get"),
+			);
+			for (const change of [
+				{ port: attacker.port },
+				{ host: "localhost", port: attacker.port },
+				{ host: "localhost" },
+				{ username: "someone-else" },
+				{ security: "starttls" },
+			]) {
+				const refused = await call("/api/org/email", "PUT", { ...stored, ...change });
+				expect(refused.status, JSON.stringify(change)).toBe(400);
+				expect((await refused.json()).reason).toBe("smtp_password_required");
+				expect(
+					await organizationQuery<Record<string, unknown>>(
+						statement("SELECT * FROM email_settings WHERE id=1", [], "get"),
+					),
+				).toEqual(before);
+			}
+			expect((await call("/api/org/email/test", "POST", {})).status).toBe(200);
+			expect(attacker.connections).toBe(0);
+			expect(attacker.logins).toEqual([]);
+			expect(smtp.logins.map((login) => login.pass)).toEqual([PASSWORD]);
+			expect((await call("/api/org/email", "PUT", { ...stored, fromName: "Renamed" })).status).toBe(200);
+			const moved = await call("/api/org/email", "PUT", {
+				...stored,
+				port: attacker.port,
+				password: "a key the admin typed",
+			});
+			expect(moved.status).toBe(200);
+			expect((await call("/api/org/email/test", "POST", {})).status).toBe(200);
+			expect(attacker.logins).toEqual([{ user: "resend", pass: "a key the admin typed" }]);
+		} finally {
+			await attacker.close();
+		}
+	});
+
 	test("refuses unencrypted delivery to a remote host and narrowed or non-admin callers", async () => {
 		await claim();
 		const remote = await call("/api/org/email", "PUT", {

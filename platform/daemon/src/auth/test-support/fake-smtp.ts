@@ -18,6 +18,7 @@ export interface FakeSmtpOptions {
 export interface FakeSmtpServer {
 	readonly port: number;
 	readonly received: ReceivedEmail[];
+	readonly logins: readonly { readonly user: string; readonly pass: string }[];
 	readonly connections: number;
 	failNext(count: number, code: 451 | 550): void;
 	waitFor(count: number, timeoutMs?: number): Promise<readonly ReceivedEmail[]>;
@@ -46,6 +47,7 @@ function textPart(raw: string): string {
 
 export async function startFakeSmtp(options: FakeSmtpOptions = {}): Promise<FakeSmtpServer> {
 	const received: ReceivedEmail[] = [];
+	const logins: { user: string; pass: string }[] = [];
 	const sockets = new Set<Socket>();
 	let failures: { count: number; code: 451 | 550 } = { count: 0, code: 451 };
 	let connections = 0;
@@ -64,6 +66,7 @@ export async function startFakeSmtp(options: FakeSmtpOptions = {}): Promise<Fake
 		let loginUser = "";
 		const write = (line: string) => socket.write(`${line}\r\n`);
 		const authenticate = (name: string, pass: string) => {
+			logins.push({ user: name, pass });
 			if (options.user === undefined || (name === options.user && pass === options.pass)) {
 				user = name;
 				write("235 2.7.0 Authentication successful");
@@ -142,6 +145,7 @@ export async function startFakeSmtp(options: FakeSmtpOptions = {}): Promise<Fake
 	return {
 		port: address.port,
 		received,
+		logins,
 		get connections() {
 			return connections;
 		},

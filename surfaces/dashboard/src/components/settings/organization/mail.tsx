@@ -64,6 +64,21 @@ export function emailStatusLine(status: EmailStatus): string {
 	return parts.join(" · ");
 }
 
+export function smtpPasswordRequired(
+	current: EmailStatus["settings"],
+	form: { readonly host: string; readonly port: number; readonly security: string; readonly username: string },
+): boolean {
+	const username = form.username.trim();
+	if (!username) return false;
+	if (!current?.passwordSet) return true;
+	return (
+		current.host.toLowerCase() !== form.host.trim().toLowerCase() ||
+		current.port !== form.port ||
+		current.security !== form.security ||
+		current.username !== username
+	);
+}
+
 function EmailContent({ status, refresh }: { readonly status: EmailStatus; readonly refresh: () => void }) {
 	const current = status.settings;
 	const fallback = status.presets.find((preset) => preset.id === "resend") ?? status.presets[0];
@@ -92,8 +107,8 @@ function EmailContent({ status, refresh }: { readonly status: EmailStatus; reado
 		setUsername(next.username ?? "");
 		setPassword("");
 	};
-	const needsPassword = Boolean(username.trim()) && (!current?.passwordSet || current.username !== username.trim());
 	const portNumber = Number(port);
+	const needsPassword = smtpPasswordRequired(current, { host, port: portNumber, security, username });
 	const valid =
 		Boolean(host.trim()) &&
 		Number.isInteger(portNumber) &&

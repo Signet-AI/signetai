@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { emailStatusLine, type EmailStatus } from "./mail";
+import { emailStatusLine, type EmailStatus, smtpPasswordRequired } from "./mail";
 import { inviteEmailMessage, inviteEmailState } from "./people";
 
 const status = (configured: boolean, queued = 0, failedLastWeek = 0): EmailStatus => ({
@@ -27,6 +27,17 @@ test("email status says what happened, including queued and failed mail", () => 
 	expect(emailStatusLine(status(false))).toBe("Not set up. Invitations are shared as links you copy.");
 	expect(emailStatusLine(status(true))).toBe("Sending from signet@acme.test");
 	expect(emailStatusLine(status(true, 2, 1))).toBe("Sending from signet@acme.test · 2 queued · 1 failed this week");
+});
+
+test("the stored password is kept only while the server stays the same", () => {
+	const current = status(true).settings;
+	const same = { host: "smtp.resend.com", port: 465, security: "tls", username: "resend" };
+	expect(smtpPasswordRequired(current, same)).toBe(false);
+	expect(smtpPasswordRequired(current, { ...same, host: "SMTP.resend.com " })).toBe(false);
+	for (const change of [{ host: "smtp.evil.test" }, { port: 587 }, { security: "starttls" }, { username: "other" }])
+		expect(smtpPasswordRequired(current, { ...same, ...change })).toBe(true);
+	expect(smtpPasswordRequired(current, { ...same, host: "relay.local", username: "" })).toBe(false);
+	expect(smtpPasswordRequired(null, same)).toBe(true);
 });
 
 test("invitation email state is honest about queued, retrying, sent and failed mail", () => {

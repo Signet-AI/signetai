@@ -121,6 +121,38 @@ test("email set keeps the stored password unless asked to change it", async () =
 	}
 });
 
+test("email set asks for the password again when the server changes", async () => {
+	const { calls, server } = fixture({
+		preset: "resend",
+		host: "smtp.resend.com",
+		port: 465,
+		security: "tls",
+		username: "resend",
+		passwordSet: true,
+		fromName: "Acme",
+		fromAddress: "signet@acme.test",
+		replyTo: null,
+		passwordReset: true,
+	});
+	try {
+		for (const change of [
+			["--host", "smtp.elsewhere.test"],
+			["--port", "587"],
+			["--security", "starttls"],
+		]) {
+			const prompts: string[] = [];
+			await run(server, ["org", "email", "set", ...change], async (message) => {
+				prompts.push(message);
+				return "re_entered_key";
+			});
+			expect(prompts).toEqual(["API key for resend"]);
+			expect(calls.at(-1)?.body).toMatchObject({ password: "re_entered_key" });
+		}
+	} finally {
+		server.stop(true);
+	}
+});
+
 test("email show, test, disable and invites resend call their daemon routes", async () => {
 	const { calls, server } = fixture(null);
 	try {

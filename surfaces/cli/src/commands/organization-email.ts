@@ -69,16 +69,26 @@ function port(value: string | undefined): number | undefined {
 	return parsed;
 }
 
+export function serverChanged(current: EmailStatus["settings"], body: Record<string, unknown>): boolean {
+	if (!current) return true;
+	return (
+		String(body.host).toLowerCase() !== current.host.toLowerCase() ||
+		body.port !== current.port ||
+		body.security !== current.security ||
+		(body.username ?? null) !== current.username
+	);
+}
+
 async function secretFor(
 	opts: EmailOptions,
 	current: EmailStatus["settings"],
-	preset: Preset,
-	username: string | null,
+	prepared: ReturnType<typeof emailSettingsBody>,
 	deps: EmailCommandDeps,
 ): Promise<string | undefined> {
+	const { preset, username } = prepared;
 	if (!username) return undefined;
 	if (opts.passwordStdin) return readSecretFromStdin(4096);
-	const needed = opts.changePassword || !current?.passwordSet || current.username !== username;
+	const needed = opts.changePassword || !current?.passwordSet || serverChanged(current, prepared.body);
 	if (!needed) return undefined;
 	if (opts.nonInteractive || (!deps.prompt && !process.stdin.isTTY))
 		throw new SignetError(
@@ -170,7 +180,7 @@ export function registerOrganizationEmail(program: Command, deps: EmailCommandDe
 			run(async (transport, opts) => {
 				const status = await transport.get<EmailStatus>("/api/org/email");
 				const prepared = emailSettingsBody(opts, status);
-				const password = await secretFor(opts, status.settings, prepared.preset, prepared.username, deps);
+				const password = await secretFor(opts, status.settings, prepared, deps);
 				return transport.request("PUT", "/api/org/email", {
 					body: { ...prepared.body, ...(password ? { password } : {}) },
 				});
