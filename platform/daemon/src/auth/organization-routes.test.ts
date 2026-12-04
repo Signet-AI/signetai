@@ -938,7 +938,7 @@ describe("organization HTTP flows", () => {
 			const refused = await create(email);
 			expect(refused.status, email).toBe(409);
 			expect(await refused.json(), email).toEqual({
-				error: "An account already uses that email address",
+				error: "An account already uses that email address; if that account is deactivated, reactivate it instead",
 				reason: "email_in_use",
 			});
 		}
@@ -978,6 +978,40 @@ describe("organization HTTP flows", () => {
 			{ username: "admin" },
 			{ username: "used" },
 		]);
+	});
+	test("an account's email can't be changed to one another account uses, ignoring case", async () => {
+		await claim();
+		await organizationWrite([statement("UPDATE users SET email=? WHERE username='admin'", ["admin@acme.test"])]);
+		const created = await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "Bob@Acme.test" });
+		const token = new URL((await created.json()).inviteUrl).pathname.split("/").pop();
+		const joined = await call(
+			"/api/auth/invites/accept",
+			"POST",
+			{ token, username: "bob", displayName: "Bob", password: "twelve-chars" },
+			"",
+		);
+		expect(joined.status).toBe(200);
+		const bob = await organizationQuery<{ id: string }>(
+			statement("SELECT id FROM users WHERE username='bob'", [], "get"),
+		);
+		for (const email of ["admin@acme.test", "ADMIN@acme.test"]) {
+			const refused = await call(`/api/org/users/${bob.id}`, "PATCH", { email });
+			expect(refused.status, email).toBe(409);
+			expect((await refused.json()).reason, email).toBe("email_in_use");
+		}
+		expect((await call(`/api/org/users/${bob.id}`, "PATCH", { email: "BOB@acme.test" })).status).toBe(200);
+		expect((await call(`/api/org/users/${bob.id}`, "PATCH", { displayName: "Bobby" })).status).toBe(200);
+		await organizationWrite([statement("UPDATE users SET email='Admin@ACME.test' WHERE username='bob'")]);
+		expect(
+			(await call(`/api/org/users/${bob.id}`, "PATCH", { email: "Admin@ACME.test", displayName: "Bob" })).status,
+		).toBe(200);
+		await organizationWrite([statement("UPDATE users SET email='BOB@acme.test' WHERE username='bob'")]);
+		expect(await organizationQuery(statement("SELECT username,email FROM users ORDER BY username", [], "all"))).toEqual(
+			[
+				{ username: "admin", email: "admin@acme.test" },
+				{ username: "bob", email: "BOB@acme.test" },
+			],
+		);
 	});
 	test("a password change ends every other session and refresh token but keeps API keys", async () => {
 		await claim();

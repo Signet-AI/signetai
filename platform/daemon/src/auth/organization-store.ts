@@ -95,6 +95,25 @@ export class IdentityError extends Error {
 		super(message);
 	}
 }
+export const EMAIL_MATCH_SQL = "lower(email)=lower(?)";
+const EMAIL_IN_USE_SQL = `EXISTS (SELECT 1 FROM users WHERE ${EMAIL_MATCH_SQL} AND id IS NOT ?)`;
+export function emailInUseSql(email: string | null, exceptUserId: string | null = null): OwnerSql {
+	return { sql: EMAIL_IN_USE_SQL, args: [email, exceptUserId] };
+}
+export function emailInUseError(): IdentityError {
+	return new IdentityError(
+		409,
+		"email_in_use",
+		"An account already uses that email address; if that account is deactivated, reactivate it instead",
+	);
+}
+export async function requireEmailFree(email: string, exceptUserId: string | null = null): Promise<void> {
+	const check = emailInUseSql(email, exceptUserId);
+	const row = await organizationQuery<{ taken: number } | null>(
+		statement(`SELECT ${check.sql} AS taken`, [...check.args], "get"),
+	);
+	if (row?.taken) throw emailInUseError();
+}
 export function requirePublicUrl(raw: string): string {
 	const origin = normalizePublicUrl(raw);
 	if (!origin) throw new IdentityError(400, "invalid_public_url", PUBLIC_URL_RULE);

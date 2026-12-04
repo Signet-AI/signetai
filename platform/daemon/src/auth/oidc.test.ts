@@ -98,6 +98,14 @@ describe("OIDC identity", () => {
 			const start = await oidcStart("http://signet.test");
 			await oidcStart("http://signet.test");
 			expect(discoveryRequests).toBe(1);
+			await organizationWrite([statement("UPDATE users SET email='Alice@ACME.test' WHERE username='admin'")]);
+			const taken = await oidcStart("http://signet.test");
+			nonce = new URL(taken.url).searchParams.get("nonce") ?? "";
+			await expect(
+				oidcCallback({ state: taken.state, code: "code", cookieState: taken.state }, "http://signet.test"),
+			).rejects.toThrow("An account with this email already exists");
+			expect(await organizationQuery(statement("SELECT count(*) AS n FROM users", [], "get"))).toEqual({ n: 1 });
+			await organizationWrite([statement("UPDATE users SET email=NULL WHERE username='admin'")]);
 			const auth = new URL(start.url);
 			nonce = auth.searchParams.get("nonce") ?? "";
 			expect(auth.searchParams.get("code_challenge_method")).toBe("S256");

@@ -8,6 +8,7 @@ import { readInvite } from "./organization-operations";
 import {
 	auditStatement,
 	digest,
+	emailInUseSql,
 	IdentityError,
 	id,
 	issueSession,
@@ -217,8 +218,11 @@ export async function oidcCallback(
 	const userId = user?.id ?? id("usr");
 	if (!user) await requireConversionSettled();
 	if (!user) {
-		const existing = await organizationQuery(statement("SELECT id FROM users WHERE email = ?", [email], "get"));
-		if (existing)
+		const taken = emailInUseSql(email);
+		const existing = await organizationQuery<{ taken: number } | null>(
+			statement(`SELECT ${taken.sql} AS taken`, [...taken.args], "get"),
+		);
+		if (existing?.taken)
 			throw new IdentityError(
 				403,
 				"org_policy",
@@ -228,8 +232,8 @@ export async function oidcCallback(
 		const username = `${suggestUsername(email.split("@")[0], "user").slice(0, 55)}-${userId.slice(-8).toLowerCase()}`;
 		writes.push({
 			...statement(
-				`INSERT INTO users (id,username,email,display_name,role,oidc_issuer,oidc_subject,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,? WHERE ${CONVERSION_SETTLED_SQL}`,
-				[userId, username, email, name, invite?.role ?? "member", config.issuer, claims.sub, now, now],
+				`INSERT INTO users (id,username,email,display_name,role,oidc_issuer,oidc_subject,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,? WHERE ${CONVERSION_SETTLED_SQL} AND NOT ${taken.sql}`,
+				[userId, username, email, name, invite?.role ?? "member", config.issuer, claims.sub, now, now, ...taken.args],
 			),
 			requireChanges: true,
 		});

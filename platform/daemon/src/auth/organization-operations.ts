@@ -23,6 +23,7 @@ import {
 	newPasswordSchema,
 	usernameSchema,
 	displayNameSchema,
+	emailInUseSql,
 	organizationLink,
 	personalAgentStatements,
 	readBoundKey,
@@ -30,6 +31,7 @@ import {
 	resolveSessionPrincipal,
 	sourceSessionBinding,
 	readUser,
+	requireEmailFree,
 	type SessionRow,
 	secret,
 	sessionMaterial,
@@ -694,13 +696,7 @@ export async function createInvite(p: Principal, input: unknown, origin: string)
 	for (const group of data.groupIds)
 		if (!(await organizationQuery(statement("SELECT id FROM groups WHERE id = ?", [group], "get"))))
 			throw new IdentityError(400, "unknown_group");
-	if (
-		data.email &&
-		(await organizationQuery(
-			statement("SELECT 1 AS taken FROM users WHERE lower(email)=lower(?)", [data.email], "get"),
-		))
-	)
-		throw new IdentityError(409, "email_in_use", "An account already uses that email address");
+	if (data.email) await requireEmailFree(data.email);
 	const org = await readOrganization();
 	const prepared = await inviteEmailStatements({
 		inviteId,
@@ -815,7 +811,7 @@ export async function acceptInvite(input: unknown) {
 			},
 			{
 				...statement(
-					"INSERT INTO users (id,username,email,display_name,role,password_hash,created_at,updated_at) SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM users WHERE lower(email)=lower(?))",
+					`INSERT INTO users (id,username,email,display_name,role,password_hash,created_at,updated_at) SELECT ?,?,?,?,?,?,?,? WHERE NOT ${emailInUseSql(invite.email).sql}`,
 					[
 						userId,
 						data.username,
@@ -825,7 +821,7 @@ export async function acceptInvite(input: unknown) {
 						await passwordHash(data.password),
 						now,
 						now,
-						invite.email,
+						...emailInUseSql(invite.email).args,
 					],
 				),
 				requireChanges: true,
@@ -916,24 +912,34 @@ export async function updateUser(p: Principal, userId: string, input: unknown) {
 		throw new IdentityError(403, "org_policy", "Cannot demote your own administrator account");
 	const now = new Date().toISOString();
 	const addressChanged = data.email !== undefined && (data.email ?? null) !== current.email;
-	await organizationWrite([
-		...(addressChanged
-			? voidPasswordResetStatements(userId, "The email address changed before this email was sent", now)
-			: []),
-		statement(
-			"UPDATE users SET role = COALESCE(?,role),compliance = COALESCE(?,compliance),display_name = COALESCE(?,display_name),email = CASE WHEN ? THEN ? ELSE email END,updated_at = ? WHERE id = ?",
-			[
-				data.role ?? null,
-				data.compliance === undefined ? null : Number(data.compliance),
-				data.displayName ?? null,
-				Number(data.email !== undefined),
-				data.email ?? null,
-				new Date().toISOString(),
-				userId,
-			],
-		),
-		auditStatement(p, "user.updated", "user", userId),
-	]);
+	const claimed = data.email && addressChanged ? data.email : null;
+	if (claimed) await requireEmailFree(claimed, userId);
+	const free = emailInUseSql(claimed, userId);
+	await organizationWrite(
+		[
+			...(addressChanged
+				? voidPasswordResetStatements(userId, "The email address changed before this email was sent", now)
+				: []),
+			{
+				...statement(
+					`UPDATE users SET role = COALESCE(?,role),compliance = COALESCE(?,compliance),display_name = COALESCE(?,display_name),email = CASE WHEN ? THEN ? ELSE email END,updated_at = ? WHERE id = ? AND NOT ${free.sql}`,
+					[
+						data.role ?? null,
+						data.compliance === undefined ? null : Number(data.compliance),
+						data.displayName ?? null,
+						Number(data.email !== undefined),
+						data.email ?? null,
+						new Date().toISOString(),
+						userId,
+						...free.args,
+					],
+				),
+				requireChanges: true,
+			},
+			auditStatement(p, "user.updated", "user", userId),
+		],
+		409,
+	);
 	return { user: await readUser(userId).then((u) => (u ? userView(u) : null)) };
 }
 export async function changePassword(principal: Principal | undefined, input: unknown) {

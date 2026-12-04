@@ -20,6 +20,7 @@ import { requireAdmin } from "./organization-operations";
 import {
 	auditStatement,
 	digest,
+	EMAIL_MATCH_SQL,
 	IdentityError,
 	id,
 	NO_PUBLIC_URL_MAIL,
@@ -988,7 +989,7 @@ async function issueResetTokens(email: string): Promise<void> {
 	if (!(await passwordResetAvailable())) return;
 	const users = await organizationQuery<readonly { id: string; email: string }[]>(
 		statement(
-			"SELECT id,email FROM users WHERE lower(email)=? AND status='active' AND password_hash IS NOT NULL ORDER BY id LIMIT 3",
+			`SELECT id,email FROM users WHERE ${EMAIL_MATCH_SQL} AND status='active' AND password_hash IS NOT NULL ORDER BY id LIMIT 3`,
 			[email],
 			"all",
 		),

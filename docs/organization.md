@@ -56,4 +56,6 @@ While a conversion job past `prepared` is open (in practice a revert after its a
 
 Revert to local mode keeps `email_settings` and the SMTP secret it names. Revert removes only what the conversion created, and local mode sends no email, so a later conversion finds email already set up; an administrator who wants them gone turns email off before reverting, which retires the secret.
 
+Email identity ignores letter case, but `users.email` keeps the typed case and its `UNIQUE` constraint compares bytes. Every check that treats an address as an account (invitation create and accept, account email change, SSO provisioning, reset lookup) goes through `EMAIL_MATCH_SQL` / `emailInUseSql` in `organization-store.ts`, and the writes repeat it inside their own statement. A database written before this rule can already hold case-variant duplicates; they are left as they are, and reset mails each matching active account.
+
 Owner: `platform/daemon/src/auth/organization-email.ts` (settings, outbox, reset) and `platform/daemon/src/auth/smtp.ts` (transport and presets).
