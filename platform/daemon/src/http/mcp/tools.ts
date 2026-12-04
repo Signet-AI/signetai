@@ -667,7 +667,7 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 		{
 			title: "Resend an Invitation Email",
 			description:
-				"Email a fresh link for a pending invitation that has an address. The previous link stops working. Requires an organization admin and configured email. Returns queued, not delivered; check signet_org_email_status or the invitations list for the result.",
+				"Email a fresh link for a pending invitation that has an address and return a second fresh link the administrator can copy. Earlier links stop working. Requires an organization admin, configured email and a public URL. Returns queued, not delivered; check signet_org_email_status or the invitations list for the result.",
 			inputSchema: z.object({ inviteId: z.string().min(1).max(128) }).strict(),
 		},
 		async ({ inviteId }) => organizationResult(`/api/org/invites/${encodeURIComponent(inviteId)}/resend`, "POST", {}),

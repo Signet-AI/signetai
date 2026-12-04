@@ -44,6 +44,9 @@ test("the stored password is kept only while the server stays the same", () => {
 test("invitation email state is honest about queued, retrying, sent and failed mail", () => {
 	expect(inviteEmailMessage({ status: "queued", to: "bob@acme.test" })).toContain("Email queued to bob@acme.test");
 	expect(inviteEmailMessage({ status: "not_sent", reason: "email_not_configured" })).toContain("Email isn't set up");
+	expect(inviteEmailMessage({ status: "not_sent", reason: "no_public_url" })).toBe(
+		"Invitation created. Email not sent: set a public URL (Settings > Devices > Remote access). Send this link yourself.",
+	);
 	const row = { email: "bob@acme.test" };
 	expect(inviteEmailState({ ...row, email_status: "sent", email_error: null })).toBe("Email sent");
 	expect(inviteEmailState({ ...row, email_status: "queued", email_error: null })).toBe("Email queued");

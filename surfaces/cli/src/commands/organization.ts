@@ -298,7 +298,9 @@ export function registerOrganizationCommands(program: Command, deps: Organizatio
 		run((transport, _opts, args) => transport.request("DELETE", `/api/org/invites/${encoded(args)}`)),
 	);
 	standard(
-		invites.command("resend <id>").description("Email a new invitation link; the old link stops working"),
+		invites
+			.command("resend <id>")
+			.description("Email a new invitation link and print one to copy; earlier links stop working"),
 	).action(run((transport, _opts, args) => transport.post(`/api/org/invites/${encoded(args)}/resend`, {})));
 	const keys = org.command("keys").description("Every API and connector key in the organization");
 	standard(keys.command("list"))

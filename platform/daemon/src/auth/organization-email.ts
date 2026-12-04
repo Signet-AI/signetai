@@ -22,6 +22,7 @@ import {
 	digest,
 	IdentityError,
 	id,
+	NO_PUBLIC_URL_MAIL,
 	newPasswordSchema,
 	type OrganizationRow,
 	organizationQuery,
@@ -31,6 +32,7 @@ import {
 	readUser,
 	secret,
 	statement,
+	unsendableMailStatement,
 	voidPasswordResetStatements,
 } from "./organization-store";
 import { type Principal, unrestrictedAdministratorSession } from "./principal";
@@ -439,7 +441,7 @@ function outboxStatement(input: {
 	);
 }
 
-export function unheldTokenHash(): string {
+function unheldTokenHash(): string {
 	return digest(secret());
 }
 
@@ -468,7 +470,7 @@ export function inviteLink(org: OrganizationRow, origin: string, token: string) 
 
 export type InviteEmailStatus =
 	| { readonly status: "queued"; readonly to: string }
-	| { readonly status: "not_sent"; readonly reason: "email_not_configured" | "no_address" };
+	| { readonly status: "not_sent"; readonly reason: "email_not_configured" | "no_address" | "no_public_url" };
 
 function inviteSubject(org: OrganizationRow): string {
 	return `Join ${org.name ?? "your organization"} on Signet`;
@@ -484,6 +486,7 @@ export async function inviteEmailStatements(input: {
 	if (!input.email) return { statements: [], email: { status: "not_sent", reason: "no_address" } };
 	if (!(await readEmailSettings()))
 		return { statements: [], email: { status: "not_sent", reason: "email_not_configured" } };
+	if (!input.organization.public_url) return { statements: [], email: { status: "not_sent", reason: "no_public_url" } };
 	return {
 		statements: [
 			outboxStatement({
@@ -526,17 +529,23 @@ export async function resendInvite(p: Principal, inviteId: string, origin: strin
 		);
 	if (!(await readEmailSettings())) throw new IdentityError(409, "email_not_configured", "Set up email first");
 	const org = await readOrganization();
+	if (!org.public_url)
+		throw new IdentityError(
+			409,
+			"public_url_required",
+			"Set a public URL (Settings > Devices > Remote access) to email invitations; copy the link instead",
+		);
 	const now = new Date().toISOString();
 	const expiresAt = new Date(Date.now() + INVITE_TTL_MS).toISOString();
 	const prepared = await inviteEmailStatements({ inviteId, email: invite.email, expiresAt, organization: org, now });
+	const token = secret();
 	await organizationWrite(
 		[
 			{
-				...statement("UPDATE user_invites SET token_hash=?,expires_at=? WHERE id=? AND used_at IS NULL", [
-					unheldTokenHash(),
-					expiresAt,
-					inviteId,
-				]),
+				...statement(
+					"UPDATE user_invites SET token_hash=?,mail_token_hash=NULL,expires_at=? WHERE id=? AND used_at IS NULL",
+					[digest(token), expiresAt, inviteId],
+				),
 				requireChanges: true,
 			},
 			cancelQueuedStatement(inviteId, "Replaced by a newer invitation email", now),
@@ -546,7 +555,7 @@ export async function resendInvite(p: Principal, inviteId: string, origin: strin
 		409,
 	);
 	kickEmailOutbox();
-	return { inviteId, inviteUrl: null, linkWarning: inviteLinkWarning(org, origin), expiresAt, email: prepared.email };
+	return { inviteId, ...inviteLink(org, origin, token), expiresAt, email: prepared.email };
 }
 
 interface OutboxRow {
@@ -586,7 +595,7 @@ async function mintedMessage(
 	const [minted] = await ownerWrite(
 		[
 			statement(
-				`UPDATE user_invites SET token_hash=? WHERE id=? AND ${open} RETURNING role,expires_at,created_by`,
+				`UPDATE user_invites SET mail_token_hash=? WHERE id=? AND ${open} RETURNING role,expires_at,created_by`,
 				[digest(token), row.ref_id, now, row.id],
 				"get",
 			),
@@ -620,7 +629,6 @@ export function retryDelayMs(attempts: number): number {
 }
 
 export interface OutboxRunOptions {
-	readonly baseUrl?: string;
 	readonly runDeadlineMs?: number;
 	readonly now?: () => number;
 	readonly sendDeadlineMs?: number;
@@ -666,7 +674,16 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 		deadlineMs: 10_000,
 		signal,
 	});
-	const base = org.public_url ?? options.baseUrl ?? lifecycle.baseUrl;
+	const base = org.public_url;
+	if (!base) {
+		const [cancelled] = await ownerWrite(
+			[unsendableMailStatement(NO_PUBLIC_URL_MAIL, iso())],
+			"email.outbox.no_public_url",
+			signal,
+		);
+		result.expired = Array.isArray(cancelled) ? cancelled.length : 0;
+		return result;
+	}
 	const run = AbortSignal.any([signal, AbortSignal.timeout(options.runDeadlineMs ?? OUTBOX_RUN_MS)]);
 	let config: SmtpConfig | null = null;
 	while (!run.aborted) {
@@ -699,7 +716,6 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 			let stale = false;
 			try {
 				config ??= await smtpConfig(settings);
-				if (!base) throw new EmailSendError("Signet does not know the address to put in the link yet", false);
 				const message = await mintedMessage(row, org, base, iso(), run);
 				if (message)
 					await sendSmtp(config, message, { deadlineMs: options.sendDeadlineMs ?? SEND_DEADLINE_MS, signal: run });
@@ -808,7 +824,6 @@ const lifecycle: {
 	kick: ReturnType<typeof setTimeout> | null;
 	running: Promise<void> | null;
 	lastPrune: number;
-	baseUrl: string | null;
 	resetRunning: Promise<void> | null;
 	addressLimiter: AuthRateLimiter;
 	clientLimiter: AuthRateLimiter;
@@ -818,7 +833,6 @@ const lifecycle: {
 	kick: null,
 	running: null,
 	lastPrune: 0,
-	baseUrl: null,
 	resetRunning: null,
 	addressLimiter: new AuthRateLimiter(RESET_ADDRESS_WINDOW_MS, RESET_LIVE_LINKS),
 	clientLimiter: new AuthRateLimiter(RESET_CLIENT_WINDOW_MS, 10),
@@ -854,8 +868,7 @@ export function kickEmailOutbox(): void {
 	lifecycle.kick.unref?.();
 }
 
-export function startEmailRuntime(baseUrl: string): void {
-	lifecycle.baseUrl = baseUrl;
+export function startEmailRuntime(): void {
 	if (lifecycle.timer) return;
 	lifecycle.addressLimiter = new AuthRateLimiter(RESET_ADDRESS_WINDOW_MS, RESET_LIVE_LINKS);
 	lifecycle.clientLimiter = new AuthRateLimiter(RESET_CLIENT_WINDOW_MS, 10);
@@ -884,11 +897,13 @@ const resetQueue: string[] = [];
 
 async function passwordResetAvailable(): Promise<boolean> {
 	const [org, settings] = await Promise.all([readOrganization(), readEmailSettings()]);
-	return Boolean(org.claimed_at && org.password_login && !org.require_sso && settings?.password_reset === 1);
+	return Boolean(
+		org.claimed_at && org.public_url && org.password_login && !org.require_sso && settings?.password_reset === 1,
+	);
 }
 
 export async function passwordResetOffered(org: OrganizationRow): Promise<boolean> {
-	if (!org.claimed_at || !org.password_login || org.require_sso) return false;
+	if (!org.claimed_at || !org.public_url || !org.password_login || org.require_sso) return false;
 	return (await readEmailSettings())?.password_reset === 1;
 }
 

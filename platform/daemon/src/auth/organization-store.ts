@@ -247,6 +247,14 @@ export function voidPasswordResetSql(
 		},
 	];
 }
+export const NO_PUBLIC_URL_MAIL = "Not sent: set a public URL (Settings > Devices > Remote access)";
+export function unsendableMailStatement(reason: string, now: string): DbOwnerStatement {
+	return statement(
+		"UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE status='queued' RETURNING id",
+		[reason, now],
+		"all",
+	);
+}
 export function voidPasswordResetStatements(userId: string | null, reason: string, now: string): DbOwnerStatement[] {
 	return voidPasswordResetSql(userId, reason, now).map((entry) => statement(entry.sql, [...entry.args]));
 }

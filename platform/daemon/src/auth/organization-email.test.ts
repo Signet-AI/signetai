@@ -25,6 +25,7 @@ import { generateSecret } from "./tokens";
 
 const PASSWORD = "re_test_fixture_api_key_value";
 const DAEMON_PORT = 3999;
+const LINK_BASE = "https://signet.acme.test";
 let dir = "";
 let app: Hono;
 let setup = "";
@@ -102,7 +103,7 @@ async function member(username: string, email: string | null = null) {
 	if (email) await organizationWrite([statement("UPDATE users SET email=? WHERE id=?", [email, identity.user.id])]);
 	return { token, userId: identity.user.id };
 }
-async function configure(server: FakeSmtpServer, extra: Record<string, unknown> = {}) {
+async function configure(server: FakeSmtpServer, extra: Record<string, unknown> = {}, published = true) {
 	const res = await call("/api/org/email", "PUT", {
 		preset: "other",
 		host: "127.0.0.1",
@@ -115,6 +116,7 @@ async function configure(server: FakeSmtpServer, extra: Record<string, unknown> 
 		...extra,
 	});
 	expect(res.status).toBe(200);
+	if (published) await organizationWrite([statement("UPDATE organization SET public_url=? WHERE id=1", [LINK_BASE])]);
 	return res.json();
 }
 function server(): FakeSmtpServer {
@@ -126,9 +128,8 @@ function linkFrom(text: string, kind: "invite" | "reset"): string {
 	if (!match) throw new Error(`No ${kind} link in email`);
 	return match[0];
 }
-const LINK_BASE = "http://127.0.0.1:1";
 function drain(options: OutboxRunOptions = {}) {
-	return drainEmailOutbox({ baseUrl: LINK_BASE, ...options });
+	return drainEmailOutbox(options);
 }
 async function storedTokenCandidates(): Promise<string[]> {
 	const tables = await organizationQuery<readonly { name: string }[]>(
@@ -147,7 +148,7 @@ async function usableStoredTokens(): Promise<string[]> {
 		(
 			await organizationQuery<readonly { token_hash: string }[]>(
 				statement(
-					"SELECT token_hash FROM password_reset_tokens UNION ALL SELECT token_hash FROM user_invites",
+					"SELECT token_hash FROM password_reset_tokens UNION ALL SELECT token_hash FROM user_invites UNION ALL SELECT mail_token_hash FROM user_invites WHERE mail_token_hash IS NOT NULL",
 					[],
 					"all",
 				),
@@ -385,7 +386,7 @@ describe("organization email outbox", () => {
 		expect(email?.from).toBe("signet@acme.test");
 		expect(email?.raw).toContain("Subject: Join Acme on Signet");
 		expect(email?.text).toContain("Ada Admin invited you to join Acme on Signet as a member.");
-		expect(created.inviteUrl).toBeNull();
+		expect(created.inviteUrl.startsWith(`${LINK_BASE}/auth/invite/`)).toBe(true);
 		const link = linkFrom(email?.text ?? "", "invite");
 		expect(link.startsWith(`${LINK_BASE}/auth/invite/`)).toBe(true);
 		const token = link.split("/").pop();
@@ -396,7 +397,10 @@ describe("organization email outbox", () => {
 		expect(listed.invites[0]).toMatchObject({ id: created.inviteId, email_status: "sent", email_error: null });
 		const resent = await (await call(`/api/org/invites/${created.inviteId}/resend`, "POST", {})).json();
 		expect(resent.email.status).toBe("queued");
-		expect(resent.inviteUrl).toBeNull();
+		expect(resent.inviteUrl.startsWith(`${LINK_BASE}/auth/invite/`)).toBe(true);
+		expect(resent.inviteUrl).not.toBe(created.inviteUrl);
+		for (const replaced of [token, created.inviteUrl.split("/").pop()])
+			expect((await call("/api/auth/invites/lookup", "POST", { token: replaced }, "")).status).toBe(404);
 		expect((await call("/api/auth/invites/lookup", "POST", { token }, "")).status).toBe(404);
 		await drain();
 		const resentToken = linkFrom(smtp.received[1]?.text ?? "", "invite")
@@ -508,8 +512,11 @@ describe("organization email outbox", () => {
 			await configure(stalled, { username: null, password: undefined });
 			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "kim@acme.test" });
 			const hash = async () =>
-				(await organizationQuery<{ token_hash: string }>(statement("SELECT token_hash FROM user_invites", [], "get")))
-					.token_hash;
+				(
+					await organizationQuery<{ mail_token_hash: string | null }>(
+						statement("SELECT mail_token_hash FROM user_invites", [], "get"),
+					)
+				).mail_token_hash;
 			const queuedHash = await hash();
 			const controller = new AbortController();
 			const connectedBefore = stalled.connections;
@@ -593,6 +600,70 @@ describe("organization email outbox", () => {
 		expect(smtp.received.length).toBe(0);
 	});
 
+	test("without a public URL an emailed invitation is not sent and the administrator copies its link", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp, {}, false);
+		const created = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "bob@acme.test" })
+		).json();
+		expect(created.email).toEqual({ status: "not_sent", reason: "no_public_url" });
+		expect(created.inviteUrl.startsWith(`http://127.0.0.1:${DAEMON_PORT}/auth/invite/`)).toBe(true);
+		expect(await outbox()).toEqual([]);
+		const token = created.inviteUrl.split("/").pop();
+		expect((await call("/api/auth/invites/lookup", "POST", { token }, "")).status).toBe(200);
+		const resent = await call(`/api/org/invites/${created.inviteId}/resend`, "POST", {});
+		expect(resent.status).toBe(409);
+		expect((await resent.json()).reason).toBe("public_url_required");
+		expect(await drain()).toMatchObject({ sent: 0 });
+		expect(smtp.received.length).toBe(0);
+	});
+
+	test("an emailed invitation also gives the administrator a working link and mail carries only the public URL", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp);
+		await organizationWrite([statement("UPDATE organization SET public_url='https://signet.acme.test' WHERE id=1")]);
+		const created = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "bob@acme.test" })
+		).json();
+		expect(created.email).toEqual({ status: "queued", to: "bob@acme.test" });
+		expect(created.inviteUrl.startsWith("https://signet.acme.test/auth/invite/")).toBe(true);
+		const copied = created.inviteUrl.split("/").pop();
+		expect(await drainEmailOutbox()).toMatchObject({ sent: 1 });
+		const mailed = linkFrom(smtp.received[0]?.text ?? "", "invite");
+		expect(mailed.startsWith("https://signet.acme.test/auth/invite/")).toBe(true);
+		const token = mailed.split("/").pop();
+		expect(token).not.toBe(copied);
+		expect(await usableStoredTokens()).toEqual([]);
+		for (const held of [copied, token])
+			expect((await call("/api/auth/invites/lookup", "POST", { token: held }, "")).status).toBe(200);
+		const accepted = await call(
+			"/api/auth/invites/accept",
+			"POST",
+			{ token, username: "bob", displayName: "Bob", password: "member password 1" },
+			"",
+		);
+		expect(accepted.status).toBe(200);
+		for (const held of [copied, token])
+			expect((await call("/api/auth/invites/lookup", "POST", { token: held }, "")).status).toBe(404);
+	});
+
+	test("never mails a link when the public URL disappeared while the mail waited", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp);
+		await organizationWrite([statement("UPDATE organization SET public_url='https://signet.acme.test' WHERE id=1")]);
+		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "bob@acme.test" });
+		await organizationWrite([statement("UPDATE organization SET public_url=NULL WHERE id=1")]);
+		expect(await drain()).toMatchObject({ sent: 0 });
+		expect(smtp.received.length).toBe(0);
+		expect((await outbox())[0]).toMatchObject({
+			status: "cancelled",
+			last_error: "Not sent: set a public URL (Settings > Devices > Remote access)",
+		});
+	});
+
 	test("revoking an invitation cancels its queued email", async () => {
 		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
 		await claim();
@@ -613,7 +684,7 @@ describe("password reset by email", () => {
 		const claimed = await claim();
 		await configure(smtp);
 		await organizationWrite([statement("UPDATE organization SET public_url='https://signet.acme.test' WHERE id=1")]);
-		startEmailRuntime("http://127.0.0.1:1");
+		startEmailRuntime();
 		return claimed;
 	}
 
@@ -636,6 +707,31 @@ describe("password reset by email", () => {
 		expect((await methods()).passwordReset).toBe(true);
 		await configure(smtp, { passwordReset: false });
 		expect((await methods()).passwordReset).toBeUndefined();
+	});
+
+	test("reset stays hidden and is refused like email off until a public URL is set", async () => {
+		await claim();
+		await member("bob", "bob@acme.test");
+		const offered = async () =>
+			(await (await call("/api/auth/methods", "GET", undefined, "")).json()).providers.find(
+				(provider: { id: string }) => provider.id === "password",
+			).passwordReset;
+		const request = async () => {
+			const response = await call("/api/auth/password-reset/request", "POST", { email: "bob@acme.test" }, "");
+			return { status: response.status, body: await response.text() };
+		};
+		const emailOff = await request();
+		expect(emailOff.status).toBe(404);
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await configure(smtp, {}, false);
+		startEmailRuntime();
+		expect(await offered()).toBeUndefined();
+		expect(await request()).toEqual(emailOff);
+		await settleResetRequests();
+		expect(await outbox()).toEqual([]);
+		await organizationWrite([statement("UPDATE organization SET public_url='https://signet.acme.test' WHERE id=1")]);
+		expect(await offered()).toBe(true);
+		expect((await request()).status).toBe(202);
 	});
 
 	test("emails a single-use link that revokes every session of that person", async () => {
@@ -810,7 +906,7 @@ describe("password reset by email", () => {
 		const links: string[] = [];
 		for (let index = 1; index <= 3; index++) {
 			await stopEmailRuntime();
-			startEmailRuntime("http://127.0.0.1:1");
+			startEmailRuntime();
 			await requestPasswordReset({ email: "gus@acme.test" }, `203.0.113.${index}`);
 			links.push(
 				linkFrom((await server().waitFor(index))[index - 1]?.text ?? "", "reset")

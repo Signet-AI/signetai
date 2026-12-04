@@ -178,8 +178,8 @@ function EmailContent({ status, refresh }: { readonly status: EmailStatus; reado
 				</p>
 				{!status.publicUrl && (
 					<p className="m-0 settings-row-description">
-						No public URL is set, so links in emails point to this machine and only work here. Set a public URL in
-						Remote access before inviting people on other machines.
+						Emailed links need a public URL. Until you set one in Settings &gt; Devices &gt; Remote access, invitations
+						aren't emailed (you copy the link instead) and “Forgot password?” stays hidden.
 					</p>
 				)}
 			</SettingsGroup>

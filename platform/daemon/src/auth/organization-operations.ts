@@ -5,13 +5,7 @@ import { requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { principalAccess, resolveReadAgent, resolveWriteAgent } from "./agent-access";
-import {
-	inviteEmailStatements,
-	inviteLink,
-	kickEmailOutbox,
-	passwordResetOffered,
-	unheldTokenHash,
-} from "./organization-email";
+import { inviteEmailStatements, inviteLink, kickEmailOutbox, passwordResetOffered } from "./organization-email";
 import {
 	activeUser,
 	voidPasswordResetStatements,
@@ -713,16 +707,7 @@ export async function createInvite(p: Principal, input: unknown, origin: string)
 	await organizationWrite([
 		statement(
 			"INSERT INTO user_invites (id,token_hash,email,role,group_ids_json,created_by,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?)",
-			[
-				inviteId,
-				emailed ? unheldTokenHash() : digest(token),
-				data.email ?? null,
-				data.role,
-				JSON.stringify(data.groupIds),
-				p.userId,
-				now,
-				expiresAt,
-			],
+			[inviteId, digest(token), data.email ?? null, data.role, JSON.stringify(data.groupIds), p.userId, now, expiresAt],
 		),
 		...prepared.statements,
 		auditStatement(p, "invite.created", "invite", inviteId),
@@ -731,7 +716,7 @@ export async function createInvite(p: Principal, input: unknown, origin: string)
 	const link = inviteLink(org, origin, token);
 	return {
 		inviteId,
-		inviteUrl: emailed ? null : link.inviteUrl,
+		inviteUrl: link.inviteUrl,
 		linkWarning: link.linkWarning,
 		expiresAt,
 		email: prepared.email,
@@ -748,8 +733,8 @@ export interface InviteRow {
 export async function readInvite(token: string): Promise<InviteRow> {
 	const row = await organizationQuery<InviteRow | null>(
 		statement(
-			"SELECT id,email,role,group_ids_json,expires_at,used_at FROM user_invites WHERE token_hash = ?",
-			[digest(token)],
+			"SELECT id,email,role,group_ids_json,expires_at,used_at FROM user_invites WHERE token_hash = ? OR mail_token_hash = ?",
+			[digest(token), digest(token)],
 			"get",
 		),
 	);

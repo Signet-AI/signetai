@@ -146,7 +146,7 @@ export async function startOrganizationRuntime(baseUrl: string, agentsDir: strin
 	]);
 	if (timer) return;
 	startOrganizationUpgradeRuntime();
-	startEmailRuntime(baseUrl);
+	startEmailRuntime();
 	paused = false;
 	stopping = null;
 	timer = setInterval(() => {

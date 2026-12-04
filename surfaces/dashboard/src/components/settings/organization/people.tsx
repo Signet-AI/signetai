@@ -133,7 +133,7 @@ interface InviteRow {
 
 type InviteEmail =
 	| { readonly status: "queued"; readonly to: string }
-	| { readonly status: "not_sent"; readonly reason: "email_not_configured" | "no_address" };
+	| { readonly status: "not_sent"; readonly reason: "email_not_configured" | "no_address" | "no_public_url" };
 
 interface CreatedInvite {
 	readonly inviteUrl: string | null;
@@ -143,7 +143,9 @@ interface CreatedInvite {
 
 export function inviteEmailMessage(email: InviteEmail): string {
 	if (email.status === "queued")
-		return `Invitation created. Email queued to ${email.to}; its status shows under Pending invitations. The link is sent only by email.`;
+		return `Invitation created. Email queued to ${email.to}; its status shows under Pending invitations. If it doesn't arrive, send them this link yourself.`;
+	if (email.reason === "no_public_url")
+		return "Invitation created. Email not sent: set a public URL (Settings > Devices > Remote access). Send this link yourself.";
 	if (email.reason === "email_not_configured")
 		return "Invitation created. Email isn't set up, so send this link yourself.";
 	return "Invitation created. Send this link to the person you're inviting.";
