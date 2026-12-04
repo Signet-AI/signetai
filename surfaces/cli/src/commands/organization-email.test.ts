@@ -1,5 +1,5 @@
 import "../../../../tests/support/connector-safety.js";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Command } from "commander";
 import { registerOrganizationCommands } from "./organization.js";
 import { registerOrganizationEmail } from "./organization-email.js";
@@ -150,6 +150,49 @@ test("email set asks for the password again when the server changes", async () =
 		}
 	} finally {
 		server.stop(true);
+	}
+});
+
+test("email set prompts on a username change, refuses without a prompt, and ignores spelling-only host changes", async () => {
+	const stored = {
+		preset: "other",
+		host: "::1",
+		port: 2525,
+		security: "none",
+		username: "mailer",
+		passwordSet: true,
+		fromName: "Acme",
+		fromAddress: "signet@acme.test",
+		replyTo: null,
+		passwordReset: true,
+	};
+	const { calls, server } = fixture(stored);
+	const errors = spyOn(process.stderr, "write").mockImplementation(() => true);
+	try {
+		const prompts: string[] = [];
+		await run(server, ["org", "email", "set", "--username", "someone-else"], async (message) => {
+			prompts.push(message);
+			return "re_entered_password";
+		});
+		expect(prompts).toEqual(["Password for someone-else"]);
+		expect(calls.at(-1)?.body).toMatchObject({ username: "someone-else", password: "re_entered_password" });
+
+		const before = calls.length;
+		await run(server, ["org", "email", "set", "--host", "localhost", "--non-interactive"]);
+		expect(calls.slice(before).map((call) => call.method)).toEqual(["GET"]);
+		expect(JSON.stringify(errors.mock.calls)).toContain("interactive_required");
+
+		for (const host of ["[::1]", "::1"]) {
+			await run(server, ["org", "email", "set", "--host", host, "--from-name", "Acme mail"], async () => {
+				throw new Error("must not prompt");
+			});
+			expect(calls.at(-1)?.method).toBe("PUT");
+			expect(calls.at(-1)?.body).not.toHaveProperty("password");
+		}
+	} finally {
+		errors.mockRestore();
+		server.stop(true);
+		process.exitCode = 0;
 	}
 });
 

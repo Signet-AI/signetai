@@ -69,10 +69,15 @@ function port(value: string | undefined): number | undefined {
 	return parsed;
 }
 
+function bareHost(host: string): string {
+	const lower = host.trim().toLowerCase();
+	return lower.startsWith("[") && lower.endsWith("]") ? lower.slice(1, -1) : lower;
+}
+
 export function serverChanged(current: EmailStatus["settings"], body: Record<string, unknown>): boolean {
 	if (!current) return true;
 	return (
-		String(body.host).toLowerCase() !== current.host.toLowerCase() ||
+		bareHost(String(body.host)) !== bareHost(current.host) ||
 		body.port !== current.port ||
 		body.security !== current.security ||
 		(body.username ?? null) !== current.username
