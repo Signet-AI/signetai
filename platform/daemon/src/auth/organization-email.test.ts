@@ -832,6 +832,40 @@ describe("organization email outbox", () => {
 		});
 	}, 30_000);
 
+	test("concurrent accepts through both links create one account and the others get the used-invite answer", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp);
+		const created = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "bob@acme.test" })
+		).json();
+		expect(await drain()).toMatchObject({ sent: 1 });
+		const copied = created.inviteUrl.split("/").pop();
+		const mailed = linkFrom(smtp.received[0]?.text ?? "", "invite")
+			.split("/")
+			.pop();
+		const accept = async (token: string, username: string) => {
+			const response = await call(
+				"/api/auth/invites/accept",
+				"POST",
+				{ token, username, displayName: username, password: "member password 1" },
+				"",
+			);
+			return { status: response.status, body: await response.text() };
+		};
+		const results = await Promise.all([
+			accept(copied, "bob1"),
+			accept(mailed, "bob2"),
+			accept(copied, "bob3"),
+			accept(mailed, "bob4"),
+		]);
+		const used = await accept(copied, "bob5");
+		expect(used.status).toBe(404);
+		expect(results.filter((result) => result.status === 200)).toHaveLength(1);
+		expect(results.filter((result) => result.status !== 200)).toEqual([used, used, used]);
+		expect((await organizationQuery<{ n: number }>(statement("SELECT count(*) AS n FROM users", [], "get"))).n).toBe(2);
+	}, 30_000);
+
 	test("revoking an invitation cancels its queued email", async () => {
 		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
 		await claim();

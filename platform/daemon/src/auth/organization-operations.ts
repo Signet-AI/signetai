@@ -798,29 +798,41 @@ export async function acceptInvite(input: unknown) {
 		now = new Date().toISOString();
 	const groups = z.array(z.string()).parse(JSON.parse(invite.group_ids_json));
 	const session = sessionMaterial(userId, "browser", null, org);
-	await organizationWrite([
-		{
-			...statement(
-				"UPDATE user_invites SET used_at = ?,used_by = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?",
-				[now, userId, invite.id, now],
+	await organizationWrite(
+		[
+			{
+				...statement(
+					"UPDATE user_invites SET used_at = ?,used_by = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?",
+					[now, userId, invite.id, now],
+				),
+				requireChanges: true,
+			},
+			statement(
+				"INSERT INTO users (id,username,email,display_name,role,password_hash,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+				[
+					userId,
+					data.username,
+					invite.email,
+					data.displayName,
+					invite.role,
+					await passwordHash(data.password),
+					now,
+					now,
+				],
 			),
-			requireChanges: true,
-		},
-		statement(
-			"INSERT INTO users (id,username,email,display_name,role,password_hash,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
-			[userId, data.username, invite.email, data.displayName, invite.role, await passwordHash(data.password), now, now],
-		),
-		...(org.agent_model === "personal" ? personalAgentStatements(userId, agentId, data.displayName) : []),
-		...groups.map((g) =>
-			statement("INSERT INTO group_members (group_id,user_id,role,created_at) VALUES (?,?,'member',?)", [
-				g,
-				userId,
-				now,
-			]),
-		),
-		...session.statements,
-		auditStatement(null, "invite.accepted", "invite", invite.id, { userId }),
-	]);
+			...(org.agent_model === "personal" ? personalAgentStatements(userId, agentId, data.displayName) : []),
+			...groups.map((g) =>
+				statement("INSERT INTO group_members (group_id,user_id,role,created_at) VALUES (?,?,'member',?)", [
+					g,
+					userId,
+					now,
+				]),
+			),
+			...session.statements,
+			auditStatement(null, "invite.accepted", "invite", invite.id, { userId }),
+		],
+		404,
+	);
 	const user = await readUser(userId);
 	if (!user) throw new Error("Invite user missing after commit");
 	const { statements: _statements, ...result } = session;

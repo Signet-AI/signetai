@@ -48,7 +48,7 @@ export function organizationQuery<T>(s: DbOwnerStatement): Promise<T> {
 }
 export async function organizationWrite(
 	statements: readonly DbOwnerStatement[],
-	conflict?: 401 | 409 | 429,
+	conflict?: 401 | 404 | 409 | 429,
 ): Promise<readonly unknown[]> {
 	try {
 		const results = await dbOwnerTransaction(statements, {
@@ -62,7 +62,13 @@ export async function organizationWrite(
 		if (conflict && error instanceof Error && error.message === "DB owner transaction precondition changed zero rows")
 			throw new IdentityError(
 				conflict,
-				conflict === 401 ? "invalid_credential" : conflict === 429 ? "rate_limit" : "org_policy",
+				conflict === 401
+					? "invalid_credential"
+					: conflict === 404
+						? "not_found"
+						: conflict === 429
+							? "rate_limit"
+							: "org_policy",
 			);
 		throw error;
 	}
