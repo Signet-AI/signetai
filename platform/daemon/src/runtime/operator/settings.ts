@@ -1,4 +1,4 @@
-import { atomicPrivateWrite } from "@signet/sdk/node";
+import { atomicPrivateWrite } from "@signet/core/private-state";
 import { localTransportIdentity } from "../../http/server/local-endpoint";
 import {
 	hostFeatureSchema,

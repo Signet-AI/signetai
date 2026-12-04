@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readdir, stat, lstat, chmod } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { attempt, attemptAsync } from "@signet/core/attempt";
-import { ownerAlive, parseOwner, processOwner, type ProcessOwner } from "./process-owner.js";
+import { ownerAlive, parseOwner, processOwner, type ProcessOwner } from "@signet/core/private-state";
 import { abortable, requestSignal, type RequestControl } from "../transport.js";
 import {
 	atomicPrivateWrite,
@@ -19,7 +19,7 @@ import {
 	readPrivate,
 	type StorageOptions,
 	withFileLock,
-} from "./storage.js";
+} from "@signet/core/private-state";
 
 export const DELIVERY_SCOPE_HEADERS = [
 	"x-signet-agent-id",

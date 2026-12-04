@@ -2,7 +2,9 @@ import { test } from "bun:test";
 test("windows directory subprocess contract", async () => {
 	const { mkdir, chmod } = await import("node:fs/promises");
 	const { join } = await import("node:path");
-	const { windowsAcl, rememberDirectoryMutation } = await import("../src/node/windows-acl.ts");
+	const { windowsAcl, rememberDirectoryMutation } = await import(
+		"../../../platform/core/src/private-state/windows-acl.ts"
+	);
 	Object.defineProperty(process, "platform", { value: "win32" });
 	const dir = join(process.env.HOME, "private");
 	await mkdir(dir, { mode: 0o700 });

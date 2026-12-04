@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import "../../../../tests/support/connector-safety.js";
-import { withFileLock } from "../node/storage.js";
+import { withFileLock } from "@signet/core/private-state";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, rm, readdir, stat, utimes, readFile } from "node:fs/promises";
 import { join } from "node:path";

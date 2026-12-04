@@ -1,7 +1,7 @@
 import { readRuntimeConfigFile, publishRuntimeConfigFile } from "../config/runtime-file";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
-import { withFileLock } from "@signet/sdk/node";
+import { withFileLock } from "@signet/core/private-state";
 import { auditStatement, IdentityError, organizationWrite } from "../auth/organization-store";
 import type { Principal } from "../auth/principal";
 import { loadMemoryConfigFromText } from "../config/memory-config";

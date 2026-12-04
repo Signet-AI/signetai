@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { withFileLock } from "../node/storage.js";
+import { withFileLock } from "@signet/core/private-state";
 
 test("legacy migration does not steal a fresh pre-upgrade participant", async () => {
 	const home = await mkdtemp(join(tmpdir(), "sdk-legacy-lock-"));

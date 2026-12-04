@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, symlink, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { atomicPrivateWrite } from "../node/storage.js";
+import { atomicPrivateWrite } from "@signet/core/private-state";
 import { NodeTransport } from "../node.js";
 import { SignetCredentialError } from "../errors.js";
 

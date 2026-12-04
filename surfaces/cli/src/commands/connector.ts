@@ -3,12 +3,7 @@ import { rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PendingRevokes, type PendingRevoke } from "../lib/connector-revocations.js";
 import { snapshotInstallation } from "../lib/connector-installation.js";
-import {
-	atomicPrivateWrite,
-	configDirectory,
-	identifier,
-	withFileLock,
-} from "../../../../libs/sdk/src/node/storage.js";
+import { atomicPrivateWrite, configDirectory, identifier, withFileLock } from "@signet/core/private-state";
 import { connectorRegistryKey } from "../lib/connector-registry.js";
 import { attemptAsync, expandHome } from "@signet/core";
 import type { Command } from "commander";

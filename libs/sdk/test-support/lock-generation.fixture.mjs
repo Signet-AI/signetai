@@ -47,7 +47,7 @@ test("lock generation subprocess contract", async () => {
 			return native.rm(p, opts);
 		},
 	}));
-	const { withFileLock } = await import("../src/node/storage.ts");
+	const { withFileLock } = await import("../../../platform/core/src/private-state.ts");
 	await withFileLock(path, async () => {
 		if (
 			await native.stat(path).then(

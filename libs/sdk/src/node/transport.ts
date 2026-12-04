@@ -25,7 +25,7 @@ import {
 import type { ResolvedTarget } from "./target.js";
 import { captureHookTranscript, hasTranscriptPath } from "./hook-transcript.js";
 import { nativeHookBoundary, type HookLifecycleMapping } from "../hook-lifecycle.js";
-import type { StorageOptions } from "./storage.js";
+import type { StorageOptions } from "@signet/core/private-state";
 
 export interface NodeTransportOptions
 	extends StorageOptions,

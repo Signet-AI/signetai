@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { atomicPrivateWrite, configDirectory, withFileLock } from "../../../../libs/sdk/src/node/storage.js";
+import { atomicPrivateWrite, configDirectory, withFileLock } from "@signet/core/private-state";
 import { formatYaml } from "@signet/core";
 import { join } from "node:path";
 import { LOOPBACK_HOST, parseSimpleYaml, resolveSignetDaemonUrl } from "@signet/core";

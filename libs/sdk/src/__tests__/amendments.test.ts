@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { withFileLock } from "../node/storage.js";
+import { withFileLock } from "@signet/core/private-state";
 import { SignetTransport } from "../transport.js";
 import { SignetNetworkError } from "../errors.js";
 import { LoginStore, readKeyFile } from "../node.js";

@@ -1,7 +1,7 @@
 import { attempt } from "@signet/core/attempt";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { atomicPrivateWrite, readPrivate } from "./storage.js";
+import { atomicPrivateWrite, readPrivate } from "@signet/core/private-state";
 import { SignetError } from "../errors.js";
 
 function digest(scope: string, offset: number, sha256: string): string {

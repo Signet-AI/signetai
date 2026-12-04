@@ -11,7 +11,7 @@ import {
 	readPrivate,
 	type StorageOptions,
 	withFileLock,
-} from "./storage.js";
+} from "@signet/core/private-state";
 
 export interface LoginCredential {
 	readonly accessToken: string;

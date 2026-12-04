@@ -7,7 +7,7 @@ import {
 	readPrivate,
 	withFileLock,
 	type StorageOptions,
-} from "../../../../libs/sdk/src/node/storage.js";
+} from "@signet/core/private-state";
 
 export interface PendingRevoke {
 	readonly harness: string;

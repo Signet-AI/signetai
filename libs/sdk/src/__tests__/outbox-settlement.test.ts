@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DurableOutbox } from "../node.js";
 import { SignetCredentialError } from "../errors.js";
-import { withFileLock } from "../node/storage.js";
+import { withFileLock } from "@signet/core/private-state";
 
 test("failed settlement cannot replace a terminal credential error", async () => {
 	const home = await mkdtemp(join(tmpdir(), "sdk-settlement-error-"));

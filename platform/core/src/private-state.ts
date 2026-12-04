@@ -1,5 +1,5 @@
-import { attempt } from "@signet/core/attempt";
-import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
+import { attempt } from "./attempt";
+import { resolveSignetDaemonUrl } from "./daemon-url";
 import { constants } from "node:fs";
 import {
 	chmod,
@@ -16,9 +16,28 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { UnsafeAclError, windowsAcl, invalidatePrivate, rememberDirectoryMutation } from "./windows-acl.js";
-import { parseOwner, ownerAlive, processOwner, processStart, type ProcessOwner } from "./process-owner.js";
-import { sleep } from "../transport.js";
+import { UnsafeAclError, windowsAcl, invalidatePrivate, rememberDirectoryMutation } from "./private-state/windows-acl";
+import { parseOwner, ownerAlive, processOwner, processStart, type ProcessOwner } from "./private-state/process-owner";
+
+export { parseOwner, ownerAlive, processOwner, type ProcessOwner };
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal.aborted) {
+			reject(signal.reason);
+			return;
+		}
+		const abort = () => {
+			clearTimeout(timer);
+			reject(signal.reason);
+		};
+		const timer = setTimeout(() => {
+			signal.removeEventListener("abort", abort);
+			resolve();
+		}, ms);
+		signal.addEventListener("abort", abort, { once: true });
+	});
+}
 
 async function syncDirectory(path: string): Promise<void> {
 	if (process.platform !== "win32") {

@@ -8,7 +8,7 @@ test("windows links subprocess contract", async () => {
 	const fs = await import("node:fs");
 	mock.module("node:fs", () => ({ ...fs, constants: { ...fs.constants, O_NOFOLLOW: 0 } }));
 	const { symlink } = await import("node:fs/promises");
-	const { readPrivate } = await import("../src/node/storage.ts");
+	const { readPrivate } = await import("../../../platform/core/src/private-state.ts");
 	Object.defineProperty(process, "platform", { value: "win32" });
 	const link = process.env.KEY_FILE + ".link";
 	await symlink(process.env.KEY_FILE, link);

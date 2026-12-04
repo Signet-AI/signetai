@@ -1,6 +1,6 @@
 import { type FileHandle, open, lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { atomicPrivateWrite, withFileLock } from "@signet/sdk/node";
+import { atomicPrivateWrite, withFileLock } from "@signet/core/private-state";
 import { PIPELINE_CONFIG_FILES } from "@signet/core";
 import { parseDocument } from "yaml";
 import { IdentityError } from "../auth/organization-store";

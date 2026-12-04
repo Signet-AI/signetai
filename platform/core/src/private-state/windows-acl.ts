@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { stat } from "node:fs/promises";
-import { attempt } from "@signet/core/attempt";
+import { attempt } from "../attempt";
 
 export class UnsafeAclError extends Error {}
 const cache = new Map<string, string>();

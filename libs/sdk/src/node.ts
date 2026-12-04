@@ -20,4 +20,10 @@ export { NodeTransport, createNodeClient, type NodeTransportOptions } from "./no
 export { SignetOutboxAdmissionError } from "./errors.js";
 export { captureRemoteSessionEnd } from "./node/capture.js";
 export { nativeHookBoundary, type HookBoundary, type HookLifecycleMapping } from "./hook-lifecycle.js";
-export { atomicPrivateWrite, withFileLock, configDirectory, originHash, type StorageOptions } from "./node/storage.js";
+export {
+	atomicPrivateWrite,
+	withFileLock,
+	configDirectory,
+	originHash,
+	type StorageOptions,
+} from "@signet/core/private-state";

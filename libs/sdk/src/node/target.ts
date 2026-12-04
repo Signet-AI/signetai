@@ -2,7 +2,7 @@ import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import { isIP } from "node:net";
 import { LoginStore, type LoginStoreOptions } from "./login.js";
 import { ConnectorRegistry, readKeyFile } from "./registry.js";
-import { identifier } from "./storage.js";
+import { identifier } from "@signet/core/private-state";
 import type { RequestControl } from "../transport.js";
 
 export interface ResolveTargetOptions extends LoginStoreOptions {
