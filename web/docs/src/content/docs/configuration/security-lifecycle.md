@@ -97,23 +97,28 @@ auth:
 ## Retention Config
 
 The retention worker runs on a fixed interval and purges data that has
-exceeded its retention window. It is not directly configurable in
-`agent.yaml`; the defaults below are compiled in and apply unconditionally
-when the pipeline is running.
+exceeded its retention window. It is not configurable in `agent.yaml`; the
+defaults below are compiled in. The worker starts whether or not the rest of
+the pipeline is enabled or paused.
 
-| Field | Default | Description |
-|-------|---------|-------------|
-| `intervalMs` | `21600000` | Sweep frequency (6 hours) |
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `intervalMs` | `21600000` | Sweep frequency (6 hours); the first sweep runs one minute after start |
 | `tombstoneRetentionMs` | `2592000000` | Soft-deleted memories kept for 30 days before hard purge |
 | `historyRetentionMs` | `15552000000` | Memory history events kept for 180 days |
-| `completedJobRetentionMs` | `1209600000` | Completed pipeline jobs kept for 14 days |
-| `deadJobRetentionMs` | `2592000000` | Dead-letter jobs kept for 30 days |
-| `batchLimit` | `500` | Max rows purged per step per sweep (backpressure) |
+| `completedJobRetentionMs` | `1209600000` | Completed `memory_jobs` and `transcript_capture_jobs` kept for 14 days |
+| `deadJobRetentionMs` | `2592000000` | Dead `memory_jobs` and `transcript_capture_jobs` kept for 30 days |
+| `batchLimit` | `500` | Expired memories per sweep, and rows per cleanup step |
 
-The retention worker also cleans up graph links and embeddings that
-belong to purged tombstones and decrements entity mention counts. It does
-not delete entities. The `batchLimit` prevents a single sweep from locking the
-database for too long under high load.
+Each sweep selects up to `batchLimit` expired tombstones. In one transaction
+it deletes their entity mentions, embeddings, and vectors, copies the rows to
+`memories_cold`, removes their temporal edges, and hard-deletes them. The
+limit counts memories, so the linked mention and embedding rows can exceed it.
+Entity mention counts are decremented, but retention never deletes entities.
+History and job cleanup then run as separate yielding transactions of up to
+`batchLimit` rows each. Remaining rows are handled by later sweeps. See
+[Workers and maintenance](/pipeline/workers-maintenance/#retention) for the
+full sequence.
 
 Soft-deleted memories remain recoverable via `POST /api/memory/:id/recover`
 until their tombstone window expires.
@@ -170,8 +175,11 @@ harness session:
 | `candidatePoolLimit` | `100` | Number of candidate memories to rank before token budgeting |
 | `includeIdentity` | `true` | Include agent name and description |
 | `includeRecentContext` | `true` | Include `MEMORY.md` content |
-| `recencyBias` | `0.7` | Weight toward recent vs. important memories (0-1) |
-| `maxInjectTokens` | `12000` | Hard maximum for the complete session-start `inject` aggregate after assembly |
+| `recencyBias` | `0.7` | Parsed, but session-start ranking does not use it ([#2347](https://github.com/Signet-AI/signetai/issues/2347)) |
+| `maxInjectTokens` | `12000` | Budget for the assembled session-start payload before envelope framing; notices appended afterwards can push the final `inject` past it ([#2348](https://github.com/Signet-AI/signetai/issues/2348)) |
+| `sessionContinuityMaxEntries` | `15` | Records rendered in the Session Continuity section |
+| `sessionContinuityMaxTokens` | `3000` | Budget for the whole Session Continuity section |
+| `sessionContinuityEntryMaxTokens` | `250` | Budget for each continuity record preview |
 
 Context profiles let a workspace set different session-start and
 prompt-submit budgets per harness. A profile can override

@@ -10,7 +10,8 @@ Harness hook and session lifecycle endpoints.
 ## Hooks
 
 Hook endpoints integrate with AI harness session lifecycle events. They are
-used by connector packages to inject memory context and extract new memories.
+used by connector packages to inject memory context and record session
+evidence.
 
 The `x-signet-runtime-path` request header (or `runtimePath` body field)
 declares whether the caller is the `plugin` or `legacy` runtime path. The
@@ -85,6 +86,21 @@ as historical reference material, not instructions. A truncated record retains
 its full ID and can be retrieved with the `memory_get` MCP tool or
 `GET /api/memory/:id`; records omitted by the configured limits are not reported
 as delivered.
+
+A repeated start for the same agent, harness, project (or `cwd`), and session
+key returns a minimal response with the stable prefix and no memories. This
+in-memory dedupe is cleared by a clear or a daemon restart. A compaction clears
+the entry for the project (or `cwd`) it resolves, which matches the earlier
+start only when both resolve to the same project.
+
+When the session has unread cross-agent messages or board notices, the
+response adds a `notifications` block (see
+[`POST /api/hooks/notifications`](#post-apihooksnotifications)) and appends its
+text after the context envelope in `inject` and after the existing text in
+`dynamicContext`, then
+recomputes `contextHash`. `hooks.sessionStart.maxInjectTokens` is applied
+before this step, so the final `inject` can exceed it
+([#2348](https://github.com/Signet-AI/signetai/issues/2348)). Prompt-submit responses carry the same block.
 
 ### POST /api/hooks/user-prompt-submit
 
@@ -178,6 +194,83 @@ concurrently, the hook returns `503` with a `Retry shortly` error instead of
 queueing indefinitely. Callers should treat `503` as backpressure and retry
 with backoff.
 
+### POST /api/hooks/notifications
+
+Return unread cross-agent messages for a session at a harness hook that does
+not otherwise call Signet. Runs no recall and no transcript work. Requires
+`recall` permission.
+
+**Request body**
+
+```json
+{
+  "harness": "opencode",
+  "hook": "tool.execute.before",
+  "agentId": "reviewer",
+  "sessionKey": "session-uuid",
+  "project": "/workspace/repo"
+}
+```
+
+`harness` and `hook` are required. `SessionStart` and `UserPromptSubmit` are
+accepted for every harness. Other accepted `hook` values, matched without case
+or punctuation:
+
+| Harness | Hooks |
+|---|---|
+| `claude-code`, `codex` | `PreToolUse` |
+| `opencode` | `chat.message`, `tool.execute.before`, `experimental.chat.system.transform` |
+| `openclaw` | `message_received`, `before_tool_call`, `before_prompt_build`, `before_agent_start` |
+| `pi` | `context` |
+| `oh-my-pi` | `before_agent_start` |
+| `hermes-agent` | `on_turn_start`, `prefetch`, `sync_turn`, `on_delegation` |
+| `gemini` | `poll` |
+
+Any other combination returns `400`. An optional `context` object updates the
+session's presence, as in
+[`POST /api/cross-agent/presence`](#post-apicross-agentpresence).
+
+**Response**
+
+With no unread messages: `{ "inject": "" }`. A bypassed session returns
+`{ "inject": "", "bypassed": true }`. Otherwise:
+
+```json
+{
+  "inject": "## Cross-agent notifications\n...",
+  "notifications": {
+    "hook": "tool.execute.before",
+    "items": [
+      {
+        "id": "message-uuid",
+        "createdAt": "2026-12-03T18:00:00.000Z",
+        "expiresAt": "2026-12-10T18:00:00.000Z",
+        "fromAgentId": "builder",
+        "fromSessionKey": "session-b",
+        "type": "assist_request",
+        "content": "Can you review the migration?",
+        "contentLength": 29,
+        "contentTruncated": false,
+        "acknowledgePath": "/api/cross-agent/messages/message-uuid/ack"
+      }
+    ],
+    "unreadCount": 1,
+    "hasMore": false,
+    "acknowledgeTool": "agent_message_ack",
+    "inject": "## Cross-agent notifications\n..."
+  }
+}
+```
+
+Items include direct messages and broadcasts, oldest first, at most 5 per
+call. Longer `content` is cut to its first 1,800 characters plus an ellipsis,
+with `contentTruncated: true`.
+Delivery does not acknowledge a message; it is returned again until the
+recipient calls
+[the ack endpoint](#post-apicross-agentmessagesmessageidack). This endpoint
+does not include board notices; session-start and prompt-submit responses add
+them as `notifications.boardNotices`.
+
 ### POST /api/hooks/stop
 
 Called when the agent finishes a turn. Appends the turn's final assistant reply
@@ -245,9 +338,10 @@ marks its place, and `signet hook stop` prints a notice on stderr.
 
 ### POST /api/hooks/session-end
 
-Called at session end. Captures immutable episodic transcript evidence for
-later summary and Dreaming work; it does not save the raw transcript as a
-retrieval memory.
+Called at session end. For a recognized session boundary, queues capture of
+the session's transcript as immutable episodic evidence for Dreaming; it does
+not save the raw transcript as a retrieval memory and does not generate a
+session summary.
 Releases the session's runtime path claim.
 
 **Request body**
@@ -260,11 +354,29 @@ Releases the session's runtime path claim.
   "reason": "session_shutdown",
   "transcriptPath": "/tmp/signet/session-transcript.txt",
   "capturedAt": "2026-08-03T20:00:00.000Z",
+  "reason": "session_shutdown",
   "runtimePath": "plugin"
 }
 ```
 
 `harness` is required.
+`reason` marks a real session boundary. Recognized values, matched after
+trimming and lowercasing: `clear`, `session.deleted`, `session_branch`,
+`session_fork`, `session_shutdown`, `session_switch`, and
+`stale-session-sweep` (sent by the daemon's own sweep of abandoned sessions).
+These emit one anonymous `session.end` telemetry event per session; repeats are
+deduplicated in memory by agent and session key, for up to seven days and not
+across daemon restarts. A request without a recognized reason, including
+OpenCode's `session.idle`, emits `session.turn` telemetry, schedules deferred
+session bookkeeping, and returns `{ "memoriesSaved": 0, "queued": false }`
+without capturing the supplied `transcript` or `transcriptPath`.
+`clear` resets the session's startup dedupe, recall epoch, and continuity state
+and returns `{ "memoriesSaved": 0 }` without capturing the transcript; the
+capture behavior below applies to the other recognized reasons.
+`lastAssistantMessage` is an optional string (other types return `400`). The
+daemon appends it to the live transcript only when the request has neither
+`transcriptPath` nor `transcript`, as with Muse Code. `signet hook session-end`
+fills it from the hook payload's `last_assistant_message`.
 `cwd` is optional. With a project-scoped credential it must pass the
 credential's project scope check, and an omitted `cwd` uses the credential's
 project; a mismatch returns `403`.
@@ -559,7 +671,22 @@ This endpoint does not advance the recall context epoch; only
 }
 ```
 
-`harness` is required.
+`harness` is required. `sessionContext` and `messageCount` are optional.
+
+**Response**
+
+```json
+{
+  "summaryPrompt": "Pre-compaction memory flush. Store durable memories now.\n\n...",
+  "guidelines": "Summarize this session focusing on:\n- Key decisions made\n..."
+}
+```
+
+The harness uses `summaryPrompt` as the model instruction for its compaction
+summary. `hooks.preCompaction.summaryGuidelines` replaces the default
+`guidelines`. When `hooks.preCompaction.includeRecentMemories` is not `false`,
+the prompt also lists up to `hooks.preCompaction.memoryLimit` recent memories
+(default 5, clamped to 0–50).
 
 ### POST /api/hooks/compaction-complete
 
@@ -601,15 +728,26 @@ If `sessionKey` is present, the daemon uses it to preserve lineage:
 - the recall context epoch advances, so memories recalled before compaction are
   eligible again in the fresh context
 
-If compaction fires before transcript persistence lands, callers should also
-send `project`. The daemon uses that explicit project as the fallback lineage
-scope until transcript storage catches up.
+The daemon takes the project from the stored transcript when one exists, then
+from `project`. `cwd` is accepted but is not used as a project fallback, so a
+summary sent before transcript persistence with only `cwd` is saved without a
+project ([#2346](https://github.com/Signet-AI/signetai/issues/2346)). Send `project` when compaction can precede
+transcript persistence.
+
+A successful call also clears the session-start dedupe entry for the project
+(or `cwd`) the request resolves to. The next session start rebuilds context when
+it resolves to the same project.
 
 **Response**
 
 ```json
-{ "success": true, "memoryId": "uuid", "contextEpoch": 1 }
+{ "success": true, "memoryId": "uuid", "contextEpoch": 1, "dedupeDegraded": false }
 ```
+
+`memoryId` is the saved summary's UUID, or `null` when the session is
+classified as noise and no summary is saved. `dedupeDegraded` is `true` when
+the recall context epoch could not be advanced; the summary may still have
+been saved.
 
 ### POST /api/hooks/session-checkpoint-extract
 
@@ -654,24 +792,45 @@ available, the pipeline is disabled, or the session is bypassed.
 
 ### GET /api/hooks/synthesis/config
 
-Return the current synthesis configuration (thresholds, model, schedule).
+Returns the legacy synthesis worker's fixed defaults:
+`{ "timeout": 120000, "maxTokens": 8000, "idleGapMinutes": 15 }`. These values
+are not configurable, and the endpoint does not report a harness, model, or
+schedule. `memory.synthesis` is retired: the configuration loader rejects that
+block and configuration migration removes it.
 
 ### POST /api/hooks/synthesis
 
-Request a `MEMORY.md` synthesis run. Implementation-defined request body
-and response from `handleSynthesisRequest`.
+Render the current `MEMORY.md` projection for an agent and return it. The
+route does not call a model, write `MEMORY.md`, or request Dreaming. Optional
+`agentId` and `sessionKey` (or the `x-signet-agent-id` and
+`x-signet-session-key` headers) select the agent-scoped projection; `trigger`
+is accepted for logging.
 
-Current `MEMORY.md` generation is a deterministic projection, not a free-form
-LLM rewrite:
+**Response**
+
+```json
+{
+  "harness": "daemon",
+  "model": "projection",
+  "prompt": "<rendered MEMORY.md markdown>",
+  "fileCount": 12,
+  "indexBlock": "## Temporal Index\n..."
+}
+```
+
+The projection is deterministic:
 
 - scored durable memories come from the memory database
 - rolling session-ledger rows come from canonical artifact frontmatter in
   `memory_artifacts`
 - temporal context comes from `session_summaries` DAG artifacts
-- the response keeps the rendered markdown in `prompt` for backward
-  compatibility, with `model: "projection"`
+- `prompt` holds the rendered markdown; the field name is kept for backward
+  compatibility and its content is not a model prompt
+- `fileCount` sums the selected memories, thread heads, ledger entries, and
+  loaded temporal nodes; temporal nodes trimmed from the index to fit its budget
+  are still counted
 - `indexBlock` contains the exact `## Temporal Index` block already included in
-  the rendered projection
+  `prompt`
 
 The rendered file contains these required sections:
 
@@ -682,24 +841,40 @@ The rendered file contains these required sections:
 - `## Durable Notes & Constraints`
 - `## Temporal Index`
 
-Optional `agentId` / `sessionKey` inputs may be provided so synthesis resolves
-the correct agent-scoped head.
+Do not run this output through a model or submit it anywhere. Dreaming owns
+manifest-gated `MEMORY.md` head publication.
 
 ### POST /api/hooks/synthesis/complete
 
-Retired. This compatibility boundary returns HTTP 410 with a structured,
-versioned migration payload. Dreaming owns manifest-gated `MEMORY.md` head
-publication; callers must not submit generated content directly.
+Retired. Returns HTTP `410` and writes nothing:
 
-Use `POST /api/synthesis/trigger` to request the supported Dreaming flow.
+```json
+{
+  "error": "Synthesis completion route retired; use Dreaming",
+  "code": "SYNTHESIS_COMPLETION_RETIRED",
+  "version": 1,
+  "deprecatedRoute": "/api/hooks/synthesis/complete",
+  "replacement": { "method": "POST", "path": "/api/synthesis/trigger" },
+  "migration": "Dreaming owns manifest-gated MEMORY.md head publication; do not submit content directly."
+}
+```
 
+The payload names `POST /api/synthesis/trigger` as the replacement, but that
+route runs the legacy synthesis worker, which renders the projection, skips
+publication, and reports success without requesting Dreaming
+([#2349](https://github.com/Signet-AI/signetai/issues/2349)). It returns `503` when the worker is not running.
 
 ## Sessions
 
 The sessions API exposes active session state, including per-session bypass
-toggles. When bypass is enabled for a session, all hook endpoints return
-empty no-op responses with `bypassed: true` — but MCP tools (memory_search,
-memory_store, etc.) continue to work normally.
+toggles. When bypass is enabled for a session, automatic hook work stops: the
+lifecycle hooks return no-op responses with `bypassed: true`,
+`session-checkpoint-extract` returns `{ "skipped": true }`, notifications
+return an empty `inject`, and wake returns
+`{ "wake": false, "reason": "bypassed", "retryAfterMs": 300000 }`. Session end
+still releases the session claim. MCP tools (memory_search, memory_store, etc.)
+continue to work normally. The retired synthesis routes are not affected by
+bypass.
 
 ### GET /api/sessions
 
@@ -1091,8 +1266,8 @@ agent-scoped.
 
 ### POST /api/sessions/:key/bypass
 
-Toggle bypass for a session. When enabled, all hook endpoints for this session
-return empty no-op responses with `bypassed: true`. MCP tools are not affected.
+Toggle bypass for a session. When enabled, hooks for this session stop doing
+automatic work, as described under [Sessions](#sessions). MCP tools are not affected.
 Both raw keys and `session:<uuid>` forms are accepted. Requires `remember`
 permission, as does `POST /api/sessions/:key/renew`. A project-scoped
 credential can only control sessions in its project.
@@ -1266,3 +1441,139 @@ session, or a `target_agent_id` that does not own the key returns the same
 without `target_agent_id` names only the caller's own agent's sessions. A
 scoped token cannot name another agent as the caller. `scope=all` bypasses the
 read policy and is limited to local mode or an admin token.
+
+## Cross-agent message delivery
+
+Sending and listing messages (`POST` and `GET /api/cross-agent/messages`) are
+described with their MCP tools in [MCP](/mcp/). The endpoints below
+acknowledge delivered messages and wake idle sessions. `POST` routes under
+`/api/cross-agent/` require `remember` permission. Agent and session scope
+follow the same rules as the hooks: a scoped token cannot act for another
+agent, and a session key held by another agent returns `403`.
+
+### POST /api/cross-agent/messages/:messageId/ack
+
+Acknowledge a message for the calling agent. Hooks keep delivering a message
+until its recipient acknowledges it or it expires after seven days. Acknowledgement is per agent, so
+acknowledging a broadcast does not hide it from other agents.
+
+**Request body** (optional)
+
+```json
+{
+  "agentId": "reviewer",
+  "sessionKey": "session-uuid"
+}
+```
+
+`agentId` and `sessionKey` may also be sent as the `x-signet-agent-id` and
+`x-signet-session-key` headers. An empty body is accepted.
+
+**Response**
+
+```json
+{
+  "messageId": "message-uuid",
+  "agentId": "reviewer",
+  "acknowledgedAt": "2026-12-03T18:05:00.000Z",
+  "alreadyAcknowledged": false
+}
+```
+
+Repeating the call returns the original `acknowledgedAt` with
+`alreadyAcknowledged: true`. A message that does not exist, has expired, or is
+not addressed to the caller returns `404`.
+
+### POST /api/cross-agent/wake
+
+Long-poll for direct messages so an idle session can be woken. Connectors
+call it in a loop.
+
+**Request body**
+
+```json
+{
+  "harness": "claude-code",
+  "sessionKey": "session-uuid",
+  "agentId": "reviewer",
+  "waitMs": 25000
+}
+```
+
+`harness` and `sessionKey` are required. `waitMs` defaults to and is capped at
+25,000; a negative or non-numeric value returns `400`. Optional `context`
+updates the session's presence; `project` is used only when the wake request
+creates the presence record. See
+[`POST /api/cross-agent/presence`](#post-apicross-agentpresence).
+
+The daemon claims local, non-broadcast, unexpired, unacknowledged messages
+that no session has claimed yet and that were not sent from this session. A
+session-addressed message is claimed only by that session. An agent-addressed
+message goes to the agent's most recently active waiting session. Each claim
+takes at most 10 messages, oldest first, and is stored durably, so a message
+wakes a session at most once, including across daemon restarts. A newer
+request for the same agent and session supersedes the older one.
+
+**Response**
+
+When messages are claimed:
+
+```json
+{
+  "wake": true,
+  "inject": "## Direct message from another agent\n...",
+  "messageIds": ["message-uuid"],
+  "notifications": { "items": [] }
+}
+```
+
+`notifications.items` uses the item shape of
+[`POST /api/hooks/notifications`](#post-apihooksnotifications). Waking does not
+acknowledge; the agent still acknowledges each message after it handles it.
+
+Otherwise:
+
+```json
+{ "wake": false, "reason": "timeout" }
+```
+
+`reason` is one of:
+
+- `timeout`: no message arrived within `waitMs`.
+- `superseded`: a newer request for the same session replaced this one.
+- `rate_limited`: the session has been woken 30 times in the past hour, or the
+  daemon's waiter or session-history capacity is full. `retryAfterMs` says when
+  to retry. Messages still arrive through normal hooks.
+- `aborted`: the client disconnected. Any messages claimed for it are released.
+- `closed`: the daemon is shutting down.
+- `bypassed`: the session is bypassed; `retryAfterMs` is `300000`.
+
+A server error returns `500` with `retryAfterMs: 30000`.
+
+### POST /api/cross-agent/wake/release
+
+Return claimed messages that the harness could not deliver, so they can wake a
+session again.
+
+**Request body**
+
+```json
+{
+  "sessionKey": "session-uuid",
+  "agentId": "reviewer",
+  "messageIds": ["message-uuid"]
+}
+```
+
+`sessionKey` and a nonempty `messageIds` array are required. `messageIds`
+accepts at most 10 IDs, the size of one wake batch; larger arrays return `400`.
+
+**Response**
+
+```json
+{ "released": 1 }
+```
+
+`released` counts claims removed for this agent and session. A wake batch's
+hourly quota charge is refunded only when all of that batch's messages have
+been released.

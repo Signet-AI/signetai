@@ -805,6 +805,8 @@ converted databases report `not_required` or `completed`.
 ### POST /api/pipeline/pause
 
 Pause the extraction runtime in-place without restarting the daemon.
+Live transcript capture and the canonical-history recovery it requires
+continue, so pausing derivation does not discard evidence.
 Requires `admin` permission and uses the admin rate limit bucket.
 
 Returns `409` if another pause/resume transition is already running.

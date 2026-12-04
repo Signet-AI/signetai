@@ -244,8 +244,9 @@ and `structured.hints`. As of the episodic-evidence cutover, a `structured`
 payload is **retained as immutable episodic evidence** alongside the memory
 content but is **no longer applied directly to the knowledge graph** from the
 remember endpoint. The response includes `structured: true` and
-`structured_applied: false` to signal this explicitly. `structured.hints` are
-still written as prospective recall aids for the saved evidence. Only Dreaming
+`structured_applied: false` to signal this explicitly. `structured.hints` of 5
+to 300 characters are still written, best-effort, as prospective recall aids
+for the saved evidence. A deduplicated request stores neither (see below). Only Dreaming
 derives semantic state (entities, aspects, attributes, links) from episodic
 evidence through the audited ontology control plane.
 
@@ -284,8 +285,10 @@ graph. If a structured payload was supplied, `structured` is `true`.
 
 If an identical memory (by `sourceId`, `idempotencyKey`, or content hash) already
 exists in the relevant scope, `deduped: true` is returned with the existing
-record — no duplicate is created. An `idempotencyKey` replay whose body differs
-from the stored memory also returns `replayMismatch: true`.
+record — no duplicate is created. A deduplicated request stores neither its
+`structured` payload nor its hints, and that response omits `structured`,
+`structured_applied`, and `entities_linked`. An `idempotencyKey` replay
+whose body differs from the stored memory also returns `replayMismatch: true`.
 
 ### POST /api/memory/save
 

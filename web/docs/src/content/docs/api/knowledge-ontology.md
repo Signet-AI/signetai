@@ -21,9 +21,16 @@ The house/filesystem analogy is intentional: entities are houses or top-level
 folders, aspects are rooms, groups are dressers, claim keys are drawers, and
 attributes are notes inside those drawers.
 
-All routes accept optional `agent_id`. Local mode defaults to `default`; a claimed
-organization uses the credential's bound or default read agent. Organization-agent
-reads span active agents, while an explicit personal-agent view remains isolated.
+Most routes accept optional `agent_id`. Without it, a route uses the
+credential's scoped agent, then `default`. The constellation route falls back
+to the configured daemon agent instead, and the expansion routes resolve the
+agent as described under each one. A credential restricted to one agent
+gets `403` when it requests another; see
+[Agent scope](/knowledge-graph/#agent-scope) for when this check applies.
+
+In a claimed organization, a route without `agent_id` uses the credential's
+bound or default read agent. Organization-agent reads span active agents,
+while an explicit personal-agent view remains isolated.
 
 Organization reads apply the caller's classification audiences before pagination,
 traversal budgets, and counts. A hidden ID has the same 404 response as a missing
@@ -122,7 +129,10 @@ next page with `offset` increased by the number of returned items.
 List attributes under an entity/aspect/group/claim path. Defaults to
 `status=active`; pass `status=all` to include superseded history. Query
 parameters: `entity`, `aspect`, `group`, `claim`, `status`, `kind`, `limit`,
-`offset`.
+`offset`. `status` accepts `active`, `superseded`, `deleted`, or `all`. `kind`
+accepts `attribute` or `constraint`; any other value, including `claim`, is
+ignored and returns every kind
+([#2359](https://github.com/Signet-AI/signetai/issues/2359)).
 
 ```text
 /api/knowledge/navigation/attributes?entity=Nicholai&aspect=food&group=restaurants&claim=favorite_restaurant
@@ -216,6 +226,110 @@ memories, and safe mention-link candidates where an existing entity name appears
 in a memory that is not yet linked. This endpoint does not mutate graph data.
 
 MCP exposes the same report as `knowledge_hygiene_report`.
+
+## Entities, stats, and expansion
+
+The entity and stats routes take the same optional `agent_id` as the navigation
+routes. The expansion routes resolve the agent as described under each one.
+
+### GET /api/knowledge/entities
+
+Same handler as `GET /api/knowledge/navigation/entities`: list active entities
+with structural counts, pinned entities first. Query parameters: `q`, `type`,
+`limit` (default `50`, maximum `200`), and `offset`.
+
+### GET /api/knowledge/entities/:id
+
+Return one entity with aspect, attribute, constraint, and dependency counts,
+incoming and outgoing dependency counts, and structural density. Returns `404`
+when the entity is not in the agent scope.
+
+### GET /api/knowledge/entities/:id/aspects
+
+List the entity's aspects with attribute and constraint counts.
+
+### GET /api/knowledge/entities/:id/aspects/:aspectId/attributes
+
+List values under one aspect. Query parameters: `kind` (`attribute`, `claim`,
+or `constraint`), `status` (`active`, `superseded`, or `deleted`), `limit`
+(default `50`, maximum `200`), and `offset`.
+
+### GET /api/knowledge/entities/:id/dependencies
+
+List dependencies for an entity. Query parameter: `direction` (`incoming`,
+`outgoing`, or `both`; default `both`).
+
+### GET /api/knowledge/entities/pinned
+
+List pinned entities with their `id`, `name`, and `pinnedAt`.
+
+### POST /api/knowledge/entities/:id/pin
+
+Pin an entity. Requires `modify`. The route applies the audited `pin_entity`
+operation, so the change is recorded in `ontology_proposals`; the
+`x-signet-actor` header sets the actor (default `operator`). Returns
+`{ "pinned": true, "pinnedAt": ... }`, or `404` when the entity is not found.
+
+### DELETE /api/knowledge/entities/:id/pin
+
+Unpin an entity. Requires `modify`. Applies `unpin_entity` and returns
+`{ "pinned": false }`, including when the entity is not found.
+
+### GET /api/knowledge/entities/health
+
+Per-entity predictor comparison health: comparison count, win rate, average
+margin, and trend (`improving`, `stable`, or `declining`). Query parameters:
+`since` (timestamp) and `min_comparisons` (default `3`). Returns an empty list
+when the `predictor_comparisons` table does not exist.
+
+### GET /api/knowledge/stats
+
+Graph counts and coverage for the agent: entities, aspects, attributes,
+claims, constraints, dependencies, unassigned memories, coverage percent, and
+aspect-weight statistics.
+
+### GET /api/knowledge/communities
+
+List rows from `entity_communities` for the agent, largest first, with `id`,
+`name`, `cohesion`, `member_count`, and timestamps. The response is
+`{ "items": [...], "count": n }`.
+
+### POST /api/knowledge/expand
+
+Expand one entity with its constraints, aspects and values, dependencies, and
+related memories. Requires `recall`. The agent comes from the credential's
+scope, or `default`; this route does not read `agent_id`.
+
+Body parameters: `entity` (required), `aspect` (optional aspect-name filter),
+and `maxTokens` (default `2000`, maximum `10000`).
+
+Traversal and hydration run on the database-owner boundary. A graph traversal
+timeout or failure returns the available result with `partial: true` and a
+`degradation` marker. An owner failure before focal resolution, or an owner
+read error while expanding the result, returns `503` with
+`code: "knowledge_graph_unavailable"`. When the exact name does not resolve,
+the route falls back to matching the name's words and adds pinned entities, so
+an unknown name can still expand a pinned entity; it returns `404` only when
+no focal entity is found.
+
+### POST /api/knowledge/expand/session
+
+Find session summaries that mention an entity. Requires `recall`. Body
+parameters: `entityName` (required), `agentId`, `sessionId`, `timeRange`
+(`last_week`, `last_month`, or a timestamp), and `maxResults` (default `10`,
+maximum `50`). The agent comes from `agentId` in the body or the
+`x-signet-agent-id` header; otherwise from a session key of the form
+`agent:<id>:...` in `sessionId` or `x-signet-session-key`; otherwise the
+configured daemon agent. A credential scoped to a different agent gets `403`,
+so a scoped caller should pass its agent explicitly. Project-scoped credentials only see their project's summaries.
+Summary content is returned with credentials redacted.
+
+### POST /api/graph/impact
+
+Walk dependencies from one entity to show what it affects. Requires `recall`.
+Body parameters: `entityId` (required), `agentId`, `direction` (`downstream`
+or `upstream`; default `downstream`), and `maxDepth` (default `3`, maximum
+`10`). The response groups entities by depth.
 
 ## Entity aliases
 
@@ -355,7 +469,7 @@ and `derived_memory_sources` reverse lineage. This endpoint is read-only and
 does not create a second provenance store or widen cross-agent recall.
 
 Required query parameters are `entity`, `aspect`, `group`, and `claim`.
-Optional parameters are `kind` (`attribute` or `constraint`),
+Optional parameters are `kind` (`attribute`, `claim`, or `constraint`),
 `version_limit` (1–50, default 20), `premise_limit` (1–100, default 50),
 `reverse_limit` (1–100, default 50), `max_depth` (0–3, default 3),
 `agent_id`, and `session_key`.
@@ -525,6 +639,52 @@ Reject one pending proposal without mutating graph state.
 ### POST /api/ontology/proposals/repair/duplicates
 
 Detect duplicate same-agent entities and optionally write merge proposals.
+
+### POST /api/ontology/proposals/repair/merge-plan
+
+Plan a merge of source entities into a target entity. Requires `modify`. Body
+parameters: `target_entity` or `target_entity_id`, `source_entities` or
+`source_entity_ids`, `force`, `write_proposal`, `created_by`, `rationale`, and
+`evidence`. The response lists the target, sources, impact counts, warnings,
+risk, and the `merge_entities` payload. Pinned sources or a type mismatch
+block the plan unless `force` is true. The route writes a pending proposal only
+when `write_proposal` is true and the plan is not blocked; otherwise it returns
+`dryRun: true`.
+
+### POST /api/ontology/operations/apply
+
+Run one ontology operation. Requires `modify`. Body parameters: `operation`,
+`payload` (required, non-empty), `agent_id`, `actor` (or the `x-signet-actor`
+header; default `operator`), `reason`, `evidence`, `confidence`, `risk`,
+`source_kind`, `source_id`, `source_path`, `source_root`, `dry_run`, and
+`propose`.
+
+`dry_run` applies the operation inside a transaction, returns the result, and
+rolls back. `propose` writes a pending proposal instead of applying. The two
+cannot be combined. Otherwise the operation is applied and recorded as an
+`applied` row in `ontology_proposals`. Operation semantics, `force`, and write
+caps are described in the [Knowledge Graph reference](/knowledge-graph/#ontology-operations).
+
+### POST /api/ontology/operations/batch
+
+Run up to 500 operations. Requires `modify`. Body parameters: `operations`
+(or `items`), each with `operation`, `payload`, and optional `reason`,
+`evidence`, `confidence`, `risk`, and source fields, plus top-level
+`agent_id`, `actor`, source fields, `dry_run`, and `propose`. An applied batch
+runs in one transaction, and any failure rolls back the whole batch. A dry-run
+batch reports per-operation failures in `errors`.
+
+### GET /api/ontology/claims/versions
+
+List every version of one claim slot. Requires `recall`. Query parameters:
+`entity`, `aspect`, `group`, and `claim` (all required), plus `kind`
+(`attribute`, `claim`, or `constraint`) and `agent_id`.
+
+### GET /api/ontology/claims/version
+
+Return one version of a claim slot. Same parameters as
+`GET /api/ontology/claims/versions`, plus a required `version` number. Returns
+`404` when that version does not exist.
 
 
 ## Dreaming

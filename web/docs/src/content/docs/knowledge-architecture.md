@@ -1,193 +1,168 @@
 ---
 title: "Knowledge Architecture"
-description: "How Signet organizes memory into scoped, navigable, auditable knowledge."
+description: "How Signet separates evidence from current knowledge, who writes the ontology, and how the graph shapes recall."
 ---
 
-Signet's knowledge architecture is the structured layer above raw memories,
-transcripts, and connected sources. Its job is not to replace recall search or
-to build a complete world model. Its job is to turn user-owned evidence into a
-bounded, inspectable candidate pool that agents can use before flatter retrieval
-and reranking finish the job.
+Signet's knowledge architecture is the scoped, audited ontology that sits above
+raw memories, transcripts, and source artifacts. It does not replace recall
+search. It gives recall and agents a bounded, inspectable structure built from
+user-owned evidence.
 
-The current system has four responsibilities:
+This page explains the model. Tables, operation semantics, traversal settings,
+and surfaces are in the [Knowledge Graph reference](/knowledge-graph/). Routes
+are in the [knowledge and ontology API](/api/knowledge-ontology/).
 
-1. Preserve source truth in memories, transcripts, and source artifacts.
-2. Store current operational knowledge as scoped ontology rows.
-3. Keep attribution, proposals, and version history available for audit.
-4. Shape recall with graph traversal, structured evidence, and hybrid search.
+## Evidence and current truth
 
-The implementation reference is [KNOWLEDGE-GRAPH.md](/knowledge-graph/).
-This document describes the model and the boundaries that should guide future
-changes.
+Signet keeps two layers apart.
 
-## Source Truth and Current Truth
+Evidence records what was said or seen:
 
-Signet separates evidence from current ontology truth.
+- `memories`, where episodic evidence content does not change after it is saved
+  (the table also holds derived rows, such as aggregate recall results, with
+  their own update rules);
+- session transcripts and summaries;
+- source artifacts from connected knowledge bases;
+- epistemic assertions, which record who said or believed something.
 
-Raw evidence lives in sources such as:
-
-- `memories`
-- session transcripts and summaries
-- source artifacts from connected knowledge bases
-- proposal evidence and source provenance fields
-- epistemic assertions for attributed statements
-
-Current operational truth lives in ontology rows:
+Current truth is what Signet should act on now. It lives in ontology rows:
 
 - `entities`
 - `entity_aspects`
 - `entity_attributes`
 - `entity_dependencies`
 
-This split matters. A transcript can record that someone said a thing. An
-epistemic assertion can preserve who said it, when, with what confidence, and
-where the evidence came from. An `entity_attribute` represents the current claim
-value Signet should use when acting. These are related, but they are not the same
-layer.
+A transcript can show that someone said a thing. An assertion can record who
+said it, when, and with what confidence. An `entity_attributes` row holds the
+value Signet uses today. These are linked through provenance fields, but they
+are different layers with different lifecycles.
 
-For the agent-only observer projection, `agent_id` is also the assertion's
-canonical observer scope. The API exposes that dimension as `observer_id` for
-directional reads, but requires it to equal the authorized `agent_id`; `speaker`
-remains attribution. This keeps Alice's and Bob's scoped assertions separate
-without a second semantic graph or an unvalidated peer identity. Arbitrary peer
-observers require a future validated observer identity and are intentionally not
-part of this surface.
-
-## Ontology Shape
-
-The main navigable shape is:
+## The ontology hierarchy
 
 ```text
 entity
   aspect
-    group_key
-      claim_key
-        entity_attribute
+    group
+      claim slot
+        values (kind: attribute, claim, or constraint)
 ```
 
-An entity is a durable semantic object: a person, project, system, tool, source,
-artifact, agent, policy, workflow, event, interface, observation, claim slot, or
-claim value. The supported type vocabulary is defined in `ENTITY_TYPES` in
-`platform/core/src/types.ts`.
+- An entity is a durable object: a person, project, system, tool, source,
+  artifact, agent, policy, workflow, event, and so on. The full list is
+  `ENTITY_TYPES` in `platform/core/src/types.ts`.
+- An aspect is a broad dimension of an entity, such as `build`, `identity`, or
+  `collaboration`. Each aspect has a `weight` that orders it during traversal.
+- A group (`group_key`) subdivides an aspect so it does not become one long
+  list. Values without a group are treated as `general`.
+- A claim slot (`claim_key`) is one updateable fact inside a group, such as
+  `build/tooling/package_manager`. Versioning and replacement happen per slot,
+  so a new package manager does not make every other build fact obsolete.
+- A value is an `entity_attributes` row. Its `kind` is `attribute`, `claim`, or
+  `constraint`. Constraints are rules. Traversal collects them separately from
+  the per-aspect limits so they are not crowded out.
 
-An aspect is a broad dimension of an entity, such as build, identity, auth, or
-collaboration. Aspects carry a `weight` used by traversal and feedback.
+## Links between entities
 
-A group key is a navigable subdivision inside an aspect. It keeps broad aspects
-from turning into undifferentiated lists.
+`entity_dependencies` stores directed, typed edges between entities. Each edge
+has a `dependency_type`, a `strength`, a `confidence`, and optional reason and
+provenance fields. A `related_to` edge must have a non-empty reason, so loose
+links stay explainable.
 
-A claim key identifies a specific updateable slot inside a group. Supersession
-and version history are meaningful at this level: a new value for
-`build/tooling/package_manager` can replace an older value without making every
-other build fact obsolete.
+Tasks are entities with a `task_meta` row. That row stores task status,
+expiry, retention, and completion times, so finished work does not have to be
+modeled as permanent knowledge.
 
-An attribute is the stored value. It has a `kind` of either `attribute` or
-`constraint`. Constraints represent rules that should be surfaced during graph
-traversal regardless of ordinary aspect limits.
+## Who writes the graph
 
-## Links and Tasks
+Dreaming is the only automatic writer of semantic entities, aspects, claim
+values, and links. It reads scoped evidence in passes and applies changes
+through the same audited operation path that explicit edits use. See
+[Semantic processing: Dreaming](/architecture/pipeline-storage/#semantic-processing-dreaming).
 
-Cross-entity relationships live in `entity_dependencies`. These are directed
-edges with:
+Remember stores evidence only. Source ingestion stores evidence and maintains
+mechanical source-topology entities and containment links, but never authors
+aspects or claims. A structured payload sent
+with remember is kept on the memory as evidence. It is not applied to the
+graph, and the response for a newly saved memory reports
+`structured_applied: false`. A remember that deduplicates to an existing memory
+stores no new structured payload, and its response omits that field.
 
-- `dependency_type`
-- `strength`
-- `confidence`
-- optional `reason`
-- optional source and proposal provenance
+Users and agents can also change the ontology on purpose. Entity, aspect,
+claim-value, and link operations each support three modes:
 
-Traversal currently follows outgoing dependency edges whose combined
-`confidence * strength` and confidence floor pass the configured thresholds.
-Loose `related_to` edges require a non-empty reason so they remain auditable.
+- dry run: validate and preview, then roll back;
+- apply: change the graph now;
+- propose: write a pending proposal for later review.
 
-Tasks are represented as entities plus `task_meta`. They can use the same graph
-vocabulary as other entities, but their lifecycle is different: task status,
-expiration, and retention are tracked separately so completed work does not have
-to behave like permanent world knowledge.
+Small, explicit edits apply directly. Proposals are for broad refactors,
+duplicate merges, and other changes someone should review first.
 
-## Mutation Model
+## Epistemic assertions
 
-Current ontology maintenance is apply-first when an operation is explicit and
-bounded. The daemon exposes operation handlers that can dry-run, apply, or write
-reviewable proposals using the same operation payloads.
+An assertion records that a speaker claimed, believed, observed, decided,
+preferred, denied, or questioned something about an entity. It does not change
+current truth.
 
-The core operation surface includes:
+Assertions have their own lifecycle. They are created, linked to a claim value,
+archived, or superseded through their own endpoints, and the ontology
+extraction route can write them when asked. They do not go through the
+dry-run, apply, and propose operation model, and they do not write
+`ontology_proposals` rows. Each assertion keeps its own speaker, source,
+evidence, status, and archive fields.
 
-- creating, renaming, archiving, and merging entities
-- creating, renaming, and archiving aspects
-- adding, setting, superseding, restoring, and archiving claim values
-- creating, updating, and archiving links
-- importing or managing attributed epistemic assertions
+For now, an assertion's observer is its agent. The API accepts `observer_id`
+only when it equals the authorized `agent_id`. `speaker` is attribution, not
+identity. Arbitrary peer observers are not supported.
 
-Every applied ontology operation writes an `ontology_proposals` row as audit
-history. Pending proposals still exist, but they are for broad graph refactors,
-risky maintenance, duplicate-merge campaigns, or explicit review queues rather
-than for every small update.
+## Attribution and audit
 
-Claim values carry version lineage through `version`, `version_root_id`, and
-`previous_attribute_id`. Archive fields keep deleted ontology rows reviewable
-without hard-deleting their history.
+Every applied ontology operation, including each operation in a Dreaming
+batch, writes an `ontology_proposals` row with the operation, payload,
+rationale, evidence, actor, and result. Pending proposals use the same table.
 
-## Retrieval Role
+Claim values carry version lineage in `version`, `version_root_id`, and
+`previous_attribute_id`. Replaced values become `superseded` instead of being
+deleted. Entities, aspects, and links are archived with `archived_at`,
+`archived_by`, and `archive_reason`, so their history stays reviewable.
 
-The graph is a candidate shaper, not the whole recall system.
+Signet also records detected conflicts between active values in the same
+claim slot in a contradiction ledger. The ledger is an audit aid. It does not pick a winner or
+change which value is current.
 
-At session start or recall time, Signet resolves focal entities from checkpoint
-entity IDs, project path, query tokens, and pinned entities. It then walks a
-bounded portion of the graph:
+## How the graph shapes recall
 
-- constraints for each focal entity
-- top weighted aspects
-- top attributes with linked memory IDs
-- mention-linked fallback memories
-- one-hop outgoing dependencies within confidence and strength budgets
+The graph is one evidence channel in recall, not the whole system. When
+traversal is enabled, recall picks focal entities and walks a bounded part of
+the graph around them: constraints, the highest-weighted aspects, values with
+linked memories, mention-linked memories, and one hop along strong outgoing
+links. Those candidates are then ranked together with keyword, vector, hint,
+and structured evidence.
 
-The traversal result is merged with other recall candidates, including FTS,
-hints, embeddings, structured evidence, reranking, dampening, and context
-assembly. The graph gives recall a structured floor; it does not remove the need
-for search.
+Pinned entities join the focal set by default, up to the focal-set limit of
+200 entities. Entity lists show pinned entities first.
 
-## Feedback
+Maintenance can lower the weight of stale aspects when graph feedback and
+decay are enabled. Decay is off by default. An older helper that raised aspect
+weights from keyword-search overlap still exists in the code, but nothing calls
+it.
 
-Aspect feedback is intentionally narrow. The current daemon adjusts aspect
-weights from usage signals such as FTS overlap and applies decay to stale
-aspects. Entity pinning is a manual inclusion mechanism: pinned entities are
-always considered focal entities during traversal and sort first in list views.
+For recall itself, see [Memory](/memory/). For how candidates are ranked, see
+[How recall ranks candidates](/architecture/pipeline-storage/#how-recall-ranks-candidates).
+For the traversal rules and settings, see the
+[Knowledge Graph reference](/knowledge-graph/#traversal).
 
-Do not document autonomous constraint lifecycle, visual confidence signals, or
-complete self-maintaining graph behavior unless the code implements them. Today,
-constraints are stored as attributes with `kind = 'constraint'`; they surface in
-traversal, but there is no separate constraint-confidence lifecycle exposed to
-users.
+## Agent scope
 
-## Navigation Surfaces
+Every ontology row has an `agent_id`, and graph reads and writes run inside
+one agent's scope. There is no implicit global graph. The dashboard
+constellation is the visible exception: it also includes agents whose read
+policy is `shared`, and an admin can request an all-agents view. Credential
+rules are in the [Knowledge Graph reference](/knowledge-graph/#agent-scope).
 
-The user and agents can inspect the graph through:
+## Design rules
 
-- `signet knowledge ...` for read-oriented navigation
-- `signet ontology ...` for apply/propose/assertion/control-plane operations
-- `/api/knowledge/*` for entities, tree navigation, hygiene, stats, traversal,
-  expansion, and the constellation payload
-- `/api/ontology/*` for proposals, operations, claim evidence, link evidence,
-  claim versions, merge planning, extraction, consolidation, and assertions
-- the dashboard ontology/constellation view
-
-All user-data reads and writes are agent-scoped. New code should thread
-`agent_id` through every graph read and mutation rather than falling back to an
-implicit global graph.
-
-## Design Rule
-
-The architecture should stay small enough to inspect and strict enough to trust:
-
-- evidence remains distinguishable from current truth;
-- current truth is scoped, versioned, and auditable;
-- traversal is bounded and observable;
-- broad graph refactors can be reviewed before mutation;
-- explicit local operations can apply immediately with provenance.
-
-When this document and [KNOWLEDGE-GRAPH.md](/knowledge-graph/) disagree, the
-code in `platform/core/src/migrations/`, `platform/daemon/src/ontology/graph/knowledge-graph.ts`,
-`platform/daemon/src/http/routes/knowledge-routes.ts`,
-`platform/daemon/src/http/routes/ontology-routes.ts`, and
-`platform/daemon/src/recall/graph/traversal.ts` is the source of truth.
+- Keep evidence distinct from current truth.
+- Keep current truth scoped, versioned, and auditable.
+- Keep traversal bounded and observable.
+- Let explicit, bounded edits apply directly with provenance.
+- Send broad refactors through reviewable proposals.

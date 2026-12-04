@@ -1,340 +1,161 @@
 ---
-title: "Dreaming, extraction, and semantic decisions"
-description: "How Signet preserves evidence, selects it for Dreaming, and applies audited semantic operations."
+title: "Dreaming and semantic writes"
+description: "How Signet keeps evidence separate from derived knowledge, how Dreaming selects and reviews evidence, and how ontology writes are validated, bounded, and audited."
 ---
 
 ## Overview
 
-Signet separates source evidence from the semantic knowledge derived from it.
-A memory, transcript, document, or other source artifact is stored as
-agent-scoped episodic evidence first. That evidence remains available for
-recall, provenance, repair, and later processing.
+Signet separates source evidence from the knowledge derived from it. A memory, transcript, document, or other source artifact is stored as agent-scoped episodic evidence first. That evidence stays available for recall, provenance, repair, and later processing.
 
-Dreaming is the current semantic processing path. It selects evidence from the
-agent-scoped episodic surface, reasons over that evidence with bounded daemon
-capabilities, and submits audited ontology operations. It may derive entities,
-aspects, claims, and links, but it does not rewrite the evidence it used.
+Dreaming is the semantic processing path. It selects evidence from the agent-scoped episodic surface, reasons over it with bounded daemon capabilities, and submits audited ontology operations. It can derive entities, aspects, claims, and links. It does not rewrite the evidence it used.
 
-A `POST /api/memory/remember` call does not create a per-memory extraction job.
-The memory row is immediately available for keyword search, and embedding work
-may continue asynchronously. Pipeline V2 runs the workers that are currently
-active for the installation: document ingest, retention, maintenance,
-synthesis, prospective indexing, and Dreaming.
-
-This is the important architectural boundary:
+The architectural boundary:
 
 - Episodic evidence records what was received.
 - Dreaming derives semantic state from selected evidence.
-- The daemon owns validation, scope, mutation, and audit behavior.
+- The daemon owns validation, scope, mutation, and audit.
 - No LLM call runs inside a write-locked transaction.
 
-For the storage lifecycle and search path, see [Memory and recall](/memory/). For
-worker startup and retired workers, see [Workers and maintenance](/pipeline/workers-maintenance/).
+For the storage lifecycle and search path, see [Memory and recall](/memory/). For worker startup, see [Workers and maintenance](/pipeline/workers-maintenance/).
+
+## What remember writes
+
+`POST /api/memory/remember` saves episodic evidence: normally one new row, several rows when it splits oversized content into chunks, or none when the content duplicates an existing memory. It does not create an extraction job, link entities, or change the graph.
+
+- The row commits before the handler attempts an embedding, so keyword search can find it right away. The handler waits for that embedding attempt before it responds. An embedding failure does not roll back the saved memory.
+- A `structured` payload keeps its entity and aspect suggestions as evidence metadata on the row for Dreaming to read later. Its hints of 5 to 300 characters are written as retrieval hints on a best-effort basis; a failed hint write does not fail the remember. The suggestions are not applied to the graph, and the response reports `structured_applied: false` and `entities_linked: 0`.
+- A remember that deduplicates to an existing memory returns that row with `deduped: true`. It stores neither the new `structured` payload nor its hints, and the response omits `structured_applied` and `entities_linked`.
+- Mechanical mention-linking still exists, but only on explicit repair paths. Semantic graph changes go through the ontology operation path.
+
+See the [write API](/api/memory/write-lifecycle/#post-apimemoryremember) for the request and response contract.
 
 ## The old extraction and decision worker is retired
 
-The former Pipeline V2 design ran a background extraction worker for each raw
-memory. That worker produced fact and relationship candidates, retrieved
-similar memories, asked an LLM to choose `ADD`, `UPDATE`, `DELETE`, or `NONE`,
-and applied the permitted results through a controlled-write path.
+The former Pipeline V2 design ran a background extraction worker for each raw memory. That worker produced fact and relationship candidates, retrieved similar memories, asked an LLM to choose `ADD`, `UPDATE`, `DELETE`, or `NONE`, and applied the result through a controlled-write path.
 
-That runtime no longer exists. The daemon does not create or lease new
-`extract` jobs, and startup terminalizes unfinished historical extraction jobs
-with their existing provenance intact. The old per-fact decision loop,
-`runShadowDecisions`, and `applyPhaseCWrites` are not current runtime surfaces.
+That runtime no longer exists. The daemon does not create or lease new `extract` jobs. When the pipeline starts unpaused, it marks unfinished historical extraction jobs `dead` and their memories' `extraction_status` as `retired`, keeping their provenance. The per-fact decision loop, `runShadowDecisions`, and `applyPhaseCWrites` are not current runtime surfaces.
 
-The `memory_extraction` name may still appear in inference-router status. It is
-the workload binding Dreaming uses for inference calls; it does not mean that
-the retired extraction worker is enabled.
+The `memory_extraction` name may still appear in inference-router status. It is the workload binding Dreaming uses for inference; it does not mean the retired extraction worker is enabled.
 
-Likewise, the old structural classification, structural dependency, and
-cross-entity dependency-synthesis workers are retired. Dreaming's audited
-operation path is the automatic semantic graph writer.
+The structural classification, structural dependency, and cross-entity dependency-synthesis workers are also retired.
 
 ## Dreaming passes
 
-A Dreaming pass operates over one or more agent scopes. The pass avoids spending
-inference work when there is no pending attention or episodic backlog. When
-there is work, it follows this general sequence.
+A Dreaming pass operates over one or more agent scopes. An undirected pass skips inference when there is no pending attention or episodic backlog; a directed pass (one with a user request) runs against already-recorded evidence anyway. When there is work, it follows this sequence.
 
 ### 1. Select evidence
 
-Dreaming searches the agent-scoped episodic aggregation surface. This can
-include explicit memories, source artifacts, completed transcripts, and
-temporal summaries. The search path preserves source references and returns
-bounded excerpts rather than handing the model an unbounded database view.
+Dreaming searches the agent-scoped episodic surface: explicit memories, source artifacts, and completed transcripts. The search keeps source references and returns bounded excerpts, not an unbounded database view. Historical summary rows can be read with an explicit `kind=summary` request but are not part of the default delivery queue.
 
-A completed transcript and its related lineage remain one source of evidence,
-not several independent facts to merge blindly. When a captured session has
-both a transcript artifact and a transcript record, the transcript record is
-the one Dreaming input; the artifact is offered only when no record exists. Credentials in delivered evidence
-are redacted on the way to Dreaming; the original source row is not rewritten.
-
-The evidence search capability is `search_evidence`. Other read capabilities
-allow Dreaming to inspect entities, aspects, claims, links, contradictions,
-and attention state within the relevant agent scope.
+A completed transcript and its lineage are one source of evidence, not several independent facts. When a captured session has both a transcript artifact and a transcript record, the record is the Dreaming input; the artifact is offered only when no record exists. Credentials in delivered evidence are redacted on the way to Dreaming; the source row is not rewritten.
 
 ### 2. Reason with bounded capabilities
 
-Dreaming is an agentic pass, not a fixed per-fact classifier. Its capability
-registry defines the operations available to the agent, including:
+Dreaming is an agentic pass, not a fixed per-fact classifier. Its capability registry defines what the agent can do:
 
-- `search_evidence` for immutable episodic memories, artifacts, and transcripts;
-  without a query it pages through the delivery queue and reports `hasMore`
-  until the queue is empty. The queue is ordered by when Signet received each
-  source revision, not by the source's own date, so a newly connected vault of
-  old notes counts as new. Every fourth slot, starting with the first, goes to
-  the longest-waiting source that has not stalled, so new evidence arriving
-  faster than Dreaming reads cannot starve older sources. A page holds one
-  excerpt per source, and a partly
-  reviewed source continues on a later page by itself. Within a pass a source
-  resumes where the pass last read it; a source reviewed partway in an earlier
-  pass resumes 200 characters before its reviewed end, snapped back to a
-  sentence or paragraph start, and the excerpt's `reviewedChars` counts the
-  leading characters that were already reviewed. The agent files each page and
-  acknowledges it before asking for the next, so a pass that runs out of time
-  loses at most one page. Once a pass has used half its
-  timeout, the queue stops handing out new sources (`deliveryClosed`) so the
-  pass can file what it read and record its progress; the rest goes to the
-  next pass. With a query it searches full history, splitting it on whitespace
-  into words that match independently
-  (ASCII case-insensitive) and ranking fuller matches first; unspaced text such
-  as CJK matches as one phrase
-- `review_evidence` to acknowledge the excerpts a pass has reviewed. The agent
-  copies `sourceRef` and `contentOffset` from an excerpt delivered in the same
-  pass and scope, and either acknowledges the whole excerpt or names an exact
-  `through` quote where its review stopped. The daemon converts that to a
-  character offset and rejects the whole call with a specific code when the
-  excerpt was not delivered in this pass, belongs to another scope, does not
-  contain the quote, or has changed since delivery. A source's evidence cursor
-  advances only by text acknowledged this way or cited by a successful
-  `apply_ontology_ops` operation, extended contiguously from the stored cursor
-  when the pass finalizes. If only whitespace remains after that point, the
-  source counts as fully reviewed, unless the pass deferred it. Delivered text
-  that is never acknowledged stays queued. A source revision delivered in three successful passes without
-  progress gets a visible `evidence_requeue` attention record and leaves the
-  continuation queue, so fresh sources are served before it. A pass that
-  defers the source, or withholds its progress after a failed write, does not
-  count toward those three. That record does
-  not schedule a pass by itself, and it resolves when the source makes progress
-  or is excluded as reviewed. Cursors written before this rule are marked
-  with `cursor_basis = 'delivery'`; new writes use `'review'`.
-- `search_entities` and `get_entity` for scoped graph reads
-- `list_aspect_claims` for claims with their evidence, and optionally the aspect's contradictions
-- `attention_list` for queued review and maintenance attention beyond what the pass prompt lists
-- `validate_proposal` for deterministic checks
-- `runbook_write` for Dreaming's per-pass operational note, and `zoom_history` to open a
-  line of the pass history back into the passes and records it was made from
-- `apply_ontology_ops` for daemon-owned semantic mutations
+- `search_evidence` reads immutable episodic memories, artifacts, and transcripts. Without a query it pages through the delivery queue and reports `hasMore` until the queue is empty. The queue is ordered by when Signet received each source revision, not by the source's own date, so a newly connected vault of old notes counts as new. Every fourth slot, starting with the first, goes to the longest-waiting source that has not stalled, so a stream of new evidence cannot starve older sources. A page holds one excerpt per source, and a partly reviewed source continues on a later page by itself. Within a pass a source resumes where the pass last read it. A source reviewed partway in an earlier pass resumes 200 characters before its reviewed end, snapped back to a sentence or paragraph start, and the excerpt's `reviewedChars` counts the characters already reviewed. The runbook tells the agent to file and acknowledge each page before asking for the next, which limits repeated work when a pass runs out of time; the queue does not enforce that order. Once a pass has used half its timeout, the queue stops handing out new sources (`deliveryClosed`) so the pass can file what it read; the rest goes to the next pass. With a query it searches full history. The query is split on whitespace into words that match independently (ASCII case-insensitive), fuller matches rank first, and unspaced text such as CJK matches as one phrase.
+- `review_evidence` acknowledges the excerpts a pass has reviewed. The agent copies `sourceRef` and `contentOffset` from an excerpt delivered in the same pass and scope, and acknowledges the whole excerpt or names an exact `through` quote where its review stopped. The daemon converts that to a character offset. It rejects the whole call with a specific code when the excerpt was not delivered in this pass, belongs to another scope, does not contain the quote, or has changed since delivery.
+- `search_entities` and `get_entity` read the scoped graph.
+- `list_aspect_claims` lists claims with their evidence, and optionally the aspect's contradictions.
+- `attention_list` lists queued review and maintenance attention beyond what the pass prompt includes.
+- `validate_proposal` runs deterministic checks.
+- `runbook_write` writes Dreaming's per-pass operational note, and `zoom_history` opens a line of pass history back into the passes and records it came from.
+- `apply_ontology_ops` applies daemon-owned semantic mutations.
 
-The same scope-bound registry is used across the in-process agent path and the
-MCP, HTTP, and CLI surfaces. Capability input is validated before execution,
-and graph reads and writes remain bound to the requested agent scope.
+The same scope-bound registry serves the in-process agent and the MCP, HTTP, and CLI surfaces. Capability input is validated before execution, and graph reads and writes stay bound to the requested agent scope.
 
-`runbook_write` accepts `reviewedExcludedEvidence` for source revisions that the
-pass inspected completely and intentionally found to contain no durable fact.
-A concrete deliverable the assistant produced for the user's own project, plan,
-or situation, such as a budget, schedule, or draft, counts as durable: Dreaming
-files its specifics on that project, worded as proposed rather than confirmed.
-Generic information not tied to the user's circumstances does not. Advice is
-not durable, but what the user discloses about themselves to get it (their
-situation, constraints, habits, and preferences) is, so a source holding such a
-disclosure is never excluded as empty. Those claims attach to a person entity
-named after the user when the source states a name, and otherwise to one
-entity named `User`; a bare `User` without the person type is still rejected
-as transcript scaffolding. When a source shows several named speakers, such as
-a group chat, each speaker's statements go on that speaker's own entity.
-Separating unnamed users who share one agent scope is best effort (#2037). A pass defers a source only while its transcript is
-still mid-stream or a tool error persists after the call is corrected; a
-missing entity or aspect is created in the same pass. Each claim holds one fact
-with every date, amount, count, and name the source gives for it, and work the
-user asks for on behalf of their own job, business, trip, or event counts as
-their own situation. The
-`memory_head_read` and `memory_head_commit` tools are offered only to content
-passes, which are the only passes that can publish the head.
-Each entry includes the owning `agentId` and `sourceRef`, so multi-scope passes
-cannot attribute a reviewed source to the primary scope. This terminal
-disposition is revision-scoped. A newer source revision becomes eligible again,
-while a temporary blocker must remain in `deferredEvidence`.
+A source's evidence cursor advances only by text acknowledged with `review_evidence` or cited by a successful `apply_ontology_ops` operation, extended contiguously from the stored cursor when the pass finalizes. If only whitespace remains after that point, the source counts as fully reviewed unless the pass deferred it. Delivered text that is never acknowledged stays queued.
 
-### 3. Propose and validate ontology operations
+A source revision delivered in three successful passes without progress gets a visible `evidence_requeue` attention record and leaves the continuation queue, so fresh sources are served first. Passes that defer the source, or withhold its progress after a failed write, do not count toward those three. The record does not schedule a pass by itself. It resolves when the source makes progress or is excluded as reviewed. Cursors written before this rule have `cursor_basis = 'delivery'`; new writes use `'review'`.
 
-Dreaming expresses semantic changes as structured ontology operations rather
-than direct SQL or free-form memory-row edits. The daemon validates the
-operation contract and runs deterministic pre-write guards before applying it.
+`runbook_write` accepts `reviewedExcludedEvidence` for source revisions the pass read completely and found to contain no durable fact. Each entry names the owning `agentId` and `sourceRef`, so a multi-scope pass cannot attribute a source to the wrong scope. The exclusion applies to that revision only: a newer revision becomes eligible again. A temporary blocker belongs in `deferredEvidence` instead.
 
-Validation can include entity-label quality, duplicate-entity checks, and
-contradiction checks against active aspect values. Write caps and other graph
-invariants are enforced by the daemon-owned apply path, not by trusting the
-model to stay within bounds.
+### 3. Model instructions
 
-### 4. Apply audited operations
+Dreaming's pass instructions tell the model what to file. Among other things, they tell it to:
 
-`apply_ontology_ops` is the only semantic-mutating Dreaming capability. The
-separate runbook capability may update Dreaming's bounded operational notes,
-but it does not author graph state. The daemon applies accepted ontology
-operations through the audited mutation path, records operation effects and
-failures, and preserves evidence and version history.
+- file only settled facts such as outcomes, decisions, shipped changes, and stable behavior, not suggestions, hypotheses, or open questions;
+- treat a concrete deliverable produced for the user's own project, such as a budget or schedule, as durable, worded as proposed rather than confirmed;
+- file what users disclose about themselves when asking for advice, but not the advice itself;
+- put the user's claims on a person entity named after the user when the source gives a name, otherwise on one entity named `User`, and put each named speaker's statements on that speaker's own entity;
+- file one fact per claim and keep the dates, amounts, counts, and names the source gives;
+- create a missing entity or aspect in the same pass, and defer a source only while its transcript is mid-stream or a tool error persists after the call is corrected.
 
-Dreaming can create or update semantic graph state, but it does not silently
-rewrite the episodic source that justified the operation. Claims and links keep
-their available evidence and provenance so later review can distinguish source
-truth from the current semantic view.
+These are model behavior policies, not guarantees. Deterministic validation separately enforces scope, citations, and operation constraints. The `memory_head_read` and `memory_head_commit` tools are offered only to content passes, which are the only passes that can publish the head.
 
-Inference and embedding work happen before the short database mutation phase.
-The write path must remain deterministic and bounded; a slow provider call must
-not hold a SQLite write lock.
+### 4. Validate and apply ontology operations
+
+Dreaming expresses semantic changes as structured ontology operations, not direct SQL or memory-row edits. `apply_ontology_ops` is the only semantic-mutating capability; `runbook_write` updates operational notes and does not author graph state.
+
+The daemon validates every operation, citation, and target before writing. Checks include entity-label quality, duplicate entities, contradictions with active aspect values, and graph write caps. The model is not trusted to stay within bounds.
+
+Writes are bounded and ordered, not globally atomic:
+
+- One request carries at most 100 operations.
+- The daemon applies them in writer transactions of at most 10 operations or about 50 ms each, so a large request does not hold the SQLite write lock for long.
+- Each operation runs inside its own savepoint. A failed operation rolls back alone and does not stop later operations.
+- If a writer transaction fails after earlier transactions committed, the result has `retryable: true` and `retryFrom`, the index of the first uncommitted operation. Retry only that suffix.
+
+See [`POST /api/dream/operations`](/api/knowledge-ontology/#post-apidreamoperations) for the request contract.
+
+Applied operations record their effects and failures and keep evidence and version history. Claims and links keep their provenance so later review can tell source truth from the current semantic view. Inference and embedding run before the short database write phase, so a slow provider call never holds a write lock.
 
 ### 5. Record pass state
 
-Dreaming records pass status, tool calls, applied/skipped/failed mutation
-counts, evidence progress, and summary information. The evidence watermark
-advances only when the pass actually consumes the relevant episodic backlog.
-A failed ontology operation withholds progress only for the sources it cites,
-unless a successful write in the same pass cited the same source with the same
-quote;
-a failure that cites no source, including one whose operations could not be
-parsed, withholds progress for the sources in its agent scope that no
-successful write in the pass cited, so filed sources and other scopes in the
-same pass still record what was read. Hygiene operations (flags, declines,
-and the archives and merges that cite attention records) carry no evidence, so
-their failures withhold nothing. A failed write whose trace cannot be read
-withholds every scope in the pass.
-An `incremental-content` pass must stage exactly one `memory_head_commit`, and
-fails if the agent ends without one. A commit over the 1000-token head budget
-is rejected when staged and does not count, so the agent can shorten it and
-commit again in the same pass. A pass with nothing to publish resubmits
-the current entries, or an empty entry set while the head is still empty. The
-DB owner applies the staged head in the same transaction as pass completion and
-watermark updates. If validation or any finalization write fails, the transaction rolls
-back the head, pass completion, and watermark together. The generated
-`MEMORY.md` file is a projection: a publication failure leaves a durable
-pending publication for a later read to recover and does not turn the
-committed pass into a failure. A hygiene-only pass must not hide unprocessed
-content from a later content pass.
+Dreaming records pass status, tool calls, applied, skipped, and failed mutation counts, evidence progress, and a summary. The evidence watermark advances only when the pass consumes the relevant backlog.
 
-Dreaming has focused modes for incremental work, compact runs, content work,
-and hygiene work. These are pass modes, not the retired per-fact
-`ADD`/`UPDATE`/`DELETE` decision modes.
+Failed writes withhold progress narrowly:
 
-## Operational controls
+- A failed operation withholds progress only for the sources it cites, unless a successful write in the same pass cited the same source with the same quote.
+- A failure that cites no source, including operations that could not be parsed, withholds progress for the sources in its agent scope that no successful write cited. Filed sources and other scopes still record what was read.
+- Hygiene operations (flags, declines, and the archives and merges that cite attention records) carry no evidence, so their failures withhold nothing.
+- A failed write whose trace cannot be read withholds every scope in the pass.
 
-The daemon reports a Pipeline V2 mode derived from these controls:
+An `incremental-content` pass must stage exactly one `memory_head_commit` and fails if the agent ends without one. A commit over the 1000-token head budget is rejected when staged and does not count, so the agent can shorten it and commit again. A pass with nothing to publish resubmits the current entries, or an empty entry set while the head is still empty. The database owner applies the staged head in the same transaction as pass completion and watermark updates. If validation or any finalization write fails, the head, pass completion, and watermark roll back together. `MEMORY.md` is a projection: a publication failure leaves a durable pending publication for a later read to recover and does not fail the committed pass. A hygiene-only pass must not hide unprocessed content from a later content pass.
 
-| Control | Current meaning |
-| --- | --- |
-| `enabled` | Enables Pipeline V2 runtime processing. |
-| `paused` | Prevents the normal pipeline runtime from starting; retention can still run as a standalone safeguard. Live transcript capture and the canonical-history recovery it requires continue so pausing derivation does not discard evidence. |
-| `mutationsFrozen` | Prevents mutation-producing pipeline workers, including Dreaming, from starting. |
-| `shadowMode` | Causes the daemon to report `shadow` pipeline status and keeps checkpoint extraction available when the main pipeline switch is off. It does not restore the old extraction worker or its simulated decision pass. |
-| `autonomous.enabled` | Enables the scheduled maintenance interval. |
-| `autonomous.frozen` | Prevents the scheduled maintenance interval while leaving on-demand inspection available. |
-| `autonomous.maintenanceMode` | Selects whether maintenance recommendations are observed or executed. |
+The retained synthesis worker does not author or publish `MEMORY.md`; Dreaming's content pass does.
 
-Fresh installs enable background Dreaming by default and ask about it during provider/model onboarding. If no provider is connected, it remains enabled but waits: the scheduler reports `blocked` with `reason: "inference_unavailable"`, runs no passes, rechecks every 30 seconds, and resumes on its own once the Dreaming route resolves. An explicit `memory.pipelineV2.enabled: false` turns Dreaming off as well. Users can opt out in onboarding. This enables the Pipeline V2 runtime, knowledge graph, autonomous maintenance, update/delete operations, and executable maintenance mode. Rehearsal boosting and reranking also remain enabled by default. `signet setup --enable-dreaming` applies the Dreaming settings to an existing workspace while preserving unrelated configuration. Retired provider-routing and synthesis settings are not written to new configs; migrations remove retired fields from older configs when they can be migrated safely before strict loading.
+Dreaming has four pass modes: `incremental`, `compact`, `incremental-content`, and `incremental-hygiene`. These are pass modes, not the retired per-fact `ADD`/`UPDATE`/`DELETE` decision modes.
 
-`autonomous.allowUpdateDelete` is not the old extraction decision gate. The
-retired extraction, write-gate, and legacy provider-routing configuration keys
-are rejected as retired; inference provider selection belongs to the canonical
-inference workload configuration.
+## When Dreaming runs
 
-The default pipeline workers are deliberately divided by responsibility:
+Scheduled Dreaming passes run only while Dreaming and Pipeline V2 are enabled, the pipeline is not paused, and `mutationsFrozen` is off. A manual trigger does not need `dreaming.enabled`, but it still needs the pipeline running, mutations unfrozen, and inference available. The daemon checks this live before each pass. `mutationsFrozen` also keeps the prospective-hint worker from starting. It does not stop the other pipeline workers or every evidence, index, or retention write.
 
-- Document ingest turns source documents into indexed chunks.
-- Retention removes expired rows while preserving referential safety.
-- Maintenance diagnoses queue, index, storage, and graph health and can run bounded repair actions.
-- Synthesis maintains session-derived projection artifacts.
-- Prospective indexing generates search hints.
-- Dreaming is the automatic semantic writer.
+Fresh installs enable Dreaming by default. If no inference provider is connected, the scheduler reports `blocked` with `reason: "inference_unavailable"`, runs no passes, rechecks every 30 seconds, and resumes once the Dreaming route resolves. `signet setup --enable-dreaming` turns Dreaming on for an existing workspace.
 
-See [Workers and maintenance](/pipeline/workers-maintenance/) for the
-non-semantic workers and their repair behavior.
+Retired extraction, write-gate, and legacy provider-routing keys are rejected when the config loads. See [Pipeline configuration](/configuration/pipeline/) for supported controls and [Inference and routing](/configuration/inference-routing/) for model selection.
 
 ## Explicit ontology extraction
 
-The daemon also exposes an explicit operator-facing path at
-`POST /api/ontology/extract`. This is separate from the scheduled Dreaming
-worker.
+`POST /api/ontology/extract` is an explicit operator path, separate from scheduled Dreaming. It reads selected episodic material and can use an inference provider to propose ontology candidates: entities, claim values, links, actions and policies, assertions, and questions.
 
-The endpoint reads selected episodic material and can use an inference provider
-to propose ontology candidates such as:
-
-- entities
-- claim values
-- links
-- actions and policies
-- assertions
-- questions
-
-The default behavior is a dry run. `write_proposals` saves pending proposals
-that a person must apply explicitly. Assertions remain previews:
-`write_assertions: true` is rejected. The route reads only material the caller
-can read, including before a provider call, and retains citations and inherited
-labels on proposals and applied claims. Dreaming remains the only automatic
-author of semantic claims; this is not the retired per-memory fact extractor.
+It is a dry run by default. `write_proposals` saves pending proposals that a person must apply explicitly; extraction never applies claims. Assertions stay previews: `write_assertions: true` is rejected. The route reads only material the caller can read, including before a provider call, and keeps citations and inherited labels on proposals and applied claims. The provider is instructed not to write memory or invent unsupported facts. Dreaming remains the only automatic author of semantic claims; this is not the retired per-memory fact extractor. See [`POST /api/ontology/extract`](/api/knowledge-ontology/#post-apiontologyextract).
 
 ## Content normalization and deduplication
 
-All memory content passes through `normalizeAndHashContent` before storage or
-hashing. The result has three useful text values and a hash basis.
+The remember path, document ingest, and other ingestion paths run content through `normalizeAndHashContent` before storage or hashing. It produces:
 
-`storageContent` normalizes CRLF line endings and trims the outer whitespace.
-It preserves internal whitespace and newlines. This is the content stored in the
-memory row, with original casing preserved.
-
-`normalizedContent` lowercases `storageContent`, collapses whitespace to single
-spaces, removes trailing punctuation from `[.,!?;:]+`, and trims the result.
-This is the normal form used for matching and hashing when it is non-empty.
-
-`contentHash` is the SHA-256 digest of `normalizedContent`, or of lowercased
-`storageContent` when the normalized value is empty. The resulting 64-character
-hex digest is used for exact-content deduplication and embedding-key lookup.
-
-## Inline entity linking
-
-Before asynchronous workers run, the remember path performs a fast,
-synchronous mention-linking pass. This is a mechanical helper, not a semantic
-author.
-
-The linker scans content for candidate proper nouns and attaches mentions only
-to entities that already exist in the same `agent_id` scope. It can create
-`memory_entity_mentions` rows so a new memory is discoverable from an existing
-entity page, but it does not create entities, aspects, attributes, or
-dependencies.
-
-Structured graph writes come from an explicit `structured` remember payload,
-user or agent actions, reviewed repair and normalization passes, or Dreaming's
-audited ontology operations. The inline linker makes the default write path
-cheap and predictable without allowing incidental capitalization to invent graph
-structure.
-
-Because the linker runs inside the memory write transaction, it must remain
-fast and deterministic. It performs no network calls, LLM inference, or
-blocking provider work.
+- `storageContent`: line endings normalized to `\n` and outer whitespace trimmed. Internal whitespace, newlines, and casing are preserved. This is the stored content.
+- `normalizedContent`: `storageContent` lowercased, whitespace collapsed to single spaces, trailing `[.,!?;:]+` removed, and trimmed. Used for matching and hashing when non-empty.
+- `contentHash`: the SHA-256 hex digest of `normalizedContent`, or of lowercased `storageContent` when the normalized value is empty. Used for exact-content deduplication and embedding lookup.
 
 ## Source truth and semantic truth
 
 The source record and the semantic graph serve different purposes:
 
-- Source evidence is retained for provenance and recovery.
-- Semantic claims and links are the current operational view derived from that evidence.
+- Source evidence is kept for provenance and recovery.
+- Semantic claims and links are the current view derived from that evidence.
 - Dreaming may revise semantic state as new evidence arrives.
-- A semantic revision does not rewrite the evidence that led to an earlier state.
-- Agent scope and visibility are enforced on both reads and writes.
+- A semantic revision does not rewrite the evidence behind an earlier state.
+- Dreaming's evidence reads and ontology writes stay inside the agent scopes of the pass.
 
-This separation is what makes the graph repairable. When a source is removed or
-new evidence contradicts a claim, the system can review derived state without
-pretending that the original source never existed.
+This separation makes the graph repairable. When a source is removed or new evidence contradicts a claim, Signet can review derived state without pretending the original source never existed.
 
-For the broader graph model, see [Knowledge architecture](/knowledge-architecture/)
-and [Knowledge graph persistence](/knowledge-graph/). For recall's evidence
-and authorization boundary, see [Knowledge and search](/pipeline/knowledge-search/).
+For the graph model, see [Knowledge architecture](/knowledge-architecture/) and [Knowledge graph persistence](/knowledge-graph/). For recall's authorization boundary, see [Memory and recall](/memory/).
 
 ## Retired concepts
 
-The following names may still appear in historical migrations, logs, tests, or
-old configuration examples, but they do not describe the current semantic write
-path:
+These names may still appear in historical migrations, logs, tests, or old configuration examples. They do not describe the current semantic write path:
 
 - per-memory `extract` jobs
 - the extraction fact/entity JSON contract
@@ -343,7 +164,7 @@ path:
 - `applyPhaseCWrites`
 - the old `memory_history` decision record for every extracted fact
 - background structural classification and dependency writers
+- inline entity linking on remember
 - `memory.pipelineV2.writeGate` and legacy extraction provider routing
 
-When diagnosing current behavior, start with the Dreaming pass, its scoped
-capabilities, the ontology operation contract, and the daemon's audit records.
+When diagnosing current behavior, start with the Dreaming pass, its scoped capabilities, the ontology operation contract, and the daemon's audit records.

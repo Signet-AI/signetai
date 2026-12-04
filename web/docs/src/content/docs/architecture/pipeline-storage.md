@@ -94,14 +94,16 @@ semantic stages:
 The config loader rejects legacy extraction provider/model/command settings and
 old write-gate or durability settings rather than silently selecting a fallback.
 
-### Remember-time entity linking
+### Remember does not write the graph
 
-The normal remember path may extract candidate proper nouns and attach the new
-memory to entities that already exist for the same `agent_id`. This writes
-`memory_entity_mentions` rows only. It does not create entities, aspects,
-attributes, or dependency edges from raw text. Semantic graph authorship belongs
-to structured writes, explicit user or agent operations, Dreaming, and reviewed
-repair passes.
+The normal remember path saves an episodic row and does not link entities or
+write graph rows. A `structured` payload's entity and aspect suggestions are
+kept as evidence metadata on the row for Dreaming to read; its hints of 5 to
+300 characters are written as retrieval hints on a best-effort basis, so a
+failed hint write does not fail the remember. A deduplicated remember stores
+neither. Mechanical mention-linking into `memory_entity_mentions`
+runs only on explicit repair paths. Semantic graph authorship belongs to
+explicit ontology operations, Dreaming, and reviewed repair passes.
 
 ### Prospective hints
 
@@ -138,17 +140,18 @@ create duplicate session, record, or turn IDs. Source removal purges imported
 evidence and consumption/review rows but retains bounded audit tombstones;
 derived ontology is marked unsupported/stale for normal Dreaming review.
 
-The memory recall endpoint supports `expand: true`. When requested, session
-keys associated with recalled results are batch-looked up in
-`session_transcripts`, and bounded transcript content is joined into the
-response. This preserves context that may not have become a separate memory
-row without creating a second hidden recall path.
+The legacy `expand` recall parameter is still accepted but does not attach
+whole transcripts to recalled memories. Ordinary recall can return bounded
+transcript excerpts as separate results; read a session's
+conversation through `GET /api/sessions/:key/transcript`.
 
-Canonical Markdown artifacts under `$SIGNET_WORKSPACE/transcripts/` remain the
-lineage surface for transcript, summary, and compaction history. `MEMORY.md` is
-a rebuildable projection over durable memory rows, temporal state, and the
-canonical artifact ledger. Retained content enters prompt-facing projections
-with detected credentials replaced by `[redacted credential]`.
+Normal capture writes canonical JSONL and the scoped transcript index, not
+Markdown transcript copies. Markdown transcript, summary, and compaction
+artifacts from earlier versions remain readable for provenance, and the
+`compaction-complete` hook can still write a compaction artifact. `MEMORY.md`
+is a credential-redacted projection of the head that a Dreaming content pass
+curates and commits; it is not rendered from memory rows or the artifact
+ledger.
 
 ## Job queue
 
@@ -232,9 +235,10 @@ The graph-related storage includes:
 - ontology proposal, provenance, attention, contradiction, and Dreaming pass
   tables that record how graph state was inspected or changed.
 
-Semantic graph writes do not come from an unconstrained LLM extraction trigger.
-Structured remember payloads, explicit mutations, Dreaming's audited apply seam,
-and reviewed repair paths are the writers. Retention removes orphaned mention
+Semantic graph writes do not come from an unconstrained LLM extraction trigger
+or from remember. Explicit ontology operations, Dreaming's audited apply seam,
+and reviewed repair paths are the writers; a structured remember payload is
+retained as evidence, not applied. Retention removes orphaned mention
 and graph rows when a tombstoned memory is permanently purged. It also compacts
 `entity_dependency_history` in bounded, resumable batches through the DB owner,
 removing only trigger-written delete/create pairs that rebuilt a dependency
