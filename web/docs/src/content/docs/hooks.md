@@ -42,7 +42,7 @@ Compaction complete takes its project from the stored transcript, then from `pro
 
 ### Session end
 
-Session end marks a real boundary. Only these `reason` values count: `clear`, `session.deleted`, `session_branch`, `session_fork`, `session_shutdown`, `session_switch`, and `stale-session-sweep`. A request with one of them queues canonical transcript capture and completes the session's transcript row. Any other request, including OpenCode's `session.idle`, is treated as the end of a turn: it does no transcript capture and returns `{ "memoriesSaved": 0, "queued": false }`. See [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end).
+Session end marks a real boundary. Only these `reason` values count: `clear`, `session.deleted`, `session_branch`, `session_fork`, `session_shutdown`, `session_switch`, and `stale-session-sweep`. `clear` resets the session's startup dedupe, recall epoch, and continuity state, then returns without capturing the transcript. Each of the other reasons queues canonical transcript capture and completes the session's transcript row. Any other request, including OpenCode's `session.idle`, is treated as the end of a turn: it does no transcript capture and returns `{ "memoriesSaved": 0, "queued": false }`. See [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end).
 
 Session end does not write a session summary. The daemon also finalizes abandoned sessions itself, at most 10 per 15-minute sweep, using the `stale-session-sweep` reason.
 
@@ -58,7 +58,7 @@ Prompt submit adds `clockContext`, the current time in the daemon's time zone. I
 
 `hooks.sessionStart.maxInjectTokens` bounds the startup payload before it is framed. Cross-agent notifications and board notices are appended after that, so the final `inject` can exceed the setting ([#2348](https://github.com/Signet-AI/signetai/issues/2348)). Continuity budgets are estimated from UTF-8 byte counts, not a model tokenizer.
 
-Signet removes its own context blocks, including the envelope, from canonical transcripts. Injected context is never stored as evidence.
+Signet strips its fenced memory context, including the envelope, from canonical transcripts. Text outside the fence is not stripped: notifications appended after the envelope ([#2348](https://github.com/Signet-AI/signetai/issues/2348)) and a wake message that a harness delivers as a user turn can appear in the stored transcript.
 
 ## Why automatic recall is narrow
 
@@ -74,7 +74,7 @@ An empty `inject` means Signet chose not to add context. It does not mean no evi
 
 Two separate mechanisms stop Signet from repeating itself.
 
-Startup dedupe is in memory. If session start runs again for the same agent, harness, project (or `cwd`), and session key, Signet returns a minimal response with the stable prefix and no memories instead of rebuilding startup context. A clear, a compaction, or a daemon restart resets it.
+Startup dedupe is in memory. If session start runs again for the same agent, harness, project (or `cwd`), and session key, Signet returns a minimal response with the stable prefix and no memories instead of rebuilding startup context. A clear or a daemon restart resets it. A compaction resets the entry for the project (or `cwd`) the compaction request resolves to, so it clears the earlier start's entry only when both resolve to the same project.
 
 The recall ledger is durable. It records which memories each session has received in the current context epoch. Its key is the agent plus the session key and harness. Project and `cwd` do not change it. Session start, prompt submit, `/api/hooks/recall`, and explicit recall with a session key all share it. A clear or a compaction starts a new epoch. Prompt submit injects a memory only after its delivery is recorded in the ledger, so a request with no session key gets no automatic recall.
 
@@ -92,7 +92,7 @@ Lifecycle hooks do not extract memories from transcripts. Dreaming does that wor
 
 Agent sessions can send each other messages. Messages are stored durably and stay unread for a recipient until that agent acknowledges them or the seven-day retention window passes. Acknowledgement is per agent, so one agent acknowledging a broadcast does not hide it from others.
 
-Session start and prompt submit append unread messages to their response, up to five per hook, with each message cut to 1,800 characters. A harness can also check for messages at other points, such as before a tool call, through [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications). That endpoint does no recall and no transcript work. It accepts `SessionStart` and `UserPromptSubmit` for every harness, plus each harness's own hook names listed in the [harness table](#harness-capabilities).
+Session start and prompt submit append unread messages to their response, up to five per hook, with each message cut to its first 1,800 characters plus an ellipsis. A harness can also check for messages at other points, such as before a tool call, through [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications). That endpoint does no recall and no transcript work. It accepts `SessionStart` and `UserPromptSubmit` for every harness, plus each harness's own hook names listed in the [harness table](#harness-capabilities).
 
 Delivery is not acknowledgement. An agent must call `agent_message_ack` (or [the ack endpoint](/api/sessions-hooks/#post-apicross-agentmessagesmessageidack)) after it handles a message, or later hooks deliver it again. Peer messages are labeled as untrusted coordination data, not instructions.
 
@@ -129,7 +129,7 @@ Connectors that write hook commands or MCP entries (Claude Code, Codex, Gemini, 
 2. The Signet launcher already registered in that harness's hooks or MCP entry.
 3. Package and runtime discovery.
 
-Keeping an existing launcher means a container-based install does not overwrite a working host path. Sync replaces an existing launcher only when its path is missing and the path's first two directories exist, which shows it is checking the same filesystem. Otherwise it keeps the launcher and warns. Sync keeps other tools' hooks and MCP servers.
+Keeping an existing launcher means a container-based install does not overwrite a working host path. Sync replaces an existing launcher only when its path is missing and the path's first two directories exist, which shows it is checking the same filesystem. Otherwise it keeps the launcher: silently when the launcher is present, with a warning when its path cannot be verified. Sync keeps other tools' hooks and MCP servers.
 
 To set a host path explicitly:
 

@@ -18,7 +18,9 @@ Signet keeps two layers apart.
 
 Evidence records what was said or seen:
 
-- `memories`, whose content does not change after they are saved;
+- `memories`, where episodic evidence content does not change after it is saved
+  (the table also holds derived rows, such as aggregate recall results, with
+  their own update rules);
 - session transcripts and summaries;
 - source artifacts from connected knowledge bases;
 - epistemic assertions, which record who said or believed something.

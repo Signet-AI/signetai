@@ -89,12 +89,15 @@ as delivered.
 
 A repeated start for the same agent, harness, project (or `cwd`), and session
 key returns a minimal response with the stable prefix and no memories. This
-in-memory dedupe is cleared by a clear, a compaction, or a daemon restart.
+in-memory dedupe is cleared by a clear or a daemon restart. A compaction clears
+the entry for the project (or `cwd`) it resolves, which matches the earlier
+start only when both resolve to the same project.
 
 When the session has unread cross-agent messages or board notices, the
 response adds a `notifications` block (see
 [`POST /api/hooks/notifications`](#post-apihooksnotifications)) and appends its
-text to `inject` and `dynamicContext` after the context envelope, then
+text after the context envelope in `inject` and after the existing text in
+`dynamicContext`, then
 recomputes `contextHash`. `hooks.sessionStart.maxInjectTokens` is applied
 before this step, so the final `inject` can exceed it
 ([#2348](https://github.com/Signet-AI/signetai/issues/2348)). Prompt-submit responses carry the same block.
@@ -238,7 +241,8 @@ With no unread messages: `{ "inject": "" }`. A bypassed session returns
 ```
 
 Items include direct messages and broadcasts, oldest first, at most 5 per
-call. `content` is cut at 1,800 characters with `contentTruncated: true`.
+call. Longer `content` is cut to its first 1,800 characters plus an ellipsis,
+with `contentTruncated: true`.
 Delivery does not acknowledge a message; it is returned again until the
 recipient calls
 [the ack endpoint](#post-apicross-agentmessagesmessageidack). This endpoint
@@ -327,6 +331,9 @@ across daemon restarts. A request without a recognized reason, including
 OpenCode's `session.idle`, emits `session.turn` telemetry, schedules deferred
 session bookkeeping, and returns `{ "memoriesSaved": 0, "queued": false }`
 without capturing the supplied `transcript` or `transcriptPath`.
+`clear` resets the session's startup dedupe, recall epoch, and continuity state
+and returns `{ "memoriesSaved": 0 }` without capturing the transcript; the
+capture behavior below applies to the other recognized reasons.
 `lastAssistantMessage` is an optional string (other types return `400`). The
 daemon appends it to the live transcript only when the request has neither
 `transcriptPath` nor `transcript`, as with Muse Code. `signet hook session-end`
@@ -524,8 +531,9 @@ summary sent before transcript persistence with only `cwd` is saved without a
 project ([#2346](https://github.com/Signet-AI/signetai/issues/2346)). Send `project` when compaction can precede
 transcript persistence.
 
-A successful call also clears the session-start dedupe entry, so the next
-session start rebuilds context.
+A successful call also clears the session-start dedupe entry for the project
+(or `cwd`) the request resolves to. The next session start rebuilds context when
+it resolves to the same project.
 
 **Response**
 
@@ -615,7 +623,9 @@ The projection is deterministic:
 - temporal context comes from `session_summaries` DAG artifacts
 - `prompt` holds the rendered markdown; the field name is kept for backward
   compatibility and its content is not a model prompt
-- `fileCount` is the number of source items rendered
+- `fileCount` sums the selected memories, thread heads, ledger entries, and
+  loaded temporal nodes; temporal nodes trimmed from the index to fit its budget
+  are still counted
 - `indexBlock` contains the exact `## Temporal Index` block already included in
   `prompt`
 
@@ -1286,8 +1296,9 @@ call it in a loop.
 ```
 
 `harness` and `sessionKey` are required. `waitMs` defaults to and is capped at
-25,000; a negative or non-numeric value returns `400`. Optional `project` and
-`context` update the session's presence, as in
+25,000; a negative or non-numeric value returns `400`. Optional `context`
+updates the session's presence; `project` is used only when the wake request
+creates the presence record. See
 [`POST /api/cross-agent/presence`](#post-apicross-agentpresence).
 
 The daemon claims local, non-broadcast, unexpired, unacknowledged messages

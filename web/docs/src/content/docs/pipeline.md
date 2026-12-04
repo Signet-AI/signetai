@@ -11,7 +11,7 @@ Every memory, transcript, document, and imported source is stored as agent-scope
 
 Dreaming is the only automatic semantic writer. It selects evidence, reasons over it with scoped daemon capabilities, and submits audited ontology operations. See [Dreaming and semantic writes](/pipeline/extraction-decisions/).
 
-The legacy extraction, decision, structural-classification, and dependency-synthesis workers are retired. At startup the daemon marks unfinished historical `extract` jobs `dead` instead of leasing them. The router's `memory_extraction` workload name remains because Dreaming uses it for inference. It does not enable a retired worker.
+The legacy extraction, decision, structural-classification, and dependency-synthesis workers are retired. When the pipeline starts unpaused, the daemon marks unfinished historical `extract` jobs `dead` instead of leasing them. The router's `memory_extraction` workload name remains because Dreaming uses it for inference. It does not enable a retired worker.
 
 ## Non-semantic workers
 
@@ -29,7 +29,7 @@ See [Workers and maintenance](/pipeline/workers-maintenance/) for startup and re
 
 Dreaming owns the `MEMORY.md` head. A content pass reads the current head and stages a replacement of at most 1000 tokens. The daemon commits it in the same transaction that finalizes the pass, then writes the file as a credential-redacted projection of that head. The daemon does not overwrite a `MEMORY.md` that it did not generate.
 
-`POST /api/synthesis/trigger` runs the retained synthesis worker, which renders a projection and skips `MEMORY.md` publication. It does not request a Dreaming pass. ([#2349](https://github.com/Signet-AI/signetai/issues/2349))
+`POST /api/synthesis/trigger` runs the retained synthesis worker, which renders a projection and skips `MEMORY.md` publication. It does not request a Dreaming pass ([#2349](https://github.com/Signet-AI/signetai/issues/2349)).
 
 ## Runtime and concurrency
 
@@ -39,7 +39,7 @@ Admission is bounded:
 
 - Document ingestion allows two in-flight jobs across the daemon.
 - LLM calls share one semaphore. The limit defaults to 2 and is clamped to 1–256. Set it with `worker.maxLlmConcurrency`; a valid positive `SIGNET_MAX_LLM_CONCURRENCY` overrides it.
-- When `agent.yaml` has no `memory.pipelineV2` block, `SIGNET_MAX_LLM_CONCURRENCY` is ignored and the limit stays at 2. ([#2354](https://github.com/Signet-AI/signetai/issues/2354))
+- When `agent.yaml` has no `memory.pipelineV2` block, `SIGNET_MAX_LLM_CONCURRENCY` is ignored and the limit stays at 2 ([#2354](https://github.com/Signet-AI/signetai/issues/2354)).
 - Other workers use single-flight or bounded lifecycle handles. Queued work is observable, cancellable, and subject to its operation deadline.
 
 A few components run as separate, killable processes on purpose:
@@ -55,9 +55,9 @@ These are state-ownership or failure-isolation boundaries, not a general pattern
 
 Agent transcript imports are evidence ingestion, not a semantic stage. The import worker reads streamed `signet-export` v1 JSONL, processes one job and one file at a time, and commits completed transcripts in bounded batches. It keeps roles, exact whitespace, projects, historical timestamps, and source provenance. Imported transcripts always land in the selected agent scope; agent IDs embedded in the export do not choose the target.
 
-Each nonblank line is `pending` until it ends as `imported`, `duplicate`, or `rejected`. Evidence, line outcomes, and byte checkpoints commit together, so a restart resumes from the last checkpoint. Replaying the same export reports duplicates instead of creating new evidence.
+A malformed, oversized, or invalid line is `rejected` when the file is scanned. Every other nonblank line is `pending` until it ends as `imported`, `duplicate`, or `rejected`. Evidence, line outcomes, and byte checkpoints commit together, so a restart resumes from the last checkpoint. Replaying the same export reports duplicates instead of creating new evidence.
 
-After the worker finishes a file, it records an imported-source attention item for Dreaming. Dreaming's normal delivery and review path decides the remaining work. The item is written once per finished file, not after each committed batch, so an import interrupted mid-file can commit evidence without it. ([#2353](https://github.com/Signet-AI/signetai/issues/2353))
+After the worker finishes a file, it records an imported-source attention item for Dreaming. Dreaming's normal delivery and review path decides the remaining work. The item is written once per finished file, not after each committed batch, so an import interrupted mid-file can commit evidence without it ([#2353](https://github.com/Signet-AI/signetai/issues/2353)).
 
 Removing an imported source purges its import state and keeps bounded audit tombstones. A conversation that another imported source also references moves to that source instead of being deleted; otherwise its transcript is removed. Knowledge derived from the removed source goes through Dreaming's unsupported/stale review.
 

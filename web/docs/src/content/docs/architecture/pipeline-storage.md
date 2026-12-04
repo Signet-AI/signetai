@@ -138,8 +138,9 @@ create duplicate session, record, or turn IDs. Source removal purges imported
 evidence and consumption/review rows but retains bounded audit tombstones;
 derived ontology is marked unsupported/stale for normal Dreaming review.
 
-Recall returns memories only. The legacy `expand` recall parameter is still
-accepted but does not join transcript content into results; read a session's
+The legacy `expand` recall parameter is still accepted but does not attach
+whole transcripts to recalled memories. Ordinary recall can return bounded
+transcript excerpts as separate results; read a session's
 conversation through `GET /api/sessions/:key/transcript`.
 
 Normal capture writes canonical JSONL and the scoped transcript index, not

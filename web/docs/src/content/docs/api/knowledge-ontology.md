@@ -196,7 +196,8 @@ MCP exposes the same report as `knowledge_hygiene_report`.
 
 ## Entities, stats, and expansion
 
-These routes take the same optional `agent_id` as the navigation routes.
+The entity and stats routes take the same optional `agent_id` as the navigation
+routes. The expansion routes resolve the agent as described under each one.
 
 ### GET /api/knowledge/entities
 
@@ -259,13 +260,6 @@ aspect-weight statistics.
 List rows from `entity_communities` for the agent, largest first, with `id`,
 `name`, `cohesion`, `member_count`, and timestamps. The response is
 `{ "items": [...], "count": n }`.
-
-### GET /api/knowledge/traversal/status
-
-Return the most recent traversal snapshot recorded by session start or recall:
-phase, time, focal source, focal entity names and count, traversed entity
-count, memory and constraint counts, and whether it timed out. `status` is
-`null` before any traversal has run.
 
 ### POST /api/knowledge/expand
 
