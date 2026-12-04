@@ -694,6 +694,13 @@ export async function createInvite(p: Principal, input: unknown, origin: string)
 	for (const group of data.groupIds)
 		if (!(await organizationQuery(statement("SELECT id FROM groups WHERE id = ?", [group], "get"))))
 			throw new IdentityError(400, "unknown_group");
+	if (
+		data.email &&
+		(await organizationQuery(
+			statement("SELECT 1 AS taken FROM users WHERE lower(email)=lower(?)", [data.email], "get"),
+		))
+	)
+		throw new IdentityError(409, "email_in_use", "An account already uses that email address");
 	const org = await readOrganization();
 	const prepared = await inviteEmailStatements({
 		inviteId,
@@ -806,19 +813,23 @@ export async function acceptInvite(input: unknown) {
 				),
 				requireChanges: true,
 			},
-			statement(
-				"INSERT INTO users (id,username,email,display_name,role,password_hash,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
-				[
-					userId,
-					data.username,
-					invite.email,
-					data.displayName,
-					invite.role,
-					await passwordHash(data.password),
-					now,
-					now,
-				],
-			),
+			{
+				...statement(
+					"INSERT INTO users (id,username,email,display_name,role,password_hash,created_at,updated_at) SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM users WHERE lower(email)=lower(?))",
+					[
+						userId,
+						data.username,
+						invite.email,
+						data.displayName,
+						invite.role,
+						await passwordHash(data.password),
+						now,
+						now,
+						invite.email,
+					],
+				),
+				requireChanges: true,
+			},
 			...(org.agent_model === "personal" ? personalAgentStatements(userId, agentId, data.displayName) : []),
 			...groups.map((g) =>
 				statement("INSERT INTO group_members (group_id,user_id,role,created_at) VALUES (?,?,'member',?)", [

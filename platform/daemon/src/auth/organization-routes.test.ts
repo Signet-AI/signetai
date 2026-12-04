@@ -8,7 +8,7 @@ import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
 import { registerOrganizationRoutes } from "../http/routes/organization-routes";
 import { parseAuthConfig } from "./config";
 import { createIdentityMiddleware } from "./identity-middleware";
-import { ensureSetupToken, organizationQuery, statement } from "./organization-store";
+import { ensureSetupToken, organizationQuery, organizationWrite, statement } from "./organization-store";
 import { generateSecret } from "./tokens";
 import { PERMISSIONS, type Permission } from "./types";
 import { WriteProject } from "../memory/write-project";
@@ -929,6 +929,55 @@ describe("organization HTTP flows", () => {
 		expect(
 			(await call("/api/auth/login", "POST", { username: "Bea.Smith", password: "twelve-chars" }, "")).status,
 		).toBe(200);
+	});
+	test("an invitation to an email that already has an account is refused, and a later collision answers like a used invite", async () => {
+		await claim();
+		await organizationWrite([statement("UPDATE users SET email=? WHERE username='admin'", ["admin@acme.test"])]);
+		const create = (email: string) => call("/api/org/invites", "POST", { role: "member", groupIds: [], email });
+		for (const email of ["admin@acme.test", "Admin@ACME.test"]) {
+			const refused = await create(email);
+			expect(refused.status, email).toBe(409);
+			expect(await refused.json(), email).toEqual({
+				error: "An account already uses that email address",
+				reason: "email_in_use",
+			});
+		}
+		expect(
+			await organizationQuery(statement("SELECT count(*) AS n FROM user_invites WHERE email IS NOT NULL", [], "get")),
+		).toEqual({ n: 0 });
+		const accept = (inviteUrl: string, username: string) =>
+			call(
+				"/api/auth/invites/accept",
+				"POST",
+				{
+					token: new URL(inviteUrl).pathname.split("/").pop(),
+					username,
+					displayName: username,
+					password: "twelve-chars",
+				},
+				"",
+			);
+		const used = (await (await create("used@acme.test")).json()).inviteUrl;
+		expect((await accept(used, "used")).status).toBe(200);
+		const usedAnswer = await accept(used, "used2");
+		expect(usedAnswer.status).toBe(404);
+		const usedBody = await usedAnswer.text();
+		for (const [invited, taken] of [
+			["dana@acme.test", "dana@acme.test"],
+			["erin@acme.test", "ERIN@acme.test"],
+		] as const) {
+			const created = await create(invited);
+			expect(created.status, invited).toBe(201);
+			const { inviteUrl } = await created.json();
+			await organizationWrite([statement("UPDATE users SET email=? WHERE username='admin'", [taken])]);
+			const raced = await accept(inviteUrl, invited.split("@")[0] ?? "x");
+			expect(raced.status, invited).toBe(404);
+			expect(await raced.text(), invited).toBe(usedBody);
+		}
+		expect(await organizationQuery(statement("SELECT username FROM users ORDER BY username", [], "all"))).toEqual([
+			{ username: "admin" },
+			{ username: "used" },
+		]);
 	});
 	test("a password change ends every other session and refresh token but keeps API keys", async () => {
 		await claim();

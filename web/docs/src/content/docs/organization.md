@@ -113,7 +113,7 @@ An administrator creates an invitation with `POST /api/org/invites`, choosing a 
 
 Clients inspect an invitation with `POST /api/auth/invites/lookup` and a JSON `{ token }` body. Do not put the token in an API path.
 
-Password accounts accept through `POST /api/auth/invites/accept`. If two people accept the same invitation at once, through either link, one account is created and the others get the same `404` as a used invitation. A username someone already has is refused with `409 username_taken`; the invitation stays usable, and the dashboard asks for another username on the form. An SSO-required organization sends invitees to its SSO flow instead. The invitation's email, when specified, must match the verified SSO identity.
+Password accounts accept through `POST /api/auth/invites/accept`. If two people accept the same invitation at once, through either link, one account is created and the others get the same `404` as a used invitation. A username someone already has is refused with `409 username_taken`; the invitation stays usable, and the dashboard asks for another username on the form. An invitation can't be created for an email address that already belongs to an account (`409 email_in_use`). If the address comes to belong to an account after the invitation was created, accepting it gets the same `404` as a used invitation; create a new invitation without that address. An SSO-required organization sends invitees to its SSO flow instead. The invitation's email, when specified, must match the verified SSO identity.
 
 ## Email
 
