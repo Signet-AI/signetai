@@ -512,8 +512,13 @@ describe("organization email outbox", () => {
 					.token_hash;
 			const queuedHash = await hash();
 			const controller = new AbortController();
+			const connectedBefore = stalled.connections;
 			const running = drain({ sendDeadlineMs: 60_000, signal: controller.signal });
-			for (let waited = 0; waited < 100 && stalled.connections === 0; waited++)
+			for (
+				let waited = 0;
+				waited < 1_000 && (stalled.connections === connectedBefore || (await hash()) === queuedHash);
+				waited++
+			)
 				await new Promise((resolve) => setTimeout(resolve, 20));
 			controller.abort();
 			await running;
@@ -535,7 +540,7 @@ describe("organization email outbox", () => {
 		} finally {
 			await stalled.close();
 		}
-	});
+	}, 30_000);
 
 	test("a run stops at its deadline, aborting the send in flight and releasing what it claimed", async () => {
 		smtp = await startFakeSmtp({ silent: true });
