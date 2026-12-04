@@ -62,6 +62,9 @@ const SECRET_DEADLINE_MS = 10_000;
 export const RESET_TOKEN_TTL_MS = 30 * 60_000;
 const INVITE_TTL_MS = 7 * 86400_000;
 const RESET_QUEUE_LIMIT = 64;
+const RESET_LIVE_LINKS = 3;
+const RESET_ADDRESS_WINDOW_MS = 60 * 60_000;
+const RESET_CLIENT_WINDOW_MS = 15 * 60_000;
 const LINK_STILL_OPEN_SQL =
 	"(CASE email_outbox.kind WHEN 'invite' THEN EXISTS (SELECT 1 FROM user_invites WHERE user_invites.id=email_outbox.ref_id AND user_invites.used_at IS NULL AND user_invites.expires_at>?) ELSE EXISTS (SELECT 1 FROM password_reset_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=email_outbox.ref_id AND t.used_at IS NULL AND t.expires_at>? AND u.status='active' AND u.password_hash IS NOT NULL) AND EXISTS (SELECT 1 FROM organization o JOIN email_settings s ON s.id=1 WHERE o.id=1 AND o.claimed_at IS NOT NULL AND o.password_login=1 AND o.require_sso=0 AND s.password_reset=1) END)";
 
@@ -730,8 +733,8 @@ const lifecycle: {
 	lastPrune: 0,
 	baseUrl: null,
 	resetRunning: null,
-	addressLimiter: new AuthRateLimiter(15 * 60_000, 3),
-	clientLimiter: new AuthRateLimiter(15 * 60_000, 10),
+	addressLimiter: new AuthRateLimiter(RESET_ADDRESS_WINDOW_MS, RESET_LIVE_LINKS),
+	clientLimiter: new AuthRateLimiter(RESET_CLIENT_WINDOW_MS, 10),
 };
 
 function runOutbox(): void {
@@ -767,8 +770,8 @@ export function kickEmailOutbox(): void {
 export function startEmailRuntime(baseUrl: string): void {
 	lifecycle.baseUrl = baseUrl;
 	if (lifecycle.timer) return;
-	lifecycle.addressLimiter = new AuthRateLimiter(15 * 60_000, 3);
-	lifecycle.clientLimiter = new AuthRateLimiter(15 * 60_000, 10);
+	lifecycle.addressLimiter = new AuthRateLimiter(RESET_ADDRESS_WINDOW_MS, RESET_LIVE_LINKS);
+	lifecycle.clientLimiter = new AuthRateLimiter(RESET_CLIENT_WINDOW_MS, 10);
 	lifecycle.timer = setInterval(runOutbox, OUTBOX_INTERVAL_MS);
 	lifecycle.timer.unref?.();
 	kickEmailOutbox();
@@ -843,6 +846,17 @@ export async function settleResetRequests(): Promise<void> {
 	while (lifecycle.resetRunning) await lifecycle.resetRunning;
 }
 
+function retireOldestResetStatements(userId: string, now: string): DbOwnerStatement[] {
+	const surplus = `SELECT id FROM password_reset_tokens WHERE user_id=? AND used_at IS NULL AND expires_at>? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ${RESET_LIVE_LINKS - 1}`;
+	return [
+		statement(
+			`UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE kind='password_reset' AND status='queued' AND ref_id IN (${surplus})`,
+			["Replaced by a newer password reset email", now, userId, now],
+		),
+		statement(`UPDATE password_reset_tokens SET used_at=? WHERE id IN (${surplus})`, [now, userId, now]),
+	];
+}
+
 async function issueResetTokens(email: string): Promise<void> {
 	if (!(await passwordResetAvailable())) return;
 	const users = await organizationQuery<readonly { id: string; email: string }[]>(
@@ -863,7 +877,7 @@ async function issueResetTokens(email: string): Promise<void> {
 		const token = secret();
 		const tokenId = id("prt");
 		writes.push(
-			...voidPasswordResetStatements(user.id, "Replaced by a newer password reset email", now),
+			...retireOldestResetStatements(user.id, now),
 			statement("INSERT INTO password_reset_tokens (id,user_id,token_hash,created_at,expires_at) VALUES (?,?,?,?,?)", [
 				tokenId,
 				user.id,

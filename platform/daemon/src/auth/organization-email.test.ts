@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -559,25 +559,33 @@ describe("password reset by email", () => {
 		expect((await reused.json()).reason).toBe("invalid_reset_token");
 	});
 
-	test("expired links fail and a newer request supersedes the older link", async () => {
+	test("a later request, even from someone else, leaves the earlier link working until it expires", async () => {
 		await resetReady();
 		await member("cy", "cy@acme.test");
-		await call("/api/auth/password-reset/request", "POST", { email: "cy@acme.test" }, "");
-		const first = linkFrom((await server().waitFor(1))[0]?.text ?? "", "reset")
+		await requestPasswordReset({ email: "cy@acme.test" }, "203.0.113.10");
+		const victim = linkFrom((await server().waitFor(1))[0]?.text ?? "", "reset")
 			.split("/")
 			.pop();
-		await call("/api/auth/password-reset/request", "POST", { email: "cy@acme.test" }, "");
-		const latest = linkFrom((await server().waitFor(2))[1]?.text ?? "", "reset")
+		await requestPasswordReset({ email: "cy@acme.test" }, "198.51.100.66");
+		const attacker = linkFrom((await server().waitFor(2))[1]?.text ?? "", "reset")
 			.split("/")
 			.pop();
-		expect(latest).not.toBe(first);
-		const superseded = await call(
+		expect(attacker).not.toBe(victim);
+		const kept = await call(
 			"/api/auth/password-reset/complete",
 			"POST",
-			{ token: first, password: "brand new password" },
+			{ token: victim, password: "victim new password" },
 			"",
 		);
-		expect(superseded.status).toBe(400);
+		expect(kept.status).toBe(200);
+		expect(
+			(await call("/api/auth/password-reset/complete", "POST", { token: attacker, password: "x".repeat(16) }, ""))
+				.status,
+		).toBe(400);
+		await requestPasswordReset({ email: "cy@acme.test" }, "203.0.113.10");
+		const latest = linkFrom((await server().waitFor(3))[2]?.text ?? "", "reset")
+			.split("/")
+			.pop();
 		await organizationWrite([
 			statement("UPDATE password_reset_tokens SET expires_at=?", [new Date(Date.now() - 1).toISOString()]),
 		]);
@@ -607,21 +615,38 @@ describe("password reset by email", () => {
 		return drainEmailOutbox();
 	}
 
-	test("a newer request cancels a reset email still waiting to retry", async () => {
+	test("a fourth live link retires the oldest one and cancels its queued email", async () => {
 		await resetReady();
 		await member("gus", "gus@acme.test");
-		const older = await queuedReset("gus@acme.test");
-		await call("/api/auth/password-reset/request", "POST", { email: "gus@acme.test" }, "");
-		const [email] = await server().waitFor(1);
-		await retryNow();
-		await new Promise((resolve) => setTimeout(resolve, 200));
-		expect(server().received.length).toBe(1);
-		const rows = (await outbox()).filter((row) => row.kind === "password_reset");
-		expect(rows.find((row) => row.id === older.id)).toMatchObject({ status: "cancelled", body_text: null });
-		const token = linkFrom(email?.text ?? "", "reset")
-			.split("/")
-			.pop();
-		const done = await call("/api/auth/password-reset/complete", "POST", { token, password: "brand new password" }, "");
+		const oldest = await queuedReset("gus@acme.test");
+		const links: string[] = [];
+		for (let index = 1; index <= 3; index++) {
+			await stopEmailRuntime();
+			startEmailRuntime("http://127.0.0.1:1");
+			await requestPasswordReset({ email: "gus@acme.test" }, `203.0.113.${index}`);
+			links.push(
+				linkFrom((await server().waitFor(index))[index - 1]?.text ?? "", "reset")
+					.split("/")
+					.pop() ?? "",
+			);
+		}
+		const live = await organizationQuery<{ n: number }>(
+			statement(
+				"SELECT count(*) AS n FROM password_reset_tokens WHERE used_at IS NULL AND expires_at>?",
+				[new Date().toISOString()],
+				"get",
+			),
+		);
+		expect(live.n).toBe(3);
+		expect((await outbox()).find((row) => row.id === oldest.id)).toMatchObject({ status: "cancelled" });
+		expect(await retryNow()).toMatchObject({ sent: 0 });
+		expect(server().received.length).toBe(3);
+		const done = await call(
+			"/api/auth/password-reset/complete",
+			"POST",
+			{ token: links[0], password: "brand new password" },
+			"",
+		);
 		expect(done.status).toBe(200);
 	});
 
@@ -822,6 +847,39 @@ describe("password reset by email", () => {
 		const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0;
 		expect(Math.abs(median(existing) - median(missing))).toBeLessThan(5);
 		await settleResetRequests();
+	});
+
+	test("an anonymous flood mails an address at most three times an hour and keeps the victim's link", async () => {
+		await resetReady();
+		await member("vic", "vic@acme.test");
+		await requestPasswordReset({ email: "vic@acme.test" }, "203.0.113.200");
+		const [first] = await server().waitFor(1);
+		const victim = linkFrom(first?.text ?? "", "reset")
+			.split("/")
+			.pop();
+		const answers = new Set<string>();
+		for (let index = 0; index < 20; index++)
+			answers.add(JSON.stringify(await requestPasswordReset({ email: "vic@acme.test" }, `198.51.100.${index}`)));
+		await settleResetRequests();
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		expect([...answers]).toEqual([JSON.stringify({ accepted: true })]);
+		expect(server().received.filter((email) => email.to[0] === "vic@acme.test").length).toBe(3);
+		setSystemTime(new Date(Date.now() + 20 * 60_000));
+		try {
+			await requestPasswordReset({ email: "vic@acme.test" }, "198.51.100.99");
+			await settleResetRequests();
+		} finally {
+			setSystemTime();
+		}
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		expect(server().received.filter((email) => email.to[0] === "vic@acme.test").length).toBe(3);
+		const done = await call(
+			"/api/auth/password-reset/complete",
+			"POST",
+			{ token: victim, password: "victim new password" },
+			"",
+		);
+		expect(done.status).toBe(200);
 	});
 
 	test("rate-limits per address without revealing it and per client with 429", async () => {
