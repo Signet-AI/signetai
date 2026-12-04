@@ -31,6 +31,7 @@ const organizationFixture: OrganizationRow = {
 	oidc_json: null,
 	audit_retention_days: 1,
 	public_url: null,
+	public_url_invalid: false,
 };
 
 test("every route registration declares a reviewed effect", async () => {

@@ -31,6 +31,7 @@ const claimedOrganization: OrganizationRow = {
 	oidc_json: null,
 	audit_retention_days: 30,
 	public_url: null,
+	public_url_invalid: false,
 	organization_agent_id: "organization",
 	conversion_job_id: "job_convert",
 };

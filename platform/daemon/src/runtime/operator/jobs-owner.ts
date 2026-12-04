@@ -3,7 +3,7 @@ import {
 	publicUrlChangeSql,
 	visibleAgentSql,
 	voidPasswordResetSql,
-	type OrganizationRow,
+	type StoredOrganizationRow,
 } from "../../auth/organization-store";
 import { removeAgentInTx } from "../../agents/identity/removal";
 import { purgeAuthoredMemoryBatchInTx } from "../../auth/organization-purge";
@@ -739,7 +739,7 @@ function operation(db: WriteDb, request: OperatorRequest): unknown {
 	if (request.op === "settings") {
 		operation(db, { op: "authorize-global", actor: request.actor });
 		const data = settingsSchema.parse(request.input);
-		const current = prepareTypedStatement<OrganizationRow>(db, "SELECT * FROM organization WHERE id=1").get();
+		const current = prepareTypedStatement<StoredOrganizationRow>(db, "SELECT * FROM organization WHERE id=1").get();
 		if (!current) deny("not_found");
 		const nextOidc = data.oidc === undefined ? current.oidc_json : data.oidc;
 		if (

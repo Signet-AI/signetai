@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
 import { type FakeSmtpServer, startFakeSmtp } from "./test-support/fake-smtp";
 import { registerOrganizationRoutes } from "../http/routes/organization-routes";
+import { remoteAccessStatus } from "../http/server/remote-access";
 import { logger } from "../runtime/logging/logger";
 import { getSecret, invalidateSecretsCache, setSecretKeyringAdapterForTests } from "../secrets/secrets";
 import { parseAuthConfig } from "./config";
@@ -784,6 +785,48 @@ describe("organization email outbox", () => {
 				)
 			).public_url,
 		).toBe(legacy);
+	});
+
+	test("a stored public URL that is not a valid origin is unset for the origin gate, settings and remote status", async () => {
+		await claim();
+		let attempt = 0;
+		const login = (origin: string) =>
+			app.request("/api/auth/login", {
+				method: "POST",
+				headers: { "content-type": "application/json", origin },
+				body: JSON.stringify({ username: `nobody${++attempt}`, password: "wrong password 1" }),
+			});
+		const noTailscale = { workspace: dir, port: DAEMON_PORT, run: async () => Promise.reject(new Error("absent")) };
+		expect((await login("http://evil.example.com")).status).toBe(403);
+		for (const [stored, origin] of [
+			["http://evil.example.com/x", "http://evil.example.com"],
+			["http://evil.example.com", "http://evil.example.com"],
+			["not a url", "http://evil.example.com"],
+			["https://u:pw@pub.example.test/sub/?q=1", "https://pub.example.test"],
+		] as const) {
+			await organizationWrite([statement("UPDATE organization SET public_url=? WHERE id=1", [stored])]);
+			expect((await login(origin)).status, stored).toBe(403);
+			expect(await (await call("/api/org/settings")).json(), stored).toMatchObject({
+				publicUrl: null,
+				publicUrlInvalid: true,
+			});
+			expect(await remoteAccessStatus(noTailscale), stored).toMatchObject({
+				enabled: false,
+				publicUrl: null,
+				publicUrlInvalid: true,
+			});
+		}
+		await organizationWrite([statement("UPDATE organization SET public_url=? WHERE id=1", [LINK_BASE])]);
+		expect((await login(LINK_BASE)).status).toBe(401);
+		expect(await (await call("/api/org/settings")).json()).toMatchObject({
+			publicUrl: LINK_BASE,
+			publicUrlInvalid: false,
+		});
+		expect(await remoteAccessStatus(noTailscale)).toMatchObject({
+			enabled: true,
+			publicUrl: LINK_BASE,
+			publicUrlInvalid: false,
+		});
 	});
 
 	test("mail the server accepted while email was turned off ends sent with a working link", async () => {

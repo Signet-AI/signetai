@@ -13,6 +13,7 @@ export const REMOTE_ENABLE_COMMAND = "signet remote enable";
 export interface RemoteStatus {
 	readonly enabled: boolean;
 	readonly publicUrl: string | null;
+	readonly publicUrlInvalid: boolean;
 	readonly tailscale:
 		| {
 				readonly available: true;
@@ -90,8 +91,12 @@ export function RemoteAccessContent({
 					status.enabled ? "Other devices sign in with signet setup --join." : "Only this machine can reach Signet."
 				}
 			>
-				<StatusLabel tone={status.enabled ? "ok" : "neutral"}>
-					{status.enabled ? `On at ${status.publicUrl}` : "Off"}
+				<StatusLabel tone={status.enabled ? "ok" : status.publicUrlInvalid ? "warn" : "neutral"}>
+					{status.enabled
+						? `On at ${status.publicUrl}`
+						: status.publicUrlInvalid
+							? "Off: public URL not set (stored value invalid)"
+							: "Off"}
 				</StatusLabel>
 			</SettingRow>
 			<SettingRow title="Tailscale" desc={tailscale.detail}>

@@ -14,7 +14,7 @@ export function acceptRequestOrigin(c: Context, config: AuthConfig, publicUrl: s
 	const network = resolveRequestNetwork(c, config);
 	let reason: "request" | "proxy" | "public" | "development" | null = null;
 	if (origin === network.origin) reason = network.trustedProxy ? "proxy" : "request";
-	else if (publicUrl && origin === new URL(publicUrl).origin) reason = "public";
+	else if (publicUrl && origin === publicUrl) reason = "public";
 	else if (config.mode !== "team" && DEVELOPMENT_ORIGINS.has(origin)) reason = "development";
 	c.set("acceptedOrigin", reason);
 	if (reason) {

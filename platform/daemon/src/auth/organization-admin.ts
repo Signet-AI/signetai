@@ -725,6 +725,7 @@ export async function settings(p: Principal) {
 		legacyKeyDeadline: org.legacy_key_deadline,
 		auditRetentionDays: org.audit_retention_days,
 		publicUrl: org.public_url,
+		publicUrlInvalid: org.public_url_invalid,
 		oidc: org.oidc_json ? oidcSchema.parse(JSON.parse(org.oidc_json)) : null,
 	};
 }

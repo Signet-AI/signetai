@@ -27,6 +27,7 @@ function app(principal: Principal, requested?: string): Hono {
 			oidc_json: null,
 			audit_retention_days: 365,
 			public_url: null,
+			public_url_invalid: false,
 		};
 		c.set("organization", organization);
 		c.set("requestedOrganizationAgent", requested);

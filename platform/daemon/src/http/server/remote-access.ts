@@ -337,7 +337,13 @@ export async function remoteAccessStatus(context: RemoteAccessContext) {
 			error: error instanceof Error ? error.message : String(error),
 		};
 	}
-	return { enabled: org.public_url !== null, publicUrl: org.public_url, backend, tailscale };
+	return {
+		enabled: org.public_url !== null,
+		publicUrl: org.public_url,
+		publicUrlInvalid: org.public_url_invalid,
+		backend,
+		tailscale,
+	};
 }
 
 function sameProxies(value: unknown): boolean {
@@ -456,13 +462,14 @@ export async function teardownRemoteExposure(
 			options.consultTailscale === "always" || tailnet
 				? await removeServe(run, context.port, signal, tailnet)
 				: ("skipped" as const);
-		if (org.public_url !== null) await setOrganizationPublicUrl(p, null);
+		const stored = org.public_url !== null || org.public_url_invalid;
+		if (stored) await setOrganizationPublicUrl(p, null);
 		const proxies = await readAuthSetting(context.workspace, "trustedProxies");
 		const clear = proxies !== undefined && (options.trustedProxies === "all" || sameProxies(proxies));
 		if (clear) await updateAuthSetting(context.workspace, "trustedProxies", undefined);
 		return {
 			serve,
-			publicUrl: org.public_url === null ? "unchanged" : "cleared",
+			publicUrl: stored ? "cleared" : "unchanged",
 			trustedProxies: clear ? "cleared" : "unchanged",
 		};
 	});

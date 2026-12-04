@@ -286,7 +286,9 @@ export function registerRemoteCommands(program: Command, deps: RemoteCommandDeps
 							? `Remote access is on at ${String(result.publicUrl)}`
 							: handler === "signet"
 								? "Remote access is off, but tailscale serve still forwards to this Signet. Run signet remote disable to remove it."
-								: "Remote access is off.",
+								: result.publicUrlInvalid === true
+									? "Remote access is off. Public URL: not set (stored value invalid)."
+									: "Remote access is off.",
 				);
 			} catch (error) {
 				report(error, json);

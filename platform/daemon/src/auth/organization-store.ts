@@ -100,9 +100,6 @@ export function requirePublicUrl(raw: string): string {
 	if (!origin) throw new IdentityError(400, "invalid_public_url", PUBLIC_URL_RULE);
 	return origin;
 }
-export function organizationPublicUrl(org: { readonly public_url: string | null }): string | null {
-	return org.public_url === null ? null : normalizePublicUrl(org.public_url);
-}
 export function organizationLink(base: string, path: string): string {
 	return new URL(path, base).href;
 }
@@ -154,6 +151,7 @@ export interface OrganizationRow {
 	oidc_json: string | null;
 	audit_retention_days: number;
 	public_url: string | null;
+	public_url_invalid: boolean;
 	organization_agent_id: string;
 	conversion_job_id: string | null;
 }
@@ -189,8 +187,15 @@ export interface SessionRow {
 	revoked_at: string | null;
 	revoked_reason: string | null;
 }
-export function readOrganization(): Promise<OrganizationRow> {
-	return organizationQuery(statement("SELECT * FROM organization WHERE id = 1", [], "get"));
+export type StoredOrganizationRow = Omit<OrganizationRow, "public_url_invalid">;
+export function organizationFromRow(row: StoredOrganizationRow): OrganizationRow {
+	const publicUrl = row.public_url === null ? null : normalizePublicUrl(row.public_url);
+	return { ...row, public_url: publicUrl, public_url_invalid: row.public_url !== null && publicUrl === null };
+}
+export async function readOrganization(): Promise<OrganizationRow> {
+	return organizationFromRow(
+		await organizationQuery<StoredOrganizationRow>(statement("SELECT * FROM organization WHERE id = 1", [], "get")),
+	);
 }
 const TEAM_MODE_PHASES = ["cutover", "labeling", "complete", "reverting"] as const;
 export async function organizationRequiresTeamMode(): Promise<boolean> {

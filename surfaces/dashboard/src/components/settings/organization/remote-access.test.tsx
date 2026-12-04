@@ -8,6 +8,7 @@ const render = (result: Parameters<typeof RemoteAccessContent>[0]["result"]) =>
 const ready: RemoteStatus = {
 	enabled: false,
 	publicUrl: null,
+	publicUrlInvalid: false,
 	tailscale: { available: true, host: "box.tail.ts.net", funnel: false, handler: "absent", proxy: null },
 };
 
@@ -17,6 +18,12 @@ describe("remote access panel", () => {
 		expect(html).toContain("Ready on box.tail.ts.net");
 		expect(html).toContain("Share over your tailnet");
 		expect(html).toContain('aria-label="Public URL"');
+	});
+	test("a stored public URL that is not valid shows as not set", () => {
+		const html = render({ data: { ...ready, publicUrlInvalid: true }, error: null });
+		expect(html).toContain("Off: public URL not set (stored value invalid)");
+		expect(html).not.toContain("On at");
+		expect(render({ data: ready, error: null })).not.toContain("stored value invalid");
 	});
 	test("on: shows the join command and the turn-off control", () => {
 		const html = render({

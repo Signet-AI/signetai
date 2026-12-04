@@ -213,6 +213,7 @@ const organization: OrganizationRow = {
 	oidc_json: null,
 	audit_retention_days: 365,
 	public_url: null,
+	public_url_invalid: false,
 };
 
 function user(userId: string): Principal {
