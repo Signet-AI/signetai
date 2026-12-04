@@ -150,7 +150,9 @@ Dreaming is the only automatic semantic writer. It applies its changes as
 operation batches through the same handlers that explicit edits use, so every
 change leaves an applied `ontology_proposals` row.
 
-Remember and ingest write evidence only. `POST /api/memory/remember` keeps a
+Remember writes evidence only. Ingest adds only mechanical source-topology
+entities and containment links, never aspects or claim values.
+`POST /api/memory/remember` keeps a
 `structured` payload as evidence metadata on the memory and returns
 `structured_applied: false`.
 
@@ -231,9 +233,10 @@ with `409`:
 Source: `platform/daemon/src/recall/graph/traversal.ts`
 
 Traversal picks focal entities, walks a bounded subgraph, and returns memory
-IDs and structure for recall. It runs only when both
+IDs and structure for recall. Automatic recall runs it only when both
 `memory.pipelineV2.graph.enabled` and `memory.pipelineV2.traversal.enabled`
-are true.
+are true. An explicit `POST /api/knowledge/expand` call runs traversal
+regardless of those two flags.
 
 ### Focal Resolution
 
@@ -382,7 +385,7 @@ see [Memory graph](/dashboard/#memory-graph).
 
 ## Agent Scope
 
-Every graph read and write is scoped by `agent_id`. Knowledge routes use the
+Graph rows belong to one agent (`agent_id`). Most knowledge routes use the
 requested `agent_id`, then the credential's scoped agent, then `default`. The
 constellation route falls back to the configured daemon agent instead.
 

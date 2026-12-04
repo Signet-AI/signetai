@@ -20,7 +20,7 @@ For the storage lifecycle and search path, see [Memory and recall](/memory/). Fo
 
 ## What remember writes
 
-`POST /api/memory/remember` saves one episodic memory row. It does not create an extraction job, link entities, or change the graph.
+`POST /api/memory/remember` saves episodic evidence: normally one new row, several rows when it splits oversized content into chunks, or none when the content duplicates an existing memory. It does not create an extraction job, link entities, or change the graph.
 
 - The row commits before the handler attempts an embedding, so keyword search can find it right away. The handler waits for that embedding attempt before it responds. An embedding failure does not roll back the saved memory.
 - A `structured` payload keeps its entity and aspect suggestions as evidence metadata on the row for Dreaming to read later. Its `hints` are written as retrieval hints. The suggestions are not applied to the graph, and the response reports `structured_applied: false` and `entities_linked: 0`.
@@ -32,7 +32,7 @@ See the [write API](/api/memory/write-lifecycle/#post-apimemoryremember) for the
 
 The former Pipeline V2 design ran a background extraction worker for each raw memory. That worker produced fact and relationship candidates, retrieved similar memories, asked an LLM to choose `ADD`, `UPDATE`, `DELETE`, or `NONE`, and applied the result through a controlled-write path.
 
-That runtime no longer exists. The daemon does not create or lease new `extract` jobs. At startup it marks unfinished historical extraction jobs `dead` and their memories' `extraction_status` as `retired`, keeping their provenance. The per-fact decision loop, `runShadowDecisions`, and `applyPhaseCWrites` are not current runtime surfaces.
+That runtime no longer exists. The daemon does not create or lease new `extract` jobs. When the pipeline starts unpaused, it marks unfinished historical extraction jobs `dead` and their memories' `extraction_status` as `retired`, keeping their provenance. The per-fact decision loop, `runShadowDecisions`, and `applyPhaseCWrites` are not current runtime surfaces.
 
 The `memory_extraction` name may still appear in inference-router status. It is the workload binding Dreaming uses for inference; it does not mean the retired extraction worker is enabled.
 
@@ -40,7 +40,7 @@ The structural classification, structural dependency, and cross-entity dependenc
 
 ## Dreaming passes
 
-A Dreaming pass operates over one or more agent scopes. It skips inference when there is no pending attention or episodic backlog. When there is work, it follows this sequence.
+A Dreaming pass operates over one or more agent scopes. An undirected pass skips inference when there is no pending attention or episodic backlog; a directed pass (one with a user request) runs against already-recorded evidence anyway. When there is work, it follows this sequence.
 
 ### 1. Select evidence
 
@@ -52,7 +52,7 @@ A completed transcript and its lineage are one source of evidence, not several i
 
 Dreaming is an agentic pass, not a fixed per-fact classifier. Its capability registry defines what the agent can do:
 
-- `search_evidence` reads immutable episodic memories, artifacts, and transcripts. Without a query it pages through the delivery queue and reports `hasMore` until the queue is empty. The queue is ordered by when Signet received each source revision, not by the source's own date, so a newly connected vault of old notes counts as new. Every fourth slot, starting with the first, goes to the longest-waiting source that has not stalled, so a stream of new evidence cannot starve older sources. A page holds one excerpt per source, and a partly reviewed source continues on a later page by itself. Within a pass a source resumes where the pass last read it. A source reviewed partway in an earlier pass resumes 200 characters before its reviewed end, snapped back to a sentence or paragraph start, and the excerpt's `reviewedChars` counts the characters already reviewed. The agent files each page and acknowledges it before asking for the next, so a pass that runs out of time loses at most one page. Once a pass has used half its timeout, the queue stops handing out new sources (`deliveryClosed`) so the pass can file what it read; the rest goes to the next pass. With a query it searches full history. The query is split on whitespace into words that match independently (ASCII case-insensitive), fuller matches rank first, and unspaced text such as CJK matches as one phrase.
+- `search_evidence` reads immutable episodic memories, artifacts, and transcripts. Without a query it pages through the delivery queue and reports `hasMore` until the queue is empty. The queue is ordered by when Signet received each source revision, not by the source's own date, so a newly connected vault of old notes counts as new. Every fourth slot, starting with the first, goes to the longest-waiting source that has not stalled, so a stream of new evidence cannot starve older sources. A page holds one excerpt per source, and a partly reviewed source continues on a later page by itself. Within a pass a source resumes where the pass last read it. A source reviewed partway in an earlier pass resumes 200 characters before its reviewed end, snapped back to a sentence or paragraph start, and the excerpt's `reviewedChars` counts the characters already reviewed. The runbook tells the agent to file and acknowledge each page before asking for the next, which limits repeated work when a pass runs out of time; the queue does not enforce that order. Once a pass has used half its timeout, the queue stops handing out new sources (`deliveryClosed`) so the pass can file what it read; the rest goes to the next pass. With a query it searches full history. The query is split on whitespace into words that match independently (ASCII case-insensitive), fuller matches rank first, and unspaced text such as CJK matches as one phrase.
 - `review_evidence` acknowledges the excerpts a pass has reviewed. The agent copies `sourceRef` and `contentOffset` from an excerpt delivered in the same pass and scope, and acknowledges the whole excerpt or names an exact `through` quote where its review stopped. The daemon converts that to a character offset. It rejects the whole call with a specific code when the excerpt was not delivered in this pass, belongs to another scope, does not contain the quote, or has changed since delivery.
 - `search_entities` and `get_entity` read the scoped graph.
 - `list_aspect_claims` lists claims with their evidence, and optionally the aspect's contradictions.
@@ -118,7 +118,7 @@ Dreaming has four pass modes: `incremental`, `compact`, `incremental-content`, a
 
 ## When Dreaming runs
 
-Dreaming runs passes only while Dreaming and Pipeline V2 are enabled, the pipeline is not paused, and `mutationsFrozen` is off. The daemon checks this live before each pass. `mutationsFrozen` also keeps the prospective-hint worker from starting. It does not stop the other pipeline workers or every evidence, index, or retention write.
+Scheduled Dreaming passes run only while Dreaming and Pipeline V2 are enabled, the pipeline is not paused, and `mutationsFrozen` is off. A manual trigger does not need `dreaming.enabled`, but it still needs the pipeline running, mutations unfrozen, and inference available. The daemon checks this live before each pass. `mutationsFrozen` also keeps the prospective-hint worker from starting. It does not stop the other pipeline workers or every evidence, index, or retention write.
 
 Fresh installs enable Dreaming by default. If no inference provider is connected, the scheduler reports `blocked` with `reason: "inference_unavailable"`, runs no passes, rechecks every 30 seconds, and resumes once the Dreaming route resolves. `signet setup --enable-dreaming` turns Dreaming on for an existing workspace.
 
@@ -146,7 +146,7 @@ The source record and the semantic graph serve different purposes:
 - Semantic claims and links are the current view derived from that evidence.
 - Dreaming may revise semantic state as new evidence arrives.
 - A semantic revision does not rewrite the evidence behind an earlier state.
-- Agent scope and visibility apply to both reads and writes.
+- Dreaming's evidence reads and ontology writes stay inside the agent scopes of the pass.
 
 This separation makes the graph repairable. When a source is removed or new evidence contradicts a claim, Signet can review derived state without pretending the original source never existed.
 

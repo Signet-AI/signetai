@@ -59,7 +59,7 @@ still uses daemon-side dedupe keyed by `session_key`, `agent_id`, and
 4. On session start, Codex fires `SessionStart` → calls `signet hook session-start -H codex --codex-json` → Signet returns identity + memories as `hookSpecificOutput.additionalContext` with `suppressOutput: true`, injected into the model's context window without printing the hook payload to the user transcript.
 5. On every user prompt, Codex fires `UserPromptSubmit` → calls `signet hook user-prompt-submit -H codex --codex-json` → Signet runs memory recall when the prompt names a known person or project and returns qualifying results not already delivered in the current session context. Compaction starts a new context, so a memory delivered before compaction can be delivered again. Every prompt also receives a `Current date/time` line, even when no memory is added. This is blocking — Codex waits for the hook before sending to the model.
 6. Before a tool call, Codex may fire `PreToolUse` → calls `signet hook notifications -H codex --hook PreToolUse --codex-json` so Signet can deliver pending cross-agent notifications.
-7. On session end, Codex fires `Stop` → calls `signet hook session-end -H codex` → Signet extracts memories from the transcript.
+7. On session end, Codex fires `Stop` → calls `signet hook session-end -H codex` → Signet records the end of the turn. Hooks do not extract memories; see [Hooks](/hooks/).
 8. The MCP server exposes `signet_recall`, `signet_source_search`, `signet_session_search`, `signet_save_note`, and compatibility `memory_*` tools that Codex can invoke directly during sessions.
 
 Codex `SessionStart` hook timeout defaults to 20 seconds: the Signet CLI

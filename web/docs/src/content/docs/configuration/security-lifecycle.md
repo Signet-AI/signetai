@@ -177,6 +177,9 @@ harness session:
 | `includeRecentContext` | `true` | Include `MEMORY.md` content |
 | `recencyBias` | `0.7` | Parsed, but session-start ranking does not use it ([#2347](https://github.com/Signet-AI/signetai/issues/2347)) |
 | `maxInjectTokens` | `12000` | Budget for the assembled session-start payload before envelope framing; notices appended afterwards can push the final `inject` past it ([#2348](https://github.com/Signet-AI/signetai/issues/2348)) |
+| `sessionContinuityMaxEntries` | `15` | Records rendered in the Session Continuity section |
+| `sessionContinuityMaxTokens` | `3000` | Budget for the whole Session Continuity section |
+| `sessionContinuityEntryMaxTokens` | `250` | Budget for each continuity record preview |
 
 Context profiles let a workspace set different session-start and
 prompt-submit budgets per harness. A profile can override

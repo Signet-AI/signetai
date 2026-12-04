@@ -65,7 +65,7 @@ Each cycle builds a diagnostics report covering queue health, full-text index co
 
 With `autonomous.maintenanceMode: observe`, the cycle logs the recommendations and stops. With `execute` (the default), it runs each one through its repair action, subject to that action's cooldown and hourly budget, then re-reads diagnostics. An action that fails to raise the score three runs in a row is halted until a cycle produces no recommendations.
 
-The cycle also does housekeeping. When the graph and feedback are enabled, it propagates memory status into graph attributes and, if decay is enabled, decays aspect weights. It logs a warning when more than 100 low-value memories look dead, and reclaims incremental-vacuum space when at least 20% of database pages are free.
+The cycle also does housekeeping. When the graph and feedback are enabled, it propagates memory status into graph attributes and, if decay is enabled, decays aspect weights. In `execute` mode, after it runs repairs, it also logs a warning when more than 100 low-value memories look dead and reclaims incremental-vacuum space when at least 20% of database pages are free. A cycle with no recommendations, or in `observe` mode, skips these two checks.
 
 ## Embedding tracker
 

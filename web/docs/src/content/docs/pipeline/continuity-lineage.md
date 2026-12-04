@@ -17,8 +17,7 @@ Supported checkpoint triggers:
 - `pre_compaction`: the harness signals context compaction
 - `session_end`: the session closes
 - `mid_session_extract`: the mid-session checkpoint endpoint
-- `agent`: agent-initiated events
-- `explicit`: manual API calls
+- `agent` and `explicit`: accepted labels with no current producer
 - `ttl_expired`: an idle session expires
 
 Each row stores `session_key`, `harness`, `project`, `project_normalized`, `trigger`, `digest`, `prompt_count`, `memory_queries` and `recent_remembers` (JSON arrays), and structural context: focal entity IDs and names, active aspect IDs, a surfaced-constraint count, and a traversal-memory count.
@@ -55,7 +54,7 @@ Checkpoints are configured under `memory.pipelineV2.continuity`. Values outside 
 | `timeIntervalMs` | `900000` | 60000–3600000 | Time between periodic checkpoints (15 min) |
 | `maxCheckpointsPerSession` | `50` | 1–500 | Per-session cap |
 | `retentionDays` | `7` | 1–90 | Days before old checkpoints are pruned |
-| `recoveryBudgetChars` | `2000` | 200–10000 | Max characters for the recovery digest |
+| `recoveryBudgetChars` | `2000` | 200–10000 | Character budget for the recovery digest; a `[truncated]` marker can be appended past it |
 
 See [Pipeline configuration](/configuration/pipeline/) for the other pipeline controls.
 
@@ -71,7 +70,7 @@ The session-end, recovery, and TTL paths mark a transcript row complete directly
 
 ### Recall does not attach transcripts
 
-Recall returns memories only. The legacy `expand` recall parameter is still accepted but does not add transcript content to results. To read a session's conversation, use [`GET /api/sessions/:key/transcript`](/api/sessions-hooks/#get-apisessionskeytranscript).
+The legacy `expand` recall parameter is still accepted but does not attach whole transcripts to recalled memories. Ordinary recall can still return bounded transcript excerpts as separate results. To read a session's conversation, use [`GET /api/sessions/:key/transcript`](/api/sessions-hooks/#get-apisessionskeytranscript).
 
 ## MEMORY.md
 
