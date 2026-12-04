@@ -79,7 +79,9 @@ values, and links. It reads scoped evidence in passes and applies changes
 through the same audited operation path that explicit edits use. See
 [Semantic processing: Dreaming](/architecture/pipeline-storage/#semantic-processing-dreaming).
 
-Remember and document ingest only store evidence. A structured payload sent
+Remember stores evidence only. Source ingestion stores evidence and maintains
+mechanical source-topology entities and containment links, but never authors
+aspects or claims. A structured payload sent
 with remember is kept on the memory as evidence. It is not applied to the
 graph, and the response reports `structured_applied: false`.
 
