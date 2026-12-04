@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isTailnetAddress, planListenAddresses } from "./network";
+import { isTailnetAddress, normalizePublicUrl, planListenAddresses } from "./network";
 
 const interfaces = {
 	lo: [
@@ -79,5 +79,32 @@ describe("listen address planning", () => {
 			status: "open",
 			reason: null,
 		});
+	});
+});
+
+describe("public URL rule", () => {
+	test("refuses port 0 and any control character before parsing", () => {
+		for (const raw of [
+			"https://a.com:0",
+			"https://a.com:00",
+			"http://127.0.0.1:0",
+			"https://a.com\0",
+			"https://a.com/\0",
+			"\0https://a.com",
+			"https://a.\0com",
+			"https://a.com\t",
+			"https://a.c\tom",
+			"https://a.com\n",
+			"https://a.com\r\n",
+			"https://a.com\x7f",
+			"https://a.com\x1f",
+		])
+			expect(normalizePublicUrl(raw), JSON.stringify(raw)).toBeNull();
+	});
+	test("keeps real ports and normalizes the origin", () => {
+		expect(normalizePublicUrl("https://a.com:8443/")).toBe("https://a.com:8443");
+		expect(normalizePublicUrl("https://a.com:443")).toBe("https://a.com");
+		expect(normalizePublicUrl("http://127.0.0.1:1")).toBe("http://127.0.0.1:1");
+		expect(normalizePublicUrl("HTTPS://Pub.Example.test/")).toBe("https://pub.example.test");
 	});
 });

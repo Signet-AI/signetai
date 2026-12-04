@@ -21,10 +21,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export const PUBLIC_URL_RULE =
 	"Public URL must be an HTTPS origin without a path, query, fragment, or credentials; HTTP is allowed only for a loopback host";
 
+function hasControlCharacter(value: string): boolean {
+	for (let index = 0; index < value.length; index++) {
+		const code = value.charCodeAt(index);
+		if (code < 0x20 || code === 0x7f) return true;
+	}
+	return false;
+}
+
 export function normalizePublicUrl(raw: string): string | null {
-	if (/[?#]/.test(raw) || !URL.canParse(raw)) return null;
+	if (/[?#]/.test(raw) || hasControlCharacter(raw) || !URL.canParse(raw)) return null;
 	const url = new URL(raw);
-	if (url.username || url.password || url.pathname !== "/") return null;
+	if (url.username || url.password || url.pathname !== "/" || url.port === "0") return null;
 	const loopback = url.hostname === "localhost" || url.hostname === LOOPBACK_HOST || url.hostname === "[::1]";
 	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) return null;
 	return url.origin;

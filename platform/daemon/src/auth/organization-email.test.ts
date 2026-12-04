@@ -743,6 +743,10 @@ describe("organization email outbox", () => {
 			"https://pub.example.test/#h",
 			"https://pub.example.test?",
 			"not a url",
+			"https://pub.example.test:0",
+			"https://pub.example.test\u0000",
+			"https://pub.example.test/\u0000",
+			"https://pub.example.test\t",
 		]) {
 			const refused = await call("/api/org/settings", "PATCH", { publicUrl });
 			expect(refused.status, publicUrl).toBe(400);
