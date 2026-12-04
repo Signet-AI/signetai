@@ -37,7 +37,7 @@ auth:
   mode: team
 ```
 
-`network.mode: tailscale` makes the daemon listen on the network instead of only on localhost. See [Remote connectors](/remote-connectors/#1-prepare-the-signet-daemon-machine) for other ways to bind it. Don't use `hybrid` mode behind a reverse proxy on the same host: the daemon would treat proxied requests as local and skip authentication.
+`network.mode: tailscale` makes the daemon listen on the network instead of only on localhost. See [Network binding](/daemon/#network-binding) for other ways to bind it. Don't use `hybrid` mode behind a reverse proxy on the same host: the daemon would treat proxied requests as local and skip authentication.
 
 Running the Docker deployment? It starts in `team` mode already. Continue at step 3.
 
