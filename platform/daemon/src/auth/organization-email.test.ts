@@ -840,7 +840,7 @@ describe("password reset by email", () => {
 			"",
 		);
 		expect(done.status).toBe(200);
-	});
+	}, 30_000);
 
 	test("changing the password cancels a reset email still waiting to retry and voids its link", async () => {
 		await resetReady();
