@@ -82,7 +82,7 @@ After a cycle whose candidate list filled the batch, included at least one never
 | Field | Default | Range | Description |
 |-------|---------|-------|-------------|
 | `embeddingTracker.enabled` | `true` | | Master switch |
-| `embeddingTracker.pollMs` | `5000` | 1000–60000 ms | Delay between cycles when there is no full batch of new memories |
+| `embeddingTracker.pollMs` | `5000` | 1000–60000 ms | Delay between cycles unless the last cycle qualified for an immediate next cycle (see above) |
 | `embeddingTracker.batchSize` | `8` | 1–20 | Maximum embeddings per cycle |
 
 At startup, if `vec_embeddings` was created with different dimensions than the configured model, the daemon recreates it at the configured size and backfills stored embeddings that match.

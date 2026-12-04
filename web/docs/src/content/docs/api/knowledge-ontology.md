@@ -276,14 +276,21 @@ Traversal and hydration run on the database-owner boundary. A graph traversal
 timeout or failure returns the available result with `partial: true` and a
 `degradation` marker. An owner failure before focal resolution, or an owner
 read error while expanding the result, returns `503` with
-`code: "knowledge_graph_unavailable"`. An unknown entity returns `404`.
+`code: "knowledge_graph_unavailable"`. When the exact name does not resolve,
+the route falls back to matching the name's words and adds pinned entities, so
+an unknown name can still expand a pinned entity; it returns `404` only when
+no focal entity is found.
 
 ### POST /api/knowledge/expand/session
 
 Find session summaries that mention an entity. Requires `recall`. Body
 parameters: `entityName` (required), `agentId`, `sessionId`, `timeRange`
 (`last_week`, `last_month`, or a timestamp), and `maxResults` (default `10`,
-maximum `50`). Project-scoped credentials only see their project's summaries.
+maximum `50`). The agent comes from `agentId` in the body or the
+`x-signet-agent-id` header; otherwise from a session key of the form
+`agent:<id>:...` in `sessionId` or `x-signet-session-key`; otherwise the
+configured daemon agent. A credential scoped to a different agent gets `403`,
+so a scoped caller should pass its agent explicitly. Project-scoped credentials only see their project's summaries.
 Summary content is returned with credentials redacted.
 
 ### POST /api/graph/impact
