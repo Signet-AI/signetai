@@ -23,8 +23,15 @@ function enqueue(apply: ModeApplier): Promise<ModeTransitionResult> {
 	return next;
 }
 
+const registered = Promise.withResolvers<void>();
+
+export function modeApplierRegistered(): Promise<void> {
+	return registered.promise;
+}
+
 export function registerOrganizationModeApplier(next: ModeApplier | null): boolean {
 	applier = next;
+	if (next) registered.resolve();
 	const pending = next !== null && deferred;
 	deferred = false;
 	return pending;

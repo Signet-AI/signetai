@@ -2769,7 +2769,7 @@ async function main() {
 		runStartupRecovery(getDbAccessor(), { owner: dbOwnerClient });
 		void startClassificationRecovery(dbOwnerClient).then(() =>
 			attemptAsync(async () => {
-				await resumeConversionAfterBoot();
+				await resumeConversionAfterBoot(AGENTS_DIR, { workspace: AGENTS_DIR, port: PORT });
 				return true;
 			}).then((done) => {
 				if (!done) logger.warn("auth", "Conversion settlement after boot did not finish");

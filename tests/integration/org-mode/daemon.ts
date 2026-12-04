@@ -246,6 +246,19 @@ export class OrgDaemon {
 		await this.stop();
 		await this.start();
 	}
+	async kill(signal: "SIGKILL" | "SIGTERM", deadlineMs = 30_000): Promise<void> {
+		const pid = this.child?.pid;
+		assert(pid, "Daemon must be running before it is killed");
+		process.kill(-pid, signal);
+		await until(
+			async () => !(await processes()).some((entry) => entry.pid === pid || entry.pgid === pid),
+			`daemon process group exits on ${signal}`,
+			deadlineMs,
+		);
+		this.child = undefined;
+		if (this.exitCleanup) process.removeListener("exit", this.exitCleanup);
+		this.exitCleanup = undefined;
+	}
 	async setupToken(): Promise<string> {
 		let token: string | undefined;
 		await until(

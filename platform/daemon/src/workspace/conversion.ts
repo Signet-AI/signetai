@@ -25,7 +25,12 @@ import { executeClassificationJob } from "../memory/classifications/classificati
 import { hostFeatureSchema } from "../http/server/host-features";
 import { logger } from "../runtime/logging/logger";
 import { readRemoteHostFeaturesFile, replaceRemoteHostFeaturesFile } from "../runtime/operator/settings";
-import { applyOrganizationMode, type OrganizationMode, switchAuthority } from "../auth/organization-mode-transition";
+import {
+	applyOrganizationMode,
+	modeApplierRegistered,
+	type OrganizationMode,
+	switchAuthority,
+} from "../auth/organization-mode-transition";
 import { type RemoteAccessContext, teardownRemoteExposure } from "../http/server/remote-access";
 import { updateAuthSetting } from "../config/runtime-file";
 import { createConversionSnapshot } from "./snapshot";
@@ -555,9 +560,15 @@ export async function settleConversion(jobId?: string): Promise<void> {
 	await finishConversion(job.id, { ...job.progress, phase: "complete" });
 }
 
-export async function resumeConversionAfterBoot(): Promise<void> {
+export async function resumeConversionAfterBoot(agentsDir: string, remote: RemoteAccessContext): Promise<void> {
 	const job = await readOpenConversionJob();
 	if (!job) return;
+	if (job.progress.phase === "reverting") {
+		logger.warn("auth", "Finishing a revert that a restart interrupted", { jobId: job.id });
+		await modeApplierRegistered();
+		await revertConversion(agentsDir, job.id, remote);
+		return;
+	}
 	if (job.progress.phase === "cutover" || job.progress.phase === "labeling") {
 		const classification = job.progress.classificationId;
 		if (!classification) return;
@@ -608,7 +619,17 @@ async function restoreIdentityFiles(agentsDir: string, job: ConversionJob): Prom
 
 const REVERT_DRAIN_DEADLINE_MS = 30_000;
 
-export async function revertConversion(agentsDir: string, jobId: string, remote: RemoteAccessContext) {
+const revertRuns = new Map<string, ReturnType<typeof runRevert>>();
+
+export function revertConversion(agentsDir: string, jobId: string, remote: RemoteAccessContext) {
+	const running = revertRuns.get(jobId);
+	if (running) return running;
+	const run = runRevert(agentsDir, jobId, remote).finally(() => revertRuns.delete(jobId));
+	revertRuns.set(jobId, run);
+	return run;
+}
+
+async function runRevert(agentsDir: string, jobId: string, remote: RemoteAccessContext) {
 	let job = await readConversionJob(jobId);
 	if (!job) throw new IdentityError(404, "not_found");
 	if (job.progress.phase === "reverted") {
