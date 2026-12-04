@@ -106,18 +106,35 @@ export function organizationPublicUrl(org: { readonly public_url: string | null 
 export function organizationLink(base: string, path: string): string {
 	return new URL(path, base).href;
 }
-const OPEN_CONVERSION_SQL =
-	"EXISTS (SELECT 1 FROM org_jobs WHERE kind='workspace_conversion' AND status IN ('pending','running'))";
-async function refuseDuringConversion(): Promise<void> {
-	const row = await organizationQuery<{ open: number } | null>(
-		statement(`SELECT ${OPEN_CONVERSION_SQL} AS open`, [], "get"),
+const CONVERSION_JOB_SQL = "kind='workspace_conversion' AND status IN ('pending','running')";
+const OWNING_CONVERSION_SQL = `EXISTS (SELECT 1 FROM org_jobs WHERE ${CONVERSION_JOB_SQL} AND json_extract(progress_json,'$.phase') IS NOT 'prepared')`;
+export function abandonPreparedConversionStatements(jobId: string, reason: string): DbOwnerStatement[] {
+	return [
+		{
+			...statement(
+				`UPDATE org_jobs SET status='cancelled',finished_at=? WHERE id=? AND ${CONVERSION_JOB_SQL} AND json_extract(progress_json,'$.phase')='prepared'`,
+				[new Date().toISOString(), jobId],
+			),
+			requireChanges: true,
+		},
+		auditStatement(null, "conversion.abandoned", "job", jobId, { reason }),
+	];
+}
+async function conversionClaimGate(): Promise<string[]> {
+	const row = await organizationQuery<{ owning: number; prepared: string | null } | null>(
+		statement(
+			`SELECT ${OWNING_CONVERSION_SQL} AS owning, (SELECT json_group_array(id) FROM org_jobs WHERE ${CONVERSION_JOB_SQL} AND json_extract(progress_json,'$.phase')='prepared') AS prepared`,
+			[],
+			"get",
+		),
 	);
-	if (row?.open)
+	if (row?.owning)
 		throw new IdentityError(
 			409,
 			"conversion_in_progress",
-			"A workspace conversion has not finished; finish or revert it with signet org convert first",
+			"A workspace conversion revert has not finished; run signet org convert --revert on this machine to finish it",
 		);
+	return z.array(z.string()).parse(JSON.parse(row?.prepared ?? "[]"));
 }
 export interface OrganizationRow {
 	id: number;
@@ -596,12 +613,12 @@ export async function prepareOrganizationBootstrap(raw: unknown) {
 	const origin = requirePublicUrl(data.publicUrl);
 	const org = await readOrganization();
 	if (org.claimed_at) throw new IdentityError(409, "org_policy");
-	await refuseDuringConversion();
+	await conversionClaimGate();
 	if (!matchesHash(data.setupToken, org.setup_token_hash)) throw new IdentityError(401, "invalid_credential");
 	await organizationWrite([
 		{
 			...statement(
-				`UPDATE organization SET public_url=?,updated_at=? WHERE id=1 AND claimed_at IS NULL AND setup_token_hash=? AND NOT ${OPEN_CONVERSION_SQL}`,
+				`UPDATE organization SET public_url=?,updated_at=? WHERE id=1 AND claimed_at IS NULL AND setup_token_hash=? AND NOT ${OWNING_CONVERSION_SQL}`,
 				[origin, new Date().toISOString(), org.setup_token_hash],
 			),
 			requireChanges: true,
@@ -634,7 +651,7 @@ export const claimSchema = z.object({
 export async function claimOrganization(input: z.infer<typeof claimSchema>, agentsDir?: string) {
 	const org = await readOrganization();
 	if (org.claimed_at) throw new IdentityError(409, "org_policy");
-	await refuseDuringConversion();
+	const abandoned = await conversionClaimGate();
 	if (!matchesHash(input.setupToken, org.setup_token_hash)) throw new IdentityError(401, "invalid_credential");
 	const userId = id("usr");
 	const agentId = `personal-${userId.slice(4)}`;
@@ -644,7 +661,7 @@ export async function claimOrganization(input: z.infer<typeof claimSchema>, agen
 		[
 			{
 				...statement(
-					`UPDATE organization SET name = ?,claimed_at = ?,claimed_by = ?,setup_token_hash = NULL,legacy_key_deadline = ?,updated_at = ? WHERE id = 1 AND claimed_at IS NULL AND setup_token_hash = ? AND NOT ${OPEN_CONVERSION_SQL}`,
+					`UPDATE organization SET name = ?,claimed_at = ?,claimed_by = ?,setup_token_hash = NULL,legacy_key_deadline = ?,updated_at = ? WHERE id = 1 AND claimed_at IS NULL AND setup_token_hash = ? AND NOT ${OWNING_CONVERSION_SQL}`,
 					[
 						input.organizationName,
 						now,
@@ -673,6 +690,7 @@ export async function claimOrganization(input: z.infer<typeof claimSchema>, agen
 			),
 			...personalAgentStatements(userId, agentId, input.admin.displayName),
 			...material.statements,
+			...abandoned.flatMap((jobId) => abandonPreparedConversionStatements(jobId, "organization_claimed")),
 			auditStatement(null, "organization.claimed", "organization", "1", { userId }),
 		],
 		409,

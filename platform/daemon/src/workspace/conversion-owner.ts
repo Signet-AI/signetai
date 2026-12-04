@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { dbOwnerQuery } from "../db/owner/runtime";
 import {
+	abandonPreparedConversionStatements,
 	auditStatement,
 	IdentityError,
 	organizationQuery,
@@ -241,19 +242,7 @@ export async function clearConversionError(jobId: string, error: string): Promis
 }
 
 export async function abandonPreparedConversion(jobId: string): Promise<void> {
-	await organizationWrite(
-		[
-			{
-				...statement(
-					"UPDATE org_jobs SET status='cancelled',finished_at=? WHERE id=? AND kind=? AND status='running' AND json_extract(progress_json,'$.phase')='prepared'",
-					[new Date().toISOString(), jobId, CONVERSION_KIND],
-				),
-				requireChanges: true,
-			},
-			auditStatement(null, "conversion.abandoned", "job", jobId),
-		],
-		409,
-	);
+	await organizationWrite(abandonPreparedConversionStatements(jobId, "prepared_again"), 409);
 }
 
 export interface CommitPlan {

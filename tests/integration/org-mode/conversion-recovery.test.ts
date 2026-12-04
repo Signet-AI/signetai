@@ -8,8 +8,10 @@ import {
 	convert,
 	invite,
 	login,
+	manualSnapshot,
 	personalDaemon,
 	seedPersonalWorkspace,
+	setMode,
 	socketRequest,
 	soulMarker,
 	userMarker,
@@ -129,6 +131,50 @@ test("revert stays refused after a second user joined and was deactivated", asyn
 		expect(revert.status).toBe(409);
 		expect(record(revert.body).reason).toBe("conversion_has_members");
 		expect(await readFile(join(daemon.workspace, "agent.yaml"), "utf8")).toContain("mode: team");
+	} finally {
+		await daemon.dispose();
+	}
+	expect(daemon.child).toBeUndefined();
+}, 600_000);
+
+test("a conversion abandoned after prepare does not lock out claim or bootstrap", async () => {
+	const daemon = await personalDaemon();
+	try {
+		const snapshot = await manualSnapshot(daemon);
+		const prepared = record((await socketRequest(daemon, "/api/org/convert/prepare", "POST", { snapshot })).body);
+		expect(prepared.phase).toBe("prepared");
+		await daemon.stop();
+		await setMode(daemon, "team");
+		await daemon.start();
+		expect((await request(daemon.origin, "/api/memories?limit=1")).status).toBe(401);
+		const setupToken = await daemon.setupToken();
+		const bootstrap = await request(daemon.origin, "/api/org/bootstrap", {}, "POST", {
+			setupToken,
+			publicUrl: "https://pub.example.test",
+		});
+		expect(bootstrap.status, JSON.stringify(bootstrap.body)).toBe(200);
+		const claim = await request(daemon.origin, "/api/org/claim", {}, "POST", {
+			setupToken,
+			organizationName: "Claimed Co",
+			admin: { username: "carol", displayName: "Carol", password: "carol password long 1234" },
+		});
+		expect(claim.status, JSON.stringify(claim.body)).toBe(200);
+		const db = new Database(resolveWorkspaceLayout(daemon.workspace).database, { readonly: true });
+		try {
+			expect(
+				db
+					.query(
+						"SELECT status, json_extract(progress_json,'$.phase') AS phase, finished_at IS NOT NULL AS finished FROM org_jobs WHERE id=?",
+					)
+					.all(String(prepared.jobId)),
+			).toEqual([{ status: "cancelled", phase: "prepared", finished: 1 }]);
+			expect(
+				db.query("SELECT action FROM audit_events WHERE target_id=? ORDER BY at").all(String(prepared.jobId)),
+			).toEqual([{ action: "conversion.prepared" }, { action: "conversion.abandoned" }]);
+			expect(db.query("SELECT username FROM users").all()).toEqual([{ username: "carol" }]);
+		} finally {
+			db.close();
+		}
 	} finally {
 		await daemon.dispose();
 	}
