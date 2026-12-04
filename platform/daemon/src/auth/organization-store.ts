@@ -254,6 +254,7 @@ export interface OwnerSql {
 	readonly args: readonly (string | null)[];
 }
 export interface MailVoidScope {
+	readonly sending?: readonly string[];
 	readonly when?: OwnerSql;
 }
 export function voidPasswordResetSql(
@@ -262,28 +263,33 @@ export function voidPasswordResetSql(
 	now: string,
 	scope: MailVoidScope = {},
 ): readonly OwnerSql[] {
+	const sending = JSON.stringify(scope.sending ?? []);
 	const when = scope.when ?? { sql: "1=1", args: [] };
 	return [
 		{
-			sql: `UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE kind='password_reset' AND status='queued' AND (? IS NULL OR ref_id IN (SELECT id FROM password_reset_tokens WHERE user_id=?)) AND ${when.sql}`,
-			args: [reason, now, userId, userId, ...when.args],
+			sql: `UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE kind='password_reset' AND status='queued' AND (? IS NULL OR ref_id IN (SELECT id FROM password_reset_tokens WHERE user_id=?)) AND id NOT IN (SELECT value FROM json_each(?)) AND ${when.sql}`,
+			args: [reason, now, userId, userId, sending, ...when.args],
 		},
 		{
-			sql: `UPDATE password_reset_tokens SET used_at=? WHERE used_at IS NULL AND (? IS NULL OR user_id=?) AND ${when.sql}`,
-			args: [now, userId, userId, ...when.args],
+			sql: `UPDATE password_reset_tokens SET used_at=? WHERE used_at IS NULL AND (? IS NULL OR user_id=?) AND id NOT IN (SELECT ref_id FROM email_outbox WHERE ref_id IS NOT NULL AND id IN (SELECT value FROM json_each(?))) AND ${when.sql}`,
+			args: [now, userId, userId, sending, ...when.args],
 		},
 	];
 }
 export const NO_PUBLIC_URL_MAIL = "Not sent: set a public URL (Settings > Devices > Remote access)";
 const PUBLIC_URL_CHANGED_MAIL = "The public URL changed before this email was sent";
-function unsendableMailSql(reason: string, now: string): OwnerSql {
+function unsendableMailSql(reason: string, now: string, sending: readonly string[] = []): OwnerSql {
 	return {
-		sql: "UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE status='queued'",
-		args: [reason, now],
+		sql: "UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE status='queued' AND id NOT IN (SELECT value FROM json_each(?))",
+		args: [reason, now, JSON.stringify(sending)],
 	};
 }
-export function unsendableMailStatement(reason: string, now: string): DbOwnerStatement {
-	const entry = unsendableMailSql(reason, now);
+export function unsendableMailStatement(
+	reason: string,
+	now: string,
+	sending: readonly string[] = [],
+): DbOwnerStatement {
+	const entry = unsendableMailSql(reason, now, sending);
 	return statement(`${entry.sql} RETURNING id`, [...entry.args], "all");
 }
 export function voidPasswordResetStatements(

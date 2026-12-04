@@ -786,6 +786,52 @@ describe("organization email outbox", () => {
 		).toBe(legacy);
 	});
 
+	test("mail the server accepted while email was turned off ends sent with a working link", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp);
+		const held = smtp.holdAfterData();
+		const delivered = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "frank@acme.test" })
+		).json();
+		const waiting = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "gina@acme.test" })
+		).json();
+		const running = drain();
+		await held.reached;
+		const disabled = await call("/api/org/email", "DELETE");
+		expect(disabled.status).toBe(200);
+		expect((await disabled.json()).cancelledMessages).toBe(1);
+		const during = await outbox();
+		expect(during.find((row) => row.ref_id === delivered.inviteId)?.status).toBe("queued");
+		expect(during.find((row) => row.ref_id === waiting.inviteId)).toMatchObject({
+			status: "cancelled",
+			last_error: "Not sent: email was turned off",
+		});
+		held.release();
+		await running;
+		const rows = await outbox();
+		expect(rows.find((row) => row.ref_id === delivered.inviteId)).toMatchObject({ status: "sent", last_error: null });
+		expect(rows.find((row) => row.ref_id === waiting.inviteId)).toMatchObject({
+			status: "cancelled",
+			last_error: "Not sent: email was turned off",
+		});
+		expect(smtp.received.map((email) => email.to)).toEqual([["frank@acme.test"]]);
+		const token = linkFrom(smtp.received[0]?.text ?? "", "invite")
+			.split("/")
+			.pop();
+		expect((await call("/api/auth/invites/lookup", "POST", { token }, "")).status).toBe(200);
+		const listed = (await (await call("/api/org/invites")).json()).invites;
+		expect(listed.find((invite: { id: string }) => invite.id === delivered.inviteId)).toMatchObject({
+			email_status: "sent",
+			email_error: null,
+		});
+		expect(listed.find((invite: { id: string }) => invite.id === waiting.inviteId)).toMatchObject({
+			email_status: "cancelled",
+			email_error: "Not sent: email was turned off",
+		});
+	}, 30_000);
+
 	test("revoking an invitation cancels its queued email", async () => {
 		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
 		await claim();

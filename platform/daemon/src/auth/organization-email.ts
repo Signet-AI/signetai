@@ -274,12 +274,18 @@ export async function disableEmail(p: Principal) {
 	const now = new Date().toISOString();
 	const [, cancelled] = await organizationWrite([
 		statement("DELETE FROM email_settings WHERE id=1"),
-		unsendableMailStatement("Not sent: email was turned off", now),
-		...voidPasswordResetStatements(null, "Email was turned off before this email was sent", now),
+		...emailOffStatements(now, [...lifecycle.sending]),
 		auditStatement(p, "email.disabled", "email", "smtp"),
 	]);
 	if (current?.password_ref) await retireSecret(current.password_ref);
 	return { configured: false, cancelledMessages: Array.isArray(cancelled) ? cancelled.length : 0 };
+}
+
+function emailOffStatements(now: string, sending: readonly string[]): DbOwnerStatement[] {
+	return [
+		unsendableMailStatement("Not sent: email was turned off", now, sending),
+		...voidPasswordResetStatements(null, "Email was turned off before this email was sent", now, { sending }),
+	];
 }
 
 async function smtpConfig(row: EmailSettingsRow): Promise<SmtpConfig> {
@@ -651,6 +657,14 @@ async function ownerWrite(statements: readonly DbOwnerStatement[], operation: st
 }
 
 export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<OutboxRunResult> {
+	try {
+		return await drainOutbox(options);
+	} finally {
+		lifecycle.sending.clear();
+	}
+}
+
+async function drainOutbox(options: OutboxRunOptions): Promise<OutboxRunResult> {
 	const now = options.now ?? Date.now;
 	const signal = options.signal ?? lifecycle.controller.signal;
 	const result = { sent: 0, retried: 0, failed: 0, expired: 0 };
@@ -671,7 +685,11 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 		statement("SELECT * FROM email_settings WHERE id=1", [], "get"),
 		{ operation: "email.outbox.settings", lane: "read", deadlineMs: 10_000, signal },
 	);
-	if (!settings) return result;
+	if (!settings) {
+		const [cancelled] = await ownerWrite(emailOffStatements(iso(), []), "email.outbox.email_off", signal);
+		result.expired += Array.isArray(cancelled) ? cancelled.length : 0;
+		return result;
+	}
 	const org = await dbOwnerQuery<OrganizationRow>(statement("SELECT * FROM organization WHERE id=1", [], "get"), {
 		operation: "email.outbox.organization",
 		lane: "read",
@@ -692,19 +710,12 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 	let config: SmtpConfig | null = null;
 	while (!run.aborted) {
 		const claimedAt = iso();
+		const leaseUntil = new Date(now() + OUTBOX_LEASE_MS).toISOString();
 		const [claimed] = await ownerWrite(
 			[
 				statement(
 					`UPDATE email_outbox SET attempts=attempts+1,next_attempt_at=?,updated_at=? WHERE id IN (SELECT id FROM email_outbox WHERE status='queued' AND next_attempt_at<=? AND expires_at>? AND ${LINK_STILL_OPEN_SQL} ORDER BY next_attempt_at LIMIT ?) RETURNING id,kind,ref_id,recipient,subject,attempts`,
-					[
-						new Date(now() + OUTBOX_LEASE_MS).toISOString(),
-						claimedAt,
-						claimedAt,
-						claimedAt,
-						claimedAt,
-						claimedAt,
-						OUTBOX_BATCH,
-					],
+					[leaseUntil, claimedAt, claimedAt, claimedAt, claimedAt, claimedAt, OUTBOX_BATCH],
 					"all",
 				),
 			],
@@ -714,10 +725,15 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 		const rows: readonly OutboxRow[] = Array.isArray(claimed) ? claimed : [];
 		if (rows.length === 0) break;
 		const pending = new Set(rows.map((row) => row.id));
+		const settle = (id: string) => {
+			pending.delete(id);
+			lifecycle.sending.delete(id);
+		};
 		for (const row of rows) {
 			if (run.aborted) break;
 			let failure: EmailSendError | null = null;
 			let stale = false;
+			lifecycle.sending.add(row.id);
 			try {
 				config ??= await smtpConfig(settings);
 				const message = await mintedMessage(row, org, base, iso(), run);
@@ -740,7 +756,7 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 					"email.outbox.stale",
 					signal,
 				);
-				pending.delete(row.id);
+				settle(row.id);
 				continue;
 			}
 			if (!failure) {
@@ -748,14 +764,14 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 				await ownerWrite(
 					[
 						statement(
-							"UPDATE email_outbox SET status='sent',sent_at=?,updated_at=?,body_text=NULL,body_html=NULL,last_error=NULL WHERE id=? AND status='queued'",
-							[at, at, row.id],
+							"UPDATE email_outbox SET status='sent',sent_at=?,updated_at=?,body_text=NULL,body_html=NULL,last_error=NULL WHERE id=? AND (status='queued' OR (status='cancelled' AND next_attempt_at=?))",
+							[at, at, row.id, leaseUntil],
 						),
 					],
 					"email.outbox.sent",
 					signal.aborted ? AbortSignal.timeout(10_000) : signal,
 				);
-				pending.delete(row.id);
+				settle(row.id);
 				continue;
 			}
 			if (run.aborted && !failure.permanent) break;
@@ -782,7 +798,7 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 				"email.outbox.failed",
 				signal,
 			);
-			pending.delete(row.id);
+			settle(row.id);
 		}
 		if (pending.size > 0) {
 			const at = iso();
@@ -831,6 +847,7 @@ const lifecycle: {
 	resetRunning: Promise<void> | null;
 	addressLimiter: AuthRateLimiter;
 	clientLimiter: AuthRateLimiter;
+	readonly sending: Set<string>;
 } = {
 	controller: new AbortController(),
 	timer: null,
@@ -840,6 +857,7 @@ const lifecycle: {
 	resetRunning: null,
 	addressLimiter: new AuthRateLimiter(RESET_ADDRESS_WINDOW_MS, RESET_LIVE_LINKS),
 	clientLimiter: new AuthRateLimiter(RESET_CLIENT_WINDOW_MS, 10),
+	sending: new Set(),
 };
 
 function runOutbox(): void {
