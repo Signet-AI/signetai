@@ -1,6 +1,6 @@
 import { readFile, access } from "node:fs/promises";
 import { join } from "node:path";
-import { parseSimpleYaml, resolveWorkspaceLayout } from "@signet/core";
+import { normalizePublicUrl, parseSimpleYaml, PUBLIC_URL_RULE, resolveWorkspaceLayout } from "@signet/core";
 import { SignetTransport, SignetError } from "../../../../libs/sdk/src/index.js";
 import { readKeyFile } from "../../../../libs/sdk/src/node.js";
 import { runDashboardSetupBootstrap } from "./setup-fresh.js";
@@ -13,20 +13,8 @@ export async function setupOrganizationHost(
 	deps: Pick<SetupDeps, "AGENTS_DIR" | "DEFAULT_PORT" | "normalizeAgentPath" | "getTemplatesDir" | "startDaemon">,
 ) {
 	const origin = resolveHostOrigin(options.port, process.env, deps.DEFAULT_PORT);
-	const url = new URL(options.publicUrl ?? origin);
-	if (
-		url.username ||
-		url.password ||
-		url.search ||
-		url.hash ||
-		url.pathname !== "/" ||
-		(url.protocol !== "https:" &&
-			!(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
-	)
-		throw new SignetError(
-			"Public URL must be an HTTPS origin (HTTP is allowed only for loopback)",
-			"invalid_public_url",
-		);
+	const publicUrl = normalizePublicUrl(options.publicUrl ?? origin);
+	if (!publicUrl) throw new SignetError(PUBLIC_URL_RULE, "invalid_public_url");
 	if (
 		options.harness?.length ||
 		options.file ||
@@ -40,9 +28,7 @@ export async function setupOrganizationHost(
 		);
 	const basePath = deps.normalizeAgentPath(options.path ?? deps.AGENTS_DIR);
 	if (options.dryRun) {
-		console.log(
-			JSON.stringify({ host: true, path: basePath, origin, publicUrl: url.origin, mode: "team", dryRun: true }),
-		);
+		console.log(JSON.stringify({ host: true, path: basePath, origin, publicUrl, mode: "team", dryRun: true }));
 		return;
 	}
 	await assertHostPortAvailable(origin, resolveDaemonNetwork(basePath, process.env).bind);
@@ -98,15 +84,15 @@ export async function setupOrganizationHost(
 	)
 		throw new SignetError("Daemon readiness belongs to another workspace", "workspace_conflict");
 	const setupToken = await readKeyFile(join(resolveWorkspaceLayout(basePath).runtime, "setup-token"));
-	const publicClient = new SignetTransport({ baseUrl: url.origin, retries: 0, timeoutMs: 10_000 });
+	const publicClient = new SignetTransport({ baseUrl: publicUrl, retries: 0, timeoutMs: 10_000 });
 	const prepared = await publicClient.post<{ prepared: boolean; publicUrl: string }>("/api/org/bootstrap", {
 		setupToken,
-		publicUrl: url.origin,
+		publicUrl,
 	});
-	if (!prepared.prepared || prepared.publicUrl !== url.origin)
+	if (!prepared.prepared || prepared.publicUrl !== publicUrl)
 		throw new SignetError("Public URL did not confirm this instance's setup nonce", "public_url_unverified");
 	console.error(
 		"This instance uses team authentication. Do not deploy hybrid mode behind an untrusted reverse proxy. Configure providers and sources after claiming; no server harnesses were installed.",
 	);
-	console.log(`Daemon: ${origin}\nSetup URL: ${url.origin}/auth/setup\nOne-time setup token: ${setupToken}`);
+	console.log(`Daemon: ${origin}\nSetup URL: ${publicUrl}/auth/setup\nOne-time setup token: ${setupToken}`);
 }

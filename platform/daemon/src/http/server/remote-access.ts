@@ -1,7 +1,12 @@
 import { attempt, execFileHidden as execFile } from "@signet/core";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { IdentityError, readOrganization, setOrganizationPublicUrl } from "../../auth/organization-store";
+import {
+	IdentityError,
+	readOrganization,
+	requirePublicUrl,
+	setOrganizationPublicUrl,
+} from "../../auth/organization-store";
 import type { Principal } from "../../auth/principal";
 import { reloadAuthority } from "../../auth/organization-mode-transition";
 import { normalizeTrustedProxies } from "../../auth/request-network";
@@ -209,21 +214,9 @@ async function disableServe(run: TailscaleRunner, port: number, signal: AbortSig
 }
 
 export function publicUrlOrigin(raw: string): string {
-	let url: URL;
-	try {
-		url = new URL(raw);
-	} catch {
-		throw new IdentityError(400, "invalid_public_url", "Public URL must be an absolute HTTPS origin");
-	}
-	if (url.protocol !== "https:")
+	if (URL.canParse(raw) && new URL(raw).protocol !== "https:")
 		throw new IdentityError(400, "public_url_not_https", "Public URL must use HTTPS; terminate TLS in front of Signet");
-	if (url.username || url.password || url.search || url.hash || url.pathname !== "/")
-		throw new IdentityError(
-			400,
-			"invalid_public_url",
-			"Public URL must be an origin without path, query, or credentials",
-		);
-	return url.origin;
+	return requirePublicUrl(raw);
 }
 
 const pending = new Map<string, { readonly origin: string; readonly expiresAt: number }>();

@@ -25,6 +25,8 @@ import {
 	NO_PUBLIC_URL_MAIL,
 	newPasswordSchema,
 	type OrganizationRow,
+	organizationLink,
+	organizationPublicUrl,
 	organizationQuery,
 	organizationWrite,
 	passwordHash,
@@ -153,7 +155,7 @@ export async function emailStatus(p: Principal) {
 		configured: row !== null,
 		settings: row ? settingsView(row) : null,
 		presets: EMAIL_PRESETS,
-		publicUrl: org.public_url,
+		publicUrl: organizationPublicUrl(org),
 		outbox: {
 			queued: counts.find((entry) => entry.status === "queued")?.count ?? 0,
 			failedLastWeek: counts.find((entry) => entry.status === "failed")?.count ?? 0,
@@ -449,9 +451,10 @@ function cancelQueuedStatement(refId: string, reason: string, now: string): DbOw
 }
 
 export function inviteLinkWarning(org: OrganizationRow, origin: string): string | null {
-	const base = org.public_url ?? origin;
+	const published = organizationPublicUrl(org);
+	const base = published ?? origin;
 	const host = new URL(base).hostname.replace(/^\[|\]$/g, "");
-	const local = !org.public_url && (loopbackHost(host) || host.endsWith(".localhost"));
+	const local = !published && (loopbackHost(host) || host.endsWith(".localhost"));
 	return local
 		? `No public URL is set, so this link points to ${base} and only works on this machine. Set a public URL to invite people on other machines.`
 		: null;
@@ -459,7 +462,7 @@ export function inviteLinkWarning(org: OrganizationRow, origin: string): string 
 
 export function inviteLink(org: OrganizationRow, origin: string, token: string) {
 	return {
-		inviteUrl: `${org.public_url ?? origin}/auth/invite/${token}`,
+		inviteUrl: organizationLink(organizationPublicUrl(org) ?? origin, `/auth/invite/${token}`),
 		linkWarning: inviteLinkWarning(org, origin),
 	};
 }
@@ -482,7 +485,8 @@ export async function inviteEmailStatements(input: {
 	if (!input.email) return { statements: [], email: { status: "not_sent", reason: "no_address" } };
 	if (!(await readEmailSettings()))
 		return { statements: [], email: { status: "not_sent", reason: "email_not_configured" } };
-	if (!input.organization.public_url) return { statements: [], email: { status: "not_sent", reason: "no_public_url" } };
+	if (!organizationPublicUrl(input.organization))
+		return { statements: [], email: { status: "not_sent", reason: "no_public_url" } };
 	return {
 		statements: [
 			outboxStatement({
@@ -525,7 +529,7 @@ export async function resendInvite(p: Principal, inviteId: string, origin: strin
 		);
 	if (!(await readEmailSettings())) throw new IdentityError(409, "email_not_configured", "Set up email first");
 	const org = await readOrganization();
-	if (!org.public_url)
+	if (!organizationPublicUrl(org))
 		throw new IdentityError(
 			409,
 			"public_url_required",
@@ -586,7 +590,11 @@ async function mintedMessage(
 			signal,
 		);
 		if (!minted) return null;
-		return resetEmail({ organization: org.name ?? "Signet", link: `${base}/auth/reset/${token}`, to: row.recipient });
+		return resetEmail({
+			organization: org.name ?? "Signet",
+			link: organizationLink(base, `/auth/reset/${token}`),
+			to: row.recipient,
+		});
 	}
 	const [minted] = await ownerWrite(
 		[
@@ -614,7 +622,7 @@ async function mintedMessage(
 		organization: org.name ?? "your organization",
 		inviter: inviter?.display_name ?? "An administrator",
 		role: invite.role,
-		link: `${base}/auth/invite/${token}`,
+		link: organizationLink(base, `/auth/invite/${token}`),
 		expiresAt: invite.expires_at,
 		to: row.recipient,
 	});
@@ -670,7 +678,7 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 		deadlineMs: 10_000,
 		signal,
 	});
-	const base = org.public_url;
+	const base = organizationPublicUrl(org);
 	if (!base) {
 		const [cancelled] = await ownerWrite(
 			[unsendableMailStatement(NO_PUBLIC_URL_MAIL, iso())],
@@ -894,12 +902,16 @@ const resetQueue: string[] = [];
 async function passwordResetAvailable(): Promise<boolean> {
 	const [org, settings] = await Promise.all([readOrganization(), readEmailSettings()]);
 	return Boolean(
-		org.claimed_at && org.public_url && org.password_login && !org.require_sso && settings?.password_reset === 1,
+		org.claimed_at &&
+			organizationPublicUrl(org) &&
+			org.password_login &&
+			!org.require_sso &&
+			settings?.password_reset === 1,
 	);
 }
 
 export async function passwordResetOffered(org: OrganizationRow): Promise<boolean> {
-	if (!org.claimed_at || !org.public_url || !org.password_login || org.require_sso) return false;
+	if (!org.claimed_at || !organizationPublicUrl(org) || !org.password_login || org.require_sso) return false;
 	return (await readEmailSettings())?.password_reset === 1;
 }
 

@@ -721,6 +721,71 @@ describe("organization email outbox", () => {
 		).toBe(200);
 	});
 
+	test("accepts a public URL only as an HTTPS origin, or HTTP on loopback, and stores it normalized", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp, {}, false);
+		const stored = async () =>
+			(
+				await organizationQuery<{ public_url: string | null }>(
+					statement("SELECT public_url FROM organization WHERE id=1", [], "get"),
+				)
+			).public_url;
+		for (const publicUrl of [
+			"javascript:alert(1)",
+			"ftp://pub.example.test",
+			"http://pub.example.test",
+			"https://u:pw@pub.example.test",
+			"https://u:pw@pub.example.test/sub/?q=1#h",
+			"https://pub.example.test/sub",
+			"https://pub.example.test/?q=1",
+			"https://pub.example.test/#h",
+			"https://pub.example.test?",
+			"not a url",
+		]) {
+			const refused = await call("/api/org/settings", "PATCH", { publicUrl });
+			expect(refused.status, publicUrl).toBe(400);
+			expect((await refused.json()).reason, publicUrl).toBe("invalid_public_url");
+			expect(await stored(), publicUrl).toBeNull();
+		}
+		expect((await call("/api/org/settings", "PATCH", { publicUrl: "http://127.0.0.1:3872/" })).status).toBe(200);
+		expect(await stored()).toBe("http://127.0.0.1:3872");
+		expect((await call("/api/org/settings", "PATCH", { publicUrl: "https://Pub.Example.test/" })).status).toBe(200);
+		expect(await stored()).toBe("https://pub.example.test");
+		const created = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "dave@acme.test" })
+		).json();
+		expect(created.inviteUrl).toMatch(/^https:\/\/pub\.example\.test\/auth\/invite\/[A-Za-z0-9_-]{43}$/);
+		expect(await drain()).toMatchObject({ sent: 1 });
+		expect(linkFrom(smtp.received[0]?.text ?? "", "invite")).toMatch(
+			/^https:\/\/pub\.example\.test\/auth\/invite\/[A-Za-z0-9_-]{43}$/,
+		);
+	});
+
+	test("a stored public URL that is not a valid origin is treated as unset when links are built", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp, {}, false);
+		const legacy = "https://u:pw@pub.example.test/sub/?q=1";
+		await organizationWrite([statement("UPDATE organization SET public_url=? WHERE id=1", [legacy])]);
+		const created = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "erin@acme.test" })
+		).json();
+		expect(created.email).toEqual({ status: "not_sent", reason: "no_public_url" });
+		expect(created.inviteUrl.startsWith(`http://127.0.0.1:${DAEMON_PORT}/auth/invite/`)).toBe(true);
+		expect((await (await call("/api/org/email")).json()).publicUrl).toBeNull();
+		expect((await call(`/api/org/invites/${created.inviteId}/resend`, "POST", {})).status).toBe(409);
+		expect(await drain()).toMatchObject({ sent: 0 });
+		expect(smtp.received.length).toBe(0);
+		expect(
+			(
+				await organizationQuery<{ public_url: string | null }>(
+					statement("SELECT public_url FROM organization WHERE id=1", [], "get"),
+				)
+			).public_url,
+		).toBe(legacy);
+	});
+
 	test("revoking an invitation cancels its queued email", async () => {
 		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
 		await claim();

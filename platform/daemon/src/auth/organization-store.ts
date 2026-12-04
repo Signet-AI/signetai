@@ -1,4 +1,11 @@
-import { attemptAsync, inFlightClassificationSql, USERNAME_PATTERN, USERNAME_RULE } from "@signet/core";
+import {
+	attemptAsync,
+	inFlightClassificationSql,
+	normalizePublicUrl,
+	PUBLIC_URL_RULE,
+	USERNAME_PATTERN,
+	USERNAME_RULE,
+} from "@signet/core";
 import { logger } from "../runtime/logging/logger";
 import { recordAuthObservation } from "./observations";
 import { publishSetupToken, removeSetupToken } from "./setup-token-file";
@@ -81,6 +88,17 @@ export class IdentityError extends Error {
 	) {
 		super(message);
 	}
+}
+export function requirePublicUrl(raw: string): string {
+	const origin = normalizePublicUrl(raw);
+	if (!origin) throw new IdentityError(400, "invalid_public_url", PUBLIC_URL_RULE);
+	return origin;
+}
+export function organizationPublicUrl(org: { readonly public_url: string | null }): string | null {
+	return org.public_url === null ? null : normalizePublicUrl(org.public_url);
+}
+export function organizationLink(base: string, path: string): string {
+	return new URL(path, base).href;
 }
 export interface OrganizationRow {
 	id: number;
@@ -520,20 +538,10 @@ export async function issueSession(userId: string, kind: SessionRow["kind"], dev
 }
 export async function prepareOrganizationBootstrap(raw: unknown) {
 	const data = z
-		.object({ setupToken: z.string().min(20).max(256), publicUrl: z.url() })
+		.object({ setupToken: z.string().min(20).max(256), publicUrl: z.string().max(2048) })
 		.strict()
 		.parse(raw);
-	const url = new URL(data.publicUrl);
-	if (
-		url.username ||
-		url.password ||
-		url.search ||
-		url.hash ||
-		url.pathname !== "/" ||
-		(url.protocol !== "https:" &&
-			!(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
-	)
-		throw new IdentityError(400, "invalid_public_url");
+	const origin = requirePublicUrl(data.publicUrl);
 	const org = await readOrganization();
 	if (org.claimed_at) throw new IdentityError(409, "org_policy");
 	if (!matchesHash(data.setupToken, org.setup_token_hash)) throw new IdentityError(401, "invalid_credential");
@@ -541,13 +549,13 @@ export async function prepareOrganizationBootstrap(raw: unknown) {
 		{
 			...statement(
 				"UPDATE organization SET public_url=?,updated_at=? WHERE id=1 AND claimed_at IS NULL AND setup_token_hash=?",
-				[url.origin, new Date().toISOString(), org.setup_token_hash],
+				[origin, new Date().toISOString(), org.setup_token_hash],
 			),
 			requireChanges: true,
 		},
 		auditStatement(null, "organization.bootstrap", "instance", null),
 	]);
-	return { prepared: true, publicUrl: url.origin };
+	return { prepared: true, publicUrl: origin };
 }
 export async function setOrganizationPublicUrl(p: Principal | null, origin: string | null): Promise<void> {
 	const now = new Date().toISOString();

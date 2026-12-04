@@ -1,5 +1,6 @@
 import { EVERYONE_GROUP_ID } from "@signet/core";
 import { z } from "zod";
+import { requirePublicUrl } from "./organization-store";
 const text = z.string().trim().min(1).max(128);
 export const oidcSchema = z
 	.object({
@@ -33,11 +34,7 @@ export const settingsSchema = z
 		connectorKeyTtlSeconds: z.number().int().min(60).max(31_536_000).optional(),
 		legacyKeyDeadline: z.iso.datetime().nullable().optional(),
 		auditRetentionDays: z.number().int().min(1).max(3650).optional(),
-		publicUrl: z
-			.url()
-			.refine((value) => ["http:", "https:"].includes(new URL(value).protocol))
-			.nullable()
-			.optional(),
+		publicUrl: z.string().max(2048).transform(requirePublicUrl).nullable().optional(),
 		oidc: oidcSchema.nullable().optional(),
 	})
 	.strict();

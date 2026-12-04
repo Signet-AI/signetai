@@ -12,6 +12,8 @@ import {
 	id,
 	issueSession,
 	matchesHash,
+	organizationLink,
+	organizationPublicUrl,
 	organizationQuery,
 	organizationWrite,
 	personalAgentStatements,
@@ -121,7 +123,7 @@ export async function oidcStart(origin: string, invite?: string) {
 	const state = secret(),
 		nonce = secret(),
 		verifier = secret();
-	const redirectUri = `${org.public_url ?? origin}/api/auth/sso/callback`;
+	const redirectUri = organizationLink(organizationPublicUrl(org) ?? origin, "/api/auth/sso/callback");
 	states.set(digest(state), {
 		nonceHash: digest(nonce),
 		verifier,
@@ -161,7 +163,7 @@ export async function oidcCallback(
 	if (
 		entry.issuer !== config.issuer ||
 		entry.clientId !== config.clientId ||
-		entry.redirectUri !== `${org.public_url ?? origin}/api/auth/sso/callback`
+		entry.redirectUri !== organizationLink(organizationPublicUrl(org) ?? origin, "/api/auth/sso/callback")
 	)
 		throw new IdentityError(401, "invalid_credential");
 	const discovery = await discover(config.issuer);

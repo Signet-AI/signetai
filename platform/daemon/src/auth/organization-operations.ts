@@ -23,6 +23,8 @@ import {
 	newPasswordSchema,
 	usernameSchema,
 	displayNameSchema,
+	organizationLink,
+	organizationPublicUrl,
 	personalAgentStatements,
 	readBoundKey,
 	readOrganization,
@@ -421,8 +423,7 @@ export async function deviceStart(input: unknown, origin: string) {
 	const code = Array.from(randomBytes(8), (b) => alphabet[b % alphabet.length]).join("");
 	const userCode = `${code.slice(0, 4)}-${code.slice(4)}`;
 	const org = await readOrganization();
-	const base = org.public_url ?? origin;
-	const verificationUri = `${base}/auth/device`;
+	const verificationUri = organizationLink(organizationPublicUrl(org) ?? origin, "/auth/device");
 	const now = new Date().toISOString();
 	await organizationWrite(
 		[

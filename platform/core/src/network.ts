@@ -18,6 +18,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
 }
 
+export const PUBLIC_URL_RULE =
+	"Public URL must be an HTTPS origin without a path, query, fragment, or credentials; HTTP is allowed only for a loopback host";
+
+export function normalizePublicUrl(raw: string): string | null {
+	if (/[?#]/.test(raw) || !URL.canParse(raw)) return null;
+	const url = new URL(raw);
+	if (url.username || url.password || url.pathname !== "/") return null;
+	const loopback = url.hostname === "localhost" || url.hostname === LOOPBACK_HOST || url.hostname === "[::1]";
+	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) return null;
+	return url.origin;
+}
+
 export function normalizeNetworkMode(value: unknown): NetworkMode | null {
 	return value === "localhost" || value === "tailscale" ? value : null;
 }
