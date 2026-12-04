@@ -64,6 +64,11 @@ export function emailStatusLine(status: EmailStatus): string {
 	return parts.join(" · ");
 }
 
+function bareHost(host: string): string {
+	const lower = host.trim().toLowerCase();
+	return lower.startsWith("[") && lower.endsWith("]") ? lower.slice(1, -1) : lower;
+}
+
 export function smtpPasswordRequired(
 	current: EmailStatus["settings"],
 	form: { readonly host: string; readonly port: number; readonly security: string; readonly username: string },
@@ -72,7 +77,7 @@ export function smtpPasswordRequired(
 	if (!username) return false;
 	if (!current?.passwordSet) return true;
 	return (
-		current.host.toLowerCase() !== form.host.trim().toLowerCase() ||
+		bareHost(current.host) !== bareHost(form.host) ||
 		current.port !== form.port ||
 		current.security !== form.security ||
 		current.username !== username

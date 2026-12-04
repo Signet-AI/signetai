@@ -34,6 +34,7 @@ test("the stored password is kept only while the server stays the same", () => {
 	const same = { host: "smtp.resend.com", port: 465, security: "tls", username: "resend" };
 	expect(smtpPasswordRequired(current, same)).toBe(false);
 	expect(smtpPasswordRequired(current, { ...same, host: "SMTP.resend.com " })).toBe(false);
+	expect(smtpPasswordRequired({ ...current, host: "::1" }, { ...same, host: "[::1]" })).toBe(false);
 	for (const change of [{ host: "smtp.evil.test" }, { port: 587 }, { security: "starttls" }, { username: "other" }])
 		expect(smtpPasswordRequired(current, { ...same, ...change })).toBe(true);
 	expect(smtpPasswordRequired(current, { ...same, host: "relay.local", username: "" })).toBe(false);
