@@ -9,8 +9,9 @@ const daemonSource = resolve(import.meta.dir, "../../../platform/daemon/src");
 const classificationsPath = join(daemonSource, "memory/classifications/classifications.ts");
 const transitionPath = join(daemonSource, "auth/organization-mode-transition.ts");
 const ownerPath = join(daemonSource, "workspace/conversion-owner.ts");
+const settingsPath = join(daemonSource, "runtime/operator/settings.ts");
 
-type Phase = "unlabel" | "before-switch" | "after-switch";
+type Phase = "unlabel" | "before-switch" | "after-switch" | "after-files";
 
 function armed(phase: Phase): boolean {
 	const path = join(control ?? "", "arm");
@@ -25,9 +26,11 @@ function hold(phase: Phase): Promise<never> {
 const classifications = await import(classificationsPath);
 const transition = await import(transitionPath);
 const owner = await import(ownerPath);
+const settings = await import(settingsPath);
 const executeClassificationJob = classifications.executeClassificationJob;
 const switchAuthority = transition.switchAuthority;
 const switchRevertAuthority = owner.switchRevertAuthority;
+const replaceRemoteHostFeaturesFile = settings.replaceRemoteHostFeaturesFile;
 let unlabeled = 0;
 
 mock.module(classificationsPath, () => ({
@@ -55,5 +58,13 @@ mock.module(ownerPath, () => ({
 	async switchRevertAuthority(...args: Parameters<typeof switchRevertAuthority>) {
 		await switchRevertAuthority(...args);
 		if (armed("after-switch")) await hold("after-switch");
+	},
+}));
+mock.module(settingsPath, () => ({
+	...settings,
+	async replaceRemoteHostFeaturesFile(...args: Parameters<typeof replaceRemoteHostFeaturesFile>) {
+		if (armed("after-files") && (await owner.readOpenConversionJob())?.progress.phase === "reverting")
+			await hold("after-files");
+		return replaceRemoteHostFeaturesFile(...args);
 	},
 }));

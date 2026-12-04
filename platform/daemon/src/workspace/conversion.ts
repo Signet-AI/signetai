@@ -583,9 +583,13 @@ async function restoreIdentityFiles(agentsDir: string, job: ConversionJob): Prom
 	const agentDir = join(agentsDir, "agents", LOCAL_DEFAULT_AGENT);
 	const archive = conversionDir(agentsDir, job.id);
 	const stub = join(agentsDir, "AGENTS.md");
+	const original = job.progress.files.find((file) => file.name === "AGENTS.md");
 	if (job.progress.stubSha256 && (await regularFile(stub))) {
-		if ((await sha256(stub)) === job.progress.stubSha256) await rm(stub, { force: true });
-		else {
+		const current = await sha256(stub);
+		const restoredEarlier =
+			original !== undefined && current === original.sha256 && !(await regularFile(join(archive, original.name)));
+		if (current === job.progress.stubSha256) await rm(stub, { force: true });
+		else if (!restoredEarlier) {
 			await rename(stub, join(agentsDir, "AGENTS.md.organization"));
 			changed.push("AGENTS.md.organization");
 		}

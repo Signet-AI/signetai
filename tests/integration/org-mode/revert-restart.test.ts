@@ -19,7 +19,7 @@ import {
 import type { OrgDaemon } from "./daemon";
 import { type Credential, record, request, until } from "./http";
 
-const PHASES = ["unlabel", "before-switch", "after-switch"] as const;
+const PHASES = ["unlabel", "before-switch", "after-switch", "after-files"] as const;
 const SIGNALS = ["SIGKILL", "SIGTERM"] as const;
 
 function lanAddress(): string | undefined {
@@ -148,7 +148,7 @@ for (const phase of PHASES)
 				expect((await revert).status).not.toBe(200);
 				for (const outcome of await Promise.all(held)) expect(outcome).not.toBe(200);
 				const crashedOrg = orgWatch.seen.slice(orgBeforeCrash);
-				if (phase === "after-switch") expect(crashedOrg).not.toContain("alice");
+				if (phase === "after-switch" || phase === "after-files") expect(crashedOrg).not.toContain("alice");
 
 				await daemon.start();
 				const samples: Record<string, unknown>[] = [];
@@ -192,7 +192,7 @@ for (const phase of PHASES)
 				expect(lanSeen).not.toContain("200");
 				expect(lanSeen.at(-1)).toBe("ECONN");
 				const restartedOrg = orgSeen.slice(orgAfterRestart);
-				if (phase === "after-switch") expect(restartedOrg).not.toContain("alice");
+				if (phase === "after-switch" || phase === "after-files") expect(restartedOrg).not.toContain("alice");
 				const firstRefusal = restartedOrg.findIndex((entry) => entry !== "alice" && entry !== "ECONN");
 				if (firstRefusal >= 0) expect(restartedOrg.slice(firstRefusal)).not.toContain("alice");
 				expect(orgSeen).toContain("alice");
@@ -237,6 +237,8 @@ for (const phase of PHASES)
 				).toEqual([{ n: 0 }]);
 				expect(await readFile(join(daemon.workspace, "agent.yaml"), "utf8")).toContain("mode: local");
 				expect(await readFile(join(daemon.workspace, "SOUL.md"), "utf8")).toContain(soulMarker);
+				expect(await readFile(join(daemon.workspace, "AGENTS.md"), "utf8")).toBe("# Personal instructions\n");
+				expect(existsSync(join(daemon.workspace, "AGENTS.md.organization"))).toBe(false);
 				expect((await request(daemon.origin, "/api/memories?limit=1")).status).toBe(200);
 			} catch (error) {
 				if (daemon.child) await daemon.kill("SIGKILL");
