@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -194,6 +194,7 @@ beforeEach(async () => {
 	registerOrganizationRoutes(app, config, dir, DAEMON_PORT);
 });
 afterEach(async () => {
+	mock.restore();
 	await stopEmailRuntime();
 	await smtp?.close();
 	smtp = null;
