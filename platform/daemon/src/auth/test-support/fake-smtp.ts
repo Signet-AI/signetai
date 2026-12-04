@@ -21,6 +21,7 @@ export interface FakeSmtpServer {
 	readonly received: ReceivedEmail[];
 	readonly logins: readonly { readonly user: string; readonly pass: string }[];
 	readonly connections: number;
+	readonly sessions: number;
 	failNext(count: number, code: 451 | 550): void;
 	failAfterData(count: number): void;
 	holdAfterData(): { readonly reached: Promise<void>; release(): void };
@@ -56,6 +57,7 @@ export async function startFakeSmtp(options: FakeSmtpOptions = {}): Promise<Fake
 	let dataFailures = 0;
 	let hold: { readonly reach: () => void; readonly released: Promise<void> } | null = null;
 	let connections = 0;
+	let sessions = 0;
 	const server: Server = createServer((socket) => {
 		connections++;
 		sockets.add(socket);
@@ -121,6 +123,7 @@ export async function startFakeSmtp(options: FakeSmtpOptions = {}): Promise<Fake
 				}
 				const command = line.slice(0, 4).toUpperCase();
 				if (command === "EHLO" || command === "HELO") {
+					sessions++;
 					write("250-fake.test");
 					write("250-AUTH PLAIN LOGIN");
 					write("250 8BITMIME");
@@ -165,6 +168,9 @@ export async function startFakeSmtp(options: FakeSmtpOptions = {}): Promise<Fake
 		logins,
 		get connections() {
 			return connections;
+		},
+		get sessions() {
+			return sessions;
 		},
 		failNext(count, code) {
 			failures = { count, code };

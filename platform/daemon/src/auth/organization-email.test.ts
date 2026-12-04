@@ -319,7 +319,7 @@ describe("organization email settings", () => {
 				).toEqual(before);
 			}
 			expect((await call("/api/org/email/test", "POST", {})).status).toBe(200);
-			expect(attacker.connections).toBe(0);
+			expect(attacker.sessions).toBe(0);
 			expect(attacker.logins).toEqual([]);
 			expect(smtp.logins.map((login) => login.pass)).toEqual([PASSWORD]);
 			expect((await call("/api/org/email", "PUT", { ...stored, fromName: "Renamed" })).status).toBe(200);
@@ -331,6 +331,7 @@ describe("organization email settings", () => {
 			expect(moved.status).toBe(200);
 			expect((await call("/api/org/email/test", "POST", {})).status).toBe(200);
 			expect(attacker.logins).toEqual([{ user: "resend", pass: "a key the admin typed" }]);
+			expect(attacker.sessions).toBe(1);
 		} finally {
 			await attacker.close();
 		}
