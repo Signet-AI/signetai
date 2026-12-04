@@ -77,7 +77,7 @@ The embedding tracker keeps memory embeddings current in small batches. Each cyc
 4. Embeds each row one at a time outside a transaction. A failure is counted and gets a persisted backoff keyed by memory, content hash, and model.
 5. Writes all results in one transaction: removes the memory's vectors for other hashes, upserts the embedding, syncs `vec_embeddings`, and updates `embedding_model`.
 
-After a cycle that saves a full batch of never-embedded memories, the next cycle starts immediately, so a backlog from a Dreaming run drains at provider speed. Other cycles wait `pollMs`. `getStats()` returns `running`, `processed`, `failed`, `skippedCycles`, `lastCycleAt`, and `queueDepth`.
+After a cycle whose candidate list filled the batch, included at least one never-embedded memory, and saved its results, the next cycle starts immediately, so a backlog from a Dreaming run drains at provider speed. Other cycles wait `pollMs`. `getStats()` returns `running`, `processed`, `failed`, `skippedCycles`, `lastCycleAt`, and `queueDepth`.
 
 | Field | Default | Range | Description |
 |-------|---------|-------|-------------|

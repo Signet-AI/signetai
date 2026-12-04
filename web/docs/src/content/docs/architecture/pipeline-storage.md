@@ -98,8 +98,10 @@ old write-gate or durability settings rather than silently selecting a fallback.
 
 The normal remember path saves an episodic row and does not link entities or
 write graph rows. A `structured` payload's entity and aspect suggestions are
-kept as evidence metadata on the row for Dreaming to read; its hints are written
-as retrieval hints. Mechanical mention-linking into `memory_entity_mentions`
+kept as evidence metadata on the row for Dreaming to read; its hints of 5 to
+300 characters are written as retrieval hints on a best-effort basis, so a
+failed hint write does not fail the remember. A deduplicated remember stores
+neither. Mechanical mention-linking into `memory_entity_mentions`
 runs only on explicit repair paths. Semantic graph authorship belongs to
 explicit ontology operations, Dreaming, and reviewed repair passes.
 

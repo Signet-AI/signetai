@@ -23,7 +23,8 @@ For the storage lifecycle and search path, see [Memory and recall](/memory/). Fo
 `POST /api/memory/remember` saves episodic evidence: normally one new row, several rows when it splits oversized content into chunks, or none when the content duplicates an existing memory. It does not create an extraction job, link entities, or change the graph.
 
 - The row commits before the handler attempts an embedding, so keyword search can find it right away. The handler waits for that embedding attempt before it responds. An embedding failure does not roll back the saved memory.
-- A `structured` payload keeps its entity and aspect suggestions as evidence metadata on the row for Dreaming to read later. Its `hints` are written as retrieval hints. The suggestions are not applied to the graph, and the response reports `structured_applied: false` and `entities_linked: 0`.
+- A `structured` payload keeps its entity and aspect suggestions as evidence metadata on the row for Dreaming to read later. Its hints of 5 to 300 characters are written as retrieval hints on a best-effort basis; a failed hint write does not fail the remember. The suggestions are not applied to the graph, and the response reports `structured_applied: false` and `entities_linked: 0`.
+- A remember that deduplicates to an existing memory returns that row with `deduped: true`. It stores neither the new `structured` payload nor its hints, and the response omits `structured_applied` and `entities_linked`.
 - Mechanical mention-linking still exists, but only on explicit repair paths. Semantic graph changes go through the ontology operation path.
 
 See the [write API](/api/memory/write-lifecycle/#post-apimemoryremember) for the request and response contract.

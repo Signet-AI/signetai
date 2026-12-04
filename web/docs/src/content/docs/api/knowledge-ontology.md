@@ -21,8 +21,10 @@ The house/filesystem analogy is intentional: entities are houses or top-level
 folders, aspects are rooms, groups are dressers, claim keys are drawers, and
 attributes are notes inside those drawers.
 
-All routes accept optional `agent_id`. Without it, a route uses the
-credential's scoped agent, then `default`. A credential restricted to one agent
+Most routes accept optional `agent_id`. Without it, a route uses the
+credential's scoped agent, then `default`. The constellation route falls back
+to the configured daemon agent instead, and the expansion routes resolve the
+agent as described under each one. A credential restricted to one agent
 gets `403` when it requests another; see
 [Agent scope](/knowledge-graph/#agent-scope) for when this check applies.
 
@@ -270,10 +272,11 @@ scope, or `default`; this route does not read `agent_id`.
 Body parameters: `entity` (required), `aspect` (optional aspect-name filter),
 and `maxTokens` (default `2000`, maximum `10000`).
 
-Traversal and hydration run on the database-owner boundary. A traversal
+Traversal and hydration run on the database-owner boundary. A graph traversal
 timeout or failure returns the available result with `partial: true` and a
-`degradation` marker. An owner failure before focal resolution returns `503`
-with `code: "knowledge_graph_unavailable"`. An unknown entity returns `404`.
+`degradation` marker. An owner failure before focal resolution, or an owner
+read error while expanding the result, returns `503` with
+`code: "knowledge_graph_unavailable"`. An unknown entity returns `404`.
 
 ### POST /api/knowledge/expand/session
 
