@@ -13,6 +13,7 @@ export interface FakeSmtpOptions {
 	readonly pass?: string;
 	readonly silent?: boolean;
 	readonly authFailureEcho?: boolean;
+	readonly host?: string;
 }
 
 export interface FakeSmtpServer {
@@ -146,7 +147,7 @@ export async function startFakeSmtp(options: FakeSmtpOptions = {}): Promise<Fake
 			}
 		});
 	});
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	await new Promise<void>((resolve) => server.listen(0, options.host ?? "127.0.0.1", resolve));
 	const address = server.address();
 	if (!address || typeof address === "string") throw new Error("Fake SMTP server did not bind");
 	return {

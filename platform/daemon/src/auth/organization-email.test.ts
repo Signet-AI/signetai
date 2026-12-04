@@ -323,6 +323,16 @@ describe("organization email settings", () => {
 		}
 	});
 
+	test("accepts the bracketed IPv6 loopback and stores it as an address that connects", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD, host: "::1" });
+		await claim();
+		const configured = await configure(smtp, { host: "[::1]" });
+		expect(configured.settings.host).toBe("::1");
+		const sent = await call("/api/org/email/test", "POST", {});
+		expect(await sent.json()).toEqual({ sent: true, to: "admin@acme.test" });
+		expect(smtp.received.length).toBe(1);
+	});
+
 	test("refuses unencrypted delivery to a remote host and narrowed or non-admin callers", async () => {
 		await claim();
 		const remote = await call("/api/org/email", "PUT", {

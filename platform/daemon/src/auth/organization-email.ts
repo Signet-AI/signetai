@@ -81,7 +81,11 @@ const hostSchema = z
 	.trim()
 	.min(1)
 	.max(253)
-	.regex(/^(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|\[?[0-9A-Fa-f:.]+\]?)$/, "Enter a host name such as smtp.example.com");
+	.regex(
+		/^(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|[0-9A-Fa-f:.]+|\[[0-9A-Fa-f:.]+\])$/,
+		"Enter a host name such as smtp.example.com",
+	)
+	.transform((host) => (host.startsWith("[") ? host.slice(1, -1) : host));
 const settingsInput = z
 	.object({
 		preset: z.enum(EMAIL_PRESET_IDS),

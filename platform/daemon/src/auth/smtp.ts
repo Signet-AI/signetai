@@ -126,7 +126,7 @@ export class EmailSendError extends Error {
 	}
 }
 
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 export function loopbackHost(host: string): boolean {
 	return LOOPBACK_HOSTS.has(host.trim().toLowerCase());
 }
