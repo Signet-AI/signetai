@@ -138,12 +138,12 @@ export interface SessionRow {
 export function readOrganization(): Promise<OrganizationRow> {
 	return organizationQuery(statement("SELECT * FROM organization WHERE id = 1", [], "get"));
 }
-export const CUTOVER_PHASES = ["cutover", "labeling", "complete"] as const;
+const TEAM_MODE_PHASES = ["cutover", "labeling", "complete", "reverting"] as const;
 export async function organizationRequiresTeamMode(): Promise<boolean> {
 	const row = await organizationQuery<{ requires: number } | null>(
 		statement(
-			`SELECT o.claimed_at IS NOT NULL AND (o.conversion_job_id IS NULL OR json_extract(j.progress_json,'$.phase') IN (${CUTOVER_PHASES.map(() => "?").join(",")})) AS requires FROM organization o LEFT JOIN org_jobs j ON j.id=o.conversion_job_id WHERE o.id=1`,
-			[...CUTOVER_PHASES],
+			`SELECT o.claimed_at IS NOT NULL AND (o.conversion_job_id IS NULL OR json_extract(j.progress_json,'$.phase') IN (${TEAM_MODE_PHASES.map(() => "?").join(",")})) AS requires FROM organization o LEFT JOIN org_jobs j ON j.id=o.conversion_job_id WHERE o.id=1`,
+			[...TEAM_MODE_PHASES],
 			"get",
 		),
 	);

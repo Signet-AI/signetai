@@ -12,6 +12,7 @@ import {
 	login,
 	personalDaemon,
 	seedPersonalWorkspace,
+	setMode,
 	socketRequest,
 	soulMarker,
 	waitConverted,
@@ -248,3 +249,67 @@ for (const phase of PHASES)
 			}
 			expect(daemon.child).toBeUndefined();
 		}, 600_000);
+
+test("a claimed organization interrupted mid-revert refuses a mode edited to local", async () => {
+	const seam = { dir: "" };
+	const daemon = await personalDaemon(async (host) => {
+		seam.dir = join(host.root, "seam");
+		await mkdir(seam.dir);
+		host.env.SIGNET_TEST_REVERT_SEAM = seam.dir;
+		host.preload = join(import.meta.dir, "revert-crash-seams.ts");
+	});
+	try {
+		await seedPersonalWorkspace(daemon);
+		const converted = await convert(daemon);
+		expect(converted.code, converted.stderr).toBe(0);
+		const jobId = String((await waitConverted(daemon)).jobId);
+		await writeFile(join(seam.dir, "arm"), "unlabel");
+		const revert = socketRequest(daemon, `/api/org/convert/${jobId}/revert`, "POST", {}).catch((error: unknown) => ({
+			status: -1,
+			body: String(error),
+		}));
+		await until(async () => existsSync(join(seam.dir, "reached")), "revert reaches unlabel", 120_000);
+		await daemon.kill("SIGKILL");
+		expect((await revert).status).not.toBe(200);
+		await rm(join(seam.dir, "reached"));
+
+		await setMode(daemon, "local");
+		await daemon.start();
+		await until(async () => existsSync(join(seam.dir, "reached")), "boot resume reaches unlabel", 120_000);
+		const health = record((await request(daemon.origin, "/health")).body);
+		expect(record(health.organizationMode)).toMatchObject({ requiresTeam: true, blocked: true });
+		for (const path of ["/api/memories?limit=1", "/api/agents", "/api/auth/whoami"]) {
+			const blocked = await request(daemon.origin, path);
+			expect(blocked.status, path).toBe(503);
+			expect(record(blocked.body).reason).toBe("organization_requires_team_mode");
+		}
+		expect(
+			query<{ phase: string }>(
+				daemon,
+				"SELECT json_extract(progress_json,'$.phase') AS phase FROM org_jobs WHERE id=?",
+				jobId,
+			),
+		).toEqual([{ phase: "reverting" }]);
+
+		await rm(join(seam.dir, "arm"));
+		await daemon.kill("SIGKILL");
+		await setMode(daemon, "team");
+		await daemon.start();
+		await until(
+			async () => {
+				const reply = await socketRequest(daemon, "/api/org/convert").catch(() => null);
+				const view = reply?.status === 200 ? record(record(reply.body).conversion) : {};
+				return view.phase === "reverted" && view.mode === "local";
+			},
+			"revert resumes after the mode is restored",
+			180_000,
+		);
+		expect((await request(daemon.origin, "/api/memories?limit=1")).status).toBe(200);
+	} catch (error) {
+		if (daemon.child) await daemon.kill("SIGKILL");
+		throw error;
+	} finally {
+		await daemon.dispose();
+	}
+	expect(daemon.child).toBeUndefined();
+}, 600_000);
