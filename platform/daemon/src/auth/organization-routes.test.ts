@@ -979,6 +979,29 @@ describe("organization HTTP flows", () => {
 			{ username: "used" },
 		]);
 	});
+	test("only a valid setup token learns that a conversion revert blocks the claim", async () => {
+		await organizationWrite([
+			statement(
+				"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at,started_at) VALUES ('job_stuck','workspace_conversion','running','{}','{\"phase\":\"reverting\"}',?,?)",
+				[new Date().toISOString(), new Date().toISOString()],
+			),
+		]);
+		const admin = { username: "admin", displayName: "Admin", password: "test password" };
+		for (const [setupToken, status, reason] of [
+			["x".repeat(43), 401, "invalid_credential"],
+			[setup, 409, "conversion_in_progress"],
+		] as const) {
+			const claimed = await call("/api/org/claim", "POST", { setupToken, organizationName: "Acme", admin }, "");
+			expect([claimed.status, (await claimed.json()).reason]).toEqual([status, reason]);
+			const prepared = await call(
+				"/api/org/bootstrap",
+				"POST",
+				{ setupToken, publicUrl: "https://pub.example.test" },
+				"",
+			);
+			expect([prepared.status, (await prepared.json()).reason]).toEqual([status, reason]);
+		}
+	});
 	test("an account's email can't be changed to one another account uses, ignoring case", async () => {
 		await claim();
 		await organizationWrite([statement("UPDATE users SET email=? WHERE username='admin'", ["admin@acme.test"])]);

@@ -54,7 +54,7 @@ A claimed organization never drops back to `local` or `hybrid` by editing `agent
 
 ## Claim a new organization
 
-Set `auth.mode: team` in the server workspace's `agent.yaml` and start the daemon. An unclaimed team daemon prints a setup URL and a setup token. Keep the token private. Restarting an unclaimed daemon replaces its setup token. While a revert of a converted workspace has not finished, claiming and the bootstrap answer `409 conversion_in_progress`, and no setup token is issued; run `signet org convert --revert` on the server to finish it. A conversion that was prepared but never committed does not block anything: claiming the organization cancels it and records `conversion.abandoned` in the audit log.
+Set `auth.mode: team` in the server workspace's `agent.yaml` and start the daemon. An unclaimed team daemon prints a setup URL and a setup token. Keep the token private. Restarting an unclaimed daemon replaces its setup token. While a revert of a converted workspace has not finished, no setup token is issued, and claiming and the bootstrap answer `409 conversion_in_progress` to a valid setup token (a wrong or missing token gets the usual `401`); run `signet org convert --revert` on the server to finish it. A conversion that was prepared but never committed does not block anything: claiming the organization cancels it and records `conversion.abandoned` in the audit log.
 
 Submit the token to `POST /api/org/claim` with an organization name and the first administrator:
 

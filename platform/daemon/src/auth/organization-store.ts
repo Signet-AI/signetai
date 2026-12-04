@@ -634,7 +634,6 @@ export async function prepareOrganizationBootstrap(raw: unknown) {
 	const origin = requirePublicUrl(data.publicUrl);
 	const org = await readOrganization();
 	if (org.claimed_at) throw new IdentityError(409, "org_policy");
-	await conversionClaimGate();
 	if (!matchesHash(data.setupToken, org.setup_token_hash)) throw new IdentityError(401, "invalid_credential");
 	await organizationWrite([
 		{
@@ -643,6 +642,7 @@ export async function prepareOrganizationBootstrap(raw: unknown) {
 				[origin, new Date().toISOString(), org.setup_token_hash],
 			),
 			requireChanges: true,
+	await conversionClaimGate();
 		},
 		auditStatement(null, "organization.bootstrap", "instance", null),
 	]);
@@ -672,7 +672,6 @@ export const claimSchema = z.object({
 export async function claimOrganization(input: z.infer<typeof claimSchema>, agentsDir?: string) {
 	const org = await readOrganization();
 	if (org.claimed_at) throw new IdentityError(409, "org_policy");
-	const abandoned = await conversionClaimGate();
 	if (!matchesHash(input.setupToken, org.setup_token_hash)) throw new IdentityError(401, "invalid_credential");
 	const userId = id("usr");
 	const agentId = `personal-${userId.slice(4)}`;
@@ -681,6 +680,7 @@ export async function claimOrganization(input: z.infer<typeof claimSchema>, agen
 	await organizationWrite(
 		[
 			{
+	const abandoned = await conversionClaimGate();
 				...statement(
 					`UPDATE organization SET name = ?,claimed_at = ?,claimed_by = ?,setup_token_hash = NULL,legacy_key_deadline = ?,updated_at = ? WHERE id = 1 AND claimed_at IS NULL AND setup_token_hash = ? AND NOT ${OWNING_CONVERSION_SQL}`,
 					[

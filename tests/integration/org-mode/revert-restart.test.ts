@@ -396,8 +396,8 @@ test("a failed boot resume is recorded and the host operator reruns it over the 
 			["/api/org/bootstrap", { setupToken: anyToken, publicUrl: "https://pub.example.test" }],
 		] as const) {
 			const refused = await request(daemon.origin, path, {}, "POST", body);
-			expect(refused.status, path).toBe(409);
-			expect(record(refused.body).reason, path).toBe("conversion_in_progress");
+			expect(refused.status, path).toBe(401);
+			expect(record(refused.body).reason, path).toBe("invalid_credential");
 		}
 
 		const stillBroken = await cli(daemon, ["org", "convert", "--revert"]);
