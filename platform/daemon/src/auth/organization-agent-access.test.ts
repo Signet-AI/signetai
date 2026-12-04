@@ -94,6 +94,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	(await import("./organization-mode-guard")).setOrganizationRequiresTeam(false);
 	await (await import("../db/owner/runtime")).closeDbOwner();
 	await closeDbAccessor();
 	rmSync(dir, { recursive: true, force: true });
