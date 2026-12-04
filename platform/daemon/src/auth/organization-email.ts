@@ -617,6 +617,7 @@ export function retryDelayMs(attempts: number): number {
 
 export interface OutboxRunOptions {
 	readonly baseUrl?: string;
+	readonly runDeadlineMs?: number;
 	readonly now?: () => number;
 	readonly sendDeadlineMs?: number;
 	readonly signal?: AbortSignal;
@@ -636,7 +637,6 @@ async function ownerWrite(statements: readonly DbOwnerStatement[], operation: st
 export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<OutboxRunResult> {
 	const now = options.now ?? Date.now;
 	const signal = options.signal ?? lifecycle.controller.signal;
-	const startedAt = Date.now();
 	const result = { sent: 0, retried: 0, failed: 0, expired: 0 };
 	const iso = () => new Date(now()).toISOString();
 	const [expired] = await ownerWrite(
@@ -663,8 +663,9 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 		signal,
 	});
 	const base = org.public_url ?? options.baseUrl ?? lifecycle.baseUrl;
+	const run = AbortSignal.any([signal, AbortSignal.timeout(options.runDeadlineMs ?? OUTBOX_RUN_MS)]);
 	let config: SmtpConfig | null = null;
-	while (!signal.aborted && Date.now() - startedAt < OUTBOX_RUN_MS) {
+	while (!run.aborted) {
 		const claimedAt = iso();
 		const [claimed] = await ownerWrite(
 			[
@@ -687,16 +688,17 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 		);
 		const rows: readonly OutboxRow[] = Array.isArray(claimed) ? claimed : [];
 		if (rows.length === 0) break;
+		const pending = new Set(rows.map((row) => row.id));
 		for (const row of rows) {
-			if (signal.aborted) break;
+			if (run.aborted) break;
 			let failure: EmailSendError | null = null;
 			let stale = false;
 			try {
 				config ??= await smtpConfig(settings);
 				if (!base) throw new EmailSendError("Signet does not know the address to put in the link yet", false);
-				const message = await mintedMessage(row, org, base, iso(), signal);
+				const message = await mintedMessage(row, org, base, iso(), run);
 				if (message)
-					await sendSmtp(config, message, { deadlineMs: options.sendDeadlineMs ?? SEND_DEADLINE_MS, signal });
+					await sendSmtp(config, message, { deadlineMs: options.sendDeadlineMs ?? SEND_DEADLINE_MS, signal: run });
 				else stale = true;
 			} catch (error) {
 				failure = describeSendError(error, [config?.password ?? null]);
@@ -714,6 +716,7 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 					"email.outbox.stale",
 					signal,
 				);
+				pending.delete(row.id);
 				continue;
 			}
 			if (!failure) {
@@ -728,23 +731,10 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 					"email.outbox.sent",
 					signal.aborted ? AbortSignal.timeout(10_000) : signal,
 				);
+				pending.delete(row.id);
 				continue;
 			}
-			if (signal.aborted && !failure.permanent) {
-				await attemptAsync(() =>
-					ownerWrite(
-						[
-							statement(
-								"UPDATE email_outbox SET attempts=MAX(attempts-1,0),next_attempt_at=?,updated_at=? WHERE id=? AND status='queued'",
-								[at, at, row.id],
-							),
-						],
-						"email.outbox.release",
-						AbortSignal.timeout(5_000),
-					),
-				);
-				break;
-			}
+			if (run.aborted && !failure.permanent) break;
 			const final = failure.permanent || row.attempts >= OUTBOX_MAX_ATTEMPTS;
 			if (final) result.failed++;
 			else result.retried++;
@@ -768,8 +758,24 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 				"email.outbox.failed",
 				signal,
 			);
+			pending.delete(row.id);
 		}
-		if (rows.length < OUTBOX_BATCH) break;
+		if (pending.size > 0) {
+			const at = iso();
+			await attemptAsync(() =>
+				ownerWrite(
+					[
+						statement(
+							"UPDATE email_outbox SET attempts=MAX(attempts-1,0),next_attempt_at=?,updated_at=? WHERE status='queued' AND id IN (SELECT value FROM json_each(?))",
+							[at, at, JSON.stringify([...pending])],
+						),
+					],
+					"email.outbox.release",
+					AbortSignal.timeout(5_000),
+				),
+			);
+		}
+		if (run.aborted || rows.length < OUTBOX_BATCH) break;
 	}
 	return result;
 }

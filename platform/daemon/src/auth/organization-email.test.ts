@@ -513,6 +513,25 @@ describe("organization email outbox", () => {
 		}
 	});
 
+	test("a run stops at its deadline, aborting the send in flight and releasing what it claimed", async () => {
+		smtp = await startFakeSmtp({ silent: true });
+		await claim();
+		await configure(smtp, { username: null, password: undefined });
+		for (const name of ["ann", "ben", "cat"])
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: `${name}@acme.test` });
+		const started = Date.now();
+		const result = await drain({ sendDeadlineMs: 5_000, runDeadlineMs: 1_000 });
+		expect(Date.now() - started).toBeLessThan(3_000);
+		expect(result).toMatchObject({ sent: 0, failed: 0 });
+		const rows = await outbox();
+		expect(rows.map((row) => [row.status, row.attempts])).toEqual([
+			["queued", 0],
+			["queued", 0],
+			["queued", 0],
+		]);
+		for (const row of rows) expect(Date.parse(row.next_attempt_at)).toBeLessThanOrEqual(Date.now());
+	}, 30_000);
+
 	test("expires mail that could not be sent before its link expired", async () => {
 		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
 		await claim();
