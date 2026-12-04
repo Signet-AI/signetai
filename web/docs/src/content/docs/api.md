@@ -352,7 +352,7 @@ All organization API bodies are JSON. Error responses include `error` and `reaso
 | POST | `/api/org/remote/probe` | Unauthenticated one-time check used by enable. `{ nonce }`; an unknown or used nonce returns 409 `invalid_nonce`, a plain-HTTP arrival 400 `public_url_not_https`, another origin 409 `public_url_mismatch`. |
 | GET | `/api/org/groups` | Group directory. |
 | POST | `/api/org/groups` | Admin; `{ name, description? }`. |
-| GET | `/api/org/groups/:id` | Group and membership. |
+| GET | `/api/org/groups/:id` | Group and its members. Administrators (admin role and `admin` permission) see any team's members; other people see only teams they belong to, and get the same `404 not_found` for any other team as for one that does not exist. Only administrators get the member list of Everyone; others get the team without `members`. |
 | PATCH | `/api/org/groups/:id` | Admin; `{ name?, description? }`. |
 | DELETE | `/api/org/groups/:id` | Admin; remove group membership. |
 | PUT | `/api/org/groups/:id/members/:userId` | Admin or group owner; `{ role: "owner" | "member" }`. Demoting the team's last owner returns `409 last_owner`. |

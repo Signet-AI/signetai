@@ -498,3 +498,45 @@ test("everyone agents are team agents of the built-in Everyone team that every a
 		usedBy: "everyone",
 	});
 });
+
+test("team rosters are shown only to administrators and the team's own members", async () => {
+	const root = await claim();
+	const bob = await person("bob");
+	const carol = await person("carol");
+	const eng = await teamAgent("Eng bot", "Eng");
+	expect((await call(`/api/org/groups/${eng.groupId}/members/${bob.userId}`, "PUT", { role: "member" })).status).toBe(
+		200,
+	);
+	const everyone = await call("/api/org/groups/everyone", "GET", undefined, bob.token);
+	expect(everyone.status).toBe(200);
+	const everyoneBody = await everyone.json();
+	expect(everyoneBody).toMatchObject({ id: "everyone", builtIn: "everyone" });
+	expect(everyoneBody).not.toHaveProperty("members");
+	expect(JSON.stringify(everyoneBody)).not.toContain("carol");
+	const teammates = await (await call(`/api/org/groups/${eng.groupId}`, "GET", undefined, bob.token)).json();
+	expect(teammates.members.map((m: { id: string }) => m.id)).toContain(bob.userId);
+	const outsider = await call(`/api/org/groups/${eng.groupId}`, "GET", undefined, carol.token);
+	const absent = await call("/api/org/groups/grp_absent", "GET", undefined, carol.token);
+	expect(outsider.status).toBe(404);
+	expect(absent.status).toBe(outsider.status);
+	const outsiderBody = await outsider.json();
+	expect(outsiderBody).toEqual(await absent.json());
+	expect(JSON.stringify(outsiderBody)).not.toContain("bob");
+	const recallKey = await call("/api/auth/api-keys", "POST", {
+		name: "Recall only",
+		permissions: ["recall"],
+		expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+	});
+	expect(recallKey.status).toBe(201);
+	const limited = await call("/api/org/groups/everyone", "GET", undefined, (await recallKey.json()).secret);
+	expect(limited.status).toBe(200);
+	expect(await limited.json()).not.toHaveProperty("members");
+	const full = await (await call("/api/org/groups/everyone")).json();
+	expect(full.members.map((m: { id: string }) => m.id).sort()).toEqual([root.userId, bob.userId, carol.userId].sort());
+	expect(
+		(await call(`/api/org/groups/${eng.groupId}/members/${carol.userId}`, "PUT", { role: "member" }, bob.token)).status,
+	).toBe(403);
+	expect(
+		(await call(`/api/org/groups/${eng.groupId}/members/${bob.userId}`, "DELETE", undefined, carol.token)).status,
+	).toBe(403);
+});

@@ -113,21 +113,29 @@ export async function groups(_p: Principal) {
 	);
 	return { groups: rows.map(builtIn) };
 }
-export async function group(_p: Principal, groupId: string) {
-	const row = await organizationQuery<GroupRow | null>(
-		statement("SELECT * FROM groups WHERE id = ?", [groupId], "get"),
-	);
+function findGroup(groupId: string): Promise<GroupRow | null> {
+	return organizationQuery<GroupRow | null>(statement("SELECT * FROM groups WHERE id = ?", [groupId], "get"));
+}
+async function readGroup(groupId: string): Promise<GroupRow> {
+	const row = await findGroup(groupId);
 	if (!row) throw new IdentityError(404, "not_found");
-	return {
-		...builtIn(row),
-		members: await organizationQuery(
-			statement(
-				"SELECT u.id,u.username,u.display_name,m.role,m.managed_by FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? ORDER BY u.username LIMIT 1000",
-				[groupId],
-				"all",
-			),
-		),
-	};
+	return row;
+}
+export async function group(p: Principal, groupId: string) {
+	const admin = p.role === "admin" && p.permissions.has("admin");
+	const row = await findGroup(groupId);
+	const members = row
+		? await organizationQuery<readonly { id: string }[]>(
+				statement(
+					"SELECT u.id,u.username,u.display_name,m.role,m.managed_by FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? ORDER BY u.username LIMIT 1000",
+					[groupId],
+					"all",
+				),
+			)
+		: [];
+	if (!row || !(admin || members.some((member) => member.id === p.userId))) throw new IdentityError(404, "not_found");
+	if (row.id === EVERYONE_GROUP_ID && !admin) return builtIn(row);
+	return { ...builtIn(row), members };
 }
 export async function createGroup(p: Principal, input: unknown) {
 	requireAdmin(p);
@@ -149,7 +157,7 @@ export async function createGroup(p: Principal, input: unknown) {
 }
 export async function changeGroup(p: Principal, groupId: string, input: unknown | null) {
 	requireAdmin(p);
-	const row = await group(p, groupId);
+	const row = await readGroup(groupId);
 	if (row.id === EVERYONE_GROUP_ID) throw everyoneTeam();
 	if (row.managed_by === "idp") throw new IdentityError(409, "managed_by_idp");
 	let writes: DbOwnerStatement[];
@@ -175,7 +183,7 @@ export async function changeGroup(p: Principal, groupId: string, input: unknown 
 	return { ok: true };
 }
 export async function groupMember(p: Principal, groupId: string, userId: string, input: unknown | null) {
-	const row = await group(p, groupId);
+	const row = await readGroup(groupId);
 	if (row.id === EVERYONE_GROUP_ID) throw everyoneTeam();
 	if (row.managed_by === "idp") throw new IdentityError(409, "managed_by_idp");
 	await requireGroupOwnerOrAdmin(
@@ -269,7 +277,7 @@ export async function createAgent(p: Principal, input: unknown) {
 	const org = await readOrganization();
 	if (data.kind === "personal" && !org.personal_agents_self_service) throw new IdentityError(403, "org_policy");
 	if (data.kind === "team" && data.ownerGroupId) await requireGroupOwnerOrAdmin(p, data.ownerGroupId);
-	if (data.ownerGroupId) await group(p, data.ownerGroupId);
+	if (data.ownerGroupId) await readGroup(data.ownerGroupId);
 	const agentId = `agent-${crypto.randomUUID().replaceAll("-", "")}`,
 		groupId = data.newTeam ? id("grp") : (data.ownerGroupId ?? null),
 		now = new Date().toISOString();
@@ -327,7 +335,7 @@ export async function updateAgent(p: Principal, agentId: string, input: unknown)
 	)
 		throw new IdentityError(403, "org_policy");
 	if (data.ownerUserId) await activeTarget(data.ownerUserId);
-	if (data.ownerGroupId) await group(p, data.ownerGroupId);
+	if (data.ownerGroupId) await readGroup(data.ownerGroupId);
 	const transfer =
 		data.ownerUserId || data.ownerGroupId
 			? [

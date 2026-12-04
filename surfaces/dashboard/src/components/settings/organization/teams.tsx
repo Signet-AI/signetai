@@ -57,7 +57,7 @@ export function TeamsPage({ title, description }: { readonly title: string; read
 							<Button variant="ghost" size="compact" className="mb-3 -ml-2.5" onClick={() => setSelected(null)}>
 								<ArrowLeft aria-hidden="true" /> {title}
 							</Button>
-							<OrgQuery<OrganizationGroup & { members: readonly OrganizationMember[] }>
+							<OrgQuery<OrganizationGroup & { members?: readonly OrganizationMember[] }>
 								path={`/api/org/groups/${encodeURIComponent(selected)}`}
 							>
 								{(group, reload) => (
@@ -240,7 +240,7 @@ export function TeamContent({
 	permissions,
 	refresh,
 }: {
-	group: OrganizationGroup & { readonly members: readonly OrganizationMember[] };
+	group: OrganizationGroup & { readonly members?: readonly OrganizationMember[] };
 	agents: readonly OrganizationAgent[];
 	classifications: readonly OrganizationClassification[];
 	canManage: boolean;
@@ -261,6 +261,7 @@ export function TeamContent({
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const everyone = group.id === EVERYONE_TEAM_ID;
+	const members = group.members;
 	const editable = canManage && group.managed_by !== "idp" && !everyone;
 	const member = async (id: string, add: boolean) => {
 		setBusy(true);
@@ -329,47 +330,51 @@ export function TeamContent({
 				}
 			/>
 			<ErrorLine error={error} />
-			<SettingsGroup aria-label="Members">
-				<GroupHead
-					label={`Members · ${group.members.length}`}
-					action={
-						editable && (
-							<Button variant="outline" size="compact" onClick={() => setAdding(true)}>
-								Add member
-							</Button>
-						)
-					}
-				/>
-				<SettingsRows label="Members" empty="No members yet.">
-					{group.members.map((item) => (
-						<SettingsItem
-							key={item.id}
-							dense
-							leading={<Initials name={item.display_name} />}
-							title={item.display_name}
-							meta={item.username === item.display_name ? undefined : item.username}
-							cells={
-								everyone ? undefined : <ItemCell width={90}>{item.role === "owner" ? "Team owner" : "Member"}</ItemCell>
-							}
-							openLabel={admin ? `Open ${item.display_name}` : undefined}
-							onOpen={admin ? () => openSettings("people", item.id) : undefined}
-							actions={
-								editable && (
-									<Button
-										variant="ghost"
-										size="compact"
-										className="settings-quiet-action"
-										disabled={busy}
-										onClick={() => void member(item.id, false)}
-									>
-										Remove
-									</Button>
-								)
-							}
-						/>
-					))}
-				</SettingsRows>
-			</SettingsGroup>
+			{members && (
+				<SettingsGroup aria-label="Members">
+					<GroupHead
+						label={`Members · ${members.length}`}
+						action={
+							editable && (
+								<Button variant="outline" size="compact" onClick={() => setAdding(true)}>
+									Add member
+								</Button>
+							)
+						}
+					/>
+					<SettingsRows label="Members" empty="No members yet.">
+						{members.map((item) => (
+							<SettingsItem
+								key={item.id}
+								dense
+								leading={<Initials name={item.display_name} />}
+								title={item.display_name}
+								meta={item.username === item.display_name ? undefined : item.username}
+								cells={
+									everyone ? undefined : (
+										<ItemCell width={90}>{item.role === "owner" ? "Team owner" : "Member"}</ItemCell>
+									)
+								}
+								openLabel={admin ? `Open ${item.display_name}` : undefined}
+								onOpen={admin ? () => openSettings("people", item.id) : undefined}
+								actions={
+									editable && (
+										<Button
+											variant="ghost"
+											size="compact"
+											className="settings-quiet-action"
+											disabled={busy}
+											onClick={() => void member(item.id, false)}
+										>
+											Remove
+										</Button>
+									)
+								}
+							/>
+						))}
+					</SettingsRows>
+				</SettingsGroup>
+			)}
 			<SettingsGroup aria-label="Team agents">
 				<GroupHead
 					label="Team agents"
@@ -522,11 +527,11 @@ export function TeamContent({
 				title={`Delete ${group.name}?`}
 				description={
 					teamAgents.some((agent) => !agent.archivedAt)
-						? `Its ${group.members.length} members lose ${teamAgents
+						? `Its ${group.members?.length ?? 0} members lose ${teamAgents
 								.filter((agent) => !agent.archivedAt)
 								.map((agent) => agent.name)
 								.join(", ")}. Nobody can use those agents until you move them to another team.`
-						: `Its ${group.members.length} members lose access to anything shared through this team.`
+						: `Its ${group.members?.length ?? 0} members lose access to anything shared through this team.`
 				}
 				actions={
 					<>

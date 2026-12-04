@@ -7,7 +7,7 @@ In a claimed team instance, Settings has a **Personal** scope and an organizatio
 
 ## Teams
 
-Open **My teams** to see your memberships, the team's agents, and its members. Team owners can add or remove members. Memberships managed by an identity provider are read-only. Owners can issue expiring shared-agent keys for bots and CI. Copy a new key immediately; it is never displayed again.
+Open **My teams** to see your memberships, the team's agents, and its members. Everyone does not list its members there; only administrators see the full list of people, under People. Team owners can add or remove members. Memberships managed by an identity provider are read-only. Owners can issue expiring shared-agent keys for bots and CI. Copy a new key immediately; it is never displayed again.
 
 ## People and agents
 

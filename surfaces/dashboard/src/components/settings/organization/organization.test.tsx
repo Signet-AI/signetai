@@ -205,6 +205,25 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		expect(document.body.querySelector('button[aria-label="More actions for Everyone"]')).toBeNull();
 		await act(async () => mounted?.unmount());
 		mounted = null;
+		const { members: _roster, ...memberView } = everyone;
+		await render(
+			<ViewProvider>
+				<TeamContent
+					group={memberView}
+					agents={[]}
+					classifications={[]}
+					canManage={false}
+					admin={false}
+					permissions={[]}
+					refresh={() => {}}
+				/>
+			</ViewProvider>,
+		);
+		expect(page()).toContain("Every active person is in Everyone");
+		expect(page()).not.toContain("Members ·");
+		expect(page()).not.toContain("Ben");
+		await act(async () => mounted?.unmount());
+		mounted = null;
 		await render(<TeamDirectory groups={[everyone]} onSelect={() => {}} />);
 		expect(page()).toContain("Every active person");
 	});
