@@ -99,7 +99,7 @@ export function chunkMarkdownHierarchically(
 	let currentHeader = "";
 	let currentContent: string[] = [];
 	let chunkIndex = 0;
-	const headerPattern = /^(#{1,3})\s+(.+)$/;
+	const headerPattern = /^(#{1,3})\s+(\S.*)$/;
 
 	const flushSection = () => {
 		if (currentContent.length === 0) return;
