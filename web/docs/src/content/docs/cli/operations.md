@@ -59,7 +59,7 @@ Run on the machine that hosts Signet. Each command asks the daemon over the priv
 signet org settings show
 signet org settings set [--name <name>] [--audit-retention-days <n>] [--session-ttl <seconds>]
                         [--connector-key-ttl <seconds>] [--password-login on|off] [--require-sso on|off]
-signet org invites list | revoke <id> | resend <id>
+signet org invites list | revoke <id> | resend <id> | link <id>
 signet org keys list [--user <id>] [--kind <kind>] | revoke <id...> [--wait] | assign <id> <user>
 signet org upgrade status [job] | preview --plan <file> | revise <job> --revision <r> --plan <file>
                    | confirm|cancel|resume <job> --revision <r>
@@ -81,7 +81,7 @@ signet org email disable
 signet org invites resend <id>
 ```
 
-`set` fills the host, port, security and username from the preset; any flag overrides it. It prompts for the password or API key with hidden input when none is stored yet, or reads it from `--password-stdin`; `--non-interactive` refuses to prompt. Later changes keep the stored password unless you pass `--change-password` or `--password-stdin`. The password is stored in Signet Secrets and never printed. `test` sends a test email to your own profile address and fails with the server's answer. `disable` cancels queued email and removes the stored password. `invites resend` emails a new link for a pending invitation; the old link stops working. See [Email](/organization/#email).
+`set` fills the host, port, security and username from the preset; any flag overrides it. It prompts for the password or API key with hidden input when none is stored yet, or reads it from `--password-stdin`; `--non-interactive` refuses to prompt. Later changes keep the stored password unless you pass `--change-password` or `--password-stdin`. The password is stored in Signet Secrets and never printed. `test` sends a test email to your own profile address and fails with the server's answer. `disable` cancels queued email and removes the stored password. `invites resend` emails a new link for a pending invitation and prints another to copy; earlier links stop working. It needs a public URL. `invites link` prints a new link to copy without emailing; the previous copied link stops working. See [Email](/organization/#email).
 
 ## `signet org password reset`
 
