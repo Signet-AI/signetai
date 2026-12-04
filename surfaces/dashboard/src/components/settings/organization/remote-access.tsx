@@ -118,6 +118,21 @@ export function RemoteAccessContent({
 				</>
 			) : (
 				<>
+					{status.publicUrlInvalid && (
+						<SettingRow
+							title="Clear the stored public URL"
+							desc="Signet ignores the stored value because it is not a valid public URL. Clearing it does what signet remote disable does."
+						>
+							<Button
+								size="compact"
+								variant="outline"
+								disabled={busy !== null}
+								onClick={() => void act("clear", "/api/org/remote/disable", {})}
+							>
+								{busy === "clear" ? "Clearing…" : "Clear"}
+							</Button>
+						</SettingRow>
+					)}
 					<SettingRow
 						title="Share over your tailnet"
 						desc="Runs tailscale serve for this Signet on HTTPS and checks that it answers before saving."

@@ -23,7 +23,11 @@ describe("remote access panel", () => {
 		const html = render({ data: { ...ready, publicUrlInvalid: true }, error: null });
 		expect(html).toContain("Off: public URL not set (stored value invalid)");
 		expect(html).not.toContain("On at");
-		expect(render({ data: ready, error: null })).not.toContain("stored value invalid");
+		expect(html).toContain("Clear the stored public URL");
+		expect(html).toMatch(/<button[^>]*>Clear<\/button>/);
+		const valid = render({ data: ready, error: null });
+		expect(valid).not.toContain("stored value invalid");
+		expect(valid).not.toContain("Clear the stored public URL");
 	});
 	test("on: shows the join command and the turn-off control", () => {
 		const html = render({
