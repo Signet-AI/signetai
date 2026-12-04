@@ -379,6 +379,26 @@ test("a failed boot resume is recorded and the host operator reruns it over the 
 		for (const path of ["/api/memories?limit=1", "/api/org/users", "/api/agents"])
 			expect((await socketRequest(daemon, path)).status, path).toBe(401);
 		expect((await socketRequest(daemon, `/api/org/convert/${jobId}/cutover`, "POST", {})).status).toBe(401);
+		expect(existsSync(join(resolveWorkspaceLayout(daemon.workspace).runtime, "setup-token"))).toBe(false);
+		expect(
+			query<{ minted: number }>(daemon, "SELECT setup_token_hash IS NOT NULL AS minted FROM organization WHERE id=1"),
+		).toEqual([{ minted: 0 }]);
+		const anyToken = "a".repeat(43);
+		for (const [path, body] of [
+			[
+				"/api/org/claim",
+				{
+					setupToken: anyToken,
+					organizationName: "Evil",
+					admin: { username: "mallory", displayName: "Mallory", password: "mallory password long 1234" },
+				},
+			],
+			["/api/org/bootstrap", { setupToken: anyToken, publicUrl: "https://pub.example.test" }],
+		] as const) {
+			const refused = await request(daemon.origin, path, {}, "POST", body);
+			expect(refused.status, path).toBe(409);
+			expect(record(refused.body).reason, path).toBe("conversion_in_progress");
+		}
 
 		const stillBroken = await cli(daemon, ["org", "convert", "--revert"]);
 		expect(stillBroken.code).not.toBe(0);
@@ -403,6 +423,12 @@ test("a failed boot resume is recorded and the host operator reruns it over the 
 		expect(await readFile(join(daemon.workspace, "SOUL.md"), "utf8")).toContain(soulMarker);
 		expect(await readFile(join(daemon.workspace, "AGENTS.md"), "utf8")).toBe("# Personal instructions\n");
 		expect((await request(daemon.origin, "/api/memories?limit=1")).status).toBe(200);
+		expect(
+			query<{ claimed: number; users: number }>(
+				daemon,
+				"SELECT (SELECT claimed_at IS NOT NULL FROM organization WHERE id=1) AS claimed, (SELECT count(*) FROM users) AS users",
+			),
+		).toEqual([{ claimed: 0, users: 1 }]);
 	} catch (error) {
 		if (daemon.child) await daemon.kill("SIGKILL");
 		throw error;

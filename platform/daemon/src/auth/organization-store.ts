@@ -100,6 +100,19 @@ export function organizationPublicUrl(org: { readonly public_url: string | null 
 export function organizationLink(base: string, path: string): string {
 	return new URL(path, base).href;
 }
+const OPEN_CONVERSION_SQL =
+	"EXISTS (SELECT 1 FROM org_jobs WHERE kind='workspace_conversion' AND status IN ('pending','running'))";
+async function refuseDuringConversion(): Promise<void> {
+	const row = await organizationQuery<{ open: number } | null>(
+		statement(`SELECT ${OPEN_CONVERSION_SQL} AS open`, [], "get"),
+	);
+	if (row?.open)
+		throw new IdentityError(
+			409,
+			"conversion_in_progress",
+			"A workspace conversion has not finished; finish or revert it with signet org convert first",
+		);
+}
 export interface OrganizationRow {
 	id: number;
 	name: string | null;
@@ -208,7 +221,7 @@ export async function ensureSetupToken(agentsDir?: string): Promise<string | nul
 	const token = secret();
 	const results = await organizationWrite([
 		statement(
-			"UPDATE organization SET setup_token_hash = ? WHERE id = 1 AND claimed_at IS NULL RETURNING id",
+			"UPDATE organization SET setup_token_hash = ? WHERE id = 1 AND claimed_at IS NULL AND NOT EXISTS (SELECT 1 FROM org_jobs WHERE kind='workspace_conversion' AND status IN ('pending','running') AND json_extract(progress_json,'$.phase')='reverting') RETURNING id",
 			[digest(token)],
 			"get",
 		),
@@ -577,11 +590,12 @@ export async function prepareOrganizationBootstrap(raw: unknown) {
 	const origin = requirePublicUrl(data.publicUrl);
 	const org = await readOrganization();
 	if (org.claimed_at) throw new IdentityError(409, "org_policy");
+	await refuseDuringConversion();
 	if (!matchesHash(data.setupToken, org.setup_token_hash)) throw new IdentityError(401, "invalid_credential");
 	await organizationWrite([
 		{
 			...statement(
-				"UPDATE organization SET public_url=?,updated_at=? WHERE id=1 AND claimed_at IS NULL AND setup_token_hash=?",
+				`UPDATE organization SET public_url=?,updated_at=? WHERE id=1 AND claimed_at IS NULL AND setup_token_hash=? AND NOT ${OPEN_CONVERSION_SQL}`,
 				[origin, new Date().toISOString(), org.setup_token_hash],
 			),
 			requireChanges: true,
@@ -614,6 +628,7 @@ export const claimSchema = z.object({
 export async function claimOrganization(input: z.infer<typeof claimSchema>, agentsDir?: string) {
 	const org = await readOrganization();
 	if (org.claimed_at) throw new IdentityError(409, "org_policy");
+	await refuseDuringConversion();
 	if (!matchesHash(input.setupToken, org.setup_token_hash)) throw new IdentityError(401, "invalid_credential");
 	const userId = id("usr");
 	const agentId = `personal-${userId.slice(4)}`;
@@ -623,7 +638,7 @@ export async function claimOrganization(input: z.infer<typeof claimSchema>, agen
 		[
 			{
 				...statement(
-					"UPDATE organization SET name = ?,claimed_at = ?,claimed_by = ?,setup_token_hash = NULL,legacy_key_deadline = ?,updated_at = ? WHERE id = 1 AND claimed_at IS NULL AND setup_token_hash = ?",
+					`UPDATE organization SET name = ?,claimed_at = ?,claimed_by = ?,setup_token_hash = NULL,legacy_key_deadline = ?,updated_at = ? WHERE id = 1 AND claimed_at IS NULL AND setup_token_hash = ? AND NOT ${OPEN_CONVERSION_SQL}`,
 					[
 						input.organizationName,
 						now,

@@ -598,7 +598,7 @@ export async function switchRevertAuthority(jobId: string, progress: ConversionP
 		[
 			{
 				...statement(
-					`UPDATE organization SET claimed_at=NULL,claimed_by=NULL,name=NULL,organization_agent_id=?,conversion_job_id=NULL,updated_at=? WHERE id=1 AND conversion_job_id=? AND ${REVERT_WINDOW_SQL}`,
+					`UPDATE organization SET claimed_at=NULL,claimed_by=NULL,name=NULL,setup_token_hash=NULL,organization_agent_id=?,conversion_job_id=NULL,updated_at=? WHERE id=1 AND conversion_job_id=? AND ${REVERT_WINDOW_SQL}`,
 					[LOCAL_DEFAULT_AGENT, now, jobId, claimant, claimant],
 				),
 				requireChanges: true,
