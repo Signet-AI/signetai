@@ -8,6 +8,7 @@ import { admitWriteDestination } from "./write-destination";
 import { withLogSubject, type LogSubject } from "../runtime/logging/subject";
 import { LOCAL_AUTHOR } from "./audit-owner";
 import { withStopAdmission } from "../http/hooks/stop-admission";
+import { readOpenConversionJob } from "../workspace/conversion-owner";
 import type { Context, MiddlewareHandler, Next } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
@@ -164,6 +165,32 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 			!acceptRequestOrigin(c, config, org.public_url)
 		)
 			return failure(c, new IdentityError(403, "org_policy", "Cross-origin authentication rejected"));
+		const host = localTransportIdentity();
+		if (!org.claimed_at && host && (await interruptedRevertRoute(c.req.method, c.req.path))) {
+			const p: Principal = {
+				...localPrincipal(),
+				osIdentity: host,
+				permissions: rolePermissions("admin"),
+				credential: { kind: "local", id: `${host.uid}:${host.username}` },
+			};
+			c.set("principal", p);
+			c.set("author", { userId: p.userId, credential: `local:${p.credential.id}` });
+			c.set("auth", {
+				authenticated: true,
+				claims: {
+					sub: `local:${p.credential.id}`,
+					role: "admin",
+					scope: {},
+					permissions: [...p.permissions],
+					iat: 0,
+					exp: Number.MAX_SAFE_INTEGER,
+				},
+			});
+			await organizationWrite([
+				auditStatement(p, "local.request_started", "route", `${c.req.method} ${c.req.path}`, host),
+			]);
+			return next();
+		}
 		if (!org.claimed_at)
 			return legacy(c, async () => {
 				const claims = c.get("auth")?.claims;
@@ -192,7 +219,7 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 		const bearer = c.req.header("authorization");
 		const cookie = !bearer && cookieSuffix ? getCookie(c, authCookies(c).session) : undefined;
 		const token = bearer?.startsWith("Bearer ") ? bearer.slice(7) : cookie;
-		const osIdentity = localTransportIdentity();
+		const osIdentity = host;
 		if (!token && !osIdentity) {
 			c.set("auth", { authenticated: false, claims: null });
 			if (open || unprotected) return next();
@@ -471,6 +498,13 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 			},
 		);
 	};
+}
+async function interruptedRevertRoute(method: string, path: string): Promise<boolean> {
+	if (!path.startsWith("/api/org/convert")) return false;
+	const job = await readOpenConversionJob();
+	if (job?.progress.phase !== "reverting") return false;
+	if (method === "GET") return path === "/api/org/convert" || path === `/api/org/convert/${job.id}`;
+	return method === "POST" && path === `/api/org/convert/${job.id}/revert`;
 }
 export function failure(c: Context, error: IdentityError): Response {
 	c.set("authFailureReason", error.reason);

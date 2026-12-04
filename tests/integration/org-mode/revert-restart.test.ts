@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { isTailnetAddress } from "../../../platform/core/src/network";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import {
+	cli,
 	connectorKey,
 	convert,
 	login,
@@ -309,6 +310,105 @@ test("a claimed organization interrupted mid-revert refuses a mode edited to loc
 		if (daemon.child) await daemon.kill("SIGKILL");
 		throw error;
 	} finally {
+		await daemon.dispose();
+	}
+	expect(daemon.child).toBeUndefined();
+}, 600_000);
+
+test("a failed boot resume is recorded and the host operator reruns it over the socket", async () => {
+	const seam = { dir: "" };
+	const daemon = await personalDaemon(async (host) => {
+		seam.dir = join(host.root, "seam");
+		await mkdir(seam.dir);
+		host.env.SIGNET_TEST_REVERT_SEAM = seam.dir;
+		host.preload = join(import.meta.dir, "revert-crash-seams.ts");
+	});
+	let tcpWatch: ReturnType<typeof watch> | undefined;
+	try {
+		await seedPersonalWorkspace(daemon);
+		const converted = await convert(daemon);
+		expect(converted.code, converted.stderr).toBe(0);
+		const jobId = String((await waitConverted(daemon)).jobId);
+		await writeFile(join(seam.dir, "arm"), "after-switch");
+		const revert = socketRequest(daemon, `/api/org/convert/${jobId}/revert`, "POST", {}).catch((error: unknown) => ({
+			status: -1,
+			body: String(error),
+		}));
+		await until(async () => existsSync(join(seam.dir, "reached")), "revert reaches the switch", 120_000);
+		await rm(join(seam.dir, "arm"));
+		await daemon.kill("SIGKILL");
+		expect((await revert).status).not.toBe(200);
+		expect(
+			query<{ claimed: number; phase: string; error: string | null }>(
+				daemon,
+				"SELECT (SELECT claimed_at IS NOT NULL FROM organization WHERE id=1) AS claimed, json_extract(progress_json,'$.phase') AS phase, error FROM org_jobs WHERE id=?",
+				jobId,
+			),
+		).toEqual([{ claimed: 0, phase: "reverting", error: null }]);
+
+		await chmod(daemon.workspace, 0o555);
+		await daemon.start();
+		tcpWatch = watch(`${daemon.origin}/api/memories?limit=1`);
+		let failed: Record<string, unknown> = {};
+		await until(
+			async () => {
+				const reply = await socketRequest(daemon, "/api/org/convert").catch(() => null);
+				failed = reply?.status === 200 ? record(record(reply.body).conversion) : { status: reply?.status };
+				return typeof failed.error === "string";
+			},
+			"the failed boot resume is recorded on the job",
+			120_000,
+		).catch((error: unknown) => {
+			throw new Error(`${String(error)}; last ${JSON.stringify(failed)}`);
+		});
+		expect(failed).toMatchObject({ jobId, phase: "reverting", status: "running" });
+		expect(String(failed.error)).toStartWith("revert_incomplete:");
+		const shown = await cli(daemon, ["org", "convert", "--status"]);
+		expect(shown.code, shown.stderr).toBe(0);
+		expect(shown.stdout).toContain(`Conversion ${jobId}: reverting (revert_incomplete:`);
+
+		for (const [path, method] of [
+			["/api/org/convert", "GET"],
+			[`/api/org/convert/${jobId}`, "GET"],
+			[`/api/org/convert/${jobId}/revert`, "POST"],
+			["/api/memories?limit=1", "GET"],
+		] as const)
+			expect((await request(daemon.origin, path, {}, method, method === "POST" ? {} : undefined)).status, path).toBe(
+				401,
+			);
+		for (const path of ["/api/memories?limit=1", "/api/org/users", "/api/agents"])
+			expect((await socketRequest(daemon, path)).status, path).toBe(401);
+		expect((await socketRequest(daemon, `/api/org/convert/${jobId}/cutover`, "POST", {})).status).toBe(401);
+
+		const stillBroken = await cli(daemon, ["org", "convert", "--revert"]);
+		expect(stillBroken.code).not.toBe(0);
+		expect(`${stillBroken.stdout}${stillBroken.stderr}`).toContain("revert");
+		expect(
+			query<{ phase: string }>(
+				daemon,
+				"SELECT json_extract(progress_json,'$.phase') AS phase FROM org_jobs WHERE id=?",
+				jobId,
+			),
+		).toEqual([{ phase: "reverting" }]);
+
+		await chmod(daemon.workspace, 0o755);
+		const before = await tcpWatch.stop();
+		tcpWatch = undefined;
+		expect(before).not.toContain("200");
+		const rerun = await cli(daemon, ["org", "convert", "--revert"]);
+		expect(rerun.code, `${rerun.stdout}${rerun.stderr}`).toBe(0);
+		const finished = record(record((await socketRequest(daemon, "/api/org/convert")).body).conversion);
+		expect(finished).toMatchObject({ phase: "reverted", mode: "local", modeApplied: true, error: null });
+		expect(await readFile(join(daemon.workspace, "agent.yaml"), "utf8")).toContain("mode: local");
+		expect(await readFile(join(daemon.workspace, "SOUL.md"), "utf8")).toContain(soulMarker);
+		expect(await readFile(join(daemon.workspace, "AGENTS.md"), "utf8")).toBe("# Personal instructions\n");
+		expect((await request(daemon.origin, "/api/memories?limit=1")).status).toBe(200);
+	} catch (error) {
+		if (daemon.child) await daemon.kill("SIGKILL");
+		throw error;
+	} finally {
+		await tcpWatch?.stop();
+		await chmod(daemon.workspace, 0o755).catch(() => undefined);
 		await daemon.dispose();
 	}
 	expect(daemon.child).toBeUndefined();

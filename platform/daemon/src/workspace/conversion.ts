@@ -628,9 +628,29 @@ const revertRuns = new Map<string, ReturnType<typeof runRevert>>();
 export function revertConversion(agentsDir: string, jobId: string, remote: RemoteAccessContext) {
 	const running = revertRuns.get(jobId);
 	if (running) return running;
-	const run = runRevert(agentsDir, jobId, remote).finally(() => revertRuns.delete(jobId));
+	const run = runRevert(agentsDir, jobId, remote)
+		.catch((error: unknown) => recordRevertFailure(jobId, error))
+		.finally(() => revertRuns.delete(jobId));
 	revertRuns.set(jobId, run);
 	return run;
+}
+
+function revertFailureReason(error: unknown): string {
+	if (error instanceof IdentityError)
+		return error.message === error.reason ? error.reason : `${error.reason}: ${error.message}`;
+	return error instanceof Error ? error.message : String(error);
+}
+
+async function recordRevertFailure(jobId: string, error: unknown): Promise<never> {
+	if (error instanceof IdentityError && error.reason === "conversion_unlabeling") throw error;
+	if ((await readConversionJob(jobId))?.progress.phase !== "reverting") throw error;
+	const reason = revertFailureReason(error);
+	await recordConversionError(jobId, `revert_incomplete: ${reason}`);
+	throw new IdentityError(
+		503,
+		"revert_incomplete",
+		`Returning to personal mode did not finish (${reason}); fix the cause and run signet org convert --revert again`,
+	);
 }
 
 async function runRevert(agentsDir: string, jobId: string, remote: RemoteAccessContext) {

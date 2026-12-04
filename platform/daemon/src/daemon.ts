@@ -159,7 +159,6 @@ import {
 } from "./auth/organization-mode-guard";
 import { organizationRequiresTeamMode } from "./auth/organization-store";
 import { resumeConversionAfterBoot } from "./workspace/conversion";
-import { attemptAsync } from "@signet/core";
 import { bindLocalEndpoint, unavailableLocalEndpoint } from "./http/server/local-endpoint";
 import { loadRemoteHostFeatures } from "./runtime/operator/settings";
 import {
@@ -2768,12 +2767,13 @@ async function main() {
 		vectorProjectionMaintenanceHandle ??= startVectorProjectionMaintenance(owner);
 		runStartupRecovery(getDbAccessor(), { owner: dbOwnerClient });
 		void startClassificationRecovery(dbOwnerClient).then(() =>
-			attemptAsync(async () => {
-				await resumeConversionAfterBoot(AGENTS_DIR, { workspace: AGENTS_DIR, port: PORT });
-				return true;
-			}).then((done) => {
-				if (!done) logger.warn("auth", "Conversion settlement after boot did not finish");
-			}),
+			resumeConversionAfterBoot(AGENTS_DIR, { workspace: AGENTS_DIR, port: PORT }).catch((error: unknown) =>
+				logger.warn(
+					"auth",
+					"Conversion settlement after boot did not finish",
+					error instanceof Error ? error : { error: String(error) },
+				),
+			),
 		);
 	}
 
