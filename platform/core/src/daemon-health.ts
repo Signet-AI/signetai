@@ -75,11 +75,17 @@ function live(
 	return { kind, pid, agentsDir, migration: migrationOf(body) ?? migrationOf(fallback), body };
 }
 
+function withoutTrailingSlashes(value: string): string {
+	let end = value.length;
+	while (end > 0 && value[end - 1] === "/") end -= 1;
+	return value.slice(0, end);
+}
+
 export async function probeDaemonHealth(
 	baseUrl: string,
 	options: DaemonHealthProbeOptions = {},
 ): Promise<DaemonHealthState> {
-	const origin = baseUrl.replace(/\/+$/, "");
+	const origin = withoutTrailingSlashes(baseUrl);
 	const health = await readJson(`${origin}/health`, options);
 	if (health?.ok) {
 		const legacyBootstrap =

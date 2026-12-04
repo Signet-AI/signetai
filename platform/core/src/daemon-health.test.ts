@@ -21,6 +21,21 @@ const migrating = {
 };
 
 describe("daemon health probe", () => {
+	test("trims a long run of slashes from the base URL in linear time", async () => {
+		const requested: string[] = [];
+		const started = performance.now();
+		await probeDaemonHealth(`http://daemon/${"/".repeat(100_000)}x${"/".repeat(5)}`, {
+			fetch: Object.assign(
+				async (input: RequestInfo | URL): Promise<Response> => {
+					requested.push(String(input));
+					return Response.json({ status: "healthy", pid: 41, agentsDir: "/ws", db: true });
+				},
+				{ preconnect: fetch.preconnect },
+			),
+		});
+		expect(performance.now() - started).toBeLessThan(500);
+		expect(requested[0]?.endsWith("x/health")).toBe(true);
+	});
 	test("reports a serving daemon as ready", async () => {
 		const state = await probeDaemonHealth("http://daemon", {
 			fetch: daemon({ "/health": { status: 200, body: { status: "healthy", pid: 41, agentsDir: "/ws", db: true } } }),
