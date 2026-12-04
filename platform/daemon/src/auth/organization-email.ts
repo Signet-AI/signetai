@@ -372,6 +372,10 @@ export function inviteEmail(input: {
 	};
 }
 
+function resetSubject(org: OrganizationRow): string {
+	return `Reset your ${org.name ?? "Signet"} password`;
+}
+
 export function resetEmail(input: {
 	readonly organization: string;
 	readonly link: string;
@@ -410,26 +414,29 @@ function testEmail(organization: string, from: string, to: string): OutgoingEmai
 function outboxStatement(input: {
 	readonly kind: "invite" | "password_reset";
 	readonly refId: string;
-	readonly message: OutgoingEmail;
+	readonly recipient: string;
+	readonly subject: string;
 	readonly expiresAt: string;
 	readonly now: string;
 }): DbOwnerStatement {
 	return statement(
-		"INSERT INTO email_outbox (id,kind,ref_id,recipient,subject,body_text,body_html,status,attempts,next_attempt_at,expires_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'queued',0,?,?,?,?)",
+		"INSERT INTO email_outbox (id,kind,ref_id,recipient,subject,status,attempts,next_attempt_at,expires_at,created_at,updated_at) VALUES (?,?,?,?,?,'queued',0,?,?,?,?)",
 		[
 			id("eml"),
 			input.kind,
 			input.refId,
-			input.message.to,
-			input.message.subject,
-			input.message.text,
-			input.message.html,
+			input.recipient,
+			input.subject,
 			input.now,
 			input.expiresAt,
 			input.now,
 			input.now,
 		],
 	);
+}
+
+export function unheldTokenHash(): string {
+	return digest(secret());
 }
 
 function cancelQueuedStatement(refId: string, reason: string, now: string): DbOwnerStatement {
@@ -439,15 +446,19 @@ function cancelQueuedStatement(refId: string, reason: string, now: string): DbOw
 	);
 }
 
-export function inviteLink(org: OrganizationRow, origin: string, token: string) {
+export function inviteLinkWarning(org: OrganizationRow, origin: string): string | null {
 	const base = org.public_url ?? origin;
 	const host = new URL(base).hostname.replace(/^\[|\]$/g, "");
 	const local = !org.public_url && (loopbackHost(host) || host.endsWith(".localhost"));
+	return local
+		? `No public URL is set, so this link points to ${base} and only works on this machine. Set a public URL to invite people on other machines.`
+		: null;
+}
+
+export function inviteLink(org: OrganizationRow, origin: string, token: string) {
 	return {
-		inviteUrl: `${base}/auth/invite/${token}`,
-		linkWarning: local
-			? `No public URL is set, so this link points to ${base} and only works on this machine. Set a public URL to invite people on other machines.`
-			: null,
+		inviteUrl: `${org.public_url ?? origin}/auth/invite/${token}`,
+		linkWarning: inviteLinkWarning(org, origin),
 	};
 }
 
@@ -455,31 +466,30 @@ export type InviteEmailStatus =
 	| { readonly status: "queued"; readonly to: string }
 	| { readonly status: "not_sent"; readonly reason: "email_not_configured" | "no_address" };
 
+function inviteSubject(org: OrganizationRow): string {
+	return `Join ${org.name ?? "your organization"} on Signet`;
+}
+
 export async function inviteEmailStatements(input: {
 	readonly inviteId: string;
 	readonly email: string | null;
-	readonly link: string;
-	readonly role: string;
 	readonly expiresAt: string;
-	readonly inviter: Principal;
 	readonly organization: OrganizationRow;
 	readonly now: string;
 }): Promise<{ readonly statements: readonly DbOwnerStatement[]; readonly email: InviteEmailStatus }> {
 	if (!input.email) return { statements: [], email: { status: "not_sent", reason: "no_address" } };
 	if (!(await readEmailSettings()))
 		return { statements: [], email: { status: "not_sent", reason: "email_not_configured" } };
-	const inviter = input.inviter.userId ? await readUser(input.inviter.userId) : null;
-	const message = inviteEmail({
-		organization: input.organization.name ?? "your organization",
-		inviter: inviter?.display_name ?? "An administrator",
-		role: input.role,
-		link: input.link,
-		expiresAt: input.expiresAt,
-		to: input.email,
-	});
 	return {
 		statements: [
-			outboxStatement({ kind: "invite", refId: input.inviteId, message, expiresAt: input.expiresAt, now: input.now }),
+			outboxStatement({
+				kind: "invite",
+				refId: input.inviteId,
+				recipient: input.email,
+				subject: inviteSubject(input.organization),
+				expiresAt: input.expiresAt,
+				now: input.now,
+			}),
 		],
 		email: { status: "queued", to: input.email },
 	};
@@ -512,25 +522,14 @@ export async function resendInvite(p: Principal, inviteId: string, origin: strin
 		);
 	if (!(await readEmailSettings())) throw new IdentityError(409, "email_not_configured", "Set up email first");
 	const org = await readOrganization();
-	const token = secret();
 	const now = new Date().toISOString();
 	const expiresAt = new Date(Date.now() + INVITE_TTL_MS).toISOString();
-	const link = inviteLink(org, origin, token);
-	const prepared = await inviteEmailStatements({
-		inviteId,
-		email: invite.email,
-		link: link.inviteUrl,
-		role: invite.role,
-		expiresAt,
-		inviter: p,
-		organization: org,
-		now,
-	});
+	const prepared = await inviteEmailStatements({ inviteId, email: invite.email, expiresAt, organization: org, now });
 	await organizationWrite(
 		[
 			{
 				...statement("UPDATE user_invites SET token_hash=?,expires_at=? WHERE id=? AND used_at IS NULL", [
-					digest(token),
+					unheldTokenHash(),
 					expiresAt,
 					inviteId,
 				]),
@@ -543,16 +542,73 @@ export async function resendInvite(p: Principal, inviteId: string, origin: strin
 		409,
 	);
 	kickEmailOutbox();
-	return { inviteId, ...link, expiresAt, email: prepared.email };
+	return { inviteId, inviteUrl: null, linkWarning: inviteLinkWarning(org, origin), expiresAt, email: prepared.email };
 }
 
 interface OutboxRow {
 	readonly id: string;
+	readonly kind: "invite" | "password_reset";
+	readonly ref_id: string;
 	readonly recipient: string;
 	readonly subject: string;
-	readonly body_text: string | null;
-	readonly body_html: string | null;
 	readonly attempts: number;
+}
+
+async function mintedMessage(
+	row: OutboxRow,
+	org: OrganizationRow,
+	base: string,
+	now: string,
+	signal: AbortSignal,
+): Promise<OutgoingEmail | null> {
+	const token = secret();
+	const open =
+		"used_at IS NULL AND expires_at>? AND EXISTS (SELECT 1 FROM email_outbox WHERE id=? AND status='queued')";
+	if (row.kind === "password_reset") {
+		const [minted] = await ownerWrite(
+			[
+				statement(
+					`UPDATE password_reset_tokens SET token_hash=? WHERE id=? AND ${open} RETURNING id`,
+					[digest(token), row.ref_id, now, row.id],
+					"get",
+				),
+			],
+			"email.outbox.mint",
+			signal,
+		);
+		if (!minted) return null;
+		return resetEmail({ organization: org.name ?? "Signet", link: `${base}/auth/reset/${token}`, to: row.recipient });
+	}
+	const [minted] = await ownerWrite(
+		[
+			statement(
+				`UPDATE user_invites SET token_hash=? WHERE id=? AND ${open} RETURNING role,expires_at,created_by`,
+				[digest(token), row.ref_id, now, row.id],
+				"get",
+			),
+		],
+		"email.outbox.mint",
+		signal,
+	);
+	const invite = z
+		.object({ role: z.string(), expires_at: z.string(), created_by: z.string().nullable() })
+		.nullable()
+		.parse(minted ?? null);
+	if (!invite) return null;
+	const inviter = invite.created_by
+		? await dbOwnerQuery<{ display_name: string } | null>(
+				statement("SELECT display_name FROM users WHERE id=?", [invite.created_by], "get"),
+				{ operation: "email.outbox.inviter", lane: "read", deadlineMs: 10_000, signal },
+			)
+		: null;
+	return inviteEmail({
+		organization: org.name ?? "your organization",
+		inviter: inviter?.display_name ?? "An administrator",
+		role: invite.role,
+		link: `${base}/auth/invite/${token}`,
+		expiresAt: invite.expires_at,
+		to: row.recipient,
+	});
 }
 
 export function retryDelayMs(attempts: number): number {
@@ -560,6 +616,7 @@ export function retryDelayMs(attempts: number): number {
 }
 
 export interface OutboxRunOptions {
+	readonly baseUrl?: string;
 	readonly now?: () => number;
 	readonly sendDeadlineMs?: number;
 	readonly signal?: AbortSignal;
@@ -599,13 +656,20 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 		{ operation: "email.outbox.settings", lane: "read", deadlineMs: 10_000, signal },
 	);
 	if (!settings) return result;
+	const org = await dbOwnerQuery<OrganizationRow>(statement("SELECT * FROM organization WHERE id=1", [], "get"), {
+		operation: "email.outbox.organization",
+		lane: "read",
+		deadlineMs: 10_000,
+		signal,
+	});
+	const base = org.public_url ?? options.baseUrl ?? lifecycle.baseUrl;
 	let config: SmtpConfig | null = null;
 	while (!signal.aborted && Date.now() - startedAt < OUTBOX_RUN_MS) {
 		const claimedAt = iso();
 		const [claimed] = await ownerWrite(
 			[
 				statement(
-					`UPDATE email_outbox SET attempts=attempts+1,next_attempt_at=?,updated_at=? WHERE id IN (SELECT id FROM email_outbox WHERE status='queued' AND next_attempt_at<=? AND expires_at>? AND ${LINK_STILL_OPEN_SQL} ORDER BY next_attempt_at LIMIT ?) RETURNING id,recipient,subject,body_text,body_html,attempts`,
+					`UPDATE email_outbox SET attempts=attempts+1,next_attempt_at=?,updated_at=? WHERE id IN (SELECT id FROM email_outbox WHERE status='queued' AND next_attempt_at<=? AND expires_at>? AND ${LINK_STILL_OPEN_SQL} ORDER BY next_attempt_at LIMIT ?) RETURNING id,kind,ref_id,recipient,subject,attempts`,
 					[
 						new Date(now() + OUTBOX_LEASE_MS).toISOString(),
 						claimedAt,
@@ -626,19 +690,32 @@ export async function drainEmailOutbox(options: OutboxRunOptions = {}): Promise<
 		for (const row of rows) {
 			if (signal.aborted) break;
 			let failure: EmailSendError | null = null;
+			let stale = false;
 			try {
 				config ??= await smtpConfig(settings);
-				if (row.body_text === null || row.body_html === null)
-					throw new EmailSendError("The message body is no longer available", true);
-				await sendSmtp(
-					config,
-					{ to: row.recipient, subject: row.subject, text: row.body_text, html: row.body_html },
-					{ deadlineMs: options.sendDeadlineMs ?? SEND_DEADLINE_MS, signal },
-				);
+				if (!base) throw new EmailSendError("Signet does not know the address to put in the link yet", false);
+				const message = await mintedMessage(row, org, base, iso(), signal);
+				if (message)
+					await sendSmtp(config, message, { deadlineMs: options.sendDeadlineMs ?? SEND_DEADLINE_MS, signal });
+				else stale = true;
 			} catch (error) {
 				failure = describeSendError(error, [config?.password ?? null]);
 			}
 			const at = iso();
+			if (stale) {
+				result.expired++;
+				await ownerWrite(
+					[
+						statement(
+							"UPDATE email_outbox SET status='failed',body_text=NULL,body_html=NULL,last_error='The link stopped working before this email was sent',updated_at=? WHERE id=? AND status='queued'",
+							[at, row.id],
+						),
+					],
+					"email.outbox.stale",
+					signal,
+				);
+				continue;
+			}
 			if (!failure) {
 				result.sent++;
 				await ownerWrite(
@@ -868,31 +945,25 @@ async function issueResetTokens(email: string): Promise<void> {
 	);
 	if (users.length === 0) return;
 	const org = await readOrganization();
-	const base = org.public_url ?? lifecycle.baseUrl;
-	if (!base) return;
 	const now = new Date().toISOString();
 	const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS).toISOString();
 	const writes: DbOwnerStatement[] = [];
 	for (const user of users) {
-		const token = secret();
 		const tokenId = id("prt");
 		writes.push(
 			...retireOldestResetStatements(user.id, now),
 			statement("INSERT INTO password_reset_tokens (id,user_id,token_hash,created_at,expires_at) VALUES (?,?,?,?,?)", [
 				tokenId,
 				user.id,
-				digest(token),
+				unheldTokenHash(),
 				now,
 				expiresAt,
 			]),
 			outboxStatement({
 				kind: "password_reset",
 				refId: tokenId,
-				message: resetEmail({
-					organization: org.name ?? "Signet",
-					link: `${base}/auth/reset/${token}`,
-					to: user.email,
-				}),
+				recipient: user.email,
+				subject: resetSubject(org),
 				expiresAt,
 				now,
 			}),

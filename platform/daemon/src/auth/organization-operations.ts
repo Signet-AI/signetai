@@ -5,7 +5,13 @@ import { requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { principalAccess, resolveReadAgent, resolveWriteAgent } from "./agent-access";
-import { inviteEmailStatements, inviteLink, kickEmailOutbox, passwordResetOffered } from "./organization-email";
+import {
+	inviteEmailStatements,
+	inviteLink,
+	kickEmailOutbox,
+	passwordResetOffered,
+	unheldTokenHash,
+} from "./organization-email";
 import {
 	activeUser,
 	voidPasswordResetStatements,
@@ -688,7 +694,6 @@ export async function createInvite(p: Principal, input: unknown, origin: string)
 		.object({ email: z.email().max(320).optional(), role: roleSchema, groupIds: z.array(text).max(100) })
 		.transform((value) => ({ ...value, groupIds: value.groupIds.filter((group) => group !== EVERYONE_GROUP_ID) }))
 		.parse(input);
-	const token = secret();
 	const now = new Date().toISOString();
 	const expiresAt = new Date(Date.now() + 7 * 86400_000).toISOString();
 	const inviteId = id("inv");
@@ -696,27 +701,41 @@ export async function createInvite(p: Principal, input: unknown, origin: string)
 		if (!(await organizationQuery(statement("SELECT id FROM groups WHERE id = ?", [group], "get"))))
 			throw new IdentityError(400, "unknown_group");
 	const org = await readOrganization();
-	const link = inviteLink(org, origin, token);
 	const prepared = await inviteEmailStatements({
 		inviteId,
 		email: data.email ?? null,
-		link: link.inviteUrl,
-		role: data.role,
 		expiresAt,
-		inviter: p,
 		organization: org,
 		now,
 	});
+	const emailed = prepared.email.status === "queued";
+	const token = secret();
 	await organizationWrite([
 		statement(
 			"INSERT INTO user_invites (id,token_hash,email,role,group_ids_json,created_by,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?)",
-			[inviteId, digest(token), data.email ?? null, data.role, JSON.stringify(data.groupIds), p.userId, now, expiresAt],
+			[
+				inviteId,
+				emailed ? unheldTokenHash() : digest(token),
+				data.email ?? null,
+				data.role,
+				JSON.stringify(data.groupIds),
+				p.userId,
+				now,
+				expiresAt,
+			],
 		),
 		...prepared.statements,
 		auditStatement(p, "invite.created", "invite", inviteId),
 	]);
-	if (prepared.email.status === "queued") kickEmailOutbox();
-	return { inviteId, ...link, expiresAt, email: prepared.email };
+	if (emailed) kickEmailOutbox();
+	const link = inviteLink(org, origin, token);
+	return {
+		inviteId,
+		inviteUrl: emailed ? null : link.inviteUrl,
+		linkWarning: link.linkWarning,
+		expiresAt,
+		email: prepared.email,
+	};
 }
 export interface InviteRow {
 	id: string;

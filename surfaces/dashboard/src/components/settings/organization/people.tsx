@@ -136,14 +136,14 @@ type InviteEmail =
 	| { readonly status: "not_sent"; readonly reason: "email_not_configured" | "no_address" };
 
 interface CreatedInvite {
-	readonly inviteUrl: string;
+	readonly inviteUrl: string | null;
 	readonly linkWarning: string | null;
 	readonly email: InviteEmail;
 }
 
 export function inviteEmailMessage(email: InviteEmail): string {
 	if (email.status === "queued")
-		return `Invitation created. Email queued to ${email.to}; its status shows under Pending invitations.`;
+		return `Invitation created. Email queued to ${email.to}; its status shows under Pending invitations. The link is sent only by email.`;
 	if (email.reason === "email_not_configured")
 		return "Invitation created. Email isn't set up, so send this link yourself.";
 	return "Invitation created. Send this link to the person you're inviting.";
@@ -223,12 +223,14 @@ export function InviteDialog({
 						{inviteEmailMessage(invite.email)}
 					</p>
 					{invite.linkWarning && <p className="m-0 settings-row-description">{invite.linkWarning}</p>}
-					<SecretReveal
-						title="This link is shown once. Copy it if you need it."
-						value={invite.inviteUrl}
-						label="Invitation link"
-						note="It expires in 7 days and works once."
-					/>
+					{invite.inviteUrl && (
+						<SecretReveal
+							title="This link is shown once. Copy it if you need it."
+							value={invite.inviteUrl}
+							label="Invitation link"
+							note="It expires in 7 days and works once."
+						/>
+					)}
 				</>
 			) : (
 				<>

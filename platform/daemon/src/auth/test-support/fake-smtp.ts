@@ -21,6 +21,7 @@ export interface FakeSmtpServer {
 	readonly logins: readonly { readonly user: string; readonly pass: string }[];
 	readonly connections: number;
 	failNext(count: number, code: 451 | 550): void;
+	failAfterData(count: number): void;
 	waitFor(count: number, timeoutMs?: number): Promise<readonly ReceivedEmail[]>;
 	close(): Promise<void>;
 }
@@ -50,6 +51,7 @@ export async function startFakeSmtp(options: FakeSmtpOptions = {}): Promise<Fake
 	const logins: { user: string; pass: string }[] = [];
 	const sockets = new Set<Socket>();
 	let failures: { count: number; code: 451 | 550 } = { count: 0, code: 451 };
+	let dataFailures = 0;
 	let connections = 0;
 	const server: Server = createServer((socket) => {
 		connections++;
@@ -84,6 +86,11 @@ export async function startFakeSmtp(options: FakeSmtpOptions = {}): Promise<Fake
 					const raw = data.join("").replace(/^\.\./gm, ".");
 					received.push({ from, to, raw, text: textPart(raw), user });
 					data = null;
+					if (dataFailures > 0) {
+						dataFailures--;
+						write("451 4.4.2 Connection dropped after data");
+						continue;
+					}
 					write("250 2.0.0 queued");
 					continue;
 				}
@@ -151,6 +158,9 @@ export async function startFakeSmtp(options: FakeSmtpOptions = {}): Promise<Fake
 		},
 		failNext(count, code) {
 			failures = { count, code };
+		},
+		failAfterData(count) {
+			dataFailures = count;
 		},
 		async waitFor(count, timeoutMs = 10_000) {
 			const deadline = Date.now() + timeoutMs;

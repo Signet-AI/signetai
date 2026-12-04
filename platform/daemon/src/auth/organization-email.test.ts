@@ -12,6 +12,7 @@ import { parseAuthConfig } from "./config";
 import { createIdentityMiddleware } from "./identity-middleware";
 import {
 	drainEmailOutbox,
+	type OutboxRunOptions,
 	OUTBOX_MAX_ATTEMPTS,
 	requestPasswordReset,
 	retryDelayMs,
@@ -19,7 +20,7 @@ import {
 	startEmailRuntime,
 	stopEmailRuntime,
 } from "./organization-email";
-import { ensureSetupToken, organizationQuery, organizationWrite, statement } from "./organization-store";
+import { digest, ensureSetupToken, organizationQuery, organizationWrite, statement } from "./organization-store";
 import { generateSecret } from "./tokens";
 
 const PASSWORD = "re_test_fixture_api_key_value";
@@ -124,6 +125,36 @@ function linkFrom(text: string, kind: "invite" | "reset"): string {
 	if (!match) throw new Error(`No ${kind} link in email`);
 	return match[0];
 }
+const LINK_BASE = "http://127.0.0.1:1";
+function drain(options: OutboxRunOptions = {}) {
+	return drainEmailOutbox({ baseUrl: LINK_BASE, ...options });
+}
+async function storedTokenCandidates(): Promise<string[]> {
+	const tables = await organizationQuery<readonly { name: string }[]>(
+		statement("SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'", [], "all"),
+	);
+	const found = new Set<string>();
+	for (const { name } of tables) {
+		const rows = await organizationQuery<readonly unknown[]>(statement(`SELECT * FROM "${name}"`, [], "all"));
+		for (const match of JSON.stringify(rows).matchAll(/(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g))
+			found.add(match[0]);
+	}
+	return [...found];
+}
+async function usableStoredTokens(): Promise<string[]> {
+	const hashes = new Set(
+		(
+			await organizationQuery<readonly { token_hash: string }[]>(
+				statement(
+					"SELECT token_hash FROM password_reset_tokens UNION ALL SELECT token_hash FROM user_invites",
+					[],
+					"all",
+				),
+			)
+		).map((row) => row.token_hash),
+	);
+	return (await storedTokenCandidates()).filter((candidate) => hashes.has(digest(candidate)));
+}
 async function outbox() {
 	return organizationQuery<
 		readonly {
@@ -195,7 +226,7 @@ describe("organization email settings", () => {
 		expect(failure.error).toContain("[redacted]");
 		expect(JSON.stringify(failure)).not.toContain(PASSWORD);
 		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "new@acme.test" });
-		await drainEmailOutbox({ sendDeadlineMs: 5_000 });
+		await drain({ sendDeadlineMs: 5_000 });
 		const [message] = await outbox();
 		expect(message?.status).toBe("failed");
 		expect(message?.last_error).toContain("[redacted]");
@@ -337,14 +368,15 @@ describe("organization email outbox", () => {
 		).json();
 		expect(created.email).toEqual({ status: "queued", to: "bob@acme.test" });
 		expect(typeof created.inviteId).toBe("string");
-		expect(await drainEmailOutbox()).toMatchObject({ sent: 1, failed: 0 });
+		expect(await drain()).toMatchObject({ sent: 1, failed: 0 });
 		const [email] = smtp.received;
 		expect(email?.to).toEqual(["bob@acme.test"]);
 		expect(email?.from).toBe("signet@acme.test");
 		expect(email?.raw).toContain("Subject: Join Acme on Signet");
 		expect(email?.text).toContain("Ada Admin invited you to join Acme on Signet as a member.");
+		expect(created.inviteUrl).toBeNull();
 		const link = linkFrom(email?.text ?? "", "invite");
-		expect(link).toBe(created.inviteUrl);
+		expect(link.startsWith(`${LINK_BASE}/auth/invite/`)).toBe(true);
 		const token = link.split("/").pop();
 		expect((await call("/api/auth/invites/lookup", "POST", { token }, "")).status).toBe(200);
 		const [row] = await outbox();
@@ -353,10 +385,14 @@ describe("organization email outbox", () => {
 		expect(listed.invites[0]).toMatchObject({ id: created.inviteId, email_status: "sent", email_error: null });
 		const resent = await (await call(`/api/org/invites/${created.inviteId}/resend`, "POST", {})).json();
 		expect(resent.email.status).toBe("queued");
-		expect(resent.inviteUrl).not.toBe(created.inviteUrl);
+		expect(resent.inviteUrl).toBeNull();
 		expect((await call("/api/auth/invites/lookup", "POST", { token }, "")).status).toBe(404);
-		await drainEmailOutbox();
-		expect(linkFrom(smtp.received[1]?.text ?? "", "invite")).toBe(resent.inviteUrl);
+		await drain();
+		const resentToken = linkFrom(smtp.received[1]?.text ?? "", "invite")
+			.split("/")
+			.pop();
+		expect(resentToken).not.toBe(token);
+		expect((await call("/api/auth/invites/lookup", "POST", { token: resentToken }, "")).status).toBe(200);
 		const noAddress = await (await call("/api/org/invites", "POST", { role: "member", groupIds: [] })).json();
 		expect(noAddress.email).toEqual({ status: "not_sent", reason: "no_address" });
 		expect((await call(`/api/org/invites/${noAddress.inviteId}/resend`, "POST", {})).status).toBe(409);
@@ -386,20 +422,20 @@ describe("organization email outbox", () => {
 		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "dan@acme.test" });
 		let clock = Date.now() + 1;
 		const now = () => clock;
-		expect(await drainEmailOutbox({ now })).toMatchObject({ sent: 0, retried: 1 });
+		expect(await drain({ now })).toMatchObject({ sent: 0, retried: 1 });
 		let [row] = await outbox();
 		expect(row).toMatchObject({ status: "queued", attempts: 1 });
 		expect(row?.last_error).toContain("451");
 		expect(Date.parse(row?.next_attempt_at ?? "")).toBe(clock + retryDelayMs(1));
-		expect(await drainEmailOutbox({ now })).toMatchObject({ sent: 0, retried: 0 });
+		expect(await drain({ now })).toMatchObject({ sent: 0, retried: 0 });
 		clock += retryDelayMs(1);
-		expect(await drainEmailOutbox({ now })).toMatchObject({ sent: 1 });
+		expect(await drain({ now })).toMatchObject({ sent: 1 });
 		[row] = await outbox();
 		expect(row).toMatchObject({ status: "sent", attempts: 2, last_error: null });
 		smtp.failNext(1, 550);
 		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "erin@acme.test" });
 		clock = Math.max(clock, Date.now() + 1);
-		expect(await drainEmailOutbox({ now })).toMatchObject({ failed: 1 });
+		expect(await drain({ now })).toMatchObject({ failed: 1 });
 		const rejected = (await outbox()).at(-1);
 		expect(rejected).toMatchObject({ status: "failed", attempts: 1, body_text: null });
 		expect(rejected?.last_error).toContain("550");
@@ -410,7 +446,7 @@ describe("organization email outbox", () => {
 		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "fay@acme.test" });
 		clock = Math.max(clock, Date.now() + 1);
 		for (let attempt = 1; attempt <= OUTBOX_MAX_ATTEMPTS; attempt++) {
-			await drainEmailOutbox({ now });
+			await drain({ now });
 			clock += retryDelayMs(attempt);
 		}
 		expect((await outbox()).at(-1)).toMatchObject({ status: "failed", attempts: OUTBOX_MAX_ATTEMPTS });
@@ -422,14 +458,14 @@ describe("organization email outbox", () => {
 		await configure(smtp, { username: null, password: undefined });
 		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "gil@acme.test" });
 		const started = Date.now();
-		expect(await drainEmailOutbox({ sendDeadlineMs: 300 })).toMatchObject({ retried: 1 });
+		expect(await drain({ sendDeadlineMs: 300 })).toMatchObject({ retried: 1 });
 		expect(Date.now() - started).toBeLessThan(5_000);
 		const [timedOut] = await outbox();
 		expect(timedOut?.status).toBe("queued");
 		expect(timedOut?.last_error).toMatch(/ETIMEDOUT|timeout/i);
 		await organizationWrite([statement("UPDATE email_outbox SET next_attempt_at=?", [new Date().toISOString()])]);
 		const controller = new AbortController();
-		const running = drainEmailOutbox({ sendDeadlineMs: 60_000, signal: controller.signal });
+		const running = drain({ sendDeadlineMs: 60_000, signal: controller.signal });
 		await new Promise((resolve) => setTimeout(resolve, 200));
 		const cancelledAt = Date.now();
 		controller.abort();
@@ -440,6 +476,43 @@ describe("organization email outbox", () => {
 		expect(Date.parse(released?.next_attempt_at ?? "")).toBeLessThanOrEqual(Date.now());
 	});
 
+	test("a send interrupted after minting leaves no usable link behind and the retry mints again", async () => {
+		const stalled = await startFakeSmtp({ silent: true });
+		try {
+			smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+			await claim();
+			await configure(stalled, { username: null, password: undefined });
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "kim@acme.test" });
+			const hash = async () =>
+				(await organizationQuery<{ token_hash: string }>(statement("SELECT token_hash FROM user_invites", [], "get")))
+					.token_hash;
+			const queuedHash = await hash();
+			const controller = new AbortController();
+			const running = drain({ sendDeadlineMs: 60_000, signal: controller.signal });
+			for (let waited = 0; waited < 100 && stalled.connections === 0; waited++)
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			controller.abort();
+			await running;
+			const mintedHash = await hash();
+			expect(mintedHash).not.toBe(queuedHash);
+			expect(await usableStoredTokens()).toEqual([]);
+			expect((await outbox())[0]).toMatchObject({ status: "queued", body_text: null });
+			await configure(server());
+			await organizationWrite([statement("UPDATE email_outbox SET next_attempt_at=?", [new Date().toISOString()])]);
+			expect(await drain()).toMatchObject({ sent: 1 });
+			expect(await hash()).not.toBe(mintedHash);
+			const token = linkFrom(server().received[0]?.text ?? "", "invite")
+				.split("/")
+				.pop();
+			expect((await call("/api/auth/invites/lookup", "POST", { token }, "")).status).toBe(200);
+			expect(
+				(await organizationQuery<{ n: number }>(statement("SELECT count(*) AS n FROM user_invites", [], "get"))).n,
+			).toBe(1);
+		} finally {
+			await stalled.close();
+		}
+	});
+
 	test("expires mail that could not be sent before its link expired", async () => {
 		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
 		await claim();
@@ -448,7 +521,7 @@ describe("organization email outbox", () => {
 		await organizationWrite([
 			statement("UPDATE email_outbox SET expires_at=?", [new Date(Date.now() - 1).toISOString()]),
 		]);
-		expect(await drainEmailOutbox()).toMatchObject({ expired: 1, sent: 0 });
+		expect(await drain()).toMatchObject({ expired: 1, sent: 0 });
 		expect((await outbox())[0]).toMatchObject({ status: "failed", body_text: null });
 		expect(smtp.received.length).toBe(0);
 	});
@@ -461,13 +534,13 @@ describe("organization email outbox", () => {
 		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "jay@acme.test" });
 		let clock = Date.now() + 1;
 		const now = () => clock;
-		expect(await drainEmailOutbox({ now })).toMatchObject({ sent: 0, retried: 1 });
+		expect(await drain({ now })).toMatchObject({ sent: 0, retried: 1 });
 		const expiredAt = new Date(clock).toISOString();
 		await organizationWrite([
 			statement("UPDATE user_invites SET expires_at=? WHERE used_at IS NULL AND expires_at>?", [expiredAt, expiredAt]),
 		]);
 		clock += retryDelayMs(1);
-		expect(await drainEmailOutbox({ now })).toMatchObject({ sent: 0, expired: 1 });
+		expect(await drain({ now })).toMatchObject({ sent: 0, expired: 1 });
 		expect((await outbox())[0]).toMatchObject({ status: "failed", body_text: null });
 		expect(smtp.received.length).toBe(0);
 	});
@@ -481,7 +554,7 @@ describe("organization email outbox", () => {
 		).json();
 		expect((await call(`/api/org/invites/${created.inviteId}`, "DELETE")).status).toBe(200);
 		expect((await outbox())[0]).toMatchObject({ status: "cancelled", body_text: null });
-		await drainEmailOutbox();
+		await drain();
 		expect(smtp.received.length).toBe(0);
 	});
 });
@@ -559,6 +632,66 @@ describe("password reset by email", () => {
 		expect((await reused.json()).reason).toBe("invalid_reset_token");
 	});
 
+	test("no table holds a usable reset or invitation link while its email waits", async () => {
+		await resetReady();
+		await member("lee", "lee@acme.test");
+		await queuedReset("lee@acme.test");
+		server().failNext(1, 451);
+		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "mo@acme.test" });
+		for (let waited = 0; waited < 100; waited++) {
+			const rows = await outbox();
+			if (rows.length === 2 && rows.every((row) => row.status === "queued" && row.attempts === 1)) break;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		const queued = await outbox();
+		expect(queued.map((row) => [row.kind, row.status, row.attempts, row.body_text])).toEqual([
+			["password_reset", "queued", 1, null],
+			["invite", "queued", 1, null],
+		]);
+		expect(await usableStoredTokens()).toEqual([]);
+		expect(await retryNow()).toMatchObject({ sent: 2 });
+		const reset = server().received.find((email) => email.to[0] === "lee@acme.test");
+		const invite = server().received.find((email) => email.to[0] === "mo@acme.test");
+		const inviteToken = linkFrom(invite?.text ?? "", "invite")
+			.split("/")
+			.pop();
+		expect((await call("/api/auth/invites/lookup", "POST", { token: inviteToken }, "")).status).toBe(200);
+		expect(
+			await redeem(
+				linkFrom(reset?.text ?? "", "reset")
+					.split("/")
+					.pop() ?? "",
+			),
+		).toBe(200);
+		expect(await usableStoredTokens()).toEqual([]);
+	});
+
+	test("a retry after a delivery that was not confirmed mints a new link and kills the earlier one", async () => {
+		await resetReady();
+		await member("ned", "ned@acme.test");
+		server().failAfterData(1);
+		await call("/api/auth/password-reset/request", "POST", { email: "ned@acme.test" }, "");
+		const [lost] = await server().waitFor(1);
+		expect(await waitQueued("ned@acme.test")).toMatchObject({ status: "queued", attempts: 1 });
+		await retryNow();
+		const [, delivered] = await server().waitFor(2);
+		const first =
+			linkFrom(lost?.text ?? "", "reset")
+				.split("/")
+				.pop() ?? "";
+		const second =
+			linkFrom(delivered?.text ?? "", "reset")
+				.split("/")
+				.pop() ?? "";
+		expect(second).not.toBe(first);
+		const live = await organizationQuery<{ n: number }>(
+			statement("SELECT count(*) AS n FROM password_reset_tokens WHERE used_at IS NULL", [], "get"),
+		);
+		expect(live.n).toBe(1);
+		expect(await redeem(first)).toBe(400);
+		expect(await redeem(second)).toBe(200);
+	});
+
 	test("a later request, even from someone else, leaves the earlier link working until it expires", async () => {
 		await resetReady();
 		await member("cy", "cy@acme.test");
@@ -602,6 +735,9 @@ describe("password reset by email", () => {
 	async function queuedReset(address: string) {
 		server().failNext(1, 451);
 		await call("/api/auth/password-reset/request", "POST", { email: address }, "");
+		return waitQueued(address);
+	}
+	async function waitQueued(address: string) {
 		await settleResetRequests();
 		for (let waited = 0; waited < 100; waited++) {
 			const [row] = (await outbox()).filter((entry) => entry.kind === "password_reset" && entry.recipient === address);
@@ -611,8 +747,12 @@ describe("password reset by email", () => {
 		throw new Error("The reset email never reached its retry state");
 	}
 	async function retryNow() {
-		await organizationWrite([statement("UPDATE email_outbox SET next_attempt_at=?", [new Date().toISOString()])]);
-		return drainEmailOutbox();
+		await organizationWrite([
+			statement("UPDATE email_outbox SET next_attempt_at=? WHERE status='queued' AND last_error IS NOT NULL", [
+				new Date().toISOString(),
+			]),
+		]);
+		return drain();
 	}
 
 	test("a fourth live link retires the oldest one and cancels its queued email", async () => {
@@ -629,6 +769,10 @@ describe("password reset by email", () => {
 					.split("/")
 					.pop() ?? "",
 			);
+		}
+		for (let waited = 0; waited < 100; waited++) {
+			if ((await outbox()).filter((row) => row.status === "sent").length === 3) break;
+			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
 		const live = await organizationQuery<{ n: number }>(
 			statement(

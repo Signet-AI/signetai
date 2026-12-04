@@ -136,7 +136,7 @@ interface CreatedInvite {
 	readonly id: string;
 	readonly email: string;
 	readonly role: string;
-	readonly url: string;
+	readonly url: string | null;
 }
 
 export function InviteTeam({
@@ -159,17 +159,17 @@ export function InviteTeam({
 		event.preventDefault();
 		setCreating(true);
 		setInviteError(null);
-		const result = await getJSONResult<{ inviteUrl: string }>("/api/org/invites", {
+		const result = await getJSONResult<{ inviteUrl: string | null }>("/api/org/invites", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ role, groupIds: [], ...(email.trim() ? { email: email.trim() } : {}) }),
 		});
 		setCreating(false);
-		const url = result.data?.inviteUrl;
-		if (!url) {
+		if (!result.data) {
 			setInviteError(result.error ?? "The invitation was not created. Try again.");
 			return;
 		}
+		const url = result.data.inviteUrl;
 		setInvites((rows) => [{ id: crypto.randomUUID(), email: email.trim(), role, url }, ...rows]);
 		setEmail("");
 	};
@@ -234,10 +234,16 @@ export function InviteTeam({
 									<span className="w-24 shrink-0 text-small text-muted-foreground">
 										{INVITE_ROLES.find((option) => option.value === invite.role)?.label ?? invite.role}
 									</span>
-									<code className="min-w-0 flex-1 truncate font-mono text-small text-muted-foreground">
-										{invite.url}
-									</code>
-									<CopyButton value={invite.url} label="Invitation link" />
+									{invite.url ? (
+										<>
+											<code className="min-w-0 flex-1 truncate font-mono text-small text-muted-foreground">
+												{invite.url}
+											</code>
+											<CopyButton value={invite.url} label="Invitation link" />
+										</>
+									) : (
+										<span className="min-w-0 flex-1 text-small text-muted-foreground">Sent by email</span>
+									)}
 								</li>
 							))}
 						</ul>
