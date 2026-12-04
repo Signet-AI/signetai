@@ -3965,7 +3965,7 @@ async function scopedHybridRecall(
 	}
 
 	if (recallSummary && limit >= 2) {
-		const digest = createHash("sha1").update(query).digest("hex").slice(0, 12);
+		const digest = createHash("sha256").update(query).digest("hex").slice(0, 12);
 		const content = `[model summary, verify against source memories] ${recallSummary}`;
 		const score = results.length > 0 ? Math.max(0.01, Math.min(1, results[0].score)) : 0.5;
 		const summary = await suppressPreviouslyRecalledForSelection([
