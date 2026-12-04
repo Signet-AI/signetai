@@ -54,7 +54,7 @@ A claimed organization never drops back to `local` or `hybrid` by editing `agent
 
 ## Claim a new organization
 
-Set `auth.mode: team` in the server workspace's `agent.yaml` and start the daemon. An unclaimed team daemon prints a setup URL and a setup token. Keep the token private. Restarting an unclaimed daemon replaces its setup token.
+Set `auth.mode: team` in the server workspace's `agent.yaml` and start the daemon. An unclaimed team daemon prints a setup URL and a setup token. Keep the token private. Restarting an unclaimed daemon replaces its setup token. While a conversion from a personal workspace is unfinished, including a revert that has not completed, claiming and the bootstrap answer `409 conversion_in_progress`, and no setup token is issued until the revert finishes.
 
 Submit the token to `POST /api/org/claim` with an organization name and the first administrator:
 
@@ -83,7 +83,7 @@ Classification jobs prepare and verify their new vector membership while the pre
 
 Compliance callers with unrestricted project access can cancel a pending or running apply job with `POST /api/classifications/jobs/:jobId/cancel` or the `signet_classify_cancel` MCP tool. An agent-bound credential can cancel only its own agent’s jobs. Cancellation is tracked: wait for `cancelled`, not merely acceptance. Before publication, cleanup discards only the unpublished generation in bounded pages. After publication, cancellation atomically withdraws the read fence and any assignment introduced by that job, then resumes the existing removal operation to restore effective membership. Restarting resumes cleanup; it does not delete evidence. Completed jobs, and older started jobs without recorded prior-assignment state, require explicit classification removal instead of a guessed reversal.
 
-Use HTTPS for a network-facing server. Set `publicUrl` through `PATCH /api/org/settings` to the externally reachable origin before configuring SSO or distributing device-approval links.
+Use HTTPS for a network-facing server. Set `publicUrl` through `PATCH /api/org/settings` to the externally reachable origin before configuring SSO or distributing device-approval links. Every way of setting it (settings, **Remote access**, `signet setup --public-url`, the bootstrap) accepts only an origin: `https://` (or `http://` for `localhost`, `127.0.0.1` or `[::1]`), with no user name or password, path, query or fragment. A trailing slash is dropped. Anything else is refused with `400 invalid_public_url` and nothing changes. A value stored by an older version that breaks these rules is treated as unset when Signet builds links, so email says a public URL is needed until you set it again.
 
 ## Operator bootstrap
 
@@ -113,7 +113,7 @@ An administrator creates an invitation with `POST /api/org/invites`, choosing a 
 
 Clients inspect an invitation with `POST /api/auth/invites/lookup` and a JSON `{ token }` body. Do not put the token in an API path.
 
-Password accounts accept through `POST /api/auth/invites/accept`. An SSO-required organization sends invitees to its SSO flow instead. The invitation's email, when specified, must match the verified SSO identity.
+Password accounts accept through `POST /api/auth/invites/accept`. If two people accept the same invitation at once, through either link, one account is created and the others get the same `404` as a used invitation. An SSO-required organization sends invitees to its SSO flow instead. The invitation's email, when specified, must match the verified SSO identity.
 
 ## Email
 
@@ -135,7 +135,7 @@ Fill in a sender name and a from address on that domain, then **Turn on email** 
 
 Changing the server (host, port, security or username) needs the password or API key again, even if one is stored, so the stored secret is never sent to a server it was not entered for. The dashboard and `signet org email set` ask for it; the API refuses with `400 smtp_password_required` and changes nothing.
 
-The password or API key is stored in Signet Secrets. Settings, `agent.yaml`, the API, the audit log and daemon logs keep only a reference to it. **Turn off email** removes the stored password and marks messages still waiting to go out, including ones waiting to retry, as not sent (`Not sent: email was turned off`). Clearing the public URL does the same with `Not sent: set a public URL (Settings > Devices > Remote access)`. The invitations themselves stay pending: copy a link for them, or use **Resend** once email and the public URL work again.
+The password or API key is stored in Signet Secrets. Settings, `agent.yaml`, the API, the audit log and daemon logs keep only a reference to it. **Turn off email** removes the stored password and marks messages still waiting to go out, including ones waiting to retry, as not sent (`Not sent: email was turned off`). A message that was already being handed to the SMTP server when you turned email off finishes: if the server accepted it, it shows as sent and its link works. Clearing the public URL, through settings or **Remote access**, marks waiting messages as not sent with `Not sent: set a public URL (Settings > Devices > Remote access)` in the same change. The invitations themselves stay pending: copy a link for them, or use **Resend** once email and the public URL work again.
 
 From the CLI:
 
@@ -155,7 +155,7 @@ Creating an invitation reports what happened to the email: `queued`, or `not_sen
 
 ### Password reset by email
 
-With email set up and a public URL set, the sign-in page offers **Forgot password?**. Signet emails a link to the address on the account. The link works once, expires in 30 minutes, and is stored only as a hash. Asking again sends another link and earlier links keep working, so nobody can cancel your link by asking for one with your address; an account has at most three working links, and a fourth retires the oldest. Links stop working, and a reset email still waiting to be sent is never sent, when the password changes or is reset by any route, when an administrator changes the account's email address, when the account is deactivated or offboarded, when reset, email or password sign-in is turned off, when the public URL is cleared, and when the organization reverts to personal mode. Turning a setting back on or reactivating the account does not bring old links back. Choosing a new password signs the person out of every browser, CLI and desktop session, including refresh tokens; API and connector keys keep working.
+With email set up and a public URL set, the sign-in page offers **Forgot password?**. Signet emails a link to the address on the account. The link works once, expires in 30 minutes, and is stored only as a hash. Asking again sends another link and earlier links keep working, so nobody can cancel your link by asking for one with your address; an account has at most three working links, and a fourth retires the oldest. Links stop working, and a reset email still waiting to be sent is never sent, when the password changes or is reset by any route, when an administrator changes the account's email address, when the account is deactivated or offboarded, when reset, email or password sign-in is turned off, when the public URL is cleared or changed to a different origin, and when the organization reverts to personal mode. A link already being sent when email was turned off is the exception: it was delivered, so it keeps working. Turning a setting back on or reactivating the account does not bring old links back. Choosing a new password signs the person out of every browser, CLI and desktop session, including refresh tokens; API and connector keys keep working.
 
 The answer to a reset request is the same whether or not an account uses that address, and whether that account is deactivated or signs in only with SSO, so it can't be used to find out who has an account. Requests are limited to ten per client every 15 minutes (`429`) and three emails per address an hour; past the address limit Signet still answers normally but sends nothing.
 
