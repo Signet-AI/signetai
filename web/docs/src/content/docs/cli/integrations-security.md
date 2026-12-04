@@ -202,16 +202,16 @@ Subcommands:
 | `signet hook session-start` | Initialize session, inject context |
 | `signet hook user-prompt-submit` | Inject relevant memories for a prompt |
 | `signet hook stop` | Record the assistant reply that ends a turn |
-| `signet hook session-end` | Extract and save memories from transcript |
+| `signet hook session-end` | Close the session and queue transcript capture for Dreaming |
 | `signet hook pre-compaction` | Get summary instructions before compaction |
 | `signet hook compaction-complete` | Save session summary after compaction |
-| `signet hook synthesis` | Get the MEMORY.md synthesis prompt |
+| `signet hook synthesis` | Render the deterministic memory projection (does not publish `MEMORY.md`) |
 
 API/migration endpoint:
 
 | Endpoint | Description |
 |----------|-------------|
-| `POST /api/synthesis/trigger` | Trigger Dreaming's manifest-gated MEMORY.md publication |
+| `POST /api/synthesis/trigger` | Run the retained synthesis renderer; it skips `MEMORY.md` publication and does not request Dreaming ([#2349](https://github.com/Signet-AI/signetai/issues/2349)) |
 
 Most subcommands require `-H, --harness <harness>` identifying the calling
 platform (e.g. `claude-code`, `opencode`, `openclaw`). If the daemon is

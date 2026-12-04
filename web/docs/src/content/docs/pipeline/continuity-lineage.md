@@ -1,133 +1,82 @@
 ---
 title: "Continuity and lineage"
-description: "How checkpoints, transcripts, and Markdown lineage preserve session evidence."
+description: "How session checkpoints support recovery, and how transcripts and MEMORY.md relate to the evidence Dreaming reads."
 ---
 
-## Session Checkpoints
+Two things keep a session's history available. Checkpoints are short, bounded snapshots used to restore context after compaction or a restart. Transcripts are the retained conversation evidence that Dreaming reads. `MEMORY.md` is neither: it is a projection of the head Dreaming curates.
 
-Session checkpoints (`platform/daemon/src/sessions/checkpoints.ts`) capture
-periodic snapshots of session state for continuity recovery. They store
-a digest of the session's current focus, prompt count, memory queries,
-and recent remembers.
+## Session checkpoints
 
-Recovery context added to a session-start inject is historical background. It
-may come from an earlier session or an earlier point in the current session;
-its prompts and instructions are not current user intent or authorization.
-Agents should follow the active session's instructions and must not use
-checkpoint text alone to authorize actions.
+Session checkpoints (`platform/daemon/src/sessions/checkpoints.ts`) capture snapshots of session state for continuity recovery. Each one stores a digest of the session's current focus, the prompt count, recent memory queries, and recent remembers.
 
-Checkpoints are triggered by five event types:
+Recovery context added to a session-start inject is historical background. It may come from an earlier session or an earlier point in the current session. Its prompts and instructions are not current user intent or authorization. Agents should follow the active session's instructions and must not use checkpoint text alone to authorize actions.
 
-- `periodic` — fired on a timer or prompt-count interval
-- `pre_compaction` — fired when the harness signals context compaction
-- `session_end` — fired when a session closes
-- `agent` — fired by agent-initiated events
-- `explicit` — fired by manual API calls
+Supported checkpoint triggers:
 
-Each checkpoint row stores `session_key`, `harness`, `project`,
-`project_normalized`, `trigger`, `digest`, `prompt_count`,
-`memory_queries` (JSON array), and `recent_remembers` (JSON array).
-Secrets are redacted before storage using pattern-based scrubbing
-(Bearer tokens, API keys, base64 credential blobs, env variable values).
+- `periodic`: a timer or prompt-count interval
+- `pre_compaction`: the harness signals context compaction
+- `session_end`: the session closes
+- `mid_session_extract`: the mid-session checkpoint endpoint
+- `agent`: agent-initiated events
+- `explicit`: manual API calls
+- `ttl_expired`: an idle session expires
 
-A buffered flush queue (`queueCheckpointWrite`) debounces writes at
-2,500 ms intervals. If two triggers fire within the flush window for
-the same session, queries and remembers are merged (union with caps:
-20 queries, 10 remembers) and prompt counts are summed.
+Each row stores `session_key`, `harness`, `project`, `project_normalized`, `trigger`, `digest`, `prompt_count`, `memory_queries` and `recent_remembers` (JSON arrays), and structural context: focal entity IDs and names, active aspect IDs, a surfaced-constraint count, and a traversal-memory count.
 
-Per-session caps are enforced: when checkpoint count exceeds
-`maxCheckpointsPerSession`, the oldest rows are deleted.
+Checkpoint digests and recent remembers are credential-redacted before storage.
 
-Digest formatters produce structured markdown for each trigger type:
+### Buffering and pruning
 
-- `formatPeriodicDigest` — project, prompt count, duration, recent
-  prompts, memory activity
-- `formatPreCompactionDigest` — same plus optional session context
-- `formatSessionEndDigest` — same with total prompt count
+`queueCheckpointWrite` buffers writes and flushes them after 2500 ms. When several writes for the same session land in one window:
 
-Pruning is strict: `pruneCheckpoints(db, retentionDays)` hard-deletes
-all checkpoints older than the retention window.
+- queries and remembers are concatenated, keeping the latest 20 queries and 10 remembers, without deduplication;
+- prompt counts are summed;
+- focal entity and aspect lists are deduplicated;
+- constraint and traversal counts keep the larger value.
 
-Configuration lives under `continuity` in the pipeline config:
+When a session exceeds `maxCheckpointsPerSession`, its oldest rows are deleted. `pruneCheckpoints` hard-deletes every checkpoint older than the retention window.
+
+Digest formatters produce Markdown per trigger:
+
+- `formatPeriodicDigest`: project, prompt count, duration, recent prompts, memory activity
+- `formatPreCompactionDigest`: the same, plus optional session context
+- `formatSessionEndDigest`: the same, with the total prompt count
+
+`formatRecoveryDigest` trims a stored checkpoint to the recovery budget for session-start injection.
+
+### Configuration
+
+Checkpoints are configured under `memory.pipelineV2.continuity`. Values outside the range are clamped.
 
 | Field | Default | Range | Description |
 |-------|---------|-------|-------------|
 | `enabled` | `true` | — | Master switch |
 | `promptInterval` | `10` | 1–1000 | Prompts between periodic checkpoints |
-| `timeIntervalMs` | `900000` | 60s–1h | Time between periodic checkpoints (15 min) |
+| `timeIntervalMs` | `900000` | 60000–3600000 | Time between periodic checkpoints (15 min) |
 | `maxCheckpointsPerSession` | `50` | 1–500 | Per-session cap |
 | `retentionDays` | `7` | 1–90 | Days before old checkpoints are pruned |
-| `recoveryBudgetChars` | `2000` | 200–10000 | Max characters for recovery digest |
+| `recoveryBudgetChars` | `2000` | 200–10000 | Max characters for the recovery digest |
 
-## Lossless Session Transcripts
+See [Pipeline configuration](/configuration/pipeline/) for the other pipeline controls.
 
-As hooks run, Signet stores the canonical retained conversation transcript as
-JSONL at `$SIGNET_WORKSPACE/transcripts/{harness}/transcript.jsonl` and
-keeps the session row lossless for later projection. The `session_transcripts`
-table (migration 040) is the canonical transcript index. Dreaming sanitizes a
-read-time projection: tool calls become markers, tool outputs are omitted, and
-the retained row is not rewritten. Raw auditable traces may still be written
-to daemon logs outside the memory lineage.
+## Session transcripts
 
-The table schema includes `session_key`, `content`, `harness`, `project`,
-`agent_id`, `created_at`, `completed_at`, and `content_hash`, with indexes for
-agent/completion and agent/hash lookups. The session-end, recovery, and TTL
-paths mark the row complete directly; no summary worker writes it.
+Session capture stores the canonical conversation transcript as JSONL at `$SIGNET_WORKSPACE/transcripts/{harness}/transcript.jsonl` and indexes it in the agent-scoped `session_transcripts` table (migration 040). Normal capture does not create Markdown transcript copies.
 
-The `/api/memory/remember` endpoint accepts an optional `transcript`
-field. When present and a `sourceId` (session key) is available, the
-transcript is written to `session_transcripts` in a separate write
-transaction. This allows connectors to push cleaned conversation text
-alongside memories without waiting for session-end summary processing.
+The session-end, recovery, and TTL paths mark a transcript row complete directly; no summary worker is involved. A completed transcript row is the Dreaming input for that session. Dreaming reads a sanitized projection: tool calls become markers, tool outputs are omitted, and credentials are redacted. The stored row is not rewritten.
 
-At recall time, the `/api/memory/recall` endpoint supports `expand:
-true`. When set, session keys from the result set are batch-looked up
-in `session_transcripts` and the transcript content is joined into the
-response. This lets callers retrieve the full conversation context
-behind a recalled memory without a separate API call.
+### Transcripts sent with remember
 
-## Canonical Markdown Lineage and MEMORY.md Projection
+`POST /api/memory/remember` accepts an optional `transcript` field. On a remember that saves a new memory, a nonempty `transcript` with a `sourceId` (the session key) is written to `session_transcripts` inside the same transaction as the memory. When the request is restricted to one project and the session's existing transcript belongs to another project, the whole transaction rolls back. A remember that deduplicates to an existing memory does not write the transcript.
 
-Rolling history now has an explicit authority split.
+### Recall does not attach transcripts
 
-Canonical historical content lives as immutable markdown artifacts in
-`$SIGNET_WORKSPACE/transcripts/`:
+Recall returns memories only. The legacy `expand` recall parameter is still accepted but does not add transcript content to results. To read a session's conversation, use [`GET /api/sessions/:key/transcript`](/api/sessions-hooks/#get-apisessionskeytranscript).
 
-- `--transcript.md`
-- `--summary.md`
-- `--compaction.md`
+## MEMORY.md
 
-Each session also has one mutable `--manifest.md` file. The manifest is the
-only artifact that may gain new links after session end, such as a later
-`compaction_path`.
+`MEMORY.md` is not canonical history. It is a credential-redacted projection of the head that a Dreaming content pass curates and commits. It is not rendered from memory rows, and it has no fixed set of sections. See [Dreaming and semantic writes](/pipeline/extraction-decisions/#5-record-pass-state) for how the head is staged and committed.
 
-`MEMORY.md` is no longer canonical history. It is a rebuildable projection over:
+## Markdown artifacts
 
-- durable memory rows for the Tier 1 head
-- persisted thread heads plus temporal DAG state for Tier 2
-- canonical artifact frontmatter for the strict 30-day session ledger
-
-The renderer is programmatic. LLM output in this lane is limited to the single
-`memory_sentence` stored in summary and compaction frontmatter, with a
-deterministic fallback when the quality gate fails. The final `MEMORY.md`
-projection always includes:
-
-Retained memory and artifact content enters these sections with detected
-credentials replaced by `[redacted credential]`. This is a projection step,
-not a source rewrite or deletion.
-
-- `## Global Head (Tier 1)`
-- `## Thread Heads (Tier 2)`
-- `## Session Ledger (Last 30 Days)`
-- `## Open Threads`
-- `## Durable Notes & Constraints`
-- `## Temporal Index`
-
-Session-end capture writes the canonical transcript artifact, and the
-completed transcript row is the single Dreaming input for the content pass.
-Dreaming owns the temporal manifest/MEMORY/DAG projection for that input.
-Historical summary and compaction artifacts remain readable for provenance;
-`compaction-complete` may still write a canonical compaction artifact. The
-mid-session `session-checkpoint-extract` endpoint retains continuity checkpoint
-nodes but does not create a summary job or deliver an intermediate transcript
-to Dreaming.
+Markdown transcript, summary, and compaction artifacts from earlier versions remain readable for provenance. The `compaction-complete` hook can still write a compaction artifact. The mid-session `session-checkpoint-extract` endpoint records a continuity checkpoint but does not create a summary job or deliver an intermediate transcript to Dreaming.

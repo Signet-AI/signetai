@@ -1,6 +1,6 @@
 ---
 title: "Skills"
-description: "Install, inspect, search, and remove agent skills."
+description: "Install, inspect, search, and remove agent skills, and how Signet indexes them."
 ---
 
 Skills are directories under `$SIGNET_WORKSPACE/skills/` with a `SKILL.md` instruction file. A harness can surface installed skills to an agent, but the skill remains instructions: it does not grant commands or permissions by itself.
@@ -65,4 +65,20 @@ Use when the caller asks for release-note drafting.
 
 Skills can contain untrusted instructions. Install only sources you trust, review a skill before use, and do not treat a skill as authorization to access secrets, alter accounts, or run destructive commands.
 
-For memory-specific skills, see [Memory skills](/memory-skills/).
+## How Signet indexes skills
+
+Installed skills are also procedural knowledge in Signet's knowledge model. The `SKILL.md` file and its frontmatter stay the source; the daemon derives an index from them.
+
+When `pipelineV2.procedural.enabled` is true (the default) and the pipeline is not paused, the daemon reconciles each direct child directory of `$SIGNET_WORKSPACE/skills/` that contains a `SKILL.md`. Each becomes a skill node for the `default` agent, with metadata from the frontmatter and, when an embedding is available, an embedding of the skill's name, description, and triggers. Reconciliation runs at startup, on a timer (`pipelineV2.procedural.reconcileIntervalMs`, default 60 seconds), and when a watcher sees a `SKILL.md` added, changed, or removed. Removing a skill removes its node and derived metadata.
+
+If a skill's frontmatter changes while the daemon is not running and the skill has no stored embedding, the next startup scan treats it as unchanged and keeps the old metadata ([#2358](https://github.com/Signet-AI/signetai/issues/2358)).
+
+Frontmatter is used as authored. The retired LLM enrichment settings (`pipelineV2.procedural.enrichOnInstall` and `enrichMinDescription`) are rejected by the daemon.
+
+Skill invocations reported through `POST /api/hooks/skill-invocation` or found in captured transcripts update usage fields such as `use_count` and `last_used_at`. That is a usage ledger, not evidence that Signet chose the skill. Automatic skill retrieval and prompt injection are not a shipped workflow; a user or harness invokes skills. The dashboard's Skills page is a browser for installed skills, not a selector. See [Knowledge architecture](/knowledge-architecture/) for how source files relate to derived indexes.
+
+## Memory skills
+
+Some installations include `remember` and `recall` skills. Where a harness exposes them, `/remember` and `/recall` correspond to the `signet remember` and `signet recall` commands, which call the daemon's memory API. Run `signet skill list` to see which skills your workspace actually has.
+
+Use remember for durable facts, preferences, and decisions, especially ones the system might otherwise miss. Do not use it for transient task progress. Use recall when you need context that was not surfaced automatically. An aggregate recall (`--aggregate`) is saved as a memory unless you pass `--no-save-aggregate`. For syntax and options, see [Memory and search commands](/cli/memory-search/).

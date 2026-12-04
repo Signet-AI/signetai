@@ -1,338 +1,129 @@
 ---
 title: "Workers and maintenance"
-description: "How pipeline workers ingest, retain, maintain, embed, and route provider work."
+description: "What the daemon's background workers do: document ingest, retention, maintenance, embedding repair, and queue repair."
 ---
 
-## Worker Model
+The daemon runs a small set of non-semantic background workers. They ingest documents, purge expired data, check and repair storage health, and keep embeddings current. Dreaming owns every automatic semantic write; see [Extraction and decisions](/pipeline/extraction-decisions/).
 
-The legacy extraction/decision/escalation worker runtime and its threaded
-variant are retired. Dreaming now owns all automatic semantic writes; no
-runtime creates or leases `memory_jobs` `extract` work. The cross-entity dependency-synthesis worker
-(`dependency-synthesis.ts`) was likewise retired — it wrote
-`entity_dependencies` rows directly via `upsertDependency`, bypassing the
-audited `create_link` path; Dreaming's audited `create_link` is now the
-sole semantic dependency writer. The non-semantic workers (document ingest,
-retention, maintenance, synthesis, prospective/hints) remain active. The
-description below is retained for historical reference.
+## Worker model
 
-The extraction pipeline ran as a polling worker loop. A single
-`startWorker` call started a `setTimeout`-chain tick loop that leased one
-job per tick from the `memory_jobs` table, processed it, and rescheduled
-itself. The use of `setTimeout` chains rather than `setInterval` allowed
-dynamic delay adjustment via exponential backoff on failure.
+When `memory.pipelineV2` is enabled and not paused, the daemon starts the retention, maintenance, document, and synthesis workers, plus the hints worker when `hints.enabled` is set and mutations are not frozen. When the pipeline is disabled or paused, the retention worker still starts on its own. The embedding tracker starts separately when an embedding provider is configured, `embeddingTracker.enabled` is true, and the pipeline is not paused.
 
-Job leasing is atomic. The tick calls `accessor.withWriteTx` to both select
-and update the job row in one transaction: `SELECT ... LIMIT 1` on pending
-extract jobs ordered by `created_at`, immediately followed by an `UPDATE`
-setting `status = 'leased'`, `leased_at`, and incrementing `attempts`. This
-ensures no two workers can lease the same job even if multiple processes
-were running.
+`GET /api/pipeline/status` reports which workers are running. For the document worker it also reports `inFlight` and `maxInFlight`, so a full ingest budget is distinguishable from queue depth.
 
-On failure, a job's `attempts` counter is already incremented (happens
-during lease). If `attempts >= max_attempts` (default 3), the job is
-moved to status `dead`; otherwise it returns to `pending` for retry on the
-next tick. A dead job stays in the table for audit and cleanup purposes.
+### Retired extraction
 
-The retired extraction queue no longer accepts new work. Startup terminalizes
-each unfinished historical `extract` job so none is abandoned or left leased
-forever. It preserves the source's existing provenance and `memory_kind`: only
-already-episodic evidence is reachable by Dreaming, while derived rows remain
-derived and are not re-ingested as source material.
+The legacy extraction, decision, and escalation workers are retired, and no runtime creates or leases `extract` jobs in `memory_jobs`. When the pipeline is not paused, startup marks any unfinished historical `extract` job `dead` and sets its memory's `extraction_status` to `retired`. It does not change the memory's provenance or `memory_kind`. The dependency-synthesis worker is retired too; Dreaming's audited `create_link` path is the only semantic dependency writer.
 
-Backoff state tracks consecutive failures. On zero failures, the tick
-interval is `workerPollMs` (default 2,000 ms). Each failure doubles the
-delay (starting from 1,000 ms base) up to a 30,000 ms cap, with up to
-500 ms of random jitter added.
+## Document ingest
 
-## Document Ingest
+The document worker processes `document_ingest` jobs from `memory_jobs`, oldest first. It ticks every `documents.workerIntervalMs` (default 10,000 ms) and skips a tick under high system pressure.
 
-The document worker processes `document_ingest` jobs from the same
-`memory_jobs` table. It runs as a fixed-interval polling loop,
-defaulting to 10,000 ms between ticks.
+At most two documents are processed at once across every document worker in the daemon. The worker takes an admission slot before it leases a job, so URL fetch, chunking, embedding, and indexing cannot exceed that budget. The slot is held through processing, completion or failure handling, and terminal telemetry, and is released in the tick's `finally` block.
 
-The worker processes at most two documents concurrently across all
-`startDocumentWorker()` instances in the daemon. Admission is checked before
-leasing a `memory_jobs` row, so URL fetch, chunking, embedding, and indexing
-cannot outrun the shared budget. A failed operation releases its slot before
-retry handling runs, and the durable lease/recovery path remains responsible
-for jobs interrupted by shutdown or process failure.
+Processing moves the `documents` row through `extracting`, `chunking`, `embedding`, `indexing`, and `done`:
 
-The `/api/pipeline/status` diagnostics surface reports the document worker's
-`inFlight` and `maxInFlight` counts so operators can distinguish a full
-document-ingest budget from durable queue depth.
+- URL sources are fetched with SSRF protection, a 30-second timeout, and a `documents.maxContentBytes` limit (default 10 MB). The fetcher accepts `text/*`, `application/json`, and `application/xml`. For HTML it extracts the `<title>` and strips `<script>` and `<style>` before chunking. A fetched title fills an empty document title. Other sources use the stored raw content.
+- Content is split into windows of `documents.chunkSize` characters (default 2,000) that overlap by `documents.chunkOverlap` (default 200). Content shorter than one window stays one chunk.
+- Each chunk is embedded outside any transaction, then written in its own transaction as a memory with `type = 'document_chunk'`, `importance = 0.3`, and the tag `document:<title>` when a title exists. A chunk whose content hash is already linked to the document is skipped. An identical chunk memory in the same agent and project scope is reused instead of duplicated.
+- `document_memories` records each chunk's index, so a document's chunks can be listed or removed as a unit.
 
-The referenced row in the `documents` table carries the source content and
-type. Two source types are supported: `url` (content fetched via HTTP) and
-anything else (content read from `raw_content`). URL fetch is bounded by
-`documentMaxContentBytes` (default 10 MB). The URL fetcher accepts responses
-with content types `text/html`, `text/*`, `application/json`, and
-`application/xml`. For HTML, it extracts the page title and strips `<script>`
-and `<style>` tags before passing text to the chunker. Non-matching content
-types are rejected. The HTTP request timeout is 30 seconds, independent of
-the byte limit. If the HTTP response provides a page title and the document
-row has none, it is backfilled.
+If the document is deleted mid-run, the job completes without further writes.
 
-Processing advances through explicit status transitions recorded in the
-`documents` table: `extracting` → `chunking` → `embedding` → `indexing`
-→ `done`. These transitions serve as progress indicators visible via the
-API.
+On an error, the document row is set to `failed` with the error text, even when the job itself returns to `pending` for another attempt. Leasing only picks jobs whose attempt count is below `worker.maxRetries` (default 3, range 1 to 10). Failure handling compares attempts with the job's stored `max_attempts`, which enqueue sets to 3. With `worker.maxRetries` below 3, a failed job stays `pending` but is never leased again ([#2356](https://github.com/Signet-AI/signetai/issues/2356)).
 
-Chunking splits the extracted content into overlapping windows.
-`documentChunkSize` (default 2,000 chars) sets the window size;
-`documentChunkOverlap` (default 200 chars) sets how many characters each
-window shares with the previous one. A document shorter than one chunk is
-not split.
+## Retention
 
-Each chunk is independently embedded (outside any transaction), normalized
-and hashed, deduplication-checked against existing memories already linked
-to this document via `document_memories`, and then written as a memory row
-in its own transaction. Embedding calls and write transactions alternate for
-each chunk rather than batching. The chunk memory row has `type =
-'document_chunk'`, `importance = 0.3`, and is tagged with the document
-title if available.
+The retention worker purges expired data. Its first sweep runs one minute after start, then every six hours. A sweep is skipped under high system pressure or while the database owner's maintenance queue is unhealthy.
 
-The chunk-to-document relationship is recorded in `document_memories` with
-the chunk index. This table allows the document's chunks to be enumerated
-or deleted as a unit.
+Each sweep selects up to 500 soft-deleted memories whose tombstone window has expired. In one write transaction it then:
 
-The document worker honors the `workerMaxRetries` limit. On exhaustion, the
-document row status is set to `failed` with the error string recorded.
+1. Deletes their `memory_entity_mentions` rows and decrements the mention count of each affected entity. Entities, relations, and ontology content are kept even at zero mentions. Each affected entity is decremented once, even when several deleted memories mention it ([#2355](https://github.com/Signet-AI/signetai/issues/2355)).
+2. Deletes their embeddings and the matching `vec_embeddings` rows.
+3. Copies the memory rows to `memories_cold`, removes their temporal edges, and hard-deletes them. The `memories_ad` trigger cleans up full-text search.
 
-## Retention Worker
+The 500 limit counts memories, not rows, so the linked mention and embedding rows can exceed 500.
 
-The retention worker purges expired data on a periodic schedule (default
-6-hour interval). It runs independently of the extraction pipeline and is
-started whenever the pipeline is active or as a standalone service for
-users who don't run the full extraction pipeline.
+After that transaction, five cleanup steps run as separate yielding transactions, each limited to 500 rows: old `memory_history` rows, completed and dead `memory_jobs`, and completed and dead `transcript_capture_jobs`. Dead memory jobs age from `failed_at`; dead transcript capture jobs age from `updated_at`. Rows beyond any limit are picked up by later sweeps.
 
-Purges follow a strict ordering to maintain referential safety:
+Retention windows and limits are compiled in. See [Retention config](/configuration/security-lifecycle/#retention-config) for the defaults.
 
-1. **Graph links** — `memory_entity_mentions` rows for memories that are
-   soft-deleted and past the tombstone retention window are deleted. Entity
-   mention counts are decremented. Entities are kept even when they reach
-   zero mentions, along with their relations and ontology content.
+## Maintenance
 
-2. **Embeddings** — Embedding rows for the same expired memories are
-   deleted.
+The maintenance worker runs diagnostics and, by default, repairs. It runs every `autonomous.maintenanceIntervalMs` (default 30 minutes) when `autonomous.enabled` is true and `autonomous.frozen` is false. A cycle defers under high system pressure or while the owner maintenance queue is unhealthy. A new cycle does not start while the previous one is running.
 
-3. **Tombstones** — The memory rows themselves are hard-deleted. The
-   SQLite `memories_ad` trigger handles FTS cleanup automatically.
+Each cycle builds a diagnostics report covering queue health, full-text index consistency, storage, duplicates, and graph health, summarized as a composite score from 0 to 1. It then recommends repairs:
 
-4. **History** — `memory_history` rows older than the history retention
-   window are purged.
+| Repair | Recommended when |
+|--------|------------------|
+| `repairEmbeddingIndex` | Embeddings are missing, orphaned, or on an old model |
+| `requeueDeadJobs` | More than 1% of jobs are dead |
+| `releaseStaleLeases` | Stale leases exist |
+| `checkFtsConsistency` | The full-text index count does not match canonical memory rows, including retained tombstones |
+| `triggerRetentionSweep` | Tombstones exceed 30% of memories |
+| `deduplicateMemories` | The duplicate ratio exceeds 5% |
 
-5. **Completed jobs** — `memory_jobs` rows with `status = 'completed'`
-   and `completed_at` older than the completed job retention window are
-   deleted.
+With `autonomous.maintenanceMode: observe`, the cycle logs the recommendations and stops. With `execute` (the default), it runs each one through its repair action, subject to that action's cooldown and hourly budget, then re-reads diagnostics. An action that fails to raise the score three runs in a row is halted until a cycle produces no recommendations.
 
-6. **Dead jobs** — `memory_jobs` rows with `status = 'dead'` and
-   `failed_at` older than the dead job retention window are deleted.
+The cycle also does housekeeping. When the graph and feedback are enabled, it propagates memory status into graph attributes and, if decay is enabled, decays aspect weights. It logs a warning when more than 100 low-value memories look dead, and reclaims incremental-vacuum space when at least 20% of database pages are free.
 
-Each step runs in its own short `withWriteTx` to avoid holding a write
-lock across the full sweep. Each step is also batch-limited to 500 rows
-per sweep to bound write latency. If more rows than the batch limit exist,
-they will be caught in subsequent sweeps.
+## Embedding tracker
 
-Default retention windows: tombstones 30 days, history 180 days, completed
-jobs 14 days, dead jobs 30 days.
+The embedding tracker keeps memory embeddings current in small batches. Each cycle:
 
-## Maintenance Worker
+1. Finds up to `batchSize` memories with no embedding, an embedding whose hash differs from the memory's content hash, or an `embedding_model` that differs from the configured model, most recently updated first. Rows in a persisted failure backoff are excluded until their retry time.
+2. Checks that the embedding provider is available, and skips the cycle if it is not.
+3. Claims a singleton repair lease. Memories that have never been embedded go first and skip the re-embed cooldown and hourly budget. Re-embedding stale rows is limited by `repair.reembedCooldownMs` and `repair.reembedHourlyBudget`.
+4. Embeds each row one at a time outside a transaction. A failure is counted and gets a persisted backoff keyed by memory, content hash, and model.
+5. Writes all results in one transaction: removes the memory's vectors for other hashes, upserts the embedding, syncs `vec_embeddings`, and updates `embedding_model`.
 
-The maintenance worker performs autonomous diagnostics and, optionally,
-self-repair. It is governed by `autonomous.enabled` and `autonomous.frozen`.
-If `autonomous.enabled` is false or `autonomous.frozen` is true, the interval
-never starts, though the worker's `tick()` method remains callable for
-on-demand inspection.
-
-Each maintenance cycle runs three phases. First, `getDiagnostics` produces
-a `DiagnosticsReport` that captures queue health (dead rate, stale lease
-count), index health (physical FTS document count vs canonical memory count), storage health
-(tombstone ratio and SQLite page size), and graph health. A composite score in
-[0, 1] summarizes overall health, and when graph is enabled the composite
-status propagates graph degradation when the graph has flatlined across many
-active memories.
-
-Second, `buildRecommendations` translates the report into a list of repair
-actions:
-- `requeueDeadJobs` when the dead job rate exceeds 1%.
-- `releaseStaleLeases` when stale leases are detected.
-- `checkFtsConsistency` when the physical FTS document count does not match
-  canonical memory rows, including retained tombstones.
-- `triggerRetentionSweep` when tombstones exceed 30% of total memories.
-
-Third, if `maintenanceMode` is `observe`, the recommendations are logged and
-the cycle returns. If `maintenanceMode` is `execute`, each recommendation
-is executed through the corresponding repair action, subject to rate
-limiting (cooldown and hourly budget per action type). After all repairs
-run, diagnostics are re-evaluated and the health score delta is recorded.
-
-The halt tracker prevents the maintenance worker from spinning on ineffective
-repairs. Each repair action tracks consecutive non-improving runs. After 3
-consecutive runs that do not improve the health score, the action is halted
-for the lifetime of the worker. The tracker resets when a cycle produces no
-recommendations (i.e., health is good).
-
-### Queue Health and Repair (issue #901)
-
-The live maintenance backlog is held in `memory_jobs`; the legacy
-`QueueHealth` aggregate and retired `summary_jobs` queue are no longer active
-work surfaces. Migration 117 drains historical summary jobs after preserving
-any transcript payloads, and operators can inspect and repair `memory_jobs`
-without treating retired extraction work as active.
-
-`/api/diagnostics/queue` returns a structured per-queue report:
-
-```json
-{
-  "timestamp": "...",
-  "queues": {
-    "memory":     { "pending": 0, "leased": 0, "completed": 0, "failed": 0, "dead": 0, "oldestAgeSec": 0, "oldestDeadAgeSec": 0, "lastError": null, "completeness": "exact" },
-  },
-  "oldestDeadSummaryJob":    { "id": "...", "harness": "...", "sessionKey": "...", "createdAt": "...", "attempts": 0, "error": null },
-  "oldestDeadMemoryJob":     { "...": "..." },
-  "thresholds": { "summaryDeadWarn": 50, "summaryDeadFail": 500, "summaryOldestPendingWarnSec": 300, "..." }
-}
-```
-
-`signet status` renders the same live queues as a `Pipeline queues` block,
-with each queue's `dead` and `oldest dead` highlighted when `dead > 0`.
-
-Three repair commands cover the issue's "Suggested fix":
-
-| CLI | HTTP action | Behavior |
-| --- | --- | --- |
-| `signet repair queue requeue [--ids …] [--tables …] [--older-than …] [--error-pattern …] [--apply]` | `requeue` | Reset matching dead rows to `pending`; reuses `requeueDeadJobs` semantics (cooldown + hourly budget). |
-| `signet repair queue cancel [--tables …] [--older-than 30d] [--apply]` | `cancel` | Copy matching dead/completed rows to `job_cancellations`, flip source `status` to `cancelled`. Audit-preserving. |
-| `signet repair queue prune  [--tables …] [--older-than 90d] [--apply]` | `prune`  | Copy matching terminal rows to `job_archive`, then hard delete. Archive-preserving. 1000-row hard cap per call. |
-
-All three default to **dry-run** and require `--apply` to mutate. The
-preview includes the first 100 matching ids and the total match count.
-Requeue excludes retired `extract` jobs because Dreaming already consumed
-their sources; cancel and prune retain those terminal rows for audit cleanup.
-Provenance migrations: `089-job-cancellations`, `090-job-archive`.
-
-## Provider Abstraction
-
-All LLM calls go through an `LlmProvider` interface with two methods:
-`generate(prompt, opts?)` returning a `Promise<string>`, and `available()`
-returning a `Promise<boolean>`.
-
-`opts.sessionId` is optional upstream session-affinity metadata. The router keeps a
-caller-provided ID or creates one per routed inference execution. Providers that
-do not support session affinity ignore it; Pi agent sessions keep Pi's native
-session ID.
-
-Two implementations are shipped:
-
-**LlamaCppProvider** calls the llama.cpp server via its OpenAI-compatible
-`POST /v1/chat/completions` endpoint. The default base URL is
-`http://localhost:8080` and the default model is `qwen3:4b`. No
-authentication is required. The `available` check uses a 3-second timeout
-against `GET /v1/models`.
-
-**OllamaProvider** calls the Ollama HTTP API at `POST /api/generate` with
-`stream: false`. The default base URL is `http://localhost:11434` and the
-default model is `qwen3:4b` (deprecated — see below). `nemotron-3-nano:4b` is the
-preferred local Ollama model going forward; Nemotron's superior reasoning produces
-better extraction results and `qwen3:4b` will be removed in a future update. Each `generate` call sets an `AbortController`
-timeout (default 45,000 ms) and throws a descriptive error on abort. HTTP
-errors surface the status code and the first 200 characters of the response
-body. The `available` check uses a 3-second timeout against `GET /api/tags`.
-
-**ClaudeCodeProvider** invokes the Claude Code CLI as a subprocess:
-`claude -p <prompt> --model <model> --no-session-persistence --output-format text`.
-The default model is `haiku`. Timeout is 60,000 ms. This provider is
-available as a fallback when no local LLM server is running but the
-Claude Code CLI is present on PATH.
-Daemon-spawned calls strip ambient `ANTHROPIC_API_KEY` and
-`ANTHROPIC_AUTH_TOKEN` by default. Set `claudeCode.allowApiKeyEnv: true`
-only when those environment credentials should be inherited. The Claude Code
-circuit breaker is daemon-wide, so interactive and background `claude-code`
-providers share cooldown state.
-
-The interface is intentionally minimal — no streaming, no chat history, no
-tool use. Future providers can be added by implementing `LlmProvider` and
-passing the instance to `startWorker`.
-
-## Predictor Schema Placeholders
-
-The schema still carries predictor-oriented columns and historical comparison
-tables, including nullable `session_memories.predictor_score`,
-`session_memories.predictor_rank`, and `predictor_comparisons`. These fields
-are retained so future scorer work can attach training and comparison data
-without another migration churn.
-
-The current daemon does not ship or start a predictive scorer sidecar.
-`session-start` assembles candidates with hybrid search, graph traversal, and
-baseline score ordering; predictor score and rank slots remain `null` unless a
-future scorer path writes them. Dashboard predictor helpers currently return
-empty slices, and entity health reads `predictor_comparisons` only when rows
-exist.
-
-## Embedding Tracker
-
-The embedding tracker (`platform/daemon/src/embeddings/index/tracker.ts`) is a
-background polling loop that detects stale or missing embeddings and
-refreshes them in small batches. It is separate from the extraction
-pipeline and runs alongside it.
-
-Each cycle:
-
-1. **Provider health check** — calls the embedding provider's health
-   endpoint (uses existing 30-second cache). If the provider is
-   unavailable, the cycle is skipped and `skippedCycles` is incremented.
-
-2. **Stale detection query** — a read-only query finds memories where:
-   - No embedding row exists (missing)
-   - The embedding's `content_hash` differs from the memory's (stale)
-   - The memory's `embedding_model` differs from the configured model
-     (model switch)
-   Rows with a persisted provider-failure backoff are excluded until their retry
-   time, so a poison row cannot starve other eligible work. Results are ordered
-   by `updated_at DESC` and capped at `batchSize`.
-
-3. **Durable admission** — before provider work, the tracker claims a singleton
-   SQLite lease. When at least one embedding persists for the active profile,
-   the finishing transaction atomically charges the shared hourly batch budget
-   and writes any failure backoff. A superseded profile or pressure-aborted
-   batch releases its lease without consuming the promoted profile's budget.
-   The lease spans the accounting window, so a slow batch cannot run twice;
-   the existing repair cooldown and hourly budget control admission for
-   re-embedding. When a cycle finds memories that have never been embedded,
-   it embeds those first under the lease without the cooldown or budget, so
-   new memories, including Dreaming's derived memories, become searchable
-   promptly.
-
-4. **Sequential embedding fetch** — each stale row's content is embedded
-   one at a time, outside any transaction. Failed fetches increment the
-   `failed` counter without aborting the cycle. Their retry state is persisted
-   by memory id, content hash, and embedding model.
-
-5. **Batch write** — all successful embeddings are upserted in a single
-   `withWriteTx` call. For each result: stale embeddings are deleted by
-   source (except the new hash), the new embedding row is upserted on
-   `content_hash` conflict, the `vec_embeddings` virtual table is synced,
-   and `embedding_model` is updated on the memory row.
-
-At daemon startup, the `vec_embeddings` virtual table is checked against the
-configured embedding dimensions. If the table was created with stale
-`FLOAT[N]` dimensions, the daemon logs schema drift, recreates the virtual
-table with the configured size, and backfills stored embeddings that match that
-dimension.
-
-The tracker uses `setTimeout` chains for natural backpressure. After a cycle
-that saves a full batch of never-embedded memories, the next cycle starts
-immediately instead of after `pollMs`, so a backlog from a Dreaming run drains
-at the provider's speed rather than `batchSize` per `pollMs`. Each cycle is
-still one bounded batch, yields to the event loop, and checks system pressure;
-re-embedding stays on the repair budget and the normal interval. It
-exposes a `getStats()` method returning `{ running, processed, failed,
-skippedCycles, lastCycleAt, queueDepth }`.
-
-Configuration lives under `embeddingTracker` in the pipeline config:
+After a cycle that saves a full batch of never-embedded memories, the next cycle starts immediately, so a backlog from a Dreaming run drains at provider speed. Other cycles wait `pollMs`. `getStats()` returns `running`, `processed`, `failed`, `skippedCycles`, `lastCycleAt`, and `queueDepth`.
 
 | Field | Default | Range | Description |
 |-------|---------|-------|-------------|
-| `enabled` | `true` | — | Master switch |
-| `pollMs` | `5000` | 1000–60000 ms | Interval between cycles when there is no full batch of new memories to embed |
-| `batchSize` | `8` | 1–20 | Max embeddings refreshed per cycle |
+| `embeddingTracker.enabled` | `true` | | Master switch |
+| `embeddingTracker.pollMs` | `5000` | 1000–60000 ms | Delay between cycles when there is no full batch of new memories |
+| `embeddingTracker.batchSize` | `8` | 1–20 | Maximum embeddings per cycle |
+
+At startup, if `vec_embeddings` was created with different dimensions than the configured model, the daemon recreates it at the configured size and backfills stored embeddings that match.
+
+## Queue health and repair
+
+`memory_jobs` is the live job queue. The retired `summary_jobs` queue is no longer a work surface.
+
+`GET /api/diagnostics/queue` (admin) returns per-queue counts, bounded at 1,000 rows per status. `queues.memory` describes live work. `queues.summary` is a retired compatibility entry, and `oldestDeadSummaryJob` is always `null`.
+
+```json
+{
+  "timestamp": "2026-12-03T00:00:00.000Z",
+  "queues": {
+    "memory": { "pending": 0, "leased": 0, "completed": 12, "failed": 0, "dead": 1, "oldestAgeSec": 0, "oldestDeadAgeSec": 86400, "lastError": "timeout", "completeness": "exact" },
+    "summary": { "pending": 0, "leased": 0, "completed": 0, "failed": 0, "dead": 0, "oldestAgeSec": 0, "oldestDeadAgeSec": 0, "lastError": null, "completeness": "exact" }
+  },
+  "oldestDeadSummaryJob": null,
+  "oldestDeadMemoryJob": { "id": "job-id", "harness": null, "sessionKey": null, "createdAt": "2026-12-02T00:00:00.000Z", "attempts": 3, "error": "timeout" },
+  "thresholds": { "memoryDeadWarn": 50, "memoryDeadFail": 500, "memoryOldestPendingWarnSec": 300, "memoryOldestPendingFailSec": 1800 }
+}
+```
+
+The real `thresholds` object also carries retired `summary*` keys. See [Health and status](/api/health-status/#get-apidiagnosticsqueue) for the full reference.
+
+`signet status` shows a `Memory job queue` block. The heading adds `(dead work present)` when dead jobs exist, and failed and dead counts are colored when nonzero.
+
+Three repair commands act on `memory_jobs`:
+
+| CLI | Behavior |
+|-----|----------|
+| `signet repair queue requeue` | Resets dead jobs to `pending`, 50 per call by default. Limited by `repair.requeueCooldownMs` and `repair.requeueHourlyBudget`. Skips retired `extract` jobs. |
+| `signet repair queue cancel` | Copies dead or completed jobs older than 30 days (default) to `job_cancellations` and marks them `cancelled`. |
+| `signet repair queue prune` | Copies dead, cancelled, or completed jobs older than 90 days (default) to `job_archive`, then deletes them. At most 1,000 rows per call. |
+
+All three are dry runs unless you pass `--apply`. A preview lists up to 100 selected job IDs and the total match count; the selected batch can be smaller than the match count. Targeting the retired `summary` table is rejected. The HTTP equivalent is `POST /api/diagnostics/queue/repair`.
+
+## Inference providers
+
+Workers that need a model go through inference routing. Targets use Pi-backed model providers (Anthropic, OpenRouter, Ollama, llama.cpp, OpenAI-compatible) or ACPX harness adapters for Claude Code, Codex, OpenCode, and Kimi. The local defaults are `http://127.0.0.1:8080/v1` for llama.cpp and `http://127.0.0.1:11434/v1` for Ollama, both using the OpenAI-compatible API. Catalog default models are `qwen3:4b` for llama.cpp and Ollama, `haiku` for Claude Code, `gpt-6-luna` for Codex, `opencode/gemini-3.8-flash` for OpenCode, `claude-haiku-5-5` for Anthropic, `~openai/gpt-luna-latest` for OpenRouter, and `gpt-4o-mini` for OpenAI-compatible endpoints. See [Inference and routing](/configuration/inference-routing/).
+
+## Predictor schema placeholders
+
+The schema still has nullable `session_memories.predictor_score` and `predictor_rank` columns and a `predictor_comparisons` table. The daemon does not ship a predictive scorer. Session start ranks candidates with hybrid search, graph traversal, and baseline scoring, and leaves the predictor fields `null`. The dashboard has no predictor view. Entity health reads `predictor_comparisons` only when that table exists.

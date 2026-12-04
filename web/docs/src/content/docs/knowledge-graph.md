@@ -1,48 +1,41 @@
 ---
 title: "Knowledge Graph"
-description: "Implementation reference for Signet's scoped ontology and graph traversal layer."
+description: "Implementation reference for Signet's ontology tables, operations, traversal, and audit records."
 ---
 
-The knowledge graph is Signet's scoped ontology storage and traversal layer. It
-organizes raw memories, structured remember payloads, source artifacts, and
-reviewed ontology operations into entities, aspects, grouped claim slots,
-attributes, dependencies, proposals, and assertions.
+The knowledge graph stores scoped entities, aspects, grouped claim values,
+dependencies, proposals, and assertions. Dreaming derives this state from
+evidence through audited operations, and explicit ontology operations can also
+change it. Structured remember payloads are kept as evidence. They are not
+applied to the graph.
 
-For the conceptual model, see
-[KNOWLEDGE-ARCHITECTURE.md](/knowledge-architecture/). This document is the
-implementation reference.
+This page is the implementation reference. For the model behind it, see
+[Knowledge Architecture](/knowledge-architecture/). For routes, see the
+[knowledge and ontology API](/api/knowledge-ontology/).
 
 ## Core Tables
 
-The base graph schema starts in migration 019 and is extended by later
-migrations.
+The base schema comes from migration `019-knowledge-structure.ts` and later
+migrations in `platform/core/src/migrations/`.
 
 ### `entities`
 
-Top-level graph nodes. Important fields include:
+Top-level graph nodes. Main fields:
 
-- `id`
-- `name`
-- `canonical_name`
-- `entity_type`
-- `agent_id`
-- `description`
+- `id`, `name`, `canonical_name`, `entity_type`, `agent_id`, `description`
 - `mentions`
-- `pinned`
-- `pinned_at`
-- `status`
-- `archived_at`, `archived_by`, `archive_reason`
-- `proposal_id`
-- `proposal_evidence`
+- `pinned`, `pinned_at`
+- `status` (`active` or `archived`), `archived_at`, `archived_by`, `archive_reason`
+- `proposal_id`, `proposal_evidence`
 - `last_synthesized_at`
 - timestamps
 
-`ENTITY_TYPES` is defined in `platform/core/src/types.ts` and currently includes
+`ENTITY_TYPES` in `platform/core/src/types.ts` lists the valid types. It covers
 people, projects, systems, tools, concepts, skills, tasks, sources, artifacts,
 agents, policies, actions, workflows, events, object types, interfaces,
 observations, claim slots, claim values, and `unknown`.
 
-List queries filter to `agent_id` and active rows, then sort pinned entities
+Entity lists filter to the agent and to active rows, then sort pinned entities
 first:
 
 ```sql
@@ -51,444 +44,357 @@ ORDER BY e.pinned DESC, e.pinned_at DESC, e.mentions DESC, e.updated_at DESC, e.
 
 ### `entity_aspects`
 
-Named dimensions under an entity. Important fields include:
+Named dimensions under an entity. Main fields: `id`, `entity_id`, `agent_id`,
+`name`, `canonical_name`, `weight`, `status`, archive fields, proposal fields,
+and timestamps.
 
-- `id`
-- `entity_id`
-- `agent_id`
-- `name`
-- `canonical_name`
-- `weight`
-- `status`
-- archive fields
-- proposal fields
-- timestamps
-
-Aspects are unique on `(entity_id, canonical_name)`. Traversal reads active
-aspects ordered by `weight DESC`.
+Aspects are unique on `(entity_id, canonical_name)`.
 
 ### `entity_attributes`
 
-Stored facts and constraints under an aspect. Important fields include:
+Values under an aspect. Main fields:
 
-- `id`
-- `aspect_id`
-- `agent_id`
-- `memory_id`
-- `kind`: `attribute`, `constraint`, or `claim`
-- `content`
-- `normalized_content`
-- `group_key`
-- `claim_key`
-- `confidence`
-- `importance`
+- `id`, `aspect_id`, `agent_id`, `memory_id`
+- `kind`: `attribute`, `claim`, or `constraint`
+- `content`, `normalized_content`
+- `group_key`, `claim_key`
+- `confidence`, `importance`
 - `status`: `active`, `superseded`, or `deleted`
 - `superseded_by`
-- `version`
-- `version_root_id`
-- `previous_attribute_id`
-- archive fields
-- source provenance fields
-- proposal fields
-- timestamps
+- `version`, `version_root_id`, `previous_attribute_id`
+- archive fields, source provenance fields, proposal fields, timestamps
 
-`group_key` and `claim_key` are the navigation and update identity layer:
+`group_key` and `claim_key` give each value its navigation path and its update
+identity:
 
 ```text
 entity -> aspect -> group_key -> claim_key -> attribute versions
 ```
 
-When `group_key` is missing, navigation treats the row as part of `general`.
-When `claim_key` is present, claim history and supersession are scoped to that
-specific claim slot instead of the whole aspect.
+A missing `group_key` is treated as `general`. Versions and replacement are
+scoped to one claim slot: the same aspect, kind, group, and claim key.
 
 ### `entity_dependencies`
 
-Directed cross-entity edges. Important fields include:
+Directed edges between entities. Main fields: `id`, `source_entity_id`,
+`target_entity_id`, `agent_id`, `aspect_id`, `dependency_type`, `strength`,
+`confidence`, `reason`, `status`, archive fields, source provenance fields,
+proposal fields, and timestamps.
 
-- `id`
-- `source_entity_id`
-- `target_entity_id`
-- `agent_id`
-- `aspect_id`
-- `dependency_type`
-- `strength`
-- `confidence`
-- `reason`
-- `status`
-- archive fields
-- source provenance fields
-- proposal fields
-- timestamps
+`DEPENDENCY_TYPES` in `platform/core/src/types.ts` lists the valid types. A
+`related_to` edge must have a non-empty `reason`; database triggers from
+migration 050 enforce this.
 
-`DependencyType` is defined in `platform/core/src/types.ts`. Traversal currently
-uses outgoing dependency edges and gates them by both:
+Migration 050 also adds `entity_dependency_history`. Triggers write a row for
+each dependency insert, update, and delete.
+
+The retention worker runs a bounded compactor over this table. It removes both
+rows of a rebuild pair: a trigger-written `deleted` event and the next event
+for the same dependency, when that event is a trigger-written `created` event
+with the same timestamp, source, target, agent, dependency type, and reason.
+Rows with no reason never match, because the comparison is an SQL equality.
+Every other history row is kept.
+
+### `task_meta`
+
+Task lifecycle metadata keyed by `entity_id`: `agent_id`, `status`,
+`expires_at`, `retention_until`, `completed_at`, and `updated_at`.
+
+## Audit and Control Tables
+
+### `ontology_proposals`
+
+Pending proposals and the audit record of applied operations. Main fields:
+
+- `operation`, `payload`
+- `status`: `pending`, `applied`, `rejected`, or `failed`
+- `confidence`, `rationale`, `evidence`, `risk`
+- source provenance
+- `created_by`, `applied_by`, `rejected_by`
+- `result`, timestamps
+
+### `epistemic_assertions`
+
+Attributed statements that do not become current truth. Main fields:
+
+- `subject_entity_id`, optional `claim_attribute_id`
+- `predicate`: `claims`, `believes`, `observed`, `decided`, `prefers`,
+  `denies`, or `questions`
+- `content`, `speaker`, `asserted_at`, `confidence`, `evidence`
+- source provenance
+- `status`: `active`, `archived`, or `superseded`
+- `supersedes_assertion_id`, archive fields, timestamps
+
+Assertions are written by the assertion endpoints and, when
+`write_assertions` is set, by `POST /api/ontology/extract`. They do not pass
+through the operation handlers below and do not write `ontology_proposals`
+rows.
+
+### `ontology_contradictions`
+
+A derived audit ledger, not a truth layer. Each row is agent-scoped and links
+two active, non-constraint claim values in the same entity, aspect, group, and
+claim slot. It snapshots both values, their confidence, source provenance, and
+proposal evidence, so a source purge can resolve the row without losing the
+record of what conflicted.
+
+The detector is a bounded lexical check (`negation_mismatch` and supported
+antonym pairs). A row stays `active` while both values stay active and still
+match. Supersession, archival, replacement, or source deletion marks it
+`resolved`. The ledger never ranks sources, picks a winner, bypasses proposal
+review, or adds a `contradicts` edge to the graph.
+
+## Write Paths
+
+Dreaming is the only automatic semantic writer. It applies its changes as
+operation batches through the same handlers that explicit edits use, so every
+change leaves an applied `ontology_proposals` row.
+
+Remember and ingest write evidence only. `POST /api/memory/remember` keeps a
+`structured` payload as evidence metadata on the memory and returns
+`structured_applied: false`.
+
+The retired `txPersistStructured` and `txPersistEntities` closures and the
+inline LLM extraction chain were removed in the Dreaming cutover. The only
+write helper left in `platform/daemon/src/ontology/graph/transactions.ts` is
+`txDecrementEntityMentions`. The retention worker uses it to lower mention
+counts after a memory purge. Retention never deletes entities. An entity with
+zero mentions keeps its pin, aspects, values, aliases, dependencies, and
+assertions.
+
+## Ontology Operations
+
+Source: `platform/daemon/src/ontology/proposals/proposals.ts`
+
+Operations that can be applied or proposed:
+
+- entities: `create_entity`, `rename_entity`, `archive_entity`, `merge_entities`
+- aspects: `create_aspect`, `rename_aspect`, `archive_aspect`, `merge_aspects`
+- claim values: `add_claim_value`, `set_claim_value`, `supersede_claim_value`,
+  `archive_claim_value`, `restore_claim_version`
+- links: `create_link`, `update_link`, `archive_link`
+- policy and interface objects: `create_policy`, `create_action_type`,
+  `create_interface`, `attach_interface`
+
+`pin_entity`, `unpin_entity`, `create_entity_alias`, and
+`archive_entity_alias` use the same apply path from the pin and alias routes.
+
+### Modes
+
+Each operation runs in one of three modes:
+
+- dry run: apply inside a transaction, return the result, then roll back;
+- apply: change the graph and write an `applied` proposal row in the same
+  transaction;
+- propose: write a `pending` proposal and change nothing else.
+
+Dry run and propose cannot be combined. A batch takes up to 500 operations and
+applies them in one transaction; one failure rolls back the whole batch. In a
+dry-run batch, failures are collected per operation instead.
+
+### Claim values
+
+- `add_claim_value` adds an active value to a slot. It does not replace other
+  active values in that slot. If the same normalized value is already active
+  there, it returns that row instead of adding a duplicate.
+- `set_claim_value` makes the new value the current version of the slot and
+  marks the slot's other active values `superseded`. If an active value in the
+  slot has newer evidence time than the incoming value, the incoming value is
+  stored as `superseded` by that newer value instead.
+- `supersede_claim_value` explicitly supersedes values selected by
+  `attribute_id` or `old_value`. With `new_value`, it writes the replacement
+  through `set_claim_value`.
+
+Maintenance does not run a supersession sweep.
+
+### Force and write caps
+
+Some operations refuse with `409` unless the payload sets `force: true`:
+
+- `set_claim_value` when the slot holds an active constraint;
+- `archive_claim_value` on a constraint;
+- `archive_aspect` when the aspect has active constraints;
+- `archive_entity` on a pinned entity.
+
+The operation routes pass write caps from
+`memory.pipelineV2.traversal.maxWriteAspectsPerEntity` (default 20) and
+`maxWriteAttributesPerAspect` (default 50). When caps are passed, these fail
+with `409`:
+
+- `create_aspect`, or `add_claim_value` that names a new aspect, when the
+  entity already has the maximum active aspects;
+- `add_claim_value`, or `set_claim_value` on a slot with no earlier versions,
+  when the aspect already has the maximum active values.
+
+## Traversal
+
+Source: `platform/daemon/src/recall/graph/traversal.ts`
+
+Traversal picks focal entities, walks a bounded subgraph, and returns memory
+IDs and structure for recall. It runs only when both
+`memory.pipelineV2.graph.enabled` and `memory.pipelineV2.traversal.enabled`
+are true.
+
+### Focal Resolution
+
+`resolveFocalEntities` uses the first source that returns entities:
+
+1. checkpoint entity IDs, when supplied;
+2. otherwise, project entities whose names match tokens from the project path
+   (up to 5);
+3. otherwise, query-token matches through `entities_fts`, with a `LIKE`
+   fallback (up to 20).
+
+Pinned entities are then merged in, unless the caller disables them. The final
+set is capped at 200 entities. A session key does not resolve entities. It
+only sets the reported source to `session_key` when nothing else matched.
+
+### Collection Rules
+
+For the focal entities, traversal:
+
+1. collects active `constraint` values, ordered by importance and de-duplicated
+   by entity and content;
+2. takes up to `maxAspectsPerEntity` aspects per entity, ordered by
+   `weight DESC`, or only aspects whose canonical name matches `aspectFilter`
+   when one is set;
+3. collects `memory_id` values from active values in those aspects, ordered by
+   importance, up to `maxAttributesPerAspect` per aspect;
+4. if the memory budget is not full, adds memories from
+   `memory_entity_mentions`;
+5. if time and budget remain, follows outgoing dependencies from the focal set
+   and runs steps 1 to 4 for target entities not yet visited.
+
+All steps share one memory budget, `maxTraversalPaths`.
+
+Dependencies qualify when both of these hold (a missing confidence counts as
+0.7):
 
 ```text
 confidence * strength >= minDependencyStrength
 confidence >= minConfidence
 ```
 
-`related_to` edges require a non-empty reason. Migration 050 adds
-`entity_dependency_history`, an audit table populated by triggers for
-dependency insert, update, and delete events. Rows are never edited. The
-retention worker removes one kind of row: a trigger-written `deleted` event
-whose next event for the same dependency is a `created` event in the same
-second with identical source, target, agent, type, and reason. Such a pair
-records a rebuild that changed nothing the history stores. Every other event,
-including `updated` rows, reason changes, real deletes, and the first
-`created` or `backfill` row, is kept.
+Qualifying edges are ordered by `confidence * strength`. The walk follows one
+hop only; `maxDependencyHops` is accepted but not used.
 
-### `task_meta`
+The edge limit is shared across all focal entities: the query returns at most
+`maxBranching` times the number of focal entities, so one well-connected
+entity can use the whole allowance ([#2352](https://github.com/Signet-AI/signetai/issues/2352)).
 
-Task lifecycle metadata keyed by `entity_id`. It stores `status`, `expires_at`,
-`retention_until`, and `completed_at` for entities whose lifecycle should behave
-like a task rather than durable background knowledge.
+Traversal does not check the archived status of entities, aspects, or
+dependencies. An archived link is still followed, and archived entities and
+aspects can still add constraints and memories ([#2351](https://github.com/Signet-AI/signetai/issues/2351)).
 
-## Audit and Control Tables
+The result contains `memoryIds`, `memoryScores`, `memoryPaths`,
+`constraints`, `entityCount`, `timedOut`, `activeAspectIds`, and
+`focalEntityIds`. Recall blends it with its other channels; see
+[How recall ranks candidates](/architecture/pipeline-storage/#how-recall-ranks-candidates).
 
-### `ontology_proposals`
+### Configuration
 
-Proposal and operation history. Pending proposals are review queues; applied
-rows are audit records for direct operation handlers. Fields include:
+Settings live under `memory.pipelineV2.traversal` in `agent.yaml`:
 
-- `operation`
-- `status`: `pending`, `applied`, `rejected`, or `failed`
-- `payload`
-- `confidence`
-- `rationale`
-- `evidence`
-- `risk`
-- source provenance
-- `created_by`, `applied_by`, `rejected_by`
-- `result`
-- timestamps
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Run traversal (also needs `graph.enabled`) |
+| `primary` | `true` | Use traversal as a primary recall candidate source |
+| `maxAspectsPerEntity` | 20 | Aspects read per entity (1 to 100) |
+| `maxAttributesPerAspect` | 50 | Memory IDs taken per aspect (1 to 200) |
+| `maxDependencyHops` | 10 | Not used by the current one-hop walk |
+| `minDependencyStrength` | 0.3 | Minimum `confidence * strength` |
+| `maxBranching` | 4 | Edge allowance per focal entity, pooled (1 to 50) |
+| `maxTraversalPaths` | 50 | Total memory ID budget (1 to 500) |
+| `minConfidence` | 0.5 | Minimum edge confidence |
+| `timeoutMs` | 500 | Deadline in milliseconds (50 to 5000) |
+| `boostWeight` | 0.2 | Weight blended into recall scores for traversal hits |
+| `constraintBudgetChars` | 1000 | Character budget for constraints injected at session start |
 
-The daemon operation handlers can run in three modes:
-
-- dry-run: validate and preview without mutation
-- apply: mutate graph rows and write an applied proposal row
-- propose: write pending proposal rows for later review
-
-### `epistemic_assertions`
-
-Attribution records for statements that should not automatically become current
-ontology truth. Fields include:
-
-- `subject_entity_id`
-- optional `claim_attribute_id`
-- `predicate`: `claims`, `believes`, `observed`, `decided`, `prefers`,
-  `denies`, or `questions`
-- `content`
-- `speaker`
-- `asserted_at`
-- `confidence`
-- `evidence`
-- source provenance
-- `status`: `active`, `archived`, or `superseded`
-- `supersedes_assertion_id`
-- archive fields
-- timestamps
-
-Assertions can be linked to current claim attributes, but they remain a
-separate evidence/attribution layer.
-
-### `ontology_contradictions`
-
-Persisted contradiction observations are a derived audit ledger, not a graph
-truth layer. Each row is agent-scoped and links two active, non-constraint
-claim attributes in the same entity/aspect/group/claim slot. It snapshots both
-claim values, confidence, source provenance, and proposal evidence so a source
-purge can resolve the observation without erasing the evidence needed to
-explain what conflicted.
-
-The initial detector is the existing bounded lexical guard (`negation_mismatch`
-and the supported antonym pairs). Rows are `active` while both claims remain
-active and continue to match the detector; supersession, archival, replacement,
-or source deletion marks them `resolved`. Contradiction state never ranks
-sources, selects a winner, bypasses proposal governance, or creates a
-`contradicts` edge in the navigable graph.
-
-## Write Paths
-
-Semantic graph authorship (entities, aspects, attributes, dependencies) flows
-through the audited ontology apply path. The retired `txPersistStructured` /
-`txPersistEntities` transaction closures and the inline LLM extraction chain
-(`extractFactsAndEntities`) were removed under the Dreaming cutover (#946);
-remember and ingest no longer author graph structure directly.
-
-The only retained write closure in
-`platform/daemon/src/ontology/graph/transactions.ts` is
-`txDecrementEntityMentions`, used by the retention worker to decrement mention
-counts after a memory purge. Retention never deletes entities: an entity that
-reaches zero mentions keeps its pin, aspects, attributes, aliases,
-dependencies, relations, and epistemic assertions.
-
-### Ontology Operation Handlers
-
-Source: `platform/daemon/src/ontology/proposals/proposals.ts`
-
-The control plane applies or proposes graph operations such as:
-
-- `create_entity`
-- `add_claim_value`
-- `set_claim_value`
-- `rename_entity`
-- `archive_entity`
-- `create_aspect`
-- `rename_aspect`
-- `archive_aspect`
-- `archive_claim_value`
-- `restore_claim_version`
-- `create_link`
-- `update_link`
-- `archive_link`
-- `merge_entities`
-- `merge_aspects`
-- `supersede_claim_value`
-- policy, action type, and interface operations
-
-These handlers are the preferred path for explicit ontology maintenance because
-they validate inputs, preserve provenance, update version lineage, and leave an
-audit row.
-
-## Traversal
-
-Source: `platform/daemon/src/recall/graph/traversal.ts`
-
-Traversal resolves focal entities, walks a bounded subgraph, and returns memory
-IDs plus structural metadata for recall.
-
-### Focal Resolution
-
-`resolveFocalEntities` gathers entities in this order:
-
-1. pinned entities, unless disabled;
-2. checkpoint entity IDs, when supplied;
-3. project-path matches against project entities;
-4. query-token matches using `entities_fts` when available, with LIKE fallback;
-5. session-key fallback as source metadata when no entity resolves.
-
-Pinned entities are merged into the focal set, not used as a replacement for
-query or project matches.
-
-### Walk Budget
-
-`TraversalConfig` controls the walk:
-
-| Field | Meaning |
-|---|---|
-| `scope` | Optional memory scope filter |
-| `maxAspectsPerEntity` | Active aspects per entity, ordered by weight |
-| `maxAttributesPerAspect` | Attribute memory IDs per aspect |
-| `maxDependencyHops` | Historical config field; current walk uses branching and path budgets |
-| `minDependencyStrength` | Minimum combined `confidence * strength` |
-| `maxBranching` | Max outgoing edges per focal entity |
-| `maxTraversalPaths` | Total memory ID budget |
-| `minConfidence` | Minimum edge confidence |
-| `timeoutMs` | Hard deadline |
-| `aspectFilter` | Optional aspect-name filter for on-demand expansion |
-
-### Collection Rules
-
-For each entity, traversal:
-
-1. collects active constraints across all active aspects;
-2. fetches top active aspects by `weight DESC`;
-3. collects active attribute `memory_id` values by `importance DESC`;
-4. falls back to `memory_entity_mentions` if attributes do not yield enough
-   memory IDs;
-5. follows qualifying outgoing dependencies from the focal entity set;
-6. records memory paths for feedback propagation and telemetry.
-
-The result includes:
-
-- `memoryIds`
-- `memoryScores`
-- `memoryPaths`
-- `constraints`
-- `entityCount`
-- `timedOut`
-- `activeAspectIds`
-- `focalEntityIds`
-
-Recall merges this graph result with vector, FTS, hint, structured-evidence,
-reranker, dampening, and context-construction stages.
-
-## Feedback and Maintenance
+## Aspect Weights and Maintenance
 
 Source: `platform/daemon/src/ontology/proposals/aspect-feedback.ts`
 
-Aspect feedback is driven by session outcomes. FTS overlap can increase aspect
-weights when previously injected memories later match full-text searches.
-Aspect decay lowers stale weights toward a configured floor.
+When `memory.pipelineV2.graph.enabled` and `memory.pipelineV2.feedback.enabled`
+are on, maintenance can decay aspect weights. With
+`feedback.decayEnabled`, aspects not updated for `feedback.staleDays` lose
+`feedback.decayRate`, down to `feedback.minAspectWeight`. Decay is off by
+default (`decayEnabled: false`, `decayRate: 0`).
 
-Source: `platform/daemon/src/ontology/graph/transactions.ts`
+`applyFtsOverlapFeedback`, which raised aspect weights from keyword-search
+overlap, is still in the file, but nothing calls it.
 
-### Supersession
-
-Conflicting sibling attributes in the same `aspect_id + group_key +
-claim_key` slot are superseded at write time by the audited structured
-apply path. The newer attribute wins when its content is
-a likely supersession of the older one; constraints are not
-auto-superseded by this write-time heuristic. Explicit, audited
-supersession flows through the `supersede_claim_value` ontology operation
-handler (see "Ontology Operation Handlers" above), which validates
-inputs, preserves provenance, updates version lineage, and leaves an
-audit row. The periodic retroactive supersession sweep was retired under
-the Dreaming cutover (#946); maintenance does not supersede semantic
-rows.
+## Hygiene Report
 
 Source: `platform/daemon/src/ontology/graph/hygiene.ts`
 
-Hygiene reporting is read-only. It surfaces suspicious entities, duplicate
-canonical groups, missing group/claim/source fields, and safe known-entity
-mention candidates.
+The hygiene report is read-only. It lists suspicious entities, duplicate
+canonical groups, counts of values missing a group key, claim key, or source
+memory, and safe mention-link candidates where a known entity name appears in
+an unlinked memory.
 
 ## HTTP API
 
-Read-oriented graph endpoints live in `platform/daemon/src/http/routes/knowledge-routes.ts`.
-
-| Endpoint | Method | Purpose |
-|---|---|---|
-| `/api/knowledge/entities` | GET | List active entities with structural counts |
-| `/api/knowledge/navigation/entities` | GET | Alias for paginated entity navigation |
-| `/api/knowledge/navigation/entity` | GET | Resolve an entity by name |
-| `/api/knowledge/navigation/tree` | GET | Entity -> aspect -> group -> claim outline |
-| `/api/knowledge/navigation/aspects` | GET | List aspects for an entity |
-| `/api/knowledge/navigation/groups` | GET | List groups under an entity/aspect |
-| `/api/knowledge/navigation/claims` | GET | List claims under an entity/aspect/group |
-| `/api/knowledge/navigation/attributes` | GET | List attributes for a claim path |
-| `/api/knowledge/entities/:id` | GET | Entity detail and counts |
-| `/api/knowledge/entities/:id/aspects` | GET | Aspect counts |
-| `/api/knowledge/entities/:id/aspects/:aspectId/attributes` | GET | Attributes for an aspect |
-| `/api/knowledge/entities/:id/dependencies` | GET | Incoming and outgoing dependencies |
-| `/api/knowledge/entities/:id/pin` | POST | Pin an entity, requires `modify` |
-| `/api/knowledge/entities/:id/pin` | DELETE | Unpin an entity, requires `modify` |
-| `/api/knowledge/entities/pinned` | GET | List pinned entities |
-| `/api/knowledge/entities/health` | GET | Predictor comparison health by entity |
-| `/api/knowledge/hygiene` | GET | Read-only hygiene report |
-| `/api/knowledge/stats` | GET | Graph coverage and feedback stats |
-| `/api/knowledge/communities` | GET | Community summaries |
-| `/api/knowledge/traversal/status` | GET | Last traversal telemetry |
-| `/api/knowledge/constellation` | GET | Dashboard graph payload |
-| `/api/knowledge/expand` | POST | Entity expansion with related memory/session context |
-| `/api/knowledge/expand/session` | POST | Session-summary expansion |
-
-`/api/knowledge/expand` keeps graph traversal and the subsequent entity, aspect,
-attribute, dependency, and memory hydration on the database-owner boundary. A
-traversal timeout or traversal failure returns the available expansion with
-`partial: true` and a `degradation` marker; an owner failure before focal
-resolution returns HTTP 503 with `code: "knowledge_graph_unavailable"`.
-
-Ontology-control endpoints live in `platform/daemon/src/http/routes/ontology-routes.ts`.
-
-| Endpoint family | Purpose |
-|---|---|
-| `/api/ontology/operations/*` | Apply, dry-run, or batch explicit ontology operations |
-| `/api/ontology/proposals/*` | List, create, apply, reject, and inspect proposals |
-| `/api/ontology/proposals/repair/*` | Duplicate and merge-plan helpers |
-| `/api/ontology/claims/*` | Claim evidence, versions, and version reads |
-| `/api/ontology/links/*` | Link evidence |
-| `/api/ontology/assertions/*` | Epistemic assertion CRUD and lifecycle |
-| `/api/ontology/contradictions` | List agent-scoped active/resolved claim contradiction observations |
-| `/api/ontology/contradictions/:id` | Read one contradiction observation and its evidence/provenance snapshots |
-| `/api/ontology/extract` | Extract proposals/assertions from a source |
-| `/api/ontology/consolidate` | Consolidate proposals with optional provider support |
-
-Mutation endpoints require `modify` permission. Read endpoints require recall
-permission when auth is enabled.
-
-Recall-related endpoints also use graph data:
-
-| Endpoint | Method | Graph role |
-|---|---|---|
-| `/api/memory/recall` | POST | Merges traversal candidates with recall candidates |
-| `/api/memory/search` | GET | Search with entity context |
-| `/api/embeddings/projection` | GET | Dashboard memory projection; graph overlay comes from `/api/knowledge/constellation` |
+Knowledge routes are in `platform/daemon/src/http/routes/knowledge-routes.ts`
+and ontology routes in `platform/daemon/src/http/routes/ontology-routes.ts`.
+Every route, with parameters and permissions, is documented in the
+[knowledge and ontology API](/api/knowledge-ontology/).
 
 ## CLI Surfaces
 
-Read navigation:
+`signet knowledge` reads the graph: `entities`, `entity`, `tree`, `aspects`,
+`groups`, `claims`, `attributes`, and `hygiene`.
 
-```bash
-signet knowledge entities
-signet knowledge tree <entity>
-signet knowledge aspects <entity>
-signet knowledge groups <entity> <aspect>
-signet knowledge claims <entity> <aspect> <group>
-signet knowledge attributes <entity> <aspect> <group> <claim>
-signet knowledge hygiene
-```
+`signet ontology` changes and inspects it:
 
-Control plane:
+- `entity`, `aspect`, `claim`, and `link` subcommands apply operations;
+- `stream apply` applies a JSONL operation stream;
+- `proposals`, `proposal`, `propose`, `apply`, `reject`, and `conflicts`
+  work with the proposal queue;
+- `assertions` and `assertion` manage epistemic assertions;
+- `contradictions`, `claim-evidence`, `link-evidence`, and `explain-claim`
+  read audit data;
+- `extract` and `consolidate` build proposals from sources.
 
-```bash
-signet ontology entity ...
-signet ontology claim ...
-signet ontology aspect ...
-signet ontology link ...
-signet ontology stream apply ...
-signet ontology assertion ...
-signet ontology proposals ...
-signet ontology conflicts
-signet ontology contradictions
-signet ontology extract ...
-signet ontology consolidate ...
-```
+Operation commands accept `--dry-run`, `--propose`, `--actor`, `--reason`, and
+`--evidence-file`. Both command groups accept `--agent` and `--json`. Usage
+examples are next to each route in the
+[knowledge and ontology API](/api/knowledge-ontology/).
 
-Use `--json` on either command family for automation.
+## Dashboard Constellation
 
-## Dashboard Payload
+`getKnowledgeGraphForConstellation` in
+`platform/daemon/src/ontology/graph/knowledge-graph.ts` builds the bounded
+payload for the dashboard graph. It reads active entities, aspects, values,
+dependencies, assertions, pending proposals, and a Dreaming summary. Source
+document entities are included when an active Dreaming claim cites them.
+Source folders, skills, and uncited source topology are left out. Limits,
+defaults, and caching are documented under
+[GET /api/knowledge/constellation](/api/knowledge-ontology/#get-apiknowledgeconstellation).
 
-`getKnowledgeGraphForConstellation` in `platform/daemon/src/ontology/graph/knowledge-graph.ts`
-builds the dashboard graph. It fetches active entities, aspects, attributes,
-dependencies, epistemic assertions, proposal overlays, and dreaming summaries
-within bounded limits. Source-document entities are included when an active
-Dreaming claim cites them (same `source_id` and `source_path`); source folders,
-skills, and uncited source topology remain excluded so the bounded view does not
-become a filesystem browser.
-
-The dashboard preserves the ontology instead of flattening it into unlabeled
-points. Its semantic path is:
-
-```text
-subject -> aspect -> group -> claim slot -> claim/constraint value
-                                      \-> epistemic assertion
-claim/constraint value -> evidence origin
-```
-
-Subjects, aspects, groups, claim slots, claims, constraints, assertions, and
-evidence origins have distinct node shapes and colors. Relationship edges are
-also typed: containment, organization, value description, assertion, evidence,
-and dependency use different visual treatments. Claim/value and assertion labels
-carry confidence; claim and assertion labels carry source kind/path when present.
-Every bounded node remains hover-readable with its full content, role,
-confidence, provenance, and relationship count even when its resting label is
-suppressed to prevent dense workspaces from becoming a wall of text.
-
-The payload converts into subject, source-document, aspect, group, claim-slot,
-claim, constraint, attribute, assertion, evidence-origin, memory, proposal, and
-relationship nodes in the dashboard scene.
-
-When the request does not include `agent_id`, `/api/knowledge/constellation`
-uses the credential's scoped agent, then the configured daemon agent ID
-(`SIGNET_AGENT_ID`, falling back to `default`). The constellation payload includes rows owned by the requested
-agent and rows owned by agents whose `read_policy` is `shared`, so the main
-dashboard can surface shared named-agent graphs instead of showing an empty
-default-agent view.
+The dashboard scene draws entities and source documents, aspects, optional
+groups, claim slots, values, assertions, evidence origins, and memory
+references. Relationships are typed edges, not nodes. When every value in an
+aspect is in `general`, the group is folded into the aspect. An assertion
+attaches to its linked claim value when that value is shown, and otherwise to
+its subject entity. Confidence and provenance appear in node details. Pending
+proposals are in the payload but are not drawn as nodes. For using the view,
+see [Memory graph](/dashboard/#memory-graph).
 
 ## Agent Scope
 
-Every graph read or write must be scoped by `agent_id`. The knowledge routes
-check a requested `agent_id` against the credential's scoped agent, and answer
-`403` when they differ. Route defaults should
-resolve through the daemon's configured agent ID where possible; internal logic
-should thread the resolved agent ID through queries and mutations rather than
-relying on a global graph.
+Every graph read and write is scoped by `agent_id`. Knowledge routes use the
+requested `agent_id`, then the credential's scoped agent, then `default`. The
+constellation route falls back to the configured daemon agent instead.
+
+When token scope enforcement applies, a non-admin credential restricted to one
+agent cannot request another agent; the route answers `403`. Scope is not
+enforced in local mode or for unauthenticated requests in hybrid mode, and
+admin credentials can request any agent. The constellation route also offers
+an all-agents view, which needs `admin` permission outside local mode.
 
 ## See Also
 
-- [KNOWLEDGE-ARCHITECTURE.md](/knowledge-architecture/)
-- [PIPELINE.md](/pipeline/)
-- [API.md](/api/)
+- [Knowledge Architecture](/knowledge-architecture/)
+- [Knowledge and ontology API](/api/knowledge-ontology/)
+- [Memory](/memory/)
+- [Pipeline](/pipeline/)
