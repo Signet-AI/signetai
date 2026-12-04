@@ -90,7 +90,7 @@ beforeEach(async () => {
 	admin = "";
 	app = new Hono();
 	app.use("*", createIdentityMiddleware(config, generateSecret()));
-	registerOrganizationRoutes(app, config, dir);
+	registerOrganizationRoutes(app, config, dir, 3850);
 });
 
 afterEach(async () => {

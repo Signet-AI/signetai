@@ -138,7 +138,7 @@ export function registerAuthRoutes(app: Hono): void {
 		PORT,
 	);
 	registerRemoteAccessRoutes(app, AGENTS_DIR, () => authConfig, PORT);
-	registerOrganizationRoutes(app, () => authConfig, AGENTS_DIR);
+	registerOrganizationRoutes(app, () => authConfig, AGENTS_DIR, PORT);
 	app.get("/api/auth/whoami", (c) => {
 		const auth = c.get("auth");
 		const effectiveAccess = authConfig.mode === "local" || auth?.authenticated === true || auth?.trustedLocal === true;

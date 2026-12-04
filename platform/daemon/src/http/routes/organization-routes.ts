@@ -75,8 +75,10 @@ export function registerOrganizationRoutes(
 	app: Hono,
 	config: AuthConfig | (() => AuthConfig),
 	workspaceRoot: string,
+	port: number,
 ): void {
 	const getConfig = typeof config === "function" ? config : () => config;
+	const daemonOrigin = `http://127.0.0.1:${port}`;
 	app.get(
 		"/api/org/remote-features",
 		endpoint(async (c) => {
@@ -481,11 +483,11 @@ export function registerOrganizationRoutes(
 	);
 	app.post(
 		"/api/org/invites/:id/resend",
-		active(async (c) => c.json(await email.resendInvite(user(c), c.req.param("id") ?? "", origin(c)))),
+		active(async (c) => c.json(await email.resendInvite(user(c), c.req.param("id") ?? "", daemonOrigin))),
 	);
 	app.post(
 		"/api/org/invites",
-		active(async (c) => c.json(await operations.createInvite(user(c), await body(c), origin(c)), 201)),
+		active(async (c) => c.json(await operations.createInvite(user(c), await body(c), daemonOrigin), 201)),
 	);
 	app.get(
 		"/api/org/invites",

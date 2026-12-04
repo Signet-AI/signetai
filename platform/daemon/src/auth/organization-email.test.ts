@@ -24,6 +24,7 @@ import { digest, ensureSetupToken, organizationQuery, organizationWrite, stateme
 import { generateSecret } from "./tokens";
 
 const PASSWORD = "re_test_fixture_api_key_value";
+const DAEMON_PORT = 3999;
 let dir = "";
 let app: Hono;
 let setup = "";
@@ -181,7 +182,7 @@ beforeEach(async () => {
 	admin = "";
 	app = new Hono();
 	app.use("*", createIdentityMiddleware(config, generateSecret()));
-	registerOrganizationRoutes(app, config, dir);
+	registerOrganizationRoutes(app, config, dir, DAEMON_PORT);
 });
 afterEach(async () => {
 	await stopEmailRuntime();
@@ -408,6 +409,19 @@ describe("organization email outbox", () => {
 		expect((await call(`/api/org/invites/${noAddress.inviteId}/resend`, "POST", {})).status).toBe(409);
 		const alice = await member("alice-resend");
 		expect((await call(`/api/org/invites/${created.inviteId}/resend`, "POST", {}, alice.token)).status).toBe(403);
+	});
+
+	test("builds a copied invitation link from the daemon's own address, never the request Host", async () => {
+		await claim();
+		const created = await app.request("http://evil.test/api/org/invites", {
+			method: "POST",
+			headers: { "content-type": "application/json", host: "evil.test", authorization: `Bearer ${admin}` },
+			body: JSON.stringify({ role: "member", groupIds: [] }),
+		});
+		expect(created.status).toBe(201);
+		const body = await created.json();
+		expect(body.inviteUrl.startsWith(`http://127.0.0.1:${DAEMON_PORT}/auth/invite/`)).toBe(true);
+		expect(body.linkWarning).toContain(`http://127.0.0.1:${DAEMON_PORT}`);
 	});
 
 	test("reports invitations as not emailed when email is not configured and warns about local links", async () => {

@@ -42,7 +42,7 @@ beforeEach(async () => {
 	const config = parseAuthConfig({ mode: "team" }, dir);
 	app = new Hono();
 	app.use("*", createIdentityMiddleware(config, generateSecret()));
-	registerOrganizationRoutes(app, config, dir);
+	registerOrganizationRoutes(app, config, dir, 3850);
 	app.get("/private", (c) => c.json({ userId: c.get("principal")?.userId ?? null }));
 	const claimed = await call(
 		"/api/org/claim",

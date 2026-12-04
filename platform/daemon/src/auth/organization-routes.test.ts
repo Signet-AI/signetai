@@ -87,7 +87,7 @@ beforeEach(async () => {
 	app = new Hono();
 	app.use("*", ownerRequestProfiling(true));
 	app.use("*", createIdentityMiddleware(config, generateSecret()));
-	registerOrganizationRoutes(app, config, dir);
+	registerOrganizationRoutes(app, config, dir, 3850);
 	app.post("/write", (c) => c.json({ written: true }));
 	app.delete("/api/test-empty", (c) => c.json({ written: true }));
 });
@@ -612,7 +612,7 @@ describe("organization HTTP flows", () => {
 			c.set("organization", null);
 			await next();
 		});
-		registerOrganizationRoutes(local, parseAuthConfig({ mode: "local" }, dir), dir);
+		registerOrganizationRoutes(local, parseAuthConfig({ mode: "local" }, dir), dir, 3850);
 		const result = await local.request("/api/result-attribution", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
@@ -3947,7 +3947,7 @@ describe("instance-scoped browser cookies", () => {
 		const secret = generateSecret();
 		const other = new Hono();
 		other.use("*", createIdentityMiddleware(config, secret));
-		registerOrganizationRoutes(other, config, dir);
+		registerOrganizationRoutes(other, config, dir, 3850);
 		other.delete("/api/test-empty", (c) => c.json({ written: true }));
 		other.get("/", (c) => c.text("dashboard"));
 		other.get("/assets/app.js", (c) => c.text("bundle"));

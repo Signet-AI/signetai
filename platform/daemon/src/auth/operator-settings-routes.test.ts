@@ -76,7 +76,7 @@ beforeEach(async () => {
 	admin = "";
 	app = new Hono();
 	app.use("*", createIdentityMiddleware(config, generateSecret()));
-	registerOrganizationRoutes(app, config, dir);
+	registerOrganizationRoutes(app, config, dir, 3850);
 	app.post("/write", (c) => c.json({ written: true }));
 	app.delete("/api/test-empty", (c) => c.json({ written: true }));
 });
