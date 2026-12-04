@@ -52,7 +52,7 @@ describe("convert to organization settings", () => {
 			}),
 		);
 		expect(html).toContain(">Username<");
-		expect(html).toContain(USERNAME_HELP.replace("'", "&#x27;"));
+		expect(html).toContain(USERNAME_HELP.replaceAll("'", "&#x27;"));
 		expect(html).toContain(">Display name<");
 		expect(html).toContain('value="nicholai"');
 		expect(html).toContain("nicholai&#x27;s Signet");
