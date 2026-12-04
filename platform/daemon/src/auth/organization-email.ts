@@ -692,22 +692,20 @@ async function drainOutbox(options: OutboxRunOptions): Promise<OutboxRunResult> 
 		result.expired += Array.isArray(cancelled) ? cancelled.length : 0;
 		return result;
 	}
-	const org = organizationFromRow(
-		await dbOwnerQuery<StoredOrganizationRow>(statement("SELECT * FROM organization WHERE id=1", [], "get"), {
-			operation: "email.outbox.organization",
-			lane: "read",
-			deadlineMs: 10_000,
-			signal,
-		}),
+	const stored = await dbOwnerQuery<StoredOrganizationRow>(
+		statement("SELECT * FROM organization WHERE id=1", [], "get"),
+		{ operation: "email.outbox.organization", lane: "read", deadlineMs: 10_000, signal },
 	);
+	const org = organizationFromRow(stored);
 	const base = org.public_url;
 	if (!base) {
+		const unchanged = { sql: "(SELECT public_url FROM organization WHERE id=1) IS ?", args: [stored.public_url] };
 		const [cancelled] = await ownerWrite(
-			[unsendableMailStatement(NO_PUBLIC_URL_MAIL, iso())],
+			[unsendableMailStatement(NO_PUBLIC_URL_MAIL, iso(), { when: unchanged })],
 			"email.outbox.no_public_url",
 			signal,
 		);
-		result.expired = Array.isArray(cancelled) ? cancelled.length : 0;
+		result.expired += Array.isArray(cancelled) ? cancelled.length : 0;
 		return result;
 	}
 	const run = AbortSignal.any([signal, AbortSignal.timeout(options.runDeadlineMs ?? OUTBOX_RUN_MS)]);

@@ -939,6 +939,39 @@ describe("organization email outbox", () => {
 		expect(smtp.received.map((email) => email.to)).toEqual([["hana@acme.test"]]);
 	});
 
+	test("a drain that saw no public URL never cancels mail queued after one was set, and counts both passes", async () => {
+		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
+		await claim();
+		await configure(smtp);
+		await organizationWrite([statement("UPDATE organization SET public_url='https://signet.acme.test' WHERE id=1")]);
+		await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "old@acme.test" });
+		await organizationWrite([
+			statement("UPDATE email_outbox SET expires_at=?", [new Date(Date.now() - 1).toISOString()]),
+			statement("UPDATE organization SET public_url=NULL WHERE id=1"),
+		]);
+		const original = ownerRuntime.dbOwnerTransaction;
+		let invited: { inviteId: string } | null = null;
+		const transaction = spyOn(ownerRuntime, "dbOwnerTransaction").mockImplementation(async (statements, options) => {
+			if (options.operation === "email.outbox.no_public_url" && !invited) {
+				transaction.mockRestore();
+				await organizationWrite([
+					statement("UPDATE organization SET public_url='https://signet.acme.test' WHERE id=1"),
+				]);
+				invited = await (
+					await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "hana@acme.test" })
+				).json();
+			}
+			return original(statements, options);
+		});
+		expect(await drain()).toMatchObject({ sent: 0, expired: 1 });
+		expect(invited).not.toBeNull();
+		expect(
+			(await outbox()).filter((row) => row.status === "queued").map((row) => [row.ref_id, row.last_error]),
+		).toEqual([[invited?.inviteId, null]]);
+		expect(await drain()).toMatchObject({ sent: 1 });
+		expect(smtp.received.map((email) => email.to)).toEqual([["hana@acme.test"]]);
+	});
+
 	test("revoking an invitation cancels its queued email", async () => {
 		smtp = await startFakeSmtp({ user: "resend", pass: PASSWORD });
 		await claim();
