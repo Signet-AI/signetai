@@ -83,8 +83,9 @@ Remember stores evidence only. Source ingestion stores evidence and maintains
 mechanical source-topology entities and containment links, but never authors
 aspects or claims. A structured payload sent
 with remember is kept on the memory as evidence. It is not applied to the
-graph, and the response reports `structured_applied: false`. A remember that
-deduplicates to an existing memory stores no new structured payload.
+graph, and the response for a newly saved memory reports
+`structured_applied: false`. A remember that deduplicates to an existing memory
+stores no new structured payload, and its response omits that field.
 
 Users and agents can also change the ontology on purpose. Entity, aspect,
 claim-value, and link operations each support three modes:

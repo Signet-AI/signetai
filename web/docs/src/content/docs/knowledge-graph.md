@@ -154,7 +154,8 @@ Remember writes evidence only. Ingest adds only mechanical source-topology
 entities and containment links, never aspects or claim values.
 `POST /api/memory/remember` keeps a
 `structured` payload as evidence metadata on a newly saved memory and returns
-`structured_applied: false`; a deduplicated remember keeps no new payload.
+`structured_applied: false`; a deduplicated remember keeps no new payload and
+its response omits that field.
 
 The retired `txPersistStructured` and `txPersistEntities` closures and the
 inline LLM extraction chain were removed in the Dreaming cutover. The only
