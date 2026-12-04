@@ -231,6 +231,25 @@ export async function verifyUserPassword(password: string, hash: string | null):
 	if (key.length !== 32 || salt.length < 8) return false;
 	return timingSafeEqual(key, await passwordDigest(password, salt, iterations));
 }
+export function voidPasswordResetSql(
+	userId: string | null,
+	reason: string,
+	now: string,
+): readonly { readonly sql: string; readonly args: readonly (string | null)[] }[] {
+	return [
+		{
+			sql: "UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE kind='password_reset' AND status='queued' AND (? IS NULL OR ref_id IN (SELECT id FROM password_reset_tokens WHERE user_id=?))",
+			args: [reason, now, userId, userId],
+		},
+		{
+			sql: "UPDATE password_reset_tokens SET used_at=? WHERE used_at IS NULL AND (? IS NULL OR user_id=?)",
+			args: [now, userId, userId],
+		},
+	];
+}
+export function voidPasswordResetStatements(userId: string | null, reason: string, now: string): DbOwnerStatement[] {
+	return voidPasswordResetSql(userId, reason, now).map((entry) => statement(entry.sql, [...entry.args]));
+}
 export function personalAgentStatements(userId: string, agentId: string, name: string): readonly DbOwnerStatement[] {
 	const now = new Date().toISOString();
 	return [

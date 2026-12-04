@@ -31,6 +31,7 @@ import {
 	readUser,
 	secret,
 	statement,
+	voidPasswordResetStatements,
 } from "./organization-store";
 import { type Principal, unrestrictedAdministratorSession } from "./principal";
 import { AuthRateLimiter } from "./rate-limiter";
@@ -196,8 +197,12 @@ export async function setEmailSettings(p: Principal, input: unknown) {
 		}
 	}
 	const now = new Date().toISOString();
+	const passwordReset = data.passwordReset ?? (current ? current.password_reset === 1 : true);
 	try {
 		await organizationWrite([
+			...(passwordReset
+				? []
+				: voidPasswordResetStatements(null, "Password reset was turned off before this email was sent", now)),
 			statement(
 				"INSERT INTO email_settings (id,preset,host,port,security,username,password_ref,from_name,from_address,reply_to,password_reset,updated_at,updated_by) VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET preset=excluded.preset,host=excluded.host,port=excluded.port,security=excluded.security,username=excluded.username,password_ref=excluded.password_ref,from_name=excluded.from_name,from_address=excluded.from_address,reply_to=excluded.reply_to,password_reset=excluded.password_reset,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
 				[
@@ -210,7 +215,7 @@ export async function setEmailSettings(p: Principal, input: unknown) {
 					data.fromName,
 					data.fromAddress,
 					data.replyTo ?? null,
-					Number(data.passwordReset ?? (current ? current.password_reset === 1 : true)),
+					Number(passwordReset),
 					now,
 					p.userId,
 				],
@@ -251,6 +256,7 @@ export async function disableEmail(p: Principal) {
 			[now],
 			"all",
 		),
+		...voidPasswordResetStatements(null, "Email was turned off before this email was sent", now),
 		auditStatement(p, "email.disabled", "email", "smtp"),
 	]);
 	if (current?.password_ref) await retireSecret(current.password_ref);
@@ -409,16 +415,6 @@ function outboxStatement(input: {
 			input.now,
 		],
 	);
-}
-
-export function voidPasswordResetStatements(userId: string, reason: string, now: string): DbOwnerStatement[] {
-	return [
-		statement(
-			"UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE kind='password_reset' AND status='queued' AND ref_id IN (SELECT id FROM password_reset_tokens WHERE user_id=?)",
-			[reason, now, userId],
-		),
-		statement("UPDATE password_reset_tokens SET used_at=? WHERE user_id=? AND used_at IS NULL", [now, userId]),
-	];
 }
 
 function cancelQueuedStatement(refId: string, reason: string, now: string): DbOwnerStatement {

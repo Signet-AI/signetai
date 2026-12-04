@@ -1,5 +1,5 @@
 import { settingsSchema, settingsColumns } from "../../auth/organization-settings-contract";
-import { visibleAgentSql, type OrganizationRow } from "../../auth/organization-store";
+import { visibleAgentSql, voidPasswordResetSql, type OrganizationRow } from "../../auth/organization-store";
 import { removeAgentInTx } from "../../agents/identity/removal";
 import { purgeAuthoredMemoryBatchInTx } from "../../auth/organization-purge";
 import { canActAs, type AgentRecord } from "../../auth/agent-access";
@@ -761,6 +761,13 @@ function operation(db: WriteDb, request: OperatorRequest): unknown {
 				new Date().toISOString(),
 			);
 		}
+		if (data.passwordLogin === false || data.requireSso === true)
+			for (const entry of voidPasswordResetSql(
+				null,
+				"Password sign-in was turned off before this email was sent",
+				new Date().toISOString(),
+			))
+				db.prepare(entry.sql).run(...entry.args);
 		auditAuthoredWriteInTx(
 			db,
 			{ userId: request.actor.userId, credential: `${request.actor.credentialKind}:${request.actor.credentialId}` },

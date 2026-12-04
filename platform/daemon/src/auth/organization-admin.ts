@@ -32,6 +32,7 @@ import {
 	userPrincipal,
 	userView,
 	visibleAgentSql,
+	voidPasswordResetStatements,
 } from "./organization-store";
 import type { Principal } from "./principal";
 import { rolePermissions } from "./principal";
@@ -1139,6 +1140,7 @@ export async function deactivate(p: Principal, userId: string, input: unknown, b
 			[now, userId],
 		),
 		statement("UPDATE api_keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", [now, userId]),
+		...voidPasswordResetStatements(userId, "The account was deactivated before this email was sent", now),
 		auditStatement(p, "user.deactivated", "user", userId, plan),
 	];
 	if (data.mode === "transfer") {

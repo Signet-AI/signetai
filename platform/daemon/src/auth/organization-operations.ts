@@ -5,15 +5,10 @@ import { requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { principalAccess, resolveReadAgent, resolveWriteAgent } from "./agent-access";
-import {
-	inviteEmailStatements,
-	inviteLink,
-	kickEmailOutbox,
-	passwordResetOffered,
-	voidPasswordResetStatements,
-} from "./organization-email";
+import { inviteEmailStatements, inviteLink, kickEmailOutbox, passwordResetOffered } from "./organization-email";
 import {
 	activeUser,
+	voidPasswordResetStatements,
 	auditStatement,
 	bindRequestedReadAgent,
 	createOrganizationKey,
@@ -864,10 +859,16 @@ export async function updateUser(p: Principal, userId: string, input: unknown) {
 			email: z.email().max(320).nullable().optional(),
 		})
 		.parse(input);
-	if (!(await readUser(userId))) throw new IdentityError(404, "not_found");
+	const current = await readUser(userId);
+	if (!current) throw new IdentityError(404, "not_found");
 	if (userId === p.userId && data.role && data.role !== "admin")
 		throw new IdentityError(403, "org_policy", "Cannot demote your own administrator account");
+	const now = new Date().toISOString();
+	const addressChanged = data.email !== undefined && (data.email ?? null) !== current.email;
 	await organizationWrite([
+		...(addressChanged
+			? voidPasswordResetStatements(userId, "The email address changed before this email was sent", now)
+			: []),
 		statement(
 			"UPDATE users SET role = COALESCE(?,role),compliance = COALESCE(?,compliance),display_name = COALESCE(?,display_name),email = CASE WHEN ? THEN ? ELSE email END,updated_at = ? WHERE id = ?",
 			[

@@ -7,6 +7,7 @@ import {
 	organizationQuery,
 	organizationWrite,
 	statement,
+	voidPasswordResetStatements,
 } from "../auth/organization-store";
 
 export const CONVERSION_KIND = "workspace_conversion";
@@ -626,6 +627,7 @@ export async function switchRevertAuthority(jobId: string, progress: ConversionP
 				[now, now, organizationAgent],
 			),
 			statement("UPDATE users SET status='deactivated',deactivated_at=?,updated_at=? WHERE id=?", [now, now, claimant]),
+			...voidPasswordResetStatements(null, "The organization was reverted before this email was sent", now),
 			statement("UPDATE session_transcripts SET speaker_user_id=NULL WHERE speaker_user_id=?", [claimant]),
 			statement(
 				"UPDATE transcript_capture_jobs SET raw_transcript=json_set(raw_transcript,'$.author',json_object('userId',json('null'),'credential','local')) WHERE source_identity >= 'live-turns:' AND source_identity < 'live-turns;' AND json_valid(raw_transcript) AND json_extract(raw_transcript,'$.author.userId')=?",

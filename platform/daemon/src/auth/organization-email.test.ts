@@ -135,6 +135,7 @@ async function outbox() {
 			last_error: string | null;
 			body_text: string | null;
 			ref_id: string;
+			recipient: string;
 		}[]
 	>(statement("SELECT * FROM email_outbox ORDER BY created_at", [], "all"));
 }
@@ -543,7 +544,7 @@ describe("password reset by email", () => {
 		await call("/api/auth/password-reset/request", "POST", { email: address }, "");
 		await settleResetRequests();
 		for (let waited = 0; waited < 100; waited++) {
-			const [row] = (await outbox()).filter((entry) => entry.kind === "password_reset");
+			const [row] = (await outbox()).filter((entry) => entry.kind === "password_reset" && entry.recipient === address);
 			if (row?.attempts === 1 && row.status === "queued" && row.last_error) return row;
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
@@ -632,8 +633,90 @@ describe("password reset by email", () => {
 		await member("kai", "kai@acme.test");
 		const queued = await queuedReset("kai@acme.test");
 		await configure(server(), { passwordReset: false, password: undefined });
-		expect(await retryNow()).toMatchObject({ sent: 0, expired: 1 });
-		expect((await outbox()).find((row) => row.id === queued.id)).toMatchObject({ status: "failed", body_text: null });
+		expect((await outbox()).find((row) => row.id === queued.id)).toMatchObject({
+			status: "cancelled",
+			body_text: null,
+		});
+		expect(await retryNow()).toMatchObject({ sent: 0 });
+		expect(server().received.length).toBe(0);
+	});
+
+	async function mailedToken(address: string, count: number): Promise<string> {
+		await call("/api/auth/password-reset/request", "POST", { email: address }, "");
+		const email = (await server().waitFor(count))[count - 1];
+		expect(email?.to).toEqual([address]);
+		return (
+			linkFrom(email?.text ?? "", "reset")
+				.split("/")
+				.pop() ?? ""
+		);
+	}
+	async function redeem(token: string) {
+		return (await call("/api/auth/password-reset/complete", "POST", { token, password: "attacker chosen pw" }, ""))
+			.status;
+	}
+
+	const accountChanges: readonly (readonly [string, (userId: string) => Promise<void>])[] = [
+		[
+			"an address change",
+			async (userId) => {
+				expect((await call(`/api/org/users/${userId}`, "PATCH", { email: "moved@acme.test" })).status).toBe(200);
+			},
+		],
+		[
+			"deactivation, even after reactivation",
+			async (userId) => {
+				expect(
+					(await call(`/api/org/users/${userId}/deactivate`, "POST", { mode: "keep", dryRun: false })).status,
+				).toBe(202);
+				expect((await call(`/api/org/users/${userId}/reactivate`, "POST", {})).status).toBe(200);
+			},
+		],
+		[
+			"switching reset off and on again",
+			async () => {
+				await configure(server(), { passwordReset: false, password: undefined });
+				await configure(server(), { passwordReset: true, password: undefined });
+			},
+		],
+		[
+			"turning email off and on again",
+			async () => {
+				expect((await call("/api/org/email", "DELETE")).status).toBe(200);
+				await configure(server());
+			},
+		],
+	];
+	for (const [change, apply] of accountChanges)
+		test(`${change} voids an emailed reset link for good`, async () => {
+			await resetReady();
+			const dave = await member("dave", "dave@acme.test");
+			const token = await mailedToken("dave@acme.test", 1);
+			await apply(dave.userId);
+			expect(await redeem(token)).toBe(400);
+			const open = await organizationQuery<{ n: number }>(
+				statement("SELECT count(*) AS n FROM password_reset_tokens WHERE used_at IS NULL", [], "get"),
+			);
+			expect(open.n).toBe(0);
+		});
+
+	test("voiding a link cancels its queued email in the same change", async () => {
+		await resetReady();
+		const hana = await member("hana", "hana@acme.test");
+		const queued = await queuedReset("hana@acme.test");
+		expect((await call(`/api/org/users/${hana.userId}`, "PATCH", { email: "hana-new@acme.test" })).status).toBe(200);
+		expect((await outbox()).find((row) => row.id === queued.id)).toMatchObject({ status: "cancelled" });
+		const ian = await member("ian", "ian@acme.test");
+		const second = await queuedReset("ian@acme.test");
+		expect(
+			(await call(`/api/org/users/${ian.userId}/deactivate`, "POST", { mode: "keep", dryRun: false })).status,
+		).toBe(202);
+		expect((await outbox()).find((row) => row.id === second.id)).toMatchObject({ status: "cancelled" });
+		await member("jill", "jill@acme.test");
+		const third = await queuedReset("jill@acme.test");
+		await configure(server(), { passwordReset: false, password: undefined });
+		expect((await outbox()).find((row) => row.id === third.id)).toMatchObject({ status: "cancelled" });
+		expect(await retryNow()).toMatchObject({ sent: 0 });
 		expect(server().received.length).toBe(0);
 	});
 
