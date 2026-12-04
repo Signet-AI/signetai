@@ -856,6 +856,52 @@ describe("password reset by email", () => {
 		expect((await request()).status).toBe(202);
 	});
 
+	test("clearing or changing the public URL in settings voids reset links and cancels waiting mail at once", async () => {
+		await resetReady();
+		await member("bob", "bob@acme.test");
+		const live = async () =>
+			(
+				await organizationQuery<{ n: number }>(
+					statement("SELECT count(*) AS n FROM password_reset_tokens WHERE used_at IS NULL", [], "get"),
+				)
+			).n;
+		const mailed = async (count: number) =>
+			linkFrom((await server().waitFor(count))[count - 1]?.text ?? "", "reset")
+				.split("/")
+				.pop() ?? "";
+		const complete = async (token: string) =>
+			(await call("/api/auth/password-reset/complete", "POST", { token, password: "brand new password" }, "")).status;
+		expect((await call("/api/auth/password-reset/request", "POST", { email: "bob@acme.test" }, "")).status).toBe(202);
+		const first = await mailed(1);
+		expect(await live()).toBe(1);
+		expect((await call("/api/org/settings", "PATCH", { publicUrl: null })).status).toBe(200);
+		expect(await live()).toBe(0);
+		expect((await call("/api/org/settings", "PATCH", { publicUrl: "https://signet.acme.test" })).status).toBe(200);
+		expect(await complete(first)).toBe(400);
+
+		expect((await call("/api/auth/password-reset/request", "POST", { email: "bob@acme.test" }, "")).status).toBe(202);
+		const second = await mailed(2);
+		expect(second.length).toBe(43);
+		expect((await call("/api/org/settings", "PATCH", { publicUrl: "https://signet.acme.test/" })).status).toBe(200);
+		expect(await live()).toBe(1);
+		expect((await call("/api/org/settings", "PATCH", { publicUrl: "https://other.acme.test" })).status).toBe(200);
+		expect(await live()).toBe(0);
+		expect(await complete(second)).toBe(400);
+
+		await stopEmailRuntime();
+		server().failNext(1, 451);
+		const invited = await (
+			await call("/api/org/invites", "POST", { role: "member", groupIds: [], email: "gina@acme.test" })
+		).json();
+		expect(await drain()).toMatchObject({ retried: 1 });
+		expect((await outbox()).find((row) => row.ref_id === invited.inviteId)).toMatchObject({ status: "queued" });
+		expect((await call("/api/org/settings", "PATCH", { publicUrl: null })).status).toBe(200);
+		expect((await outbox()).find((row) => row.ref_id === invited.inviteId)).toMatchObject({
+			status: "cancelled",
+			last_error: NO_PUBLIC_URL_MAIL,
+		});
+	}, 30_000);
+
 	test("emails a single-use link that revokes every session of that person", async () => {
 		await resetReady();
 		const bob = await member("bob", "bob@acme.test");

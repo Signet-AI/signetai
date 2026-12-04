@@ -249,32 +249,59 @@ export async function verifyUserPassword(password: string, hash: string | null):
 	if (key.length !== 32 || salt.length < 8) return false;
 	return timingSafeEqual(key, await passwordDigest(password, salt, iterations));
 }
+export interface OwnerSql {
+	readonly sql: string;
+	readonly args: readonly (string | null)[];
+}
+export interface MailVoidScope {
+	readonly when?: OwnerSql;
+}
 export function voidPasswordResetSql(
 	userId: string | null,
 	reason: string,
 	now: string,
-): readonly { readonly sql: string; readonly args: readonly (string | null)[] }[] {
+	scope: MailVoidScope = {},
+): readonly OwnerSql[] {
+	const when = scope.when ?? { sql: "1=1", args: [] };
 	return [
 		{
-			sql: "UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE kind='password_reset' AND status='queued' AND (? IS NULL OR ref_id IN (SELECT id FROM password_reset_tokens WHERE user_id=?))",
-			args: [reason, now, userId, userId],
+			sql: `UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE kind='password_reset' AND status='queued' AND (? IS NULL OR ref_id IN (SELECT id FROM password_reset_tokens WHERE user_id=?)) AND ${when.sql}`,
+			args: [reason, now, userId, userId, ...when.args],
 		},
 		{
-			sql: "UPDATE password_reset_tokens SET used_at=? WHERE used_at IS NULL AND (? IS NULL OR user_id=?)",
-			args: [now, userId, userId],
+			sql: `UPDATE password_reset_tokens SET used_at=? WHERE used_at IS NULL AND (? IS NULL OR user_id=?) AND ${when.sql}`,
+			args: [now, userId, userId, ...when.args],
 		},
 	];
 }
 export const NO_PUBLIC_URL_MAIL = "Not sent: set a public URL (Settings > Devices > Remote access)";
-export function unsendableMailStatement(reason: string, now: string): DbOwnerStatement {
-	return statement(
-		"UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE status='queued' RETURNING id",
-		[reason, now],
-		"all",
-	);
+const PUBLIC_URL_CHANGED_MAIL = "The public URL changed before this email was sent";
+function unsendableMailSql(reason: string, now: string): OwnerSql {
+	return {
+		sql: "UPDATE email_outbox SET status='cancelled',body_text=NULL,body_html=NULL,last_error=?,updated_at=? WHERE status='queued'",
+		args: [reason, now],
+	};
 }
-export function voidPasswordResetStatements(userId: string | null, reason: string, now: string): DbOwnerStatement[] {
-	return voidPasswordResetSql(userId, reason, now).map((entry) => statement(entry.sql, [...entry.args]));
+export function unsendableMailStatement(reason: string, now: string): DbOwnerStatement {
+	const entry = unsendableMailSql(reason, now);
+	return statement(`${entry.sql} RETURNING id`, [...entry.args], "all");
+}
+export function voidPasswordResetStatements(
+	userId: string | null,
+	reason: string,
+	now: string,
+	scope: MailVoidScope = {},
+): DbOwnerStatement[] {
+	return voidPasswordResetSql(userId, reason, now, scope).map((entry) => statement(entry.sql, [...entry.args]));
+}
+export function publicUrlChangeSql(next: string | null, now: string): readonly OwnerSql[] {
+	return [
+		...(next === null ? [unsendableMailSql(NO_PUBLIC_URL_MAIL, now)] : []),
+		...voidPasswordResetSql(null, next === null ? NO_PUBLIC_URL_MAIL : PUBLIC_URL_CHANGED_MAIL, now, {
+			when: { sql: "(? IS NULL OR (SELECT public_url FROM organization WHERE id=1) IS NOT ?)", args: [next, next] },
+		}),
+		{ sql: "UPDATE organization SET public_url=?,updated_at=? WHERE id=1", args: [next, now] },
+	];
 }
 export function personalAgentStatements(userId: string, agentId: string, name: string): readonly DbOwnerStatement[] {
 	const now = new Date().toISOString();
@@ -560,13 +587,7 @@ export async function prepareOrganizationBootstrap(raw: unknown) {
 export async function setOrganizationPublicUrl(p: Principal | null, origin: string | null): Promise<void> {
 	const now = new Date().toISOString();
 	await organizationWrite([
-		statement("UPDATE organization SET public_url=?,updated_at=? WHERE id=1", [origin, now]),
-		...(origin
-			? []
-			: [
-					unsendableMailStatement(NO_PUBLIC_URL_MAIL, now),
-					...voidPasswordResetStatements(null, NO_PUBLIC_URL_MAIL, now),
-				]),
+		...publicUrlChangeSql(origin, now).map((entry) => statement(entry.sql, [...entry.args])),
 		auditStatement(p, origin ? "organization.public_url_set" : "organization.public_url_cleared", "organization", "1", {
 			publicUrl: origin,
 		}),

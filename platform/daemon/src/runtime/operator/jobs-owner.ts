@@ -1,5 +1,10 @@
 import { settingsSchema, settingsColumns } from "../../auth/organization-settings-contract";
-import { visibleAgentSql, voidPasswordResetSql, type OrganizationRow } from "../../auth/organization-store";
+import {
+	publicUrlChangeSql,
+	visibleAgentSql,
+	voidPasswordResetSql,
+	type OrganizationRow,
+} from "../../auth/organization-store";
 import { removeAgentInTx } from "../../agents/identity/removal";
 import { purgeAuthoredMemoryBatchInTx } from "../../auth/organization-purge";
 import { canActAs, type AgentRecord } from "../../auth/agent-access";
@@ -745,7 +750,7 @@ function operation(db: WriteDb, request: OperatorRequest): unknown {
 			deny("org_policy");
 		for (const [key, column] of Object.entries(settingsColumns)) {
 			const value: unknown = Reflect.get(data, key);
-			if (value === undefined) continue;
+			if (value === undefined || key === "publicUrl") continue;
 			const normalized =
 				key === "oidc"
 					? value === null
@@ -761,6 +766,9 @@ function operation(db: WriteDb, request: OperatorRequest): unknown {
 				new Date().toISOString(),
 			);
 		}
+		if (data.publicUrl !== undefined)
+			for (const entry of publicUrlChangeSql(data.publicUrl, new Date().toISOString()))
+				db.prepare(entry.sql).run(...entry.args);
 		if (data.passwordLogin === false || data.requireSso === true)
 			for (const entry of voidPasswordResetSql(
 				null,
