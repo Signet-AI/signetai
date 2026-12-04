@@ -10,7 +10,6 @@ import {
 	rm as rmNative,
 	stat,
 	lstat,
-	realpath,
 	type FileHandle,
 } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
@@ -107,18 +106,22 @@ async function protect(path: string, directory: boolean): Promise<void> {
 	}
 	await windowsAcl(path, directory, true);
 }
+async function trustedSystemLink(path: string): Promise<boolean> {
+	if (process.platform === "win32") return false;
+	const link = await lstat(path);
+	const parent = await stat(dirname(path));
+	return link.uid === 0 && parent.uid === 0 && (parent.mode & 0o022) === 0;
+}
 async function rejectDirectoryLinks(path: string): Promise<void> {
 	let current = resolve(path);
 	for (;;) {
 		try {
-			if (process.platform === "win32") {
-				if ((await lstat(current)).isSymbolicLink())
-					throw new PrivateFileError("Private state directories cannot be links");
-			} else {
-				if ((await realpath(current)) !== current)
-					throw new PrivateFileError("Private state directories cannot contain links");
-				return;
-			}
+			if ((await lstat(current)).isSymbolicLink() && !(await trustedSystemLink(current)))
+				throw new PrivateFileError(
+					process.platform === "win32"
+						? "Private state directories cannot be links"
+						: "Private state directories cannot contain links",
+				);
 		} catch (error) {
 			if (!isMissing(error)) throw error;
 		}
@@ -127,6 +130,7 @@ async function rejectDirectoryLinks(path: string): Promise<void> {
 		current = parent;
 	}
 }
+
 export async function privateDirectory(path: string): Promise<void> {
 	await rejectDirectoryLinks(path);
 	if (process.platform === "win32") {
