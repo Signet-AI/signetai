@@ -52,4 +52,6 @@ Messages go through the `email_outbox` table, owned by the daemon's organization
 
 Password reset requests do all lookups in a bounded background queue after the response is chosen, so the response and its latency never depend on whether the address belongs to an account (A14). Reset links use the configured public URL, or the daemon's loopback address, never a request header, so a forged `Host` can't redirect a link.
 
+Revert to local mode keeps `email_settings` and the SMTP secret it names. Revert removes only what the conversion created, and local mode sends no email, so a later conversion finds email already set up; an administrator who wants them gone turns email off before reverting, which retires the secret.
+
 Owner: `platform/daemon/src/auth/organization-email.ts` (settings, outbox, reset) and `platform/daemon/src/auth/smtp.ts` (transport and presets).
