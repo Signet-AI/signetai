@@ -68,12 +68,14 @@ export function UsernameInput({
 	id,
 	value,
 	validate = true,
+	conflict = null,
 	onBlur,
 	...props
 }: Omit<ComponentProps<"input">, "value"> & {
 	readonly id: string;
 	readonly value: string;
 	readonly validate?: boolean;
+	readonly conflict?: string | null;
 }) {
 	const [touched, setTouched] = useState(false);
 	const input = useRef<HTMLInputElement>(null);
@@ -84,8 +86,9 @@ export function UsernameInput({
 		form.addEventListener("submit", reveal);
 		return () => form.removeEventListener("submit", reveal);
 	}, []);
-	const problem = validate ? usernameProblem(value.trim()) : null;
-	const visible = Boolean(problem && touched);
+	const format = validate ? usernameProblem(value.trim()) : null;
+	const problem = format && touched ? format : conflict;
+	const visible = Boolean(problem);
 	return (
 		<AuthInput
 			ref={input}

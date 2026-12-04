@@ -341,6 +341,7 @@ export function InvitationPage({ providers = [] }: { readonly providers?: readon
 		return value;
 	});
 	const [username, setUsername] = useState("");
+	const [usernameTaken, setUsernameTaken] = useState<string | null>(null);
 	const [displayName, setDisplayName] = useState("");
 	const [password, setPassword] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -373,6 +374,7 @@ export function InvitationPage({ providers = [] }: { readonly providers?: readon
 	const accept = async (withSso: boolean) => {
 		setBusy(true);
 		setError(null);
+		setUsernameTaken(null);
 		const response = await getJSONResult<{ ssoStartPath?: string }>("/api/auth/invites/accept", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
@@ -380,7 +382,8 @@ export function InvitationPage({ providers = [] }: { readonly providers?: readon
 		});
 		if (response.error) {
 			setBusy(false);
-			setError(response.error);
+			if (response.reason === "username_taken") setUsernameTaken(response.error);
+			else setError(response.error);
 			return;
 		}
 		if (response.data?.ssoStartPath) {
@@ -451,7 +454,11 @@ export function InvitationPage({ providers = [] }: { readonly providers?: readon
 							id="auth-username"
 							name="username"
 							value={username}
-							onChange={(event) => setUsername(event.target.value)}
+							conflict={usernameTaken}
+							onChange={(event) => {
+								setUsername(event.target.value);
+								setUsernameTaken(null);
+							}}
 							required
 						/>
 						<DisplayNameInput

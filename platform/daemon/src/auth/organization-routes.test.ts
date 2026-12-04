@@ -895,6 +895,37 @@ describe("organization HTTP flows", () => {
 			);
 		expect((await accept("Bea Smith")).status).toBe(400);
 		expect((await accept("bea.smith")).status).toBe(200);
+		const invitation = async () =>
+			new URL(
+				(await (await call("/api/org/invites", "POST", { role: "member", groupIds: [] })).json()).inviteUrl,
+			).pathname
+				.split("/")
+				.pop();
+		const second = await invitation();
+		const join = (inviteToken: string | undefined, username: string) =>
+			call(
+				"/api/auth/invites/accept",
+				"POST",
+				{ token: inviteToken, username, displayName: "Bea Jones", password: "twelve-chars" },
+				"",
+			);
+		for (const username of ["bea.smith", "admin"]) {
+			const taken = await join(second, username);
+			expect(taken.status, username).toBe(409);
+			expect(await taken.json()).toEqual({
+				error: "That username is taken. Choose another.",
+				reason: "username_taken",
+			});
+		}
+		expect((await join(second, "bea.jones")).status).toBe(200);
+		const racing = await Promise.all([join(await invitation(), "cy"), join(await invitation(), "cy")]);
+		expect(racing.map((response) => response.status).sort()).toEqual([200, 409]);
+		expect(await organizationQuery(statement("SELECT username FROM users ORDER BY username", [], "all"))).toEqual([
+			{ username: "admin" },
+			{ username: "bea.jones" },
+			{ username: "bea.smith" },
+			{ username: "cy" },
+		]);
 		expect(
 			(await call("/api/auth/login", "POST", { username: "Bea.Smith", password: "twelve-chars" }, "")).status,
 		).toBe(200);

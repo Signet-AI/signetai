@@ -832,7 +832,11 @@ export async function acceptInvite(input: unknown) {
 			auditStatement(null, "invite.accepted", "invite", invite.id, { userId }),
 		],
 		404,
-	);
+	).catch((error: unknown) => {
+		if (error instanceof Error && error.message.startsWith("UNIQUE constraint failed: users.username"))
+			throw new IdentityError(409, "username_taken", "That username is taken. Choose another.");
+		throw error;
+	});
 	const user = await readUser(userId);
 	if (!user) throw new Error("Invite user missing after commit");
 	const { statements: _statements, ...result } = session;

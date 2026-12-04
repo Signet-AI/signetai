@@ -105,6 +105,7 @@ export interface ApiReadResult<T> {
 	readonly error: string | null;
 	readonly details?: unknown;
 	readonly status?: number;
+	readonly reason?: string;
 }
 
 function describeForbidden(reason: string): string {
@@ -145,7 +146,11 @@ export async function getJSONResult<T>(path: string, init?: RequestInit): Promis
 							: "Too many requests. Try again shortly."
 						: reason;
 			const details = typeof body === "object" && body !== null && "details" in body ? body.details : undefined;
-			return { data: null, error, details, status: res.status };
+			const code =
+				typeof body === "object" && body !== null && "reason" in body && typeof body.reason === "string"
+					? body.reason
+					: undefined;
+			return { data: null, error, details, status: res.status, ...(code ? { reason: code } : {}) };
 		}
 		return { data: body as T, error: null };
 	} catch {
