@@ -24,6 +24,8 @@ import { up as dreamingPartitionMigration } from "../../../../core/src/migration
 import type { ClassificationActor } from "./classifications";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
 
+const CLASSIFICATION_CRASH_CHILD = `import{Database}from'bun:sqlite';const e=process.env;const{bindVectorAdmissionWriters}=await import(e.CRASH_CORE);const{executeClassification}=await import(e.CRASH_OWNER);const statement=e.CRASH_STATEMENT;const raw=new Database(e.CRASH_DB);raw.loadExtension(e.CRASH_EXTENSION);raw.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(raw);const db={exec:s=>raw.exec(s),prepare:s=>{const q=raw.prepare(s);return{run:(...a)=>{if(statement&&s.startsWith(statement))process.kill(process.pid,'SIGKILL');return q.run(...a)},get:(...a)=>q.get(...a),all:(...a)=>q.all(...a)}}};executeClassification(db,{op:'execute',jobId:e.CRASH_JOB});if(statement)throw Error('crash_boundary_not_reached');process.kill(process.pid,'SIGKILL');`;
+
 const compliance: ClassificationActor = {
 	userId: "carol",
 	groupIds: [],
@@ -642,8 +644,19 @@ describe("classification cancellation durability", () => {
 			return db;
 		};
 		const crash = async (jobId: string, statement = "") => {
-			const source = `import{Database}from'bun:sqlite';import{bindVectorAdmissionWriters}from${JSON.stringify(import.meta.resolve("@signet/core"))};import{executeClassification}from${JSON.stringify(import.meta.resolve("./owner"))};const raw=new Database(${JSON.stringify(path)});raw.loadExtension(${JSON.stringify(extension)});raw.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(raw);const db={exec:s=>raw.exec(s),prepare:s=>{const q=raw.prepare(s);return{run:(...a)=>{if(${JSON.stringify(statement)}&&s.startsWith(${JSON.stringify(statement)}))process.kill(process.pid,'SIGKILL');return q.run(...a)},get:(...a)=>q.get(...a),all:(...a)=>q.all(...a)}}};executeClassification(db,{op:'execute',jobId:${JSON.stringify(jobId)}});if(${JSON.stringify(statement)})throw Error('crash_boundary_not_reached');process.kill(process.pid,'SIGKILL');`;
-			const child = Bun.spawn([process.execPath, "-e", source], { stdout: "pipe", stderr: "pipe" });
+			const child = Bun.spawn([process.execPath, "-e", CLASSIFICATION_CRASH_CHILD], {
+				env: {
+					...process.env,
+					CRASH_CORE: import.meta.resolve("@signet/core"),
+					CRASH_OWNER: import.meta.resolve("./owner"),
+					CRASH_DB: path,
+					CRASH_EXTENSION: extension,
+					CRASH_JOB: jobId,
+					CRASH_STATEMENT: statement,
+				},
+				stdout: "pipe",
+				stderr: "pipe",
+			});
 			await child.exited;
 			expect({ signal: child.signalCode, error: await new Response(child.stderr).text() }).toEqual({
 				signal: "SIGKILL",
