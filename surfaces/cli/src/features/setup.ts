@@ -295,6 +295,39 @@ function hasInteractiveSetupConfiguration(options: SetupWizardOptions): boolean 
 	);
 }
 
+const EXISTING_INSTALL_OPTIONS: ReadonlySet<string> = new Set<keyof SetupWizardOptions>([
+	"path",
+	"nonInteractive",
+	"deploymentType",
+	"harness",
+	"identityMode",
+	"skipGit",
+	"openDashboard",
+	"allowUnprotectedWorkspace",
+	"createLocalBackup",
+	"disableSignetSecrets",
+	"withGraphiq",
+	"disableGraphiq",
+	"enableDreaming",
+]);
+
+function providedOptions(options: SetupWizardOptions): string[] {
+	return Object.entries(options)
+		.filter(([, value]) => value !== undefined && value !== false && (!Array.isArray(value) || value.length > 0))
+		.map(([key]) => key);
+}
+
+function refuseFreshInstallOptions(options: SetupWizardOptions): void {
+	const flags = providedOptions(options)
+		.filter((key) => !EXISTING_INSTALL_OPTIONS.has(key))
+		.map((key) => `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`);
+	if (flags.length === 0) return;
+	failSetupValidation(
+		`These flags are not supported on an existing installation: ${flags.join(", ")}.`,
+		"Nothing was changed. Run signet setup to change the agent name or providers in the dashboard, or set daemon.url in agent.yaml to use a remote daemon.",
+	);
+}
+
 export async function setupWizard(options: SetupWizardOptions, deps: SetupDeps): Promise<void> {
 	if (options.nonInteractive || options.schema || options.file || options.json || options.dryRun) {
 		await applySetupOptions(options, deps);
@@ -311,17 +344,10 @@ export async function setupWizard(options: SetupWizardOptions, deps: SetupDeps):
 	refuseIncompleteV2Workspace(basePath);
 	const hasExistingState = hasExistingInteractiveSetupState(existing);
 	if (hasExistingState) {
-		const changes = Object.entries(options).filter(
-			([key, value]) =>
-				key !== "path" &&
-				key !== "openDashboard" &&
-				value !== undefined &&
-				value !== false &&
-				(!Array.isArray(value) || value.length > 0),
-		);
+		const changes = providedOptions(options).filter((key) => key !== "path" && key !== "openDashboard");
 		if (changes.length)
 			throw new Error(
-				"Use --non-interactive to apply configuration flags to an existing workspace, or run signet setup to open its settings.",
+				"Use --non-interactive to apply supported flags to an existing workspace, or run signet setup to open its settings.",
 			);
 	}
 	console.log(deps.signetBanner());
@@ -416,7 +442,7 @@ async function applySetupOptions(options: SetupWizardOptions, deps: SetupDeps): 
 		if (hasExistingAgentState(existing)) {
 			failSetupValidation(
 				`An existing Signet installation was found at ${basePath}.`,
-				"--file/--json performs a fresh setup. To reconfigure an existing install, run the interactive wizard or use --non-interactive with flags.",
+				"--file/--json performs a fresh setup. To reconfigure an existing install, run the interactive wizard or use --non-interactive with supported flags.",
 			);
 		}
 		const context = await buildHeadlessApplyContext(options, basePath, plan, deps, existing.agentsDir);
@@ -545,6 +571,7 @@ async function applySetupOptions(options: SetupWizardOptions, deps: SetupDeps): 
 	}
 
 	if (existing.agentsDir && existing.memoryDb) {
+		refuseFreshInstallOptions(options);
 		console.log(chalk.green("  ✓ Existing Signet installation detected"));
 		console.log(chalk.dim(`    ${basePath}`));
 		console.log();
