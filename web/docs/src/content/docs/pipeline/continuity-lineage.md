@@ -66,7 +66,7 @@ The session-end, recovery, and TTL paths mark a transcript row complete directly
 
 ### Transcripts sent with remember
 
-`POST /api/memory/remember` accepts an optional `transcript` field. On a remember that saves a new memory, a nonempty `transcript` with a `sourceId` (the session key) is written to `session_transcripts` inside the same transaction as the memory. When the request is restricted to one project and the session's existing transcript belongs to another project, the whole transaction rolls back. The transcript is not written when the remember deduplicates to an existing memory, when oversized content is split into chunks, or when transcript admission skips the session (for example, after its transcript was deleted).
+`POST /api/memory/remember` accepts an optional `transcript` field. On a remember that saves a new memory, a nonempty `transcript` with a `sourceId` (the session key) is written to `session_transcripts` inside the same transaction as the memory, replacing any content already stored for that session, so send the complete transcript each time. When the request is restricted to one project and the session's existing transcript belongs to another project, the whole transaction rolls back and the route returns `409` with `this session's transcript belongs to another project`. The transcript is not written when the remember deduplicates to an existing memory, when oversized content is split into chunks, or when transcript admission skips the session (for example, after its transcript was deleted).
 
 ### Recall does not attach transcripts
 
