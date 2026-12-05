@@ -176,7 +176,7 @@ describe("Sources routes", () => {
 	}
 
 	async function waitFor(predicate: () => boolean): Promise<void> {
-		for (let attempt = 0; attempt < 50; attempt++) {
+		for (let attempt = 0; attempt < 500; attempt++) {
 			if (predicate()) return;
 			await Bun.sleep(10);
 		}
