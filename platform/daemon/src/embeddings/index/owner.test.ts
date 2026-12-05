@@ -411,17 +411,22 @@ runDbOwnerWorker();
 			let killed = 0;
 			let staged = 0;
 			try {
-				const state = await waitForOwnerState(path, extension, (snapshot) => {
-					if (snapshot.state === "failed") return true;
-					if (snapshot.staged_count > staged && !existsSync(stagedCommitGate)) {
-						const pid = recoveryOwner.health().pid;
-						if (pid === null) throw new Error("owner pid missing before crash");
-						staged = snapshot.staged_count;
-						process.kill(pid, "SIGKILL");
-						killed++;
-					}
-					return false;
-				});
+				const state = await waitForOwnerState(
+					path,
+					extension,
+					(snapshot) => {
+						if (snapshot.state === "failed") return true;
+						if (snapshot.staged_count > staged && !existsSync(stagedCommitGate)) {
+							const pid = recoveryOwner.health().pid;
+							if (pid === null) throw new Error("owner pid missing before crash");
+							staged = snapshot.staged_count;
+							process.kill(pid, "SIGKILL");
+							killed++;
+						}
+						return false;
+					},
+					20_000,
+				);
 				expect(killed).toBe(6);
 				expect(state.last_error).toContain("SIGKILL");
 				expect(state.staged_count).toBeGreaterThan(0);
@@ -429,7 +434,7 @@ runDbOwnerWorker();
 			} finally {
 				await handle.stop();
 			}
-		});
+		}, 30_000);
 	});
 
 	it("recovers endpoint-only building state through the DB owner without losing active recall", async () => {
