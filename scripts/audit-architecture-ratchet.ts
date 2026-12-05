@@ -20,7 +20,6 @@ const EXCLUDED = new Set([
 	"node_modules",
 	"dist",
 ]);
-const EXCLUDED_PATHS = new Set(["libs/sdk/src/generated/client.ts"]);
 const CATEGORIES = ["raw-sql", "swallowed-error", "unchecked-cast"] as const;
 type Category = (typeof CATEGORIES)[number];
 type Counts = Record<Category, number>;
@@ -53,7 +52,6 @@ function production(path: string): boolean {
 		/^(?:platform|surfaces|libs|integrations)\//.test(path) &&
 		/\.tsx?$/.test(path) &&
 		!/\.(?:test|bench|spec|d)\.tsx?$/.test(path) &&
-		!EXCLUDED_PATHS.has(path) &&
 		!path.split("/").some((part) => EXCLUDED.has(part))
 	);
 }
@@ -387,12 +385,12 @@ function main(): void {
 					group.length > 1
 						? ` [${group.map((member) => `${member.path}=${member.head.counts[category]}`).join(", ")}]`
 						: "";
-				failures.push(`${single?.path ?? source}\t${category}\t${previous[category]} -> ${head}${detail}${members}`);
+				failures.push(`${single?.path ?? source}	${category}	${previous[category]} -> ${head}${detail}${members}`);
 			}
 		}
 	}
 	if (failures.length) {
-		console.error(`Architecture ratchet failed against ${base}:\nfile\tcategory\tbase -> head\n${failures.join("\n")}`);
+		console.error(`Architecture ratchet failed against ${base}:\nfile	category	base -> head\n${failures.join("\n")}`);
 		process.exitCode = 1;
 		return;
 	}

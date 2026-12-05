@@ -5,6 +5,10 @@ import {
 	recreateMemoriesFts,
 	activeVectorProjectionTable,
 } from "@signet/core";
+import { readMemoriesFtsCanonicalRowCount, inheritEmbeddingCompartment } from "@signet/core";
+import type { ReadScope } from "../../recall/scope/read-scope";
+import { readableJobPredicate } from "../../telemetry/diagnostics/queue";
+import { type QuarantinedCaptureFilter, requeueQuarantinedCapturesInTx } from "../../transcripts/capture/owner";
 import { normalizeAndHashContent } from "../../recall/text/content-normalization";
 import type { IntegrityCheckStatus } from "../integrity/integrity";
 import type { DbAccessor, ReadDb, SyncDbCallSiteToken, WriteDb } from "../owner/accessor";
@@ -12,6 +16,7 @@ import { toFtsSchemaQueryDb } from "../owner/accessor";
 import { isDbOwnerMaintenanceClosing, type DbOwnerMaintenance, withRegisteredDbOwnerMaintenance } from "./maintenance";
 import {
 	countChanges,
+	evidenceCompartmentInTx,
 	readLiveVecDimensions,
 	syncVecDeleteBySourceExceptHash,
 	syncVecInsert,
@@ -75,9 +80,10 @@ export interface RepairResult {
 	readonly details?: Readonly<Record<string, unknown>>;
 }
 export interface JobFilterOptions {
+	readonly readScope?: ReadScope;
 	readonly dryRun?: boolean;
 	readonly ids?: readonly string[];
-	readonly tables?: readonly ("memory" | "summary")[];
+	readonly tables?: readonly ("memory" | "summary" | "capture")[];
 	readonly olderThanMs?: number;
 	readonly errorPattern?: string;
 	readonly retentionMs?: number;
@@ -178,6 +184,7 @@ export function checkRepairGate(
 function writeRepairAudit(db: WriteDb, action: string, ctx: RepairContext, affected: number, message: string): void {
 	insertHistoryEvent(db, {
 		memoryId: "system",
+		workspaceAudit: true,
 		event: "none",
 		oldContent: null,
 		newContent: null,
@@ -218,7 +225,7 @@ const RETIRED_SUMMARY_REPAIR_MESSAGE =
 
 function rejectRetiredSummaryRepair(
 	action: string,
-	options: { readonly tables?: readonly ("memory" | "summary")[] },
+	options: { readonly tables?: readonly ("memory" | "summary" | "capture")[] },
 ): RepairResult | null {
 	if (!options.tables?.includes("summary")) return null;
 	return { action, success: false, affected: 0, message: RETIRED_SUMMARY_REPAIR_MESSAGE };
@@ -233,7 +240,6 @@ export async function requeueDeadJobs(
 	const action = "requeueDeadJobs";
 	const options: JobFilterOptions =
 		typeof maxBatchOrOptions === "number" ? { maxBatch: maxBatchOrOptions } : maxBatchOrOptions;
-	const maxBatch = options.maxBatch ?? DEFAULT_REQUEUE_BATCH;
 	const dryRun = options.dryRun === true;
 	const retired = rejectRetiredSummaryRepair(action, options);
 	if (retired) return retired;
@@ -245,36 +251,12 @@ export async function requeueDeadJobs(
 
 	const result = await withRepairWriteTx(
 		accessor,
-		(db) => {
-			const wantsMemory = !options.tables || options.tables.includes("memory");
-			const selected = wantsMemory
-				? buildDeadRequeueSql(db, "memory_jobs", maxBatch, options)
-				: { sql: "", params: [], ids: [], totalMatching: 0 };
-			const ids = selected.ids;
-			if (dryRun) {
-				return {
-					affected: 0,
-					preview: ids.map((row) => row.id).slice(0, PREVIEW_CAP),
-					totalMatching: selected.totalMatching,
-				};
-			}
-			if (ids.length === 0)
-				return { affected: 0, preview: [] as readonly string[], totalMatching: selected.totalMatching };
-			const placeholders = ids.map(() => "?").join(", ");
-			const now = new Date().toISOString();
-			const changed = db
-				.prepare(
-					`UPDATE memory_jobs SET status = 'pending', attempts = 0, updated_at = ? WHERE id IN (${placeholders})`,
-				)
-				.run(now, ...ids.map((row) => row.id));
-			const affected = countChanges(changed);
-			writeRepairAudit(db, action, ctx, affected, `requeued ${affected} dead memory job(s) to pending`);
-			return { affected, preview: [] as readonly string[], totalMatching: selected.totalMatching };
-		},
+		(db) => requeueDeadJobsInTx(db, ctx, options),
 		"db:repair.requeue-dead.write",
 	);
 
 	if (!dryRun) limiter.record(action);
+	const capturesAffected = "capturesAffected" in result ? result.capturesAffected : undefined;
 	logger.info("pipeline", "repair: requeued dead memory jobs", {
 		affected: result.affected,
 		dryRun,
@@ -287,9 +269,14 @@ export async function requeueDeadJobs(
 		action,
 		success: true,
 		affected: dryRun ? 0 : result.affected,
-		message: dryRun
-			? `dry-run: ${result.totalMatching} memory job(s) match requeue filter; preview shows ${result.preview.length}`
-			: `requeued ${result.affected} dead memory job(s) to pending`,
+		message:
+			capturesAffected === undefined
+				? dryRun
+					? `dry-run: ${result.totalMatching} memory job(s) match requeue filter; preview shows ${result.preview.length}`
+					: `requeued ${result.affected} dead memory job(s) to pending`
+				: dryRun
+					? `dry-run: ${result.totalMatching} dead memory job(s) or quarantined transcript capture(s) match requeue filter; preview shows ${result.preview.length}`
+					: `requeued ${result.affected - capturesAffected} dead memory job(s) and ${capturesAffected} quarantined transcript capture(s) to pending`,
 		preview: dryRun ? result.preview : undefined,
 		totalMatching: dryRun ? result.totalMatching : undefined,
 	};
@@ -387,7 +374,7 @@ export async function checkFtsConsistency(
 
 	const { memCount, ftsCount, ftsMissing, tokenizerDrift } = await accessor.withReadDbAsync(
 		async (db) => {
-			const memRow = db.prepare("SELECT COUNT(*) as n FROM memories").get() as { n: number };
+			const memRow = { n: readMemoriesFtsCanonicalRowCount(toFtsSchemaQueryDb(db)) };
 			let ftsN: number | null = null;
 			try {
 				ftsN = readMemoriesFtsIndexRowCount(toFtsSchemaQueryDb(db));
@@ -511,7 +498,7 @@ export async function checkFtsConsistency(
 					await withRepairWriteTx(
 						accessor,
 						(db) => {
-							db.prepare("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')").run();
+							recreateMemoriesFts(db);
 							writeRepairAudit(db, action, ctx, 1, `FTS rebuilt: ${memCount} canonical vs ${ftsCount} indexed rows`);
 						},
 						"db:repair.fts.rebuild",
@@ -608,19 +595,10 @@ export interface EmbeddingRepairStats {
 }
 
 function orphanedEmbeddingQuery(agentId?: string): { join: string; where: string; args: string[] } {
-	const agentScope =
-		agentId === undefined ? "" : " AND COALESCE(NULLIF(e.agent_id, ''), NULLIF(m.agent_id, ''), 'default') = ?";
-	const hashPeerScope =
-		agentId === undefined
-			? ""
-			: " AND COALESCE(NULLIF(m2.agent_id, ''), 'default') = COALESCE(NULLIF(e.agent_id, ''), NULLIF(m.agent_id, ''), 'default')";
 	return {
-		join: `LEFT JOIN memories m2
-			   ON e.source_type = 'memory' AND e.content_hash = m2.content_hash AND m2.is_deleted = 0${hashPeerScope}`,
-		where: `e.source_type = 'memory'
-			AND (m.id IS NULL OR m.is_deleted = 1)
-			AND m2.id IS NULL${agentScope}`,
-		args: agentId === undefined ? [] : [agentId],
+		join: "",
+		where: `e.source_type='memory' AND (m.id IS NULL OR m.is_deleted=1 OR (e.agent_id IS NOT NULL AND e.agent_id<>m.agent_id))${agentId === undefined ? "" : " AND (e.agent_id=? OR (e.agent_id IS NULL AND m.agent_id=?))"}`,
+		args: agentId === undefined ? [] : [agentId, agentId],
 	};
 }
 
@@ -795,15 +773,7 @@ async function reembedMissingMemoriesBatchWithSelector(
 			siteToken: "db:repair.missing-memory-selection.read",
 		},
 	);
-	return reembedMissingMemoriesBatchForRows(
-		accessor,
-		embeddingFn,
-		embeddingCfg,
-		unembedded,
-		agentId,
-		repairLease,
-		options,
-	);
+	return reembedMissingMemoriesBatchForRows(accessor, embeddingFn, embeddingCfg, unembedded, repairLease, options);
 }
 
 async function reembedMissingMemoriesBatchForRows(
@@ -811,7 +781,6 @@ async function reembedMissingMemoriesBatchForRows(
 	embeddingFn: ReembedEmbeddingFunction,
 	embeddingCfg: EmbeddingConfig,
 	unembedded: ReadonlyArray<UnembeddedRow>,
-	agentId?: string,
 	repairLease?: EmbeddingRepairLease,
 	options: ReembedOptions = {},
 ): Promise<ReembedBatchOutcome> {
@@ -948,109 +917,7 @@ async function reembedMissingMemoriesBatchForRows(
 
 	const writeOutcome = await withRepairWriteTx(
 		accessor,
-		(db) => {
-			if (repairLease !== undefined && !isEmbeddingRepairLeaseActive(db, repairLease)) {
-				return {
-					count: 0,
-					stale: 0,
-					crossAgentHashConflicts: 0,
-					profileChanged: false,
-					leaseLost: true,
-					successful: [],
-				};
-			}
-			if (!isActiveEmbeddingConfig(db, embeddingCfg)) {
-				return {
-					count: 0,
-					stale: 0,
-					crossAgentHashConflicts: 0,
-					profileChanged: true,
-					leaseLost: false,
-					successful: [],
-				};
-			}
-			const now = new Date().toISOString();
-			let count = 0;
-			let stale = 0;
-			let crossAgentHashConflicts = 0;
-			const successful: EmbeddingRepairKey[] = [];
-			const readCurrentMemory = db.prepare(
-				"SELECT content, content_hash, agent_id FROM memories WHERE id = ? AND is_deleted = 0",
-			);
-			const writeHash = db.prepare("UPDATE memories SET content_hash = ? WHERE id = ? AND content_hash IS NULL");
-			const checkHash = db.prepare(
-				"SELECT id FROM memories WHERE content_hash = ? AND is_deleted = 0 AND id <> ? LIMIT 1",
-			);
-			const readEmbeddingByHash = db.prepare("SELECT id, agent_id FROM embeddings WHERE content_hash = ? LIMIT 1");
-
-			for (const { memory, vector } of results) {
-				const current = readCurrentMemory.get(memory.id) as
-					| { content: string; content_hash: string | null; agent_id: string | null }
-					| null
-					| undefined;
-				if (current == null) {
-					stale++;
-					continue;
-				}
-				if (current.content !== memory.content || current.content_hash !== memory.contentHash) {
-					stale++;
-					continue;
-				}
-				if (normalizeRepairAgentId(current.agent_id) !== normalizeRepairAgentId(memory.agentId)) {
-					stale++;
-					continue;
-				}
-
-				const contentHash =
-					typeof current.content_hash === "string" && current.content_hash.trim().length > 0
-						? current.content_hash
-						: normalizeAndHashContent(current.content).contentHash;
-				const memoryAgentId = normalizeRepairAgentId(current.agent_id ?? agentId);
-				if (current.content_hash == null) {
-					const collision = checkHash.get(contentHash, memory.id) as { id: string } | undefined;
-					if (!collision) writeHash.run(contentHash, memory.id);
-				}
-				const existing = readEmbeddingByHash.get(contentHash) as { id: string; agent_id: string | null } | undefined;
-				if (existing) {
-					const existingAgentId = normalizeRepairAgentId(existing.agent_id);
-					if (existingAgentId !== memoryAgentId) {
-						crossAgentHashConflicts++;
-						continue;
-					}
-				}
-
-				const embId = crypto.randomUUID();
-				const blob = vectorToBlob(vector);
-				syncVecDeleteBySourceExceptHash(db, "memory", memory.id, contentHash);
-				db.prepare(
-					`DELETE FROM embeddings
-				 WHERE source_type = 'memory' AND source_id = ?
-				   AND content_hash <> ?`,
-				).run(memory.id, contentHash);
-				db.prepare(
-					`INSERT INTO embeddings
-					 (id, content_hash, vector, dimensions, source_type,
-					  source_id, chunk_text, created_at, agent_id)
-					 VALUES (?, ?, ?, ?, 'memory', ?, ?, ?, ?)
-					 ON CONFLICT(content_hash) DO UPDATE SET
-					   vector = excluded.vector,
-					   dimensions = excluded.dimensions,
-					   source_type = excluded.source_type,
-					   chunk_text = excluded.chunk_text,
-					   created_at = excluded.created_at`,
-				).run(embId, contentHash, blob, vector.length, memory.id, memory.content, now, memoryAgentId);
-				const actualRow = db.prepare("SELECT id FROM embeddings WHERE content_hash = ?").get(contentHash) as
-					| { id: string }
-					| undefined;
-				if (actualRow) {
-					syncVecInsert(db, actualRow.id, vector);
-					count++;
-					successful.push({ id: memory.id, contentHash });
-				}
-			}
-
-			return { count, stale, crossAgentHashConflicts, profileChanged: false, leaseLost: false, successful };
-		},
+		(db) => commitRepairEmbeddingsInTx(db, results, embeddingCfg, repairLease),
 		"db:repair.reembed-missing.write",
 	);
 
@@ -1069,6 +936,123 @@ async function reembedMissingMemoriesBatchForRows(
 		failedKeys,
 	};
 }
+export function commitRepairEmbeddingsInTx(
+	db: WriteDb,
+	results: readonly { memory: UnembeddedRow; vector: readonly number[] }[],
+	embeddingCfg: EmbeddingConfig,
+	repairLease?: EmbeddingRepairLease,
+) {
+	if (repairLease !== undefined && !isEmbeddingRepairLeaseActive(db, repairLease)) {
+		return {
+			count: 0,
+			stale: 0,
+			crossAgentHashConflicts: 0,
+			profileChanged: false,
+			leaseLost: true,
+			successful: [],
+		};
+	}
+	if (!isActiveEmbeddingConfig(db, embeddingCfg)) {
+		return {
+			count: 0,
+			stale: 0,
+			crossAgentHashConflicts: 0,
+			profileChanged: true,
+			leaseLost: false,
+			successful: [],
+		};
+	}
+	const now = new Date().toISOString();
+	let count = 0;
+	let stale = 0;
+	const crossAgentHashConflicts = 0;
+	const successful: EmbeddingRepairKey[] = [];
+	const readCurrentMemory = db.prepare(
+		"SELECT content, content_hash, agent_id FROM memories WHERE id = ? AND is_deleted = 0",
+	);
+	const writeHash = db.prepare("UPDATE memories SET content_hash = ? WHERE id = ? AND content_hash IS NULL");
+	const readEmbeddingByHash = db.prepare(
+		"SELECT id, agent_id FROM embeddings WHERE content_hash = ? AND source_type='memory' AND source_id=? AND (agent_id=? OR agent_id IS NULL) LIMIT 1",
+	);
+
+	for (const { memory, vector } of results) {
+		const current = readCurrentMemory.get(memory.id) as
+			| { content: string; content_hash: string | null; agent_id: string | null }
+			| null
+			| undefined;
+		if (current == null) {
+			stale++;
+			continue;
+		}
+		if (current.content !== memory.content || current.content_hash !== memory.contentHash) {
+			stale++;
+			continue;
+		}
+		if (
+			!current.agent_id?.trim() ||
+			normalizeRepairAgentId(current.agent_id) !== normalizeRepairAgentId(memory.agentId)
+		) {
+			stale++;
+			continue;
+		}
+
+		const contentHash =
+			typeof current.content_hash === "string" && current.content_hash.trim().length > 0
+				? current.content_hash
+				: normalizeAndHashContent(current.content).contentHash;
+		const memoryAgentId = normalizeRepairAgentId(current.agent_id);
+		if (current.content_hash == null) {
+			writeHash.run(contentHash, memory.id);
+		}
+		const existing = readEmbeddingByHash.get(contentHash, memory.id, memoryAgentId) as { id: string } | undefined;
+		if (existing) inheritEmbeddingCompartment(db, "embeddings", existing.id);
+
+		const embId = existing?.id ?? crypto.randomUUID();
+		const blob = vectorToBlob(vector);
+		syncVecDeleteBySourceExceptHash(db, "memory", memory.id, contentHash);
+		db.prepare(
+			`DELETE FROM embeddings
+				 WHERE source_type = 'memory' AND source_id = ?
+				   AND content_hash <> ?`,
+		).run(memory.id, contentHash);
+		db.prepare(
+			`INSERT INTO embeddings
+					 (id, content_hash, vector, dimensions, source_type,
+					  source_id, chunk_text, created_at, agent_id, compartment_id)
+					 VALUES (?, ?, ?, ?, 'memory', ?, ?, ?, ?, ?)
+					 ON CONFLICT(id) DO UPDATE SET
+					   vector = excluded.vector,
+					   dimensions = excluded.dimensions,
+					   source_type = excluded.source_type,
+					   chunk_text = excluded.chunk_text,
+					   created_at = excluded.created_at,
+					   compartment_id = excluded.compartment_id`,
+		).run(
+			embId,
+			contentHash,
+			blob,
+			vector.length,
+			memory.id,
+			memory.content,
+			now,
+			memoryAgentId,
+			evidenceCompartmentInTx(db, memoryAgentId, [{ kind: "memory", id: memory.id }]),
+		);
+		const actualRow = db
+			.prepare(
+				"SELECT id FROM embeddings WHERE content_hash = ? AND source_type='memory' AND source_id=? AND agent_id=?",
+			)
+			.get(contentHash, memory.id, memoryAgentId) as { id: string } | undefined;
+		if (actualRow) {
+			syncVecInsert(db, actualRow.id, vector);
+			count++;
+			successful.push({ id: memory.id, contentHash });
+		}
+	}
+
+	return { count, stale, crossAgentHashConflicts, profileChanged: false, leaseLost: false, successful };
+}
+
 export async function reembedMissingMemories(
 	accessor: DbAccessor,
 	cfg: PipelineV2Config,
@@ -1541,7 +1525,10 @@ export async function reembedModelMigration(
 							crossAgentConflict: false,
 						};
 					}
-					if (normalizeRepairAgentId(current.agent_id) !== normalizeRepairAgentId(row.agentId)) {
+					if (
+						!current.agent_id?.trim() ||
+						normalizeRepairAgentId(current.agent_id) !== normalizeRepairAgentId(row.agentId)
+					) {
 						return {
 							wrote: false,
 							profileChanged: false,
@@ -1550,25 +1537,31 @@ export async function reembedModelMigration(
 							crossAgentConflict: false,
 						};
 					}
-					const memoryAgentId = normalizeRepairAgentId(current.agent_id ?? agentId);
-					const id = crypto.randomUUID();
+					const memoryAgentId = normalizeRepairAgentId(current.agent_id);
 					const existing = db
-						.prepare("SELECT agent_id FROM embeddings WHERE content_hash = ? LIMIT 1")
-						.get(current.content_hash) as { agent_id: string | null } | null;
-					if (existing != null && normalizeRepairAgentId(existing.agent_id) !== memoryAgentId)
-						return {
-							wrote: false,
-							profileChanged: false,
-							contentChanged: false,
-							ownershipChanged: false,
-							crossAgentConflict: true,
-						};
+						.prepare(
+							"SELECT id FROM embeddings WHERE content_hash=? AND source_type='memory' AND source_id=? AND (agent_id=? OR agent_id IS NULL)",
+						)
+						.get(current.content_hash, row.id, memoryAgentId) as { id: string } | undefined;
+					if (existing) inheritEmbeddingCompartment(db, "embeddings", existing.id);
+					const id = existing?.id ?? crypto.randomUUID();
 					db.prepare(
-						`INSERT INTO embeddings (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id) VALUES (?, ?, ?, ?, 'memory', ?, ?, datetime('now'), ?) ON CONFLICT(content_hash) DO UPDATE SET vector=excluded.vector, dimensions=excluded.dimensions, source_id=excluded.source_id, chunk_text=excluded.chunk_text, created_at=excluded.created_at`,
-					).run(id, current.content_hash, vectorToBlob(vector), vector.length, row.id, row.content, memoryAgentId);
-					const embedding = db.prepare("SELECT id FROM embeddings WHERE content_hash = ?").get(current.content_hash) as
-						| { id: string }
-						| undefined;
+						`INSERT INTO embeddings (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id, compartment_id) VALUES (?, ?, ?, ?, 'memory', ?, ?, datetime('now'), ?, ?) ON CONFLICT(id) DO UPDATE SET vector=excluded.vector, dimensions=excluded.dimensions, source_id=excluded.source_id, chunk_text=excluded.chunk_text, created_at=excluded.created_at, compartment_id=excluded.compartment_id`,
+					).run(
+						id,
+						current.content_hash,
+						vectorToBlob(vector),
+						vector.length,
+						row.id,
+						row.content,
+						memoryAgentId,
+						evidenceCompartmentInTx(db, memoryAgentId, [{ kind: "memory", id: row.id }]),
+					);
+					const embedding = db
+						.prepare(
+							"SELECT id FROM embeddings WHERE content_hash = ? AND source_type='memory' AND source_id=? AND agent_id=?",
+						)
+						.get(current.content_hash, row.id, memoryAgentId) as { id: string } | undefined;
 					if (!embedding)
 						return {
 							wrote: false,
@@ -1793,6 +1786,10 @@ interface DedupCandidate {
 	readonly id: string;
 	readonly content: string;
 	readonly content_hash: string;
+	readonly agent_id: string | null;
+	readonly project: string | null;
+	readonly visibility: string | null;
+	readonly compartment_id: number | null;
 	readonly tags: string | null;
 	readonly importance: number;
 	readonly access_count: number;
@@ -1839,6 +1836,25 @@ function processCluster(
 	candidates: readonly DedupCandidate[],
 	ctx: RepairContext,
 ): { keeperId: string; removed: number } | null {
+	const partitions = new Map<string, DedupCandidate[]>();
+	for (const candidate of candidates) {
+		const key = JSON.stringify([candidate.agent_id, candidate.project, candidate.visibility, candidate.compartment_id]);
+		const partition = partitions.get(key) ?? [];
+		partition.push(candidate);
+		partitions.set(key, partition);
+	}
+	if (partitions.size > 1) {
+		let keeperId: string | undefined;
+		let removed = 0;
+		for (const partition of partitions.values()) {
+			const result = processCluster(db, partition, ctx);
+			if (result) {
+				keeperId ??= result.keeperId;
+				removed += result.removed;
+			}
+		}
+		return keeperId === undefined ? null : { keeperId, removed };
+	}
 	if (candidates.some((c) => c.pinned || c.manual_override)) {
 		return null;
 	}
@@ -1893,8 +1909,8 @@ function processCluster(
 			oldContent: loser.content,
 			newContent: null,
 			changedBy: ctx.actor,
-			reason: `dedup: duplicate of ${keeper.id}`,
-			metadata: null,
+			reason: "dedup: duplicate",
+			metadata: JSON.stringify({ duplicateOf: keeper.id }),
 			createdAt: now,
 			actorType: ctx.actorType,
 			requestId: ctx.requestId,
@@ -1937,16 +1953,24 @@ export async function deduplicateMemories(
 		async (db) => {
 			return db
 				.prepare(
-					`SELECT content_hash, COALESCE(scope, '__NULL__') AS scope_key, COUNT(*) AS cnt
+					`SELECT content_hash, COALESCE(scope, '__NULL__') AS scope_key, agent_id, project, visibility, compartment_id, COUNT(*) AS cnt
 				 FROM memories
 				 WHERE is_deleted = 0 AND pinned = 0 AND manual_override = 0
 				   AND content_hash IS NOT NULL
-				 GROUP BY content_hash, scope_key
+				 GROUP BY content_hash, scope_key, agent_id, project, visibility, compartment_id
 				 HAVING COUNT(*) > 1
 				 ORDER BY cnt DESC
 				 LIMIT ?`,
 				)
-				.all(batchSize) as Array<{ content_hash: string; scope_key: string; cnt: number }>;
+				.all<{
+					content_hash: string;
+					scope_key: string;
+					agent_id: string | null;
+					project: string | null;
+					visibility: string | null;
+					compartment_id: number | null;
+					cnt: number;
+				}>(batchSize);
 		},
 		{ siteToken: "db:repair.exact-duplicate-candidates.read" },
 	);
@@ -1982,15 +2006,22 @@ export async function deduplicateMemories(
 				const scopeArgs = cluster.scope_key === "__NULL__" ? [] : [cluster.scope_key];
 				const candidates = db
 					.prepare(
-						`SELECT id, content, content_hash, tags, importance,
+						`SELECT id, content, content_hash, agent_id, project, visibility, compartment_id, tags, importance,
 							access_count, update_count, updated_at, pinned, manual_override
 					 FROM memories
 					 WHERE content_hash = ? AND is_deleted = 0
 					   AND pinned = 0 AND manual_override = 0
-					   ${scopeFilter}
+					   ${scopeFilter} AND agent_id IS ? AND project IS ? AND visibility IS ? AND compartment_id IS ?
 					 ORDER BY importance DESC`,
 					)
-					.all(cluster.content_hash, ...scopeArgs) as DedupCandidate[];
+					.all<DedupCandidate>(
+						cluster.content_hash,
+						...scopeArgs,
+						cluster.agent_id,
+						cluster.project,
+						cluster.visibility,
+						cluster.compartment_id,
+					);
 
 				const result = processCluster(db, candidates, ctx);
 				return result?.removed ?? 0;
@@ -2014,12 +2045,12 @@ export async function deduplicateMemories(
 					const placeholders = ids.map(() => "?").join(", ");
 					const candidates = db
 						.prepare(
-							`SELECT id, content, content_hash, tags, importance,
+							`SELECT id, content, content_hash, agent_id, project, visibility, compartment_id, tags, importance,
 								access_count, update_count, updated_at, pinned, manual_override
 						 FROM memories
 						 WHERE id IN (${placeholders}) AND is_deleted = 0`,
 						)
-						.all(...ids) as DedupCandidate[];
+						.all<DedupCandidate>(...ids);
 
 					const result = processCluster(db, candidates, ctx);
 					return result?.removed ?? 0;
@@ -2896,6 +2927,258 @@ export async function rebuildDerivedIndexes(
 	};
 }
 
+export function requeueDeadJobsInTx(db: WriteDb, ctx: RepairContext, options: JobFilterOptions = {}) {
+	const action = "requeueDeadJobs";
+	const dryRun = options.dryRun === true;
+	const maxBatch = options.maxBatch ?? DEFAULT_REQUEUE_BATCH;
+
+	const wantsMemory = !options.tables || options.tables.includes("memory");
+	const selected = wantsMemory
+		? buildDeadRequeueSql(db, "memory_jobs", maxBatch, options)
+		: { sql: "", params: [], ids: [], totalMatching: 0 };
+	const ids = selected.ids;
+	const wantsCapture = options.tables?.includes("capture") === true;
+	const captures = wantsCapture
+		? requeueQuarantinedCapturesInTx(db, quarantinedCaptureFilter(options, dryRun, maxBatch), new Date().toISOString())
+		: { affected: 0, preview: [] as readonly string[], totalMatching: 0 };
+	const totalMatching = selected.totalMatching + captures.totalMatching;
+	if (dryRun) {
+		return {
+			affected: 0,
+			preview: [...ids.map((row) => row.id), ...captures.preview].slice(0, PREVIEW_CAP),
+			totalMatching,
+			...(wantsCapture ? { capturesAffected: 0 } : {}),
+		};
+	}
+	if (ids.length === 0) {
+		if (captures.affected > 0)
+			writeRepairAudit(
+				db,
+				action,
+				ctx,
+				captures.affected,
+				`requeued ${captures.affected} quarantined transcript capture(s) to pending`,
+			);
+		return {
+			affected: captures.affected,
+			preview: [] as readonly string[],
+			totalMatching,
+			...(wantsCapture ? { capturesAffected: captures.affected } : {}),
+		};
+	}
+	const placeholders = ids.map(() => "?").join(", ");
+	const now = new Date().toISOString();
+	const changed = db
+		.prepare(`UPDATE memory_jobs SET status = 'pending', attempts = 0, updated_at = ? WHERE id IN (${placeholders})`)
+		.run(now, ...ids.map((row) => row.id));
+	const affected = countChanges(changed);
+	writeRepairAudit(
+		db,
+		action,
+		ctx,
+		affected + captures.affected,
+		captures.affected > 0
+			? `requeued ${affected} dead memory job(s) and ${captures.affected} quarantined transcript capture(s) to pending`
+			: `requeued ${affected} dead memory job(s) to pending`,
+	);
+	return {
+		affected: affected + captures.affected,
+		preview: [] as readonly string[],
+		totalMatching,
+		...(wantsCapture ? { capturesAffected: captures.affected } : {}),
+	};
+}
+
+function quarantinedCaptureFilter(
+	options: JobFilterOptions,
+	dryRun: boolean,
+	maxBatch: number,
+): QuarantinedCaptureFilter {
+	const reach = options.readScope?.reach;
+	return {
+		dryRun,
+		maxBatch,
+		ids: options.ids,
+		agentId: reach && reach.kind !== "all" ? reach.agentId : undefined,
+		projects: options.readScope?.projects ?? null,
+		olderThan:
+			options.olderThanMs !== undefined && options.olderThanMs > 0
+				? new Date(Date.now() - options.olderThanMs).toISOString()
+				: undefined,
+		errorPattern: options.errorPattern,
+		readScope: options.readScope,
+	};
+}
+
+export function cancelObsoleteJobsInTx(db: WriteDb, ctx: RepairContext, options: JobFilterOptions = {}) {
+	const action = "cancelObsoleteJobs";
+	const dryRun = options.dryRun === true;
+	const olderThanMs = options.olderThanMs ?? 30 * 24 * 60 * 60 * 1000;
+	const wantsMemory = !options.tables || options.tables.includes("memory");
+
+	if (!tableExists(db, "job_cancellations")) {
+		throw new Error("job_cancellations table missing; run migrations");
+	}
+
+	const selection = {
+		...options,
+		olderThanMs,
+		maxBatch: options.maxBatch ?? MAX_BATCH_HARD_CAP,
+	};
+	const targets: Array<{
+		readonly table: "memory_jobs";
+		readonly rows: readonly CancelPruneMatchRow[];
+		readonly totalMatching: number;
+	}> = [];
+	const remaining = Math.min(selection.maxBatch ?? MAX_BATCH_HARD_CAP, MAX_BATCH_HARD_CAP);
+	if (wantsMemory) {
+		const r = buildCancelPruneSql(db, "memory_jobs", ["dead", "completed"], {
+			...selection,
+			maxBatch: remaining,
+		});
+		targets.push({ table: "memory_jobs", rows: r.rows, totalMatching: r.totalMatching });
+	}
+
+	const totalMatching = targets.reduce((acc, t) => acc + t.totalMatching, 0);
+
+	if (dryRun) {
+		const previewIds: string[] = [];
+		for (const t of targets) {
+			for (const r of t.rows) previewIds.push(`${t.table}:${r.id}`);
+			if (previewIds.length >= PREVIEW_CAP) break;
+		}
+		return {
+			affected: 0,
+			preview: previewIds.slice(0, PREVIEW_CAP),
+			totalMatching,
+		};
+	}
+
+	let affected = 0;
+	const previewIds: string[] = [];
+	for (const t of targets) {
+		for (const row of t.rows) {
+			const cancellationId = `cancel-${t.table}-${row.id}-${Date.now()}`;
+			const now = new Date().toISOString();
+			db.prepare(
+				`INSERT INTO job_cancellations
+					 (id, source_table, source_id, status_before, payload_json,
+					  reason, actor, actor_type, request_id, created_at)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			).run(
+				cancellationId,
+				t.table,
+				row.id,
+				String(row.payload.status ?? ""),
+				JSON.stringify(row.payload),
+				ctx.reason,
+				ctx.actor,
+				ctx.actorType,
+				ctx.requestId ?? null,
+				now,
+			);
+
+			db.prepare(`UPDATE ${t.table} SET status = 'cancelled' WHERE id = ?`).run(row.id);
+			affected += 1;
+			if (previewIds.length < PREVIEW_CAP) previewIds.push(`${t.table}:${row.id}`);
+		}
+	}
+	writeRepairAudit(db, action, ctx, affected, `cancelled ${affected} obsolete job(s)`);
+	return { affected, preview: previewIds, totalMatching };
+}
+
+export function pruneTerminalJobsInTx(db: WriteDb, ctx: RepairContext, options: JobFilterOptions = {}) {
+	const action = "pruneTerminalJobs";
+	const dryRun = options.dryRun === true;
+	const wantsMemory = !options.tables || options.tables.includes("memory");
+
+	if (!tableExists(db, "job_archive")) {
+		throw new Error("job_archive table missing; run migrations");
+	}
+
+	const targets: Array<{
+		readonly table: "memory_jobs";
+		readonly statusList: readonly string[];
+		readonly cutoff: number;
+	}> = [];
+	if (wantsMemory) {
+		targets.push({
+			table: "memory_jobs",
+			statusList: ["dead", "cancelled", "completed"],
+			cutoff: options.retentionMs ?? 90 * 24 * 60 * 60 * 1000,
+		});
+	}
+
+	const perTable: Array<{
+		readonly rows: readonly CancelPruneMatchRow[];
+		readonly totalMatching: number;
+	}> = [];
+	let totalMatching = 0;
+	let remaining = Math.min(options.maxBatch ?? MAX_BATCH_HARD_CAP, MAX_BATCH_HARD_CAP);
+	for (const t of targets) {
+		const selection: JobFilterOptions = {
+			...options,
+			olderThanMs: t.cutoff,
+			maxBatch: remaining,
+		};
+		const r = buildCancelPruneSql(db, t.table, t.statusList, selection);
+		perTable.push({ rows: r.rows, totalMatching: r.totalMatching });
+		totalMatching += r.totalMatching;
+		remaining = Math.max(0, remaining - r.rows.length);
+	}
+
+	if (dryRun) {
+		const previewIds: string[] = [];
+		for (let i = 0; i < perTable.length; i += 1) {
+			const t = targets[i];
+			if (!t) continue;
+			const pt = perTable[i];
+			if (!pt) continue;
+			for (const row of pt.rows) previewIds.push(`${t.table}:${row.id}`);
+			if (previewIds.length >= PREVIEW_CAP) break;
+		}
+		return {
+			affected: 0,
+			preview: previewIds.slice(0, PREVIEW_CAP),
+			totalMatching,
+		};
+	}
+
+	let affected = 0;
+	const previewIds: string[] = [];
+	for (let i = 0; i < perTable.length; i += 1) {
+		const t = targets[i];
+		if (!t) continue;
+		const pt = perTable[i];
+		if (!pt) continue;
+		for (const row of pt.rows) {
+			const archiveId = `archive-${t.table}-${row.id}-${Date.now()}`;
+			const now = new Date().toISOString();
+			db.prepare(
+				`INSERT INTO job_archive
+					 (id, source_table, source_id, status, payload_json,
+					  archived_at, archived_by, reason, created_at)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			).run(
+				archiveId,
+				t.table,
+				row.id,
+				String(row.payload.status ?? ""),
+				JSON.stringify(row.payload),
+				now,
+				ctx.actor,
+				ctx.reason,
+				now,
+			);
+			db.prepare(`DELETE FROM ${t.table} WHERE id = ?`).run(row.id);
+			affected += 1;
+			if (previewIds.length < PREVIEW_CAP) previewIds.push(`${t.table}:${row.id}`);
+		}
+	}
+	writeRepairAudit(db, action, ctx, affected, `pruned ${affected} terminal job(s)`);
+	return { affected, preview: previewIds, totalMatching };
+}
+
 interface DeadMatchRow {
 	readonly id: string;
 }
@@ -2917,6 +3200,11 @@ function buildDeadRequeueWhere(
 
 	const where: string[] = ["status = 'dead'"];
 	const params: unknown[] = [];
+	if (options.readScope) {
+		const scope = readableJobPredicate(options.readScope);
+		where.push(`1=1 ${scope.sql}`);
+		params.push(...scope.args);
+	}
 	if (table === "memory_jobs") {
 		where.push("job_type <> 'extract'");
 	}
@@ -2985,6 +3273,11 @@ function buildCancelPruneSql(
 	const placeholders = statusList.map(() => "?").join(", ");
 	const where: string[] = [`status IN (${placeholders})`];
 	const params: unknown[] = [...statusList];
+	if (options.readScope) {
+		const scope = readableJobPredicate(options.readScope);
+		where.push(`1=1 ${scope.sql}`);
+		params.push(...scope.args);
+	}
 
 	if (options.ids && options.ids.length > 0) {
 		const ph = options.ids.map(() => "?").join(", ");
@@ -3044,81 +3337,9 @@ export async function cancelObsoleteJobs(
 		};
 	}
 
-	const olderThanMs = options.olderThanMs ?? 30 * 24 * 60 * 60 * 1000;
-	const wantsMemory = !options.tables || options.tables.includes("memory");
 	const result = await withRepairWriteTx<CancelResultMeta>(
 		accessor,
-		(db) => {
-			if (!tableExists(db, "job_cancellations")) {
-				throw new Error("job_cancellations table missing; run migrations");
-			}
-
-			const selection = {
-				...options,
-				olderThanMs,
-				maxBatch: options.maxBatch ?? MAX_BATCH_HARD_CAP,
-			};
-			const targets: Array<{
-				readonly table: "memory_jobs";
-				readonly rows: readonly CancelPruneMatchRow[];
-				readonly totalMatching: number;
-			}> = [];
-			const remaining = Math.min(selection.maxBatch ?? MAX_BATCH_HARD_CAP, MAX_BATCH_HARD_CAP);
-			if (wantsMemory) {
-				const r = buildCancelPruneSql(db, "memory_jobs", ["dead", "completed"], {
-					...selection,
-					maxBatch: remaining,
-				});
-				targets.push({ table: "memory_jobs", rows: r.rows, totalMatching: r.totalMatching });
-			}
-
-			const totalMatching = targets.reduce((acc, t) => acc + t.totalMatching, 0);
-
-			if (dryRun) {
-				const previewIds: string[] = [];
-				for (const t of targets) {
-					for (const r of t.rows) previewIds.push(`${t.table}:${r.id}`);
-					if (previewIds.length >= PREVIEW_CAP) break;
-				}
-				return {
-					affected: 0,
-					preview: previewIds.slice(0, PREVIEW_CAP),
-					totalMatching,
-				};
-			}
-
-			let affected = 0;
-			const previewIds: string[] = [];
-			for (const t of targets) {
-				for (const row of t.rows) {
-					const cancellationId = `cancel-${t.table}-${row.id}-${Date.now()}`;
-					const now = new Date().toISOString();
-					db.prepare(
-						`INSERT INTO job_cancellations
-					 (id, source_table, source_id, status_before, payload_json,
-					  reason, actor, actor_type, request_id, created_at)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-					).run(
-						cancellationId,
-						t.table,
-						row.id,
-						String(row.payload.status ?? ""),
-						JSON.stringify(row.payload),
-						ctx.reason,
-						ctx.actor,
-						ctx.actorType,
-						ctx.requestId ?? null,
-						now,
-					);
-
-					db.prepare(`UPDATE ${t.table} SET status = 'cancelled' WHERE id = ?`).run(row.id);
-					affected += 1;
-					if (previewIds.length < PREVIEW_CAP) previewIds.push(`${t.table}:${row.id}`);
-				}
-			}
-			writeRepairAudit(db, action, ctx, affected, `cancelled ${affected} obsolete job(s)`);
-			return { affected, preview: previewIds, totalMatching };
-		},
+		(db) => cancelObsoleteJobsInTx(db, ctx, options),
 		"db:repair.cancel-obsolete-jobs.write",
 	);
 
@@ -3172,96 +3393,9 @@ export async function pruneTerminalJobs(
 		};
 	}
 
-	const wantsMemory = !options.tables || options.tables.includes("memory");
 	const result = await withRepairWriteTx<PruneResultMeta>(
 		accessor,
-		(db) => {
-			if (!tableExists(db, "job_archive")) {
-				throw new Error("job_archive table missing; run migrations");
-			}
-
-			const targets: Array<{
-				readonly table: "memory_jobs";
-				readonly statusList: readonly string[];
-				readonly cutoff: number;
-			}> = [];
-			if (wantsMemory) {
-				targets.push({
-					table: "memory_jobs",
-					statusList: ["dead", "cancelled", "completed"],
-					cutoff: options.retentionMs ?? 90 * 24 * 60 * 60 * 1000,
-				});
-			}
-
-			const perTable: Array<{
-				readonly rows: readonly CancelPruneMatchRow[];
-				readonly totalMatching: number;
-			}> = [];
-			let totalMatching = 0;
-			let remaining = Math.min(options.maxBatch ?? MAX_BATCH_HARD_CAP, MAX_BATCH_HARD_CAP);
-			for (const t of targets) {
-				const selection: JobFilterOptions = {
-					...options,
-					olderThanMs: t.cutoff,
-					maxBatch: remaining,
-				};
-				const r = buildCancelPruneSql(db, t.table, t.statusList, selection);
-				perTable.push({ rows: r.rows, totalMatching: r.totalMatching });
-				totalMatching += r.totalMatching;
-				remaining = Math.max(0, remaining - r.rows.length);
-			}
-
-			if (dryRun) {
-				const previewIds: string[] = [];
-				for (let i = 0; i < perTable.length; i += 1) {
-					const t = targets[i];
-					if (!t) continue;
-					const pt = perTable[i];
-					if (!pt) continue;
-					for (const row of pt.rows) previewIds.push(`${t.table}:${row.id}`);
-					if (previewIds.length >= PREVIEW_CAP) break;
-				}
-				return {
-					affected: 0,
-					preview: previewIds.slice(0, PREVIEW_CAP),
-					totalMatching,
-				};
-			}
-
-			let affected = 0;
-			const previewIds: string[] = [];
-			for (let i = 0; i < perTable.length; i += 1) {
-				const t = targets[i];
-				if (!t) continue;
-				const pt = perTable[i];
-				if (!pt) continue;
-				for (const row of pt.rows) {
-					const archiveId = `archive-${t.table}-${row.id}-${Date.now()}`;
-					const now = new Date().toISOString();
-					db.prepare(
-						`INSERT INTO job_archive
-					 (id, source_table, source_id, status, payload_json,
-					  archived_at, archived_by, reason, created_at)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-					).run(
-						archiveId,
-						t.table,
-						row.id,
-						String(row.payload.status ?? ""),
-						JSON.stringify(row.payload),
-						now,
-						ctx.actor,
-						ctx.reason,
-						now,
-					);
-					db.prepare(`DELETE FROM ${t.table} WHERE id = ?`).run(row.id);
-					affected += 1;
-					if (previewIds.length < PREVIEW_CAP) previewIds.push(`${t.table}:${row.id}`);
-				}
-			}
-			writeRepairAudit(db, action, ctx, affected, `pruned ${affected} terminal job(s)`);
-			return { affected, preview: previewIds, totalMatching };
-		},
+		(db) => pruneTerminalJobsInTx(db, ctx, options),
 		"db:repair.prune-terminal-jobs.write",
 	);
 

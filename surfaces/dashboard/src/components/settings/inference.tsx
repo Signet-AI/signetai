@@ -25,6 +25,7 @@ import {
 	titleCase,
 } from "@/lib/providers";
 import { useAsync } from "@/lib/use-async";
+import { useWhoami } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { CheckCircle, RefreshCw, TriangleAlert } from "@/components/mingcute-icons";
 import { useEffect, useMemo, useState } from "react";
@@ -43,6 +44,7 @@ async function persistProviderChange(store: AgentConfigStore, refreshCatalog: ()
 }
 
 export function InferenceSection() {
+	const whoami = useWhoami();
 	const store = useAgentConfig();
 	const catalogQuery = useAsync(() => api.getInferenceCatalog(), { key: "inference-catalog", intervalMs: 60_000 });
 	const catalog = catalogQuery.data;
@@ -96,7 +98,9 @@ export function InferenceSection() {
 				/>
 				{!catalog && !catalogQuery.loading && (
 					<div className="px-2.5 py-3 text-[12px] text-muted-foreground">
-						Couldn&apos;t load the provider catalog. Update the daemon and retry.
+						{whoami
+							? "Inference providers are managed on the server. Change them with the CLI on the instance host."
+							: "Couldn't load the provider catalog. Update the daemon and retry."}
 					</div>
 				)}
 				<div className="grid max-h-[240px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 pb-4 [mask-image:linear-gradient(to_bottom,#000_calc(100%-24px),transparent_100%)]">

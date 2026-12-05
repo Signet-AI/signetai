@@ -61,6 +61,12 @@ The daemon validates the request, then hands the search to the recall owner, a s
 
 The request process never opens the database. If the recall owner is unavailable or misses its deadline, the request fails; nothing runs the search elsewhere.
 
+In organization mode, keyword indexes are partitioned by agent, visibility, project, and effective classifications, just like vector admission. Unreadable memories, hints, transcripts, artifacts, and entities do not contribute to a caller's BM25 scores. Classification changes publish keyword and vector membership together. Local-mode keyword ranking is unchanged.
+
+The first organization-mode upgrade builds and verifies these derived indexes in resumable owner batches. Until verification finishes, recall can report `partial: true` with `degradation: "fts_incomplete"` and use bounded lexical fallback; it never searches a shared legacy keyword index for an organization caller.
+
+Large authority changes, including claiming an existing workspace, commit principals and identity grants atomically without waiting for derived keyword indexes to catch up. Repair is isolated to the affected agent, visibility, project, and compartment partition; writes and classification jobs outside the reader’s admitted partitions do not change its response. If a required shard is under repair and the request cannot return a degraded result, search returns HTTP `503` with `reason: "fts_shard_repair_pending"`, `retryable: true`, and `Retry-After: 1`. Retry after that interval; bounded repair resumes automatically and survives daemon restarts. Rows written while the daemon is stopped, such as by an offline import, restore, or repair, are indexed after the next daemon start; until then only reads that cover their partitions return this status.
+
 ## POST /api/memory/recall
 
 Runs hybrid recall for one query and returns ranked memories.
@@ -232,7 +238,7 @@ const { results } = await signet.recall("editor preferences", {
 
 - `saveAggregate` boolean · default true
 
-  Save the aggregate answer as a memory. Needs `remember` permission.
+  Save the aggregate answer as a memory. Needs `remember` permission. The answer is saved into the same project a remember would use: a project-limited credential that names none saves into its single project, and one bound to several projects must name one.
 
 - `recallSurface` string
 
@@ -332,7 +338,7 @@ Each result has:
 
 - `vectorCompleteness`
 
-  `complete`, `recent-window`, or `unavailable`.
+  `complete`, `recent-window`, or `unavailable`. Source-chunk vectors use the same read-admitted partitions as memory vectors. Internal source-vector query and work counters are not included in public recall responses.
 
 - `partial`, `degradation`
 
@@ -373,6 +379,8 @@ Every error body has an `error` string. Recall failures also return `results: []
 | 401 | `authentication required` | No bearer token outside `local` mode. |
 | 403 | `...lacks 'recall' permission` | The token's role cannot recall. |
 | 403 | `...lacks 'remember' permission` | An aggregate save without `remember`. Send `saveAggregate: false`. |
+| 403 | `project is required for this credential` | An aggregate save by a credential bound to several projects that names none. Send `project` or `saveAggregate: false`. |
+| 403 | `project_not_permitted` | An aggregate save into a project outside the credential's list. |
 | 413 | `payload too large` | The body is over 10 MiB. |
 | 429 | `rate limit exceeded` | The `recallLlm` bucket is empty. Wait for `Retry-After`. |
 | 503 | `Recall unavailable while database integrity is unresolved` | The database is blocked pending repair. See `repairGuidance`. |
@@ -420,6 +428,7 @@ Recall can return `200` with incomplete coverage. Treat the results as useful bu
 - `aggregate.stoppedReason` is `complete`, `no_evidence`, `router_unavailable`, or `synthesis_failed`.
 - With evidence but no synthesis, the evidence returns with `aggregate.partial: true`.
 - Saved answers are memories with `source_type: "aggregate-recall"`. Repeating the same request returns the same saved memory.
+- An answer is saved only when every evidence row is in the save project, or the save project is none. Otherwise the answer is returned with `aggregate.saved: false`, so a saved answer is never readable by credentials that cannot read its evidence.
 - `aggregate.usage` reports tokens, cost, and duration per stage when the provider reports them, and `null` otherwise.
 
 #### Summary card

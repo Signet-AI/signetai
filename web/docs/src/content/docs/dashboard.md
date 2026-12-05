@@ -25,11 +25,27 @@ A daemon in `local` mode needs no sign-in. In `team` mode, or in `hybrid` mode w
 - **Use an API key instead** accepts an API key. The dashboard exchanges it for a browser session and stores only that session token, not the key.
 - `signet dashboard` opens the page already signed in when `SIGNET_API_KEY` (or the older `SIGNET_TOKEN`) is set and the daemon is not in `local` mode. The CLI asks the daemon for a single-use code that expires after 60 seconds and puts it in the URL fragment; the page redeems it and removes it from the address bar. If the code can't be issued, the CLI says why and opens the page without it.
 
-A browser session lasts for `auth.sessionTokenTtlSeconds`, and never longer than the API key it came from. It has the same role, scope, and permissions as that key. Five minutes before it ends, a notice offers **Sign in again**; you can dismiss the dialog with **Not now** while the session is still valid. If the session ends while you work, the sign-in dialog opens over the current page so your place and unsaved input stay put. After too many failed attempts, the form counts down before it accepts another one.
+A browser session lasts for `auth.sessionTokenTtlSeconds`, and never longer than the API key it came from. It has the same role, scope, and permissions as that key. Five minutes before it ends, a notice offers **Sign in again**; you can dismiss the dialog with **Not now** while the session is still valid. If the session ends while you work, the sign-in dialog opens over the current page so your place and unsaved input stay put. If the browser still holds a session cookie this Signet no longer accepts (it expired, was revoked, or the workspace was reset), the dashboard opens on the sign-in screen instead of loading a partial page. After too many failed attempts, the form counts down before it accepts another one.
 
 When you are signed in, the top bar shows the mode and daemon address, for example `Team · signet.example.com`. Select it to see **Signed in as**, **Role**, **Expires**, and **Sign out of this browser**. Signing out removes the session from this browser only. The daemon does not track browser sessions, so revoking an API key stops new sign-ins with it but does not end sessions already started from it; those end when they expire.
 
+In organization mode, browser sessions use HttpOnly cookies and CSRF protection. The dashboard does not persist bearer credentials in browser storage. Signing in with a personal key keeps its permission and agent ceilings, never extends its expiry, and ends when the key is revoked. Connector keys cannot be exchanged for browser sessions. **Sign out of this browser** revokes the current session on the daemon. **Sign out everywhere** revokes all of your sessions. Neither action revokes connector keys; revoke a connector key or its device to stop capture. Legacy, unclaimed team deployments still use short-lived bearer sessions held only in browser memory.
+
 The dashboard asks `GET /api/auth/whoami` what the signed-in credential may do. Pages and settings that need a permission you lack say what they require instead of failing; Settings marks them **Admin**. The daemon checks every request regardless of what the dashboard shows.
+
+## Your organization account
+
+The identity menu shows your name, role, organization, instance origin, and session expiry, and links to the Account pages in Settings: **Profile**, **Devices & sessions**, **API keys**, and **My agents**. Your display name can be edited in Profile unless it is managed by your identity provider. Email is read-only: ask an administrator to change it. Synced memberships are marked as provider-managed. Local mode shows none of these account pages. Old `#account` links open **Settings → Profile**, and `#account/devices` opens **Settings → Devices & sessions**.
+
+- **Devices & sessions** lists devices and their connector keys, and your browser sessions. Revoking a device also revokes its sessions and keys. Expand a device to see its keys and up to ten connector errors from the past seven days. **Connect a device** shows the commands to sign in from your computer and then connect a harness. When you can use agents for everyone or team agents, an **Agent** menu picks which one the harness uses (marked **Everyone** or **Team**) and adds `--agent` to the command; the default is your own agent.
+- **API keys** asks for a name, agent, access preset, and expiry. Copy a new key immediately; dismissing it or leaving the page removes it from view. It cannot be revealed again.
+- **My agents** creates personal agents when organization policy allows it. Rename your personal agents from this screen when you have the modify permission.
+
+The global agent switcher offers the organization agent, your team agents, and your personal agents. The organization agent uses the organization’s name until it is renamed. The page title stays centered, with the switcher and identity menu on the right; on small screens, open your avatar to see your identity details. Only organization administrators see the instance-update availability indicator. Content reads in Home, Memory, and Dreams follow this context. A denied panel explains its missing requirement without signing you out or replacing the rest of the page.
+
+For a new instance, open the printed `/auth/setup` URL (or `/auth/claim`) and paste the setup token printed by the daemon. Supply the organization name and first administrator’s details. Keep the bootstrap password until SSO is configured and verified.
+
+Open `/auth/device` while signed in, enter the code from the CLI or desktop app, and review the device name and instance before approving or denying it. Approved desktop requests offer **Return to Signet**, which opens the desktop app without putting credentials in the link. `/auth/invite` accepts an invitation token and lets password accounts choose their credentials. For SSO, Signet exchanges the invitation for a short-lived, one-use continuation code; the invitation token itself is never placed in the SSO URL.
 
 ## Find your way around
 
@@ -61,6 +77,13 @@ Home has two columns, **Today** and **System**.
 - **Connectors** summarizes installed harness connectors and their health. **Manage connectors** opens Settings → Connectors.
 - **Agents** lists agents with their read policy (**Private**, **Shared**, or **Group**). **Edit access** changes a non-default agent's policy and group after **Review change** and **Save access change**. The default agent can't be edited here.
 - **Secrets** lists secret names for admins; other users see **Admin only**.
+
+The daily brief on Home is written by the AI provider set up in Settings >
+Inference. Until one is set up, Home says so and links to that section, and the
+daemon skips scheduled brief generation, logging one info line instead of a
+warning on every check. `POST /api/reflections/generate` answers `409` with
+reason `inference_not_configured` in that state, and `503` with reason
+`inference_starting` while the daemon is still bringing inference up.
 
 The footer shows how many memories are stored and how many ontology nodes are indexed. Home refreshes every 30 seconds while it is visible.
 
@@ -147,7 +170,7 @@ Open `#setup` to run the walkthrough. Its steps are **Welcome**, **How it works*
 
 ## How the dashboard refreshes
 
-Each page polls the daemon while it is visible and stops when the tab or window is hidden. Skills is the exception: it loads once, so reload the page after installing or removing a skill from the CLI. Most panels keep their last good result when you switch pages and refresh in the background. If refreshes fail, the top bar shows **Updates unavailable**. This cache lives in memory for the current page load only and is cleared when the daemon rejects your session.
+Each page polls the daemon while it is visible and stops when the tab or window is hidden. Skills is the exception: it loads once, so reload the page after installing or removing a skill from the CLI. Most panels keep their last good result when you switch pages and refresh in the background. If refreshes fail, the top bar shows **Updates unavailable**. This cache lives in memory for the current page load only, is scoped to the daemon origin, credential, and selected agent, and is cleared when the daemon rejects your session.
 
 ## When the dashboard is missing
 

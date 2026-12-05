@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
-import { Bot, ChevronRight, Cloud, Copy, KeyRound, ShieldCheck, Trash2 } from "@/components/mingcute-icons";
+import { Bot, ChevronRight, Cloud, KeyRound, ShieldCheck, Trash2 } from "@/components/mingcute-icons";
+import { CopyButton } from "@/components/ui/copy-button";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 function secretIcon(name: string) {
@@ -15,15 +16,6 @@ export function SecretCard({ name, provider, onDeleted }: { name: string; provid
 	const [confirming, setConfirming] = useState(false);
 	const [deleting, setDeleting] = useState(false);
 	const ref = `$secret:${name}`;
-
-	const copyRef = async () => {
-		try {
-			await navigator.clipboard.writeText(ref);
-			toast(`Copied ${ref}`);
-		} catch {
-			toast.error("Clipboard unavailable");
-		}
-	};
 
 	const remove = async () => {
 		if (!confirming) {
@@ -57,16 +49,7 @@ export function SecretCard({ name, provider, onDeleted }: { name: string; provid
 					{ref}
 				</code>
 				<div className="flex shrink-0 items-center gap-1">
-					<Button
-						variant="ghost"
-						size="icon-xs"
-						type="button"
-						onClick={copyRef}
-						title="Copy $secret ref"
-						aria-label={`Copy secret reference for ${name}`}
-					>
-						<Copy className="size-3" />
-					</Button>
+					<CopyButton value={ref} label="Secret reference" />
 					<Button
 						variant="ghost"
 						size="icon-xs"

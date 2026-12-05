@@ -1,39 +1,30 @@
-import type { Hono } from "hono";
+import { resolveKnowledgeReadScope } from "./read-scope";
+import type { Context, Hono } from "hono";
 import { requirePermission } from "../../auth";
-import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
+import type { DbAccessor } from "../../db/owner/accessor";
 import { getDbAccessor } from "../../db/owner/accessor.js";
 import {
 	DEFAULT_QUEUE_THRESHOLDS,
-	type QueueCounts,
-	type QueueThresholds,
-	type getOldestDeadJob,
-	getQueueDiagnosticsSnapshot,
+	getQueueDiagnosticsSnapshotAsync,
 	invalidateQueueDiagnosticsCache,
+	type QueueThresholds,
 } from "../../telemetry/diagnostics/queue.js";
 import { loadMemoryConfig } from "../../config/memory-config.js";
 import {
-	type RepairContext,
-	type RepairResult,
 	cancelObsoleteJobs,
 	createRateLimiter,
 	pruneTerminalJobs,
+	type RepairContext,
+	type RepairResult,
 	requeueDeadJobs,
 } from "../../db/maintenance/repair-actions.js";
+import { jsonBody } from "../server/request-body";
+import { nudgeTranscriptCaptureWorker } from "../../transcripts/capture/worker.js";
 import { authConfig as daemonAuthConfig, repairLimiter } from "./state.js";
+import { resolveOperationalActor } from "./utils";
 
 function resolveAgentsDir(): string {
 	return process.env.SIGNET_AGENTS_DIR ?? process.env.AGENTS_DIR ?? `${process.env.HOME ?? "/tmp"}/.agents`;
-}
-
-interface QueueDiagnosticsResponse {
-	readonly timestamp: string;
-	readonly queues: {
-		readonly memory: QueueCounts;
-		readonly summary: QueueCounts;
-	};
-	readonly oldestDeadSummaryJob: ReturnType<typeof getOldestDeadJob>;
-	readonly oldestDeadMemoryJob: ReturnType<typeof getOldestDeadJob>;
-	readonly thresholds: QueueThresholds;
 }
 
 function loadThresholds(): QueueThresholds {
@@ -45,20 +36,6 @@ function loadThresholds(): QueueThresholds {
 	} catch {
 		return DEFAULT_QUEUE_THRESHOLDS;
 	}
-}
-
-function buildQueueDiagnosticsResponse(db: ReadDb): QueueDiagnosticsResponse {
-	const snapshot = getQueueDiagnosticsSnapshot(db, { fresh: true });
-	return {
-		timestamp: new Date().toISOString(),
-		queues: {
-			memory: snapshot.memory,
-			summary: snapshot.summary,
-		},
-		oldestDeadSummaryJob: snapshot.oldestDeadSummaryJob,
-		oldestDeadMemoryJob: snapshot.oldestDeadMemoryJob,
-		thresholds: loadThresholds(),
-	};
 }
 
 interface RepairRequestBody {
@@ -77,7 +54,7 @@ function parseRepairBody(body: unknown): {
 	dryRun: boolean;
 	options: {
 		ids?: readonly string[];
-		tables?: readonly ("memory" | "summary")[];
+		tables?: readonly ("memory" | "summary" | "capture")[];
 		olderThanMs?: number;
 		errorPattern?: string;
 		retentionMs?: number;
@@ -94,12 +71,14 @@ function parseRepairBody(body: unknown): {
 	const ids: string[] = Array.isArray(r.ids)
 		? r.ids.filter((v): v is string => typeof v === "string" && v.length > 0)
 		: [];
-	const tables: ("memory" | "summary")[] = Array.isArray(r.tables)
-		? r.tables.filter((v): v is "memory" | "summary" => v === "memory" || v === "summary")
+	const tables: ("memory" | "summary" | "capture")[] = Array.isArray(r.tables)
+		? r.tables.filter(
+				(v): v is "memory" | "summary" | "capture" => v === "memory" || v === "summary" || v === "capture",
+			)
 		: [];
 	const options: {
 		ids?: readonly string[];
-		tables?: readonly ("memory" | "summary")[];
+		tables?: readonly ("memory" | "summary" | "capture")[];
 		olderThanMs?: number;
 		errorPattern?: string;
 		retentionMs?: number;
@@ -114,10 +93,9 @@ function parseRepairBody(body: unknown): {
 	return { action: actionRaw, dryRun, options };
 }
 
-function resolveRepairContext(c: { req: { header(name: string): string | undefined } }): RepairContext {
+function resolveRepairContext(c: Context): RepairContext {
 	const reason = c.req.header("x-signet-reason") ?? "queue repair";
-	const actor = c.req.header("x-signet-actor") ?? "operator";
-	const actorType = (c.req.header("x-signet-actor-type") ?? "operator") as "operator" | "agent" | "daemon";
+	const { actor, actorType } = resolveOperationalActor(c);
 	const requestId = c.req.header("x-signet-request-id") ?? crypto.randomUUID();
 	return { reason, actor, actorType, requestId };
 }
@@ -150,23 +128,28 @@ export function registerQueueDiagnosticsRoutes(
 		return deps.accessor ?? getDbAccessor();
 	}
 
-	app.get("/api/diagnostics/queue", adminGuard, (c) => {
+	app.get("/api/diagnostics/queue", adminGuard, async (c) => {
+		const scope = await resolveKnowledgeReadScope(c, c.req.query("agent_id") ?? c.req.query("agentId"));
 		try {
-			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-			const response = resolveAccessor().withReadDb(
-				(db: import("../../db/owner/accessor").ReadDb) => buildQueueDiagnosticsResponse(db),
-				"http/routes/queue-diagnostics.ts:156",
-			);
-			return c.json(response);
-		} catch (err) {
-			return c.json({ error: (err as Error).message }, 500);
+			const snapshot = await getQueueDiagnosticsSnapshotAsync(scope, deps.accessor);
+			return c.json({
+				timestamp: new Date().toISOString(),
+				queues: { memory: snapshot.memory, summary: snapshot.summary },
+				oldestDeadSummaryJob: snapshot.oldestDeadSummaryJob,
+				oldestDeadMemoryJob: snapshot.oldestDeadMemoryJob,
+				thresholds: loadThresholds(),
+			});
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 503);
 		}
 	});
 
 	app.post("/api/diagnostics/queue/repair", adminGuard, async (c) => {
+		if (c.get("organization"))
+			return c.json({ error: "Queue repair has no content read scope", reason: "org_policy" }, 403);
 		let rawBody: unknown;
 		try {
-			rawBody = await c.req.json();
+			rawBody = await jsonBody(c)();
 		} catch {
 			return c.json({ error: "invalid json body" }, 400);
 		}
@@ -188,6 +171,8 @@ export function registerQueueDiagnosticsRoutes(
 			};
 		}
 		if (result.success && !parsed.dryRun) invalidateQueueDiagnosticsCache();
+		if (result.success && !parsed.dryRun && parsed.action === "requeue")
+			nudgeTranscriptCaptureWorker(resolveAccessor());
 		const code = repairHttpStatus(result);
 		return c.json(result, code as 200 | 410 | 429 | 500);
 	});

@@ -13,6 +13,7 @@ import { deleteSessionTranscript, updateTranscriptLifecycle } from "./lifecycle"
 import {
 	admitSessionTranscriptInDb,
 	commitCompactionSummary,
+	commitCompactionSummaryInTx,
 	getStoredSessionTranscriptInfoAsync,
 	updateTranscriptLifecycleInTx,
 	upsertSessionTranscriptAsync,
@@ -24,6 +25,7 @@ import { canonicalTranscriptPath } from "./jsonl";
 import { writeSummaryArtifact } from "../../sources/lifecycle/memory-lineage";
 import { normalizeSessionTranscript } from "./normalization";
 import { redactTranscriptFileBatch } from "./files";
+import { WriteProject } from "../../memory/write-project";
 
 let root = "";
 beforeEach(() => {
@@ -347,7 +349,12 @@ test("partial deletion reimports the same source fingerprint and retains its new
 				{ role: "assistant", content: "post-watermark turn" },
 			],
 		}),
-		{ agentId: "review", sourceId: "source-partial", sourceRecordId: "record-partial" },
+		{
+			author: { userId: null, credential: "local" },
+			agentId: "review",
+			sourceId: "source-partial",
+			sourceRecordId: "record-partial",
+		},
 	);
 	const apply = () => getDbAccessor().withWriteTxAsync((db) => commitCompletedTranscriptBatchInTx(db, [commit]));
 	expect(await apply()).toMatchObject([{ outcome: "imported" }]);
@@ -414,7 +421,12 @@ test("filtered imports preserve system tool unknown roles and literal User lines
 			message_count: 5,
 			messages: [{ role: "user", content: "old" }, ...kept],
 		}),
-		{ agentId: "review", sourceId: "source-roles", sourceRecordId: "record-roles" },
+		{
+			author: { userId: null, credential: "local" },
+			agentId: "review",
+			sourceId: "source-roles",
+			sourceRecordId: "record-roles",
+		},
 	);
 	expect(
 		await getDbAccessor().withWriteTxAsync((db) => commitCompletedTranscriptBatchInTx(db, [commit])),
@@ -531,10 +543,11 @@ test("compaction summaries isolate agents sharing a key and timestamp", async ()
 	for (const agentId of ["summary-a", "summary-b"]) {
 		expect(
 			await commitCompactionSummary(getDbAccessor(), {
+				author: { userId: null, credential: "system" },
 				agentId,
 				sessionKey: "shared-compaction",
 				harness: "codex",
-				project: null,
+				project: WriteProject.fromSource(null),
 				summary: agentId,
 				summaryId: `memory-${agentId}`,
 				now,
@@ -552,6 +565,90 @@ test("compaction summaries isolate agents sharing a key and timestamp", async ()
 		{ agent_id: "summary-a", content: "summary-a" },
 		{ agent_id: "summary-b", content: "summary-b" },
 	]);
+});
+
+test("the DB owner writes a compaction summary only with a resolved write project", async () => {
+	const now = new Date().toISOString();
+	const base = {
+		author: { userId: null, credential: "system" },
+		agentId: "summary-owner",
+		sessionKey: null,
+		harness: "codex",
+		summary: "owner boundary summary",
+		now,
+	};
+	const owner = await runtime.getDbOwnerForAccessor(getDbAccessor());
+	for (const [index, project] of ["atlas", null, { value: "atlas" }].entries()) {
+		const unresolved = JSON.parse(JSON.stringify({ ...base, project, summaryId: `unresolved-${index}` }));
+		await expect(
+			runtime.dbOwnerCommitCompactionSummary(owner, unresolved, { operation: "test.compaction" }),
+		).rejects.toThrow("write_project_unresolved");
+		await expect(getDbAccessor().withWriteTxAsync((db) => commitCompactionSummaryInTx(db, unresolved))).rejects.toThrow(
+			"write_project_unresolved",
+		);
+	}
+	expect(
+		await commitCompactionSummary(getDbAccessor(), {
+			...base,
+			author: { userId: null, credential: "system" },
+			project: WriteProject.fromSource("atlas"),
+			summaryId: "resolved",
+		}),
+	).toBe(true);
+	expect(
+		await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT id, project FROM memories WHERE agent_id = 'summary-owner' ORDER BY id").all(),
+		),
+	).toEqual([{ id: "resolved", project: "atlas" }]);
+});
+
+test("a live turn refused by transcript admission is refused by every later admission", async () => {
+	const ops = ["start", "end", "delete"] as const;
+	const sequences: (typeof ops)[number][][] = [];
+	for (const first of ops) {
+		sequences.push([first]);
+		for (const second of ops) sequences.push([first, second]);
+	}
+	const apply = async (key: string, op: (typeof ops)[number]) => {
+		if (op !== "delete") return updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: op });
+		let result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+		for (let i = 0; result.status === "pending" && i < 20; i++)
+			result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+	};
+	const transitions = { refused: 0, admittedThenRefused: 0 };
+	for (const initial of ["fresh", "deleted", "reopened"] as const) {
+		for (const [index, sequence] of sequences.entries()) {
+			const key = `monotone-${initial}-${index}`;
+			if (initial === "fresh")
+				await upsertSessionTranscriptAsync(key, "User: open", "codex", null, "review", "2020-01-01T00:00:00.000Z");
+			else await deleted(key, true);
+			if (initial === "reopened") await apply(key, "start");
+			await Bun.sleep(2);
+			const capturedAt = new Date().toISOString();
+			await Bun.sleep(2);
+			const admit = () =>
+				getDbAccessor().withReadDbAsync(async (db) =>
+					admitSessionTranscriptInDb(db, { agentId: "review", sessionKey: key, live: true, capturedAt }),
+				);
+			const decisions = [await admit()];
+			for (const op of sequence) {
+				await apply(key, op);
+				await Bun.sleep(2);
+				decisions.push(await admit());
+			}
+			const refusedAt = decisions.indexOf(false);
+			if (refusedAt < 0) continue;
+			transitions.refused++;
+			if (refusedAt > 0) transitions.admittedThenRefused++;
+			expect({ initial, sequence, decisions: decisions.slice(refusedAt) }).toEqual({
+				initial,
+				sequence,
+				decisions: decisions.slice(refusedAt).map(() => false),
+			});
+		}
+	}
+	expect(transitions.refused).toBeGreaterThan(0);
+	expect(transitions.admittedThenRefused).toBeGreaterThan(0);
 });
 
 test("pending deletion remembers an explicit start until cleanup completes", async () => {
@@ -917,7 +1014,12 @@ test.each([true, false])("reimport admits repeated new turns with replay=%s", as
 			message_count: messages.length,
 			messages,
 		}),
-		{ agentId: "review", sourceId: "fixture-source", sourceRecordId: `fixture-record-${replay}` },
+		{
+			author: { userId: null, credential: "local" },
+			agentId: "review",
+			sourceId: "fixture-source",
+			sourceRecordId: `fixture-record-${replay}`,
+		},
 	);
 	const result = await getDbAccessor().withWriteTxAsync((db) => commitCompletedTranscriptBatchInTx(db, [commit]));
 	expect(result).toMatchObject([{ outcome: "imported" }]);

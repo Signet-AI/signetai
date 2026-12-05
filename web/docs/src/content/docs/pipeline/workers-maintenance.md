@@ -114,7 +114,7 @@ Three repair commands act on `memory_jobs`:
 
 | CLI | Behavior |
 |-----|----------|
-| `signet repair queue requeue` | Resets dead jobs to `pending`, 50 per call by default. Limited by `repair.requeueCooldownMs` and `repair.requeueHourlyBudget`. Skips retired `extract` jobs. |
+| `signet repair queue requeue` | Resets dead jobs to `pending`, 50 per call by default. Limited by `repair.requeueCooldownMs` and `repair.requeueHourlyBudget`. Skips retired `extract` jobs. `--tables capture` also returns quarantined transcript captures to `pending`. |
 | `signet repair queue cancel` | Copies dead or completed jobs older than 30 days (default) to `job_cancellations` and marks them `cancelled`. |
 | `signet repair queue prune` | Copies dead, cancelled, or completed jobs older than 90 days (default) to `job_archive`, then deletes them. At most 1,000 rows per call. |
 

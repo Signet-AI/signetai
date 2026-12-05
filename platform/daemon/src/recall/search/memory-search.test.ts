@@ -1,3 +1,4 @@
+import { localAllReadScope, syncEmbeddingCompartment } from "@signet/core";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -12,14 +13,15 @@ import {
 	MAX_DB_OWNER_RESULT_BYTES,
 } from "../../db/owner/client";
 import { getDbOwner } from "../../db/owner/runtime";
+import { repairVectorAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
 import { isFtsIndexIncomplete, setFtsIndexIncomplete } from "../../db/integrity/fts-index-state";
 import { indexExternalMemoryArtifact } from "../../sources/lifecycle/memory-lineage";
+import { buildMemorySearchFilterClause } from "./filters";
 import {
-	buildAgentScopeClause,
 	classifyRecallTelemetry,
-	hybridRecall,
+	hybridRecall as scopedHybridRecall,
 	placeTranscriptEvidence,
 	MAX_LEXICAL_FALLBACK_SCAN_ROWS,
 	ownerVectorPageRows,
@@ -32,6 +34,16 @@ import { ownerBytesFromHex, ownerReadAll } from "../../db/owner/sql";
 import type { RecallResult } from "./memory-search";
 import { HINT_ONLY_SCORE_CAP } from "../graph/structured-evidence";
 import { setActiveTelemetry } from "../../telemetry/usage/telemetry";
+import { type LocalScopeHint, localTestReadScope, withLocalReadScope } from "../scope/test-support/local-read-scope";
+import type { RecallParams } from "./memory-search";
+
+type ScopedHybridRecallRest = Parameters<typeof scopedHybridRecall> extends [unknown, ...infer Rest] ? Rest : never;
+function hybridRecall(
+	params: Omit<RecallParams, "readScope"> & LocalScopeHint,
+	...rest: ScopedHybridRecallRest
+): ReturnType<typeof scopedHybridRecall> {
+	return scopedHybridRecall(withLocalReadScope(params), ...rest);
+}
 
 describe("hybridRecall", () => {
 	let dir = "";
@@ -119,14 +131,7 @@ describe("hybridRecall", () => {
 			input.chunkText,
 			input.now,
 		);
-		db.prepare("INSERT OR REPLACE INTO vec_embeddings (id, embedding) VALUES (?, ?)").run(
-			input.id,
-			new Float32Array(
-				input.vector.buffer,
-				input.vector.byteOffset,
-				input.vector.byteLength / Float32Array.BYTES_PER_ELEMENT,
-			),
-		);
+		syncEmbeddingCompartment(db, "embeddings", input.id, "vec_embeddings");
 	}
 
 	function unitVector(): number[] {
@@ -782,6 +787,7 @@ describe("hybridRecall", () => {
 
 	it("returns provider-generic source chunk vector fallback hits", async () => {
 		await markActiveEmbeddingProfileKnown();
+		await repairVectorAdmissionThroughOwner(await getDbOwner());
 		const now = new Date().toISOString();
 		const vec = unitVector();
 		getDbAccessor().withWriteTx((db) => {
@@ -818,6 +824,7 @@ describe("hybridRecall", () => {
 
 	it("can restrict recall to source-backed artifacts", async () => {
 		await markActiveEmbeddingProfileKnown();
+		await repairVectorAdmissionThroughOwner(await getDbOwner());
 		const now = new Date().toISOString();
 		const vec = unitVector();
 		getDbAccessor().withWriteTx((db) => {
@@ -1275,25 +1282,48 @@ describe("hybridRecall", () => {
 					id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id
 				) VALUES (?, ?, ?, 768, 'transcript', ?, '', ?, 'default')`,
 			).run("emb-2-transcript", "hash-2-transcript", vectorBlob(vectorFor(5)), "mem-vector-2", now);
+			db.prepare(
+				`WITH RECURSIVE corpus(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM corpus WHERE n<6020)
+				 INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id)
+				 SELECT 'unrelated-'||n,'unrelated-hash-'||n,?,768,'memory','unrelated-memory-'||n,'',?,'default' FROM corpus`,
+			).run(vectorBlob(vectorFor(0)), now);
+			db.exec("ANALYZE");
 		});
 		const owner = await getDbOwner(getDbAccessorPath());
 		const pages: number[] = [];
 
-		const vectors = await readOwnerVectorsBySource(sourceIds, 768, async (sql, params, pageRows) => {
-			const rows = await ownerReadAll<{ rowid: number; source_id: string; vector_hex: string | null }>(
-				owner,
-				sql,
-				params,
-				{
-					operation: "test.vector-pages",
-					workloadClass: "foreground",
-					estimatedWorkUnits: pageRows,
-					deadlineMs: 30_000,
-				},
-			);
-			pages.push(rows.length);
-			return rows;
-		});
+		const vectors = await readOwnerVectorsBySource(
+			sourceIds,
+			768,
+			async (sql, params, pageRows) => {
+				const bindings = params.map((param) => {
+					if (typeof param === "string" || typeof param === "number") return param;
+					throw new Error("unexpected vector page binding");
+				});
+				const plan = getDbAccessor().withReadDb((db) =>
+					db
+						.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+						.all(...bindings)
+						.flatMap((row) => (typeof row === "object" && row !== null && "detail" in row ? [String(row.detail)] : [])),
+				);
+				expect(plan.filter((detail) => /(?:SCAN e\b|SEARCH e USING INTEGER PRIMARY KEY)/.test(detail))).toEqual([]);
+				expect(plan.some((detail) => /SEARCH e USING INDEX .*source_id=/.test(detail))).toBe(true);
+				const rows = await ownerReadAll<{ rowid: number; source_id: string; vector_hex: string | null }>(
+					owner,
+					sql,
+					params,
+					{
+						operation: "test.vector-pages",
+						workloadClass: "foreground",
+						estimatedWorkUnits: pageRows,
+						deadlineMs: 30_000,
+					},
+				);
+				pages.push(rows.length);
+				return rows;
+			},
+			localAllReadScope({ kind: "all" }),
+		);
 
 		expect(400 * 768 * 4).toBeGreaterThan(MAX_DB_OWNER_RESULT_BYTES);
 		expect(vectors).toHaveLength(401);
@@ -1332,13 +1362,17 @@ describe("hybridRecall", () => {
 		});
 		const owner = await getDbOwner(getDbAccessorPath());
 
-		const vectors = await readOwnerVectorsBySource(sourceIds, 768, async (sql, params, pageRows) =>
-			ownerReadAll<{ rowid: number; source_id: string; vector_hex: string | null }>(owner, sql, params, {
-				operation: "test.vector-pages",
-				workloadClass: "foreground",
-				estimatedWorkUnits: pageRows,
-				deadlineMs: 30_000,
-			}),
+		const vectors = await readOwnerVectorsBySource(
+			sourceIds,
+			768,
+			async (sql, params, pageRows) =>
+				ownerReadAll<{ rowid: number; source_id: string; vector_hex: string | null }>(owner, sql, params, {
+					operation: "test.vector-pages",
+					workloadClass: "foreground",
+					estimatedWorkUnits: pageRows,
+					deadlineMs: 30_000,
+				}),
+			localAllReadScope({ kind: "all" }),
 		);
 
 		expect(ownerVectorPageRows(768) * 3072 * 4 * 2).toBeGreaterThan(MAX_DB_OWNER_RESULT_BYTES);
@@ -1624,8 +1658,8 @@ describe("hybridRecall", () => {
 		);
 
 		const resultText = JSON.stringify(result);
-		expect(resultText).toContain("Team alpha session timeline activity");
-		expect(resultText).toContain("/repo/alpha-temporal.md");
+		expect(resultText).not.toContain("Team alpha session timeline activity");
+		expect(resultText).not.toContain("/repo/alpha-temporal.md");
 		expect(resultText).not.toContain("Team beta session timeline activity");
 		expect(resultText).not.toContain("/repo/beta-temporal.md");
 	});
@@ -3871,22 +3905,31 @@ describe("transcriptExcerpt", () => {
 	});
 });
 
-describe("buildAgentScopeClause regression tests", () => {
+describe("local agent fallback scope regression tests", () => {
+	const localScope = (readPolicy: "group" | "shared", policyGroup: string | null) =>
+		buildMemorySearchFilterClause({
+			scope: null,
+			agentId: "agent-x",
+			readScope: localTestReadScope("agent-x", readPolicy, policyGroup),
+		});
+
 	it("falls back to isolated scope when policy is 'group' but policyGroup is null", () => {
-		const result = buildAgentScopeClause("agent-x", "group", null);
-		expect(result.sql).toBe(" AND m.agent_id = ? AND m.visibility != 'archived'");
-		expect(result.args).toEqual(["agent-x"]);
+		const result = localScope("group", null);
+		expect(result.sql).toBe(
+			" AND m.scope IS NULL AND m.agent_id = ? AND COALESCE(m.visibility,'global') != 'archived' AND (m.superseded_by IS NULL OR NOT EXISTS(SELECT 1 FROM memories _readable_superseder WHERE _readable_superseder.id=m.superseded_by AND _readable_superseder.agent_id = ? AND COALESCE(_readable_superseder.visibility,'global') != 'archived'))",
+		);
+		expect(result.args).toEqual(["agent-x", "agent-x"]);
 	});
 
 	it("uses group scope when both readPolicy and policyGroup are provided", () => {
-		const result = buildAgentScopeClause("agent-x", "group", "team-a");
+		const result = localScope("group", "team-a");
 		expect(result.sql).toContain("policy_group = ?");
-		expect(result.args).toEqual(["team-a", "agent-x"]);
+		expect(result.args).toEqual(["team-a", "agent-x", "team-a", "agent-x"]);
 	});
 
 	it("uses shared scope for readPolicy 'shared'", () => {
-		const result = buildAgentScopeClause("agent-x", "shared", null);
+		const result = localScope("shared", null);
 		expect(result.sql).toContain("m.visibility = 'global'");
-		expect(result.args).toEqual(["agent-x"]);
+		expect(result.args).toEqual(["agent-x", "agent-x"]);
 	});
 });

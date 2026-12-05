@@ -1,36 +1,43 @@
-import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
-	PIPELINE_CONFIG_FILES,
 	findPipelineConfigFile,
+	PIPELINE_CONFIG_FILES,
 	parseSimpleYaml,
 	readPipelinePauseState,
 	resolveAgentMemoryPolicy,
 } from "@signet/core";
 import type { Hono } from "hono";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id.js";
+import type { AgentRemovalResult } from "../../agents/identity/removal.js";
+import { IdentityError } from "../../auth/organization-store";
+import { localTransportIdentity } from "../server/local-endpoint";
+import { setOperatorSettings } from "../../runtime/operator/settings";
+import { operatorSettingsInputSchema } from "../../runtime/operator/settings-contract";
+import { operatorLogSnapshot, operatorLogStream } from "../../runtime/operator/logs";
 import { requirePermission } from "../../auth";
 import { checkPermission } from "../../auth/policy";
-import type { AgentRemovalResult } from "../../agents/identity/removal.js";
 import { DB_OWNER_READ_DEADLINE_MS, dbOwnerAgentRemove, dbOwnerQuery } from "../../db/owner/runtime.js";
+
 import { type LogCategory, type LogEntry, logger } from "../../runtime/logging/logger.js";
 import { loadPipelineConfig } from "../../config/memory-config.js";
+import { jsonBody } from "../server/request-body";
 import { openBoundedSse } from "../server/sse-stream.js";
 import {
-	MAX_UPDATE_INTERVAL_SECONDS,
-	MIN_UPDATE_INTERVAL_SECONDS,
 	checkForUpdates as checkForUpdatesImpl,
 	getUpdateState,
+	MAX_UPDATE_INTERVAL_SECONDS,
+	MIN_UPDATE_INTERVAL_SECONDS,
 	parseBooleanFlag,
 	parseUpdateChannel,
 	parseUpdateInterval,
 	runUpdate as runUpdateImpl,
 	setUpdateConfig,
 } from "../../runtime/update/system.js";
+import { isRetryableWritePressure, WRITE_PRESSURE_RETRY_AFTER_SECONDS } from "../../db/maintenance/write-pressure";
 import { loadDashboardIdentity } from "./dashboard-identity.js";
 import { AGENTS_DIR, authConfig } from "./state.js";
 import { parseOptionalString, resolveScopedAgentId, toRecord } from "./utils.js";
-import { WRITE_PRESSURE_RETRY_AFTER_SECONDS, isRetryableWritePressure } from "../../db/maintenance/write-pressure";
 
 const GUARDED_CONFIG_FILES_CI = new Set(["agent.yaml", "config.yaml"]);
 
@@ -57,6 +64,30 @@ interface AgentRow {
 }
 
 export function registerMiscRoutes(app: Hono): void {
+	app.use("*", async (c, next) => {
+		if (c.get("organization") && c.req.method === "GET" && ["/api/logs", "/api/logs/stream"].includes(c.req.path)) {
+			const p = c.get("principal");
+			if (!p) return c.json({ error: "authentication required", reason: "missing_credential" }, 401);
+			try {
+				const expiry = c.get("auth")?.claims?.exp;
+				return c.req.path === "/api/logs/stream"
+					? await operatorLogStream(
+							p,
+							c.req.query(),
+							c.req.raw.signal,
+							expiry === undefined ? undefined : expiry * 1000,
+						)
+					: c.json(await operatorLogSnapshot(p, c.req.query()));
+			} catch (error) {
+				if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
+				throw error;
+			}
+		}
+		if (c.get("organization") && ["/api/config", "/api/identity"].includes(c.req.path) && c.req.method === "GET") {
+			return c.json({ error: "This diagnostic has no content read scope", reason: "org_policy" }, 403);
+		}
+		return next();
+	});
 	app.use("/api/config", async (c, next) => {
 		if (c.req.method === "POST") {
 			const cl = c.req.header("content-length");
@@ -129,11 +160,25 @@ export function registerMiscRoutes(app: Hono): void {
 	});
 
 	app.post("/api/config", async (c) => {
+		if (c.get("organization") && !localTransportIdentity()) {
+			const input = operatorSettingsInputSchema.safeParse(await jsonBody(c)());
+			if (!input.success)
+				return c.json(
+					{ error: "Remote config accepts operator settings, not raw files", reason: "invalid_request" },
+					400,
+				);
+			try {
+				return c.json(await setOperatorSettings(c.get("principal"), AGENTS_DIR, input.data));
+			} catch (error) {
+				if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
+				throw error;
+			}
+		}
 		try {
-			const { file, content: rawContent } = await c.req.json();
+			const { file, content: rawContent } = await jsonBody(c)();
 			const content = rawContent;
 
-			if (!file || typeof content !== "string") {
+			if (typeof file !== "string" || !file || typeof content !== "string") {
 				return c.json({ error: "Invalid request" }, 400);
 			}
 
@@ -250,7 +295,7 @@ export function registerMiscRoutes(app: Hono): void {
 	app.post("/api/agents", async (c) => {
 		const denied = await requirePermission("remember", authConfig)(c, () => Promise.resolve());
 		if (denied) return denied;
-		const body = toRecord(await c.req.json().catch(() => null));
+		const body = toRecord(await jsonBody(c)().catch(() => null));
 		if (!body) return c.json({ error: "Invalid JSON body" }, 400);
 		const name = parseOptionalString(body.name);
 		if (!name) return c.json({ error: "name is required" }, 400);
@@ -311,7 +356,7 @@ export function registerMiscRoutes(app: Hono): void {
 		if (denied) return denied;
 		const name = c.req.param("name");
 		if (name === "default") return c.json({ error: "Cannot modify the default agent" }, 400);
-		const body = toRecord(await c.req.json().catch(() => null));
+		const body = toRecord(await jsonBody(c)().catch(() => null));
 		if (!body) return c.json({ error: "Invalid JSON body" }, 400);
 		const existing = await dbOwnerQuery<{ id: string; read_policy: string; policy_group: string | null } | undefined>(
 			{
@@ -443,7 +488,7 @@ export function registerMiscRoutes(app: Hono): void {
 			channel: string;
 		}>;
 
-		const body = (await c.req.json()) as UpdateConfigBody;
+		const body = (await jsonBody(c)()) as UpdateConfigBody;
 		const autoInstallRaw = body.autoInstall ?? body.auto_install;
 		const checkIntervalRaw = body.checkInterval ?? body.check_interval;
 		const channelRaw = body.channel;
@@ -505,7 +550,7 @@ export function registerMiscRoutes(app: Hono): void {
 		let targetVersion: string | undefined;
 
 		try {
-			const body = await c.req.json<{ targetVersion?: string }>();
+			const body = await jsonBody(c)<{ targetVersion?: string }>();
 			if (body.targetVersion && typeof body.targetVersion === "string") {
 				targetVersion = body.targetVersion;
 			}

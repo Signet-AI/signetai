@@ -18,7 +18,7 @@ export interface DispatchRepairArgs {
 	readonly action: "requeue" | "cancel" | "prune";
 	readonly dryRun: boolean;
 	readonly ids?: readonly string[];
-	readonly tables?: readonly ("memory" | "summary")[];
+	readonly tables?: readonly ("memory" | "summary" | "capture")[];
 	readonly olderThanMs?: number;
 	readonly errorPattern?: string;
 	readonly retentionMs?: number;
@@ -91,13 +91,13 @@ export function parseCsvFlag(value: string | undefined): string[] {
 		.map((s) => s.trim())
 		.filter((s) => s.length > 0);
 }
-export function parseTablesFlag(value: string | undefined): ("memory" | "summary")[] | undefined {
+export function parseTablesFlag(value: string | undefined): ("memory" | "summary" | "capture")[] | undefined {
 	if (value === undefined) return undefined;
-	const parts: ("memory" | "summary")[] = [];
+	const parts: ("memory" | "summary" | "capture")[] = [];
 	for (const rawPart of value.split(",")) {
 		const part = rawPart.trim();
-		if (part !== "memory" && part !== "summary") {
-			throw new Error(`invalid --tables value "${part}"; expected memory or summary`);
+		if (part !== "memory" && part !== "summary" && part !== "capture") {
+			throw new Error(`invalid --tables value "${part}"; expected memory, summary or capture`);
 		}
 		parts.push(part);
 	}

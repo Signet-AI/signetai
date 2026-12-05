@@ -7,6 +7,7 @@
       "devDependencies": {
         "@biomejs/biome": "^2.5.5",
         "@opencode-ai/plugin": "^1.18.13",
+        "@signet/connector-base": "workspace:*",
         "@signet/sdk": "workspace:*",
         "@types/node": "^24.5.2",
         "@types/semver": "^7.8.0",
@@ -18,6 +19,7 @@
         "turbo": "^2.9.14",
         "typescript": "^5.7.0",
         "yaml": "^2.9.0",
+        "zod": "^4.3.6",
       },
     },
     "dist/signetai": {
@@ -57,6 +59,7 @@
       "dependencies": {
         "@signet/connector-base": "1.0.1",
         "@signet/core": "1.0.1",
+        "@signet/sdk": "workspace:*",
       },
       "devDependencies": {
         "@types/node": "^22.0.0",
@@ -129,6 +132,7 @@
       "dependencies": {
         "@signet/connector-base": "1.0.1",
         "@signet/core": "1.0.1",
+        "@signet/sdk": "workspace:*",
       },
       "devDependencies": {
         "@types/node": "^22.0.0",
@@ -188,6 +192,7 @@
       "dependencies": {
         "@signet/core": "workspace:*",
         "@signet/pi-extension-base": "workspace:*",
+        "@signet/sdk": "workspace:*",
       },
       "devDependencies": {
         "@types/node": "^22.0.0",
@@ -217,6 +222,7 @@
         "@sinclair/typebox": "0.34.47",
       },
       "devDependencies": {
+        "@signet/connector-base": "workspace:*",
         "@signet/core": "workspace:*",
         "@signet/sdk": "workspace:*",
         "@types/node": "^22.0.0",
@@ -250,6 +256,7 @@
       "version": "1.0.1",
       "dependencies": {
         "@signet/core": "workspace:*",
+        "@signet/sdk": "workspace:*",
       },
       "devDependencies": {
         "@opencode-ai/plugin": "^1.18.13",
@@ -283,6 +290,7 @@
       "dependencies": {
         "@signet/core": "workspace:*",
         "@signet/pi-extension-base": "workspace:*",
+        "@signet/sdk": "workspace:*",
         "@sinclair/typebox": "^0.34.0",
       },
       "devDependencies": {
@@ -298,6 +306,7 @@
         "@signet/connector-base": "workspace:*",
         "@signet/core": "workspace:*",
         "@signet/lifecycle-proof": "workspace:*",
+        "@signet/sdk": "workspace:*",
       },
     },
     "integrations/unreal/plugin": {
@@ -309,6 +318,7 @@
       "version": "1.0.1",
       "dependencies": {
         "@signet/core": "1.0.1",
+        "@signet/sdk": "workspace:*",
         "json5": "^2.2.3",
         "jsonc-parser": "3.3.1",
       },
@@ -324,8 +334,10 @@
     "libs/sdk": {
       "name": "@signet/sdk",
       "version": "1.0.1",
-      "devDependencies": {
+      "dependencies": {
         "@signet/core": "workspace:*",
+      },
+      "devDependencies": {
         "@types/react": "^19.0.0",
         "react": "^19.0.0",
       },
@@ -433,7 +445,9 @@
         "graphology-communities-louvain": "^2.0.2",
         "graphology-types": "^0.24.8",
         "hono": "^4.13.22",
+        "jose": "^6.2.18",
         "linkedom": "^0.18.13",
+        "nodemailer": "^10.6.3",
         "onnxruntime-node": "1.27.0",
         "sharp": "^0.35.3",
         "tiktoken": "^1.0.22",
@@ -464,9 +478,11 @@
       "version": "1.0.1",
       "bin": "./dist/cli.js",
       "dependencies": {
+        "@clack/prompts": "1.7.0",
         "@earendil-works/pi-ai": "1.8.0",
         "@earendil-works/pi-tui": "1.8.0",
         "@inquirer/prompts": "^7.0.0",
+        "@modelcontextprotocol/sdk": "^1.32.2",
         "@signet/connector-base": "workspace:*",
         "@signet/connector-claude-code": "workspace:*",
         "@signet/connector-codex": "workspace:*",
@@ -536,6 +552,7 @@
       "version": "1.0.1",
       "dependencies": {
         "@signet/core": "workspace:*",
+        "@signet/sdk": "workspace:*",
         "@signet/tray": "workspace:*",
         "electron-updater": "^6.8.9",
       },
@@ -2669,7 +2686,7 @@
 
     "jiti": ["jiti@2.7.0", "", { "bin": { "jiti": "lib/jiti-cli.mjs" } }, "sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ=="],
 
-    "jose": ["jose@6.2.2", "", {}, "sha512-d7kPDd34KO/YnzaDOlikGpOurfF0ByC2sEV4cANCtdqLlTfBlw2p14O/5d/zv40gJPbIQxfES3nSx1/oYNyuZQ=="],
+    "jose": ["jose@6.2.19", "", {}, "sha512-NnThKzdK4dJTUQOBoMB0bF3Xmw4EtbFTo4xzeLaoBwcuOdBVDQcKB3/86DUTWjVMXkZOdaqZVo2OU6DllhS+9Q=="],
 
     "js-tiktoken": ["js-tiktoken@1.0.21", "", { "dependencies": { "base64-js": "^1.5.1" } }, "sha512-biOj/6M5qdgx5TKjDnFT1ymSpM5tbd3ylwDtrQvFQSu0Z7bBYko2dF+W/aUkXUPuk6IVpRxk/3Q2sHOzGlS36g=="],
 
@@ -3018,6 +3035,8 @@
     "node-mock-http": ["node-mock-http@1.0.4", "", {}, "sha512-8DY+kFsDkNXy1sJglUfuODx1/opAGJGyrTuFqEoN90oRc2Vk0ZbD4K2qmKXBBEhZQzdKHIVfEJpDU8Ak2NJEvQ=="],
 
     "node-releases": ["node-releases@2.0.37", "", {}, "sha512-1h5gKZCF+pO/o3Iqt5Jp7wc9rH3eJJ0+nh/CIoiRwjRxde/hAHyLPXYN4V3CqKAbiZPSeJFSWHmJsbkicta0Eg=="],
+
+    "nodemailer": ["nodemailer@10.6.3", "", {}, "sha512-Dv3Q5hYfKOhVzrs6NeJDJm29wurE9pgoVLu7u/o7yvyRQxh1TFTVMPmBtgAZA7SS3SP2nC3RcwMf7vgxlyc21g=="],
 
     "nopt": ["nopt@9.0.0", "", { "dependencies": { "abbrev": "^4.0.0" }, "bin": { "nopt": "bin/nopt.js" } }, "sha512-Zhq3a+yFKrYwSBluL4H9XP3m3y5uvQkB/09CwDruCiRmR/UJYnn9W4R48ry0uGC70aeTPKLynBtscP9efFFcPw=="],
 
@@ -3902,6 +3921,8 @@
     "@mdx-js/mdx/@types/hast": ["@types/hast@3.0.4", "", { "dependencies": { "@types/unist": "*" } }, "sha512-WPs+bbQw5aCj+x6laNGWLH3wviHtoCv/P3+otBhbOhJgG8qtpdAMlTCxLtsTWA7LH1Oh/bFCHsBn0TPS5m30EQ=="],
 
     "@mdx-js/mdx/estree-walker": ["estree-walker@3.0.3", "", { "dependencies": { "@types/estree": "^1.0.0" } }, "sha512-7RUKfXgSMMkzt6ZuXmqapOurLGPPfgj6l9uRZ7lRGolvk0y2yocc35LdcxKC5PQZdn2DMqioAQ2NoWcrTKmm6g=="],
+
+    "@modelcontextprotocol/sdk/jose": ["jose@6.2.2", "", {}, "sha512-d7kPDd34KO/YnzaDOlikGpOurfF0ByC2sEV4cANCtdqLlTfBlw2p14O/5d/zv40gJPbIQxfES3nSx1/oYNyuZQ=="],
 
     "@napi-rs/cli/@inquirer/prompts": ["@inquirer/prompts@8.4.2", "", { "dependencies": { "@inquirer/checkbox": "^5.1.4", "@inquirer/confirm": "^6.0.12", "@inquirer/editor": "^5.1.1", "@inquirer/expand": "^5.0.13", "@inquirer/input": "^5.0.12", "@inquirer/number": "^4.0.12", "@inquirer/password": "^5.0.12", "@inquirer/rawlist": "^5.2.8", "@inquirer/search": "^4.1.8", "@inquirer/select": "^5.1.4" }, "peerDependencies": { "@types/node": ">=18" }, "optionalPeers": ["@types/node"] }, "sha512-XJmn/wY4AX56l1BRU+ZjDrFtg9+2uBEi4JvJQj82kwJDQKiPgSn4CEsbfGGygS4Gw6rkL4W18oATjfVfaqub2Q=="],
 

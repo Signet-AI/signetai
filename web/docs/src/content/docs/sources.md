@@ -105,6 +105,8 @@ Files you import from the dashboard become `import` sources, one per file. Signe
 
 Accepted formats, size limits, and the duplicate options are in [Connect sources and import documents](/getting-started/connect-sources/#import-local-documents). The import result names the source-document entity the file became; claims come later, when Dreaming reads it. Imported sources can't be re-indexed from the dashboard ([#2321](https://github.com/Signet-AI/signetai/issues/2321)).
 
+Document and transcript source IDs are opaque generations, not content hashes. The daemon deduplicates through a non-unique content registry scoped to the destination agent and classification set, considering only entries the importer can read. Repeating an import into the same classification set is idempotent through that registry. Reclassification moves its registry entry in the same transaction without changing the source ID. Existing local imports retain their IDs, and source deletion removes the registry entry with its evidence. Equal bytes imported into another classification set create a separate source, without revealing hidden sources. Changing labels while importing your own readable source returns 409 `import_classification_conflict`; use the classification controls to change its labels.
+
 ## Transcript imports
 
 Exported agent transcripts go through a durable import job instead of the file importer:
@@ -179,3 +181,8 @@ Start the daemon before you remove a source. If the daemon isn't running, the CL
 ## Permissions
 
 With authentication on, adding an Obsidian vault or a desktop-cache Discord source and using the folder and file pickers need `admin`. Adding other connectors, exporting snapshots, and removing sources need `connectors`. File imports need `documents`; importing by filesystem path also needs an admin loopback connection. Transcript imports need `modify` for the target agent.
+
+In an organization, Sources retain the agent and author admitted when they are
+connected. Older Sources without that identity require an administrator to sync
+or delete them. An administrator can reconnect the same Source to adopt an
+identity without creating a duplicate connection.

@@ -21,6 +21,7 @@ import {
 	updateBoardThread,
 } from "../../agents/board/board";
 import { logger } from "../../runtime/logging/logger";
+import { principalMessageReadScope } from "../../auth/message-read-scope";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { authConfig, authCrossAgentMessageLimiter } from "./state";
 import {
@@ -30,7 +31,7 @@ import {
 	readOptionalJsonObject,
 	resolveScopedAgentId,
 	shouldEnforceAuthScope,
-	validateSessionAgentBinding,
+	validateSessionControl,
 } from "./utils";
 
 type Resolved<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly response: Response };
@@ -88,16 +89,18 @@ async function resolveAuthor(
 		"default",
 	);
 	if (scoped.error) return { ok: false, response: c.json({ error: scoped.error }, 403) };
-	const sessionError = validateSessionAgentBinding(c, identity.sessionKey, scoped.agentId, {
-		requireExisting: true,
+	const sessionError = await validateSessionControl(c, identity.sessionKey, scoped.agentId, {
 		context: "sessionKey",
+		requireExisting: true,
 	});
-	if (sessionError) return { ok: false, response: c.json({ error: sessionError }, 403) };
+	if (!sessionError.ok) return { ok: false, response: c.json({ error: sessionError.error }, 403) };
 	return {
 		ok: true,
 		value: {
 			viewer: await resolveBoardViewer(scoped.agentId),
 			author: {
+				principalAuthor: c.get("author"),
+				messageReadScope: await principalMessageReadScope(c.get("principal"), Boolean(c.get("organization"))),
 				agentId: scoped.agentId,
 				sessionKey: identity.sessionKey,
 				harness: parseOptionalString(payload?.harness),

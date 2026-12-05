@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { checkPermission, createAuthMiddleware, verifyToken } from "../../auth";
 import type { AuthResult, TokenClaims } from "../../auth";
+import { checkPermission, createAuthMiddleware, verifyToken } from "../../auth";
 
 const KEY = "sig_sk_narrow_secretvalue";
 const KEY_EXP = Math.floor(Date.now() / 1000) + 120;
@@ -56,6 +56,54 @@ async function mint(): Promise<{ token: string; expiresAt: string }> {
 }
 
 describe("whoami", () => {
+	test("local mode preserves origin/main's legacy keys and value types", async () => {
+		writeFileSync(join(dir, "agent.yaml"), "auth:\n  mode: local\n");
+		state.reloadAuthState(dir);
+		const { registerAuthRoutes } = await import("./auth-routes.js");
+		const local = new Hono();
+		local.use("*", createAuthMiddleware(state.authConfig, state.authSecret, verifyKey));
+		registerAuthRoutes(local);
+		const response = await local.request("/api/auth/whoami");
+		const value = await response.json();
+		expect(typeof value.effectiveAccess).toBe("boolean");
+		expect(value.effectiveAccess).toBe(true);
+		const { accessMode, ...legacy } = value;
+		expect(accessMode).toBe("open");
+		expect(Object.keys(legacy).sort()).toEqual(
+			[
+				"authenticated",
+				"trustedLocal",
+				"effectiveAccess",
+				"claims",
+				"error",
+				"permissions",
+				"mode",
+				"providers",
+			].sort(),
+		);
+		expect(legacy).toMatchObject({
+			authenticated: false,
+			trustedLocal: false,
+			claims: null,
+			error: null,
+			mode: "local",
+		});
+		expect(Array.isArray(legacy.permissions)).toBe(true);
+		expect(Array.isArray(legacy.providers)).toBe(true);
+	});
+
+	test("distinguishes authenticated from missing access without a truthy boolean fallback", async () => {
+		const signedIn = await app.request("/api/auth/whoami", { headers: bearer(KEY) });
+		expect(await signedIn.json()).toMatchObject({
+			effectiveAccess: true,
+			accessMode: "authenticated",
+			organization: null,
+			user: null,
+			agents: { defaultRead: "default", defaultWrite: "default" },
+		});
+		const signedOut = await app.request("/api/auth/whoami");
+		expect(await signedOut.json()).toMatchObject({ effectiveAccess: false, accessMode: "none", authenticated: false });
+	});
 	test("reports an API key as authenticated with its claims", async () => {
 		const res = await app.request("/api/auth/whoami", { headers: bearer(KEY) });
 		const body = (await res.json()) as { authenticated: boolean; claims: TokenClaims | null };
@@ -113,16 +161,25 @@ describe("dashboard handoff", () => {
 		return body.code;
 	}
 
-	function redeem(code: unknown): Promise<Response> {
+	function redeem(code: unknown, confirm = true): Promise<Response> {
 		return Promise.resolve(
 			app.request("/api/auth/handoff/redeem", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ code }),
+				body: JSON.stringify({ code, ...(confirm ? { confirm: true } : {}) }),
 			}),
 		);
 	}
 
+	test("legacy handoff requires confirmation before returning credentials", async () => {
+		const code = await handoff();
+		const preview = await redeem(code, false);
+		expect(preview.status).toBe(200);
+		const body = await preview.json();
+		expect(body).not.toHaveProperty("token");
+		expect(body).toMatchObject({ confirmationRequired: true, user: { displayName: "alice-laptop" } });
+		expect(await (await redeem(code)).json()).toHaveProperty("token");
+	});
 	test("redeems once for a session carrying the issuer's claims", async () => {
 		const code = await handoff();
 		const first = await redeem(code);

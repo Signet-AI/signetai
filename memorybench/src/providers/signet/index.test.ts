@@ -794,6 +794,14 @@ describe("Signet benchmark profiles", () => {
   })
 
   it("never waits past the pressure-retry deadline, however large Retry-After is", async () => {
+    let now = 0
+    let waits = 0
+    const timing = {
+      now: () => now,
+      sleep: async (_ms: number) => {
+        now = ++waits === 1 ? 399 : 400
+      },
+    }
     let attempts = 0
     const server = Bun.serve({
       port: 0,
@@ -812,9 +820,36 @@ describe("Signet benchmark profiles", () => {
     }
     try {
       const started = Date.now()
-      await expect(new LiveProvider().call()).rejects.toThrow("/api/memory/recall failed (429)")
+      await expect(new LiveProvider(timing).call()).rejects.toThrow("/api/memory/recall failed (429)")
       expect(Date.now() - started).toBeLessThan(3_000)
       expect(attempts).toBe(2)
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  it.each([400, 401])("does not dispatch beyond the pressure deadline when a wait wakes at %i ms", async (wake) => {
+    let now = 0
+    let attempts = 0
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => {
+        attempts++
+        return Response.json({ error: "Busy" }, { status: 429, headers: { "retry-after": "99999" } })
+      },
+    })
+    class LiveProvider extends SignetDreamingProvider {
+      async call(): Promise<unknown> {
+        Reflect.set(this, "baseUrl", `http://127.0.0.1:${server.port}`)
+        Reflect.set(this, "pressureRetryMs", 400)
+        return this.request("/api/memory/recall", { method: "POST", body: "{}" })
+      }
+    }
+    try {
+      const provider = new LiveProvider({ now: () => now, sleep: async () => { now = wake } })
+      await expect(provider.call()).rejects.toMatchObject({ name: "RetryableSignetError" })
+      expect(attempts).toBe(wake === 400 ? 2 : 1)
     } finally {
       server.stop(true)
     }

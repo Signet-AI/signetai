@@ -1,0 +1,9 @@
+{
+	"sessionEndEvent": "on_session_end",
+	"events": {
+		"on_session_end": "final",
+		"clear": "final",
+		"session_shutdown": "final",
+		"stale-session-sweep": "final"
+	}
+}

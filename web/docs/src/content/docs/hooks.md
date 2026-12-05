@@ -24,6 +24,8 @@ Session start builds the context an agent sees before its first turn. It is the 
 
 Startup candidates are ranked by project match first, then by an effective score: pinned memories score 1, and other memories score `importance × 0.95^ageDays`. `hooks.sessionStart.recencyBias` is parsed but does not affect this ranking ([#2347](https://github.com/Signet-AI/signetai/issues/2347)). Context profiles let a harness use smaller or larger startup budgets; the keys are in [Hooks config](/configuration/security-lifecycle/#hooks-config).
 
+In organization mode the first hook fixes a session's project. Later hooks for the same session may send that project or a path inside it, such as a subdirectory after resuming; the stored project is kept. A different project returns `403`. Every session-addressed hook, including `skill-invocation` and `pre-compaction`, applies the same check. Local mode does not.
+
 A harness that reconnects to a restarted daemon mid-session sends `claimOnly: true`. Signet then renews the session claim and returns no context, because the conversation already has its original startup prompt.
 
 ### Prompt submit
@@ -45,6 +47,10 @@ Compaction complete takes its project from the stored transcript, then from `pro
 Session end marks a real boundary. Only these `reason` values count: `clear`, `session.deleted`, `session_branch`, `session_fork`, `session_shutdown`, `session_switch`, and `stale-session-sweep`. `clear` resets the session's startup dedupe, recall epoch, and continuity state, then returns without capturing the transcript. Each of the other reasons queues canonical transcript capture and completes the session's transcript row. Any other request, including OpenCode's `session.idle`, is treated as the end of a turn: it does no transcript capture and returns `{ "memoriesSaved": 0, "queued": false }`. See [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end).
 
 Session end does not write a session summary. The daemon also finalizes abandoned sessions itself, at most 10 per 15-minute sweep, using the `stale-session-sweep` reason.
+
+Remote connectors upload transcript files above the 4 MiB inline limit before session end, scoped to the original principal, credential, agent, harness, and session, with no local-daemon fallback. The SDK outbox keeps the upload ID and offset so an interrupted harness resumes from the bytes the daemon actually received. See [`POST /api/hooks/session-end/uploads`](/api/sessions-hooks/#post-apihookssession-enduploads).
+
+`queued: true` does not mean capture finished. A capture job is marked `dead` after five failed attempts. Stopping the daemon during a capture is not a failed attempt, but a capture still running when the daemon was killed or crashed is, because Signet cannot tell whether the capture caused the crash. After two such crashes in a row the job is `quarantined` and never retried automatically; its staged transcript is kept and diagnostics report it. After fixing the cause, retry it with `signet repair queue requeue --tables capture --apply`.
 
 ## Stable and dynamic context
 
@@ -82,7 +88,7 @@ The recall ledger is durable. It records which memories each session has receive
 
 Session evidence moves through three stages:
 
-1. **Live turns.** Prompt submit and stop append turns to the live transcript while the session runs. This keeps evidence current if a session never ends cleanly.
+1. **Live turns.** Prompt submit and stop append turns to the live transcript while the session runs. This keeps evidence current if a session never ends cleanly. Live turns are indexed for search once the session is idle: about two seconds after a recorded reply, 30 seconds after a prompt without one, and at most 60 seconds after the first unindexed turn of a busy session. Session end indexes the session too.
 2. **Canonical transcript.** A recognized session end queues capture of the harness transcript. Signet stores a cleaned, conversation-only JSONL record and marks the session's transcript complete.
 3. **Dreaming.** Only completed transcripts go to [Dreaming](/pipeline/), which decides what becomes memory and owns `MEMORY.md` publication.
 

@@ -104,6 +104,17 @@ describe("DB owner FTS maintenance", () => {
 		directory = null;
 	});
 
+	async function writeWithOwnerStopped(path: string, work: (db: Database) => void): Promise<void> {
+		await maintenance?.close();
+		const db = new Database(path);
+		try {
+			work(db);
+		} finally {
+			db.close();
+		}
+		maintenance = createDbOwnerMaintenance({ dbPath: path });
+	}
+
 	test("recomputes the remaining run budget after an owner retry", async () => {
 		const deadlines: number[] = [];
 		let attempt = 0;
@@ -339,9 +350,9 @@ describe("DB owner FTS maintenance", () => {
 		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
 
 		await maintenance.backfillFts({ checkpointKey: "fts.delete-unindexed", chunkSize: 2, maxChunks: 1 });
-		const db = new Database(database.path);
-		db.prepare("DELETE FROM memories WHERE rowid = ?").run(7);
-		db.close();
+		await writeWithOwnerStopped(database.path, (db) => {
+			db.prepare("DELETE FROM memories WHERE rowid = ?").run(7);
+		});
 
 		const result = await maintenance.backfillFts({ checkpointKey: "fts.delete-unindexed", chunkSize: 2 });
 
@@ -355,9 +366,9 @@ describe("DB owner FTS maintenance", () => {
 		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
 
 		await maintenance.backfillFts({ checkpointKey: "fts.update-unindexed", chunkSize: 2, maxChunks: 1 });
-		const db = new Database(database.path);
-		db.prepare("UPDATE memories SET content = ? WHERE rowid = ?").run("updated unindexed content", 7);
-		db.close();
+		await writeWithOwnerStopped(database.path, (db) => {
+			db.prepare("UPDATE memories SET content = ? WHERE rowid = ?").run("updated unindexed content", 7);
+		});
 
 		const result = await maintenance.backfillFts({ checkpointKey: "fts.update-unindexed", chunkSize: 2 });
 
@@ -373,12 +384,12 @@ describe("DB owner FTS maintenance", () => {
 		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
 
 		await maintenance.backfillFts({ checkpointKey: "fts.checkpoint-poisoning", chunkSize: 2 });
-		const db = new Database(database.path);
-		db.exec("DROP TABLE memories_fts");
-		db.exec(
-			"CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='porter unicode61')",
-		);
-		db.close();
+		await writeWithOwnerStopped(database.path, (db) => {
+			db.exec("DROP TABLE memories_fts");
+			db.exec(
+				"CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='porter unicode61')",
+			);
+		});
 
 		const recovered = await maintenance.backfillFts({ checkpointKey: "fts.checkpoint-poisoning", chunkSize: 2 });
 
@@ -395,12 +406,12 @@ describe("DB owner FTS maintenance", () => {
 			maintenance.backfillFts({ checkpointKey: "fts.running-reset", chunkSize: 2, maxChunks: 1 }),
 		).resolves.toMatchObject({ status: "running", cursor: 2, processed: 2 });
 
-		const db = new Database(database.path);
-		db.exec("DROP TABLE memories_fts");
-		db.exec(
-			"CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='porter unicode61')",
-		);
-		db.close();
+		await writeWithOwnerStopped(database.path, (db) => {
+			db.exec("DROP TABLE memories_fts");
+			db.exec(
+				"CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='porter unicode61')",
+			);
+		});
 
 		const recovered = await maintenance.backfillFts({ checkpointKey: "fts.running-reset", chunkSize: 2 });
 
@@ -486,6 +497,9 @@ describe("DB owner FTS maintenance", () => {
 		directory = database.directory;
 		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
 
+		const partial = await maintenance.rebuildFts({ chunkSize: 3, maxChunks: 1 });
+		expect(partial).toMatchObject({ status: "running", processed: 3 });
+		expect(countFts(database.path)).toBe(3);
 		const result = await maintenance.rebuildFts({
 			chunkSize: 3,
 			audit: {
@@ -723,6 +737,7 @@ function makeVectorRepairDatabase(rowCount: number): { readonly directory: strin
 	const directory = mkdtempSync(join(tmpdir(), "signet-vector-repair-owner-"));
 	const path = join(directory, "memory.db");
 	const db = new Database(path);
+	db.exec("PRAGMA journal_mode = WAL");
 	runMigrations(db as never);
 	db.exec("DROP TABLE IF EXISTS vec_embeddings");
 	db.exec("CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL)");
@@ -735,6 +750,7 @@ function makeVectorRepairDatabase(rowCount: number): { readonly directory: strin
 		`INSERT INTO embeddings (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id)
 		 VALUES (?, ?, ?, 3, 'memory', ?, ?, ?, 'default')`,
 	);
+	db.exec("BEGIN");
 	for (let index = 0; index < rowCount; index += 1) {
 		const memoryId = `owner-vector-memory-${index}`;
 		insertMemory.run(memoryId, `owner vector memory ${index}`, `owner-vector-hash-${index}`, now, now);
@@ -751,6 +767,7 @@ function makeVectorRepairDatabase(rowCount: number): { readonly directory: strin
 		"owner-vector-orphan",
 		Buffer.from(new Float32Array([9, 9, 9]).buffer),
 	);
+	db.exec("COMMIT");
 	db.close();
 	return { directory, path };
 }
@@ -814,7 +831,7 @@ describe("DB owner vector repair", () => {
 		expect(result.remaining).toBe(0);
 		expect(result.affected).toBe(250);
 		expect(batches).toBeGreaterThan(3);
-		expect(Math.max(...latencies)).toBeLessThan(500);
+		expect(latencies.reduce((maximum, latency) => Math.max(maximum, latency), 0)).toBeLessThan(500);
 		const finalDb = new Database(database.path, { readonly: true });
 		expect(finalDb.prepare("SELECT COUNT(*) AS n FROM vec_embeddings").get()).toEqual({ n: 251 });
 		expect(finalDb.prepare("SELECT id FROM vec_embeddings WHERE id = 'owner-vector-orphan'").get()).toEqual({

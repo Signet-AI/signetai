@@ -15,6 +15,28 @@ No authentication required. Legacy health check retained for backward
 compatibility. New integrations should prefer `GET /health/live` for liveness
 and `GET /health/ready` for readiness.
 
+While the daemon is still starting or migrating, `/health` returns 503 with
+`status` `starting` or `migrating`, `db: false`, `pid`, `agentsDir`, and
+`dbOwner.migration` progress (`version`, `name`, `completedOperations`). It
+returns 200 only once application routes serve requests, so `/health` answers
+"is it ready", not "is it running".
+
+Clients decide whether a daemon is running from `GET /health/live`. A daemon
+that is live but not ready is starting or migrating: clients must not start a
+second daemon, must not report it as unresponsive, and wait for readiness for
+as long as the migration reports progress. The CLI (`signet daemon status`,
+`signet status`, `signet doctor`, `signet daemon start`, `signet dashboard`,
+setup and update), the desktop app and tray, the MCP stdio server, the SDK's
+`live()`, and the OpenClaw, Pi, and Hermes connectors follow this contract and
+report `starting` or `migrating`. They give up only when liveness fails or the
+migration reports no progress for 10 minutes.
+
+Database readiness does not imply that deferred workers have registered.
+`workers.dreaming.registered` becomes `true` when the pipeline owner registers
+Dreaming, including when automatic passes are disabled. It reports registration,
+not an active pass; paused pipelines can leave it `false`. After a restart,
+consumers that require Dreaming must observe this signal on the new daemon PID.
+
 **Response**
 
 ```json
@@ -26,6 +48,7 @@ and `GET /health/ready` for readiness.
   "port": 3850,
   "agentsDir": "/home/user/.agents",
   "db": true,
+  "workers": { "dreaming": { "registered": true } },
   "dbWriter": {
     "queued": 0,
     "maxQueue": 64,
@@ -176,6 +199,10 @@ No authentication required. Cheap liveness probe: reports that the daemon
 process is up and serving HTTP. It never touches the database or any
 subsystem, and always returns 200 while the process is alive.
 
+While the daemon is starting or migrating, `/health/live` answers 200 with the
+same `status`, `pid`, `agentsDir`, `db: false`, and `dbOwner` fields as the
+503 `/health` body.
+
 **Response** (always 200)
 
 ```json
@@ -213,6 +240,11 @@ reports a running process but the probe fails or reports shutdown, and
 `"unavailable"` when no service is running.
 
 ### GET /health/ready
+
+In organization mode, this public readiness endpoint omits corpus-wide queue
+counts, oldest-job ages, and embedding migration progress. Queue backlog does
+not affect its public readiness response; administrators can inspect readable
+jobs through `/api/diagnostics/queue`.
 
 No authentication required. Readiness probe: reports whether the daemon can
 actually serve work. Returns 200 only when every gate passes, otherwise 503
@@ -413,7 +445,16 @@ silent fallback or hard-blocked extraction after boot.
   "bypassedSessions": 1,
   "agentCreatedAt": "2026-02-21T10:00:00.000Z",
   "transcripts": {
-    "capture": { "pending": 0, "processing": 0, "failed": 0, "dead": 0 }
+    "capture": {
+      "pending": 0,
+      "processing": 0,
+      "failed": 0,
+      "dead": 0,
+      "quarantined": 0,
+      "stuckSessions": 0,
+      "waiting": 0,
+      "dropped": 0
+    }
   },
   "health": { "score": 0.97, "status": "healthy" },
   "update": {
@@ -494,6 +535,20 @@ a provider is connected.
 The retired worker's load/overload telemetry is no longer reported.
 `transcripts.capture` exposes compact durable transcript-capture queue counts;
 use `GET /api/diagnostics/transcripts` for detailed artifact/audit diagnostics.
+`quarantined` counts captures that were running during two consecutive daemon
+crashes. They are not retried until an administrator requeues them.
+`waiting` counts captures admitted more than two minutes ago that can still
+complete. `dropped` counts turns that were not captured, because the agent's
+capture backlog was full or because the turn's session belongs to another
+person; each one left a gap in its transcript.
+
+In organization mode the response omits workspace-wide totals but includes
+`transcripts.capture` with `scope: "own"`: the `quarantined`, `stuckSessions`,
+`waiting`, and `dropped` counts of the captures the caller authored, in every
+agent. Live turns count for the user who sent them, uploaded snapshots for the
+uploading principal, and captures with no recorded author for the owner of
+their agent. Any signed-in user gets their own counts; no `diagnostics`
+permission is needed, and other people's captures never change them.
 Use `GET /api/inference/status` for the shared inference control plane status.
 
 ### GET /api/status/workspace
@@ -637,8 +692,12 @@ shape covers `requeue` (extending `requeueDeadJobs`), `cancel`
 - `action` — one of `requeue`, `cancel`, `prune`.
 - `dryRun` — boolean; defaults to `true` (safe preview).
 - `ids` — optional array of row ids; bypasses filter for max precision.
-- `tables` — optional array containing `memory` (default: `memory`). The
-  historical `summary` target is retired and returns HTTP `410`.
+- `tables` — optional array containing `memory` and/or `capture` (default:
+  `memory`). `capture` applies to `requeue` only: it returns `quarantined`
+  transcript captures to `pending` with a fresh attempt budget and wakes the
+  capture worker. For captures, `olderThanMs` compares the time the capture
+  was quarantined. The historical `summary` target is retired and returns HTTP
+  `410`.
 - `olderThanMs` — only match rows whose `created_at` is older than `now - olderThanMs`.
 - `errorPattern` — optional `LIKE %pattern%` over the `error` column.
 - `retentionMs` — optional override for `prune`'s default 90-day window.

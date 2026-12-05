@@ -1,15 +1,19 @@
+import { registerPublicReadResponse, publicReadValue } from "../../recall/scope/public-response";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
-import { resolveDefaultBasePath } from "@signet/core";
+import { attempt, resolveDefaultBasePath } from "@signet/core";
 import type { Hono } from "hono";
 import { requirePermission } from "../../auth";
 import { getDbAccessor } from "../../db/owner/accessor";
+import { dbOwnerReflectionAnswer } from "../../db/owner/runtime";
 import { getInferenceProvider } from "../../inference/router/llm";
 import { logger } from "../../runtime/logging/logger";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { generateDailyBriefInsights, todayDateInTimeZone } from "../../workers/reflection";
-import { txIngestEnvelope } from "../../memory/transactions";
+import { readReflection, readReflections, type ReflectionRow } from "../../workers/reflection-owner";
+import { jsonBody } from "../server/request-body";
+import { resolveKnowledgeReadScope } from "./read-scope";
 import { authConfig } from "./state";
+import { resolveScopedAgentId } from "./utils";
 
 const DEFAULT_REFLECTION_LIMIT = 30;
 const MAX_REFLECTION_LIMIT = 100;
@@ -39,22 +43,6 @@ function parseGenerateCount(raw: string | undefined, fallback: number): number {
 	return Math.min(parsed, 6);
 }
 
-interface ReflectionRow {
-	id: string;
-	agent_id: string;
-	date: string;
-	summary: string;
-	patterns: string;
-	question: string | null;
-	answer: string | null;
-	answer_memory_id: string | null;
-	memory_ids: string;
-	summary_ids: string;
-	model: string | null;
-	created_at: string;
-	answered_at: string | null;
-}
-
 function formatReflection(r: ReflectionRow) {
 	return {
 		id: r.id,
@@ -70,6 +58,7 @@ function formatReflection(r: ReflectionRow) {
 }
 
 export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = {}): void {
+	registerPublicReadResponse(app, "/api/reflections/*");
 	const resolveDbAccessor = deps.getDbAccessor ?? getDbAccessor;
 
 	app.use("/api/reflections", async (c, next) => {
@@ -85,19 +74,14 @@ export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = 
 		return requirePermission("modify", authConfig)(c, next);
 	});
 
-	app.get("/api/reflections/today", (c) => {
-		const agentId = c.req.query("agentId") ?? "default";
+	app.get("/api/reflections/today", async (c) => {
+		const scope = await resolveKnowledgeReadScope(c, c.req.query("agentId"));
 		const pipelineCfg = loadMemoryConfig(deps.agentsDir ?? getAgentsDir()).pipelineV2;
 		const date = todayDateInTimeZone(pipelineCfg.reflections.timezone);
 		const limit = parseReflectionLimit(c.req.query("limit"));
 
 		try {
-			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-			const rows = resolveDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-				return db
-					.prepare("SELECT * FROM daily_reflections WHERE agent_id = ? AND date = ? ORDER BY created_at DESC LIMIT ?")
-					.all(agentId, date, limit) as ReflectionRow[];
-			}, "http/routes/reflection-routes.ts:96");
+			const rows = await readReflections(scope, { date, limit });
 
 			const reflections = rows.map(formatReflection);
 			return c.json({ reflection: reflections[0] ?? null, reflections });
@@ -107,24 +91,12 @@ export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = 
 		}
 	});
 
-	app.get("/api/reflections", (c) => {
-		const agentId = c.req.query("agentId") ?? "default";
+	app.get("/api/reflections", async (c) => {
+		const scope = await resolveKnowledgeReadScope(c, c.req.query("agentId"));
 		const limit = parseReflectionLimit(c.req.query("limit"));
 
 		try {
-			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-			const rows = resolveDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-				return db
-					.prepare(
-						`SELECT id, date, summary, patterns, question, answer,
-                        answer_memory_id, created_at, answered_at
-                 FROM daily_reflections
-                 WHERE agent_id = ?
-                 ORDER BY created_at DESC
-                 LIMIT ?`,
-					)
-					.all(agentId, limit) as ReflectionRow[];
-			}, "http/routes/reflection-routes.ts:116");
+			const rows = await readReflections(scope, { limit });
 
 			return c.json({ reflections: rows.map(formatReflection) });
 		} catch (e) {
@@ -134,7 +106,9 @@ export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = 
 	});
 
 	app.post("/api/reflections/generate", async (c) => {
-		const agentId = c.req.query("agentId") ?? "default";
+		const scoped = resolveScopedAgentId(c, c.req.query("agentId"));
+		if (scoped.error) return c.json({ error: scoped.error }, 403);
+		const agentId = scoped.agentId;
 		const date = new Date().toISOString().slice(0, 10);
 
 		const pipelineCfg = loadMemoryConfig(deps.agentsDir ?? getAgentsDir()).pipelineV2;
@@ -143,12 +117,26 @@ export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = 
 			return c.json({ error: "Reflections are disabled in pipeline config" }, 400);
 		}
 		const count = parseGenerateCount(c.req.query("count"), cfg.count);
+		const resolveProvider = deps.getInferenceProvider ?? getInferenceProvider;
+		const provider = attempt(() => resolveProvider("default"));
+		if (!provider) {
+			c.header("Retry-After", "5");
+			return c.json({ error: "Inference is still starting. Try again shortly.", reason: "inference_starting" }, 503);
+		}
+		if (!(await provider.available()))
+			return c.json(
+				{
+					error: "No AI provider is set up. Set one up in Settings > Inference to generate daily briefs.",
+					reason: "inference_not_configured",
+				},
+				409,
+			);
 
 		let ids: string[];
 		try {
 			ids = await generateDailyBriefInsights(agentId, cfg, count, {
 				getDbAccessor: resolveDbAccessor,
-				getInferenceProvider: deps.getInferenceProvider ?? getInferenceProvider,
+				getInferenceProvider: resolveProvider,
 				logger,
 			});
 		} catch (e) {
@@ -164,14 +152,7 @@ export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = 
 			});
 		}
 
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const rows = resolveDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-			return db
-				.prepare(
-					`SELECT * FROM daily_reflections WHERE id IN (${ids.map(() => "?").join(",")}) ORDER BY created_at DESC`,
-				)
-				.all(...ids) as ReflectionRow[];
-		}, "http/routes/reflection-routes.ts:168");
+		const rows = await readReflections(await resolveKnowledgeReadScope(c, c.req.query("agentId")), { ids, limit: 100 });
 
 		logger.info("reflections", "Generated daily brief questions", { agentId, date, count: rows.length });
 		const reflections = rows.map(formatReflection);
@@ -180,11 +161,13 @@ export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = 
 
 	app.post("/api/reflections/:id/answer", async (c) => {
 		const id = c.req.param("id");
-		const agentId = c.req.query("agentId") ?? "default";
+		const scoped = resolveScopedAgentId(c, c.req.query("agentId"));
+		if (scoped.error) return c.json({ error: scoped.error }, 403);
+		const agentId = scoped.agentId;
 
 		let body: { answer?: string };
 		try {
-			body = await c.req.json();
+			body = await jsonBody(c)();
 		} catch {
 			return c.json({ error: "Invalid JSON body" }, 400);
 		}
@@ -199,12 +182,7 @@ export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = 
 		}
 
 		try {
-			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-			const existing = resolveDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-				return db.prepare("SELECT * FROM daily_reflections WHERE id = ? AND agent_id = ?").get(id, agentId) as
-					| ReflectionRow
-					| undefined;
-			}, "http/routes/reflection-routes.ts:203");
+			const existing = await readReflection(await resolveKnowledgeReadScope(c, c.req.query("agentId")), id);
 
 			if (!existing) {
 				return c.json({ error: "Reflection not found" }, 404);
@@ -216,38 +194,10 @@ export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = 
 			const now = new Date().toISOString();
 			const memoryId = randomUUID();
 
-			let claimed = false;
-			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
-			resolveDbAccessor().withWriteTx((db: import("../../db/owner/accessor").WriteDb) => {
-				const result = db
-					.prepare(
-						`UPDATE daily_reflections
-						 SET answer = ?, answer_memory_id = ?, answered_at = ?
-						 WHERE id = ? AND agent_id = ? AND answer IS NULL`,
-					)
-					.run(answer, memoryId, now, id, agentId);
-
-				if (result.changes === 0) return;
-				claimed = true;
-
-				txIngestEnvelope(db, {
-					id: memoryId,
-					content: answer,
-					contentHash: `reflection-a-${id}`,
-					who: agentId,
-					why: "daily-reflection-answer",
-					project: null,
-					importance: 0.6,
-					type: "reflection",
-					tags: "reflection,answered",
-					pinned: 0,
-					memoryKind: "episodic",
-					sourceType: "reflection-answer",
-					sourceId: id,
-					agentId,
-					createdAt: now,
-				});
-			}, "http/routes/reflection-routes.ts:221");
+			const claimed = await dbOwnerReflectionAnswer(
+				{ id, sourceAgentId: existing.agent_id, agentId, memoryId, answer, now, author: c.get("author") },
+				resolveDbAccessor(),
+			);
 
 			if (!claimed) {
 				return c.json({ error: "Already answered" }, 409);
@@ -257,6 +207,8 @@ export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = 
 
 			return c.json({ success: true, memoryId });
 		} catch (e) {
+			if (e instanceof Error && e.message === "reflection_agent_conflict")
+				return c.json({ error: "Reflection belongs to another write agent", reason: "agent_binding_conflict" }, 403);
 			logger.error("reflections", "Failed to save answer", e instanceof Error ? e : undefined);
 			return c.json({ error: "Failed to save answer" }, 500);
 		}

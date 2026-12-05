@@ -1,3 +1,4 @@
+import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,7 +51,19 @@ describe("daemonAccessLines", () => {
 	test("includes a tailnet hint when the daemon is remotely bound", () => {
 		expect(daemonAccessLines(3850, { bindHost: "0.0.0.0" })).toEqual([
 			"Dashboard: http://127.0.0.1:3850",
-			"Tailnet: this machine's Tailscale IP on port 3850 (bind 0.0.0.0)",
+			"Tailnet: this machine's Tailscale IP on port 3850",
+		]);
+	});
+
+	test("names the addresses the daemon reports listening on", () => {
+		expect(
+			daemonAccessLines(3850, {
+				networkMode: "tailscale",
+				binding: { addresses: ["127.0.0.1", "100.64.0.7"], status: "tailnet", reason: null },
+			}),
+		).toEqual([
+			"Dashboard: http://127.0.0.1:3850",
+			"Tailnet: this machine's Tailscale IP on port 3850 (listening on 127.0.0.1, 100.64.0.7)",
 		]);
 	});
 });

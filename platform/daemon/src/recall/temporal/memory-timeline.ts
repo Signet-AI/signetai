@@ -271,7 +271,7 @@ export function buildMemoryTimeline(
 			 INNER JOIN memories m ON m.id = h.memory_id
 			 WHERE m.is_deleted = 0
 			   AND h.created_at >= ?${scopeSql}
-			 ORDER BY h.created_at DESC`,
+			 ORDER BY h.created_at DESC, h.rowid DESC`,
 	).all(cutoffIso, ...scopeParams);
 
 	let invalidMemoryTimestamps = 0;

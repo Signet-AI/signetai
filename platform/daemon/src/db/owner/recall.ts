@@ -1,7 +1,7 @@
 import type { DbOwnerClient } from "./client";
 import type { DbOwnerParameter } from "./protocol";
 import { DB_OWNER_MAX_WORK_UNITS } from "./protocol";
-import type { VectorSearchOptions, VectorSearchResponse } from "@signet/core";
+import { type VectorSearchOptions, type VectorSearchResponse, requireReadScope } from "@signet/core";
 import type { RecallParams, RecallResponse } from "../../recall/search/memory-search";
 import type { ResolvedMemoryConfig } from "../../config/memory-config";
 import { effectiveRecallLimit, recordRecallPerformed } from "../../telemetry/search/recall";
@@ -48,8 +48,9 @@ export async function hybridRecallThroughDbOwner(
 export async function vectorSearchThroughDbOwner(
 	client: DbOwnerClient,
 	queryEmbedding: readonly number[],
-	options: VectorSearchOptions = {},
+	options: VectorSearchOptions,
 ): Promise<VectorSearchResponse> {
+	requireReadScope(options.readScope);
 	const maxScanRows = Math.max(1, Math.min(options.maxScanRows ?? DB_OWNER_MAX_WORK_UNITS, DB_OWNER_MAX_WORK_UNITS));
 	const handle = client.submit<VectorSearchResponse>(
 		{

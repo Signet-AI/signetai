@@ -90,26 +90,20 @@ const state: SignetState = {
 	memoryCount: 0,
 };
 
-function readAuthToken(): string | undefined {
-	return readTrimmedRuntimeEnv("SIGNET_API_KEY") ?? readTrimmedRuntimeEnv("SIGNET_TOKEN");
+type DaemonHealth = { readonly ready: true } | { readonly ready: false; readonly phase: string | null };
+
+async function checkDaemonHealth(daemonUrl: string): Promise<DaemonHealth> {
+	const client = createDaemonClient(daemonUrl);
+	if ((await client.getStatus("/health", READ_TIMEOUT)).ok) return { ready: true };
+	const live = await client.getResult<{ readonly status?: unknown }>("/health/live", READ_TIMEOUT);
+	if (!live.ok) return { ready: false, phase: null };
+	return { ready: false, phase: live.data.status === "migrating" ? "migrating the database" : "starting" };
 }
 
-function daemonHeaders(headers: Record<string, string> = {}): Record<string, string> {
-	const token = readAuthToken();
-	return token ? { ...headers, Authorization: `Bearer ${token}` } : headers;
-}
-
-async function checkDaemonHealth(daemonUrl: string): Promise<boolean> {
-	try {
-		const response = await fetch(`${daemonUrl}/health`, {
-			method: "GET",
-			headers: daemonHeaders({ Accept: "application/json" }),
-			signal: AbortSignal.timeout(READ_TIMEOUT),
-		});
-		return response.ok;
-	} catch {
-		return false;
-	}
+function daemonUnavailable(health: Extract<DaemonHealth, { readonly ready: false }>, consequence: string): string {
+	return health.phase
+		? `Signet daemon is ${health.phase}. ${consequence} until it is ready.`
+		: `Signet daemon not running. ${consequence}.`;
 }
 
 function daemonFailure(
@@ -269,12 +263,16 @@ function updateStatus(ctx: PiExtensionContext): void {
 	ctx.ui.setStatus("signet", ctx.ui.theme.fg("accent", status));
 }
 
-function startWake(wake: WakeWaiter | undefined, ctx: PiExtensionContext, peers?: PeerContextController): void {
+async function startWake(
+	wake: WakeWaiter | undefined,
+	ctx: PiExtensionContext,
+	peers?: PeerContextController,
+): Promise<void> {
 	if (!wake) return;
 	if (ctx.mode !== "tui" && ctx.mode !== "rpc") return;
 	const session = currentSessionRef(ctx);
 	if (!session.sessionId) return;
-	void peers?.publish(ctx, true).catch(() => false);
+	await peers?.publish(ctx, true).catch(() => false);
 	wake.start({ sessionKey: session.sessionId, project: session.project });
 }
 
@@ -286,17 +284,19 @@ function registerSessionLifecycleHandlers(
 	peers?: PeerContextController,
 ): void {
 	pi.on("session_start", async (_event, ctx) => {
-		const healthy = await checkDaemonHealth(daemonUrl);
-		if (healthy) {
+		const health = await checkDaemonHealth(daemonUrl);
+		if (health.ready) {
 			ctx.ui.notify("SignetAI memory connected", "info");
 			updateStatus(ctx);
+		} else if (health.phase) {
+			ctx.ui.notify(daemonUnavailable(health, "Memory features are paused"), "info");
 		} else {
 			ctx.ui.notify("SignetAI daemon not running. Memory features disabled.", "warning");
 			ctx.ui.notify("Install: curl -fsSL https://signetai.sh/install.sh | bash && signet setup", "info");
 		}
 
 		await refreshSessionStart(deps, ctx);
-		startWake(wake, ctx, peers);
+		await startWake(wake, ctx, peers);
 	});
 	pi.on("session_before_switch", async () => {
 		wake?.stop();
@@ -309,11 +309,11 @@ function registerSessionLifecycleHandlers(
 
 	pi.on("session_switch", async (_event, ctx) => {
 		await refreshSessionStart(deps, ctx);
-		startWake(wake, ctx, peers);
+		await startWake(wake, ctx, peers);
 	});
 	pi.on("session_fork", async (_event, ctx) => {
 		await refreshSessionStart(deps, ctx);
-		startWake(wake, ctx, peers);
+		await startWake(wake, ctx, peers);
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
@@ -453,9 +453,12 @@ function registerCommandsAndTools(pi: PiExtensionApi, daemonUrl: string, agentId
 				return;
 			}
 
-			const healthy = await checkDaemonHealth(daemonUrl);
-			if (!healthy) {
-				ctx.ui.notify("Signet daemon not running. Run: signet daemon start", "error");
+			const health = await checkDaemonHealth(daemonUrl);
+			if (!health.ready) {
+				ctx.ui.notify(
+					health.phase ? daemonUnavailable(health, "Try again") : "Signet daemon not running. Run: signet daemon start",
+					health.phase ? "warning" : "error",
+				);
 				return;
 			}
 
@@ -489,9 +492,12 @@ function registerCommandsAndTools(pi: PiExtensionApi, daemonUrl: string, agentId
 				return;
 			}
 
-			const healthy = await checkDaemonHealth(daemonUrl);
-			if (!healthy) {
-				ctx.ui.notify("Signet daemon not running. Run: signet daemon start", "error");
+			const health = await checkDaemonHealth(daemonUrl);
+			if (!health.ready) {
+				ctx.ui.notify(
+					health.phase ? daemonUnavailable(health, "Try again") : "Signet daemon not running. Run: signet daemon start",
+					health.phase ? "warning" : "error",
+				);
 				return;
 			}
 			const { content, critical, tags } = parseRememberArgs(args);
@@ -509,25 +515,20 @@ function registerCommandsAndTools(pi: PiExtensionApi, daemonUrl: string, agentId
 	pi.registerCommand("signet-status", {
 		description: "Check SignetAI daemon status",
 		handler: async (_args, ctx) => {
-			const healthy = await checkDaemonHealth(daemonUrl);
+			const health = await checkDaemonHealth(daemonUrl);
 			const sessionId = ctx.sessionManager.getSessionId();
 
-			if (healthy) {
-				const parts = [`Signet daemon is running on ${daemonUrl}`];
+			if (health.ready) {
+				const parts = ["Signet daemon is running"];
 				if (sessionId) parts.push(`Session: ${sessionId}`);
 				ctx.ui.notify(parts.join("\n"), "success");
-				try {
-					const response = await fetch(`${daemonUrl}/api/memory/stats`, {
-						signal: AbortSignal.timeout(READ_TIMEOUT),
-					});
-					if (response.ok) {
-						const stats = (await response.json()) as Record<string, unknown>;
-						ctx.ui.notify(`Memory stats: ${JSON.stringify(stats)}`, "info");
-					}
-				} catch {}
+				const stats = await createDaemonClient(daemonUrl).getResult<unknown>("/api/memory/stats", READ_TIMEOUT);
+				if (stats.ok) ctx.ui.notify(`Memory stats: ${JSON.stringify(stats.data)}`, "info");
+			} else if (health.phase) {
+				ctx.ui.notify(daemonUnavailable(health, "Memory features are paused"), "warning");
 			} else {
 				ctx.ui.notify(
-					"Signet daemon not responding.\nInstall: curl -fsSL https://signetai.sh/install.sh | bash && signet setup\nStart: signet daemon start",
+					"Signet connection unavailable. Run signet connector doctor and check the registered daemon.",
 					"error",
 				);
 			}
@@ -585,11 +586,18 @@ function registerCommandsAndTools(pi: PiExtensionApi, daemonUrl: string, agentId
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const healthy = await checkDaemonHealth(daemonUrl);
-			if (!healthy) {
+			const health = await checkDaemonHealth(daemonUrl);
+			if (!health.ready) {
 				return {
-					content: [{ type: "text", text: "Signet daemon not running. Memories unavailable." }],
-					details: { error: "daemon_offline" },
+					content: [
+						{
+							type: "text",
+							text: health.phase
+								? daemonUnavailable(health, "Memories are unavailable")
+								: "Signet daemon not running. Memories unavailable.",
+						},
+					],
+					details: { error: health.phase ? "daemon_not_ready" : "daemon_offline" },
 				};
 			}
 
@@ -708,11 +716,18 @@ function registerCommandsAndTools(pi: PiExtensionApi, daemonUrl: string, agentId
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const healthy = await checkDaemonHealth(daemonUrl);
-			if (!healthy) {
+			const health = await checkDaemonHealth(daemonUrl);
+			if (!health.ready) {
 				return {
-					content: [{ type: "text", text: "Signet daemon not running. Source search unavailable." }],
-					details: { error: "daemon_offline" },
+					content: [
+						{
+							type: "text",
+							text: health.phase
+								? daemonUnavailable(health, "Source search is unavailable")
+								: "Signet daemon not running. Source search unavailable.",
+						},
+					],
+					details: { error: health.phase ? "daemon_not_ready" : "daemon_offline" },
 				};
 			}
 
@@ -794,11 +809,18 @@ function registerCommandsAndTools(pi: PiExtensionApi, daemonUrl: string, agentId
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
-			const healthy = await checkDaemonHealth(daemonUrl);
-			if (!healthy) {
+			const health = await checkDaemonHealth(daemonUrl);
+			if (!health.ready) {
 				return {
-					content: [{ type: "text", text: "Signet daemon not running. Session search unavailable." }],
-					details: { error: "daemon_offline" },
+					content: [
+						{
+							type: "text",
+							text: health.phase
+								? daemonUnavailable(health, "Session search is unavailable")
+								: "Signet daemon not running. Session search unavailable.",
+						},
+					],
+					details: { error: health.phase ? "daemon_not_ready" : "daemon_offline" },
 				};
 			}
 
@@ -854,11 +876,18 @@ function registerCommandsAndTools(pi: PiExtensionApi, daemonUrl: string, agentId
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const healthy = await checkDaemonHealth(daemonUrl);
-			if (!healthy) {
+			const health = await checkDaemonHealth(daemonUrl);
+			if (!health.ready) {
 				return {
-					content: [{ type: "text", text: "Signet daemon not running. Cannot save memory." }],
-					details: { error: "daemon_offline" },
+					content: [
+						{
+							type: "text",
+							text: health.phase
+								? daemonUnavailable(health, "Memories cannot be saved")
+								: "Signet daemon not running. Cannot save memory.",
+						},
+					],
+					details: { error: health.phase ? "daemon_not_ready" : "daemon_offline" },
 				};
 			}
 

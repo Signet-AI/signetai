@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -195,6 +195,114 @@ describe("createMcpServer", () => {
 		resetDefaultPluginHostForTests();
 	});
 
+	it("organization tools re-enter HTTP authorization and preserve forbidden responses", async () => {
+		const capture: { url?: string; method?: string; body?: string } = {};
+		mockFetch(403, { error: "Requires the audit permission", reason: "permission" }, capture);
+		const denied = await callTool(server, "signet_org_audit", { actor: "usr_alice" });
+		expect(denied.isError).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/org/audit?actor=usr_alice");
+		expect((await callTool(server, "signet_operator_settings_get", {})).isError).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/org/operator/settings");
+		expect(capture.method).toBe("GET");
+		expect(
+			(
+				await callTool(server, "signet_operator_settings_set", {
+					section: "instructions",
+					value: "Company conventions",
+				})
+			).isError,
+		).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/org/operator/settings");
+		expect(capture.method).toBe("PATCH");
+		expect((await callTool(server, "signet_operator_logs", { limit: 5 })).isError).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/logs?limit=5");
+		expect((await callTool(server, "signet_operator_job", { action: "embed.audit" })).isError).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/org/operator/jobs");
+		expect(capture.method).toBe("POST");
+		expect((await callTool(server, "signet_org_upgrade", { action: "inventory" })).isError).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/org/upgrade");
+		expect(
+			(
+				await callTool(server, "signet_org_upgrade", {
+					action: "confirm",
+					jobId: "job_upgrade",
+					revision: "revision",
+					confirm: true,
+				})
+			).isError,
+		).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/org/upgrade/job_upgrade/confirm");
+		expect(capture.method).toBe("POST");
+		expect((await callTool(server, "signet_pipeline_pause", { paused: true })).isError).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/pipeline/pause");
+		expect(capture.method).toBe("POST");
+		expect((await callTool(server, "signet_org_user_lookup", { q: "alice" })).isError).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/org/users/lookup?q=alice");
+		expect((await callTool(server, "signet_operator_doctor", {})).isError).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/org/operator/doctor");
+		expect((await callTool(server, "signet_operator_restart", {})).isError).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/org/operator/restart");
+		expect(capture.method).toBe("POST");
+		expect(
+			(
+				await callTool(server, "signet_org_sso_set", {
+					issuer: "https://idp.example",
+					clientId: "fixture",
+					clientSecretRef: "SSO_REFERENCE",
+				})
+			).isError,
+		).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/org/sso");
+		expect(capture.method).toBe("POST");
+		expect((await callTool(server, "signet_result_attribution", { authors: ["usr_alice"] })).isError).toBe(true);
+		expect(capture.url).toBe("http://localhost:3850/api/result-attribution");
+		expect(capture.method).toBe("POST");
+		mockFetch(200, { actAs: [] }, capture);
+		await callTool(server, "signet_agent_purge", { agentId: "agent-purge", confirm: true });
+		expect(capture.url).toBe("http://localhost:3850/api/org/agents/agent-purge/purge");
+		await callTool(server, "signet_org_access", { userId: "usr_alice" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/access/usr_alice");
+		await callTool(server, "signet_org_access", { agentId: "agent-pay" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/agents/agent-pay/access");
+		await callTool(server, "signet_org_access", { userId: "usr_alice", agentId: "agent-pay" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/access/usr_alice/agents/agent-pay");
+		await callTool(server, "signet_org_job", { jobId: "job_123" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/jobs/job_123");
+		await callTool(server, "signet_org_conversion_status", {});
+		expect(capture.url).toBe("http://localhost:3850/api/org/convert");
+		await callTool(server, "signet_org_conversion_status", { jobId: "job_convert" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/convert/job_convert");
+		await callTool(server, "signet_org_settings", { action: "get" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/settings");
+		await callTool(server, "signet_org_settings", { action: "set", auditRetentionDays: 30 });
+		expect(capture.url).toBe("http://localhost:3850/api/org/settings");
+		await callTool(server, "signet_org_conversion_retry", { jobId: "job_convert" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/convert/job_convert/labeling/retry");
+		await callTool(server, "signet_org_email_status", {});
+		expect(capture.url).toBe("http://localhost:3850/api/org/email");
+		expect(capture.method).toBe("GET");
+		await callTool(server, "signet_org_invite_resend", { inviteId: "inv_1" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/invites/inv_1/resend");
+		expect(capture.method).toBe("POST");
+		await callTool(server, "signet_org_invite_link", { inviteId: "inv_1" });
+		expect(capture.url).toBe("http://localhost:3850/api/org/invites/inv_1/link");
+		expect(capture.method).toBe("POST");
+		mockFetch(202, { jobId: "job_classify" }, capture);
+		await callTool(server, "signet_classify_cancel", { jobId: "job_classify" });
+		expect(capture.url).toBe("http://localhost:3850/api/classifications/jobs/job_classify/cancel");
+		await callTool(server, "signet_classify", {
+			classificationId: "cls_hr",
+			target: { kind: "memory", id: "mem_1", agentId: "agent_a" },
+		});
+		expect(capture.url).toBe("http://localhost:3850/api/classifications/cls_hr/apply");
+		await callTool(server, "signet_classification_purge_author", {
+			classificationId: "cls_hr",
+			userId: "usr_departed",
+		});
+		expect(capture.url).toBe("http://localhost:3850/api/classifications/cls_hr/purge-author");
+		expect(JSON.parse(capture.body ?? "{}")).toEqual({ userId: "usr_departed", dryRun: true });
+	});
+
 	it("creates server with correct info", () => {
 		expect(server).toBeDefined();
 		expect(server.server).toBeDefined();
@@ -213,6 +321,39 @@ describe("createMcpServer", () => {
 		await callTool(server, "memory_search", { query: "remote" });
 
 		expect(capture.headers?.get("Authorization")).toBe("Bearer sig_sk_mcp_test_secret");
+		expect(capture.headers?.get("x-signet-actor")).toBeNull();
+		expect(capture.headers?.get("x-signet-actor-type")).toBeNull();
+	});
+
+	it("routes every recall tool through the daemon recall route under the caller's credential", async () => {
+		await server.close();
+		server = await createMcpServer({
+			daemonUrl: "http://localhost:3850",
+			version: "0.0.1-test",
+			authorizationHeader: "Bearer sig_ses_mcp_scope_secret",
+		});
+		const calls: Array<{ url: string; method: string; authorization: string | null }> = [];
+		spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+			calls.push({
+				url: typeof input === "string" ? input : input.toString(),
+				method: init?.method ?? "GET",
+				authorization: new Headers(init?.headers).get("Authorization"),
+			});
+			return Response.json({ results: [], meta: { totalReturned: 0, hasSupplementary: false, noHits: true } });
+		});
+
+		await callTool(server, "memory_search", { query: "scoped" });
+		await callTool(server, "memory_search", { query: "scoped", aggregate: true, session_key: "session-a" });
+		await callTool(server, "signet_recall", { query: "scoped" });
+		await callTool(server, "signet_source_search", { query: "scoped" });
+
+		expect(calls).toEqual(
+			Array.from({ length: 4 }, () => ({
+				url: "http://localhost:3850/api/memory/recall",
+				method: "POST",
+				authorization: "Bearer sig_ses_mcp_scope_secret",
+			})),
+		);
 	});
 
 	it("carries the configured agent on memory reads and writes", async () => {
@@ -247,6 +388,16 @@ describe("createMcpServer", () => {
 		expect(new URL(capture.url ?? "").searchParams.get("agentId")).toBe("opencode-a");
 		await callTool(server, "memory_forget", { id: "mem-1", reason: "x", agent_id: "explicit" });
 		expect(new URL(capture.url ?? "").searchParams.get("agentId")).toBe("explicit");
+
+		for (const [name, input] of [
+			["knowledge_expand", { entity_name: "Signet" }],
+			["knowledge_expand_session", { entity_name: "Signet" }],
+			["lcm_expand", { id: "summary-one" }],
+		] as const) {
+			mockFetch(200, { items: [] }, capture);
+			await callTool(server, name, input);
+			expect(JSON.parse(capture.body ?? "{}").agentId).toBe("opencode-a");
+		}
 
 		mockFetch(200, { entities: [] }, capture);
 		await callTool(server, "knowledge_list_entities", {});
@@ -328,7 +479,33 @@ describe("createMcpServer", () => {
 		for (const alias of GRAPHIQ_COMPAT_ALIASES) {
 			expect(names).toContain(alias);
 		}
-		expect(names.length).toBe(62);
+		expect(names).toContain("signet_org_access");
+		expect(names).toContain("signet_org_audit");
+		expect(names).toContain("signet_org_job");
+		expect(names).toContain("signet_org_conversion_status");
+		expect(names).toContain("signet_org_conversion_retry");
+		expect(names).toContain("signet_org_settings");
+		expect(names).toContain("signet_org_email_status");
+		expect(names).toContain("signet_org_invite_link");
+		expect(names).toContain("signet_org_invite_resend");
+		expect(names).toContain("signet_classify");
+		expect(names).toContain("signet_operator_logs");
+		expect(names).toContain("signet_operator_doctor");
+		expect(names).toContain("signet_agent_purge");
+		expect(names).toContain("signet_operator_restart");
+		expect(names).toContain("signet_operator_job");
+		expect(names).toContain("signet_org_user_lookup");
+		expect(names).toContain("signet_org_sso_set");
+		expect(names).toContain("signet_result_attribution");
+		expect(names).toContain("signet_org_upgrade");
+		expect(names).toContain("signet_operator_settings_get");
+		expect(names).toContain("signet_operator_settings_set");
+
+		expect(names).toContain("signet_classification_purge_author");
+		expect(names).toContain("signet_classify_cancel");
+		expect(names).toContain("signet_pipeline_pause");
+		expect(names).toContain("memory_recover");
+		expect(names.length).toBe(87);
 	});
 
 	it("forwards bounded claim trace inputs to the canonical daemon route", async () => {
@@ -1205,9 +1382,18 @@ describe("createMcpServer", () => {
 			const cap: { url?: string } = {};
 			mockFetch(200, { memories: [], total: 0 }, cap);
 
-			await callTool(server, "memory_list", { limit: 10, type: "fact" });
+			await callTool(server, "memory_list", {
+				limit: 10,
+				type: "fact",
+				author: "usr_alice",
+				team: "grp_review",
+				classification: "cls_hr",
+			});
 			expect(cap.url).toContain("limit=10");
 			expect(cap.url).toContain("type=fact");
+			expect(cap.url).toContain("author=usr_alice");
+			expect(cap.url).toContain("team=grp_review");
+			expect(cap.url).toContain("classification=cls_hr");
 		});
 	});
 
@@ -1269,6 +1455,18 @@ describe("createMcpServer", () => {
 
 			expect(result.isError).toBe(true);
 			expect(result.content[0].text).toContain("Forget failed");
+		});
+	});
+
+	describe("memory_recover", () => {
+		it("uses the scoped recover owner route", async () => {
+			const cap: { url?: string; method?: string; body?: string } = {};
+			mockFetch(200, { status: "recovered" }, cap);
+			const result = await callTool(server, "memory_recover", { id: "hr/id", reason: "restore", agent_id: "hr-agent" });
+			expect(result.isError).not.toBe(true);
+			expect(cap.url).toContain("/api/memory/hr%2Fid/recover?agentId=hr-agent");
+			expect(cap.method).toBe("POST");
+			expect(JSON.parse(cap.body ?? "{}")).toEqual({ reason: "restore" });
 		});
 	});
 

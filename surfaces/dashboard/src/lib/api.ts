@@ -1,8 +1,10 @@
 import { dashboardQueryCache } from "./query-cache";
+import { selectedAgentId } from "./agent-context";
 import { installDemoApi } from "./demo";
 import { getDesktopBridge } from "./desktop";
 import { onboardingPreviewFetch, installOnboardingPreview } from "./onboarding-preview";
-import { type Session, authHeaders, can, currentSession, noteUnauthorized } from "./session";
+import { type Session, authHeaders, can, currentSession, noteUnauthorized, sessionFetch } from "./session";
+import type { TranscriptCaptureCounts } from "./transcript-capture";
 
 export const onboardingPreview = import.meta.env.DEV && import.meta.env.VITE_ONBOARDING_PREVIEW === true;
 
@@ -37,14 +39,30 @@ function invalidateMutation(path: string): void {
 	);
 }
 
-async function dashboardFetch(path: string, init?: RequestInit): Promise<Response> {
+function agentReadPath(path: string): string {
+	const agentId = selectedAgentId();
+	if (
+		!agentId ||
+		!/^\/api\/(?:status|memory|memories|knowledge|ontology|dream|reflections|sessions|sources|analytics)(?:[/?]|$)/.test(
+			path,
+		)
+	)
+		return path;
+	const url = new URL(path, "http://dashboard.invalid");
+	url.searchParams.delete("agent_id");
+	url.searchParams.set("agentId", agentId);
+	return `${url.pathname}${url.search}`;
+}
+
+export async function dashboardFetch(path: string, init?: RequestInit): Promise<Response> {
 	if (onboardingPreview) return onboardingPreviewFetch(path, init);
 	const method = init?.method?.toUpperCase() ?? "GET";
+	if (method === "GET") path = agentReadPath(path);
 	const accept = new Headers(init?.headers).get("accept") ?? "";
 	const isEventStream = accept.includes("text/event-stream");
 	const deadline = method === "GET" && !isEventStream ? AbortSignal.timeout(20_000) : undefined;
 	const signal = init?.signal && deadline ? AbortSignal.any([init.signal, deadline]) : (init?.signal ?? deadline);
-	const response = await fetch(path, { ...init, signal });
+	const response = await sessionFetch(path, { ...init, signal });
 	if (response.status === 401) {
 		noteUnauthorized();
 		dashboardQueryCache.clear(false);
@@ -87,9 +105,15 @@ export interface ApiReadResult<T> {
 	readonly error: string | null;
 	readonly details?: unknown;
 	readonly status?: number;
+	readonly reason?: string;
 }
 
 function describeForbidden(reason: string): string {
+	if (reason === "org_policy") return "Your organization’s policy does not allow this action. Ask an administrator.";
+	if (reason === "not_owner") return "Ask the owner of this device, key, or team for access.";
+	if (reason === "agent_not_permitted" || reason === "agent_binding_conflict")
+		return "Choose an agent you own or one of your teams’ agents.";
+	if (reason === "csrf") return "Your browser session protection is out of date. Sign in again before retrying.";
 	const permission = /lacks '([a-z]+)' permission/.exec(reason)?.[1];
 	if (permission) return `Requires the ${permission} permission.`;
 	const scope = /scope restricted to (\w+) '([^']+)'/.exec(reason);
@@ -104,7 +128,7 @@ export async function getJSONResult<T>(path: string, init?: RequestInit): Promis
 			headers: { Accept: "application/json", ...authHeaders(), ...(init?.headers ?? {}) },
 		});
 		const body = (await res.json().catch(() => null)) as { error?: unknown; details?: unknown } | T | null;
-		const errorBody = typeof body === "object" && body !== null && "error" in body;
+		const errorBody = typeof body === "object" && body !== null && "error" in body && body.error != null;
 		if (!res.ok || errorBody) {
 			const reason =
 				typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
@@ -113,14 +137,20 @@ export async function getJSONResult<T>(path: string, init?: RequestInit): Promis
 			const retryAfter = Number(res.headers.get("Retry-After"));
 			const error =
 				res.status === 403
-					? describeForbidden(reason)
+					? typeof body === "object" && body !== null && "required" in body && typeof body.required === "string"
+						? body.required
+						: describeForbidden(reason)
 					: res.status === 429
 						? Number.isFinite(retryAfter) && retryAfter > 0
 							? `Too many requests. Try again in ${retryAfter}s.`
 							: "Too many requests. Try again shortly."
 						: reason;
 			const details = typeof body === "object" && body !== null && "details" in body ? body.details : undefined;
-			return { data: null, error, details, status: res.status };
+			const code =
+				typeof body === "object" && body !== null && "reason" in body && typeof body.reason === "string"
+					? body.reason
+					: undefined;
+			return { data: null, error, details, status: res.status, ...(code ? { reason: code } : {}) };
 		}
 		return { data: body as T, error: null };
 	} catch {
@@ -129,6 +159,7 @@ export async function getJSONResult<T>(path: string, init?: RequestInit): Promis
 }
 let constellation: { readonly path: string; readonly etag: string; readonly data: KnowledgeConstellation } | undefined;
 async function getConstellation(path: string): Promise<KnowledgeConstellation | null> {
+	path = agentReadPath(path);
 	const known = constellation?.path === path ? constellation : undefined;
 	const res = await dashboardFetch(`${API_BASE}${path}`, {
 		cache: "no-store",
@@ -193,6 +224,7 @@ async function postSourceImport(
 	agentId: string,
 	files: readonly File[],
 	duplicateMode: "skip" | "replace" | "reimport" = "skip",
+	classificationId?: string,
 ): Promise<ApiReadResult<SourceImportJob>> {
 	const descriptors = files.map((file) => ({ id: crypto.randomUUID(), name: file.name }));
 	try {
@@ -200,7 +232,7 @@ async function postSourceImport(
 			method: "POST",
 			signal: AbortSignal.timeout(30_000),
 			headers: { "Content-Type": "application/json", Accept: "application/json", ...authHeaders() },
-			body: JSON.stringify({ schemaId: "signet-export", duplicateMode, files: descriptors }),
+			body: JSON.stringify({ schemaId: "signet-export", duplicateMode, files: descriptors, classificationId }),
 		});
 		const body = await res.json().catch(() => null);
 		return res.ok
@@ -403,6 +435,7 @@ export interface DaemonStatus {
 		workerRunning: boolean;
 		blockedBy?: "disabled" | "paused" | "frozen" | "no_provider" | null;
 	};
+	transcripts?: { capture?: TranscriptCaptureCounts };
 }
 
 export interface DashboardIdentity {
@@ -530,6 +563,9 @@ export interface Memory {
 	source_type?: string | null;
 	pinned: 0 | 1;
 	type: string;
+	agent_id?: string;
+	authorUserId?: string | null;
+	classifications?: readonly { readonly id: string; readonly name: string }[];
 }
 
 export interface MemoryTimelineBucket {
@@ -793,6 +829,7 @@ export interface TodayReflectionResponse {
 	generated?: number;
 	message?: string;
 	error?: string;
+	reason?: string;
 }
 
 export interface ContinuityScore {
@@ -825,6 +862,9 @@ export interface DreamPass {
 	error: string | null;
 	policyHash: string | null;
 	policySource: "default" | "custom" | null;
+	agentId?: string;
+	team?: { readonly id: string; readonly name: string } | null;
+	classifications?: readonly { readonly id: string; readonly name: string }[];
 }
 
 export interface DreamPassPolicy {
@@ -1182,13 +1222,26 @@ export const api = {
 			return { ok: false, status: 0, passId: null, error: "daemon unreachable" };
 		}
 	},
-	getMemories: (opts: { limit?: number; offset?: number; type?: string; agentId?: string } = {}) => {
+	getMemories: (
+		opts: {
+			limit?: number;
+			offset?: number;
+			type?: string;
+			agentId?: string;
+			author?: string;
+			team?: string;
+			classification?: string;
+		} = {},
+	) => {
 		const p = new URLSearchParams();
 		const agentId = memoryViewAgent(opts.agentId);
 		if (agentId) p.set("agentId", agentId);
 		if (opts.limit) p.set("limit", String(opts.limit));
 		if (opts.offset) p.set("offset", String(opts.offset));
 		if (opts.type) p.set("type", opts.type);
+		if (opts.author) p.set("author", opts.author);
+		if (opts.team) p.set("team", opts.team);
+		if (opts.classification) p.set("classification", opts.classification);
 		const qs = p.toString();
 		return getJSON<{ memories: Memory[]; stats: MemoryStats }>(`/api/memories${qs ? `?${qs}` : ""}`);
 	},
@@ -1273,8 +1326,13 @@ export const api = {
 				headers: authHeaders(),
 			});
 			if (!res.ok) {
-				const body = (await res.json().catch(() => null)) as { error?: string } | null;
-				return { reflection: null, reflections: [], error: body?.error ?? "Failed to generate Daily Brief" };
+				const body = (await res.json().catch(() => null)) as { error?: string; reason?: string } | null;
+				return {
+					reflection: null,
+					reflections: [],
+					error: body?.error ?? "Failed to generate Daily Brief",
+					...(body?.reason ? { reason: body.reason } : {}),
+				};
 			}
 			return (await res.json()) as TodayReflectionResponse;
 		} catch {
@@ -1336,7 +1394,8 @@ export const api = {
 		agentId: string,
 		files: readonly File[],
 		duplicateMode: "skip" | "replace" | "reimport" = "skip",
-	) => postSourceImport(agentId, files, duplicateMode),
+		classificationId?: string,
+	) => postSourceImport(agentId, files, duplicateMode, classificationId),
 	uploadSourceImportFile: async (
 		agentId: string,
 		jobId: string,
@@ -1477,13 +1536,15 @@ export const api = {
 		files: readonly File[],
 		duplicateMode: "skip" | "replace" | "reimport" = "skip",
 		paths: readonly string[] = [],
+		options?: { readonly agentId: string; readonly classificationId?: string },
 	): Promise<{ ok: boolean; data?: ImportSourcesResponse; error?: string }> => {
 		try {
 			const form = new FormData();
 			for (const file of files) form.append("files", file, file.name);
 			for (const path of paths) form.append("paths", path);
 			form.set("duplicateMode", duplicateMode);
-			const res = await dashboardFetch(`${API_BASE}/api/sources/import`, {
+			if (options?.classificationId) form.set("classificationId", options.classificationId);
+			const res = await dashboardFetch(`${API_BASE}/api/sources/import${agentQuery(options?.agentId)}`, {
 				method: "POST",
 				headers: authHeaders(),
 				body: form,

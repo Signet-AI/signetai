@@ -1,3 +1,4 @@
+import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { SignetPlugin } from "./index.js";
 
@@ -507,6 +508,7 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 				agentId: "named-agent",
 				runtimePath: "plugin",
 				reason: "session.idle",
+				boundary: "turn",
 				sessionKey: "finished-session",
 			},
 		});

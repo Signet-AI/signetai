@@ -12,6 +12,15 @@ import {
 export interface DaemonNetworkInfo {
 	readonly bindHost?: string | null;
 	readonly networkMode?: string | null;
+	readonly binding?: unknown;
+}
+
+function listenAddresses(info: DaemonNetworkInfo | NetworkMode | null | undefined): readonly string[] {
+	if (typeof info !== "object" || info === null) return [];
+	const binding = info.binding;
+	if (typeof binding !== "object" || binding === null || !("addresses" in binding)) return [];
+	const addresses = binding.addresses;
+	return Array.isArray(addresses) ? addresses.filter((entry): entry is string => typeof entry === "string") : [];
 }
 
 function readEnv(value: string | undefined): string | null {
@@ -65,7 +74,12 @@ export function daemonAccessLines(port: number, info?: DaemonNetworkInfo | Netwo
 
 	const lines = [`Dashboard: http://127.0.0.1:${port}`];
 	if (mode === "tailscale") {
-		lines.push(`Tailnet: this machine's Tailscale IP on port ${port} (bind 0.0.0.0)`);
+		const addresses = listenAddresses(info);
+		lines.push(
+			addresses.length
+				? `Tailnet: this machine's Tailscale IP on port ${port} (listening on ${addresses.join(", ")})`
+				: `Tailnet: this machine's Tailscale IP on port ${port}`,
+		);
 	}
 	return lines;
 }

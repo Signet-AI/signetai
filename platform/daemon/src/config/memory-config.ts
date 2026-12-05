@@ -99,6 +99,7 @@ export const DEFAULT_DREAMING: DreamingConfig = {
 	maxInputTokens: 128_000,
 	maxOutputTokens: null,
 	maxConcurrentPasses: 2,
+	maxPassesPerScope: 1,
 	codemode: false,
 	backfillOnFirstRun: true,
 	surprisal: DEFAULT_DREAMING_SURPRISAL,
@@ -440,7 +441,21 @@ export function readRuntimeConfig(agentsDir: string): {
 		.map((name) => join(agentsDir, name))
 		.find((path) => existsSync(path));
 	try {
-		const yaml = path ? parseRuntimeYaml(readFileSync(path, "utf8")) : {};
+		return parseRuntimeConfig(agentsDir, path, path ? readFileSync(path, "utf8") : "");
+	} catch (error) {
+		if (error instanceof MemoryConfigValidationError) throw error;
+		throw new MemoryConfigValidationError(
+			`${path ?? join(agentsDir, "agent.yaml")}: ${error instanceof Error ? error.message : "invalid runtime configuration"}`,
+		);
+	}
+}
+function parseRuntimeConfig(
+	agentsDir: string,
+	path: string | undefined,
+	source: string,
+): ReturnType<typeof readRuntimeConfig> {
+	try {
+		const yaml = source ? parseRuntimeYaml(source) : {};
 		const result = runtimeSchema.safeParse(yaml);
 		if (!result.success) throw new Error(`${result.error.issues[0]?.path.join(".")} is invalid`);
 		const { embedding, search, network } = result.data;
@@ -1105,6 +1120,9 @@ export function loadDreamingConfig(yaml: Record<string, unknown>): DreamingConfi
 		maxConcurrentPasses: Math.floor(
 			clampWarn("maxConcurrentPasses", raw.maxConcurrentPasses, 1, MAX_LLM_CONCURRENCY, dd.maxConcurrentPasses),
 		),
+		maxPassesPerScope: Math.floor(
+			clampWarn("maxPassesPerScope", raw.maxPassesPerScope, 1, 16, dd.maxPassesPerScope ?? 1),
+		),
 		codemode: typeof raw.codemode === "boolean" ? raw.codemode : dd.codemode,
 		backfillOnFirstRun: typeof raw.backfillOnFirstRun === "boolean" ? raw.backfillOnFirstRun : dd.backfillOnFirstRun,
 		surprisal: {
@@ -1149,7 +1167,12 @@ export function graphWriteCaps(cfg: ResolvedMemoryConfig): {
 }
 
 export function loadMemoryConfig(agentsDir: string): ResolvedMemoryConfig {
-	const config = readRuntimeConfig(agentsDir);
+	return resolveMemoryConfig(agentsDir, readRuntimeConfig(agentsDir));
+}
+export function loadMemoryConfigFromText(agentsDir: string, source: string, path: string): ResolvedMemoryConfig {
+	return resolveMemoryConfig(agentsDir, parseRuntimeConfig(agentsDir, path, source));
+}
+function resolveMemoryConfig(agentsDir: string, config: ReturnType<typeof readRuntimeConfig>): ResolvedMemoryConfig {
 	try {
 		rejectRetiredEmbeddingConfig(config.yaml);
 		const warmNative = envBool("SIGNET_EMBEDDING_WARM_NATIVE");

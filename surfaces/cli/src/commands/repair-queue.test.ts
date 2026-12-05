@@ -1,3 +1,4 @@
+import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Command, CommanderError } from "commander";
 import { registerRepairQueueCommands } from "./repair-queue.js";
@@ -128,7 +129,7 @@ describe("repair queue --tables validation", () => {
 				expect(error).toBeInstanceOf(CommanderError);
 				expect((error as CommanderError).exitCode).toBe(1);
 				expect((error as CommanderError).message).toContain(
-					'invalid --tables value "bogus"; expected memory or summary',
+					'invalid --tables value "bogus"; expected memory, summary or capture',
 				);
 			}
 			expect(apiCallCount).toBe(0);

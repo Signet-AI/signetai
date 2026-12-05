@@ -1,3 +1,4 @@
+import { DASHBOARD_HANDOFF_PARAM } from "../../../../libs/sdk/src/dashboard-handoff";
 import type { ChildProcess, DaemonRuntime } from "@signet/core";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -21,6 +22,7 @@ import { readPipelinePauseState, releaseOllamaModels, setPipelinePaused } from "
 
 interface DaemonStatus {
 	readonly running: boolean;
+	readonly probe?: { readonly status: string; readonly detail: string };
 	readonly pid: number | null;
 	readonly uptime: number | null;
 	readonly version: string | null;
@@ -92,7 +94,14 @@ export async function launchDashboard(options: PathOptions, deps: Deps): Promise
 		const before = await deps.getDaemonStatus();
 
 		if (!before.running) {
-			console.log(chalk.yellow("  Daemon is not running. Starting..."));
+			const pending = before.probe?.status === "starting" || before.probe?.status === "migrating";
+			console.log(
+				chalk.yellow(
+					pending
+						? `  ${before.probe?.detail ?? "Daemon is starting"}. Waiting...`
+						: "  Daemon is not running. Starting...",
+				),
+			);
 			const started = await deps.startDaemon(basePath);
 			const after = await deps.getDaemonStatus();
 
@@ -133,7 +142,7 @@ async function signedInDashboardUrl(target: DashboardTarget): Promise<string> {
 	if (mode.data.mode === "local" || !target.hasCredential) return target.url;
 	const result = await target.fetchDaemonResult<{ code?: unknown }>("/api/auth/handoff", { method: "POST" });
 	if (result.ok && typeof result.data.code === "string") {
-		return `${target.url}/#signet-handoff=${encodeURIComponent(result.data.code)}`;
+		return `${target.url}/#${DASHBOARD_HANDOFF_PARAM}=${encodeURIComponent(result.data.code)}`;
 	}
 	const reason = result.ok
 		? "the daemon returned no handoff code"

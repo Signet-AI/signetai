@@ -125,6 +125,12 @@ reported cause and restart to retry. An interrupted upgrade that cannot be
 verified, or a failed rollback of file moves, prevents startup instead. Do
 not delete `.workspace-layout-upgrade.json` to bypass that failure.
 
+## Network binding outside team mode
+
+Signet no longer listens beyond loopback unless `auth.mode` is `team`. Earlier releases bound `0.0.0.0` for `network.mode: tailscale` or a non-loopback `SIGNET_BIND` in `local` and `hybrid` modes.
+
+After updating, such a daemon listens on `127.0.0.1` only, logs a warning, and reports `binding.status: "refused"` with reason `auth_mode_local` or `auth_mode_hybrid` in `/health`. Devices that reached it over the tailnet or LAN stop connecting. To keep using Signet from another device, make it a single-user instance and run `signet remote enable` (see [Use Signet from another device](/getting-started/setup/#use-signet-from-another-device)), or switch the deployment to `auth.mode: team`. The Docker image already writes `auth.mode: team` for a new workspace; a mounted workspace whose `agent.yaml` says `local` is affected.
+
 ## Rollback and incident handling
 
 The CLI has no `signet update rollback` command. Switching channels does not

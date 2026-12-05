@@ -20,6 +20,12 @@ asynchronously. A new request returns `201` with the queued document and job
 IDs. A duplicate URL returns the existing document's ID and its real current
 status when it is already active in the same agent and project scope.
 
+`project` (or `metadata.project`) sets the document's project. In
+organization mode a project-limited credential that names no project writes
+into its single bound project; a credential bound to several projects must
+name one (`403 project is required for this credential`), and a project
+outside its list is refused with `403 project_not_permitted`.
+
 **Request body**
 
 ```json

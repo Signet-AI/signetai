@@ -1,4 +1,16 @@
+export { readMemoriesFtsCanonicalRowCount } from "./fts-schema";
+export { renderResultAttribution } from "./result-attribution";
+export type { ResultAttribution, AttributionName } from "./result-attribution";
 export { attempt, attemptAsync } from "./attempt";
+export {
+	DISPLAY_NAME_HELP,
+	suggestUsername,
+	USERNAME_HELP,
+	USERNAME_MAX_LENGTH,
+	USERNAME_PATTERN,
+	USERNAME_RULE,
+	usernameProblem,
+} from "./username";
 export { Signet } from "./signet";
 export { inspectRootGit, managedGitignoreUpdate } from "./git-transition";
 export {
@@ -22,13 +34,14 @@ export { buildProtectionEvidence, computeProtectionDigests } from "./protection-
 export type { ProtectionEvidence, ProtectionEvidenceOptions } from "./protection-evidence";
 export {
 	execFileHidden,
+	renderExecFileHiddenModule,
 	execFileSyncHidden,
 	execSyncHidden,
 	spawnHidden,
 	spawnSyncHidden,
 } from "./child-process";
 export type { ChildProcess, ChildProcessWithoutNullStreams, SpawnSyncReturns } from "./child-process";
-export { Database, findSqliteVecExtension, loadSqliteVec } from "./database";
+export { Database, configureSqliteJournalConnection, findSqliteVecExtension, loadSqliteVec } from "./database";
 export {
 	__setSecretStoreLockHookForTests,
 	__setSecretStoreWriteHookForTests,
@@ -210,15 +223,33 @@ export type { CredentialKind, CredentialSpan } from "./credential-detection";
 export {
 	LOOPBACK_HOST,
 	NETWORK_MODES,
+	isLoopbackBind,
+	isTailnetAddress,
 	normalizeLoopbackHost,
 	normalizeNetworkMode,
+	normalizePublicUrl,
 	networkModeFromBindHost,
+	PUBLIC_URL_RULE,
+	planListenAddresses,
 	readNetworkMode,
 	resolveNetworkBinding,
 } from "./network";
-export type { NetworkMode } from "./network";
+export type { ListenPlan, ListenStatus, NetworkMode } from "./network";
 export { loadConfiguredHarnesses, parseHarnessList } from "./harness-config";
 export { resolveSignetDaemonUrl } from "./daemon-url";
+export {
+	DAEMON_READINESS_STALL_MS,
+	daemonProgressKey,
+	describeDaemonPhase,
+	probeDaemonHealth,
+	waitForDaemonReadiness,
+} from "./daemon-health";
+export type {
+	DaemonHealthState,
+	DaemonPhase,
+	DaemonReadinessResult,
+	LiveDaemonHealthState,
+} from "./daemon-health";
 export type { SignetDaemonUrlOptions } from "./daemon-url";
 export {
 	DAEMON_RUNTIME_ENV,
@@ -229,6 +260,10 @@ export {
 } from "./daemon-runtime";
 export type { DaemonRuntime } from "./daemon-runtime";
 export {
+	LAUNCHD_DAEMON_LABEL,
+	launchdDaemonLabel,
+	launchdDaemonLegacyPlistPath,
+	launchdDaemonPlistPath,
 	buildLaunchdEnvironment,
 	buildLaunchdPlist,
 	findLaunchdExecutable,
@@ -282,9 +317,11 @@ export {
 	vectorSearch,
 	vectorSearchWithMetadata,
 	keywordSearch,
+	promptEntityPageSql,
 	hybridSearch,
 	cosineSimilarity,
 	activeVectorProjectionTable,
+	activeVectorSearchTables,
 	buildFtsMatchQuery,
 	type SearchOptions,
 	type SearchResult,
@@ -346,6 +383,7 @@ export {
 	detectSchema,
 	detectSchemaType,
 	ensureUnifiedSchema,
+	initializeDatabaseSchema,
 	ensureMigrationsTableSchema,
 	UNIFIED_SCHEMA,
 } from "./migration";
@@ -355,6 +393,17 @@ export type {
 	MigrationResult,
 } from "./migration";
 export * from "./constants";
+export {
+	readScopeSql,
+	readAudienceCoversSql,
+	inFlightClassificationSql,
+	isReadScope,
+	localAllReadScope,
+	requireReadScope,
+	usesAdmissionShards,
+} from "./read-scope";
+export type { ReadScope, AgentReach } from "./read-scope";
+export { SUPERSEDE_DETACHED_PREDECESSOR_SQL } from "./migrations/192-supersede-audience-records";
 export {
 	PROMPT_CONTEXT_CLOSE,
 	PROMPT_CONTEXT_OPEN,
@@ -422,7 +471,6 @@ export {
 	addNotionSource,
 	addObsidianSource,
 	addWebSource,
-	deterministicImportedSourceId,
 	DEFAULT_DISCORD_DESKTOP_CACHE_PATH,
 	DEFAULT_DISCORD_MAX_ATTACHMENT_TEXT_BYTES,
 	DEFAULT_DISCORD_MAX_MESSAGES_PER_CHANNEL,
@@ -499,7 +547,8 @@ export type {
 	ExportImportResult,
 } from "./export";
 export { runMigrations, hasPendingMigrations, MIGRATIONS, LATEST_SCHEMA_VERSION } from "./migrations/index";
-export type { MigrationDb, Migration } from "./migrations/index";
+export { EVERYONE_GROUP_ID } from "./migrations/194-everyone-team";
+export type { MigrationDb, Migration, MigrationProgress } from "./migrations/index";
 export {
 	IDENTITY_FILES,
 	IDENTITY_PRESETS,
@@ -722,3 +771,63 @@ export { parseTranscriptMessages, buildExportTranscriptRecord } from "./transcri
 
 export { parseAssistantChatEvent } from "./assistant-chat";
 export type { AssistantChatEvent, AssistantChatMessage } from "./assistant-chat";
+export {
+	compartmentFor,
+	compartmentForWrite,
+	classificationsForWrite,
+	type CompartmentWriteScope,
+	ensureCompartmentShards,
+	ftsShardTables,
+	FTS_BASES,
+	type FtsBase,
+	withFtsAdmissionWrites,
+	prepareFtsAdmissionWriter,
+	hasPendingFtsAdmissionRepair,
+	repairFtsAdmissionStepInTx,
+	prepareFtsAdmissionFenceInTx,
+	publishFtsAdmissionFenceInTx,
+	cancelFtsAdmissionFenceInTx,
+	selectShardTables,
+	vecShardTables,
+	vectorShardSwapStatements,
+	syncEmbeddingCompartment,
+	resetCompartmentVectorShards,
+	resetVectorAdmissionProjection,
+	cachedStatement,
+	rebuildCompartmentFtsShards,
+	missingCompartmentVectorSql,
+	missingCompartmentVectorPredicate,
+	deleteCompartmentVectors,
+	inheritEmbeddingCompartment,
+	prepareVectorAdmissionWriter,
+	bindVectorAdmissionWriters,
+	beginVectorAdmissionRepairInTx,
+	stepVectorAdmissionRepairInTx,
+	publishVectorAdmissionRepairInTx,
+	cancelVectorAdmissionRepairInTx,
+	repairVectorAdmissionStepInTx,
+	vectorAdmissionProjectionReady,
+	admittedVectorPartitions,
+	VectorAdmissionLimitError,
+	purgeFtsAgentPartitionsInTx,
+} from "./compartment-shards";
+export {
+	ClassifiedDestinationError,
+	withWritePrincipal,
+	currentWritePrincipal,
+	classifiedDestinationDenied,
+	recordClassifiedDestination,
+	type WritePrincipal,
+} from "./write-principal";
+import { COMPARTMENT_TABLES as HISTORICAL_COMPARTMENT_TABLES } from "./migrations/177-classifications";
+export { backfillEvidenceCitations, configureEvidencePurgeConnection } from "./migrations/177-classifications";
+export const COMPARTMENT_TABLES = [
+	...HISTORICAL_COMPARTMENT_TABLES,
+	"import_content_registry",
+	"memories_cold",
+	"entity_aliases",
+	"memory_entity_mentions",
+	"derived_memory_sources",
+	"memory_history",
+	"relations",
+] as const;

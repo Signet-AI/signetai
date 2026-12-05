@@ -61,8 +61,8 @@ describe("recordSkillsFromTranscript", () => {
 		rmSync(fixturePath, { force: true });
 	});
 
-	it("inserts exactly 2 resolved invocations and skips the unresolved one", () => {
-		recordSkillsFromTranscript({
+	it("inserts exactly 2 resolved invocations and skips the unresolved one", async () => {
+		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
 			harness: "claude-code",
 			agentId: "default",
@@ -88,8 +88,8 @@ describe("recordSkillsFromTranscript", () => {
 		expect(ids).not.toContain("toolu_CCC");
 	});
 
-	it("skips records from transcripts that do not match the expected session", () => {
-		recordSkillsFromTranscript({
+	it("skips records from transcripts that do not match the expected session", async () => {
+		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
 			harness: "claude-code",
 			agentId: "default",
@@ -101,7 +101,7 @@ describe("recordSkillsFromTranscript", () => {
 		expect(n).toBe(0);
 	});
 
-	it("skips records missing session ids when a session is expected", () => {
+	it("skips records missing session ids when a session is expected", async () => {
 		const missingSessionPath = join(tmpdir(), `transcript-missing-session-${crypto.randomUUID()}.jsonl`);
 		try {
 			writeFileSync(
@@ -121,7 +121,7 @@ describe("recordSkillsFromTranscript", () => {
 					}),
 				].join("\n"),
 			);
-			recordSkillsFromTranscript({
+			await recordSkillsFromTranscript({
 				transcriptPath: missingSessionPath,
 				harness: "claude-code",
 				agentId: "default",
@@ -136,11 +136,11 @@ describe("recordSkillsFromTranscript", () => {
 		}
 	});
 
-	it("skips non-file transcript paths", () => {
+	it("skips non-file transcript paths", async () => {
 		const dirPath = join(tmpdir(), `transcript-dir-${crypto.randomUUID()}`);
 		mkdirSync(dirPath);
 		try {
-			recordSkillsFromTranscript({
+			await recordSkillsFromTranscript({
 				transcriptPath: dirPath,
 				harness: "claude-code",
 				agentId: "default",
@@ -153,12 +153,12 @@ describe("recordSkillsFromTranscript", () => {
 		}
 	});
 
-	it("skips oversized transcript files", () => {
+	it("skips oversized transcript files", async () => {
 		const oversizedPath = join(tmpdir(), `transcript-oversized-${crypto.randomUUID()}.jsonl`);
 		try {
 			writeFileSync(oversizedPath, "");
 			truncateSync(oversizedPath, MAX_TRANSCRIPT_SCAN_BYTES + 1);
-			recordSkillsFromTranscript({
+			await recordSkillsFromTranscript({
 				transcriptPath: oversizedPath,
 				harness: "claude-code",
 				agentId: "default",
@@ -171,14 +171,43 @@ describe("recordSkillsFromTranscript", () => {
 		}
 	});
 
-	it("deduplicates on second scan: row count stays 2", () => {
-		recordSkillsFromTranscript({
+	it("scans a large transcript without blocking the event loop", async () => {
+		const largePath = join(tmpdir(), `transcript-large-${crypto.randomUUID()}.jsonl`);
+		writeFileSync(largePath, `${"<\n".repeat(4 * 1024 * 1024)}${FIXTURE_JSONL}`);
+		let worst = 0;
+		let last = performance.now();
+		const timer = setInterval(() => {
+			const now = performance.now();
+			worst = Math.max(worst, now - last);
+			last = now;
+		}, 5);
+		try {
+			await recordSkillsFromTranscript({
+				transcriptPath: largePath,
+				harness: "claude-code",
+				agentId: "default",
+				origin: "scan",
+			});
+			await Bun.sleep(20);
+		} finally {
+			clearInterval(timer);
+			rmSync(largePath, { force: true });
+		}
+		expect(worst).toBeLessThan(200);
+		const { n } = db.prepare("SELECT COUNT(*) AS n FROM skill_invocations WHERE source = 'agent'").get() as {
+			n: number;
+		};
+		expect(n).toBe(2);
+	});
+
+	it("deduplicates on second scan: row count stays 2", async () => {
+		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
 			harness: "claude-code",
 			agentId: "default",
 			origin: "scan",
 		});
-		recordSkillsFromTranscript({
+		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
 			harness: "claude-code",
 			agentId: "default",

@@ -5,6 +5,7 @@ export declare class ForgeConnector extends BaseConnector {
     getIconAsset(): string;
     protected getForgeHome(): string;
     getConfigPath(): string;
+    getConfigPaths(): readonly string[];
     install(basePath: string): Promise<InstallResult>;
     uninstall(): Promise<UninstallResult>;
     isInstalled(): boolean;

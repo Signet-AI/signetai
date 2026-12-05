@@ -37,6 +37,10 @@ export function normalizeJsonConversationTranscript(raw: string): string | null 
 	const parsedLines: Array<Record<string, unknown> | null> = [];
 	let parsedCount = 0;
 	for (const line of rawLines) {
+		if (!mayBeJsonObject(line)) {
+			parsedLines.push(null);
+			continue;
+		}
 		try {
 			const parsed: unknown = JSON.parse(line);
 			if (isRecord(parsed)) {
@@ -63,7 +67,7 @@ export function normalizeJsonConversationTranscript(raw: string): string | null 
 	return stripInternalMemoryContext(conversationLines.join("\n"));
 }
 
-function normalizeJsonConversationRecord(record: Record<string, unknown>): string {
+export function normalizeJsonConversationRecord(record: Record<string, unknown>): string {
 	if (record.type === "item.completed") {
 		if (isRecord(record.item) && record.item.type === "agent_message") {
 			const itemRecord = record.item;
@@ -108,6 +112,27 @@ function normalizeRoleLabel(role: string): "User" | "Assistant" | "System" | "To
 	return null;
 }
 
+export function mayBeJsonObject(trimmed: string): boolean {
+	return trimmed.charCodeAt(0) === 0x7b && trimmed.charCodeAt(trimmed.length - 1) === 0x7d;
+}
+
+const JSON_VALUE_BOUNDS: Readonly<Record<string, string>> = {
+	"{": "}",
+	"[": "]",
+	'"': '"',
+	t: "e",
+	f: "e",
+	n: "l",
+};
+
+export function mayBeJsonValue(trimmed: string): boolean {
+	const first = trimmed.charAt(0);
+	const last = trimmed.charAt(trimmed.length - 1);
+	const close = JSON_VALUE_BOUNDS[first];
+	if (close !== undefined) return last === close;
+	return (first === "-" || (first >= "0" && first <= "9")) && last >= "0" && last <= "9";
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -145,7 +170,7 @@ export function normalizeCodexTranscript(raw: string): string {
 
 	for (const row of raw.split(/\r?\n/)) {
 		const trimmed = row.trim();
-		if (!trimmed) continue;
+		if (!mayBeJsonObject(trimmed)) continue;
 
 		let parsed: unknown;
 		try {
@@ -154,34 +179,34 @@ export function normalizeCodexTranscript(raw: string): string {
 			continue;
 		}
 
-		if (typeof parsed !== "object" || parsed === null) continue;
-		const event = parsed as Record<string, unknown>;
-
-		if (event.type === "session_meta") {
-			continue;
-		}
-
-		if (event.type === "event_msg") {
-			const payload = event.payload;
-			if (typeof payload === "object" && payload !== null) {
-				const msg = payload as Record<string, unknown>;
-				if (msg.type === "user_message" && typeof msg.message === "string") {
-					lines.push(`User: ${msg.message.trim().replace(/[\r\n]+/g, " ")}`);
-				}
-			}
-			continue;
-		}
-
-		if (event.type === "item.completed") {
-			const item = event.item;
-			if (typeof item === "object" && item !== null) {
-				const record = item as Record<string, unknown>;
-				if (record.type === "agent_message" && typeof record.text === "string") {
-					lines.push(`Assistant: ${record.text.trim().replace(/[\r\n]+/g, " ")}`);
-				}
-			}
-		}
+		const line = codexTranscriptLine(parsed);
+		if (line !== null) lines.push(line);
 	}
 
 	return stripInternalMemoryContext(lines.join("\n"));
+}
+
+export function codexTranscriptLine(parsed: unknown): string | null {
+	if (!isRecord(parsed)) return null;
+	const event = parsed;
+
+	if (event.type === "event_msg") {
+		const msg = event.payload;
+		if (isRecord(msg)) {
+			if (msg.type === "user_message" && typeof msg.message === "string") {
+				return `User: ${msg.message.trim().replace(/[\r\n]+/g, " ")}`;
+			}
+		}
+		return null;
+	}
+
+	if (event.type === "item.completed") {
+		const record = event.item;
+		if (isRecord(record)) {
+			if (record.type === "agent_message" && typeof record.text === "string") {
+				return `Assistant: ${record.text.trim().replace(/[\r\n]+/g, " ")}`;
+			}
+		}
+	}
+	return null;
 }

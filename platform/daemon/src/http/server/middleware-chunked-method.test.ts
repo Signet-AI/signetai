@@ -19,6 +19,7 @@ let state: typeof import("../routes/state.js");
 let createToken: typeof import("../../auth").createToken;
 let seen: Seen | null = null;
 let downstreamMethod = "";
+let closeDbAccessor: typeof import("../../db/owner/accessor").closeDbAccessor;
 
 function send(
 	method: string,
@@ -58,10 +59,13 @@ function send(
 
 function mint(role: "admin" | "operator" | "readonly"): string {
 	if (!state.authSecret) throw new Error("expected auth secret in team mode");
-	return createToken(state.authSecret, { sub: `${role}-probe`, role, scope: {} }, 60);
+	return createToken(state.authSecret, { sub: `${role}-probe`, role, scope: { agent: "default" } }, 60);
 }
 
 beforeAll(async () => {
+	const accessor = await import("../../db/owner/accessor");
+	closeDbAccessor = accessor.closeDbAccessor;
+	accessor.initDbAccessor(join(agentsDir, "memory", "memories.db"));
 	writeFileSync(
 		join(agentsDir, "agent.yaml"),
 		"auth:\n  mode: team\n  rateLimits:\n    forget:\n      windowMs: 60000\n      max: 30\n    modify:\n      windowMs: 60000\n      max: 60\n    batchForget:\n      windowMs: 60000\n      max: 5\n    admin:\n      windowMs: 60000\n      max: 10\n    recallLlm:\n      windowMs: 60000\n      max: 60\n",
@@ -79,6 +83,10 @@ beforeAll(async () => {
 		downstreamMethod = c.req.method;
 		if (c.req.method === "GET") return requirePermission("diagnostics", state.authConfig)(c, next);
 		return requirePermission("admin", state.authConfig)(c, next);
+	});
+	app.use("/", async (c, next) => {
+		if (c.req.method === "HEAD") return c.body(null, 200);
+		await next();
 	});
 	app.all("*", async (c) => {
 		seen = {
@@ -99,6 +107,7 @@ afterAll(async () => {
 	const closing = new Promise<void>((resolve) => server.close(() => resolve()));
 	if ("closeAllConnections" in server) server.closeAllConnections();
 	await closing;
+	await closeDbAccessor();
 	writeFileSync(join(agentsDir, "agent.yaml"), "auth:\n  mode: local\n");
 	state.reloadAuthState(agentsDir);
 	if (previousSignetPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
@@ -115,6 +124,7 @@ describe("method-gated middleware behind the body limit", () => {
 				seen = null;
 				downstreamMethod = "";
 				const res = await send(method, { chunked, body: '{"x":1}', token: mint("admin") });
+				expect((await fetch(`http://127.0.0.1:${port}/`, { method: "HEAD" })).status).toBe(200);
 				expect(downstreamMethod).toBe(method);
 				expect(res.status).toBe(200);
 				expect(res.json).toEqual({ method, rawMethod: method, body: '{"x":1}' });

@@ -1,3 +1,4 @@
+import { useWhoami } from "@/lib/session";
 import { MemoryChat } from "@/components/memory-chat";
 import { sourceDocumentTitle } from "@/lib/constellation-display";
 import { categoryColor, ENTITY_CATEGORIES, entityCategory } from "@/lib/entity-category";
@@ -138,7 +139,8 @@ function provenanceLabel(
 }
 export function GraphView() {
 	const entityLimit = ENTITY_LIMIT;
-	const canViewAll = viewsAllAgents(useSession());
+	const organization = useWhoami() !== null;
+	const canViewAll = viewsAllAgents(useSession()) && !organization;
 	const [selectedAgent, setAgentScope] = useState(ALL_AGENTS);
 	const agentScope = canViewAll ? selectedAgent : undefined;
 	const graphQuery = useAsync(

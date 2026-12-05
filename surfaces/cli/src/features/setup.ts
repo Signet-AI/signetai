@@ -1,3 +1,4 @@
+import { setupOrganizationHost } from "./setup-organization.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { OpenClawConnector } from "@signet/connector-openclaw";
@@ -296,6 +297,10 @@ function hasInteractiveSetupConfiguration(options: SetupWizardOptions): boolean 
 }
 
 export async function setupWizard(options: SetupWizardOptions, deps: SetupDeps): Promise<void> {
+	if (options.host) {
+		await setupOrganizationHost(options, deps);
+		return;
+	}
 	if (options.nonInteractive || options.schema || options.file || options.json || options.dryRun) {
 		await applySetupOptions(options, deps);
 		return;
@@ -388,7 +393,7 @@ export async function setupWizard(options: SetupWizardOptions, deps: SetupDeps):
 			"Another workspace is running at this address. Stop it or select its workspace before continuing setup.",
 		);
 	await promptTelemetryConsent(basePath);
-	const url = `${client.url}/#setup`;
+	const url = `${client.url}/#setup/personal`;
 	console.log(chalk.cyan(`  Continue setup: ${url}`));
 	console.log(chalk.dim("  Connect your provider, select a memory model, and test the connection."));
 	if (client.localWorkspace && isDesktopWorkspacePath(basePath)) {

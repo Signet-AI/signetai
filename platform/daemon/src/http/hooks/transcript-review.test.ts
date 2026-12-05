@@ -3,22 +3,23 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hono } from "hono";
-import { createAgentMessage, resetCrossAgentStateForTest } from "../../agents/cross-agent/messages";
+import { closeCrossAgentFixture, createAgentMessage } from "../../agents/cross-agent/__tests__/cross-agent-fixture";
+import { resetCrossAgentStateForTest } from "../../agents/cross-agent/messages";
 import { resetDirectMessageWakeStateForTest, waitForDirectMessageWake } from "../../agents/cross-agent/wake";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { initDbAccessor } from "../../db/owner/accessor";
 import { handleCheckpointExtract } from "./hooks";
 import {
 	writeCompactionArtifact,
 	writeSummaryArtifact,
 	writeTranscriptArtifact,
 } from "../../sources/lifecycle/memory-lineage";
+import { getEndedSession, releaseSession } from "../../sessions/tracker";
 import * as lifecycle from "../../transcripts/store/lifecycle";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "../../transcripts/store/lifecycle";
 import {
 	getStoredSessionTranscriptInfoAsync,
 	upsertSessionTranscriptAsync,
 } from "../../transcripts/store/session-transcripts";
-import { getEndedSession, releaseSession } from "../../sessions/tracker";
 import * as capture from "../../transcripts/capture/capture";
 import { TranscriptLockTimeoutError } from "../../transcripts/store/jsonl";
 
@@ -39,7 +40,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await new Promise((resolve) => setTimeout(resolve, 50));
-	await closeDbAccessor();
+	await closeCrossAgentFixture();
 	rmSync(root, { recursive: true, force: true });
 });
 
@@ -100,6 +101,7 @@ describe("H: artifact files follow transcript admission", () => {
 		await deleteCompletely("default", "h-checkpoint");
 		await updateTranscriptLifecycle({ agentId: "default", sessionKey: "h-checkpoint", action: "start" });
 		await handleCheckpointExtract({
+			author: { userId: null, credential: "local" },
 			agentId: "default",
 			sessionKey: "h-checkpoint",
 			harness: "claude-code",
@@ -119,8 +121,9 @@ describe("I: a wake that lands during session end keeps the session open", () =>
 		resetCrossAgentStateForTest();
 		const spy = spyOn(lifecycle, "updateTranscriptLifecycle").mockImplementation(async (input) => {
 			if (input.action === "end") {
-				createAgentMessage({ fromAgentId: "sender", toAgentId: "default", content: "wake up" });
+				await createAgentMessage({ fromAgentId: "sender", toAgentId: "default", content: "wake up" });
 				const woke = await waitForDirectMessageWake({
+					readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
 					agentId: "default",
 					sessionKey,
 					harness: "claude-code",

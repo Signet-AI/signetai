@@ -6,10 +6,9 @@ import {
 	addObsidianSource,
 	buildAgentMemoryConfig,
 	disableGraphiqState,
-	ensureUnifiedSchema,
+	initializeDatabaseSchema,
 	formatYaml,
 	resolvePrimaryPackageManager,
-	runMigrations,
 	createFreshWorkspaceV2,
 	findExistingWorkspaceDatabase,
 	resolveWorkspaceLayoutAs,
@@ -46,8 +45,12 @@ function assertNoExistingWorkspaceDatabase(basePath: string): void {
 
 export async function runDashboardSetupBootstrap(
 	basePath: string,
-	options: { readonly allowUnprotectedWorkspace: boolean; readonly createLocalBackup: boolean },
-	deps: SetupDeps,
+	options: {
+		readonly allowUnprotectedWorkspace: boolean;
+		readonly createLocalBackup: boolean;
+		readonly organization?: boolean;
+	},
+	deps: Pick<SetupDeps, "getTemplatesDir">,
 ): Promise<void> {
 	assertNoExistingWorkspaceDatabase(basePath);
 	if (options.createLocalBackup) createFreshWorkspaceV2(basePath);
@@ -71,6 +74,7 @@ export async function runDashboardSetupBootstrap(
 	const config = {
 		version: 1,
 		schema: "signet/v1",
+		...(options.organization ? { auth: { mode: "team" }, harnesses: [] } : {}),
 		capabilities: {
 			memory: { enabled: true, autoInject: true, memoryHead: true },
 			secrets: { enabled: true },
@@ -295,8 +299,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		const dbPath = workspaceLayout.database;
 		const db = Database(dbPath);
 		try {
-			ensureUnifiedSchema(db);
-			runMigrations(db);
+			initializeDatabaseSchema(db);
 		} finally {
 			db.close();
 		}
@@ -420,7 +423,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		}
 
 		if (context.openDashboard) {
-			const url = `${createDaemonClient(deps.DEFAULT_PORT, context.basePath).url}/#setup`;
+			const url = `${createDaemonClient(deps.DEFAULT_PORT, context.basePath).url}/#setup/personal`;
 			if (!remoteDaemon && isDesktopWorkspacePath(context.basePath)) {
 				await openDashboardWithDesktopFallback(url, "setup");
 			} else {

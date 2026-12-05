@@ -3,7 +3,7 @@ import { desktopDashboardUrl, findDesktopDeepLink, parseDesktopDeepLink } from "
 
 describe("desktop deep links", () => {
 	test("maps setup and dashboard destinations to the internal app routes", () => {
-		expect(desktopDashboardUrl("setup")).toBe("app://signet/#setup");
+		expect(desktopDashboardUrl("setup")).toBe("app://signet/#setup/personal");
 		expect(desktopDashboardUrl("dashboard")).toBe("app://signet/");
 	});
 

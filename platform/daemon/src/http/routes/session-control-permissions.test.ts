@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hono } from "hono";
 import type { Permission, TokenRole, TokenScope } from "../../auth";
+import { legacyPrincipal } from "../../auth/principal";
+import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
 
 const previousSignetPath = process.env.SIGNET_PATH;
 let agentsDir: string;
@@ -31,6 +33,14 @@ function teamApp(): Hono {
 	if (!state.authSecret) throw new Error("expected auth secret in team mode");
 	const app = new appFactory();
 	app.use("*", createAuthMiddleware(state.authConfig, state.authSecret));
+	app.use("*", async (c, next) => {
+		const claims = c.get("auth")?.claims;
+		if (claims) {
+			c.set("principal", legacyPrincipal(claims));
+			c.set("author", { userId: claims.scope.user ?? null, credential: `token:${claims.sub}` });
+		}
+		await next();
+	});
 	registerSessionRoutes(app, {
 		gitConfig: {
 			enabled: false,
@@ -149,6 +159,7 @@ afterAll(async () => {
 describe("session control permissions in team mode", () => {
 	it("forgets only attributable memories and retains mixed and pinned evidence", async () => {
 		await seed("delete-lineage", "User: lineage");
+		await seed("unrelated-session", "User: retained independent evidence");
 		await getDbAccessor().withWriteTxAsync((db) => {
 			for (const [id, pinned] of [
 				["delete-single", 0],
@@ -210,7 +221,13 @@ describe("session control permissions in team mode", () => {
 		const { loadMemoryConfig } = await import("../../config/memory-config");
 		const cfg = loadMemoryConfig(agentsDir);
 		const recalled = await hybridRecall(
-			{ query: "delete-pinned", agentId: "agent-a", pinned: true, limit: 10 },
+			{
+				query: "delete-pinned",
+				agentId: "agent-a",
+				readScope: localTestReadScope("agent-a"),
+				pinned: true,
+				limit: 10,
+			},
 			{ ...cfg, search: { ...cfg.search, min_score: 0 } },
 			async () => null,
 		);
@@ -302,7 +319,12 @@ describe("session control permissions in team mode", () => {
 		});
 		const cfg = loadMemoryConfig(agentsDir);
 		const recalled = await hybridRecall(
-			{ query: "quokka telescope", agentId: identity.agentId, limit: 20 },
+			{
+				query: "quokka telescope",
+				agentId: identity.agentId,
+				readScope: localTestReadScope(identity.agentId),
+				limit: 20,
+			},
 			{ ...cfg, search: { ...cfg.search, min_score: 0 } },
 			async () => null,
 		);
@@ -468,10 +490,20 @@ describe("session control permissions in team mode", () => {
 		expect(await first.json()).toMatchObject({ status: "complete", generation: 1 });
 		await new Promise((resolve) => setTimeout(resolve, 2));
 		await updateTranscriptLifecycle({ agentId: "agent-a", sessionKey: "generation-retry", action: "start" });
-		await transcripts.appendSessionTranscriptAsync({
-			...sessionFixture("generation-retry"),
-			transcript: "User: current generation",
-		});
+		const { captureTranscriptOwned } = await import("../../transcripts/store/lifecycle");
+		expect(
+			await captureTranscriptOwned({
+				kind: "turns",
+				input: {
+					...sessionFixture("generation-retry"),
+					basePath: agentsDir,
+					capturedAt: new Date().toISOString(),
+					sourceFormat: "live",
+					turns: [{ role: "user", content: "current generation" }],
+					projection: { author: { userId: null, credential: "system" }, transcript: "User: current generation" },
+				},
+			}),
+		).toBe(true);
 		const before = await readOne("SELECT * FROM session_transcript_deletions WHERE session_key = 'generation-retry'");
 		const stale = await app.request(`${path}&generation=1`, { method: "DELETE", headers });
 		expect(stale.status).toBe(409);
@@ -835,6 +867,7 @@ describe("session control permissions in team mode", () => {
 			messages: [{ role: "user", content: "private imported evidence" }],
 		});
 		const commit = buildCompletedTranscriptCommit(record, {
+			author: { userId: null, credential: "system" },
 			agentId: "agent-a",
 			sourceId: "import-source",
 			sourceRecordId: "first-record",
@@ -905,6 +938,7 @@ describe("session control permissions in team mode", () => {
 			messages: [{ role: "user", content: "private alias" }],
 		});
 		const commit = buildCompletedTranscriptCommit(record, {
+			author: { userId: null, credential: "system" },
 			agentId: "agent-a",
 			sourceId: "alias-source",
 			sourceRecordId: "alias-record",
@@ -1099,7 +1133,7 @@ describe("session control permissions in team mode", () => {
 		expect(allowed.status).toBe(200);
 	});
 
-	it("limits prompt recall to the credential's project", async () => {
+	it("fails closed on project-bound entity context and scopes explicit recall", async () => {
 		const now = new Date().toISOString();
 		await getDbAccessor().withWriteTxAsync((db) => {
 			db.prepare(
@@ -1114,6 +1148,9 @@ describe("session control permissions in team mode", () => {
 			memory.run("heron-b", "Heron deploys through the beta pipeline.", "proj-b", now, now);
 			db.prepare("DELETE FROM embedding_index_state").run();
 		});
+		const { repairFtsAdmissionThroughOwner } = await import("../../embeddings/vectors/projection");
+		const { getDbOwnerForAccessor } = await import("../../db/owner/runtime");
+		await repairFtsAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()));
 		writeFileSync(
 			join(agentsDir, "agent.yaml"),
 			"embedding:\n  provider: none\n  promptSubmitTimeoutMs: 10000\nhooks:\n  userPromptSubmit:\n    minScore: 0\nmemory:\n  pipelineV2:\n    reranker:\n      enabled: false\nauth:\n  mode: team\n",
@@ -1135,9 +1172,18 @@ describe("session control permissions in team mode", () => {
 			);
 			expect(res.status).toBe(200);
 			const body = (await res.json()) as { readonly inject: string; readonly engine?: string };
-			expect(body.engine).toBe("entity-recall");
-			expect(body.inject).toContain("alpha pipeline");
-			expect(body.inject).not.toContain("beta pipeline");
+			expect(body.engine).toBe("no-entity");
+			expect(body.inject).toBe("");
+			const direct = await hook(
+				teamApp(),
+				"recall",
+				{ harness: "codex", query: "Heron pipeline", agentId: "agent-a", project: "proj-a" },
+				bearer("agent", { scope: { agent: "agent-a", project: "proj-a" } }),
+			);
+			expect(direct.status).toBe(200);
+			const recalled = await direct.text();
+			expect(recalled).toContain("alpha pipeline");
+			expect(recalled).not.toContain("beta pipeline");
 		} finally {
 			writeAuthConfig("team");
 		}
@@ -1191,7 +1237,7 @@ describe("session control permissions in team mode", () => {
 		expect(tracker.claimSession("sess-b", "plugin", "agent-b", "codex").ok).toBe(true);
 	});
 
-	it("does not let a credential take over another agent's session", async () => {
+	it("keeps another agent's live session invisible behind a shared key", async () => {
 		presence.upsertAgentPresence({
 			sessionKey: "sess-b",
 			agentId: "agent-b",
@@ -1202,29 +1248,37 @@ describe("session control permissions in team mode", () => {
 		});
 		expect(tracker.claimSession("sess-b", "plugin", "agent-b", "codex").ok).toBe(true);
 		const agentA = bearer("agent");
-		for (const [path, body] of [
-			["/api/hooks/session-start", { claimOnly: true }],
-			["/api/hooks/user-prompt-submit", { userPrompt: "hi" }],
-			["/api/hooks/session-checkpoint-extract", {}],
-			["/api/hooks/pre-compaction", {}],
-			["/api/hooks/compaction-complete", { summary: "s" }],
+		const attempts = [
+			["/api/hooks/session-start", { claimOnly: true, project: "proj-a" }],
+			["/api/hooks/session-checkpoint-extract", { project: "proj-a" }],
+			["/api/hooks/compaction-complete", { summary: "s", project: "proj-a" }],
 			["/api/cross-agent/presence", { project: "proj-a" }],
-		] as const) {
-			const res = await teamApp().request(`http://localhost${path}`, {
-				method: "POST",
-				headers: agentA,
-				body: JSON.stringify({
-					harness: "codex",
-					sessionKey: "sess-b",
-					agentId: "agent-a",
-					runtimePath: "legacy",
-					...body,
-				}),
+		] as const;
+		const run = async (sessionKey: string) => {
+			const statuses: unknown[] = [];
+			for (const [path, body] of attempts) {
+				const res = await teamApp().request(`http://localhost${path}`, {
+					method: "POST",
+					headers: agentA,
+					body: JSON.stringify({ harness: "codex", sessionKey, agentId: "agent-a", runtimePath: "legacy", ...body }),
+				});
+				statuses.push({ path, status: res.status });
+			}
+			return statuses;
+		};
+		try {
+			expect(await run("sess-b")).toEqual(await run("sess-unknown"));
+			expect(presence.getAgentPresenceForSessionAgent("sess-b", "agent-b")).toMatchObject({
+				agentId: "agent-b",
+				project: "proj-a",
+				runtimePath: "plugin",
 			});
-			expect({ path, status: res.status }).toEqual({ path, status: 403 });
+			expect(tracker.getSessionPath("sess-b", "agent-b")).toBe("plugin");
+			expect(presence.getAgentPresenceForSessionAgent("sess-b", "agent-a")?.agentId).toBe("agent-a");
+		} finally {
+			tracker.releaseSession("sess-b", "agent-a");
+			tracker.releaseSession("sess-unknown", "agent-a");
 		}
-		expect(presence.getAgentPresenceForSession("sess-b")?.agentId).toBe("agent-b");
-		expect(tracker.claimSession("sess-a", "legacy", "agent-a", "codex").ok).toBe(true);
 	});
 
 	it("does not let a credential move a session into its project", async () => {
@@ -1248,7 +1302,7 @@ describe("session control permissions in team mode", () => {
 			});
 			expect({ path, status: res.status }).toEqual({ path, status: 403 });
 		}
-		expect(presence.getAgentPresenceForSession("sess-a")?.project).toBe("proj-a");
+		expect(presence.getAgentPresenceForSessionAgent("sess-a", "agent-a")?.project).toBe("proj-a");
 		const bypass = await teamApp().request("http://localhost/api/sessions/sess-a/bypass?agent_id=agent-a", {
 			method: "POST",
 			headers: otherProject,
@@ -1309,7 +1363,7 @@ describe("session control permissions in team mode", () => {
 
 	it("rejects a project-scoped session end when the stored transcript cannot be read", async () => {
 		await seed("sess-a", "User: scoped evidence");
-		const failedRead = spyOn(transcripts, "getStoredSessionTranscriptInfoStrictAsync").mockRejectedValueOnce(
+		const failedRead = spyOn(transcripts, "readStoredSessionScopesAsync").mockRejectedValueOnce(
 			new Error("transcript read failed"),
 		);
 		try {
@@ -1362,7 +1416,7 @@ describe("session control permissions in team mode", () => {
 					project: "proj-b",
 				});
 				expect(start.status).toBe(403);
-				expect(presence.getAgentPresenceForSession(key)).toBeNull();
+				expect(presence.getAgentPresenceForSessionAgent(key, "agent-a")).toBeNull();
 			}
 
 			expect((await request("/api/sessions/recorded/renew?agent_id=agent-a", projectA, {})).status).toBe(200);
@@ -1388,7 +1442,7 @@ describe("session control permissions in team mode", () => {
 			bearer("agent", { scope: { agent: "agent-a", project: "proj-b" } }),
 		);
 		expect(res.status).toBe(403);
-		expect(presence.getAgentPresenceForSession("expired")).toBeNull();
+		expect(presence.getAgentPresenceForSessionAgent("expired", "agent-a")).toBeNull();
 		expect(tracker.hasSession("expired", "agent-a")).toBe(false);
 	});
 
@@ -1405,6 +1459,66 @@ describe("session control permissions in team mode", () => {
 		} finally {
 			tracker.releaseSession("shared", "agent-a");
 			tracker.releaseSession("shared", "agent-b");
+		}
+	});
+
+	it("keeps local-mode hook project handling unchanged", async () => {
+		await seed("golden-local", "User: golden evidence");
+		writeAuthConfig("local");
+		state.reloadAuthState(agentsDir);
+		try {
+			const app = new appFactory();
+			app.use("*", createAuthMiddleware(state.authConfig, state.authSecret));
+			app.use("*", async (c, next) => {
+				c.set("author", { userId: null, credential: "local" });
+				await next();
+			});
+			registerHooksRoutes(app);
+			const local = { incoming: { socket: { remoteAddress: "127.0.0.1" } } };
+			const replies: unknown[] = [];
+			for (const [name, body] of [
+				["stop", { cwd: "proj-b", lastAssistantMessage: "golden other" }],
+				["stop", { cwd: "proj-a/sub", lastAssistantMessage: "golden sub" }],
+				["skill-invocation", { cwd: "proj-b", skillName: "golden" }],
+				["pre-compaction", { project: "proj-b" }],
+			] as const) {
+				const res = await app.request(
+					`http://localhost/api/hooks/${name}`,
+					{
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({
+							harness: "codex",
+							sessionKey: "golden-local",
+							agentId: "agent-a",
+							runtimePath: "plugin",
+							...body,
+						}),
+					},
+					local,
+				);
+				const json = await res.json();
+				replies.push({ name, status: res.status, recorded: json.recorded });
+			}
+			expect(replies).toEqual([
+				{ name: "stop", status: 200, recorded: true },
+				{ name: "stop", status: 200, recorded: true },
+				{ name: "skill-invocation", status: 200, recorded: true },
+				{ name: "pre-compaction", status: 200, recorded: undefined },
+			]);
+			expect(
+				await readOne(
+					"SELECT project, content FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
+					"golden-local",
+					"agent-a",
+				),
+			).toEqual({
+				project: "proj-a/sub",
+				content: "User: golden evidence\nAssistant: golden other\nAssistant: golden sub",
+			});
+		} finally {
+			writeAuthConfig("team");
+			state.reloadAuthState(agentsDir);
 		}
 	});
 

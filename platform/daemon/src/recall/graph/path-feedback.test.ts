@@ -1,41 +1,40 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runMigrations } from "../../../../core/src/migrations";
 
 const TEST_DIR = join(tmpdir(), `signet-path-feedback-test-${Date.now()}`);
+const previousPath = process.env.SIGNET_PATH;
 process.env.SIGNET_PATH = TEST_DIR;
 
 const { initDbAccessor, closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor");
 const { recordPathFeedback } = await import("./path-feedback");
+type WriteDb = import("../../db/owner/accessor").WriteDb;
 
 function ensureDir(path: string): void {
 	mkdirSync(path, { recursive: true });
 }
 
-function setupDb(): Database {
-	const dbPath = join(TEST_DIR, "memory", "memories.db");
-	ensureDir(join(TEST_DIR, "memory"));
-	for (const file of readdirSync(join(TEST_DIR, "memory"))) {
-		if (file.startsWith("memories.db")) rmSync(join(join(TEST_DIR, "memory"), file), { force: true });
-	}
-
-	const db = new Database(dbPath);
-	db.exec("PRAGMA busy_timeout = 5000");
-	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
-	closeDbAccessor();
+async function setupDb(): Promise<Database> {
+	await closeDbAccessor();
+	const dbPath = join(TEST_DIR, "data.db");
 	initDbAccessor(dbPath);
-	return db;
+	const { dbOwnerQuery, ownerStatement } = await import("../../db/owner/runtime");
+	await dbOwnerQuery(ownerStatement("SELECT 1 AS ready", [], "get"), {
+		operation: "test.feedback.ready",
+		lane: "read",
+	});
+	return new Database(dbPath);
 }
 
-function seedGraph(db: Database): void {
+function seedGraph(db: WriteDb): void {
 	const ts = new Date().toISOString();
 	db.prepare(
 		`INSERT INTO memories
-		 (id, type, content, confidence, importance, created_at, updated_at, updated_by, vector_clock, is_deleted)
-		 VALUES (?, 'fact', ?, 1.0, 0.5, ?, ?, 'test', '{}', 0)`,
+		 (id, agent_id, memory_kind, type, content, confidence, importance, created_at, updated_at, updated_by, vector_clock, is_deleted)
+		 VALUES (?, 'default', 'episodic', 'fact', ?, 1.0, 0.5, ?, ?, 'test', '{}', 0)`,
 	).run("mem-a", "A memory", ts, ts);
 	db.prepare(
 		`INSERT INTO entities
@@ -64,8 +63,8 @@ function seedGraph(db: Database): void {
 	).run("dep-a", "ent-a", "ent-b", ts, ts);
 	db.prepare(
 		`INSERT INTO session_memories
-		 (id, session_key, memory_id, source, effective_score, final_score, rank, was_injected, fts_hit_count, created_at, path_json)
-		 VALUES (?, ?, ?, 'ka_traversal', 0.8, 0.8, 0, 1, 0, ?, ?)`,
+		 (id, session_key, agent_id, memory_id, source, effective_score, final_score, rank, was_injected, fts_hit_count, created_at, path_json)
+		 VALUES (?, ?, 'default', ?, 'ka_traversal', 0.8, 0.8, 0, 1, 0, ?, ?)`,
 	).run(
 		"sm-a",
 		"sess-a",
@@ -80,7 +79,7 @@ function seedGraph(db: Database): void {
 }
 
 function seedSessionMemory(
-	db: Database,
+	db: WriteDb,
 	sessionKey: string,
 	memoryId: string,
 	pathJson: string | null = null,
@@ -96,11 +95,13 @@ function seedSessionMemory(
 
 let db: Database;
 
-beforeEach(() => {
+beforeEach(async () => {
+	await closeDbAccessor();
+	process.env.SIGNET_PATH = TEST_DIR;
 	if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
 	ensureDir(TEST_DIR);
-	db = setupDb();
-	seedGraph(db);
+	db = await setupDb();
+	await getDbAccessor().withWriteTxAsync((writeDb) => seedGraph(writeDb));
 });
 
 afterEach(async () => {
@@ -109,9 +110,20 @@ afterEach(async () => {
 	if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
 });
 
+afterAll(() => {
+	if (previousPath === undefined) delete process.env.SIGNET_PATH;
+	else process.env.SIGNET_PATH = previousPath;
+});
+
 describe("recordPathFeedback", () => {
-	it("writes event/stats and propagates aspect + dependency updates", () => {
+	it("writes event/stats and propagates aspect + dependency updates", async () => {
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			writeDb.exec(
+				"INSERT INTO users(id,username,display_name,role) VALUES('feedback-user','feedback-user','Feedback User','member')",
+			),
+		);
 		const result = recordPathFeedback(getDbAccessor(), {
+			author: { userId: "feedback-user", credential: "session:feedback-user" },
 			sessionKey: "sess-a",
 			agentId: "default",
 			ratings: { "mem-a": 1 },
@@ -161,6 +173,9 @@ describe("recordPathFeedback", () => {
 			.prepare("SELECT operation, status, created_by, evidence FROM ontology_proposals WHERE id = ?")
 			.get(dep?.proposal_id) as { operation: string; status: string; created_by: string; evidence: string } | undefined;
 		expect(proposal).toMatchObject({ operation: "update_link", status: "applied", created_by: "path-feedback" });
+		expect(db.prepare("SELECT author_user_id FROM ontology_proposals WHERE id=?").get(dep?.proposal_id)).toEqual({
+			author_user_id: "feedback-user",
+		});
 		expect(proposal?.evidence).toContain('"memory_id":"mem-a"');
 
 		const hist = db
@@ -180,6 +195,7 @@ describe("recordPathFeedback", () => {
 
 	it("skips IDs that do not belong to the rated session", () => {
 		const result = recordPathFeedback(getDbAccessor(), {
+			author: { userId: null, credential: "local" },
 			sessionKey: "sess-a",
 			agentId: "default",
 			ratings: { ghost: 1 },
@@ -201,10 +217,13 @@ describe("recordPathFeedback", () => {
 		expect(events?.cnt).toBe(0);
 	});
 
-	it("skips IDs recorded for a different agent with same session key", () => {
-		seedSessionMemory(db, "sess-shared", "mem-a", null, "agent-b");
+	it("skips IDs recorded for a different agent with same session key", async () => {
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			seedSessionMemory(writeDb, "sess-shared", "mem-a", null, "agent-b"),
+		);
 
 		const result = recordPathFeedback(getDbAccessor(), {
+			author: { userId: null, credential: "local" },
 			sessionKey: "sess-shared",
 			agentId: "agent-a",
 			ratings: { "mem-a": 1 },
@@ -221,15 +240,20 @@ describe("recordPathFeedback", () => {
 		expect(result.propagated).toBe(0);
 	});
 
-	it("assigns a default reason when positive feedback hits NULL reason", () => {
+	it("assigns a default reason when positive feedback hits NULL reason", async () => {
 		const ts = new Date().toISOString();
-		db.prepare(
-			`INSERT INTO entity_dependencies
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			writeDb
+				.prepare(
+					`INSERT INTO entity_dependencies
 			 (id, source_entity_id, target_entity_id, agent_id, dependency_type, strength, confidence, reason, created_at, updated_at)
 			 VALUES ('dep-null', 'ent-a', 'ent-b', 'default', 'depends_on', 0.4, 0.4, NULL, ?, ?)`,
-		).run(ts, ts);
+				)
+				.run(ts, ts),
+		);
 
 		const result = recordPathFeedback(getDbAccessor(), {
+			author: { userId: null, credential: "local" },
 			sessionKey: "sess-a",
 			agentId: "default",
 			ratings: { "mem-a": 1 },
@@ -251,10 +275,14 @@ describe("recordPathFeedback", () => {
 		expect(dep?.confidence).toBeGreaterThanOrEqual(0.7);
 	});
 
-	it("promotes co-occurrence edge after repeated sessions", () => {
+	it("promotes co-occurrence edge after repeated sessions", async () => {
+		await getDbAccessor().withWriteTxAsync((writeDb) =>
+			writeDb.prepare("UPDATE entity_dependency_history SET created_at='2000-01-01' WHERE dependency_id='dep-a'").run(),
+		);
 		for (const key of ["sess-co-1", "sess-co-2", "sess-co-3"]) {
-			seedSessionMemory(db, key, "mem-a");
+			await getDbAccessor().withWriteTxAsync((writeDb) => seedSessionMemory(writeDb, key, "mem-a"));
 			recordPathFeedback(getDbAccessor(), {
+				author: { userId: null, credential: "local" },
 				sessionKey: key,
 				agentId: "default",
 				ratings: { "mem-a": 1 },
@@ -300,12 +328,14 @@ describe("recordPathFeedback", () => {
 				 FROM entity_dependency_history
 				 WHERE source_entity_id = 'ent-a'
 				   AND target_entity_id = 'ent-b'
-				 ORDER BY created_at DESC
+				   AND event = 'updated'
+				 ORDER BY rowid DESC
 				 LIMIT 1`,
 			)
 			.get() as { event: string; changed_by: string; metadata: string | null } | undefined;
+		expect(forwardHist?.event).toBe("updated");
 		expect(forwardHist?.changed_by).toBe("db-trigger");
-		expect(forwardHist?.metadata).toContain("trg_entity_dependencies_audit_insert");
+		expect(forwardHist?.metadata).toContain("trg_entity_dependencies_audit_update");
 
 		const reverse = db
 			.prepare(
@@ -339,5 +369,15 @@ describe("recordPathFeedback", () => {
 			| undefined;
 		expect(reverseProposal).toMatchObject({ operation: "create_link", status: "applied", created_by: "path-feedback" });
 		expect(reverseProposal?.evidence).toContain('"memory_id":"mem-a"');
+		const reverseHistory = db
+			.prepare(
+				"SELECT event,changed_by,metadata FROM entity_dependency_history WHERE source_entity_id='ent-b' AND target_entity_id='ent-a' AND event='created'",
+			)
+			.get();
+		expect(reverseHistory).toMatchObject({
+			event: "created",
+			changed_by: "db-trigger",
+			metadata: expect.stringContaining("trg_entity_dependencies_audit_insert"),
+		});
 	});
 });

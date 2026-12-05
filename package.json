@@ -88,6 +88,7 @@
 	"devDependencies": {
 		"@biomejs/biome": "^2.5.5",
 		"@opencode-ai/plugin": "^1.18.13",
+		"@signet/connector-base": "workspace:*",
 		"@signet/sdk": "workspace:*",
 		"@types/node": "^24.5.2",
 		"@types/semver": "^7.8.0",
@@ -98,7 +99,8 @@
 		"semver": "^7.7.4",
 		"turbo": "^2.9.14",
 		"typescript": "^5.7.0",
-		"yaml": "^2.9.0"
+		"yaml": "^2.9.0",
+		"zod": "^4.3.6"
 	},
 	"keywords": [
 		"ai",

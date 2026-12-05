@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hono } from "hono";
 import { createConcurrencyAdmission } from "../../runtime/concurrency/admission";
+import { legacyPrincipal } from "../../auth/principal";
 import { setFtsIndexIncomplete } from "../../db/integrity/fts-index-state";
 import {
 	__setPromptSubmitAdmissionForTests,
@@ -14,6 +15,7 @@ import {
 	preferHookRecallCause,
 } from "../routes/hooks-routes";
 import { claimRecallItemsAsync } from "../../recall/context/session-recall-dedupe";
+import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
 import {
 	clearSessionStartDedupe,
 	hasSessionStartDedupe,
@@ -24,6 +26,7 @@ import { resetSessionEndTelemetry } from "../../sessions/end-state";
 import { createTelemetryCollector, setActiveTelemetry } from "../../telemetry/usage/telemetry";
 
 let app: Hono;
+let captureWorker: import("../../transcripts/capture/worker").TranscriptCaptureWorkerHandle | undefined;
 let dir = "";
 let prev: string | undefined;
 let closeDbAccessor: (() => Promise<void>) | undefined;
@@ -86,6 +89,10 @@ memory:
 		dbAccessor.initDbAccessor(join(dir, "memory", "memories.db"));
 		closeDbAccessor = dbAccessor.closeDbAccessor;
 		getDbAccessor = () => dbAccessor.getDbAccessor();
+		captureWorker = await (await import("../../transcripts/capture/worker")).startTranscriptCaptureWorker(
+			dbAccessor.getDbAccessor(),
+			dir,
+		);
 		const tracker = await import("../../sessions/tracker");
 		bypassSession = tracker.bypassSession;
 		releaseSession = tracker.releaseSession;
@@ -103,6 +110,7 @@ memory:
 		} else {
 			process.env.SIGNET_PATH = prev;
 		}
+		await captureWorker?.stop();
 		await closeDbAccessor?.();
 		await (await import("../../inference/embeddings/native")).shutdownNativeProvider();
 		await (await import("../../inference/rerank/native")).shutdownNativeReranker();
@@ -145,6 +153,7 @@ memory:
 			const first = await claimRecallItemsAsync({
 				sessionKey: sessionRecallKey,
 				agentId: "default",
+				readScope: localTestReadScope("default"),
 				surface: "test",
 				mode: "automatic",
 				items: [{ id: "compaction-recall-memory" }],
@@ -166,6 +175,7 @@ memory:
 			const second = await claimRecallItemsAsync({
 				sessionKey: sessionRecallKey,
 				agentId: "default",
+				readScope: localTestReadScope("default"),
 				surface: "test",
 				mode: "automatic",
 				items: [{ id: "compaction-recall-memory" }],
@@ -184,8 +194,8 @@ memory:
 		const config = readFileSync(join(dir, "agent.yaml"), "utf8");
 		await getDbAccessor?.().withWriteTxAsync((db) => {
 			db.prepare(
-				`INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, created_at, updated_at)
-				 VALUES ('entity-kestrel', 'Kestrel', 'kestrel', 'project', 'default', 10, ?, ?)`,
+				`INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, pinned, created_at, updated_at)
+				 VALUES ('entity-kestrel', 'Kestrel', 'kestrel', 'project', 'default', 10, 1, ?, ?)`,
 			).run(now, now);
 			db.prepare(
 				`INSERT INTO memories (id, content, type, agent_id, updated_by, created_at, updated_at)
@@ -230,8 +240,8 @@ memory:
 		const config = readFileSync(join(dir, "agent.yaml"), "utf8");
 		await getDbAccessor?.().withWriteTxAsync((db) => {
 			db.prepare(
-				`INSERT OR IGNORE INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, created_at, updated_at)
-				 VALUES ('entity-osprey', 'Osprey', 'osprey', 'project', 'default', 10, ?, ?)`,
+				`INSERT OR IGNORE INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, pinned, created_at, updated_at)
+				 VALUES ('entity-osprey', 'Osprey', 'osprey', 'project', 'default', 10, 1, ?, ?)`,
 			).run(now, now);
 			db.prepare(
 				`INSERT OR IGNORE INTO memories (id, content, type, agent_id, updated_by, created_at, updated_at)
@@ -273,8 +283,8 @@ memory:
 		const config = readFileSync(join(dir, "agent.yaml"), "utf8");
 		await getDbAccessor?.().withWriteTxAsync((db) => {
 			db.prepare(
-				`INSERT OR IGNORE INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, created_at, updated_at)
-				 VALUES ('entity-falcon', 'Falcon', 'falcon', 'project', 'default', 10, ?, ?)`,
+				`INSERT OR IGNORE INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, pinned, created_at, updated_at)
+				 VALUES ('entity-falcon', 'Falcon', 'falcon', 'project', 'default', 10, 1, ?, ?)`,
 			).run(now, now);
 			const memory = db.prepare(
 				`INSERT OR IGNORE INTO memories (id, content, type, agent_id, updated_by, created_at, updated_at)
@@ -820,6 +830,14 @@ memory:
 		const { registerHooksRoutes } = await import("../routes/hooks-routes");
 		const { Hono } = await import("hono");
 		const routes = new Hono();
+		routes.use("*", async (c, next) => {
+			const claims = c.get("auth")?.claims;
+			if (claims) {
+				c.set("principal", legacyPrincipal(claims));
+				c.set("author", { userId: claims.scope.user ?? null, credential: `token:${claims.sub}` });
+			}
+			await next();
+		});
 		registerHooksRoutes(routes);
 		const sessionKey = `muse-unauthorized-${crypto.randomUUID()}`;
 		const previousMode = authConfig.mode;
@@ -836,7 +854,7 @@ memory:
 				}),
 			});
 
-			expect(resp.status).toBe(403);
+			expect(resp.status).toBe(401);
 			const row = getSyncDbAccessor().withReadDb((db) =>
 				db.prepare("SELECT COUNT(*) AS count FROM session_transcripts WHERE session_key = ?").get(sessionKey),
 			);
@@ -897,7 +915,7 @@ memory:
 			body: "{",
 		});
 		expect(badBody.status).toBe(400);
-		expect(await badBody.json()).toEqual({ error: "invalid request body" });
+		expect(await badBody.json()).toEqual({ error: "invalid_request", reason: "invalid_request" });
 
 		const sessionKey = `claude-stop-rejected-${crypto.randomUUID()}`;
 		const rejected = [
@@ -958,7 +976,7 @@ memory:
 				agent: "stop-reader",
 				role: "readonly",
 				agentId: "stop-reader",
-				error: "role 'readonly' lacks 'remember' permission",
+				error: "credential lacks 'remember' permission",
 			},
 			{
 				agent: "stop-writer",
@@ -979,6 +997,14 @@ memory:
 					});
 					await next();
 				});
+				routes.use("*", async (c, next) => {
+					const claims = c.get("auth")?.claims;
+					if (claims) {
+						c.set("principal", legacyPrincipal(claims));
+						c.set("author", { userId: claims.scope.user ?? null, credential: `token:${claims.sub}` });
+					}
+					await next();
+				});
 				registerHooksRoutes(routes);
 				const sessionKey = `claude-stop-denied-${crypto.randomUUID()}`;
 				const resp = await postStop(
@@ -987,7 +1013,9 @@ memory:
 				);
 
 				expect(resp.status).toBe(403);
-				expect(await resp.json()).toEqual({ error });
+				expect(await resp.json()).toEqual(
+					role === "readonly" ? { error, reason: "permission", required: "remember" } : { error },
+				);
 				expect(storedTranscript(sessionKey)).toBeNull();
 				expect(stopRecords(sessionKey)).toEqual([]);
 			}
@@ -1007,6 +1035,14 @@ memory:
 				authenticated: true,
 				claims: { sub: "stop-admin", scope: { agent: "stop-admin-agent" }, role: "admin", iat: now, exp: now + 3600 },
 			});
+			await next();
+		});
+		routes.use("*", async (c, next) => {
+			const claims = c.get("auth")?.claims;
+			if (claims) {
+				c.set("principal", legacyPrincipal(claims));
+				c.set("author", { userId: claims.scope.user ?? null, credential: `token:${claims.sub}` });
+			}
 			await next();
 		});
 		registerHooksRoutes(routes);
@@ -1037,7 +1073,10 @@ memory:
 
 	async function withFailingTranscriptWrites<T>(failure: Error, run: () => Promise<T>): Promise<T> {
 		const owner = await import("../../db/owner/runtime");
-		const write = spyOn(owner, "dbOwnerWriteSessionTranscript").mockRejectedValue(failure);
+		const transition = owner.dbOwnerCaptureTransition;
+		const write = spyOn(owner, "dbOwnerCaptureTransition").mockImplementation((client, input, options) =>
+			input.action === "commit-turn" ? Promise.reject(failure) : transition(client, input, options),
+		);
 		try {
 			return await run();
 		} finally {
@@ -1070,53 +1109,111 @@ memory:
 		const response = await postStop(body);
 		expect(response.status).toBe(200);
 		expect(stopRecords(sessionKey)).toHaveLength(1);
-		expect(storedTranscript(sessionKey)).toBeNull();
+		expect(storedTranscript(sessionKey)).toEqual({ content: "Assistant: durable reply" });
 	});
 
-	it("warns and preserves the projection gap when a retry finds evidence committed before write pressure", async () => {
+	async function waitForStored(sessionKey: string, content: string): Promise<unknown> {
+		const until = Date.now() + 10_000;
+		while (Date.now() < until) {
+			const stored = storedTranscript(sessionKey);
+			if (stored && typeof stored === "object" && "content" in stored && stored.content === content) return stored;
+			await Bun.sleep(25);
+		}
+		return storedTranscript(sessionKey);
+	}
+
+	it("accepts a stop as pending when write pressure fails its commit after the evidence append", async () => {
 		const { DbOwnerAdmissionError } = await import("../../db/owner/client");
 		const sessionKey = `claude-stop-pressure-${crypto.randomUUID()}`;
 		const body = { harness: "claude-code", sessionKey, lastAssistantMessage: "pressured reply" };
-
 		const blocked = await withFailingTranscriptWrites(
 			new DbOwnerAdmissionError("DB_OWNER_QUEUE_FULL", "owner queue is full"),
 			() => postStop(body),
 		);
-		expect(blocked.status).toBe(503);
-		expect(blocked.headers.get("Retry-After")).toBe("1");
-		expect(await blocked.json()).toMatchObject({ retryable: true });
-		expect(storedTranscript(sessionKey)).toBeNull();
-
+		expect(blocked.status).toBe(202);
+		expect(await blocked.json()).toEqual({ recorded: true, captured: "pending" });
 		const evidence = stopRecords(sessionKey);
-		const { logger } = await import("../../runtime/logging/logger");
-		const warning = spyOn(logger, "warn");
-		try {
-			const retried = await postStop(body);
-			expect(retried.status).toBe(200);
-			expect(await retried.json()).toEqual({ recorded: true });
-			expect(warning).toHaveBeenCalledWith(
-				"hooks",
-				"Duplicate transcript evidence; projection append skipped and any prior gap remains",
-				{ sessionKey },
-			);
-		} finally {
-			warning.mockRestore();
-		}
-		expect(storedTranscript(sessionKey)).toBeNull();
-		expect(stopRecords(sessionKey)).toEqual(evidence);
 		expect(evidence).toMatchObject([{ role: "assistant", content: "pressured reply" }]);
+		expect(await waitForStored(sessionKey, "Assistant: pressured reply")).toEqual({
+			content: "Assistant: pressured reply",
+		});
+		expect(stopRecords(sessionKey)).toEqual(evidence);
 	});
 
-	it("fails the stop hook request when the transcript row write fails", async () => {
+	it("answers a prompt and a stop past the capture byte budget as dropped and keeps their place with gaps", async () => {
+		const sessionKey = `claude-backlog-${crypto.randomUUID()}`;
+		const post = async (userMessage: string) => {
+			const response = await app.request("/api/hooks/user-prompt-submit", {
+				method: "POST",
+				headers: { "Content-Type": "application/json", "x-signet-runtime-path": "legacy" },
+				body: JSON.stringify({ harness: "claude-code", sessionKey, userMessage }),
+			});
+			expect(response.status).toBe(200);
+			return (await response.json()) as Record<string, unknown>;
+		};
+		expect(await post("Prompt before the backlog.")).not.toHaveProperty("captured");
+		await waitForStored(sessionKey, "User: Prompt before the backlog.");
+		const filler = `tcj_${crypto.randomUUID().replaceAll("-", "")}`;
+		const now = new Date().toISOString();
+		getSyncDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
+				 VALUES (?, 'default', 'claude-code', ?, ?, ?, ?, 'filler', ?, 'not_requested', 'processing', 1, 5, ?, ?)`,
+			).run(
+				filler,
+				`${sessionKey}-filler`,
+				`${sessionKey}-filler`,
+				"x".repeat(64 * 1024 * 1024),
+				`live-turns:${filler}`,
+				now,
+				now,
+				now,
+			);
+		});
+		try {
+			expect(await post("Prompt past the budget.")).toMatchObject({
+				captured: "dropped",
+				captureReason: "backlog_full",
+				warnings: [expect.stringContaining("capture backlog is full")],
+			});
+			const stop = await postStop({
+				harness: "claude-code",
+				sessionKey,
+				lastAssistantMessage: "Reply past the budget.",
+			});
+			expect(stop.status).toBe(200);
+			expect(await stop.json()).toEqual({ recorded: false, captured: "dropped", captureReason: "backlog_full" });
+		} finally {
+			getSyncDbAccessor().withWriteTx((db) => {
+				db.prepare("DELETE FROM transcript_capture_jobs WHERE id = ?").run(filler);
+			});
+		}
+		expect(await post("Prompt after the backlog drained.")).not.toHaveProperty("captured");
+		expect(
+			await waitForStored(sessionKey, "User: Prompt before the backlog.\nUser: Prompt after the backlog drained."),
+		).toEqual({
+			content: "User: Prompt before the backlog.\nUser: Prompt after the backlog drained.",
+		});
+		const gap = "[signet: turn not captured (backlog full)]";
+		expect(stopRecords(sessionKey).map((record) => [record.role, record.content, record.synthetic ?? null])).toEqual([
+			["user", "Prompt before the backlog.", null],
+			["user", gap, "capture_gap"],
+			["assistant", gap, "capture_gap"],
+			["user", "Prompt after the backlog drained.", null],
+		]);
+	});
+
+	it("keeps a stop whose transcript row write fails pending for the capture worker", async () => {
 		const sessionKey = `claude-stop-row-failed-${crypto.randomUUID()}`;
 
 		const resp = await withFailingTranscriptWrites(new Error("forced row failure"), () =>
-			postStop({ harness: "claude-code", sessionKey, lastAssistantMessage: "unrecorded reply" }),
+			postStop({ harness: "claude-code", sessionKey, lastAssistantMessage: "queued reply" }),
 		);
 
-		expect(resp.status).toBe(500);
-		expect(await resp.json()).toEqual({ error: "Hook execution failed" });
-		expect(storedTranscript(sessionKey)).toBeNull();
+		expect(resp.status).toBe(202);
+		expect(await resp.json()).toEqual({ recorded: true, captured: "pending" });
+		expect(await waitForStored(sessionKey, "Assistant: queued reply")).toEqual({ content: "Assistant: queued reply" });
+		expect(stopRecords(sessionKey)).toMatchObject([{ role: "assistant", content: "queued reply" }]);
 	});
 
 	it("releases the stop cap after a recorded reply and after a failed one", async () => {
@@ -1234,6 +1331,14 @@ memory:
 					exp: now + 3600,
 				},
 			});
+			await next();
+		});
+		routes.use("*", async (c, next) => {
+			const claims = c.get("auth")?.claims;
+			if (claims) {
+				c.set("principal", legacyPrincipal(claims));
+				c.set("author", { userId: claims.scope.user ?? null, credential: `token:${claims.sub}` });
+			}
 			await next();
 		});
 		registerHooksRoutes(routes);
@@ -1572,34 +1677,124 @@ memory:
 		expect(body.memories).toEqual(body.results);
 		expect(body.count).toBe(body.results.length);
 	});
-});
 
-describe("/api/hooks/user-prompt-submit admission cap (#1059)", () => {
-	it("acquires up to the cap, rejects past it, and re-acquires after release", () => {
-		const admission = createPromptSubmitAdmission(2);
-		expect(admission.acquire()).toBe(true);
-		expect(admission.acquire()).toBe(true);
-		expect(admission.acquire()).toBe(false);
-		expect(admission.inFlight()).toBe(2);
-		admission.release();
-		expect(admission.inFlight()).toBe(1);
-		expect(admission.acquire()).toBe(true);
-		expect(admission.inFlight()).toBe(2);
-	});
-
-	it("rejects with 503 while the cap is saturated and recovers after release", async () => {
-		__setPromptSubmitAdmissionForTests(createPromptSubmitAdmission(0));
-		try {
-			const resp = await app.request("/api/hooks/user-prompt-submit", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ harness: "codex", userMessage: "hello" }),
+	describe("/api/hooks/user-prompt-submit admission cap (#1059)", () => {
+		it("waits for remember capacity then durably captures the memory", async () => {
+			const { Hono } = await import("hono");
+			const { registerMemoryRoutes } = await import("../routes/memory-routes");
+			const admission = createConcurrencyAdmission(1);
+			const release = await admission.acquire("local");
+			if (typeof release !== "function") throw new Error("expected grant");
+			const routes = new Hono();
+			(await import("../server/middleware")).registerGlobalMiddleware(routes);
+			registerMemoryRoutes(routes, { memoryCaptureAdmission: admission, fetchEmbedding: async () => null });
+			let settled = false;
+			const content = `Remember admission durable receipt ${crypto.randomUUID()}`;
+			const request = Promise.resolve(
+				routes.request("/api/memory/remember", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ content, type: "fact" }),
+				}),
+			).then((response) => {
+				settled = true;
+				return response;
 			});
-			expect(resp.status).toBe(503);
-			const body = (await resp.json()) as { error?: string };
-			expect(body.error).toContain("concurrent prompt submissions");
-		} finally {
-			__setPromptSubmitAdmissionForTests(null);
-		}
+			try {
+				await new Promise((resolve) => setTimeout(resolve, 25));
+				expect(settled).toBe(false);
+				release();
+				const response = await request;
+				expect(response.status).toBe(200);
+				const row = await getDbAccessor?.().withReadDbAsync((db) =>
+					db.prepare("SELECT content FROM memories WHERE content = ?").get(content),
+				);
+				expect(row).toEqual({ content });
+				expect(admission.inFlight()).toBe(0);
+			} finally {
+				release();
+			}
+		});
+
+		it("skips prompt and stop work when cancellation races a queued grant", async () => {
+			for (const [path, body, setAdmission] of [
+				[
+					"/api/hooks/user-prompt-submit",
+					{ harness: "codex", userMessage: "hello" },
+					__setPromptSubmitAdmissionForTests,
+				],
+				["/api/hooks/stop", { harness: "codex", sessionKey: crypto.randomUUID() }, __setStopAdmissionForTests],
+			] as const) {
+				const admission = createConcurrencyAdmission(1);
+				const release = await admission.acquire("local");
+				if (typeof release !== "function") throw new Error("expected grant");
+				setAdmission(admission);
+				const controller = new AbortController();
+				try {
+					const request = app.request(path, {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify(body),
+						signal: controller.signal,
+					});
+					await new Promise((resolve) => setTimeout(resolve, 25));
+					release();
+					controller.abort();
+					const response = await request;
+					expect(response.status).toBe(503);
+					expect(await response.json()).toMatchObject({ reason: "admission" });
+					expect(admission.inFlight()).toBe(0);
+				} finally {
+					release();
+					setAdmission(null);
+				}
+			}
+		});
+
+		it("waits for prompt capacity then succeeds", async () => {
+			const admission = createPromptSubmitAdmission(1);
+			const release = await admission.acquire("local");
+			if (typeof release !== "function") throw new Error("expected grant");
+			__setPromptSubmitAdmissionForTests(admission);
+			try {
+				let settled = false;
+				const request = Promise.resolve(
+					app.request("/api/hooks/user-prompt-submit", {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({ harness: "codex", userMessage: "hello" }),
+					}),
+				).then((response) => {
+					settled = true;
+					return response;
+				});
+				await new Promise((resolve) => setTimeout(resolve, 25));
+				expect(settled).toBe(false);
+				release();
+				expect((await request).status).toBe(200);
+				expect(admission.inFlight()).toBe(0);
+			} finally {
+				release();
+				__setPromptSubmitAdmissionForTests(null);
+			}
+		});
+
+		it("rejects with 503 while the cap is saturated and recovers after release", async () => {
+			__setPromptSubmitAdmissionForTests(createPromptSubmitAdmission(0));
+			try {
+				const resp = await app.request("/api/hooks/user-prompt-submit", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ harness: "codex", userMessage: "hello" }),
+				});
+				expect(resp.status).toBe(503);
+				const body = (await resp.json()) as { error?: string };
+				expect(body.error).toContain("concurrent prompt submissions");
+				expect(resp.headers.get("Retry-After")).toBe("1");
+				expect(body).toMatchObject({ reason: "admission" });
+			} finally {
+				__setPromptSubmitAdmissionForTests(null);
+			}
+		});
 	});
 });

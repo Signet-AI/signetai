@@ -1044,11 +1044,19 @@ describe("transcript recovery worker", () => {
 			].join("\n"),
 		);
 		const supervisorPath = join(dirname(fileURLToPath(import.meta.url)), "transcript-recovery-supervisor.ts");
+		const supervisorLaunchPath = join(dir, "delayed-exit-recovery-supervisor.ts");
+		writeFileSync(
+			supervisorLaunchPath,
+			[
+				'process.on("exit", () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100));',
+				`await import(${JSON.stringify(supervisorPath)});`,
+			].join("\n"),
+		);
 		writeFileSync(
 			harnessPath,
 			[
 				'import { spawn } from "node:child_process";',
-				`const supervisor = spawn(process.execPath, [${JSON.stringify(supervisorPath)}], {`,
+				`const supervisor = spawn(process.execPath, [${JSON.stringify(supervisorLaunchPath)}], {`,
 				`env: { ...process.env, SIGNET_TRANSCRIPT_RECOVERY_CHILD_PATH: ${JSON.stringify(childPath)} },`,
 				'stdio: ["pipe", "ignore", "ignore"],',
 				"});",

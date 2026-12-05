@@ -12,6 +12,71 @@ import chalk from "chalk";
 import type { Command } from "commander";
 import ora from "ora";
 import type { DaemonFetch } from "../lib/daemon.js";
+import { waitForOrganizationJob } from "./organization.js";
+import { SignetError } from "../../../../libs/sdk/src/index.js";
+import { cliTransport } from "../lib/organization-target.js";
+
+async function organizationAgent(
+	action: string,
+	name?: string,
+	input?: unknown,
+	options?: { force?: boolean; confirm?: boolean; wait?: boolean; json?: boolean },
+): Promise<boolean> {
+	const transport = cliTransport();
+	if (!transport) return false;
+	if (action === "add") {
+		console.log(JSON.stringify(await transport.post("/api/agents", input)));
+		return true;
+	}
+	const inventory = await transport.get<{
+		agents: {
+			id: string;
+			name: string;
+			kind: string;
+			ownerUserId: string | null;
+			ownerGroupId: string | null;
+			canActAs: boolean;
+		}[];
+	}>("/api/agents");
+	if (action === "list") {
+		console.log(JSON.stringify(inventory, null, 2));
+		return true;
+	}
+	const agent = inventory.agents.find((item) => item.id === name || item.name === name);
+	if (!agent) throw new Error("Agent not found");
+	if (action === "use")
+		console.log(
+			JSON.stringify(
+				await transport.request("PATCH", "/api/auth/preferences", { body: { defaultReadAgentId: agent.id } }),
+			),
+		);
+	else if (action === "remove")
+		console.log(
+			JSON.stringify(
+				await transport.request("PATCH", `/api/agents/${encodeURIComponent(agent.id)}`, { body: { archived: true } }),
+			),
+		);
+	else if (action === "transfer" || action === "set")
+		console.log(
+			JSON.stringify(await transport.request("PATCH", `/api/agents/${encodeURIComponent(agent.id)}`, { body: input })),
+		);
+	else if (action === "purge") {
+		if (!options?.confirm && !options?.force)
+			throw new SignetError(
+				"Archive the agent first, then pass --confirm to permanently purge its evidence. No local files will be changed.",
+				"confirmation_required",
+			);
+		const result = await transport.post<{ jobId: string }>(`/api/org/agents/${encodeURIComponent(agent.id)}/purge`, {});
+		console.log(
+			JSON.stringify(
+				options.wait ? await waitForOrganizationJob(transport, result.jobId) : result,
+				null,
+				options.json ? undefined : 2,
+			),
+		);
+	} else console.log(JSON.stringify(agent, null, 2));
+	return true;
+}
 
 interface AgentDeps {
 	readonly AGENTS_DIR: string;
@@ -62,12 +127,28 @@ export function validateName(name: string): string | null {
 }
 
 export function registerAgentCommands(program: Command, deps: AgentDeps): void {
-	const agentCmd = program.command("agent").description("Manage named agents in the roster");
+	const agentCmd = program
+		.command("agent")
+		.description("Manage named agents in the roster")
+		.option("--json", "Machine-readable output");
+	agentCmd.command("use <name>").action(async (name: string) => {
+		if (!(await organizationAgent("use", name))) throw new Error("Agent use requires an organization login");
+	});
+	agentCmd
+		.command("transfer <name>")
+		.option("--user <id>", "New owning user")
+		.option("--team <id>", "New owning team")
+		.action(async (name: string, opts: { user?: string; team?: string }) => {
+			if (Boolean(opts.user) === Boolean(opts.team)) throw new Error("Choose exactly one of --user or --team");
+			if (!(await organizationAgent("transfer", name, { ownerUserId: opts.user, ownerGroupId: opts.team })))
+				throw new Error("Agent transfer requires an organization login");
+		});
 
 	agentCmd
 		.command("list")
 		.description("List all agents in the roster")
 		.action(async () => {
+			if (await organizationAgent("list")) return;
 			type Row = {
 				id?: string;
 				name: string;
@@ -123,7 +204,16 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 		.description("Add a named agent to the roster")
 		.option("--memory <policy>", "Memory read policy: isolated|shared|group", "isolated")
 		.option("--group <group>", "Policy group name (required when --memory=group)")
-		.action(async (name: string, options: { memory: string; group?: string }) => {
+		.option("--team <id>", "Owning organization team")
+		.action(async (name: string, options: { memory: string; group?: string; team?: string }) => {
+			if (
+				await organizationAgent("add", name, {
+					name,
+					kind: options.team ? "team" : "personal",
+					ownerGroupId: options.team,
+				})
+			)
+				return;
 			const err = validateName(name);
 			if (err) {
 				console.log(chalk.red(`  ${err}`));
@@ -169,6 +259,7 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 		.command("remove <name>")
 		.description("Remove an agent (archives memories, keeps files)")
 		.action(async (name: string) => {
+			if (await organizationAgent("remove", name)) return;
 			if (name === "default") {
 				console.log(chalk.red("  Cannot remove the default agent"));
 				process.exit(1);
@@ -199,7 +290,11 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 		.command("purge <name>")
 		.description("Permanently delete an agent and all their memories")
 		.option("--force", "Skip confirmation prompt")
-		.action(async (name: string, options: { force?: boolean }) => {
+		.option("--confirm", "Confirm permanent organization evidence purge")
+		.option("--wait", "Wait for durable purge completion")
+		.option("--json", "Machine-readable output")
+		.action(async (name: string, options: { force?: boolean; confirm?: boolean; wait?: boolean; json?: boolean }) => {
+			if (await organizationAgent("purge", name, undefined, options)) return;
 			if (name === "default") {
 				console.log(chalk.red("  Cannot purge the default agent"));
 				process.exit(1);
@@ -211,7 +306,12 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 				process.exit(1);
 			}
 
-			if (!options.force) {
+			if (!options.force && !options.confirm) {
+				if (program.opts().nonInteractive)
+					throw new SignetError(
+						"Purge confirmation is required; pass --force or --confirm in non-interactive mode",
+						"confirmation_required",
+					);
 				const readline = await import("node:readline");
 				const rl = readline.createInterface({
 					input: process.stdin,
@@ -263,6 +363,7 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 		.command("info <name>")
 		.description("Show details for a named agent")
 		.action(async (name: string) => {
+			if (await organizationAgent("show", name)) return;
 			const spinner = ora(`Loading agent ${chalk.cyan(name)}...`).start();
 
 			type AgentDetail = {
@@ -313,6 +414,7 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 		.command("show <name>")
 		.description("Show daemon-backed agent policy and scope")
 		.action(async (name: string) => {
+			if (await organizationAgent("show", name)) return;
 			const data = await deps.fetchFromDaemon<Record<string, unknown>>(`/api/agents/${encodeURIComponent(name)}`);
 			if (!data) {
 				console.log(chalk.red("  Daemon unavailable"));
@@ -332,9 +434,17 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 	agentCmd
 		.command("set <name>")
 		.description("Set an agent's daemon-backed memory policy")
-		.requiredOption("--memory <policy>", "Memory read policy: isolated|shared|group")
+		.option("--memory <policy>", "Memory read policy: isolated|shared|group")
 		.option("--group <group>", "Policy group name (required when --memory=group)")
-		.action(async (name: string, options: { memory: string; group?: string }) => {
+		.option("--name <name>", "Rename an organization agent")
+		.action(async (name: string, options: { memory?: string; group?: string; name?: string }) => {
+			if (cliTransport()) {
+				if (options.memory || options.group || !options.name)
+					throw new Error("Organization agents use classifications, not local read policies. Use --name to rename.");
+				await organizationAgent("set", name, { name: options.name });
+				return;
+			}
+			if (!options.memory) throw new Error("--memory is required for a local agent");
 			const err = validateName(name);
 			if (err) {
 				console.log(chalk.red(`  ${err}`));

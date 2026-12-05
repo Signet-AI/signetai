@@ -144,6 +144,33 @@ For a new client workspace, add `--remote-url https://signet.example.com` to hea
 
 This flag does not deploy or secure the remote server. Follow [Self-hosting](/self-hosting/) and [Remote connectors](/remote-connectors/) for server access and connector authentication. Dashboard connector installs and source paths act on the daemon's machine; run `signet connect` on the client machine to configure its harness.
 
+## Use Signet from another device
+
+Your laptop can use the Signet that runs on your main machine. Other devices sign in as you, with their own revocable device sign-in, and the main machine keeps the only copy of your memory.
+
+On the main machine:
+
+1. The workspace must be a single-user Signet. A personal workspace in local mode has nobody for another device to sign in as, so `signet remote enable` asks whether to convert it first. Say yes and it runs `signet org convert`, which switches the daemon to organization mode without a restart, and then enables remote access. Say no and nothing changes. Without a terminal, pass `--yes --password-stdin` to convert in the same command. You can also convert from **Settings → Organization** in the dashboard on this machine.
+2. Run `signet remote enable`, or open the dashboard on this machine and turn on **Settings → Devices → Remote access**. The daemon finds Tailscale, adds a `tailscale serve` HTTPS handler that forwards `https://<machine>.<tailnet>.ts.net` to itself on loopback, trusts loopback as the proxy, checks that the URL reaches it, and gives you the command for your other device. Remote access can only be changed from this machine.
+
+On the other device:
+
+```bash
+signet setup --join https://<machine>.<tailnet>.ts.net
+signet connect claude-code
+```
+
+Approve the sign-in in the browser with your Signet password, or from the main machine's dashboard. The login goes to the other device's keychain, and `signet connect` gives each harness its own connector key.
+
+Good to know:
+
+- The daemon keeps listening on loopback. `tailscale serve` terminates HTTPS with your tailnet's certificate, so the desktop app and browsers work too. Enable MagicDNS and HTTPS certificates for your tailnet first.
+- `signet remote enable` never uses Tailscale Funnel, which would publish Signet to the internet, and refuses to run while Funnel is on for that name. It also leaves an existing `tailscale serve` handler for another app alone.
+- Without Tailscale, put your own HTTPS reverse proxy in front of `http://127.0.0.1:3850` and run `signet remote enable --public-url https://signet.example.com`.
+- While you are the only user, People says **Just you so far**. Teams, team agents and invitations are available right away.
+- Lost a device? Revoke it in Settings → Devices & sessions, or with `signet auth devices revoke <id>`. Its next request is refused.
+- `signet remote disable` removes Signet's serve handler and clears the public URL. Devices that already signed in keep their sessions until you revoke them.
+
 ## Troubleshooting
 
 - **TTY required:** use an interactive terminal or [headless setup](#headless-setup).

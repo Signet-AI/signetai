@@ -1,3 +1,4 @@
+import "../../../../tests/support/connector-safety.js";
 import { expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -103,7 +104,7 @@ test.each([false, true, null, "node /x/signet.js", "[broken"])(
 					[
 						process.execPath,
 						"--eval",
-						`process.execPath = "/app/bin/signet"; process.execArgv = []; process.argv = ["signet", ${JSON.stringify(cli)}, "sync"]; await import(${JSON.stringify(cli)});`,
+						`process.execPath = "/app/bin/signet"; process.execArgv = []; process.argv = ["signet", ${JSON.stringify(cli)}, "--local", "sync"]; await import(${JSON.stringify(cli)});`,
 					],
 					{ env, stdout: "pipe", stderr: "pipe" },
 				);
@@ -122,8 +123,6 @@ test.each([false, true, null, "node /x/signet.js", "[broken"])(
 				}
 				expect({ exit, stderr }).toMatchObject({ exit: 0 });
 				expect(stdout).toContain("hooks re-registered for codex");
-				if (requiresAuth === null)
-					expect(stderr).toMatch(/Could not determine daemon auth requirement.*HTTP 503.*SIGNET_API_KEY was omitted/);
 			}
 			if (typeof requiresAuth === "string") return;
 			const claude = readFileSync(settings, "utf-8");
@@ -133,12 +132,11 @@ test.each([false, true, null, "node /x/signet.js", "[broken"])(
 			expect(codex).toContain("/host/bin/signet hook session-start");
 			expect(codex).not.toContain("/app/bin/signet");
 			expect(codex).not.toContain("stale-fixture");
-			expect(codex.includes("sig_sk_sync_fixture_not_a_secret")).toBe(requiresAuth === true);
+			expect(codex.includes("sig_sk_sync_fixture_not_a_secret")).toBe(false);
 			const gemini = JSON.parse(readFileSync(join(home, ".gemini", "settings.json"), "utf-8"));
 			expect(gemini.mcpServers.signet).toEqual({
 				command: "/host/bin/signet",
-				args: [],
-				env: { SIGNET_MCP_STDIO_WORKER: "1" },
+				args: ["connector", "mcp", "gemini"],
 			});
 			expect(gemini.mcpServers.other).toEqual({ command: "other-mcp" });
 		} finally {

@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { compartmentForWrite } from "../../../core/src/compartment-shards";
 import type { LlmProvider, PipelineReflectionsConfig } from "@signet/core";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
 import { logger } from "../runtime/logging/logger";
@@ -16,6 +17,7 @@ import {
 	startReflectionWorker,
 	todayDateInTimeZone,
 } from "./reflection";
+import { WriteProject } from "../memory/write-project";
 
 let dir: string;
 const previousSignetPath = process.env.SIGNET_PATH;
@@ -58,12 +60,13 @@ function seedMemory(
 	const id = randomUUID();
 	getDbAccessor().withWriteTx((db) => {
 		txIngestEnvelope(db, {
+			author: { userId: null, credential: "system" },
 			id,
 			content: opts.content ?? "The reflection worker needs durable persistence.",
 			contentHash: opts.hash ?? `worker-test-${agentId}`,
 			who: "tester",
 			why: "test-seed",
-			project: null,
+			project: WriteProject.fromSource(null),
 			importance: 0.5,
 			type: "fact",
 			tags: "test",
@@ -143,6 +146,47 @@ describe("reflection worker", () => {
 		);
 	});
 
+	it("skips generation with one info line while no AI provider is set up", async () => {
+		seedMemory("agent-a", { hash: "no-provider-a" });
+		seedMemory("agent-b", { hash: "no-provider-b" });
+		let configured = false;
+		let generated = 0;
+		const info = spyOn(logger, "info");
+		const warn = spyOn(logger, "warn");
+		const worker = startReflectionWorker(config, {
+			getDbAccessor,
+			getInferenceProvider: () => ({
+				name: "routing:default",
+				async available(): Promise<boolean> {
+					return configured;
+				},
+				async generate(): Promise<string> {
+					generated++;
+					if (!configured) throw new Error("Routing is not enabled for this agent config.");
+					return "BRIEF: The provider is set up now.";
+				},
+			}),
+			logger,
+		});
+		try {
+			await worker.triggerNow();
+			await worker.triggerNow();
+			const paused = info.mock.calls.filter(([, message]) => String(message).includes("no AI provider"));
+			expect(generated).toBe(0);
+			expect(warn.mock.calls.filter(([category]) => category === "reflections")).toEqual([]);
+			expect(paused).toHaveLength(1);
+			expect(existsSync(join(dir, ".daemon", "last-reflection.agent-a.json"))).toBe(false);
+			configured = true;
+			await worker.triggerNow();
+			expect(generated).toBe(2);
+			expect(existsSync(join(dir, ".daemon", "last-reflection.agent-a.json"))).toBe(true);
+		} finally {
+			worker.stop();
+			info.mockRestore();
+			warn.mockRestore();
+		}
+	});
+
 	it("does not mark the day complete when there is no source material", async () => {
 		const worker = startReflectionWorker(config, {
 			getDbAccessor,
@@ -159,7 +203,7 @@ describe("reflection worker", () => {
 		expect(existsSync(join(dir, ".daemon", "last-reflection.default.json"))).toBe(false);
 	});
 
-	it("collects the last 50 saved memories as the daily brief source batch", () => {
+	it("collects the last 50 saved memories as the daily brief source batch", async () => {
 		const ids: string[] = [];
 		const base = Date.now() - 60_000;
 		for (let i = 0; i < 55; i += 1) {
@@ -172,7 +216,7 @@ describe("reflection worker", () => {
 			);
 		}
 
-		const context = collectReflectionContext("default", config);
+		const context = await collectReflectionContext("default", config);
 
 		expect(context.memories).toHaveLength(50);
 		expect(context.memories.map((m) => m.id)).toEqual(ids.slice(5).reverse());
@@ -436,6 +480,41 @@ describe("reflection worker", () => {
 			{ agent_id: "agent-c", memory_ids: JSON.stringify([memoryId]) },
 		]);
 		expect(existsSync(join(dir, ".daemon", "last-reflection.agent-c.json"))).toBe(true);
+	});
+
+	it("persists classified brief citations with its union compartment", async () => {
+		const memoryId = seedMemory("default");
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.exec(
+				"INSERT INTO classifications(id,name) VALUES('cls_hr','HR'); INSERT INTO classification_assignments VALUES('memory','" +
+					memoryId +
+					"','default','cls_hr','alice','now')",
+			);
+			db.prepare("UPDATE memories SET compartment_id=? WHERE id=?").run(
+				compartmentForWrite(db, { agentId: "default", memoryId }),
+				memoryId,
+			);
+		});
+		const ids = await generateDailyBriefInsights("default", config, 1, {
+			getDbAccessor,
+			getInferenceProvider: () => provider("BRIEF: The saved evidence remains private."),
+			logger,
+		});
+		expect(ids).toHaveLength(1);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT compartment_id FROM daily_reflections WHERE id=?").get(ids[0]),
+			),
+		).toEqual({ compartment_id: expect.any(Number) });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare(
+						"SELECT evidence_kind,evidence_id FROM evidence_citations WHERE derived_kind='reflection' AND derived_id=?",
+					)
+					.all(ids[0]),
+			),
+		).toEqual([{ evidence_kind: "memory", evidence_id: memoryId }]);
 	});
 
 	it("routes active-agent discovery through the DB owner, not parent read seams", async () => {

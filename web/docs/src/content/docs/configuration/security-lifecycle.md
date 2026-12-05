@@ -238,7 +238,7 @@ editing the config file is impractical.
 | `SIGNET_PATH` | — | Runtime override for agents directory |
 | `SIGNET_PORT` | `3850` | Daemon HTTP port |
 | `SIGNET_HOST` | `127.0.0.1` | Daemon host for local calls |
-| `SIGNET_BIND` | network mode bind | Explicit bind address override (`0.0.0.0`, etc.); defaults to `127.0.0.1` in localhost mode and `0.0.0.0` in tailscale mode |
+| `SIGNET_BIND` | network mode bind | Explicit bind address override (`0.0.0.0`, etc.); defaults to `127.0.0.1` in localhost mode; tailscale mode binds loopback plus tailnet addresses in team mode; outside team mode non-loopback binds are refused |
 | `SIGNET_LOG_FILE` | — | Optional explicit daemon log file path |
 | `SIGNET_LOG_DIR` | `$SIGNET_WORKSPACE/runtime/logs` | Optional daemon log directory override |
 | `SIGNET_SQLITE_PATH` | — | macOS explicit SQLite dylib override used before Bun opens the database |

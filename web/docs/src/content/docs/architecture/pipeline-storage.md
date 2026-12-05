@@ -293,7 +293,9 @@ response sets `meta.vectorCompleteness: "recent-window"` and
 `meta.searchedWindow`.
 
 All explicit recall surfaces should use the same daemon recall implementation or
-preserve this evidence-channel contract. Hook recall, HTTP recall, search
+preserve this evidence-channel contract. Vector admission excludes deleted,
+superseded, stale, and nonmatching memory scopes before its candidate limit,
+so obsolete neighbors do not force repeated recall-owner searches. Hook recall, HTTP recall, search
 aliases, and MCP memory search share `hybridRecall`. Prompt-submit context is a
 deliberately narrower ontology/entity lookup, not an independent general recall
 implementation.
@@ -303,7 +305,18 @@ implementation.
 Signet uses SQLite in WAL mode. Migrations are numbered sequentially under
 `platform/core/src/migrations/`, run in order, and recorded in
 `schema_migrations` with checksum and timing data in
-`schema_migrations_audit`. The latest migration is `175-memory-artifact-manifest-path-repair.ts`.
+`schema_migrations_audit`. The latest migration is `196-invite-mail-token.ts`.
+It indexes supersede detach history by predecessor and by time so restore and cancel windows never scan all history. Migration 191 retains the durable finalized-history guard across resumed hook sessions. Migration 190 installs schema triggers that journal keyword-source writes from any connection, including offline CLI writers, and indexes the in-flight classification lookup. Migration 189 converts legacy keyword repair markers to admission-partition journals. Index repair runs in bounded owner batches after migration and after each daemon start.
+Migration 187 backfills cold-memory ownership and classification provenance and partitions transcript import identity by compartment.
+
+New evidence inherits its agent, session, and source classifications before
+indexing. A principal must be able to read the destination compartment to write
+there. Write deduplication only reuses readable evidence in the same agent and
+compartment, inside the owner transaction. Content-key indexes are non-unique:
+classification changes can leave equal evidence coexisting without merging it.
+Purging evidence removes its citations atomically. Unsupported derived rows are
+removed; surviving derivatives are relabeled by a recoverable recompute job.
+Telemetry citations expire with their telemetry rows.
 
 ### Evidence and semantic state
 
@@ -312,8 +325,9 @@ source identity, agent/project scope, confidence, importance, tags, timestamps,
 provenance fields, and lifecycle state. Pipeline-era columns such as
 `content_hash`, `normalized_content`, `is_deleted`, `deleted_at`,
 `extraction_status`, embedding/extraction model metadata, and update counters
-remain part of the schema for compatibility and lifecycle management. A scoped
-partial uniqueness rule prevents duplicate non-deleted content hashes. The
+remain part of the schema for compatibility and lifecycle management. Scoped
+content-hash and idempotency indexes support transactional deduplication without
+preventing equal evidence from surviving reclassification. The
 `(agent_id, memory_kind)` index supports bounded episodic-source candidate scans.
 
 **`memory_history`** is the immutable audit trail for memory lifecycle events,

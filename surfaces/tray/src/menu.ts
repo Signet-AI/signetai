@@ -27,6 +27,8 @@ export function buildTrayUpdate(state: DaemonState): TrayUpdate {
 				})),
 				ingestion_rate: state.ingestionRate,
 			};
+		case "starting":
+			return { kind: "starting", message: state.message };
 		case "stopped":
 		case "unknown":
 			return { kind: "stopped" };

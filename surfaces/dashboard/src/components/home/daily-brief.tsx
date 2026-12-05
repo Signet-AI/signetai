@@ -1,6 +1,7 @@
 import { Skeleton } from "@/components/ui/skeleton";
 import { type DailyReflection, api } from "@/lib/api";
 import { useCan } from "@/lib/session";
+import { useView } from "@/lib/view-context";
 import { cn } from "@/lib/utils";
 import { ChevronLeft, ChevronRight, RotateCw } from "@/components/mingcute-icons";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -37,6 +38,8 @@ export function DailyBrief({
 	const [slow, setSlow] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [emptyMsg, setEmptyMsg] = useState<string | null>(null);
+	const [noProvider, setNoProvider] = useState(false);
+	const { openSettings } = useView();
 	const [i, setI] = useState(0);
 	const [draftFor, setDraftFor] = useState<string | null>(null);
 	const [answerText, setAnswerText] = useState("");
@@ -60,6 +63,8 @@ export function DailyBrief({
 			if (generationToken.current !== token) return;
 			setGenerating(false);
 			setSlow(false);
+			setNoProvider(result.reason === "inference_not_configured");
+			if (result.reason === "inference_not_configured") return;
 			if (result.error) {
 				setError(result.error);
 				return;
@@ -257,6 +262,21 @@ export function DailyBrief({
 							</div>
 						</div>
 					) : null}
+				</div>
+			) : noProvider && !generating ? (
+				<div className="flex shrink-0 flex-col gap-2.5">
+					<p className="m-0 text-body leading-[1.55] text-muted-foreground">
+						No AI provider is set up, so Signet can't write daily briefs yet.
+					</p>
+					<div>
+						<button
+							type="button"
+							onClick={() => openSettings("inference")}
+							className="h-6 rounded-[var(--radius)] border border-[oklch(1_0_0/0.16)] bg-[color-mix(in_oklch,var(--foreground)_6%,transparent)] px-2.5 text-meta font-medium transition-colors hover:border-[oklch(1_0_0/0.3)] hover:bg-[color-mix(in_oklch,var(--foreground)_10%,transparent)]"
+						>
+							Set up in Settings › Inference
+						</button>
+					</div>
 				</div>
 			) : (
 				<div className="flex shrink-0 flex-col gap-2.5">

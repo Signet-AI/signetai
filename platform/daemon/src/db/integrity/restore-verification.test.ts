@@ -128,6 +128,7 @@ describe("verifyRestore", () => {
 			'import { createServer } from "node:http"; createServer((req, res) => { res.setHeader("content-type", "application/json"); if (req.url === "/health/live") { res.end(JSON.stringify({ status: "healthy" })); return; } if (req.url === "/health") { res.statusCode = 503; res.end(JSON.stringify({ status: "degraded", db: false, workspace: { path: process.env.SIGNET_PATH } })); return; } res.statusCode = 404; res.end(); }).listen(Number(process.env.SIGNET_RESTORE_PORT), "127.0.0.1");',
 		);
 		let probed = false;
+		const started = Date.now();
 		const result = await executeDisposableRestore({
 			snapshotRoot: snapshot,
 			expected,
@@ -138,7 +139,10 @@ describe("verifyRestore", () => {
 			},
 		});
 		expect(probed).toBe(false);
-		expect(result.failures.some(({ component }) => component === "daemon")).toBe(true);
+		expect(result.failures.find(({ component }) => component === "daemon")?.reason).toContain(
+			"restored daemon is degraded: database unavailable",
+		);
+		expect(Date.now() - started).toBeLessThan(5_000);
 		expect(result.cleaned).toBe(true);
 	}, 10_000);
 

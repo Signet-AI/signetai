@@ -275,6 +275,7 @@ describe("transcript capture status projection (#1670)", () => {
 });
 
 describe("bounded status and diagnostics scale (#1670)", () => {
+	const SCALE_PROJECTS = 25;
 	it("keeps the route readers under 50ms with large inline payloads", async () => {
 		const accessor = getDbAccessor();
 		const rowCount = 2_500;
@@ -313,7 +314,7 @@ describe("bounded status and diagnostics scale (#1670)", () => {
 					`scale-memory-${index}`,
 					memoryPayload,
 					`scale-hash-${index}`,
-					`/scale/${index}`,
+					`/scale/${index % SCALE_PROJECTS}`,
 					timestamp,
 					timestamp,
 				);

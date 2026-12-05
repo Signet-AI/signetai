@@ -1,8 +1,15 @@
 import { createHash } from "node:crypto";
 import type { Context } from "hono";
+import {
+	checkPrincipalProject,
+	organizationReadRequest,
+	principalAccess,
+	resolveReadAgent,
+	resolveWriteAgent,
+} from "../../auth/agent-access";
+import type { WriteAuthor } from "../../auth/audit-owner";
 import { normalizeAndHashContent } from "../../recall/text/content-normalization";
-import { getAgentPresenceForSession } from "../../agents/cross-agent/messages";
-import { getDbAccessor } from "../../db/owner/accessor";
+import { type AgentPresence, getAgentPresenceForSessionAgent } from "../../agents/cross-agent/messages";
 import {
 	fetchEmbedding,
 	findLlamaCppEmbeddingModel,
@@ -13,15 +20,23 @@ import {
 	setNativeFallbackProvider,
 } from "../../inference/embeddings/fetch";
 import { logger } from "../../runtime/logging/logger";
-import { getActiveSessions, hasSession, normalizeSessionKey } from "../../sessions/tracker";
-import { getStoredSessionTranscriptInfoStrictAsync } from "../../transcripts/store/session-transcripts";
 import type { EmbeddingConfig } from "../../config/memory-config";
+import type * as native_embeddingModule from "../../inference/embeddings/native";
 import type { NativeEmbeddingRuntimeOptions } from "../../inference/embeddings/native";
+import { jsonBody } from "../server/request-body";
 import {
 	resolveScopedAgent,
 	resolveScopedProject as resolveScopedProjectForClaims,
 	shouldEnforceScope,
 } from "../server/request-scope";
+import { hasSession } from "../../sessions/tracker";
+import {
+	readStoredSessionScopesAsync,
+	type StoredSessionScope,
+	storedSessionScopeKey,
+} from "../../transcripts/store/session-transcripts";
+import { sessionProjectContains } from "../../sessions/project";
+import { WriteProject } from "../../memory/write-project";
 import { authConfig } from "./state";
 
 export interface EmbeddingStatus {
@@ -203,10 +218,8 @@ export function toRecord(value: unknown): Record<string, unknown> | null {
 }
 
 export async function readOptionalJsonObject(c: Context): Promise<Record<string, unknown> | null> {
-	const raw = await c.req.text();
-	if (!raw.trim()) return {};
 	try {
-		return toRecord(JSON.parse(raw));
+		return toRecord(await jsonBody(c)());
 	} catch {
 		return null;
 	}
@@ -271,7 +284,10 @@ export function parsePrefixes(raw: string): ParsedMemory {
 }
 
 export function shouldEnforceAuthScope(c: Context): boolean {
-	return shouldEnforceScope(authConfig.mode, c.get("auth")?.claims ?? null);
+	return (
+		Boolean(c.get("organization") && c.get("principal")) ||
+		shouldEnforceScope(authConfig.mode, c.get("auth")?.claims ?? null)
+	);
 }
 
 export function resolveScopedAgentId(
@@ -279,6 +295,18 @@ export function resolveScopedAgentId(
 	requestedAgentId: string | undefined,
 	fallbackAgentId = "default",
 ): { agentId: string; error?: string } {
+	const principal = c.get("principal");
+	if (c.get("organization") && principal) {
+		const access = principalAccess(principal);
+		if (!access) return { agentId: "", error: "org_policy" };
+		const requested = c.get("requestedOrganizationAgent");
+		const resolved = organizationReadRequest(c.req.method, c.req.path)
+			? resolveReadAgent(principal, requested)
+			: resolveWriteAgent(principal, requested, access);
+		if (!resolved.ok) return { agentId: "", error: resolved.error.reason };
+		if (organizationReadRequest(c.req.method, c.req.path)) c.set("readAuditAgent", resolved.value);
+		return { agentId: resolved.value };
+	}
 	return resolveScopedAgent(c.get("auth")?.claims ?? null, authConfig.mode, requestedAgentId, fallbackAgentId);
 }
 
@@ -286,54 +314,126 @@ export function resolveScopedProject(
 	c: Context,
 	requestedProject: string | undefined,
 ): { project: string | undefined; error?: string } {
+	const principal = c.get("principal");
+	if (c.get("organization") && principal) {
+		const result = checkPrincipalProject(principal, requestedProject);
+		if (!result.ok) return { project: requestedProject, error: result.error.reason };
+	}
 	return resolveScopedProjectForClaims(c.get("auth")?.claims ?? null, authConfig.mode, requestedProject);
 }
 
-export function validateSessionAgentBinding(
+export function resolveWriteProject(
 	c: Context,
-	sessionKey: string | undefined,
-	agentId: string,
-	options: { requireExisting: boolean; context: string; project?: string },
-): string | undefined {
-	const normalizedSessionKey = parseOptionalString(sessionKey);
-	if (!normalizedSessionKey || !shouldEnforceAuthScope(c)) {
-		return undefined;
-	}
-	const requestedProject = resolveScopedProject(c, options.project);
-	if (requestedProject.error) return requestedProject.error;
+	requestedProject: string | undefined,
+): { readonly project: WriteProject; readonly error?: undefined } | { readonly error: string } {
+	const bound = c.get("organization") ? (c.get("principal")?.allowedProjects ?? null) : null;
+	const only = bound?.length === 1 ? bound[0] : undefined;
+	if (bound !== null && requestedProject === undefined && only === undefined)
+		return { error: "project is required for this credential" };
+	const scoped = resolveScopedProject(c, requestedProject ?? only);
+	return scoped.error ? { error: scoped.error } : { project: WriteProject.fromPrincipal(scoped.project) };
+}
 
-	const trackedKey = normalizeSessionKey(normalizedSessionKey);
-	const claimants = getActiveSessions().filter((session) => session.key === trackedKey);
-	if (claimants.length > 0 && !claimants.some((session) => session.agentId === agentId)) {
-		return `${options.context} belongs to a different agent`;
-	}
+export type SessionAuthorization =
+	| { readonly ok: true; readonly project: string | undefined }
+	| { readonly ok: false; readonly error: string };
 
-	const existing = getAgentPresenceForSession(normalizedSessionKey);
-	if (!existing) {
-		return options.requireExisting ? `${options.context} is not an active session` : undefined;
-	}
+type SessionAccess =
+	| { readonly ok: false; readonly error: string }
+	| { readonly ok: true; readonly bound: string | null };
 
-	if (existing.agentId !== agentId) {
-		return `${options.context} belongs to a different agent`;
-	}
+function projectLimited(c: Context): boolean {
+	return Boolean(
+		c.get("auth")?.claims?.scope.project || (c.get("organization") && c.get("principal")?.allowedProjects !== null),
+	);
+}
 
-	return existing.project ? resolveScopedProject(c, existing.project).error : undefined;
+function requestedSessionProject(c: Context, project: string | undefined): SessionAuthorization {
+	const requested = resolveScopedProject(c, project);
+	return requested.error ? { ok: false, error: requested.error } : { ok: true, project: requested.project };
+}
+
+function sessionAccess(
+	c: Context,
+	limited: boolean,
+	stored: StoredSessionScope | undefined,
+	live: Pick<AgentPresence, "project"> | null,
+): SessionAccess {
+	if (stored?.project === null && stored.hasEvidence)
+		return limited ? { ok: false, error: "project_not_permitted" } : { ok: true, bound: null };
+	for (const project of [live?.project, stored?.project]) {
+		const error = project ? resolveScopedProject(c, project).error : undefined;
+		if (error) return { ok: false, error };
+	}
+	const bound = stored?.project || live?.project || null;
+	if (limited && live && bound === null) return { ok: false, error: "project_not_permitted" };
+	return { ok: true, bound };
 }
 
 export async function validateSessionControl(
 	c: Context,
 	sessionKey: string | undefined,
 	agentId: string,
-	options: { context: string; project?: string },
-): Promise<string | undefined> {
-	const bindingError = validateSessionAgentBinding(c, sessionKey, agentId, { ...options, requireExisting: false });
-	if (bindingError) return bindingError;
+	options: { context: string; project?: string; requireExisting?: boolean },
+): Promise<SessionAuthorization> {
+	if (!shouldEnforceAuthScope(c)) return { ok: true, project: options.project };
 	const key = parseOptionalString(sessionKey);
-	if (!key || !shouldEnforceAuthScope(c) || !c.get("auth")?.claims?.scope.project) return undefined;
-	const stored = await getStoredSessionTranscriptInfoStrictAsync(key, agentId);
-	if (stored) return stored.project ? resolveScopedProject(c, stored.project).error : undefined;
-	if (getAgentPresenceForSession(key) || !hasSession(key, agentId)) return undefined;
-	return `${options.context} project cannot be verified`;
+	if (!key) return requestedSessionProject(c, options.project);
+	const live = getAgentPresenceForSessionAgent(key, agentId);
+	if (options.requireExisting && !live) return { ok: false, error: `${options.context} is not an active session` };
+	const ref = { sessionKey: key, agentId };
+	const stored = (await readStoredSessionScopesAsync([ref])).get(storedSessionScopeKey(ref));
+	const limited = projectLimited(c);
+	const access = sessionAccess(c, limited, stored, live);
+	if (!access.ok) return access;
+	const mismatch = { ok: false, error: `${options.context} project does not match the stored session` } as const;
+	if (access.bound === null) {
+		if (stored?.hasEvidence) return options.project === undefined ? { ok: true, project: undefined } : mismatch;
+		if (limited && !stored && !live && hasSession(key, agentId))
+			return { ok: false, error: `${options.context} project cannot be verified` };
+		const assigned = live ? resolveScopedProject(c, options.project) : resolveWriteProject(c, options.project);
+		if (assigned.error !== undefined) return { ok: false, error: assigned.error };
+		const project = assigned.project instanceof WriteProject ? (assigned.project.value ?? undefined) : assigned.project;
+		if (limited && project === undefined) return { ok: false, error: "project_not_permitted" };
+		return { ok: true, project };
+	}
+	if (options.project !== undefined && !sessionProjectContains(access.bound, options.project)) return mismatch;
+	return { ok: true, project: access.bound };
+}
+
+export async function authorizeSessionRead(
+	c: Context,
+	sessionKey: string | null,
+	agentId: string,
+	project: string | null,
+): Promise<boolean> {
+	if (!shouldEnforceAuthScope(c)) return true;
+	const limited = projectLimited(c);
+	if (project && resolveScopedProject(c, project).error) return false;
+	const key = parseOptionalString(sessionKey ?? undefined);
+	if (!key) return !limited || Boolean(project);
+	const ref = { sessionKey: key, agentId };
+	const stored = (await readStoredSessionScopesAsync([ref])).get(storedSessionScopeKey(ref));
+	const access = sessionAccess(c, limited, stored, getAgentPresenceForSessionAgent(key, agentId));
+	return access.ok && (!limited || access.bound !== null || (!stored && Boolean(project)));
+}
+
+export async function readableSessionPresence<T extends AgentPresence>(
+	c: Context,
+	entries: readonly T[],
+): Promise<T[]> {
+	if (!shouldEnforceAuthScope(c)) return [...entries];
+	const limited = projectLimited(c);
+	const refs = entries.flatMap((entry) =>
+		entry.sessionKey ? [{ sessionKey: entry.sessionKey, agentId: entry.agentId }] : [],
+	);
+	const stored = await readStoredSessionScopesAsync(refs);
+	return entries.filter((entry) => {
+		const scope = entry.sessionKey
+			? stored.get(storedSessionScopeKey({ sessionKey: entry.sessionKey, agentId: entry.agentId }))
+			: undefined;
+		return sessionAccess(c, limited, scope, entry).ok;
+	});
 }
 
 export function parseTagsMutation(value: unknown): string | null | undefined {
@@ -360,6 +460,7 @@ export function parseTagsMutation(value: unknown): string | null | undefined {
 }
 
 export interface MutationActor {
+	author: WriteAuthor;
 	changedBy: string;
 	actorType: string;
 	sessionId: string | undefined;
@@ -368,10 +469,39 @@ export interface MutationActor {
 
 const ACTOR_TYPES = new Set(["operator", "pipeline", "harness", "sdk", "daemon"]);
 
+export function resolveOperationalActor(c: Context): { actor: string; actorType: "operator" | "agent" | "daemon" } {
+	const resolved = resolveMutationActor(c, "operator");
+	const principal = c.get("principal");
+	const type = c.req.header("x-signet-actor-type");
+	return {
+		actor: resolved.changedBy,
+		actorType:
+			c.get("organization") && principal
+				? principal.credential.kind === "api_key"
+					? "agent"
+					: "operator"
+				: type === "agent"
+					? "agent"
+					: type === "daemon"
+						? "daemon"
+						: "operator",
+	};
+}
 export function resolveMutationActor(c: Context, fallback?: string): MutationActor {
+	const principal = c.get("principal");
+	if (c.get("organization") && principal)
+		return {
+			author: c.get("author"),
+			changedBy:
+				principal.credential.kind === "api_key" ? `key:${principal.credential.id}` : `user:${principal.userId}`,
+			actorType: principal.role,
+			sessionId: principal.sessionId ?? undefined,
+			requestId: parseOptionalString(c.req.header("x-signet-request-id")),
+		};
 	const auth = c.get("auth");
 	if (auth?.claims) {
 		return {
+			author: c.get("author"),
 			changedBy: auth.claims.sub,
 			actorType: auth.claims.role,
 			sessionId: parseOptionalString(c.req.header("x-signet-session-id")),
@@ -386,6 +516,7 @@ export function resolveMutationActor(c: Context, fallback?: string): MutationAct
 	const actorType = rawType && ACTOR_TYPES.has(rawType) ? rawType : "operator";
 
 	return {
+		author: c.get("author"),
 		changedBy,
 		actorType,
 		sessionId: parseOptionalString(c.req.header("x-signet-session-id")),
@@ -393,194 +524,8 @@ export function resolveMutationActor(c: Context, fallback?: string): MutationAct
 	};
 }
 
-export interface ForgetCandidate {
-	id: string;
-	pinned: number;
-	version: number;
-	score: number;
-}
-
-export interface ForgetCandidatesRequest {
-	query: string;
-	type: string;
-	tags: string;
-	who: string;
-	sourceType: string;
-	since: string;
-	until: string;
-	scope: string | null;
-	limit: number;
-}
-
-const MAX_MUTATION_BATCH = 200;
-
-export function buildForgetCandidatesWhere(
-	req: ForgetCandidatesRequest,
-	alias: string,
-): { clause: string; args: unknown[] } {
-	const parts: string[] = [];
-	const args: unknown[] = [];
-	const prefix = alias.length > 0 ? `${alias}.` : "";
-
-	if (req.type) {
-		parts.push(`${prefix}type = ?`);
-		args.push(req.type);
-	}
-	if (req.tags) {
-		const tags = req.tags
-			.split(",")
-			.map((tag) => tag.trim())
-			.filter((tag) => tag.length > 0);
-		for (const tag of tags) {
-			parts.push(`${prefix}tags LIKE ?`);
-			args.push(`%${tag}%`);
-		}
-	}
-	if (req.who) {
-		parts.push(`${prefix}who = ?`);
-		args.push(req.who);
-	}
-	if (req.sourceType) {
-		parts.push(`${prefix}source_type = ?`);
-		args.push(req.sourceType);
-	}
-	if (req.scope !== null) {
-		parts.push(`${prefix}scope = ?`);
-		args.push(req.scope);
-	} else {
-		parts.push(`${prefix}scope IS NULL`);
-	}
-	if (req.since) {
-		parts.push(`${prefix}created_at >= ?`);
-		args.push(req.since);
-	}
-	if (req.until) {
-		parts.push(`${prefix}created_at <= ?`);
-		args.push(req.until);
-	}
-
-	const clause = parts.length > 0 ? ` AND ${parts.join(" AND ")}` : "";
-	return { clause, args };
-}
-
-export function loadForgetCandidates(
-	req: ForgetCandidatesRequest,
-	scope?: { readonly sql: string; readonly args: readonly unknown[] },
-): ForgetCandidate[] {
-	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-	return getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-		const limit = Math.max(1, Math.min(req.limit, MAX_MUTATION_BATCH));
-		const withQuery = req.query.trim().length > 0;
-		const { clause, args } = buildForgetCandidatesWhere(req, "m");
-		const scopeSql = scope?.sql ?? "";
-		const scopeArgs = scope?.args ?? [];
-
-		if (withQuery) {
-			try {
-				const rows = db
-					.prepare(
-						`SELECT m.id, m.pinned, m.version, bm25(memories_fts) AS raw_score
-						 FROM memories_fts
-						 JOIN memories m ON memories_fts.rowid = m.rowid
-						 WHERE memories_fts MATCH ? AND m.is_deleted = 0${clause}${scopeSql}
-						 ORDER BY raw_score
-						 LIMIT ?`,
-					)
-					.all<{ id: string; pinned: number; version: number; raw_score: number }>(
-						req.query,
-						...args,
-						...scopeArgs,
-						limit,
-					);
-				return rows.map((row) => ({
-					id: row.id,
-					pinned: row.pinned,
-					version: row.version,
-					score: 1 / (1 + Math.abs(row.raw_score ?? 0)),
-				}));
-			} catch {}
-
-			const fallbackRows = db
-				.prepare(
-					`SELECT m.id, m.pinned, m.version
-					 FROM memories m
-					 WHERE m.is_deleted = 0
-					   AND (m.content LIKE ? OR m.tags LIKE ?)${clause}${scopeSql}
-					 ORDER BY m.updated_at DESC
-					 LIMIT ?`,
-				)
-				.all<{ id: string; pinned: number; version: number }>(
-					`%${req.query}%`,
-					`%${req.query}%`,
-					...args,
-					...scopeArgs,
-					limit,
-				);
-			return fallbackRows.map((row) => ({
-				id: row.id,
-				pinned: row.pinned,
-				version: row.version,
-				score: 0,
-			}));
-		}
-
-		const rows = db
-			.prepare(
-				`SELECT m.id, m.pinned, m.version
-				 FROM memories m
-				 WHERE m.is_deleted = 0${clause}${scopeSql}
-				 ORDER BY m.pinned DESC, m.importance DESC, m.updated_at DESC
-				 LIMIT ?`,
-			)
-			.all<{ id: string; pinned: number; version: number }>(...args, ...scopeArgs, limit);
-		return rows.map((row) => ({
-			id: row.id,
-			pinned: row.pinned,
-			version: row.version,
-			score: 0,
-		}));
-	}, "db:forget.candidates.read");
-}
-
-export function loadForgetCandidatesByIds(
-	requestedIds: readonly string[],
-	limit: number,
-	scope?: { readonly sql: string; readonly args: readonly unknown[] },
-): ForgetCandidate[] {
-	const dedupedIds = [...new Set(requestedIds)]
-		.map((id) => id.trim())
-		.filter((id) => id.length > 0)
-		.slice(0, Math.max(1, Math.min(limit, MAX_MUTATION_BATCH)));
-	if (dedupedIds.length === 0) return [];
-
-	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-	return getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-		const placeholders = dedupedIds.map(() => "?").join(", ");
-		const scopeSql = scope?.sql ?? "";
-		const scopeArgs = scope?.args ?? [];
-		const rows = db
-			.prepare(
-				`SELECT m.id, m.pinned, m.version
-				 FROM memories m
-				 WHERE m.is_deleted = 0 AND m.id IN (${placeholders})${scopeSql}`,
-			)
-			.all(...dedupedIds, ...scopeArgs) as Array<{
-			id: string;
-			pinned: number;
-			version: number;
-		}>;
-		const rowById = new Map(rows.map((row) => [row.id, row]));
-		return dedupedIds
-			.map((id) => rowById.get(id))
-			.filter((row): row is { id: string; pinned: number; version: number } => Boolean(row))
-			.map((row) => ({
-				id: row.id,
-				pinned: row.pinned,
-				version: row.version,
-				score: 0,
-			}));
-	}, "db:forget.candidates-by-id.read");
-}
+export { buildForgetCandidatesWhere } from "../../recall/scope/forget-read";
+export type { ForgetCandidate, ForgetCandidatesRequest } from "../../recall/scope/forget-read";
 
 export function buildForgetConfirmToken(memoryIds: readonly string[]): string {
 	const canonical = [...new Set(memoryIds)].sort().join("|");
@@ -702,7 +647,7 @@ export async function checkEmbeddingProvider(cfg: EmbeddingConfig): Promise<Embe
 	const now = Date.now();
 	const cacheKey = embeddingStatusCacheKey(cfg);
 	const cached = embeddingStatusCache.get(cacheKey);
-	let nativeEmbedding: typeof import("../../inference/embeddings/native") | null = null;
+	let nativeEmbedding: typeof native_embeddingModule | null = null;
 	if (cfg.provider === "native" && cfg.warmNative !== false) {
 		nativeEmbedding = await import("../../inference/embeddings/native");
 		nativeEmbedding.configureNativeEmbeddingLifecycle({ idleTtlMs: cfg.idleTtlMs });

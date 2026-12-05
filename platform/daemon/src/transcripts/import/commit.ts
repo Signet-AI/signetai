@@ -1,15 +1,23 @@
+import { readScopeSql, readVisibilitySchema } from "../../recall/scope/read-scope";
+import { assertImportSourceLabelsInTx, executeClassification } from "../../memory/classifications/owner";
 import { createHash } from "node:crypto";
-import { admitSessionTranscriptInDb } from "../store/session-transcripts";
-import { filterTranscriptMessagesInDb } from "../store/session-transcripts";
-import { type WriteDb, prepareTypedStatement } from "../../db/owner/accessor";
+import { getDbOwner } from "../../db/owner/runtime";
+import { dbOwnerQuery, ownerStatement } from "../../db/owner/runtime";
+import { z } from "zod";
+import { compartmentForWrite } from "@signet/core";
+import { auditAuthoredWriteInTx, type WriteAuthor } from "../../auth/audit-owner";
+import { prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
+import type { DbOwnerTranscriptBulkCommit } from "../../db/owner/protocol";
+import { admitSessionTranscriptInDb, filterTranscriptMessagesInDb } from "../store/session-transcripts";
 import {
-	TRANSCRIPT_IMPORT_LIMITS,
 	canonicalTranscriptIdentity,
 	externalIdentityFingerprint,
 	type SignetExportRecord,
+	TRANSCRIPT_IMPORT_LIMITS,
 } from "./adapter";
 
 export interface CompletedTranscriptEvidence {
+	readonly author: WriteAuthor;
 	readonly recordId: string;
 	readonly sourceId: string;
 	readonly sourceRecordId: string;
@@ -46,7 +54,7 @@ export interface TranscriptCommitResult {
 }
 export function commitTranscriptImportBatchInTx(
 	db: WriteDb,
-	input: import("../../db/owner/protocol").DbOwnerTranscriptBulkCommit,
+	input: DbOwnerTranscriptBulkCommit,
 ): TranscriptCommitResult[] {
 	if (
 		input.commits.length > TRANSCRIPT_IMPORT_LIMITS.maxRecordsPerBatch ||
@@ -64,10 +72,26 @@ export function commitTranscriptImportBatchInTx(
 		throw new Error("transcript commit provenance does not match owner request");
 	const lease = db
 		.prepare(
-			"SELECT 1 FROM source_import_jobs WHERE id = ? AND agent_id = ? AND generation = ? AND lease_token = ? AND state IN ('running','inventorying') AND control_request IS NULL",
+			"SELECT author_user_id,author_credential,labels_json FROM source_import_jobs WHERE id = ? AND agent_id = ? AND generation = ? AND lease_token = ? AND state IN ('running','inventorying') AND control_request IS NULL",
 		)
 		.get(input.jobId, input.agentId, input.generation, input.leaseToken);
 	if (lease == null) throw new Error("stale import lease");
+	const author = input.author;
+	if (lease.author_user_id !== author.userId || lease.author_credential !== author.credential)
+		throw new Error("Transcript import author does not match its durable input");
+	if (author?.userId) {
+		const user = prepareTypedStatement<{ status: string }>(db, "SELECT status FROM users WHERE id = ?").get(
+			author.userId,
+		);
+		if (user?.status !== "active") throw new Error("Transcript import author is inactive");
+	}
+	assertImportSourceLabelsInTx(
+		db,
+		input.agentId,
+		input.sourceId,
+		z.string().nullable().parse(lease.labels_json),
+		author,
+	);
 	const inventory = input.inventory;
 	if (inventory) {
 		const file = db
@@ -132,7 +156,7 @@ export function commitTranscriptImportBatchInTx(
 			continue;
 		}
 		if (row.status !== "pending") throw new Error("import record is not pending");
-		const result = commitCompletedTranscriptBatchInTx(db, [item])[0];
+		const result = commitCompletedTranscriptBatchInTx(db, [{ ...item, author }])[0];
 		if (!result) throw new Error("missing transcript commit outcome");
 		const rejected =
 			result.outcome === "conversation_identity_conflict" || result.outcome === "session_transcript_deleted";
@@ -255,6 +279,7 @@ const fixed = (fields: readonly string[]) => fields.map((field) => `${field.leng
 export function buildCompletedTranscriptCommit(
 	record: SignetExportRecord,
 	input: {
+		readonly author: WriteAuthor;
 		readonly agentId: string;
 		readonly sourceId: string;
 		readonly sourceRecordId: string;
@@ -264,17 +289,19 @@ export function buildCompletedTranscriptCommit(
 ): CompletedTranscriptCommit {
 	const identity = canonicalTranscriptIdentity(record);
 	const externalIdentity = externalIdentityFingerprint(record);
+	const canonicalKey = `import:${checksum(Buffer.from(fixed([input.agentId, input.sourceId, externalIdentity])))}`;
 	const recordId = createHash("sha256")
 		.update(fixed([input.agentId, input.sourceId, input.sourceRecordId, record.harness, identity.contentHash]))
 		.digest("hex");
 	return {
+		author: input.author,
 		recordId,
 		sourceId: input.sourceId,
 		sourceRecordId: input.sourceRecordId,
 		agentId: input.agentId,
 		harness: record.harness,
 		project: record.project,
-		sessionKey: identity.canonicalKey,
+		sessionKey: canonicalKey,
 		originalSessionKey: record.session_key,
 		capturedAt: record.timestamp,
 		messages: record.messages,
@@ -282,8 +309,8 @@ export function buildCompletedTranscriptCommit(
 		sourceMetaJson: input.sourceMetaJson ?? null,
 		sourcePath: input.sourcePath ?? null,
 		externalIdentity,
-		canonicalId: identity.canonicalId,
-		canonicalKey: identity.canonicalKey,
+		canonicalId: canonicalKey,
+		canonicalKey,
 	};
 }
 export function serializeCompletedTranscriptMessages(messages: CompletedTranscriptEvidence["messages"]): string {
@@ -328,6 +355,17 @@ function insertSessionTranscriptIfMissing(db: WriteDb, commit: CompletedTranscri
 		commit.agentId,
 		commit.capturedAt,
 	];
+	if (names.has("compartment_id")) {
+		insertColumns.push("compartment_id");
+		values.push(
+			compartmentForWrite(db, { agentId: commit.agentId, sessionKey: commit.canonicalKey, sourceId: commit.sourceId }),
+		);
+	}
+	if (commit.author) {
+		if (!names.has("speaker_user_id")) throw new Error("Transcript author schema is missing");
+		insertColumns.push("speaker_user_id");
+		values.push(commit.author.userId);
+	}
 	if (names.has("updated_at")) {
 		insertColumns.push("updated_at");
 		values.push(commit.capturedAt);
@@ -355,6 +393,7 @@ function insertSessionTranscriptIfMissing(db: WriteDb, commit: CompletedTranscri
 	db.prepare(
 		`INSERT INTO session_transcripts (${insertColumns.join(",")}) VALUES (${insertColumns.map(() => "?").join(",")})`,
 	).run(...values);
+	auditAuthoredWriteInTx(db, commit.author, "transcript.imported", "session", commit.canonicalKey, commit.agentId);
 }
 
 function updateSessionTranscriptOwnership(db: WriteDb, commit: CompletedTranscriptCommit): void {
@@ -374,8 +413,17 @@ function updateSessionTranscriptOwnership(db: WriteDb, commit: CompletedTranscri
 	add("completed_at", commit.capturedAt);
 	add("content_hash", commit.contentHash);
 	add("source_id", commit.sourceId);
+	if (names.has("compartment_id"))
+		add(
+			"compartment_id",
+			compartmentForWrite(db, { agentId: commit.agentId, sessionKey: commit.canonicalKey, sourceId: commit.sourceId }),
+		);
 	add("source_record_id", commit.sourceRecordId);
 	add("source_meta_json", commit.sourceMetaJson);
+	if (commit.author && names.has("speaker_user_id")) {
+		updates.push("speaker_user_id = COALESCE(speaker_user_id, ?)");
+		values.push(commit.author.userId);
+	}
 	if (!updates.length) return;
 	values.push(commit.canonicalKey, commit.agentId);
 	db.prepare(`UPDATE session_transcripts SET ${updates.join(", ")} WHERE session_key = ? AND agent_id = ?`).run(
@@ -391,7 +439,42 @@ export function commitCompletedTranscriptBatchInTx(
 	if (transcriptCommitBatchBytes(commits) > TRANSCRIPT_IMPORT_LIMITS.maxCanonicalBatchBytes)
 		throw new RangeError("canonical_batch_too_large");
 	const results: TranscriptCommitResult[] = [];
-	for (const original of commits) {
+	for (const input of commits) {
+		const schema = db
+			.prepare("SELECT 1 FROM pragma_table_info('transcript_import_conversations') WHERE name='compartment_id'")
+			.get();
+		const compartment = schema ? compartmentForWrite(db, { agentId: input.agentId, sourceId: input.sourceId }) : null;
+		const read = schema
+			? readScopeSql(
+					"r",
+					{
+						reach: { kind: "own", agentId: input.agentId },
+						projects: null,
+						...readVisibilitySchema.parse(
+							executeClassification(db, {
+								op: "visibility",
+								subject: { userId: input.author.userId, groupIds: [], local: input.author.userId === null },
+							}),
+						),
+					},
+					{ visibility: null, memory: null, session: "canonical_key", source: "owner_source_id" },
+				)
+			: { sql: "", args: [] };
+		const identity = schema
+			? db
+					.prepare(
+						`SELECT canonical_id,canonical_key FROM transcript_import_conversations r WHERE agent_id=? AND external_identity=? AND compartment_id IS ?${read.sql} ORDER BY created_at,canonical_key LIMIT 1`,
+					)
+					.get(input.agentId, input.externalIdentity, compartment, ...read.args)
+			: undefined;
+		const opaque = input.canonicalKey;
+		const original = schema
+			? {
+					...input,
+					canonicalId: identity ? z.string().parse(identity.canonical_id) : opaque,
+					canonicalKey: identity ? z.string().parse(identity.canonical_key) : opaque,
+				}
+			: input;
 		const serialize = (messages: CompletedTranscriptCommit["messages"]): string =>
 			messages
 				.map((message) =>
@@ -431,9 +514,9 @@ export function commitCompletedTranscriptBatchInTx(
 					};
 		const existing = db
 			.prepare(
-				"SELECT conversation_fingerprint, canonical_id, canonical_key, state FROM transcript_import_conversations WHERE agent_id = ? AND external_identity = ?",
+				`SELECT conversation_fingerprint, canonical_id, canonical_key, state FROM transcript_import_conversations r WHERE agent_id = ? AND external_identity = ?${schema ? " AND compartment_id IS ?" : ""}${read.sql}${schema ? " ORDER BY created_at,canonical_key" : ""} LIMIT 1`,
 			)
-			.get(commit.agentId, commit.externalIdentity) as
+			.get(commit.agentId, commit.externalIdentity, ...(schema ? [compartment] : []), ...read.args) as
 			| { conversation_fingerprint: string; canonical_id: string; canonical_key: string; state: string }
 			| undefined;
 		if (existing) {
@@ -448,7 +531,7 @@ export function commitCompletedTranscriptBatchInTx(
 			if (existing.state === "committing") {
 				insertSessionTranscriptIfMissing(db, commit);
 				db.prepare(
-					"UPDATE transcript_import_conversations SET owner_source_id = ?, owner_record_id = ?, state = 'committed', content_hash = ?, harness = ?, timestamp = ?, updated_at = datetime('now') WHERE agent_id = ? AND external_identity = ? AND state = 'committing'",
+					"UPDATE transcript_import_conversations SET owner_source_id = ?, owner_record_id = ?, state = 'committed', content_hash = ?, harness = ?, timestamp = ?, updated_at = datetime('now') WHERE agent_id = ? AND canonical_key = ? AND state = 'committing'",
 				).run(
 					commit.sourceId,
 					commit.sourceRecordId,
@@ -456,7 +539,7 @@ export function commitCompletedTranscriptBatchInTx(
 					commit.harness,
 					commit.capturedAt,
 					commit.agentId,
-					commit.externalIdentity,
+					commit.canonicalKey,
 				);
 				updateSessionTranscriptOwnership(db, commit);
 				results.push({ outcome: "imported", canonicalId: existing.canonical_id, sessionKey: existing.canonical_key });
@@ -464,7 +547,7 @@ export function commitCompletedTranscriptBatchInTx(
 				insertSessionTranscriptIfMissing(db, commit);
 				updateSessionTranscriptOwnership(db, commit);
 				db.prepare(
-					"UPDATE transcript_import_conversations SET owner_source_id = ?, owner_record_id = ?, state = 'committed', content_hash = ?, harness = ?, timestamp = ?, updated_at = datetime('now') WHERE agent_id = ? AND external_identity = ? AND state = 'removed'",
+					"UPDATE transcript_import_conversations SET owner_source_id = ?, owner_record_id = ?, state = 'committed', content_hash = ?, harness = ?, timestamp = ?, updated_at = datetime('now') WHERE agent_id = ? AND canonical_key = ? AND state = 'removed'",
 				).run(
 					commit.sourceId,
 					commit.sourceRecordId,
@@ -472,7 +555,7 @@ export function commitCompletedTranscriptBatchInTx(
 					commit.harness,
 					commit.capturedAt,
 					commit.agentId,
-					commit.externalIdentity,
+					commit.canonicalKey,
 				);
 				results.push({ outcome: "imported", canonicalId: existing.canonical_id, sessionKey: existing.canonical_key });
 			} else {
@@ -482,8 +565,8 @@ export function commitCompletedTranscriptBatchInTx(
 		}
 		insertSessionTranscriptIfMissing(db, commit);
 		db.prepare(`INSERT INTO transcript_import_conversations
-			(agent_id, external_identity, canonical_key, conversation_fingerprint, canonical_id, owner_source_id, owner_record_id, state, content_hash, harness, timestamp)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 'committed', ?, ?, ?)`).run(
+			(agent_id, external_identity, canonical_key, conversation_fingerprint, canonical_id, owner_source_id, owner_record_id, state, content_hash, harness, timestamp${schema ? ",compartment_id" : ""})
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'committed', ?, ?, ?${schema ? ",?" : ""})`).run(
 			commit.agentId,
 			commit.externalIdentity,
 			commit.canonicalKey,
@@ -494,6 +577,7 @@ export function commitCompletedTranscriptBatchInTx(
 			commit.contentHash,
 			commit.harness,
 			commit.capturedAt,
+			...(schema ? [compartment] : []),
 		);
 		results.push({ outcome: "imported", canonicalId: commit.canonicalId, sessionKey: commit.canonicalKey });
 	}
@@ -526,22 +610,27 @@ export function purgeTranscriptImportSourceInTx(db: WriteDb, agentId: string | u
 						"SELECT agent_id, external_identity, canonical_key FROM transcript_import_conversations WHERE owner_source_id = ? AND state != 'removed' LIMIT 25",
 					)
 					.all(sourceId) as Array<{ agent_id: string; external_identity: string; canonical_key: string }>);
+	const partitioned = db
+		.prepare("SELECT 1 FROM pragma_table_info('transcript_import_conversations') WHERE name='compartment_id'")
+		.get();
 	for (const conversation of conversations) {
 		const replacement = db
 			.prepare(
-				"SELECT id, source_id FROM source_import_records WHERE agent_id = ? AND external_identity = ? AND source_id != ? AND status IN ('imported','duplicate') ORDER BY CASE status WHEN 'imported' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
+				`SELECT id, source_id FROM source_import_records WHERE agent_id = ? AND external_identity = ? ${partitioned ? "AND canonical_key = ?" : ""} AND source_id != ? AND status IN ('imported','duplicate') ORDER BY CASE status WHEN 'imported' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`,
 			)
-			.get(conversation.agent_id, conversation.external_identity, sourceId) as
-			| { id: string; source_id: string }
-			| undefined;
+			.get(
+				conversation.agent_id,
+				conversation.external_identity,
+				...(partitioned ? [conversation.canonical_key] : []),
+				sourceId,
+			) as { id: string; source_id: string } | undefined;
 		if (replacement) {
 			changed += Number(
 				db
 					.prepare(
-						"UPDATE transcript_import_conversations SET owner_source_id = ?, owner_record_id = ?, state = 'committed', updated_at = datetime('now') WHERE agent_id = ? AND external_identity = ?",
+						"UPDATE transcript_import_conversations SET owner_source_id = ?, owner_record_id = ?, state = 'committed', updated_at = datetime('now') WHERE agent_id = ? AND canonical_key = ?",
 					)
-					.run(replacement.source_id, replacement.id, conversation.agent_id, conversation.external_identity).changes >
-					0,
+					.run(replacement.source_id, replacement.id, conversation.agent_id, conversation.canonical_key).changes > 0,
 			);
 			updateSessionTranscriptSource(
 				db,
@@ -559,9 +648,9 @@ export function purgeTranscriptImportSourceInTx(db: WriteDb, agentId: string | u
 			changed += Number(
 				db
 					.prepare(
-						"UPDATE transcript_import_conversations SET state = 'removed', updated_at = datetime('now') WHERE agent_id = ? AND external_identity = ?",
+						"UPDATE transcript_import_conversations SET state = 'removed', updated_at = datetime('now') WHERE agent_id = ? AND canonical_key = ?",
 					)
-					.run(conversation.agent_id, conversation.external_identity).changes > 0,
+					.run(conversation.agent_id, conversation.canonical_key).changes > 0,
 			);
 		}
 	}
@@ -602,6 +691,10 @@ function updateSessionTranscriptSource(
 	if (names.has("source_id")) {
 		updates.push("source_id = ?");
 		values.push(sourceId);
+		if (names.has("compartment_id")) {
+			updates.push("compartment_id = ?");
+			values.push(compartmentForWrite(db, { agentId, sessionKey, sourceId }));
+		}
 	}
 	if (names.has("source_record_id")) {
 		updates.push("source_record_id = ?");
@@ -613,4 +706,23 @@ function updateSessionTranscriptSource(
 	db.prepare(`UPDATE session_transcripts SET ${updates.join(", ")} WHERE agent_id = ? AND session_key = ?`).run(
 		...values,
 	);
+}
+export async function nextTranscriptImportAgent(after: string): Promise<string | undefined> {
+	const read = async (cursor: string) =>
+		z
+			.object({ agent_id: z.string() })
+			.nullable()
+			.optional()
+			.parse(
+				await dbOwnerQuery(
+					ownerStatement(
+						"SELECT agent_id FROM source_import_jobs WHERE agent_id>? AND (state IN ('queued','running','inventorying','cancelling') OR cleanup_state='pending' OR retry_requested=1) ORDER BY agent_id LIMIT 1",
+						[cursor],
+						"get",
+					),
+					{ operation: "sources.import.next-agent", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 1 },
+				),
+			);
+	const next = (await read(after)) ?? (await read(""));
+	return next?.agent_id;
 }

@@ -1,11 +1,26 @@
-import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, test } from "bun:test";
+import { Database, type SQLQueryBindings } from "bun:sqlite";
+
+class FixtureDatabase extends Database {
+	readonly statements = new Set<{ finalize(): void; readonly isFinalized?: boolean }>();
+	override prepare<Row, Params extends SQLQueryBindings | SQLQueryBindings[]>(sql: string, params?: Params) {
+		const statement = super.prepare<Row, Params>(sql, params);
+		this.statements.add(statement);
+		return statement;
+	}
+	override close(strict?: boolean): void {
+		for (const statement of this.statements) if (!statement.isFinalized) statement.finalize();
+		this.statements.clear();
+		super.close(strict);
+	}
+}
+
+import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
-	readFileSync,
 	readdirSync,
+	readFileSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -13,43 +28,44 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDbOwnerClient } from "./client";
-import { isFtsIndexIncomplete } from "../integrity/fts-index-state";
-import {
-	getEventLoopLiveness,
-	recordEventLoopHeartbeat,
-	establishEventLoopHeartbeatBaseline,
-	resetDbObservability,
-} from "../observability/observability";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import {
-	DbSpacePreflightError,
-	MigrationBackupAdmissionError,
-	DbReadAdmissionCancelledError,
-	DbReadAdmissionRejectedError,
-	DbWriteQueueFullError,
-	MAX_READ_CONNECTIONS,
-	MAX_WRITE_QUEUE,
-	MIGRATION_BACKUP_CHUNK_BYTES,
+	backfillVecEmbeddings,
 	backupBeforeMigration,
 	backupBeforeMigrationAsync,
-	copyMigrationBackupChunks,
 	closeDbAccessor,
+	copyMigrationBackupChunks,
+	DbReadAdmissionCancelledError,
+	DbReadAdmissionRejectedError,
+	DbSpacePreflightError,
+	DbWriteQueueFullError,
 	getDbAccessor,
 	hasPendingMigrationBackup,
 	initDbAccessor,
 	initDbAccessorAsync,
+	isGeneratedMigrationBackupName,
+	MAX_READ_CONNECTIONS,
+	MAX_WRITE_QUEUE,
+	MIGRATION_BACKUP_CHUNK_BYTES,
+	MigrationBackupAdmissionError,
 	pruneMigrationBackupsAfterIntegrity,
 	readVecEmbeddingDimensions,
 	resolveCustomSqlitePath,
 	resolveSqliteAgentsDir,
 	resolveSqliteRuntimeConfig,
 	runWriteTxAsync,
-	vecEmbeddingsSchemaNeedsRepair,
-	isGeneratedMigrationBackupName,
-	backfillVecEmbeddings,
 	VEC_EMBEDDING_POST_READY_BUDGET_MS,
+	vecEmbeddingsSchemaNeedsRepair,
 } from "./accessor";
+import {
+	establishEventLoopHeartbeatBaseline,
+	getEventLoopLiveness,
+	recordEventLoopHeartbeat,
+	resetDbObservability,
+} from "../observability/observability";
+import { classificationsForWrite, compartmentForWrite, withFtsAdmissionWrites, withWritePrincipal } from "@signet/core";
+import { createDbOwnerClient } from "./client";
+import { isFtsIndexIncomplete } from "../integrity/fts-index-state";
 
 function tmpDbPath(): string {
 	const dir = join(tmpdir(), `signet-accessor-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -59,6 +75,372 @@ function tmpDbPath(): string {
 
 describe("DbAccessor", () => {
 	const cleanupDirs: string[] = [];
+	test("read leases finalize statements before returning their connection to the pool", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		initDbAccessor(path);
+		const statement = await getDbAccessor().withReadDbAsync((db) => {
+			const query = db.prepare("SELECT 1 AS value");
+			query.get();
+			return query;
+		});
+		expect(() => statement.get()).toThrow();
+		expect(await getDbAccessor().withReadDbAsync((db) => db.prepare("SELECT 2 AS value").get())).toEqual({ value: 2 });
+	});
+	test("rolled-back writes release statements and leave the writer reusable", () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		initDbAccessor(path);
+		let statement: import("./accessor").SqliteStatement | undefined;
+		expect(() =>
+			getSyncDbAccessor().withWriteTx((db) => {
+				statement = db.prepare("SELECT 1");
+				statement.get();
+				throw new Error("rollback fixture");
+			}),
+		).toThrow("rollback fixture");
+		expect(() => statement?.get()).toThrow();
+		expect(getSyncDbAccessor().withWriteTx((db) => db.prepare("SELECT 2 AS value").get())).toEqual({ value: 2 });
+	});
+
+	test("strict close finalizes an uncached statement retained after its borrowing callback", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		initDbAccessor(path);
+		const borrowed = getSyncDbAccessor().withWriteTx((db) => {
+			const query = db.prepare("SELECT 1 AS value");
+			query.get();
+			return query;
+		});
+		await closeDbAccessor();
+		expect(() => borrowed.get()).toThrow();
+	});
+
+	test("a reused keyword write statement still ends with its borrowing callback", () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		initDbAccessor(path);
+		const insert =
+			"INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES (?, ?, 'fact', 'default', 'global', 'now', 'now', 'test')";
+		const borrowed = getSyncDbAccessor().withWriteTx((db) => {
+			const statement = db.prepare(insert);
+			statement.run("borrowed-one", "alpha borrowed one");
+			db.prepare(insert).run("borrowed-two", "alpha borrowed two");
+			return statement;
+		});
+		expect(() => borrowed.run("after-borrow", "alpha after borrow")).toThrow();
+		getSyncDbAccessor().withWriteTx((db) => db.prepare(insert).run("next-borrow", "alpha next borrow"));
+		expect(getSyncDbAccessor().withWriteTx((db) => db.prepare("SELECT id FROM memories ORDER BY id").all())).toEqual([
+			{ id: "borrowed-one" },
+			{ id: "borrowed-two" },
+			{ id: "next-borrow" },
+		]);
+	});
+
+	const keywordInsert =
+		"INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES (?, ?, 'fact', 'default', 'global', 'now', 'now', 'test')";
+	const admissionMember = "INSERT INTO fts_shard_members(base,generation,rowid,partition_id) VALUES(?,?,?,?)";
+
+	test("keyword write statements compile once across borrowing callbacks", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		const prepare = spyOn(Database.prototype, "prepare");
+		try {
+			initDbAccessor(path);
+			const before = prepare.mock.calls.length;
+			for (const id of ["one", "two", "three"])
+				getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run(`borrow-${id}`, `alpha borrow ${id}`));
+			const compiled = prepare.mock.calls.slice(before).map(([sql]) => sql);
+			expect(compiled.filter((sql) => sql === keywordInsert)).toHaveLength(1);
+			expect(compiled.filter((sql) => sql === admissionMember)).toHaveLength(1);
+			expect(
+				getSyncDbAccessor().withWriteTx((db) =>
+					db.prepare("SELECT count(*) AS n FROM fts_shard_members WHERE base='memories_fts'").get(),
+				),
+			).toEqual({ n: 3 });
+		} finally {
+			await closeDbAccessor();
+			prepare.mockRestore();
+		}
+	});
+
+	test("write classification lookups compile once across borrowing callbacks", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		const prepare = spyOn(Database.prototype, "prepare");
+		const assignments = "SELECT classification_id FROM classification_assignments WHERE target_kind='agent'";
+		try {
+			initDbAccessor(path);
+			const before = prepare.mock.calls.length;
+			for (const id of ["one", "two", "three"])
+				expect(
+					getSyncDbAccessor().withWriteTx((db) =>
+						compartmentForWrite(db, { agentId: "default", sessionKey: `session-${id}`, memoryId: `memory-${id}` }),
+					),
+				).toBeNull();
+			const compiled = prepare.mock.calls.slice(before).map(([sql]) => sql);
+			expect(compiled.filter((sql) => sql.startsWith(assignments))).toHaveLength(1);
+		} finally {
+			await closeDbAccessor();
+			prepare.mockRestore();
+		}
+	});
+
+	test("cached classification lookups always match an uncached read across writers and transactions", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		let owner: Database | undefined;
+		try {
+			initDbAccessor(path);
+			owner = new Database(path);
+			owner.exec("PRAGMA busy_timeout = 5000");
+			const ownerDb = withFtsAdmissionWrites(owner as never);
+			let seed = 0x5eed;
+			const next = (n: number) => {
+				seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+				return seed % n;
+			};
+			const pick = <T>(values: readonly T[]): T => values[next(values.length)] as T;
+			const classes = ["cls_a", "cls_b", "cls_c"] as const;
+			const agents = ["agent-a", "agent-b"] as const;
+			getSyncDbAccessor().withWriteTx((db) => {
+				for (const id of classes)
+					db.prepare("INSERT INTO classifications(id,name,created_at) VALUES (?,?,'now')").run(id, id);
+				for (const key of ["cls_a", "cls_b", "cls_a,cls_c"])
+					db.prepare("INSERT INTO compartments(key,created_at) VALUES (?,'now')").run(key);
+				for (const agent of agents)
+					db.prepare(
+						"INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by, source_id) VALUES (?, 'parent', 'fact', ?, 'global', 'now', 'now', 'test', 'vault:notes:one')",
+					).run(`m-${agent}`, agent);
+			});
+			const scopes = agents.flatMap((agentId) => [
+				{ agentId, sessionKey: "s1" },
+				{ agentId, sourceId: "vault:notes:one" },
+				{ agentId, memoryId: `m-${agentId}` },
+				{ agentId, sessionKey: "s2", parentCompartment: 3 },
+			]);
+			const principals = [undefined, { userId: "user-1" }, { userId: "user-2" }];
+			const classify = (
+				db: { prepare: Database["prepare"] },
+				scope: (typeof scopes)[number],
+				principal?: { userId: string },
+			) => {
+				try {
+					return withWritePrincipal(principal, () => classificationsForWrite(db as never, scope).join(","));
+				} catch (error) {
+					return error instanceof Error ? error.name : String(error);
+				}
+			};
+			const uncached = (db: { prepare: Database["prepare"] }) => ({ prepare: (sql: string) => db.prepare(sql) });
+			const mutations: readonly ((db: { prepare: Database["prepare"]; exec(sql: string): void }) => void)[] = [
+				(db) =>
+					db
+						.prepare(
+							"INSERT OR IGNORE INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_at) VALUES (?,?,?,?,'now')",
+						)
+						.run(
+							...pick([
+								["agent", pick(agents)],
+								["session", "s1"],
+								["session", "session:s2"],
+								["source", "vault:notes"],
+								["memory", "m-agent-a"],
+							]),
+							pick(agents),
+							pick(classes),
+						),
+				(db) => db.prepare("DELETE FROM classification_assignments WHERE classification_id = ?").run(pick(classes)),
+				(db) =>
+					db
+						.prepare("INSERT OR IGNORE INTO compartment_members(compartment_id,classification_id) VALUES (?,?)")
+						.run(next(3) + 1, pick(classes)),
+				(db) => db.prepare("DELETE FROM compartment_members WHERE compartment_id = ?").run(next(3) + 1),
+				(db) =>
+					db
+						.prepare("UPDATE memories SET compartment_id = ? WHERE id = ?")
+						.run(pick([null, 1, 2, 3]), `m-${pick(agents)}`),
+				(db) =>
+					db
+						.prepare(
+							"INSERT OR REPLACE INTO org_jobs(id,kind,status,params_json,created_at) VALUES (?,'classify',?,?,'now')",
+						)
+						.run(
+							`job-${next(4)}`,
+							pick(["pending", "running", "complete", "cancelled", "failed"]),
+							JSON.stringify({
+								id: pick(classes),
+								target: {
+									kind: pick(["agent", "session", "source", "memory"]),
+									id: pick(["s1", "vault:notes", "m-agent-b"]),
+									agentId: pick(agents),
+								},
+							}),
+						),
+				(db) =>
+					db
+						.prepare("UPDATE org_jobs SET status = ? WHERE id = ?")
+						.run(pick(["complete", "cancelled", "running"]), `job-${next(4)}`),
+				(db) =>
+					db
+						.prepare(
+							"INSERT OR IGNORE INTO classification_audience(classification_id,principal_kind,principal_id) VALUES (?,?,?)",
+						)
+						.run(
+							pick(classes),
+							...pick([
+								["user", "user-1"],
+								["user", "user-2"],
+								["group", "group-1"],
+							]),
+						),
+				(db) =>
+					db
+						.prepare("DELETE FROM classification_audience WHERE principal_id = ?")
+						.run(pick(["user-1", "user-2", "group-1"])),
+				(db) =>
+					db
+						.prepare("INSERT OR IGNORE INTO group_members(group_id,user_id,role) VALUES ('group-1',?,'member')")
+						.run(pick(["user-1", "user-2"])),
+				(db) => db.prepare("DELETE FROM group_members WHERE user_id = ?").run(pick(["user-1", "user-2"])),
+			];
+			let schemaChanges = 0;
+			for (let step = 0; step < 400; step++) {
+				const mutate = pick(mutations);
+				const scope = pick(scopes);
+				const principal = pick(principals);
+				if (step % 97 === 50) owner.exec(`ALTER TABLE memories ADD COLUMN fixture_${schemaChanges++} INTEGER`);
+				if (next(2) === 0) {
+					const [cached, fresh] = getSyncDbAccessor().withWriteTx((db) => {
+						mutate(db as never);
+						return [classify(db, scope, principal), classify(uncached(db), scope, principal)];
+					});
+					expect(cached).toBe(fresh);
+				} else {
+					owner.exec("BEGIN IMMEDIATE");
+					mutate(ownerDb as never);
+					expect(classify(ownerDb, scope, principal)).toBe(classify(uncached(ownerDb), scope, principal));
+					owner.exec("COMMIT");
+				}
+				const reference = new Database(path, { readonly: true });
+				try {
+					const expected = classify(reference, scope, principal);
+					expect(getSyncDbAccessor().withWriteTx((db) => classify(db, scope, principal))).toBe(expected);
+					expect(classify(ownerDb, scope, principal)).toBe(expected);
+				} finally {
+					reference.close();
+				}
+			}
+			expect(schemaChanges).toBeGreaterThan(2);
+		} finally {
+			owner?.close();
+			await closeDbAccessor();
+		}
+	}, 60_000);
+
+	test("statements kept across borrows do not keep a large binding", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		const prepare = spyOn(Database.prototype, "prepare");
+		const retained = () =>
+			prepare.mock.results.flatMap((result) =>
+				result.type === "return" && !result.value.isFinalized ? [result.value.toString().length] : [],
+			);
+		try {
+			initDbAccessor(path);
+			const large = `alpha large ${"transcript words ".repeat(20_000)}`;
+			getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run("large-binding", large));
+			getSyncDbAccessor().withWriteTx((db) =>
+				db.prepare("UPDATE memories SET access_count = access_count + 1 WHERE id = ?").run("large-binding"),
+			);
+			expect(Math.max(...retained())).toBeLessThan(64 * 1024);
+			getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run("small-binding", "alpha small"));
+			expect(
+				getSyncDbAccessor().withReadDb((db) =>
+					db
+						.prepare(
+							"SELECT (SELECT count(*) FROM memories WHERE id IN ('large-binding','small-binding')) AS rows, (SELECT count(*) FROM fts_shard_members WHERE base='memories_fts') AS members",
+						)
+						.get(),
+				),
+			).toEqual({ rows: 2, members: 2 });
+		} finally {
+			await closeDbAccessor();
+			prepare.mockRestore();
+		}
+	});
+
+	test("statements kept across borrows stay bounded and hold no lock or cursor", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		const prepare = spyOn(Database.prototype, "prepare");
+		const live = () =>
+			prepare.mock.results.filter((result) => result.type === "return" && !result.value.isFinalized).length;
+		let other: Database | undefined;
+		try {
+			initDbAccessor(path);
+			other = new Database(path);
+			other.exec("PRAGMA busy_timeout = 0");
+			const checkpoint = other.query("PRAGMA wal_checkpoint(TRUNCATE)");
+			let peak = 0;
+			for (let i = 0; i < 3000; i++) {
+				getSyncDbAccessor().withWriteTx((db) => {
+					db.prepare(keywordInsert).run(`bounded-${i}`, `alpha bounded ${i}`);
+					db.prepare(`UPDATE memories SET access_count = access_count + ${i % 300} WHERE id = ?`).run(`bounded-${i}`);
+				});
+				peak = Math.max(peak, live());
+				if (i % 250 === 0) {
+					other.exec("BEGIN IMMEDIATE");
+					other.exec("COMMIT");
+					expect(checkpoint.get()).toMatchObject({ busy: 0 });
+				}
+			}
+			expect(peak).toBeLessThanOrEqual(260);
+			await closeDbAccessor();
+			expect(live()).toBe(0);
+		} finally {
+			other?.close();
+			await closeDbAccessor();
+			prepare.mockRestore();
+		}
+	}, 60_000);
+
+	test("a statement kept across borrows writes correctly after another connection adds a column", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		const prepare = spyOn(Database.prototype, "prepare");
+		let migrator: Database | undefined;
+		try {
+			initDbAccessor(path);
+			migrator = new Database(path);
+			const before = prepare.mock.calls.length;
+			getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run("before-column", "alpha schema before"));
+			migrator.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER");
+			getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run("after-column", "alpha schema after"));
+			expect(prepare.mock.calls.slice(before).filter(([sql]) => sql === keywordInsert)).toHaveLength(1);
+			expect(
+				getSyncDbAccessor().withWriteTx((db) => ({
+					added: db.prepare("SELECT id, fixture_added FROM memories ORDER BY id").all(),
+					members: db.prepare("SELECT count(*) AS n FROM fts_shard_members WHERE base='memories_fts'").get(),
+					matched: db
+						.prepare(
+							"SELECT m.id FROM memories_fts f JOIN memories m ON m.rowid = f.rowid WHERE memories_fts MATCH 'schema' ORDER BY m.id",
+						)
+						.all(),
+				})),
+			).toEqual({
+				added: [
+					{ id: "after-column", fixture_added: null },
+					{ id: "before-column", fixture_added: null },
+				],
+				members: { n: 2 },
+				matched: [{ id: "after-column" }, { id: "before-column" }],
+			});
+		} finally {
+			migrator?.close();
+			await closeDbAccessor();
+			prepare.mockRestore();
+		}
+	});
 
 	afterEach(async () => {
 		await closeDbAccessor();
@@ -80,50 +462,58 @@ describe("DbAccessor", () => {
 		).toHaveLength(1);
 	});
 
-	test("initializes a multi-chunk pending-migration database without inline global verification", async () => {
-		const dbPath = tmpDbPath();
-		cleanupDirs.push(join(dbPath, ".."));
+	describe("pending-migration initialization", () => {
+		let fixturePath: string | undefined;
+		let sourceSizeBeforeInit = 0;
+		beforeAll(async () => {
+			fixturePath = tmpDbPath();
+			const dbPath = fixturePath;
+			cleanupDirs.push(join(dbPath, ".."));
 
-		initDbAccessor(dbPath);
-		await closeDbAccessor();
-		for (const name of readdirSync(join(dbPath, ".."))) {
-			if (name.startsWith("test.db.bak-v") && !name.endsWith(".cursor.json")) rmSync(join(dbPath, "..", name));
-		}
-		const fixture = new Database(dbPath);
-		fixture.exec("CREATE TABLE migration_large_fixture (payload BLOB NOT NULL)");
-		fixture
-			.prepare("INSERT INTO migration_large_fixture (payload) VALUES (zeroblob(?))")
-			.run(3 * MIGRATION_BACKUP_CHUNK_BYTES + 1);
-		fixture.exec("DELETE FROM schema_migrations WHERE version = 128");
-		fixture.close(true);
-		const sourceSizeBeforeInit = statSync(dbPath).size;
+			initDbAccessor(dbPath);
+			await closeDbAccessor();
+			for (const name of readdirSync(join(dbPath, ".."))) {
+				if (name.startsWith("test.db.bak-v") && !name.endsWith(".cursor.json")) rmSync(join(dbPath, "..", name));
+			}
+			const fixture = new FixtureDatabase(dbPath);
+			fixture.exec("CREATE TABLE migration_large_fixture (payload BLOB NOT NULL)");
+			fixture
+				.prepare("INSERT INTO migration_large_fixture (payload) VALUES (zeroblob(?))")
+				.run(3 * MIGRATION_BACKUP_CHUNK_BYTES + 1);
+			fixture.exec("DELETE FROM schema_migrations WHERE version = 128");
+			fixture.close(true);
+			sourceSizeBeforeInit = statSync(dbPath).size;
+		});
+		test("initializes a multi-chunk pending-migration database without inline global verification", async () => {
+			if (!fixturePath) throw new Error("Pending-migration fixture was not initialized");
+			const dbPath = fixturePath;
+			const owner = createDbOwnerClient({ dbPath });
+			const started = performance.now();
+			try {
+				await owner.start();
+				await owner.initialize(join(dbPath, ".."));
+			} finally {
+				await owner.close();
+			}
+			expect(performance.now() - started).toBeLessThan(45_000);
 
-		const owner = createDbOwnerClient({ dbPath });
-		const started = performance.now();
-		try {
-			await owner.start();
-			await owner.initialize(join(dbPath, ".."));
-		} finally {
-			await owner.close();
-		}
-		expect(performance.now() - started).toBeLessThan(45_000);
+			const backupsAfterInit = readdirSync(join(dbPath, ".."))
+				.filter((name) => name.startsWith("test.db.bak-v") && !name.endsWith(".cursor.json"))
+				.sort();
+			expect(backupsAfterInit).toHaveLength(1);
+			const backupPath = join(dbPath, "..", backupsAfterInit[0]);
+			const backupStat = statSync(backupPath);
+			expect(backupStat.size).toBe(sourceSizeBeforeInit);
+			const cursor = JSON.parse(readFileSync(`${backupPath}.cursor.json`, "utf8")) as { offset: number };
+			expect(cursor.offset).toBe(sourceSizeBeforeInit);
 
-		const backupsAfterInit = readdirSync(join(dbPath, ".."))
-			.filter((name) => name.startsWith("test.db.bak-v") && !name.endsWith(".cursor.json"))
-			.sort();
-		expect(backupsAfterInit).toHaveLength(1);
-		const backupPath = join(dbPath, "..", backupsAfterInit[0]);
-		const backupStat = statSync(backupPath);
-		expect(backupStat.size).toBe(sourceSizeBeforeInit);
-		const cursor = JSON.parse(readFileSync(`${backupPath}.cursor.json`, "utf8")) as { offset: number };
-		expect(cursor.offset).toBe(sourceSizeBeforeInit);
-
-		closeDbAccessor();
-		const backupBeforeRestart = statSync(backupPath);
-		await initDbAccessorAsync(dbPath, { deadlineAt: Date.now() + 60_000 });
-		expect(statSync(backupPath)).toMatchObject({
-			size: backupBeforeRestart.size,
-			mtimeMs: backupBeforeRestart.mtimeMs,
+			closeDbAccessor();
+			const backupBeforeRestart = statSync(backupPath);
+			await initDbAccessorAsync(dbPath, { deadlineAt: Date.now() + 60_000 });
+			expect(statSync(backupPath)).toMatchObject({
+				size: backupBeforeRestart.size,
+				mtimeMs: backupBeforeRestart.mtimeMs,
+			});
 		});
 	});
 
@@ -133,7 +523,7 @@ describe("DbAccessor", () => {
 		initDbAccessor(dbPath);
 		await closeDbAccessor();
 
-		const db = new Database(dbPath);
+		const db = new FixtureDatabase(dbPath);
 		const insert = db.prepare(
 			`INSERT INTO memories (
 				id, content, type, agent_id, visibility, created_at, updated_at, updated_by
@@ -178,12 +568,60 @@ describe("DbAccessor", () => {
 		});
 		closeDbAccessor();
 
-		const db = new Database(dbPath);
+		const db = new FixtureDatabase(dbPath);
 		db.exec("DELETE FROM memories_fts");
 		db.close(true);
 
 		initDbAccessor(dbPath);
 		expect(isFtsIndexIncomplete()).toBe(true);
+	});
+	test("writers opened before an ADD COLUMN upgrade still compile their write triggers", async () => {
+		const dbPath = tmpDbPath();
+		cleanupDirs.push(join(dbPath, ".."));
+		initDbAccessor(dbPath);
+		await closeDbAccessor();
+		for (const name of readdirSync(join(dbPath, ".."))) {
+			if (name.startsWith("test.db.bak-v") && !name.endsWith(".cursor.json")) rmSync(join(dbPath, "..", name));
+		}
+		const downgrade = new FixtureDatabase(dbPath);
+		try {
+			downgrade.exec(
+				"DROP TRIGGER hook_head_finalized_insert;DROP TRIGGER hook_head_finalized_update;ALTER TABLE hook_transcript_heads DROP COLUMN ever_finalized;DELETE FROM schema_migrations WHERE version = 191",
+			);
+		} finally {
+			downgrade.close(true);
+		}
+		const ownerConnection = new FixtureDatabase(dbPath);
+		const migrator = new FixtureDatabase(dbPath);
+		const insertMemory = (id: string) =>
+			`INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES ('${id}', '${id}', 'fact', 'default', 'global', datetime('now'), datetime('now'), 'test')`;
+		try {
+			const owner = withFtsAdmissionWrites(ownerConnection);
+			initDbAccessor(dbPath);
+			expect(migrator.prepare("SELECT 1 AS present FROM schema_migrations WHERE version = 191").get()).toEqual({
+				present: 1,
+			});
+			owner.prepare("DELETE FROM session_transcripts WHERE session_key = 'missing'").run();
+			owner.prepare(insertMemory("owner-after-upgrade")).run();
+			const futureMigration = {
+				version: 10_000,
+				up: (db: FixtureDatabase) => db.exec("ALTER TABLE memory_history ADD COLUMN future_fixture INTEGER"),
+			};
+			futureMigration.up(migrator);
+			await getDbAccessor().withWriteTxAsync((db) => {
+				db.prepare(insertMemory("accessor-after-future")).run();
+				db.prepare("DELETE FROM session_transcripts WHERE session_key = 'missing'").run();
+			});
+			owner.prepare(insertMemory("owner-after-future")).run();
+			expect(
+				await getDbAccessor().withReadDbAsync((db) =>
+					db.prepare("SELECT id FROM memories WHERE id LIKE '%-after-%' ORDER BY id").all(),
+				),
+			).toEqual([{ id: "accessor-after-future" }, { id: "owner-after-future" }, { id: "owner-after-upgrade" }]);
+		} finally {
+			migrator.close(true);
+			ownerConnection.close(true);
+		}
 	});
 	test("defers migration when a retained rollback backup is unverified", () => {
 		const dbPath = tmpDbPath();
@@ -192,7 +630,7 @@ describe("DbAccessor", () => {
 		initDbAccessor(dbPath);
 		closeDbAccessor();
 
-		const db = new Database(dbPath);
+		const db = new FixtureDatabase(dbPath);
 		try {
 			db.exec("DELETE FROM schema_migrations WHERE version = 128");
 			db.exec("DROP INDEX IF EXISTS idx_memory_jobs_diagnostics_status_created_at");
@@ -224,7 +662,7 @@ describe("DbAccessor", () => {
 		);
 		if (!initialBackup) throw new Error("initial migration backup was not created");
 
-		const db = new Database(dbPath);
+		const db = new FixtureDatabase(dbPath);
 		try {
 			db.exec("DELETE FROM schema_migrations WHERE version = 128");
 			db.exec("DROP INDEX IF EXISTS idx_memory_jobs_diagnostics_status_created_at");
@@ -344,7 +782,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:339" },
+				{ siteToken: "db/owner/accessor.test.ts:777" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -352,8 +790,10 @@ describe("DbAccessor", () => {
 
 		if (state.latched === null) throw new Error("in-flight latch did not produce liveness data");
 		expect(state.latched.status).toBe("wedged");
-		expect(state.latched.syncDbCallSites).toContain(
-			"withReadDbAsync@platform/daemon/src/db/owner/accessor.test.ts:339",
+		expect(state.latched.syncDbCallSites).toEqual(
+			expect.arrayContaining([
+				expect.stringMatching(/^withReadDbAsync@platform\/daemon\/src\/db\/owner\/accessor\.test\.ts:\d+$/),
+			]),
 		);
 	});
 
@@ -375,14 +815,18 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db/owner/accessor.test.ts:372");
+			}, "db/owner/accessor.test.ts:812");
 		} finally {
 			Date.now = realNow;
 		}
 
 		if (state.latched === null) throw new Error("in-flight latch did not produce liveness data");
 		expect(state.latched.status).toBe("wedged");
-		expect(state.latched.syncDbCallSites).toContain("withWriteTx@platform/daemon/src/db/owner/accessor.test.ts:372");
+		expect(state.latched.syncDbCallSites).toEqual(
+			expect.arrayContaining([
+				expect.stringMatching(/^withWriteTx@platform\/daemon\/src\/db\/owner\/accessor\.test\.ts:\d+$/),
+			]),
+		);
 	});
 
 	test("attributes an in-flight queued async write callback at latch time", async () => {
@@ -405,7 +849,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:400" },
+				{ siteToken: "db/owner/accessor.test.ts:844" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -413,8 +857,10 @@ describe("DbAccessor", () => {
 
 		if (state.latched === null) throw new Error("in-flight latch did not produce liveness data");
 		expect(state.latched.status).toBe("wedged");
-		expect(state.latched.syncDbCallSites).toContain(
-			"withWriteTxAsync@platform/daemon/src/db/owner/accessor.test.ts:400",
+		expect(state.latched.syncDbCallSites).toEqual(
+			expect.arrayContaining([
+				expect.stringMatching(/^withWriteTxAsync@platform\/daemon\/src\/db\/owner\/accessor\.test\.ts:\d+$/),
+			]),
 		);
 	});
 
@@ -1085,6 +1531,47 @@ describe("DbAccessor", () => {
 			Date.now = realNow;
 		}
 	});
+	test("slow backup chunks report durable progress within the stall window", async () => {
+		const dbPath = tmpDbPath();
+		cleanupDirs.push(join(dbPath, ".."));
+		writeFileSync(dbPath, "slow disk fixture");
+		const sourceStat = statSync(dbPath);
+		const backupPath = `${dbPath}.bak-v74-9001`;
+		const realNow = Date.now;
+		let now = realNow();
+		const start = now;
+		const progress: { offset: number; at: number }[] = [];
+		Date.now = () => now;
+		try {
+			await copyMigrationBackupChunks(
+				dbPath,
+				backupPath,
+				sourceStat.size,
+				sourceStat.mtimeMs,
+				sourceStat.mode & 0o7777,
+				0,
+				Number.POSITIVE_INFINITY,
+				async (buffer, length) => {
+					await new Promise<void>((resolve) => setTimeout(resolve, 5));
+					now += 20_000;
+					const bytesRead = Math.min(4, length);
+					buffer.fill(1, 0, bytesRead);
+					return { bytesRead };
+				},
+				(offset) => {
+					const cursor = JSON.parse(readFileSync(`${backupPath}.cursor.json`, "utf8"));
+					expect(cursor.offset).toBe(offset);
+					progress.push({ offset, at: now });
+				},
+			);
+			expect(now - start).toBeGreaterThan(60_000);
+			expect(progress.map((p) => p.offset)).toEqual([4, 8, 12, 16, 17]);
+			for (let i = 1; i < progress.length; i++) expect(progress[i].at - progress[i - 1].at).toBeLessThan(30_000);
+		} finally {
+			Date.now = realNow;
+		}
+	});
+
 	test("retains the cursor when the final chunk crosses the absolute deadline", async () => {
 		const dbPath = tmpDbPath();
 		cleanupDirs.push(join(dbPath, ".."));
@@ -1588,7 +2075,7 @@ describe("sqlite runtime ordering", () => {
 
 		for await (const file of new Bun.Glob("**/*.ts").scan({ cwd: join(import.meta.dir, "..", "..") })) {
 			if (file.endsWith(".test.ts") || file.endsWith(".bench.ts")) continue;
-			if (file.startsWith("__tests__/")) continue;
+			if (file.split("/").includes("__tests__")) continue;
 
 			const text = readFileSync(join(import.meta.dir, "..", "..", file), "utf8");
 			if (text.includes("new Database(")) {
@@ -1635,7 +2122,7 @@ describe("vec_embeddings schema repair", () => {
 	});
 
 	test("post-ready backfill budget leaves room for a real batch", () => {
-		const db = new Database(":memory:");
+		const db = new FixtureDatabase(":memory:");
 		db.exec(
 			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB NOT NULL); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
 		);
@@ -1657,7 +2144,7 @@ describe("vec_embeddings schema repair", () => {
 	});
 
 	test("backfills missing embeddings in bounded keyset batches", () => {
-		const db = new Database(":memory:");
+		const db = new FixtureDatabase(":memory:");
 		db.exec(
 			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB NOT NULL); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
 		);
@@ -1685,7 +2172,7 @@ describe("vec_embeddings schema repair", () => {
 	});
 
 	test("quarantines malformed rows and continues backfill around them", () => {
-		const db = new Database(":memory:");
+		const db = new FixtureDatabase(":memory:");
 		db.exec(
 			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB NOT NULL); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
 		);
@@ -1724,8 +2211,40 @@ describe("vec_embeddings schema repair", () => {
 		db.close(true);
 	});
 
+	test("a time-sliced backfill commits at least one row per slice and resumes from its cursor", () => {
+		const db = new FixtureDatabase(":memory:");
+		db.exec(
+			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB NOT NULL); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
+		);
+		const vector = Buffer.from(new Float32Array([1, 2]).buffer);
+		const insert = db.prepare("INSERT INTO embeddings (id, dimensions, vector) VALUES (?, ?, ?)");
+		for (let i = 0; i < 5; i++) insert.run(`row-${i}`, 2, vector);
+		const surface = { exec: (sql: string) => db.exec(sql), prepare: (sql: string) => db.prepare(sql) } as never;
+		let cursor = "";
+		const slices: number[] = [];
+		let clock = 0;
+		const now = spyOn(performance, "now").mockImplementation(() => clock++);
+		for (let attempt = 0; attempt < 20; attempt++) {
+			const slice = backfillVecEmbeddings(surface, 2, undefined, {
+				maxBatches: 1,
+				batchSize: 500,
+				afterId: cursor,
+				budgetMs: 1,
+				log: () => undefined,
+				warn: () => undefined,
+			});
+			if (slice.processed === 0) break;
+			slices.push(slice.processed);
+			cursor = slice.lastId;
+		}
+		now.mockRestore();
+		expect(slices).toEqual([1, 1, 1, 1, 1]);
+		expect((db.prepare("SELECT COUNT(*) AS n FROM vec_embeddings").get() as { n: number }).n).toBe(5);
+		db.close(true);
+	});
+
 	test("quarantines NULL and non-blob legacy vectors and continues backfill", () => {
-		const db = new Database(":memory:");
+		const db = new FixtureDatabase(":memory:");
 		db.exec(
 			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
 		);
@@ -1752,7 +2271,7 @@ describe("vec_embeddings schema repair", () => {
 	});
 
 	test("rethrows operational vector insert failures instead of quarantining rows", () => {
-		const db = new Database(":memory:");
+		const db = new FixtureDatabase(":memory:");
 		db.exec(
 			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB NOT NULL); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
 		);
@@ -1821,7 +2340,7 @@ db.exec("COMMIT");`,
 		const dbPath = tmpDbPath();
 		dir = join(dbPath, "..");
 		const releasePath = join(dir, "release-lock");
-		const seed = new Database(dbPath);
+		const seed = new FixtureDatabase(dbPath);
 		seed.exec("PRAGMA journal_mode = WAL");
 		seed.exec("CREATE TABLE probe (value INTEGER)");
 		seed.close();

@@ -17,7 +17,11 @@ import {
 	wrapMemoryContext,
 } from "@signet/core";
 import type { RecallPayload, RecallRow } from "@signet/core";
-import { SignetClient } from "@signet/sdk";
+import { describeDaemonPhase, probeDaemonHealth } from "@signet/core/daemon-health";
+import { SignetApiError, SignetUnauthorizedError, SignetTimeoutError, SignetResponseError } from "@signet/sdk";
+import { hookLifecycle } from "./hook-lifecycle.js";
+import { resolveTarget, NodeTransport } from "@signet/sdk/node";
+
 import { Type } from "@sinclair/typebox";
 import type { OpenClawPluginApi, OpenClawToolResult } from "./openclaw-types.js";
 
@@ -148,6 +152,8 @@ export interface UserPromptSubmitResult {
 	memoryCount: number;
 	queryTerms?: string;
 	engine?: string;
+	captured?: "dropped";
+	captureReason?: string;
 }
 
 function firstNonEmptyString(...values: readonly unknown[]): string | undefined {
@@ -257,15 +263,6 @@ interface MemoryRecord {
 	updated_at: string;
 }
 
-function pluginHeaders(): Record<string, string> {
-	return {
-		"Content-Type": "application/json",
-		"x-signet-runtime-path": RUNTIME_PATH,
-		"x-signet-actor": "openclaw-plugin",
-		"x-signet-actor-type": "harness",
-	};
-}
-
 async function daemonFetch<T>(
 	daemonUrl: string,
 	path: string,
@@ -273,6 +270,7 @@ async function daemonFetch<T>(
 		method?: string;
 		body?: unknown;
 		timeout?: number;
+		nativeHookEvent?: string;
 	} = {},
 ): Promise<T | null> {
 	const res = await daemonFetchResult<T>(daemonUrl, path, options);
@@ -283,89 +281,55 @@ async function daemonFetch<T>(
 async function daemonFetchResult<T>(
 	daemonUrl: string,
 	path: string,
-	options: {
-		method?: string;
-		body?: unknown;
-		timeout?: number;
-	} = {},
+	options: { method?: string; body?: unknown; timeout?: number; signal?: AbortSignal; nativeHookEvent?: string } = {},
 ): Promise<DaemonFetchResult<T>> {
-	const { method = "GET", body, timeout = READ_TIMEOUT } = options;
-
 	try {
-		const init: RequestInit = {
-			method,
-			headers: pluginHeaders(),
-			signal: AbortSignal.timeout(timeout),
+		const target = await resolveTarget({ harness: "openclaw", configUrl: daemonUrl });
+		const transport = new NodeTransport(target, {
+			hookLifecycle,
+			headers: { "x-signet-runtime-path": RUNTIME_PATH },
+			deliveryPaths: ["/api/hooks/stop"],
+		});
+		const data = await transport.request<T>(options.method ?? "GET", path, {
+			body: options.body,
+			nativeHookEvent: options.nativeHookEvent,
+			timeoutMs: options.timeout ?? READ_TIMEOUT,
+			signal: options.signal,
+		});
+		if (data === undefined) console.warn(`signet-memory: ${path} empty body (0 chars)`);
+		if (data === undefined || typeof data === "string") return { ok: false, reason: "invalid-json", status: 200 };
+		return { ok: true, data };
+	} catch (error) {
+		if (error instanceof SignetUnauthorizedError) console.warn("Signet session expired, run `signet login`");
+		if (error instanceof SignetApiError) return { ok: false, reason: "http", status: error.status };
+		return {
+			ok: false,
+			reason:
+				error instanceof SignetTimeoutError
+					? "timeout"
+					: error instanceof SignetResponseError
+						? "body-read"
+						: "offline",
 		};
-
-		if (body !== undefined) {
-			init.body = JSON.stringify(body);
-		}
-
-		const res = await fetch(`${daemonUrl}${path}`, init);
-
-		if (!res.ok) {
-			console.warn(`[signet] ${method} ${path} failed:`, res.status);
-			return { ok: false, reason: "http", status: res.status };
-		}
-
-		try {
-			const text = await res.text();
-			try {
-				const data = JSON.parse(text) as T;
-				return { ok: true, data };
-			} catch {
-				console.warn(
-					`[signet] ${method} ${path} returned invalid JSON (${text.length} chars${text.length === 0 ? ", empty body" : ""})`,
-				);
-				return { ok: false, reason: "invalid-json", status: res.status };
-			}
-		} catch (e) {
-			if (isTimeoutError(e)) {
-				console.warn(`[signet] ${method} ${path} body read timed out after ${timeout}ms`);
-				return { ok: false, reason: "timeout" };
-			}
-			console.warn(`[signet] ${method} ${path} body read failed:`, errorName(e) || e);
-			return { ok: false, reason: "body-read" };
-		}
-	} catch (e) {
-		if (isTimeoutError(e)) {
-			console.warn(`[signet] ${method} ${path} timed out after ${timeout}ms`);
-			return { ok: false, reason: "timeout" };
-		}
-		const cause: unknown = e instanceof TypeError ? e.cause : e;
-		const isConnRefused =
-			typeof cause === "object" && cause !== null && "code" in cause && cause.code === "ECONNREFUSED";
-		if (isConnRefused) {
-			console.warn(`[signet] daemon unreachable at ${daemonUrl} — is the Signet daemon running? (${method} ${path})`);
-		} else {
-			console.warn(`[signet] ${method} ${path} error:`, e);
-		}
-		return { ok: false, reason: "offline" };
 	}
 }
 
 export async function isDaemonRunning(daemonUrl = DEFAULT_DAEMON_URL): Promise<boolean> {
-	try {
-		const res = await fetch(`${daemonUrl}/health`, {
-			signal: AbortSignal.timeout(1000),
-		});
-		return res.ok;
-	} catch {
-		return false;
-	}
+	return (await probeDaemonHealth(daemonUrl, { timeoutMs: 1000 })).kind !== "down";
 }
-async function getDaemonPid(daemonUrl: string): Promise<number | null> {
-	try {
-		const res = await fetch(`${daemonUrl}/health`, {
-			signal: AbortSignal.timeout(1000),
-		});
-		if (!res.ok) return null;
-		const body = (await res.json()) as { pid?: number };
-		return typeof body.pid === "number" ? body.pid : null;
-	} catch {
-		return null;
-	}
+interface DaemonHealth {
+	readonly pid: number | null;
+	readonly ready: boolean;
+	readonly phase: string | null;
+}
+async function getDaemonHealth(daemonUrl: string, signal?: AbortSignal): Promise<DaemonHealth> {
+	const state = await probeDaemonHealth(daemonUrl, { timeoutMs: 1000, signal });
+	if (state.kind === "down") return { pid: null, ready: false, phase: null };
+	return {
+		pid: state.pid,
+		ready: state.kind === "ready",
+		phase: state.kind === "ready" ? null : describeDaemonPhase(state),
+	};
 }
 function staticFallback(reason: "offline" | "timeout" = "offline"): SessionStartResult | null {
 	const dir = process.env.SIGNET_PATH ?? resolveWorkspacePath().path;
@@ -402,6 +366,12 @@ export async function onSessionStart(
 		},
 	);
 	if (result.ok) return result.data;
+	if (
+		(await resolveTarget({ harness: "openclaw", configUrl: options.daemonUrl })).remote ||
+		result.status === 401 ||
+		result.status === 403
+	)
+		return null;
 	if (result.reason === "timeout") return staticFallback("timeout");
 	return staticFallback();
 }
@@ -518,25 +488,16 @@ export async function onSessionEnd(
 		sessionId?: string;
 		cwd?: string;
 		reason?: string;
+		nativeHookEvent?: string;
 	} = {},
 ): Promise<SessionEndResult | null> {
-	new SignetClient({
-		daemonUrl: options.daemonUrl || DEFAULT_DAEMON_URL,
-		retries: 0,
-		timeoutMs: WRITE_TIMEOUT,
-	}).sessionEndFireAndForget({
-		harness,
-		agentId: options.agentId,
-		transcriptPath: options.transcriptPath,
-		...(options.transcript && { transcript: options.transcript }),
-		sessionKey: options.sessionKey,
-		sessionId: options.sessionId,
-		cwd: options.cwd,
-		reason: options.reason,
-		runtimePath: RUNTIME_PATH,
+	const { nativeHookEvent, ...payload } = options;
+	return daemonFetch<SessionEndResult>(options.daemonUrl || DEFAULT_DAEMON_URL, "/api/hooks/session-end", {
+		method: "POST",
+		timeout: WRITE_TIMEOUT,
+		body: { harness, ...payload, runtimePath: RUNTIME_PATH },
+		nativeHookEvent,
 	});
-
-	return null;
 }
 
 export async function memoryRecall(
@@ -1247,10 +1208,12 @@ const signetPlugin = {
 			];
 			let healthError: string | null = null;
 			let heartbeatInFlight = false;
+			const healthController = new AbortController();
+			let healthTask: Promise<void> | undefined;
 
 			const pluginVersion = typeof api.version === "string" && api.version.trim() ? api.version : "unknown";
 			const sendHeartbeat = async (): Promise<void> => {
-				if (heartbeatInFlight) return;
+				if (heartbeatInFlight || healthController.signal.aborted) return;
 				heartbeatInFlight = true;
 				try {
 					await daemonFetchResult<{ ok: boolean }>(daemonUrl, "/api/diagnostics/openclaw/heartbeat", {
@@ -1265,6 +1228,7 @@ const signetPlugin = {
 							hooksFailed: healthError ? 1 : 0,
 						},
 						timeout: HEARTBEAT_TIMEOUT,
+						signal: healthController.signal,
 					});
 				} finally {
 					heartbeatInFlight = false;
@@ -1274,21 +1238,26 @@ const signetPlugin = {
 			if (mode === "full") {
 				api.logger.info(`signet-memory: registered (daemon: ${daemonUrl})`);
 			}
-			if (mode === "full") {
-				getDaemonPid(daemonUrl).then((pid) => {
-					daemonReachable = pid !== null;
-					knownPid = pid;
-					if (!daemonReachable) {
-						healthError = `daemon unreachable at ${daemonUrl}; memory hooks are disabled until Signet is healthy`;
-						api.logger.warn(
-							`signet-memory: daemon unreachable at ${daemonUrl}. Memory hooks are disabled until daemon health recovers; run \`signet status\` or \`signet doctor\` for diagnostics.`,
-						);
-					} else {
-						healthError = null;
-						void sendHeartbeat();
-					}
-				});
-			}
+			const startupHealth =
+				mode === "full"
+					? getDaemonHealth(daemonUrl, healthController.signal).then(async (health) => {
+							if (healthController.signal.aborted) return;
+							daemonReachable = health.ready;
+							knownPid = health.pid;
+							if (!daemonReachable && health.phase) {
+								healthError = `daemon at ${daemonUrl} is ${health.phase}; memory hooks resume when it is ready`;
+								api.logger.info(`signet-memory: ${healthError}`);
+							} else if (!daemonReachable) {
+								healthError = `daemon unreachable at ${daemonUrl}; memory hooks are disabled until Signet is healthy`;
+								api.logger.warn(
+									`signet-memory: daemon unreachable at ${daemonUrl}. Memory hooks are disabled until daemon health recovers; run \`signet status\` or \`signet doctor\` for diagnostics.`,
+								);
+							} else {
+								healthError = null;
+								await sendHeartbeat();
+							}
+						})
+					: Promise.resolve();
 
 			api.registerTool(
 				(toolCtx) => ({
@@ -1989,6 +1958,10 @@ const signetPlugin = {
 				if (!result) {
 					return pendingNotification ? { prependContext: pendingNotification } : undefined;
 				}
+				if (result.captured === "dropped")
+					api.logger.warn(
+						`signet-memory: this turn was not captured (${result.captureReason ?? "unknown"}); a gap marks its place in the transcript. Run \`signet status\` for details.`,
+					);
 				if (scopedKey) pendingNotifications.delete(scopedKey);
 				if (scopedKey && typeof count === "number") {
 					injectedTurns.set(scopedKey, { count, at: Date.now() });
@@ -2026,14 +1999,14 @@ const signetPlugin = {
 				if (!cfg.enabled) return undefined;
 
 				const resolved = resolveCtx(event, ctx);
-				await ensureSessionStarted(event, resolved.sessionKey, resolved.agentId);
-				const result = await runPromptInjection(event, resolved.sessionKey, resolved.agentId);
 				const msgs = Array.isArray(event.messages) ? (event.messages as readonly unknown[]) : undefined;
 				const msgCount = msgs?.length;
 				const basKey = buildScopedSessionKey(resolved.sessionKey, resolved.agentId);
 				const latestBpb = basKey ? (bpbGen.get(basKey) ?? 0) : 0;
 				const lastConsumed = basKey ? (basGen.get(basKey) ?? 0) : 0;
 				const coveredByBpb = latestBpb > lastConsumed;
+				if (!coveredByBpb) await ensureSessionStarted(event, resolved.sessionKey, resolved.agentId);
+				const result = await runPromptInjection(event, resolved.sessionKey, resolved.agentId);
 				if (basKey && coveredByBpb) basGen.set(basKey, latestBpb);
 				if (!coveredByBpb || msgCount !== undefined) {
 					maybeFireCheckpoint(
@@ -2089,6 +2062,7 @@ const signetPlugin = {
 						: undefined;
 				await onSessionEnd("openclaw", {
 					...opts,
+					nativeHookEvent: "agent_end",
 					agentId: resolved.agentId,
 					cwd: resolved.project,
 					sessionId: resolved.sessionId,
@@ -2121,38 +2095,52 @@ const signetPlugin = {
 				id: "signet-memory-openclaw",
 				start() {
 					api.logger.info(`signet-memory: service started (daemon: ${daemonUrl})`);
-					healthTimer = setInterval(async () => {
-						const pid = await getDaemonPid(daemonUrl);
-						const ok = pid !== null;
-						if (ok !== daemonReachable) {
-							daemonReachable = ok;
-							if (ok) {
-								healthError = null;
-								api.logger.info("signet-memory: daemon reconnected");
-								void sendHeartbeat();
-							} else {
-								healthError = `daemon became unreachable at ${daemonUrl}; memory hooks are disabled`;
-								api.logger.warn(
-									"signet-memory: daemon became unreachable; memory hooks are disabled until health recovers",
-								);
+					healthTimer = setInterval(() => {
+						if (healthTask || healthController.signal.aborted) return;
+						healthTask = (async () => {
+							const health = await getDaemonHealth(daemonUrl, healthController.signal);
+							if (healthController.signal.aborted) return;
+							const ok = health.ready;
+							const pid = health.pid;
+							if (ok !== daemonReachable) {
+								daemonReachable = ok;
+								if (ok) {
+									healthError = null;
+									api.logger.info("signet-memory: daemon reconnected");
+									await sendHeartbeat();
+								} else if (health.phase) {
+									healthError = `daemon at ${daemonUrl} is ${health.phase}; memory hooks resume when it is ready`;
+									api.logger.info(`signet-memory: ${healthError}`);
+								} else {
+									healthError = `daemon became unreachable at ${daemonUrl}; memory hooks are disabled`;
+									api.logger.warn(
+										"signet-memory: daemon became unreachable; memory hooks are disabled until health recovers",
+									);
+								}
+							} else if (ok) {
+								await sendHeartbeat();
 							}
-						} else if (ok) {
-							void sendHeartbeat();
-						}
-						if (ok && knownPid !== null && pid !== knownPid) {
-							api.logger.info(`signet-memory: daemon restarted (pid ${knownPid} -> ${pid}), re-initializing sessions`);
-							claimedSessions.clear();
-							sessionStartContexts.clear();
-							sessionlessSessionStartContexts.clear();
-							injectedTurns.clear();
-							inFlightTurns.clear();
-							pendingNotifications.clear();
-							sessionlessSessionStarts.clear();
-						}
-						knownPid = pid;
+							if (ok && knownPid !== null && pid !== knownPid) {
+								api.logger.info(
+									`signet-memory: daemon restarted (pid ${knownPid} -> ${pid}), re-initializing sessions`,
+								);
+								claimedSessions.clear();
+								sessionStartContexts.clear();
+								sessionlessSessionStartContexts.clear();
+								injectedTurns.clear();
+								inFlightTurns.clear();
+								pendingNotifications.clear();
+								sessionlessSessionStarts.clear();
+							}
+							knownPid = pid;
+						})().finally(() => {
+							healthTask = undefined;
+						});
+						return healthTask;
 					}, HEARTBEAT_INTERVAL_MS);
 				},
-				stop() {
+				async stop() {
+					healthController.abort();
 					api.logger.info("signet-memory: service stopped");
 					try {
 						removeFetchSanitizer();
@@ -2161,6 +2149,7 @@ const signetPlugin = {
 							clearInterval(healthTimer);
 							healthTimer = null;
 						}
+						await Promise.all([startupHealth, healthTask]);
 					} finally {
 						writeRegistered(false);
 					}

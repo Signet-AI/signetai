@@ -129,7 +129,7 @@ Retired extraction, write-gate, and legacy provider-routing keys are rejected wh
 
 `POST /api/ontology/extract` is an explicit operator path, separate from scheduled Dreaming. It reads selected episodic material and can use an inference provider to propose ontology candidates: entities, claim values, links, actions and policies, assertions, and questions.
 
-It is a dry run by default. `write_proposals` and `write_assertions` opt into persisting results. The provider is instructed not to write memory or invent unsupported facts. This path produces proposals and assertions; it is not the retired per-memory fact extractor. See [`POST /api/ontology/extract`](/api/knowledge-ontology/#post-apiontologyextract).
+It is a dry run by default. `write_proposals` saves pending proposals that a person must apply explicitly; extraction never applies claims. Assertions stay previews: `write_assertions: true` is rejected. The route reads only material the caller can read, including before a provider call, and keeps citations and inherited labels on proposals and applied claims. The provider is instructed not to write memory or invent unsupported facts. Dreaming remains the only automatic author of semantic claims; this is not the retired per-memory fact extractor. See [`POST /api/ontology/extract`](/api/knowledge-ontology/#post-apiontologyextract).
 
 ## Content normalization and deduplication
 

@@ -4,8 +4,10 @@ import { dirname, join, resolve } from "node:path";
 import { arch, platform } from "node:process";
 import { fileURLToPath } from "node:url";
 import { execFileSyncHidden } from "./child-process";
+import { compartmentForWrite, withFtsAdmissionWrites } from "./compartment-shards";
 import { isDaemonDerivedMemorySourceType } from "./memory-provenance";
 import { runMigrations } from "./migrations/index";
+import { configureEvidencePurgeConnection } from "./migrations/177-classifications";
 import { resolveSqliteJournalConfig } from "./sqlite-journal";
 import type { Memory } from "./types";
 import type { MemoryHistory, MemoryJob } from "./types";
@@ -172,6 +174,12 @@ interface SQLiteDatabase {
 	close(throwOnError?: boolean): void;
 }
 
+export function configureSqliteJournalConnection(db: Pick<SQLiteDatabase, "exec">, directory: string): void {
+	const journal = resolveSqliteJournalConfig({ directory });
+	db.exec(`PRAGMA journal_mode = ${journal.journalMode}`);
+	if (journal.networkFilesystem) db.exec("PRAGMA synchronous = FULL");
+}
+
 export class Database {
 	private dbPath: string;
 	private db: SQLiteDatabase | null = null;
@@ -212,13 +220,11 @@ export class Database {
 		loadSqliteVec(this.db);
 		if (!this.options?.readonly) {
 			this.getDb().exec("PRAGMA auto_vacuum = INCREMENTAL");
-			const journal = resolveSqliteJournalConfig({ directory: dirname(this.dbPath) });
-			const journalMode = `journal_mode = ${journal.journalMode}`;
-			if (isBun) this.getDb().exec(`PRAGMA ${journalMode}`);
-			else (this.getDb() as { pragma(s: string): void }).pragma(journalMode);
-			if (journal.networkFilesystem) this.getDb().exec("PRAGMA synchronous = FULL");
+			configureSqliteJournalConnection(this.getDb(), dirname(this.dbPath));
 		}
+		configureEvidencePurgeConnection(this.getDb());
 		runMigrations(this.getDb());
+		if (!this.options?.readonly) this.db = withFtsAdmissionWrites(this.getDb());
 	}
 	private getDb(): SQLiteDatabase {
 		if (this.db === null) {
@@ -227,20 +233,29 @@ export class Database {
 		return this.db;
 	}
 
-	addMemory(memory: Omit<Memory, "id" | "createdAt" | "updatedAt" | "version">): string {
+	addMemory(
+		memory: Omit<Memory, "id" | "createdAt" | "updatedAt" | "version">,
+		identity: { readonly agentId: string; readonly authorUserId: string | null },
+	): string {
 		const id = crypto.randomUUID();
 		const now = new Date().toISOString();
 
-		this.getDb()
-			.prepare(
+		const db = this.getDb();
+		db.exec("BEGIN IMMEDIATE");
+		try {
+			const compartment = compartmentForWrite(db, {
+				agentId: identity.agentId,
+				memoryId: id,
+				sourceId: memory.sourceId,
+			});
+			db.prepare(
 				`INSERT INTO memories
 				 (id, type, category, content, confidence, source_id,
 				  source_type, source_path, runtime_path, idempotency_key,
 				  tags, created_at, updated_at, updated_by, vector_clock,
-				  manual_override, memory_kind)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			)
-			.run(
+				  manual_override, memory_kind, agent_id, author_user_id, compartment_id)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			).run(
 				id,
 				memory.type,
 				memory.category ?? null,
@@ -258,9 +273,17 @@ export class Database {
 				JSON.stringify(memory.vectorClock),
 				memory.manualOverride ? 1 : 0,
 				isDaemonDerivedMemorySourceType(memory.sourceType) ? null : "episodic",
+				identity.agentId,
+				identity.authorUserId,
+				compartment,
 			);
 
-		return id;
+			db.exec("COMMIT");
+			return id;
+		} catch (error) {
+			db.exec("ROLLBACK");
+			throw error;
+		}
 	}
 
 	getMemories(type?: string): Memory[] {
@@ -275,7 +298,7 @@ export class Database {
 
 	getMemoryById(id: string): Memory | null {
 		const row = this.getDb().prepare("SELECT * FROM memories WHERE id = ?").get(id);
-		if (row === undefined) return null;
+		if (!row) return null;
 		return rowToMemory(row);
 	}
 
@@ -310,7 +333,7 @@ export class Database {
 			.prepare(
 				`SELECT * FROM memory_history
 				 WHERE memory_id = ?
-				 ORDER BY created_at ASC`,
+				 ORDER BY created_at ASC, rowid ASC`,
 			)
 			.all(memoryId);
 
@@ -354,7 +377,7 @@ export class Database {
 			)
 			.get(jobType);
 
-		if (row === undefined) return null;
+		if (!row) return null;
 
 		const id = row.id as string;
 
@@ -369,7 +392,7 @@ export class Database {
 			)
 			.run(now, now, id);
 		const updated = this.getDb().prepare("SELECT * FROM memory_jobs WHERE id = ?").get(id);
-		if (updated === undefined) return null;
+		if (!updated) return null;
 		return rowToJob(updated);
 	}
 
@@ -391,8 +414,8 @@ export class Database {
 		const now = new Date().toISOString();
 		const row = this.getDb().prepare("SELECT attempts, max_attempts FROM memory_jobs WHERE id = ?").get(id);
 
-		const attempts = row !== undefined ? (row.attempts as number) : 0;
-		const maxAttempts = row !== undefined ? (row.max_attempts as number) : 3;
+		const attempts = row ? (row.attempts as number) : 0;
+		const maxAttempts = row ? (row.max_attempts as number) : 3;
 		const nextStatus = attempts >= maxAttempts ? "dead" : "failed";
 
 		this.getDb()
@@ -422,7 +445,7 @@ export class Database {
 			.run(now);
 
 		const count = this.getDb().prepare("SELECT changes() as n").get();
-		return count !== undefined ? (count.n as number) : 0;
+		return count ? (count.n as number) : 0;
 	}
 
 	close(): void {

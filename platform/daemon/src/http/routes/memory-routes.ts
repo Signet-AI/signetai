@@ -1,3 +1,7 @@
+import { auditOrgExport } from "../../auth/organization-admin";
+import { encodeExportRecord } from "../../embeddings/vectors/projection-worker-client";
+import { readPointerMiddleware } from "../../recall/scope/pointers";
+import { projectVisibleMemories } from "../../embeddings/vectors/umap-projection";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -5,34 +9,48 @@ import { join } from "node:path";
 import {
 	type AgentRosterReadPolicy,
 	applyRecallScoreThreshold,
+	compartmentForWrite,
 	redactCredentials,
 	vectorSearchWithMetadata,
 } from "@signet/core";
 import type { Context, Hono, MiddlewareHandler } from "hono";
+import { ftsRepairPendingResponse } from "../../db/integrity/fts-read-status";
+import { stream } from "hono/streaming";
 import { ensureAgentRegistered, getAgentScope, resolveDaemonAgentId } from "../../agents/identity/agent-id";
+import { resolveHookReadScope, resolvePrincipalReadScope } from "../hooks/read-scope";
 import {
 	aggregateRecall,
 	parseAggregateRecallBudget,
 	readAggregateRecallBudgetInput,
 } from "../../recall/search/aggregate-recall";
 import { checkScope, requirePermission, requirePermissionWithRateLimit } from "../../auth";
-import { type ConcurrencyAdmission, createConcurrencyAdmission } from "../../runtime/concurrency/admission";
+import { auditAuthoredWriteInTx } from "../../auth/audit-owner";
+import {
+	admissionKey,
+	type ConcurrencyAdmission,
+	createConcurrencyAdmission,
+} from "../../runtime/concurrency/admission";
+import { normalizeAndHashContent } from "../../recall/text/content-normalization";
+import { getDatabaseIntegrityStatus } from "../../db/integrity/integrity";
+import {
+	getDbAccessor,
+	prepareTypedStatement,
+	type ReadDb,
+	runWriteTxAsync,
+	type WriteDb,
+} from "../../db/owner/accessor";
+import { evidenceCompartmentInTx, syncVecDeleteBySourceId, syncVecInsert, vectorToBlob } from "../../db/owner/helpers";
+import { memoryWriteDedupeSql } from "../../db/owner/helpers";
+import { requireWriteAuthor } from "../../auth/audit-owner";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { DB_OWNER_MAX_WORK_UNITS, type DbOwnerParameter } from "../../db/owner/protocol";
+import { hybridRecallThroughDbOwner } from "../../db/owner/recall";
 import { dbOwnerQuery } from "../../db/owner/runtime";
-import { hybridRecallThroughDbOwner, vectorSearchThroughDbOwner } from "../../db/owner/recall";
-import { normalizeAndHashContent } from "../../recall/text/content-normalization";
-import {
-	type ReadDb,
-	type WriteDb,
-	getDbAccessor,
-	runWriteTxAsync,
-	prepareTypedStatement,
-} from "../../db/owner/accessor";
-import { syncVecDeleteBySourceId, syncVecInsert, vectorToBlob } from "../../db/owner/helpers";
+import { contentRead } from "../../recall/scope/content-read";
+import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
+import { resolveRouteReadScope } from "./read-scope";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import { buildEmbeddingHealth } from "../../embeddings/index/health";
-import { getDatabaseIntegrityStatus } from "../../db/integrity/integrity";
 import { stagingCoverage } from "../../embeddings/index/migration";
 import {
 	isActiveEmbeddingConfig,
@@ -41,24 +59,23 @@ import {
 } from "../../embeddings/index/state";
 import type { EmbeddingRole } from "../../embeddings/index/profile";
 import { getInferenceRouterOrNull } from "../../inference/router/router";
-import { fetchInternal } from "../server/internal-fetch.js";
 import { logger } from "../../runtime/logging/logger";
-import { type EmbeddingConfig, type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
+import { type EmbeddingConfig, loadMemoryConfig, type ResolvedMemoryConfig } from "../../config/memory-config";
 import {
+	activeMemoryStateSql,
+	hybridRecall,
 	type RecallParams,
 	type RecallResponse,
-	buildAgentScopeClause,
-	currentMemorySql,
-	hybridRecall,
 } from "../../recall/search/memory-search";
 import { recordMemorySearchTelemetry } from "../../telemetry/search/memory-search";
+import { publicRecallResponse } from "../../recall/search/public-response";
 import { resolveMemorySearchTelemetryProject } from "../../telemetry/search/memory-search-project";
-import { buildMemoryTimeline } from "../../recall/temporal/memory-timeline";
+import type { buildMemoryTimeline } from "../../recall/temporal/memory-timeline";
 import { recordPathFeedback } from "../../recall/graph/path-feedback";
 import { enqueueDocumentIngestJob } from "../../workers";
 import {
-	type PipelineCauseFamily,
 	normalizePipelineCause,
+	type PipelineCauseFamily,
 	recordPipelineOperation,
 } from "../../runtime/logging/pipeline-operation";
 import {
@@ -67,10 +84,12 @@ import {
 	recordRecallAttempt,
 	recordRecallOutcome,
 } from "../../telemetry/search/recall";
+import { jsonBody } from "../server/request-body";
+import { reportReadResult } from "../server/request-read";
 import { parseFeedback, recordAgentFeedback } from "../../recall/search/session-memories";
 import { writeSessionTranscriptRow } from "../../transcripts/store/session-transcripts";
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
-import { txInsertMemoryTemporalEdges, type MemoryTemporalEdgeInput } from "../../recall/temporal/edges";
+import { type MemoryTemporalEdgeInput, txInsertMemoryTemporalEdges } from "../../recall/temporal/edges";
 import { normalizeTemporalTimestamp, validateTemporalTimeOptions } from "../../recall/temporal/recall";
 import {
 	type SupersedeMemoryTxStatus,
@@ -80,39 +99,27 @@ import {
 	txRecoverMemory,
 	txSupersedeMemory,
 } from "../../memory/transactions";
-import {
-	type ProjectionNode,
-	cacheProjection,
-	computeProjection,
-	computeProjectionForQuery,
-	getCachedProjection,
-} from "../../embeddings/vectors/umap-projection";
+import type { ProjectionNode } from "../../embeddings/vectors/umap-projection";
 import {
 	AGENTS_DIR,
-	INTERNAL_SELF_HOST,
-	PORT,
-	PROJECTION_ERROR_TTL_MS,
 	authBatchForgetLimiter,
 	authConfig,
 	authForgetLimiter,
 	authModifyLimiter,
 	authRecallLlmLimiter,
 	embeddingTrackerHandle,
-	projectionErrors,
-	projectionInFlight,
+	PROJECTION_ERROR_TTL_MS,
 } from "./state";
 
 import {
-	type FilterParams,
-	type ForgetCandidatesRequest,
 	blobToVector,
 	buildForgetConfirmToken,
 	buildWhere,
 	checkEmbeddingProvider,
 	chunkBySentence,
+	type FilterParams,
+	type ForgetCandidatesRequest,
 	inferType,
-	loadForgetCandidates,
-	loadForgetCandidatesByIds,
 	parseBoundedInt,
 	parseCsvQuery,
 	parseIsoDateQuery,
@@ -129,25 +136,23 @@ import {
 	readOptionalJsonObject,
 	resolveMutationActor,
 	resolveScopedAgentId,
-	resolveScopedProject,
+	resolveWriteProject,
 	shouldEnforceAuthScope,
 	toRecord,
-	validateSessionAgentBinding,
+	validateSessionControl,
 } from "./utils";
 
 async function withActiveEmbeddingConfig(cfg: ResolvedMemoryConfig): Promise<ResolvedMemoryConfig> {
 	return {
 		...cfg,
 		embedding: await getDbAccessor().withReadDbAsync(async (db) => resolveActiveEmbeddingConfig(db, cfg.embedding), {
-			siteToken: "http/routes/memory-routes.ts:141",
+			siteToken: "db:recall.route.aliases",
 		}),
 	};
 }
 
 const MAX_MUTATION_BATCH = 200;
 const MEMORY_LIST_MAX_LIMIT = 500;
-const SIMILAR_CANDIDATE_FACTOR = 4;
-const SIMILAR_MAX_CANDIDATES = 200;
 export const MEMORY_CAPTURE_MAX_IN_FLIGHT = 8;
 const FORGET_CONFIRM_THRESHOLD = 25;
 const SOFT_DELETE_RETENTION_DAYS = 30;
@@ -276,6 +281,8 @@ interface RememberRowProvenance {
 }
 
 interface RememberDedupeScope {
+	readonly writeScope: import("@signet/core").CompartmentWriteScope;
+	readonly author: import("../../auth/audit-owner").WriteAuthor;
 	readonly agentId: string;
 	readonly visibility: "global" | "private" | "archived";
 	readonly project: string | null;
@@ -290,6 +297,28 @@ interface RememberDedupeRow {
 	readonly pinned: number;
 	readonly importance: number;
 	readonly content: string;
+}
+
+type RememberReplayValues = Pick<RememberDedupeRow, "type" | "tags" | "pinned" | "importance" | "content">;
+
+function rememberReplayBody(id: string, stored: RememberReplayValues, requested: RememberReplayValues) {
+	const body = {
+		id,
+		type: stored.type,
+		tags: stored.tags || "",
+		pinned: Boolean(stored.pinned),
+		importance: stored.importance,
+		content: stored.content,
+		embedded: true,
+		deduped: true,
+	};
+	const mismatch =
+		stored.type !== requested.type ||
+		(stored.tags || "") !== (requested.tags || "") ||
+		Boolean(stored.pinned) !== Boolean(requested.pinned) ||
+		stored.importance !== requested.importance ||
+		stored.content !== requested.content;
+	return mismatch ? { ...body, replayMismatch: true } : body;
 }
 
 interface RememberDedupeIdRow {
@@ -361,34 +390,31 @@ function chunkIdempotencyIndex(baseKey: string, key: string): number | null {
 	return Number.isSafeInteger(index) && index > 0 ? index - 1 : null;
 }
 
-function scopedMemoryPredicate(input: RememberDedupeScope): {
-	readonly sql: string;
-	readonly params: readonly string[];
-} {
+function scopedMemoryPredicate(
+	db: ReadDb,
+	input: RememberDedupeScope,
+): { readonly sql: string; readonly params: readonly unknown[] } {
+	const boundary = memoryWriteDedupeSql(db, input);
 	return {
-		sql: `
-			COALESCE(NULLIF(agent_id, ''), 'default') = ?
-			AND COALESCE(project, '') = ?
-			AND COALESCE(visibility, 'global') = ?
-			AND COALESCE(scope, '__NULL__') = ?
-		`,
-		params: [input.agentId || "default", input.project ?? "", input.visibility, input.scope ?? "__NULL__"],
+		sql: `COALESCE(project,'')=? AND COALESCE(visibility,'global')=? AND COALESCE(scope,'__NULL__')=? ${boundary.sql}`,
+		params: [input.project ?? "", input.visibility, input.scope ?? "__NULL__", ...boundary.params],
 	};
 }
-
-function scopedContentHashPredicate(input: RememberDedupeScope): {
-	readonly sql: string;
-	readonly params: readonly string[];
-} {
+function idempotencyPredicate(
+	db: ReadDb,
+	input: RememberDedupeScope,
+): { readonly sql: string; readonly params: readonly unknown[] } {
+	if (input.author.userId === null) return scopedMemoryPredicate(db, input);
 	return {
-		sql: `
-			COALESCE(NULLIF(agent_id, ''), 'default') = ?
-			AND COALESCE(project, '') = ?
-			AND COALESCE(scope, '__NULL__') = ?
-			AND COALESCE(visibility, 'global') = ?
-		`,
-		params: [input.agentId || "default", input.project ?? "", input.scope ?? "__NULL__", input.visibility],
+		sql: "COALESCE(project,'')=? AND COALESCE(visibility,'global')=? AND COALESCE(scope,'__NULL__')=? AND agent_id=? AND author_user_id=?",
+		params: [input.project ?? "", input.visibility, input.scope ?? "__NULL__", input.agentId, input.author.userId],
 	};
+}
+function scopedContentHashPredicate(
+	db: ReadDb,
+	input: RememberDedupeScope,
+): { readonly sql: string; readonly params: readonly unknown[] } {
+	return scopedMemoryPredicate(db, input);
 }
 
 function getScopedIdempotencyMemoryId(
@@ -397,7 +423,7 @@ function getScopedIdempotencyMemoryId(
 	input: RememberDedupeScope,
 ): RememberDedupeIdRow | undefined {
 	if (!key) return undefined;
-	const scoped = scopedMemoryPredicate(input);
+	const scoped = idempotencyPredicate(db, input);
 	return db
 		.prepare(
 			`SELECT id, source_id AS sourceId
@@ -414,7 +440,7 @@ function getScopedIdempotencyDedupeRow(
 	input: RememberDedupeScope,
 ): RememberDedupeRow | undefined {
 	if (!key) return undefined;
-	const scoped = scopedMemoryPredicate(input);
+	const scoped = idempotencyPredicate(db, input);
 	return db
 		.prepare(
 			`SELECT id, COALESCE(NULLIF(agent_id, ''), 'default') AS agentId, type, tags, pinned, importance, content
@@ -450,7 +476,7 @@ function getScopedSourceDedupeRow(
 	sourceId: string,
 	input: RememberDedupeScope,
 ): RememberDedupeRow | undefined {
-	const scoped = scopedMemoryPredicate(input);
+	const scoped = scopedMemoryPredicate(db, input);
 	return db
 		.prepare(
 			`SELECT id, COALESCE(NULLIF(agent_id, ''), 'default') AS agentId, type, tags, pinned, importance, content
@@ -466,7 +492,7 @@ function getScopedContentHashMemoryId(
 	contentHash: string,
 	input: RememberDedupeScope,
 ): { readonly id: string } | undefined {
-	const scoped = scopedContentHashPredicate(input);
+	const scoped = scopedContentHashPredicate(db, input);
 	return db
 		.prepare(
 			`SELECT id
@@ -487,7 +513,7 @@ function getScopedContentHashDedupeRow(
 	contentHash: string,
 	input: RememberDedupeScope,
 ): RememberDedupeRow | undefined {
-	const scoped = scopedContentHashPredicate(input);
+	const scoped = scopedContentHashPredicate(db, input);
 	return db
 		.prepare(
 			`SELECT id, COALESCE(NULLIF(agent_id, ''), 'default') AS agentId, type, tags, pinned, importance, content
@@ -504,7 +530,7 @@ function getScopedChunkIdempotencyRows(
 	input: RememberDedupeScope,
 ): readonly RememberChunkDedupeRow[] {
 	if (!baseKey) return [];
-	const scoped = scopedMemoryPredicate(input);
+	const scoped = idempotencyPredicate(db, input);
 	return prepareTypedStatement<RememberChunkDedupeRow>(
 		db,
 		`SELECT id, source_id AS sourceId, content_hash AS contentHash, idempotency_key AS idempotencyKey
@@ -559,25 +585,23 @@ function resolveAgentIdHint(input: { readonly agentId?: string; readonly session
 	return parts[0] === "agent" ? parseOptionalString(parts[1]) : undefined;
 }
 
-function resolveMemoryScopedAgentId(
+async function resolveMemoryScopedAgentId(
 	c: Context,
 	input: { readonly agentId?: string; readonly sessionKey?: string },
-): { agentId: string; error?: string } {
+): Promise<{ agentId: string; error?: string }> {
 	const sessionKey = parseOptionalString(input.sessionKey);
 	const requestedAgentId = resolveAgentIdHint(input);
 	const scopedAgent = resolveScopedAgentId(c, requestedAgentId, resolveDaemonAgentId());
 	if (scopedAgent.error) return scopedAgent;
 
-	const sessionError = validateSessionAgentBinding(c, sessionKey, scopedAgent.agentId, {
-		requireExisting: false,
-		context: "session",
-	});
-	if (sessionError) return { agentId: scopedAgent.agentId, error: sessionError };
+	const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, { context: "session" });
+	if (!sessionError.ok) return { agentId: scopedAgent.agentId, error: sessionError.error };
 
 	return scopedAgent;
 }
 
 interface MemoryReadScope {
+	readonly readScope: ReadScope;
 	readonly agentId: string;
 	readonly readPolicy: AgentRosterReadPolicy;
 	readonly policyGroup: string | null;
@@ -585,8 +609,6 @@ interface MemoryReadScope {
 	readonly sql: string;
 	readonly args: readonly DbOwnerParameter[];
 }
-
-const ALL_AGENTS = "all";
 
 function redactProjectionNodes(nodes: readonly ProjectionNode[]): ProjectionNode[] {
 	return nodes.map((node) => ({ ...node, content: redactCredentials(node.content) }));
@@ -603,57 +625,108 @@ function isFtsQuerySyntaxError(error: unknown): boolean {
 	return /fts5: syntax error|no such column|malformed MATCH|unknown special query|unterminated string/i.test(message);
 }
 
+function ownerReadArgs(values: readonly unknown[]): readonly DbOwnerParameter[] {
+	return values.map((value) => {
+		if (typeof value !== "string" && typeof value !== "number") throw new Error("Invalid read scope parameter");
+		return value;
+	});
+}
 async function resolveMemoryReadScope(
 	c: Context,
-	options: { readonly allowAllAgents?: boolean } = {},
+	options: { readonly allowAllAgents?: boolean; readonly agentId?: string; readonly current?: boolean } = {},
 ): Promise<MemoryReadScope | Response> {
-	const requestedAgentId = c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id");
-	const project = parseOptionalString(c.get("auth")?.claims?.scope?.project);
-	const projectSql = project ? " AND m.project = ?" : "";
-	const projectArgs = project ? [project] : [];
-	if (requestedAgentId?.trim() === ALL_AGENTS) {
-		if (!options.allowAllAgents) return c.json({ error: "this route does not support an all-agents view" }, 400);
-		const denied = await requirePermission("admin", authConfig)(c, () => Promise.resolve());
-		if (denied) return denied;
-		return {
-			agentId: ALL_AGENTS,
-			readPolicy: "shared",
-			policyGroup: null,
-			project,
-			sql: ` AND m.visibility != 'archived'${projectSql}`,
-			args: projectArgs,
-		};
-	}
-	const scopedAgent = resolveMemoryScopedAgentId(c, {
-		agentId: requestedAgentId,
-		sessionKey: c.req.query("sessionKey") ?? c.req.query("session_key") ?? c.req.header("x-signet-session-key"),
+	const resolved = await resolveRouteReadScope(c, {
+		...options,
+		memory: true,
+		allowAllAgents: options.allowAllAgents || Boolean(c.get("organization")),
 	});
-	if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
-	const agentScope = await getAgentScope(scopedAgent.agentId);
-	const access = buildAgentScopeClause(scopedAgent.agentId, agentScope.readPolicy, agentScope.policyGroup);
+	if (resolved instanceof Response) return resolved;
+	const access = readScopeSql("m", resolved.scope, { current: options.current });
+	const reach = resolved.scope.reach;
 	return {
-		agentId: scopedAgent.agentId,
-		readPolicy: agentScope.readPolicy,
-		policyGroup: agentScope.policyGroup,
-		project,
-		sql: `${access.sql}${projectSql}`,
-		args: [...(access.args as DbOwnerParameter[]), ...projectArgs],
+		readScope: resolved.scope,
+		agentId: resolved.agentId,
+		readPolicy:
+			reach.kind === "all" || reach.kind === "shared" ? "shared" : reach.kind === "group" ? "group" : "isolated",
+		policyGroup: reach.kind === "group" ? reach.group : null,
+		project: resolved.scope.projects?.length === 1 ? resolved.scope.projects[0] : undefined,
+		sql: access.sql,
+		args: ownerReadArgs(access.args),
 	};
 }
 
+async function readMemoryInScope(
+	memoryId: string,
+	scope: MemoryReadScope,
+): Promise<Record<string, unknown> | undefined> {
+	return await dbOwnerQuery<Record<string, unknown> | undefined>(
+		{
+			sql: `SELECT m.id, m.content, m.author_user_id AS authorUserId, m.type, m.importance, m.tags, m.pinned, m.who, m.agent_id,
+			        m.source_id, m.source_type, m.source_path, m.runtime_path,
+			        m.idempotency_key, m.project, NULL AS session_id, m.confidence,
+			        m.access_count, m.last_accessed, m.is_deleted, m.deleted_at,
+			        m.extraction_status, m.embedding_model, m.version,
+			        m.memory_kind, m.created_at, m.updated_at, m.updated_by
+			 FROM memories m
+			 WHERE m.id = ?
+			   AND (m.is_deleted = 0 OR m.is_deleted IS NULL)${scope.sql}`,
+			params: [memoryId, ...scope.args],
+			result: "get",
+		},
+		{ operation: "memory.get", lane: "read", deadlineMs: 5_000, estimatedWorkUnits: 1 },
+	);
+}
+
+async function readReplayedMemory(
+	c: Context,
+	agentId: string,
+	memoryId: string,
+): Promise<RememberReplayValues | undefined> {
+	const scope = await resolveMemoryReadScope(c, { agentId });
+	if (scope instanceof Response) return undefined;
+	const row = await readMemoryInScope(memoryId, scope);
+	if (
+		!row ||
+		typeof row.type !== "string" ||
+		(typeof row.tags !== "string" && row.tags !== null) ||
+		typeof row.pinned !== "number" ||
+		typeof row.importance !== "number" ||
+		typeof row.content !== "string"
+	)
+		return undefined;
+	return { type: row.type, tags: row.tags, pinned: row.pinned, importance: row.importance, content: row.content };
+}
+
+function ownerParameters(values: readonly unknown[]): DbOwnerParameter[] {
+	return values.map((value) => {
+		if (typeof value === "string" || typeof value === "number") return value;
+		throw new Error("Invalid memory read scope parameter");
+	});
+}
+
 interface MemoryMutationScope {
+	readonly readScope: ReadScope | "internal";
 	readonly sql: string;
 	readonly args: readonly DbOwnerParameter[];
 }
 
-function resolveMemoryMutationScope(c: Context): MemoryMutationScope | Response {
+async function resolveMemoryMutationScope(c: Context): Promise<MemoryMutationScope | Response> {
+	if (c.get("organization")) {
+		const resolved = resolveScopedAgentId(c, undefined);
+		if (resolved.error) return c.json({ error: resolved.error, reason: resolved.error }, 403);
+		const read = await resolveMemoryReadScope(c);
+		if (read instanceof Response) return read;
+		const readScope: ReadScope = { ...read.readScope, reach: { kind: "own", agentId: resolved.agentId } };
+		const access = readScopeSql("m", readScope);
+		return { readScope, sql: access.sql, args: ownerParameters(access.args) };
+	}
 	const requestedAgentId = c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id");
 	const sessionKey = c.req.query("sessionKey") ?? c.req.query("session_key") ?? c.req.header("x-signet-session-key");
 	const claims = c.get("auth")?.claims ?? null;
 	const tokenScoped = shouldEnforceAuthScope(c) && claims !== null && claims.role !== "admin";
 	let agentId = tokenScoped ? parseOptionalString(claims.scope.agent) : undefined;
 	if (resolveAgentIdHint({ agentId: requestedAgentId, sessionKey })) {
-		const scopedAgent = resolveMemoryScopedAgentId(c, { agentId: requestedAgentId, sessionKey });
+		const scopedAgent = await resolveMemoryScopedAgentId(c, { agentId: requestedAgentId, sessionKey });
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		agentId = scopedAgent.agentId;
 	}
@@ -668,7 +741,11 @@ function resolveMemoryMutationScope(c: Context): MemoryMutationScope | Response 
 		parts.push(" AND m.project = ?");
 		args.push(project);
 	}
-	return { sql: parts.join(""), args };
+	return {
+		readScope: "internal",
+		sql: parts.join(""),
+		args,
+	};
 }
 
 async function memoriesOutsideMutationScope(
@@ -690,9 +767,11 @@ async function memoriesOutsideMutationScope(
 	return ids.filter((id) => !visible.has(id));
 }
 
-async function denyMemoryMutation(c: Context, memoryIds: readonly string[]): Promise<Response | undefined> {
-	const scope = resolveMemoryMutationScope(c);
-	if (scope instanceof Response) return scope;
+async function denyMemoryMutation(
+	c: Context,
+	scope: MemoryMutationScope,
+	memoryIds: readonly string[],
+): Promise<Response | undefined> {
 	const hidden = await memoriesOutsideMutationScope(scope, memoryIds);
 	if (hidden.length === 0) return undefined;
 	return c.json({ id: hidden[0], status: "not_found", error: "Not found" }, 404);
@@ -778,19 +857,20 @@ async function responseOperationSummary(
 	}
 }
 
-export function createMemoryCaptureAdmissionMiddleware(
-	admission: ConcurrencyAdmission,
-	maxInFlight = MEMORY_CAPTURE_MAX_IN_FLIGHT,
-): MiddlewareHandler {
+export function createMemoryCaptureAdmissionMiddleware(admission: ConcurrencyAdmission): MiddlewareHandler {
 	return async (c, next) => {
-		if (!admission.acquire()) {
+		const release = await admission.acquire(admissionKey(c), c.req.raw.signal);
+		if (typeof release !== "function" || c.req.raw.signal.aborted) {
+			if (typeof release === "function") release();
+			c.header("Retry-After", String(typeof release === "function" ? 1 : release.retryAfter));
 			logger.warn("memory", "Memory capture admission limit reached", {
-				maxInFlight,
+				maxInFlight: admission.maxInFlight,
 				inFlight: admission.inFlight(),
 			});
 			return c.json(
 				{
-					error: `Too many concurrent memory captures (max ${maxInFlight}); retry shortly`,
+					error: `Too many concurrent memory captures (max ${admission.maxInFlight}); retry shortly`,
+					reason: "admission",
 				},
 				503,
 			);
@@ -800,13 +880,27 @@ export function createMemoryCaptureAdmissionMiddleware(
 		try {
 			return await next();
 		} finally {
-			admission.release();
+			release();
 			complete({ inFlight: admission.inFlight() });
 		}
 	};
 }
 
 export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): void {
+	for (const path of ["/api/memory/*", "/api/memories/*", "/api/documents", "/api/documents/*", "/api/hook/remember"]) {
+		app.use(path, async (c, next) => {
+			if (
+				["POST", "PUT", "PATCH", "DELETE"].includes(c.req.method) &&
+				c.req.path !== "/api/memory/recall" &&
+				!c.get("author")
+			) {
+				c.header("WWW-Authenticate", "Bearer");
+				return c.json({ error: "A write requires an explicit author", reason: "missing_credential" }, 401);
+			}
+			await next();
+		});
+	}
+	app.use("*", readPointerMiddleware);
 	const aggregateRecallFn = deps.aggregateRecall ?? aggregateRecall;
 	const hybridRecallFn = deps.hybridRecall ?? hybridRecall;
 	const recallOwner = deps.recallOwner;
@@ -995,57 +1089,110 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 		return next();
 	});
+	app.get("/api/org/export", async (c) => {
+		const denied = await requirePermission("recall", authConfig)(c, () => Promise.resolve());
+		if (denied) return denied;
+		const principal = c.get("principal");
+		const all = c.req.query("all") === "1";
+		const author = all ? null : (c.req.query("author") ?? null);
+		if ((!all && !author) || (author && author.length > 128) || (all && c.req.query("author")))
+			return c.json({ error: "author is required" }, 400);
+		if (
+			!c.get("organization") ||
+			!principal ||
+			((all || principal.userId !== author) && (principal.role !== "admin" || !principal.permissions.has("admin"))) ||
+			(all && principal && (principal.boundAgentId !== null || principal.allowedProjects !== null))
+		)
+			return c.json({ error: "not permitted", reason: "not_owner" }, 403);
+		const resolved = await resolveRouteReadScope(c, { allowAllAgents: true, allReadable: true });
+		if (resolved instanceof Response) return resolved;
+		await auditOrgExport(principal, author ?? null, all);
+		c.header("Content-Type", "application/x-ndjson");
+		c.header("Cache-Control", "no-store");
+		const exportSignal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(120_000)]);
+		return stream(c, async (output) => {
+			try {
+				for (const table of ["memories", "session_transcripts", "memory_artifacts"] as const) {
+					let cursor = 0;
+					while (!exportSignal.aborted) {
+						const rows = await contentRead<ReadonlyArray<Record<string, unknown>>>(
+							{ op: "export", table, author, scope: resolved.scope, cursor, limit: 100 },
+							exportSignal,
+						);
+						for (const { exportCursor, exportContentBytes, ...row } of rows) {
+							if (typeof exportContentBytes !== "number") {
+								await output.write(
+									`${JSON.stringify({ kind: table, ...row, ...(typeof row.content === "string" ? { content: redactCredentials(row.content) } : {}) })}\n`,
+								);
+								continue;
+							}
+							if (typeof exportCursor !== "number") throw new Error("Invalid export cursor");
+							const parts: Uint8Array[] = [];
+							for (let offset = 0; offset < exportContentBytes; offset += 1024 * 1024) {
+								exportSignal.throwIfAborted();
+								const part = await contentRead<{ content: string } | null>(
+									{
+										op: "export_content",
+										table,
+										author,
+										scope: resolved.scope,
+										row: exportCursor,
+										offset,
+										length: Math.min(1024 * 1024, exportContentBytes - offset),
+										expectedBytes: exportContentBytes,
+										expectedUpdatedAt: typeof row.updatedAt === "string" ? row.updatedAt : null,
+									},
+									exportSignal,
+								);
+								if (!part) throw new Error("Export row changed during streaming");
+								parts.push(Buffer.from(part.content, "hex"));
+							}
+							const encoded = await encodeExportRecord({ kind: table, ...row }, parts, exportSignal);
+							for (let offset = 0; offset < encoded.length; offset += 65536)
+								await output.write(encoded.subarray(offset, offset + 65536));
+						}
+
+						if (rows.length === 0) break;
+						const next = rows.at(-1)?.exportCursor;
+						if (typeof next !== "number" || next <= cursor) throw new Error("Invalid export cursor");
+						cursor = next;
+					}
+				}
+			} catch (error) {
+				await output.write(
+					`${JSON.stringify({ kind: "error", error: "Export failed", reason: error instanceof Error && "code" in error ? error.code : "export_failed" })}\n`,
+				);
+			}
+		});
+	});
 	app.get("/api/memories", async (c) => {
 		try {
 			const limit = parseBoundedInt(c.req.query("limit"), 100, 1, MEMORY_LIST_MAX_LIMIT);
 			const offset = parseBoundedInt(c.req.query("offset"), 0, 0, Number.MAX_SAFE_INTEGER);
 			const type = parseOptionalString(c.req.query("type"));
-			const scope = await resolveMemoryReadScope(c, { allowAllAgents: true });
+			const scope = await resolveMemoryReadScope(c, { allowAllAgents: true, current: true });
 			if (scope instanceof Response) return scope;
-			const whereSql = `WHERE COALESCE(m.is_deleted, 0) = 0 AND m.superseded_by IS NULL${scope.sql}${type ? " AND m.type = ?" : ""}`;
-			const whereArgs = [...scope.args, ...(type ? [type] : [])];
-
-			const memories = await dbOwnerQuery<Array<{ content: string; project: string | null }>>(
-				{
-					sql: `SELECT m.id, m.content, m.created_at, m.who, m.importance, m.tags, m.source_type, m.pinned, m.type, m.agent_id, m.project
-					 FROM memories m
-					 ${whereSql}
-					 ORDER BY m.created_at DESC
-					 LIMIT ? OFFSET ?`,
-					params: [...whereArgs, limit, offset],
-					result: "all",
-				},
-				{ operation: "memory.list", lane: "read", deadlineMs: 5_000, estimatedWorkUnits: limit },
-			);
-			const stats = await dbOwnerQuery<{ total: number; critical: number; with_embeddings: number } | undefined>(
-				{
-					sql: `SELECT COUNT(*) AS total,
-					        COALESCE(SUM(CASE WHEN m.importance >= 0.9 THEN 1 ELSE 0 END), 0) AS critical,
-					        COALESCE(SUM(CASE WHEN
-					          EXISTS (SELECT 1 FROM embeddings e WHERE e.source_type = 'memory' AND e.source_id = m.id)
-					          OR (m.content_hash IS NOT NULL AND EXISTS (
-					            SELECT 1 FROM embeddings e
-					            JOIN memories owner ON owner.id = e.source_id
-					            WHERE e.source_type = 'memory'
-					              AND e.content_hash = m.content_hash
-					              AND COALESCE(NULLIF(owner.agent_id, ''), 'default') = COALESCE(NULLIF(m.agent_id, ''), 'default')
-					          ))
-					        THEN 1 ELSE 0 END), 0) AS with_embeddings
-					 FROM memories m
-					 ${whereSql}`,
-					params: whereArgs,
-					result: "get",
-				},
-				{ operation: "memory.list_stats", lane: "read", deadlineMs: 5_000 },
-			);
-
+			const filters = {
+				author: c.req.query("author"),
+				team: c.req.query("team"),
+				classification: c.req.query("classification"),
+			};
+			if (Object.values(filters).some((value) => value !== undefined && (!value.length || value.length > 200)))
+				return c.json({ error: "Invalid memory review filter", reason: "invalid_filter" }, 400);
+			const result = await contentRead<{
+				memories: Array<{ content: string }>;
+				stats: { total: number; critical: number; withEmbeddings: number };
+			}>({
+				op: "memory_list",
+				scope: scope.readScope,
+				limit,
+				offset,
+				type,
+				...filters,
+			});
 			return c.json({
-				memories: memories.map((row) => ({ ...row, content: redactCredentials(row.content) })),
-				stats: {
-					total: stats?.total ?? 0,
-					withEmbeddings: stats?.with_embeddings ?? 0,
-					critical: stats?.critical ?? 0,
-				},
+				...result,
+				memories: result.memories.map((row) => ({ ...row, content: redactCredentials(row.content) })),
 			});
 		} catch (e) {
 			const tooLarge = isOwnerResultTooLarge(e);
@@ -1064,16 +1211,16 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		try {
 			const raw = Number.parseInt(c.req.query("limit") || "6", 10);
 			const limit = Number.isNaN(raw) || raw < 1 ? 6 : Math.min(raw, 200);
-			const scope = await resolveMemoryReadScope(c);
+			const scope = await resolveMemoryReadScope(c, { current: true });
 			if (scope instanceof Response) return scope;
 			const rows = await dbOwnerQuery<Array<{ id: string; content: string }>>(
 				{
-					sql: `SELECT m.id, m.content, m.access_count, m.importance, m.type, m.tags, m.agent_id
+					sql: `SELECT m.id, m.content, m.author_user_id AS authorUserId, m.access_count, m.importance, m.type, m.tags, m.agent_id
 					 FROM memories m
 					 WHERE m.access_count > 0
 					   AND COALESCE(m.is_deleted, 0) = 0
-					   AND m.superseded_by IS NULL${scope.sql}
-					 ORDER BY m.access_count DESC, m.importance DESC
+					   ${scope.sql}
+					 ORDER BY m.access_count DESC, m.importance DESC,m.id
 					 LIMIT ?`,
 					params: [...scope.args, limit],
 					result: "all",
@@ -1094,7 +1241,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		try {
 			const minSessions = Math.max(1, Math.min(100, Number.parseInt(c.req.query("minSessions") || "3", 10) || 3));
 			const limit = Math.max(1, Math.min(500, Number.parseInt(c.req.query("limit") || "100", 10) || 100));
-			const scope = await resolveMemoryReadScope(c);
+			const scope = await resolveMemoryReadScope(c, { current: true });
 			if (scope instanceof Response) return scope;
 			const agentId = scope.agentId;
 			const slice = async <Row extends { content: string }>(
@@ -1110,45 +1257,45 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			};
 			const injectedNeverUsed = await slice<{ id: string; content: string; sessions: number }>(
 				"memory.curator_injected_never_used",
-				`SELECT m.id, m.content, COUNT(DISTINCT sm.session_key) AS sessions
+				`SELECT m.id, m.content, m.author_user_id AS authorUserId, COUNT(DISTINCT sm.session_key) AS sessions
 				 FROM session_memories sm
 				 JOIN memories m ON m.id = sm.memory_id
-				 WHERE sm.agent_id = ?
+				 WHERE ${scope.readScope.reach.kind === "all" ? "? IS NOT NULL" : "sm.agent_id = ?"}
 				   AND sm.was_injected = 1
 				   AND COALESCE(m.is_deleted, 0) = 0
-				   AND m.superseded_by IS NULL${scope.sql}
+				   ${scope.sql}
 				 GROUP BY m.id, m.content
 				 HAVING sessions >= ?
 				    AND SUM(CASE WHEN sm.agent_preference = 'USED' OR sm.agent_relevance_score > 0.5 THEN 1 ELSE 0 END) = 0
-				 ORDER BY sessions DESC
+				 ORDER BY sessions DESC,m.id
 				 LIMIT ?`,
 				[agentId, ...scope.args, minSessions, limit],
 			);
 			const contradicted = await slice<{ id: string; content: string; contradicted_count: number }>(
 				"memory.curator_contradicted",
-				`SELECT m.id, m.content, COUNT(*) AS contradicted_count
+				`SELECT m.id, m.content, m.author_user_id AS authorUserId, COUNT(*) AS contradicted_count
 				 FROM session_memories sm
 				 JOIN memories m ON m.id = sm.memory_id
-				 WHERE sm.agent_id = ?
+				 WHERE ${scope.readScope.reach.kind === "all" ? "? IS NOT NULL" : "sm.agent_id = ?"}
 				   AND COALESCE(m.is_deleted, 0) = 0
-				   AND m.superseded_by IS NULL${scope.sql}
+				   ${scope.sql}
 				   AND (sm.agent_preference = 'CONTRADICTED' OR sm.agent_relevance_score < 0)
 				 GROUP BY m.id, m.content
-				 ORDER BY contradicted_count DESC
+				 ORDER BY contradicted_count DESC,m.id
 				 LIMIT ?`,
 				[agentId, ...scope.args, limit],
 			);
 			const highUsed = await slice<{ id: string; content: string; used_count: number }>(
 				"memory.curator_high_used",
-				`SELECT m.id, m.content, COUNT(*) AS used_count
+				`SELECT m.id, m.content, m.author_user_id AS authorUserId, COUNT(*) AS used_count
 				 FROM session_memories sm
 				 JOIN memories m ON m.id = sm.memory_id
-				 WHERE sm.agent_id = ?
+				 WHERE ${scope.readScope.reach.kind === "all" ? "? IS NOT NULL" : "sm.agent_id = ?"}
 				   AND COALESCE(m.is_deleted, 0) = 0
-				   AND m.superseded_by IS NULL${scope.sql}
+				   ${scope.sql}
 				   AND (sm.agent_preference = 'USED' OR sm.agent_relevance_score > 0.5)
 				 GROUP BY m.id, m.content
-				 ORDER BY used_count DESC
+				 ORDER BY used_count DESC,m.id
 				 LIMIT ?`,
 				[agentId, ...scope.args, limit],
 			);
@@ -1165,9 +1312,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const tzOffsetMin = Number.isNaN(raw) ? 0 : Math.max(-840, Math.min(840, raw));
 			const scope = await resolveMemoryReadScope(c, { allowAllAgents: true });
 			if (scope instanceof Response) return scope;
-			const timeline = await getDbAccessor().withReadDbAsync(
-				async (db) => buildMemoryTimeline(db, { tzOffsetMin, scope }),
-				{ siteToken: "http/routes/memory-routes.ts:1168" },
+			const timeline = await contentRead<ReturnType<typeof buildMemoryTimeline>>(
+				{ op: "timeline", scope: scope.readScope, tzOffsetMin },
+				c.req.raw.signal,
 			);
 			return c.json(timeline);
 		} catch (e) {
@@ -1198,12 +1345,12 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					sql: `SELECT h.id, h.memory_id, h.event, h.old_content, h.new_content,
 						        h.reason, h.metadata, h.created_at, h.session_id,
 						        m.content AS current_content, m.type AS memory_type,
-						        m.importance
+						        m.importance,m.author_user_id AS authorUserId
 					 FROM memory_history h
 					 JOIN memories m ON m.id = h.memory_id
 					 WHERE h.event IN ('DEDUP', 'REVIEW_NEEDED', 'BLOCKED_DESTRUCTIVE')
 					   AND h.created_at > datetime('now', '-30 days')${scope.sql}
-					 ORDER BY h.created_at DESC
+					 ORDER BY h.created_at DESC,h.rowid DESC
 					 LIMIT 200`,
 					params: scope.args,
 					result: "all",
@@ -1220,9 +1367,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const query = (c.req.query("q") ?? "").trim();
 		const distinct = c.req.query("distinct");
 		const limitParam = c.req.query("limit");
-		const scope = await resolveMemoryReadScope(c, { allowAllAgents: true });
+		const scope = await resolveMemoryReadScope(c, { allowAllAgents: true, current: true });
 		if (scope instanceof Response) return scope;
-		const liveSql = ` AND COALESCE(m.is_deleted, 0) = 0 AND m.superseded_by IS NULL${scope.sql}`;
+		const liveSql = ` AND COALESCE(m.is_deleted, 0) = 0 ${scope.sql}`;
 		if (distinct === "who") {
 			try {
 				const rows = await dbOwnerQuery<{ who: string }[]>(
@@ -1266,25 +1413,29 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			let rows: Array<Record<string, unknown>> = [];
 			if (query) {
 				try {
+					const shards = await contentRead<string[]>({ op: "shards", base: "memories_fts", scope: scope.readScope });
+					const shardSql = shards
+						.map((table) => `SELECT rowid, bm25(${table}) AS score FROM ${table} WHERE ${table} MATCH ?`)
+						.join(" UNION ALL ");
 					rows = await search(
 						"memory.search_fts",
-						`SELECT m.id, m.content, m.created_at, m.who, m.importance, m.tags,
-						        m.type, m.pinned, m.agent_id, bm25(memories_fts) as score
-						 FROM memories_fts
-						 JOIN memories m ON memories_fts.rowid = m.rowid
-						 WHERE memories_fts MATCH ?${clause}${liveSql}
-						 ORDER BY score
+						`SELECT m.id, m.content, m.author_user_id AS authorUserId, m.created_at, m.who, m.importance, m.tags,
+						        m.type, m.pinned, m.agent_id, fts.score
+						 FROM (${shardSql}) fts
+						 JOIN memories m ON fts.rowid = m.rowid
+						 WHERE 1=1${clause}${liveSql}
+						 ORDER BY score, m.id
 						 LIMIT ?`,
-						[query, ...filterArgs, limit],
+						[...shards.map(() => query), ...filterArgs, limit],
 					);
 				} catch (error) {
 					if (!isFtsQuerySyntaxError(error)) throw error;
 					rows = await search(
 						"memory.search_like",
-						`SELECT m.id, m.content, m.created_at, m.who, m.importance, m.tags, m.type, m.pinned, m.agent_id
+						`SELECT m.id, m.content, m.author_user_id AS authorUserId, m.created_at, m.who, m.importance, m.tags, m.type, m.pinned, m.agent_id
 						 FROM memories m
 						 WHERE (m.content LIKE ? OR m.tags LIKE ?)${clause}${liveSql}
-						 ORDER BY m.created_at DESC
+						 ORDER BY m.created_at DESC,m.id
 						 LIMIT ?`,
 						[`%${query}%`, `%${query}%`, ...filterArgs, limit],
 					);
@@ -1292,14 +1443,14 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			} else {
 				rows = await search(
 					"memory.search_filters",
-					`SELECT m.id, m.content, m.created_at, m.who, m.importance, m.tags, m.type, m.pinned, m.agent_id,
+					`SELECT m.id, m.content, m.author_user_id AS authorUserId, m.created_at, m.who, m.importance, m.tags, m.type, m.pinned, m.agent_id,
 					        CASE WHEN m.pinned = 1 THEN 1.0
 					             ELSE m.importance * MAX(0.1, POWER(0.95,
 					               CAST(JulianDay('now') - JulianDay(m.created_at) AS INTEGER)))
 					        END AS score
 					 FROM memories m
 					 WHERE 1=1${clause}${liveSql}
-					 ORDER BY score DESC
+					 ORDER BY score DESC,m.id
 					 LIMIT ?`,
 					[...filterArgs, limit],
 				);
@@ -1319,11 +1470,14 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
 			if (isOwnerResultTooLarge(e)) return c.json({ results: [], error: RESULT_TOO_LARGE_ERROR }, 413);
 			logger.error("memory", "Error searching memories", e as Error);
-			return c.json({ results: [], error: "Search failed" }, 500);
+			return ftsRepairPendingResponse(e, c) ?? c.json({ results: [], error: "Search failed" }, 500);
 		}
 	});
 	app.post("/api/memory/codex-native-note", async (c) => {
-		const body = await c.req.json().catch(() => ({}));
+		const principal = c.get("principal");
+		if (c.get("organization") && (!principal || principal.role !== "admin" || !principal.permissions.has("admin")))
+			return c.json({ error: "Requires the admin role", reason: "permission", required: "admin" }, 403);
+		const body = await jsonBody(c)().catch((): Record<string, unknown> => ({}));
 		const content = typeof body.content === "string" ? body.content.trim() : "";
 		if (!content) return c.json({ error: "content is required" }, 400);
 		if (content.length > 8000) return c.json({ error: "content must be at most 8000 characters" }, 400);
@@ -1347,7 +1501,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ error: "Failed to save Codex native memory note" }, 500);
 		}
 	});
-	app.post("/api/memory/remember", async (c) => {
+	const rememberMemory = async (c: Context) => {
 		let body: {
 			content?: string;
 			who?: string;
@@ -1406,7 +1560,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		};
 
 		try {
-			body = await c.req.json();
+			body = await jsonBody(c)();
 		} catch {
 			return c.json({ error: "Invalid JSON body" }, 400);
 		}
@@ -1429,12 +1583,13 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 		const scope = body.scope ?? null;
 		const rowProvenance = parseRememberRowProvenance(body as Record<string, unknown>);
-		const scopedAgent = resolveMemoryScopedAgentId(c, {
+		const scopedAgent = await resolveMemoryScopedAgentId(c, {
 			agentId: body.agentId,
 			sessionKey: c.req.header("x-signet-session-key"),
 		});
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const agentId = scopedAgent.agentId;
+		c.header("x-signet-agent-id", agentId);
 		const auth = c.get("auth");
 		if (auth?.claims) {
 			const tokenProject = auth.claims.scope?.project;
@@ -1446,9 +1601,22 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				return c.json({ error: scopeDecision.reason ?? "scope violation" }, 403);
 			}
 		}
+		const resolvedWriteProject = resolveWriteProject(c, parseOptionalString(body.project));
+		if (resolvedWriteProject.error !== undefined) return c.json({ error: resolvedWriteProject.error }, 403);
+		const writeProject = resolvedWriteProject.project;
+		body = { ...body, project: writeProject.value ?? undefined };
 		const enforcedProject =
 			auth?.claims && auth.claims.role !== "admin" ? parseOptionalString(auth.claims.scope?.project) : undefined;
-		if (requestedSupersedes && !(await supersedesTargetVisible(requestedSupersedes, agentId, enforcedProject))) {
+		const mutationScope: MemoryMutationScope | Response = c.get("organization")
+			? await resolveMemoryMutationScope(c)
+			: { readScope: "internal", sql: "", args: [] };
+		if (mutationScope instanceof Response) return mutationScope;
+		const supersedeReadScope = mutationScope.readScope;
+		if (
+			requestedSupersedes &&
+			((await memoriesOutsideMutationScope(mutationScope, [requestedSupersedes])).length > 0 ||
+				!(await supersedesTargetVisible(requestedSupersedes, agentId, enforcedProject)))
+		) {
 			return c.json({ error: "supersedes target rejected: not_found" }, 400);
 		}
 
@@ -1461,7 +1629,15 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		await ensureAgentRegistered(agentId);
 		const visibility: RememberDedupeScope["visibility"] = body.visibility === "private" ? "private" : "global";
-		const dedupeScope: RememberDedupeScope = { agentId, visibility, project: body.project ?? null, scope };
+
+		const dedupeScope: RememberDedupeScope = {
+			agentId,
+			visibility,
+			project: body.project ?? null,
+			scope,
+			author: requireWriteAuthor(c.get("author")),
+			writeScope: { agentId, sessionKey: c.req.header("x-signet-session-key") ?? null, sourceId: body.sourceId },
+		};
 		const hasBodyTags = Object.hasOwn(body, "tags");
 		const bodyTags = hasBodyTags ? parseTagsMutation(body.tags) : undefined;
 		if (hasBodyTags && bodyTags === undefined) {
@@ -1528,17 +1704,15 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				return c.json({ error: "content produced no valid chunks" }, 400);
 			}
 
-			const baseIdempotencyMemory = await getDbAccessor().withReadDbAsync(
-				async (db) => getScopedIdempotencyMemoryId(db, rowProvenance.idempotencyKey, dedupeScope),
-				{ siteToken: "http/routes/memory-routes.ts:1531" },
+			const baseIdempotencyMemory = await runWriteTxAsync(getDbAccessor(), (db) =>
+				getScopedIdempotencyMemoryId(db, rowProvenance.idempotencyKey, dedupeScope),
 			);
 			if (baseIdempotencyMemory) {
 				return c.json({ error: "idempotencyKey already used for non-chunk content" }, 409);
 			}
 
-			const existingChunks = await getDbAccessor().withReadDbAsync(
-				async (db) => getScopedChunkIdempotencyRows(db, rowProvenance.idempotencyKey, dedupeScope),
-				{ siteToken: "http/routes/memory-routes.ts:1539" },
+			const existingChunks = await runWriteTxAsync(getDbAccessor(), (db) =>
+				getScopedChunkIdempotencyRows(db, rowProvenance.idempotencyKey, dedupeScope),
 			);
 			if (existingChunks.length > 0) {
 				const groupIds = new Set(existingChunks.map((row) => row.sourceId).filter((id): id is string => !!id));
@@ -1569,16 +1743,16 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					return c.json({ error: "chunked content contains duplicate chunks" }, 409);
 				}
 				contentHashes.add(plan.normalized.contentHash);
-				const byHash = await getDbAccessor().withReadDbAsync(
-					async (db) => getScopedContentHashMemoryId(db, plan.normalized.contentHash, dedupeScope),
-					{ siteToken: "http/routes/memory-routes.ts:1572" },
+				const byHash = await runWriteTxAsync(getDbAccessor(), (db) =>
+					getScopedContentHashMemoryId(db, plan.normalized.contentHash, dedupeScope),
 				);
 				if (byHash) {
 					return c.json({ error: "chunk content already exists for this agent and scope" }, 409);
 				}
 			}
 
-			const groupId = chunkGroupIdForIdempotencyKey(rowProvenance.idempotencyKey, dedupeScope) ?? crypto.randomUUID();
+			const groupId =
+				sourceId ?? chunkGroupIdForIdempotencyKey(rowProvenance.idempotencyKey, dedupeScope) ?? crypto.randomUUID();
 			const now = new Date().toISOString();
 			const plannedChunkIds = chunkPlans.map(() => crypto.randomUUID());
 			type ChunkInsertResult =
@@ -1621,13 +1795,15 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 						const plan = chunkPlans[chunkIndex];
 						const chunkId = plannedChunkIds[chunkIndex];
 						txIngestEnvelope(db, {
+							sessionKey: c.req.header("x-signet-session-key") ?? null,
+							author: c.get("author"),
 							id: chunkId,
 							content: plan.normalized.storageContent,
 							normalizedContent: plan.contentForInsert,
 							contentHash: plan.normalized.contentHash,
 							who,
 							why: pinned ? "explicit-critical" : "explicit",
-							project,
+							project: writeProject,
 							importance,
 							type: plan.memType,
 							tags: tags ?? null,
@@ -1681,7 +1857,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					const plan = chunkPlans[chunkIndex];
 					const chunkId = savedChunkIds[chunkIndex];
 					try {
-						const vec = await fetchEmbedding(plan.normalized.storageContent, fullCfg.embedding, "document", {
+						const vec = await fetchEmbeddingFn(plan.normalized.storageContent, fullCfg.embedding, "document", {
 							usage: { source: "memory-capture", agentId },
 							onFailure: recordRouteOperationFailure(c),
 						});
@@ -1703,9 +1879,19 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 									db.prepare(`DELETE FROM embeddings WHERE source_type = 'memory' AND source_id = ?`).run(chunkId);
 									db.prepare(`
 										INSERT INTO embeddings
-										  (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at)
-										VALUES (?, ?, ?, ?, 'memory', ?, ?, ?)
-									`).run(embId, embHash, blob, vec.length, chunkId, plan.normalized.storageContent, now);
+										  (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id, compartment_id)
+										VALUES (?, ?, ?, ?, 'memory', ?, ?, ?, ?, ?)
+									`).run(
+										embId,
+										embHash,
+										blob,
+										vec.length,
+										chunkId,
+										plan.normalized.storageContent,
+										now,
+										agentId,
+										evidenceCompartmentInTx(db, agentId, [{ kind: "memory", id: chunkId }]),
+									);
 									syncVecInsert(db, embId, vec);
 									db.prepare("UPDATE memories SET embedding_model = ? WHERE id = ?").run(
 										fullCfg.embedding.model,
@@ -1775,9 +1961,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const chunkedIdempotencyMemory =
 			rowProvenance.idempotencyKey === undefined
 				? []
-				: await getDbAccessor().withReadDbAsync(
-						async (db) => getScopedChunkIdempotencyRows(db, rowProvenance.idempotencyKey, dedupeScope),
-						{ siteToken: "http/routes/memory-routes.ts:1778" },
+				: await runWriteTxAsync(getDbAccessor(), (db) =>
+						getScopedChunkIdempotencyRows(db, rowProvenance.idempotencyKey, dedupeScope),
 					);
 		if (chunkedIdempotencyMemory.length > 0) {
 			return c.json({ error: "idempotencyKey already used for chunked content" }, 409);
@@ -1793,6 +1978,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					body.transcript &&
 					sourceId &&
 					writeSessionTranscriptRow(db, {
+						author: c.get("author"),
 						sessionKey: sourceId,
 						transcript: body.transcript,
 						harness: sourceType,
@@ -1812,17 +1998,19 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				}
 
 				const byIdempotencyKey = getScopedIdempotencyDedupeRow(db, rowProvenance.idempotencyKey, dedupeScope);
-				if (byIdempotencyKey) return { deduped: true as const, row: byIdempotencyKey };
+				if (byIdempotencyKey) return { deduped: true as const, replay: true, row: byIdempotencyKey };
 				const byHash = getScopedContentHashDedupeRow(db, contentHash, dedupeScope);
 				if (byHash) return { deduped: true as const, row: byHash };
 				txIngestEnvelope(db, {
+					sessionKey: c.req.header("x-signet-session-key") ?? null,
+					author: c.get("author"),
 					id,
 					content: normalizedContent.storageContent,
 					normalizedContent: normalizedContentForInsert,
 					contentHash,
 					who,
 					why: pinned ? "explicit-critical" : "explicit",
-					project,
+					project: writeProject,
 					importance,
 					type: memType,
 					tags: tags ?? null,
@@ -1866,7 +2054,13 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 						reason: body.reason ?? null,
 						changedBy: actor.changedBy,
 						changedAt: now,
-						ctx: { actorType: actor.actorType, sessionId: actor.sessionId, requestId: actor.requestId },
+						ctx: {
+							readScope: supersedeReadScope,
+							author: actor.author,
+							actorType: actor.actorType,
+							sessionId: actor.sessionId,
+							requestId: actor.requestId,
+						},
 					});
 					if (result.status !== "superseded" && result.status !== "already_superseded") {
 						const statusLabel =
@@ -1881,16 +2075,31 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 			if (result.deduped) {
 				c.header("x-signet-operation-skipped", "1");
-				await runWriteTxAsync(getDbAccessor(), (db) =>
-					txInsertMemoryTemporalEdges({
-						db,
-						memoryId: result.row.id,
-						agentId: result.row.agentId,
-						inputs: temporalInputs.inputs ?? [],
-						now,
-					}),
-				);
+				if (!("replay" in result))
+					await runWriteTxAsync(getDbAccessor(), (db) =>
+						txInsertMemoryTemporalEdges({
+							db,
+							memoryId: result.row.id,
+							agentId: result.row.agentId,
+							inputs: temporalInputs.inputs ?? [],
+							now,
+						}),
+					);
 				recordFirstUseTelemetry("remember");
+				if ("replay" in result) {
+					const stored =
+						dedupeScope.author.userId === null ? result.row : await readReplayedMemory(c, agentId, result.row.id);
+					if (!stored) return c.json({ id: result.row.id, deduped: true });
+					return c.json(
+						rememberReplayBody(result.row.id, stored, {
+							type: memType,
+							tags: tags ?? null,
+							pinned,
+							importance,
+							content: normalizedContent.storageContent,
+						}),
+					);
+				}
 				return c.json({
 					id: result.row.id,
 					type: result.row.type,
@@ -1903,47 +2112,13 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				});
 			}
 		} catch (e) {
-			const msg = e instanceof Error ? e.message : "";
-			if (msg.includes("UNIQUE constraint")) {
-				const existing = await getDbAccessor().withReadDbAsync(
-					async (db) => {
-						const byIdempotencyKey = getScopedIdempotencyDedupeRow(db, rowProvenance.idempotencyKey, dedupeScope);
-						if (byIdempotencyKey) return byIdempotencyKey;
-						return getScopedContentHashDedupeRow(db, contentHash, dedupeScope);
-					},
-					{ siteToken: "http/routes/memory-routes.ts:1908" },
-				);
-				if (existing) {
-					c.header("x-signet-operation-skipped", "1");
-					await runWriteTxAsync(getDbAccessor(), (db) =>
-						txInsertMemoryTemporalEdges({
-							db,
-							memoryId: existing.id,
-							agentId: existing.agentId,
-							inputs: temporalInputs.inputs ?? [],
-							now,
-						}),
-					);
-					recordFirstUseTelemetry("remember");
-					return c.json({
-						id: existing.id,
-						type: existing.type,
-						tags: existing.tags || "",
-						pinned: !!existing.pinned,
-						importance: existing.importance,
-						content: existing.content,
-						embedded: true,
-						deduped: true,
-					});
-				}
-				if (msg.includes("idempotency_key")) {
-					return c.json({ error: "idempotencyKey is already used by a memory outside this project" }, 409);
-				}
-			}
 			if (e instanceof Error && e.message === TRANSCRIPT_PROJECT_CONFLICT) {
 				return c.json({ error: "this session's transcript belongs to another project" }, 409);
 			}
 			logger.error("memory", "Failed to save memory", e as Error);
+			if (e instanceof Error && e.message === "supersedes target rejected: supersede_narrows_audience") {
+				return c.json({ error: e.message, status: "supersede_narrows_audience" }, 409);
+			}
 			if (e instanceof Error && e.message.startsWith("supersedes target rejected:")) {
 				return c.json({ error: e.message }, 400);
 			}
@@ -1953,7 +2128,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		try {
 			const baseCfg = loadMemoryConfig(AGENTS_DIR);
 			const cfg = await withActiveEmbeddingConfig(baseCfg);
-			const vec = await fetchEmbedding(normalizedContent.storageContent, cfg.embedding, "document", {
+			const vec = await fetchEmbeddingFn(normalizedContent.storageContent, cfg.embedding, "document", {
 				usage: { source: "memory-capture", agentId },
 				onFailure: recordRouteOperationFailure(c),
 			});
@@ -1975,9 +2150,19 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 						db.prepare(`DELETE FROM embeddings WHERE source_type = 'memory' AND source_id = ?`).run(id);
 						db.prepare(`
 							INSERT INTO embeddings
-							  (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at)
-							VALUES (?, ?, ?, ?, 'memory', ?, ?, ?)
-						`).run(embId, embHash, blob, vec.length, id, normalizedContent.storageContent, now);
+							  (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id, compartment_id)
+							VALUES (?, ?, ?, ?, 'memory', ?, ?, ?, ?, ?)
+						`).run(
+							embId,
+							embHash,
+							blob,
+							vec.length,
+							id,
+							normalizedContent.storageContent,
+							now,
+							agentId,
+							evidenceCompartmentInTx(db, agentId, [{ kind: "memory", id }]),
+						);
 						syncVecInsert(db, embId, vec);
 						db.prepare("UPDATE memories SET embedding_model = ? WHERE id = ?").run(cfg.embedding.model, id);
 						return true;
@@ -2000,13 +2185,20 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				try {
 					await runWriteTxAsync(getDbAccessor(), (db) => {
 						const stmt = db.prepare(
-							`INSERT OR IGNORE INTO memory_hints (id, memory_id, agent_id, hint, created_at)
-							 VALUES (?, ?, ?, ?, ?)`,
+							`INSERT OR IGNORE INTO memory_hints (id, memory_id, agent_id, hint, created_at, compartment_id)
+							 VALUES (?, ?, ?, ?, ?, ?)`,
 						);
 						for (const hint of allHints) {
 							const h = typeof hint === "string" ? hint.trim() : "";
 							if (h.length < 5 || h.length > 300) continue;
-							stmt.run(crypto.randomUUID(), id, agentId, h, now);
+							stmt.run(
+								crypto.randomUUID(),
+								id,
+								agentId,
+								h,
+								now,
+								evidenceCompartmentInTx(db, agentId, [{ kind: "memory", id }]),
+							);
 							hintsWritten++;
 						}
 					});
@@ -2043,35 +2235,10 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			structured_applied: false,
 			...(supersededStatus !== null ? { superseded: supersededStatus } : {}),
 		});
-	});
-	app.post("/api/memory/save", async (c) => {
-		const body = await c.req.json().catch(() => ({}));
-		const headers: Record<string, string> = { "Content-Type": "application/json" };
-		headers["x-signet-operation-forwarded"] = "1";
-		const authHdr = c.req.header("authorization");
-		if (authHdr) headers.authorization = authHdr;
-		const sessionKey = c.req.header("x-signet-session-key");
-		if (sessionKey) headers["x-signet-session-key"] = sessionKey;
-		return fetchInternal(`http://${INTERNAL_SELF_HOST}:${PORT}/api/memory/remember`, {
-			method: "POST",
-			headers,
-			body: JSON.stringify(body),
-		});
-	});
-	app.post("/api/hook/remember", async (c) => {
-		const body = await c.req.json().catch(() => ({}));
-		const headers: Record<string, string> = { "Content-Type": "application/json" };
-		headers["x-signet-operation-forwarded"] = "1";
-		const authHdr = c.req.header("authorization");
-		if (authHdr) headers.authorization = authHdr;
-		const sessionKey = c.req.header("x-signet-session-key");
-		if (sessionKey) headers["x-signet-session-key"] = sessionKey;
-		return fetchInternal(`http://${INTERNAL_SELF_HOST}:${PORT}/api/memory/remember`, {
-			method: "POST",
-			headers,
-			body: JSON.stringify(body),
-		});
-	});
+	};
+	app.post("/api/memory/remember", rememberMemory);
+	app.post("/api/memory/save", rememberMemory);
+	app.post("/api/hook/remember", rememberMemory);
 	app.get("/api/memory/search", async (c) => {
 		const q = (c.req.query("q") ?? "").trim();
 		if (!q) return c.json({ error: "query is required" }, 400);
@@ -2102,6 +2269,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			recordRecallAttempt(recallSurface);
 			const agentScope = { readPolicy: scope.readPolicy, policyGroup: scope.policyGroup };
 			const params = {
+				readScope: scope.readScope,
 				query: q,
 				limit,
 				type,
@@ -2147,7 +2315,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				c.header("x-signet-operation-degraded", "1");
 				c.header("x-signet-operation-cause", result.meta.degradation ?? "fts_index_incomplete");
 			}
-			return c.json(result);
+			return c.json(publicRecallResponse(result));
 		} catch (e) {
 			recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
 			logger.error("memory", "Search (recall alias) failed", e as Error);
@@ -2161,7 +2329,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					503,
 				);
 			}
-			return c.json({ error: "Recall failed", results: [] }, recallFailureStatus(e));
+			return ftsRepairPendingResponse(e, c) ?? c.json({ error: "Recall failed", results: [] }, recallFailureStatus(e));
 		}
 	});
 	app.get("/api/memory/:id", async (c) => {
@@ -2172,22 +2340,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const scope = await resolveMemoryReadScope(c);
 		if (scope instanceof Response) return scope;
-		const row = await dbOwnerQuery<Record<string, unknown> | undefined>(
-			{
-				sql: `SELECT m.id, m.content, m.type, m.importance, m.tags, m.pinned, m.who, m.agent_id,
-				        m.source_id, m.source_type, m.source_path, m.runtime_path,
-				        m.idempotency_key, m.project, NULL AS session_id, m.confidence,
-				        m.access_count, m.last_accessed, m.is_deleted, m.deleted_at,
-				        m.extraction_status, m.embedding_model, m.version,
-				        m.memory_kind, m.created_at, m.updated_at, m.updated_by
-				 FROM memories m
-				 WHERE m.id = ?
-				   AND (m.is_deleted = 0 OR m.is_deleted IS NULL)${scope.sql}`,
-				params: [memoryId, ...scope.args],
-				result: "get",
-			},
-			{ operation: "memory.get", lane: "read", deadlineMs: 5_000, estimatedWorkUnits: 1 },
-		);
+		const row = await readMemoryInScope(memoryId, scope);
 
 		if (!row) {
 			return c.json({ error: "not found" }, 404);
@@ -2225,7 +2378,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			{ operation: "memory.history_exists", lane: "read", deadlineMs: 2_000 },
 		);
 		if (!exists) {
-			return c.json({ error: "Not found", memoryId }, 404);
+			return c.json({ error: "Not found" }, 404);
 		}
 
 		const history = await dbOwnerQuery<
@@ -2247,10 +2400,10 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				sql: `SELECT id, event, old_content, new_content, changed_by, reason,
 					        metadata, created_at, actor_type, session_id, request_id
 					 FROM memory_history
-					 WHERE memory_id = ?
-					 ORDER BY created_at ASC
+					 WHERE memory_id = ? AND EXISTS(SELECT 1 FROM memories m WHERE m.id=memory_history.memory_id${scope.sql})
+					 ORDER BY created_at ASC,rowid
 					 LIMIT ?`,
-				params: [memoryId, limit],
+				params: [memoryId, ...scope.args, limit],
 				result: "all",
 			},
 			{ operation: "memory.history", lane: "read", deadlineMs: 5_000 },
@@ -2302,8 +2455,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			superseded_by: string | null;
 			superseded_at: string | null;
 			superseded_reason: string | null;
+			authorUserId: string | null;
 		};
-		const lineageColumns = `m.id, m.content, m.type, m.importance, m.version, m.created_at, m.updated_at,
+		const lineageColumns = `m.id, m.content, m.author_user_id AS authorUserId, m.type, m.importance, m.version, m.created_at, m.updated_at,
 		        m.superseded_by, m.superseded_at, m.superseded_reason`;
 		const lineageQuery = (operation: string, sql: string, id: string) =>
 			dbOwnerQuery<LineageRow | undefined>(
@@ -2326,36 +2480,34 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				 FROM memories m
 				 WHERE m.superseded_by = ?
 				   AND (m.is_deleted = 0 OR m.is_deleted IS NULL)${scope.sql}
-				 ORDER BY m.created_at ASC
+				 ORDER BY m.created_at ASC,m.id
 				 LIMIT 1`,
 				id,
 			);
 
 		const rows: LineageRow[] = [];
 		const head = await selectLineage(memoryId);
-		if (head) {
-			const seen = new Set<string>([head.id]);
-			const byId = new Map<string, LineageRow>([[head.id, head]]);
-			let current = head;
-			while (current.superseded_by && !seen.has(current.superseded_by) && byId.size < limit) {
-				seen.add(current.superseded_by);
-				const next = await selectLineage(current.superseded_by);
-				if (!next) break;
-				byId.set(next.id, next);
-				current = next;
-			}
-			let cursor = head;
-			while (byId.size < limit) {
-				const predecessor = await selectPredecessor(cursor.id);
-				if (!predecessor || seen.has(predecessor.id)) break;
-				seen.add(predecessor.id);
-				byId.set(predecessor.id, predecessor);
-				cursor = predecessor;
-			}
-			rows.push(
-				...[...byId.values()].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.version - b.version),
-			);
+		if (!head) return c.json({ error: "Not found" }, 404);
+
+		const seen = new Set<string>([head.id]);
+		const byId = new Map<string, LineageRow>([[head.id, head]]);
+		let current = head;
+		while (current.superseded_by && !seen.has(current.superseded_by) && byId.size < limit) {
+			seen.add(current.superseded_by);
+			const next = await selectLineage(current.superseded_by);
+			if (!next) break;
+			byId.set(next.id, next);
+			current = next;
 		}
+		let cursor = head;
+		while (byId.size < limit) {
+			const predecessor = await selectPredecessor(cursor.id);
+			if (!predecessor || seen.has(predecessor.id)) break;
+			seen.add(predecessor.id);
+			byId.set(predecessor.id, predecessor);
+			cursor = predecessor;
+		}
+		rows.push(...[...byId.values()].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.version - b.version));
 
 		return c.json({
 			memoryId,
@@ -2371,6 +2523,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				supersededBy: row.superseded_by,
 				supersededAt: row.superseded_at,
 				supersededReason: row.superseded_reason,
+				authorUserId: row.authorUserId,
 			})),
 		});
 	});
@@ -2380,7 +2533,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ error: "job id is required" }, 400);
 		}
 
-		const scope = resolveMemoryMutationScope(c);
+		const scope = await resolveMemoryMutationScope(c);
 		if (scope instanceof Response) return scope;
 		const ownerSql = scope.sql
 			? ` AND (j.memory_id IS NULL OR EXISTS (SELECT 1 FROM memories m WHERE m.id = j.memory_id${scope.sql}))
@@ -2489,7 +2642,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (cfg.pipelineV2.mutationsFrozen) {
 			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		}
-		const denied = await denyMemoryMutation(c, [memoryId]);
+		const mutationScope = await resolveMemoryMutationScope(c);
+		if (mutationScope instanceof Response) return mutationScope;
+		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
 		if (denied) return denied;
 
 		const now = new Date().toISOString();
@@ -2502,7 +2657,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				changedAt: now,
 				retentionWindowMs: SOFT_DELETE_RETENTION_MS,
 				ifVersion,
-				ctx: actor,
+				ctx: { ...actor, readScope: mutationScope.readScope },
 			}),
 		);
 
@@ -2552,7 +2707,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		return c.json({ error: "Unknown mutation result" }, 500);
 	});
 	app.patch("/api/memory/:id", async (c) => {
-		const payload = toRecord(await c.req.json().catch(() => null));
+		const payload = toRecord(await jsonBody(c)().catch(() => null));
 		if (!payload) {
 			return c.json({ error: "Invalid JSON body" }, 400);
 		}
@@ -2582,7 +2737,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (cfg.pipelineV2.mutationsFrozen) {
 			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		}
-		const denied = await denyMemoryMutation(c, [memoryId]);
+		const mutationScope = await resolveMemoryMutationScope(c);
+		if (mutationScope instanceof Response) return mutationScope;
+		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
 		if (denied) return denied;
 
 		let embeddingVector: number[] | null = null;
@@ -2607,7 +2764,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				embeddingModelOnContentChange: cfg.embedding.model,
 				embeddingVector,
 				embeddingConfig: cfg.embedding,
-				ctx: actor,
+				ctx: { ...actor, readScope: mutationScope.readScope },
 			}),
 		);
 
@@ -2727,7 +2884,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (cfg.pipelineV2.mutationsFrozen) {
 			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		}
-		const denied = await denyMemoryMutation(c, [memoryId]);
+		const mutationScope = await resolveMemoryMutationScope(c);
+		if (mutationScope instanceof Response) return mutationScope;
+		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
 		if (denied) return denied;
 
 		const now = new Date().toISOString();
@@ -2740,7 +2899,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				changedAt: now,
 				force,
 				ifVersion,
-				ctx: actor,
+				ctx: { ...actor, readScope: mutationScope.readScope },
 			}),
 		);
 
@@ -2805,7 +2964,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const cfg = await withActiveEmbeddingConfig(loadMemoryConfig(AGENTS_DIR));
 		if (cfg.pipelineV2.mutationsFrozen) return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
-		const denied = await denyMemoryMutation(c, [memoryId]);
+		const mutationScope = await resolveMemoryMutationScope(c);
+		if (mutationScope instanceof Response) return mutationScope;
+		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
 		if (denied) return denied;
 
 		const now = new Date().toISOString();
@@ -2819,7 +2980,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				changedBy: actor.changedBy,
 				changedAt: now,
 				force: true,
-				ctx: actor,
+				ctx: { ...actor, readScope: mutationScope.readScope },
 			}),
 		);
 
@@ -2836,7 +2997,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		return c.json({ id: txResult.memoryId, status: txResult.status, error: "Tombstone failed" }, 409);
 	});
 	app.post("/api/memories/:id/supersede", async (c) => {
-		const payload = toRecord(await c.req.json().catch(() => null));
+		const payload = toRecord(await jsonBody(c)().catch(() => null));
 		if (!payload) return c.json({ error: "Invalid JSON body" }, 400);
 		const memoryId = c.req.param("id")?.trim();
 		if (!memoryId) return c.json({ error: "memory id is required" }, 400);
@@ -2845,7 +3006,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const cfg = loadMemoryConfig(AGENTS_DIR);
 		if (cfg.pipelineV2.mutationsFrozen) return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
-		const denied = await denyMemoryMutation(c, [memoryId, supersededBy]);
+		const mutationScope = await resolveMemoryMutationScope(c);
+		if (mutationScope instanceof Response) return mutationScope;
+		const denied = await denyMemoryMutation(c, mutationScope, [memoryId, supersededBy]);
 		if (denied) return denied;
 
 		const now = new Date().toISOString();
@@ -2858,7 +3021,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				reason,
 				changedBy: actor.changedBy,
 				changedAt: now,
-				ctx: actor,
+				ctx: { ...actor, readScope: mutationScope.readScope },
 			}),
 		);
 
@@ -2884,10 +3047,20 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				409,
 			);
 		}
+		if (txResult.status === "supersede_narrows_audience") {
+			return c.json(
+				{
+					id: txResult.memoryId,
+					status: txResult.status,
+					error: "superseded_by must be readable by every reader of the memory",
+				},
+				409,
+			);
+		}
 		return c.json({ id: txResult.memoryId, status: txResult.status, error: "Supersede failed" }, 409);
 	});
 	app.post("/api/memory/feedback", async (c) => {
-		const payload = toRecord(await c.req.json().catch(() => null));
+		const payload = toRecord(await jsonBody(c)().catch(() => null));
 		if (!payload) {
 			return c.json({ error: "Invalid JSON body" }, 400);
 		}
@@ -2903,12 +3076,16 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ error: "Invalid feedback format — expected map of ID to number (-1 to 1)" }, 400);
 		}
 
-		const scopedAgent = resolveMemoryScopedAgentId(c, { agentId: parseOptionalString(payload.agentId), sessionKey });
+		const scopedAgent = await resolveMemoryScopedAgentId(c, {
+			agentId: parseOptionalString(payload.agentId),
+			sessionKey,
+		});
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const agentId = scopedAgent.agentId;
 		const cfg = loadMemoryConfig(AGENTS_DIR).pipelineV2.feedback;
 		try {
 			const result = recordPathFeedback(getDbAccessor(), {
+				author: requireWriteAuthor(c.get("author")),
 				sessionKey,
 				agentId,
 				ratings: parsed,
@@ -2937,7 +3114,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 	});
 	app.post("/api/memory/forget", async (c) => {
-		const payload = toRecord(await c.req.json().catch(() => null));
+		const payload = toRecord(await jsonBody(c)().catch(() => null));
 		if (!payload) {
 			return c.json({ error: "Invalid JSON body" }, 400);
 		}
@@ -2966,7 +3143,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				}
 				parsedIds.push(value.trim());
 			}
-			ids = parsedIds;
+			if (c.get("organization") && parsedIds.length > MAX_MUTATION_BATCH)
+				return c.json({ error: `ids exceeds maximum batch size (${MAX_MUTATION_BATCH})` }, 400);
+			ids = c.get("organization") ? [...new Set(parsedIds)] : parsedIds;
 		}
 
 		const request: ForgetCandidatesRequest = {
@@ -2978,7 +3157,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			since: parseOptionalString(payload.since) ?? "",
 			until: parseOptionalString(payload.until) ?? "",
 			scope: parseOptionalString(payload.scope) ?? null,
-			limit,
+			limit: c.get("organization") && ids.length ? ids.length : limit,
 		};
 
 		const hasQueryScope =
@@ -2999,19 +3178,33 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			);
 		}
 
-		const mutationScope = resolveMemoryMutationScope(c);
+		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const candidates =
-			ids.length > 0
-				? loadForgetCandidatesByIds(ids, limit, mutationScope)
-				: loadForgetCandidates(request, mutationScope);
+		const read = await resolveMemoryReadScope(c);
+		if (read instanceof Response) return read;
+		const candidates = await contentRead<Array<import("../../recall/scope/forget-read").ForgetCandidate>>(
+			{
+				op: "forget_candidates",
+				legacy: !c.get("organization"),
+				scope: read.readScope,
+				request,
+				ids: ids.length ? ids : undefined,
+				mutation: mutationScope,
+			},
+			c.req.raw.signal,
+		);
 		const candidateIds = candidates.map((candidate) => candidate.id);
+		const candidateSet = new Set(candidateIds);
+		const missingResults = c.get("organization")
+			? ids.filter((id) => !candidateSet.has(id)).map((id) => ({ id, status: "not_found" }))
+			: [];
 		const confirmToken = buildForgetConfirmToken(candidateIds);
 		const requiresConfirm = candidateIds.length > FORGET_CONFIRM_THRESHOLD;
 
 		if (mode === "preview") {
 			return c.json({
 				mode: "preview",
+				results: c.get("organization") && ids.length ? missingResults : undefined,
 				count: candidates.length,
 				requiresConfirm,
 				confirmToken,
@@ -3074,6 +3267,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			newVersion?: number;
 		}> = [];
 
+		results.push(...missingResults);
 		for (const memoryId of candidateIds) {
 			const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
 				txForgetMemory(db, {
@@ -3082,7 +3276,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					changedBy: actor.changedBy,
 					changedAt,
 					force: force ?? false,
-					ctx: actor,
+					ctx: { ...actor, readScope: mutationScope.readScope },
 				}),
 			);
 			results.push({
@@ -3095,13 +3289,13 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		return c.json({
 			mode: "execute",
-			requested: candidateIds.length,
+			requested: candidateIds.length + missingResults.length,
 			deleted: results.filter((result) => result.status === "deleted").length,
 			results,
 		});
 	});
 	app.post("/api/memory/modify", async (c) => {
-		const payload = toRecord(await c.req.json().catch(() => null));
+		const payload = toRecord(await jsonBody(c)().catch(() => null));
 		if (!payload) {
 			return c.json({ error: "Invalid JSON body" }, 400);
 		}
@@ -3125,7 +3319,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const defaultReason = parseOptionalString(payload.reason);
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
 		const changedAt = new Date().toISOString();
-		const mutationScope = resolveMemoryMutationScope(c);
+		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
 		const hidden = new Set(
 			await memoriesOutsideMutationScope(
@@ -3221,7 +3415,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					embeddingModelOnContentChange: cfg.embedding.model,
 					embeddingVector,
 					embeddingConfig: cfg.embedding,
-					ctx: actor,
+					ctx: { ...actor, readScope: mutationScope.readScope },
 				}),
 			);
 
@@ -3245,7 +3439,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 	app.post("/api/memory/recall", async (c) => {
 		let body: RecallParams;
 		try {
-			body = await c.req.json();
+			body = await jsonBody(c)();
 		} catch {
 			return c.json({ error: "Invalid JSON body" }, 400);
 		}
@@ -3289,7 +3483,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		try {
 			const sessionKeyRaw = body.sessionKey ?? c.req.header("x-signet-session-key");
 			const sessionKey = sessionKeyRaw ?? null;
-			const scopedAgent = resolveMemoryScopedAgentId(c, { agentId: body.agentId, sessionKey: sessionKeyRaw });
+			const scopedAgent = await resolveMemoryScopedAgentId(c, { agentId: body.agentId, sessionKey: sessionKeyRaw });
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 			const agentId = scopedAgent.agentId;
 			const recallSurface = normalizeRecallSurface(body.recallSurface, "explicit_api");
@@ -3302,6 +3496,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					}
 				}
 			}
+			const aggregateWrite = aggregateSaveRequested ? resolveWriteProject(c, parseOptionalString(body.project)) : null;
+			if (aggregateWrite?.error !== undefined) return c.json({ error: aggregateWrite.error }, 403);
 
 			recordRecallAttempt(recallSurface);
 			recallAttempted = true;
@@ -3310,6 +3506,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const params = {
 				...body,
 				query,
+				readScope: await resolveHookReadScope(c, agentId),
 				limit: recallLimit,
 				aggregate: body.aggregate,
 				aggregateBudget: aggregateBudget ?? undefined,
@@ -3329,6 +3526,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const result =
 				body.aggregate === true
 					? await aggregateRecallFn(params, cfg, {
+							author: c.get("author"),
+							writeProject: aggregateWrite?.project ?? null,
 							router: getInferenceRouterOrNullFn(),
 							embedFn: recallAttributedEmbedFn(fetchEmbeddingFn, agentId, recordRouteOperationFailure(c)),
 						})
@@ -3342,6 +3541,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				result,
 				typeof requestedMinScore === "number" ? requestedMinScore : undefined,
 			) as typeof result;
+			reportReadResult(c, agentId, returnedResult.results.length);
 			recordRecallQaTelemetry({
 				route: "POST /api/memory/recall",
 				agentId,
@@ -3362,7 +3562,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				c.header("x-signet-operation-cause", returnedResult.meta.degradation ?? "fts_index_incomplete");
 			}
 			recordFirstUseTelemetry("recall");
-			return c.json(returnedResult);
+			return c.json(publicRecallResponse(returnedResult));
 		} catch (e) {
 			const recallSurface = normalizeRecallSurface(body.recallSurface, "explicit_api");
 			if (recallAttempted) recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
@@ -3377,7 +3577,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					503,
 				);
 			}
-			return c.json({ error: "Recall failed", results: [] }, recallFailureStatus(e));
+			return ftsRepairPendingResponse(e, c) ?? c.json({ error: "Recall failed", results: [] }, recallFailureStatus(e));
 		}
 	});
 	app.get("/memory/similar", async (c) => {
@@ -3388,7 +3588,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const k = parseBoundedInt(c.req.query("k"), 10, 1, 50);
 		const type = c.req.query("type");
-		const scope = await resolveMemoryReadScope(c);
+		const scope = await resolveMemoryReadScope(c, { current: true });
 		if (scope instanceof Response) return scope;
 
 		try {
@@ -3398,7 +3598,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					 FROM embeddings e
 					 INNER JOIN memories m ON m.id = e.source_id
 					 WHERE e.source_type = 'memory' AND e.source_id = ?
-					   AND COALESCE(m.source_type, '') != 'aggregate-recall'${currentMemorySql("m")}${scope.sql}
+					   AND COALESCE(m.source_type, '') != 'aggregate-recall'${activeMemoryStateSql("m")}${scope.sql}
 					 LIMIT 1`,
 					params: [id, ...scope.args],
 					result: "get",
@@ -3414,19 +3614,16 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const queryVector = new Float32Array(
 				vectorBytes.buffer.slice(vectorBytes.byteOffset, vectorBytes.byteOffset + vectorBytes.byteLength),
 			);
-			const searchOptions = {
-				limit: Math.min((k + 1) * SIMILAR_CANDIDATE_FACTOR, SIMILAR_MAX_CANDIDATES),
-				type,
-				excludeAggregateRecall: true,
-				maxScanRows: DB_OWNER_MAX_WORK_UNITS,
-			};
-			const searchData =
-				recallOwner === undefined
-					? await getDbAccessor().withReadDbAsync((db) => vectorSearchWithMetadata(db, queryVector, searchOptions), {
-							siteToken: "http/routes/memory-routes.ts:3425",
-						})
-					: await vectorSearchThroughDbOwner(recallOwner, [...queryVector], searchOptions);
-
+			const searchOptions = { limit: k, type };
+			const searchData = await contentRead<{
+				results: Array<{ id: string; score: number }>;
+				completeness: string;
+				searchedWindow?: number;
+				method?: string;
+			}>(
+				{ op: "similar", scope: scope.readScope, vector: [...queryVector], excludeId: id, ...searchOptions },
+				c.req.raw.signal,
+			);
 			const candidates = searchData.results.filter((r) => r.id !== id);
 
 			if (candidates.length === 0) {
@@ -3445,13 +3642,14 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					type: string;
 					tags: string | null;
 					confidence: number;
+					authorUserId: string | null;
 					created_at: string;
 				}>
 			>(
 				{
-					sql: `SELECT m.id, m.content, m.type, m.tags, m.confidence, m.created_at
+					sql: `SELECT m.id, m.content, m.author_user_id AS authorUserId, m.type, m.tags, m.confidence, m.created_at
 					 FROM memories m
-					 WHERE m.id IN (${ids.map(() => "?").join(", ")})${currentMemorySql("m")}${scope.sql}`,
+					 WHERE m.id IN (${ids.map(() => "?").join(", ")})${activeMemoryStateSql("m")}${scope.sql}`,
 					params: [...ids, ...scope.args],
 					result: "all",
 				},
@@ -3471,6 +3669,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 						tags: parseTagsField(row.tags),
 						score: Math.round(r.score * 100) / 100,
 						confidence: row.confidence,
+						authorUserId: row.authorUserId,
 						created_at: row.created_at,
 					};
 				})
@@ -3508,51 +3707,12 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const scope = await resolveMemoryReadScope(c);
 		if (scope instanceof Response) return scope;
-		const liveSql = ` AND COALESCE(m.is_deleted, 0) = 0 AND m.superseded_by IS NULL${scope.sql}`;
 
 		try {
-			const { total, rows } = await getDbAccessor().withReadDbAsync(
-				async (db) => {
-					const totalRow = db
-						.prepare(`
-				SELECT COUNT(*) AS count
-				FROM embeddings e
-				INNER JOIN memories m ON m.id = e.source_id
-				WHERE e.source_type = 'memory'${liveSql}
-			`)
-						.get(...scope.args) as { count: number } | undefined;
-
-					const rowData = withVectors
-						? (db
-								.prepare(`
-					SELECT
-						m.id, m.content, m.who, m.importance, m.type, m.tags,
-						m.source_type, m.source_id, m.created_at,
-						e.vector, e.dimensions
-					FROM embeddings e
-					INNER JOIN memories m ON m.id = e.source_id
-					WHERE e.source_type = 'memory'${liveSql}
-					ORDER BY m.created_at DESC
-					LIMIT ? OFFSET ?
-				`)
-								.all(...scope.args, limit, offset) as EmbeddingRow[])
-						: (db
-								.prepare(`
-					SELECT
-						m.id, m.content, m.who, m.importance, m.type, m.tags,
-						m.source_type, m.source_id, m.created_at
-					FROM embeddings e
-					INNER JOIN memories m ON m.id = e.source_id
-					WHERE e.source_type = 'memory'${liveSql}
-					ORDER BY m.created_at DESC
-					LIMIT ? OFFSET ?
-				`)
-								.all(...scope.args, limit, offset) as EmbeddingRow[]);
-
-					return { total: totalRow?.count ?? 0, rows: rowData };
-				},
-				{ siteToken: "http/routes/memory-routes.ts:3514" },
-			);
+			const { total, rows } = await contentRead<{
+				total: number;
+				rows: Array<EmbeddingRow & { authorUserId: string | null; vector_hex?: string }>;
+			}>({ op: "embeddings", scope: scope.readScope, vectors: withVectors, limit, offset }, c.req.raw.signal);
 
 			const embeddings = rows.map((row) => ({
 				id: row.id,
@@ -3565,7 +3725,11 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				sourceType: row.source_type ?? "memory",
 				sourceId: row.source_id ?? row.id,
 				createdAt: row.created_at,
-				vector: withVectors && row.vector ? blobToVector(row.vector, row.dimensions ?? null) : undefined,
+				vector:
+					withVectors && row.vector_hex
+						? blobToVector(Buffer.from(row.vector_hex, "hex"), row.dimensions ?? null)
+						: undefined,
+				authorUserId: row.authorUserId,
 			}));
 
 			return c.json({
@@ -3589,6 +3753,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 	});
 	app.get("/api/embeddings/status", async (c) => {
+		if (c.get("organization")) {
+			return c.json({ status: "unavailable", reason: "scoped_embedding_diagnostics" });
+		}
 		const config = await withActiveEmbeddingConfig(loadMemoryConfig(AGENTS_DIR));
 		const status = await checkEmbeddingProvider(config.embedding);
 		const tracker = embeddingTrackerHandle?.getStats() ?? null;
@@ -3599,16 +3766,19 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					? { ...state, coverage: stagingCoverage(db, state.staging.dimensions, state.staging.fingerprint) }
 					: state;
 			},
-			{ siteToken: "http/routes/memory-routes.ts:3595" },
+			{ siteToken: "db:memory.embeddings.index-status.read" },
 		);
 		return c.json({ ...status, tracker, index });
 	});
 	app.get("/api/embeddings/health", async (c) => {
+		if (c.get("organization")) {
+			return c.json({ status: "unavailable", reason: "scoped_embedding_diagnostics" });
+		}
 		const cfg = loadMemoryConfig(AGENTS_DIR);
 		const providerStatus = await checkEmbeddingProvider(cfg.embedding);
 		const report = await getDbAccessor().withReadDbAsync(
 			async (db) => buildEmbeddingHealth(db, cfg.embedding, providerStatus),
-			{ siteToken: "http/routes/memory-routes.ts:3609" },
+			{ siteToken: "db:memory.embeddings.health.read" },
 		);
 		return c.json(report);
 	});
@@ -3663,124 +3833,54 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			until !== undefined ||
 			importanceMin !== undefined ||
 			importanceMax !== undefined;
-		const useCachedProjection = !hasFilters && limit === undefined && offset === 0;
+		const resolved = await resolveRouteReadScope(c, { memory: true });
+		if (resolved instanceof Response) return resolved;
 
-		if (!useCachedProjection) {
-			try {
-				const projection = await getDbAccessor().withReadDbAsync(
-					async (db) =>
-						computeProjectionForQuery(db, nComponents, {
-							limit,
-							offset,
-							filters: hasFilters
-								? {
-										query,
-										who: whoFilters,
-										types: typeFilters,
-										sourceTypes: sourceTypeFilters,
-										tags: tagFilters,
-										pinned,
-										since,
-										until,
-										importanceMin,
-										importanceMax,
-									}
-								: undefined,
-						}),
-					{ siteToken: "http/routes/memory-routes.ts:3670" },
-				);
+		try {
+			const projection = await projectVisibleMemories(
+				resolved.scope,
+				nComponents,
+				{
+					limit,
+					offset,
+					filters: hasFilters
+						? {
+								query,
+								who: whoFilters,
+								types: typeFilters,
+								sourceTypes: sourceTypeFilters,
+								tags: tagFilters,
+								pinned,
+								since,
+								until,
+								importanceMin,
+								importanceMax,
+							}
+						: undefined,
+				},
+				c.req.raw.signal,
+			);
 
-				return c.json({
-					status: "ready",
-					dimensions: nComponents,
-					count: projection.count,
-					total: projection.total,
-					limit: projection.limit,
-					offset: projection.offset,
-					hasMore: projection.hasMore,
-					nodes: redactProjectionNodes(projection.result.nodes),
-					edges: projection.result.edges,
-				});
-			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
-				return c.json({ status: "error", message }, 500);
-			}
-		}
-
-		const { cached, total } = await getDbAccessor().withReadDbAsync(
-			async (db) => {
-				const cachedResult = getCachedProjection(db, nComponents);
-				const countRow = db.prepare("SELECT COUNT(*) as count FROM embeddings WHERE source_type = 'memory'").get();
-				const count =
-					typeof countRow === "object" && countRow !== null && "count" in countRow && typeof countRow.count === "number"
-						? countRow.count
-						: 0;
-				return { cached: cachedResult, total: count };
-			},
-			{ siteToken: "http/routes/memory-routes.ts:3710" },
-		);
-
-		if (cached !== null && cached.embeddingCount === total) {
 			return c.json({
 				status: "ready",
 				dimensions: nComponents,
-				count: total,
-				total,
-				limit: total,
-				offset: 0,
-				hasMore: false,
-				nodes: redactProjectionNodes(cached.result.nodes),
-				edges: cached.result.edges,
-				cachedAt: cached.cachedAt,
+				count: projection.count,
+				total: projection.total,
+				limit: projection.limit,
+				offset: projection.offset,
+				hasMore: projection.hasMore,
+				nodes: redactProjectionNodes(projection.result.nodes),
+				edges: projection.result.edges,
 			});
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			return c.json({ status: "error", message }, 500);
 		}
-
-		const recentError = projectionErrors.get(nComponents);
-		if (recentError) {
-			if (Date.now() > recentError.expires) {
-				projectionErrors.delete(nComponents);
-			} else {
-				return c.json({ status: "error", message: recentError.message }, 500);
-			}
-		}
-
-		if (!projectionInFlight.has(nComponents)) {
-			projectionErrors.delete(nComponents);
-			const computation = (async () => {
-				try {
-					const result = await getDbAccessor().withReadDbAsync(async (db) => computeProjection(db, nComponents), {
-						siteToken: "http/routes/memory-routes.ts:3751",
-					});
-					const count = await getDbAccessor().withReadDbAsync(
-						async (db) => {
-							const row = db.prepare("SELECT COUNT(*) as count FROM embeddings WHERE source_type = 'memory'").get();
-							return typeof row === "object" && row !== null && "count" in row && typeof row.count === "number"
-								? row.count
-								: 0;
-						},
-						{ siteToken: "http/routes/memory-routes.ts:3754" },
-					);
-					await runWriteTxAsync(getDbAccessor(), (db) => cacheProjection(db, nComponents, result, count));
-				} catch (err) {
-					const msg = err instanceof Error ? err.message : String(err);
-					logger.error("projection", "UMAP computation failed", err instanceof Error ? err : new Error(msg));
-					projectionErrors.set(nComponents, {
-						message: msg,
-						expires: Date.now() + PROJECTION_ERROR_TTL_MS,
-					});
-				} finally {
-					projectionInFlight.delete(nComponents);
-				}
-			})();
-			projectionInFlight.set(nComponents, computation);
-		}
-
-		return c.json({ status: "computing", dimensions: nComponents }, 202);
 	});
 	app.post("/api/documents", async (c) => {
 		let body: Record<string, unknown>;
 		try {
-			body = (await c.req.json()) as Record<string, unknown>;
+			body = (await jsonBody(c)()) as Record<string, unknown>;
 		} catch {
 			return c.json({ error: "Invalid JSON body" }, 400);
 		}
@@ -3804,7 +3904,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					? ((body.url as string | undefined) ?? null)
 					: null;
 
-		const scopedAgent = resolveMemoryScopedAgentId(c, {
+		const scopedAgent = await resolveMemoryScopedAgentId(c, {
 			agentId:
 				parseOptionalString(body.agentId) ??
 				parseOptionalString(body.agent_id) ??
@@ -3815,13 +3915,15 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		});
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const metadataRecord = toRecord(body.metadata);
-		const scopedProject = resolveScopedProject(
+		const scopedProject = resolveWriteProject(
 			c,
 			parseOptionalString(body.project) ?? parseOptionalString(metadataRecord?.project),
 		);
-		if (scopedProject.error) return c.json({ error: scopedProject.error }, 403);
+		if (scopedProject.error !== undefined) return c.json({ error: scopedProject.error }, 403);
+		const documentProject = scopedProject.project.value;
 		await ensureAgentRegistered(scopedAgent.agentId);
 		const metadataJson = documentMetadataJson(body.metadata);
+		const author = requireWriteAuthor(c.get("author"));
 
 		const accessor = getDbAccessor();
 
@@ -3829,20 +3931,40 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const id = crypto.randomUUID();
 			const now = new Date().toISOString();
 
+			const resolved = await resolveRouteReadScope(c, { project: documentProject ?? undefined });
+			if (resolved instanceof Response) return resolved;
+			const documentAccess = readScopeSql("d", resolved.scope, {
+				visibility: null,
+				memory: null,
+				session: null,
+				source: "id",
+			});
+			const compartment = await contentRead<{ exists: boolean; id: number | null; key: string }>(
+				{
+					op: "dedupe_compartment",
+					writeScope: {
+						agentId: scopedAgent.agentId,
+						sessionKey: c.req.header("x-signet-session-key") ?? null,
+						sourceId: parseOptionalString(body.connector_id) ?? id,
+					},
+				},
+				c.req.raw.signal,
+			);
 			const result = await runWriteTxAsync(accessor, (db) => {
 				if (sourceUrl) {
 					const candidates = prepareTypedStatement<{ id: string; status: string } & DocumentScopeRow>(
 						db,
-						`SELECT id, status, agent_id, project FROM documents
-							 WHERE source_url = ?
-							   AND status NOT IN ('failed', 'deleted')`,
-					).all(sourceUrl);
-					const existing = candidates.find((candidate) =>
-						documentScopeMatches(candidate, {
-							agentId: scopedAgent.agentId,
-							project: scopedProject.project ?? null,
-						}),
+						`SELECT id, status, agent_id, project FROM documents d
+ WHERE source_url = ? AND status NOT IN ('failed', 'deleted') AND d.agent_id=? AND d.project IS ? AND d.compartment_id IS ? AND ?${documentAccess.sql} ORDER BY d.id LIMIT 1`,
+					).all(
+						sourceUrl,
+						scopedAgent.agentId,
+						documentProject,
+						compartment.id,
+						compartment.exists ? 1 : 0,
+						...documentAccess.args,
 					);
+					const existing = candidates[0];
 					if (existing) {
 						return { deduplicated: true as const, existing };
 					}
@@ -3852,8 +3974,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					`INSERT INTO documents
 					 (id, source_url, source_type, content_type, title,
 					  raw_content, status, connector_id, chunk_count,
-					  memory_count, metadata_json, agent_id, project, created_at, updated_at)
-					 VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, 0, ?, ?, ?, ?, ?)`,
+					  memory_count, metadata_json, agent_id, project, created_at, updated_at, author_user_id, compartment_id)
+					 VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)`,
 				).run(
 					id,
 					sourceUrl,
@@ -3864,11 +3986,18 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					(body.connector_id as string | undefined) ?? null,
 					metadataJson,
 					scopedAgent.agentId,
-					scopedProject.project ?? null,
+					documentProject,
 					now,
 					now,
+					author.userId,
+					compartmentForWrite(db, {
+						agentId: scopedAgent.agentId,
+						sessionKey: c.req.header("x-signet-session-key") ?? null,
+						sourceId: parseOptionalString(body.connector_id) ?? id,
+					}),
 				);
 
+				auditAuthoredWriteInTx(db, author, "document.created", "document", id, scopedAgent.agentId);
 				return { deduplicated: false as const };
 			});
 
@@ -3888,85 +4017,67 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 	});
 	app.get("/api/documents", async (c) => {
-		if (shouldEnforceAuthScope(c)) {
-			return c.json({ error: "documents list requires unscoped credentials" }, 403);
-		}
-		const status = c.req.query("status");
-		const limit = Math.min(Math.max(1, Number.parseInt(c.req.query("limit") ?? "50", 10) || 50), 500);
-		const offset = Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0);
-
-		try {
-			const countSql = status
-				? "SELECT COUNT(*) AS cnt FROM documents WHERE status = ?"
-				: "SELECT COUNT(*) AS cnt FROM documents";
-			const listSql = status
-				? "SELECT * FROM documents WHERE status = ? ORDER BY created_at DESC LIMIT ? OFFSET ?"
-				: "SELECT * FROM documents ORDER BY created_at DESC LIMIT ? OFFSET ?";
-			const [countRow, documents] = await Promise.all([
-				dbOwnerQuery<{ cnt: number } | undefined>(
-					{ sql: countSql, params: status ? [status] : [], result: "get" },
-					{ operation: "documents.count", lane: "read", deadlineMs: 3_000 },
-				),
-				dbOwnerQuery<unknown[]>(
-					{ sql: listSql, params: status ? [status, limit, offset] : [limit, offset], result: "all" },
-					{ operation: "documents.list", lane: "read", deadlineMs: 5_000 },
-				),
-			]);
-			const result = { documents, total: countRow?.cnt ?? 0 };
-
-			return c.json({ ...result, limit, offset });
-		} catch (e) {
-			logger.error("documents", "Failed to list documents", e as Error);
-			return c.json({ error: "Failed to list documents" }, 500);
-		}
+		const localGlobal = !c.get("organization") && !shouldEnforceAuthScope(c);
+		const resolved = await resolveRouteReadScope(c, { localGlobal, allowAllAgents: true });
+		if (resolved instanceof Response) return resolved;
+		const limit = parseBoundedInt(c.req.query("limit"), 50, 1, 500);
+		const offset = parseBoundedInt(c.req.query("offset"), 0, 0, Number.MAX_SAFE_INTEGER);
+		const result = await contentRead<{ documents: unknown[]; total: number }>(
+			{
+				op: "documents",
+				localGlobal,
+				mode: "list",
+				scope: resolved.scope,
+				status: c.req.query("status"),
+				limit,
+				offset,
+			},
+			c.req.raw.signal,
+		);
+		return c.json({ ...result, limit, offset });
 	});
 	app.get("/api/documents/:id", async (c) => {
-		if (shouldEnforceAuthScope(c)) {
-			return c.json({ error: "document access requires unscoped credentials" }, 403);
-		}
-		const id = c.req.param("id");
-		try {
-			const doc = await dbOwnerQuery<Record<string, unknown> | undefined>(
-				{ sql: "SELECT * FROM documents WHERE id = ?", params: [id], result: "get" },
-				{ operation: "documents.get", lane: "read", deadlineMs: 3_000 },
-			);
-			if (!doc) return c.json({ error: "Document not found" }, 404);
-			return c.json(doc);
-		} catch (e) {
-			logger.error("documents", "Failed to get document", e as Error);
-			return c.json({ error: "Failed to get document" }, 500);
-		}
+		const localGlobal = !c.get("organization") && !shouldEnforceAuthScope(c);
+		const resolved = await resolveRouteReadScope(c, { localGlobal, allowAllAgents: true });
+		if (resolved instanceof Response) return resolved;
+		const row = await contentRead<Record<string, unknown> | null>(
+			{
+				op: "documents",
+				localGlobal,
+				mode: "detail",
+				scope: resolved.scope,
+				id: c.req.param("id"),
+				limit: 1,
+				offset: 0,
+			},
+			c.req.raw.signal,
+		);
+		return row ? c.json(row) : c.json({ error: "Document not found" }, 404);
 	});
 	app.get("/api/documents/:id/chunks", async (c) => {
-		const id = c.req.param("id");
-		try {
-			const scope = await resolveMemoryReadScope(c);
-			if (scope instanceof Response) return scope;
-			const enforce = shouldEnforceAuthScope(c);
-			const documentScopeSql = enforce ? ` AND d.agent_id = ?${scope.project ? " AND d.project = ?" : ""}` : "";
-			const documentScopeArgs = enforce ? [scope.agentId, ...(scope.project ? [scope.project] : [])] : [];
-			const chunks = await dbOwnerQuery<Array<{ content: string }>>(
-				{
-					sql: `SELECT m.id, m.content, m.type, m.created_at,
-					        dm.chunk_index
-					 FROM document_memories dm
-					 JOIN documents d ON d.id = dm.document_id
-					 JOIN memories m ON m.id = dm.memory_id
-					 WHERE dm.document_id = ? AND d.status != 'deleted' AND m.is_deleted = 0${documentScopeSql}${scope.sql}
-					 ORDER BY dm.chunk_index ASC`,
-					params: [id, ...documentScopeArgs, ...scope.args],
-					result: "all",
-				},
-				{ operation: "documents.list_chunks", lane: "read", deadlineMs: 5_000 },
-			);
-			return c.json({
-				chunks: chunks.map((chunk) => ({ ...chunk, content: redactCredentials(chunk.content) })),
-				count: chunks.length,
-			});
-		} catch (e) {
-			logger.error("documents", "Failed to list chunks", e as Error);
-			return c.json({ error: "Failed to list chunks" }, 500);
-		}
+		const localGlobal = !c.get("organization") && !shouldEnforceAuthScope(c);
+		const resolved = await resolveRouteReadScope(c, { localGlobal, allowAllAgents: true });
+		if (resolved instanceof Response) return resolved;
+		const memory = await resolveMemoryReadScope(c);
+		if (memory instanceof Response) return memory;
+		const rows = await contentRead<Array<{ content: string }> | null>(
+			{
+				op: "documents",
+				localGlobal,
+				mode: "chunks",
+				memoryScope: memory.readScope,
+				scope: resolved.scope,
+				id: c.req.param("id"),
+				limit: 1000,
+				offset: 0,
+			},
+			c.req.raw.signal,
+		);
+		if (!rows) return c.json({ error: "Document not found" }, 404);
+		return c.json({
+			chunks: rows.map((row) => ({ ...row, content: redactCredentials(row.content) })),
+			count: rows.length,
+		});
 	});
 	app.delete("/api/documents/:id", async (c) => {
 		const id = c.req.param("id");
@@ -3986,7 +4097,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const now = new Date().toISOString();
 			const actor = resolveMutationActor(c, "document-api");
 
-			const delScopedAgent = resolveMemoryScopedAgentId(c, {
+			const delScopedAgent = await resolveMemoryScopedAgentId(c, {
 				agentId: c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id"),
 				sessionKey: c.req.header("x-signet-session-key"),
 			});

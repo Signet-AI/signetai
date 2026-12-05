@@ -12,6 +12,19 @@ The [Memory](/memory/) API is the primary interface for reading and writing agen
 memory. All write operations respect the `mutationsFrozen` kill switch — if
 enabled, writes return `503`. For a typed client wrapper, see the [Sdk](/sdk/).
 
+In organization mode, a memory mutation requires both write access to its agent
+and read access to its classification audience. This applies to content and
+metadata edits, pinning, deletion, recovery, supersession, and batch requests.
+Unreadable IDs behave like missing IDs, before version or immutability checks;
+admin and compliance permissions do not bypass the audience. History and lineage
+reads use that same audience. Allowed edits preserve the original author and
+classification.
+
+For batch forget requests with explicit `ids`, unreadable or missing IDs appear
+in `results` with `status: "not_found"`. Preview counts and candidates include
+only readable memories. Execute reports each requested ID without exposing any
+hidden memory's version or deletion state.
+
 ### GET /api/memories
 
 List memories with basic stats. Simple pagination and a type filter only; for
@@ -197,7 +210,9 @@ that the planned event occurred.
 `superseded_by` = the new id in the same transaction (atomic lineage, no
 orphans). The new row becomes the head of a drillable chain; `reason` is
 recorded on the superseded row. A missing or cross-scope supersedes target
-fails the whole write. Chain history is readable from any row via
+fails the whole write. In organization mode, a new memory that some reader of
+the target cannot read fails with HTTP 409 `supersede_narrows_audience` (see
+[Supersede audiences](/api/#supersede-audiences)). Chain history is readable from any row via
 `GET /api/memory/:id/lineage`, which walks `superseded_by` links newest-first.
 
 Row-level provenance fields are optional: `sourcePath`/`source_path` stores the
@@ -205,7 +220,22 @@ original source path, `runtimePath`/`runtime_path` stores the runtime-relative
 path, and `idempotencyKey`/`idempotency_key` stores a stable import key. When an
 `idempotencyKey` is supplied, remember checks it before content-hash dedupe;
 retries with the same key return the existing row instead of inserting a
-duplicate within the same `agentId`, `visibility`, and `scope` tuple. Importers
+duplicate within the same `agentId`, `visibility`, and `scope` tuple. A retry
+with the same key is a replay: it changes nothing, and the response carries the
+stored memory's `type`, `tags`, `pinned`, `importance`, and `content`, exactly as
+a fresh read returns them to the caller, never the retry's own values. If the
+retry's body differs from the stored memory in any of those fields, the response
+still returns HTTP 200 with `deduped: true` and adds `replayMismatch: true`; a
+client retrying after a crash can compare and choose a new key if it meant a new
+memory. Temporal fields (`validFrom`, `validUntil`, `observedAt`, `occurredAt`,
+`sourceCreatedAt`), `supersedes`, and `transcript` on a replay are not applied.
+In organization mode an idempotency key belongs to its author, and another
+user's key never matches. If the author can no longer read the memory, for
+example after it was classified, the replay returns only `id` and
+`deduped: true`. Source and content
+dedupe match only memories inside the caller's agent, compartment, and
+classification audience; content outside them is never returned, and the write
+is stored as a new memory. Importers
 may also supply the snake_case names inside a `metadata` object for
 compatibility.
 
@@ -257,7 +287,8 @@ If an identical memory (by `sourceId`, `idempotencyKey`, or content hash) alread
 exists in the relevant scope, `deduped: true` is returned with the existing
 record — no duplicate is created. A deduplicated request stores neither its
 `structured` payload nor its hints, and that response omits `structured`,
-`structured_applied`, and `entities_linked`.
+`structured_applied`, and `entities_linked`. An `idempotencyKey` replay
+whose body differs from the stored memory also returns `replayMismatch: true`.
 
 ### POST /api/memory/save
 

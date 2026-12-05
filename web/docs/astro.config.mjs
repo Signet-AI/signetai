@@ -68,6 +68,7 @@ export default defineConfig({
 					collapsed: true,
 					items: [
 						{ label: "Dashboard", slug: "dashboard" },
+						{ label: "Desktop workspaces", slug: "desktop-workspaces" },
 						{ label: "Memory and recall", slug: "memory" },
 						{ label: "Speed up recall", slug: "recall-acceleration" },
 						{ label: "Sources", slug: "sources" },
@@ -115,6 +116,9 @@ export default defineConfig({
 							],
 						},
 						{ label: "Teams", slug: "teams" },
+						{ label: "Organization", slug: "organization" },
+						{ label: "Organization dashboard", slug: "organization-dashboard" },
+						{ label: "Classifications", slug: "classifications" },
 						{ label: "Authentication", slug: "auth" },
 						{ label: "Self-hosting", slug: "self-hosting" },
 						{ label: "Remote connectors", slug: "remote-connectors" },
