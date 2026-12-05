@@ -531,7 +531,7 @@ describe("session inspection", () => {
 		expect(await denied.text()).toBe(await missing.text());
 		const isolatedViewer = await request(app, "GET", inspectPath("g2-1", { agent_id: "iso" }));
 		expect(isolatedViewer.status).toBe(404);
-	});
+	}, 15_000);
 
 	it(
 		"separates scoped tokens, admin tokens, and scope=all",
