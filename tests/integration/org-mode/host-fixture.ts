@@ -157,6 +157,7 @@ export class HostFixture {
 				host.env.XDG_RUNTIME_DIR = runtime;
 				await writeFile(join(host.root, "host-fixture.json"), JSON.stringify({ origin: external.url.origin }));
 				host.env.GIT_CONFIG_NOSYSTEM = "1";
+				host.env.SIGNET_CODEX_DISABLE_NATIVE_PLUGIN = "1";
 				const bin = join(host.root, "bin");
 				const packageDir = join(host.root, "release");
 				await mkdir(bin);
