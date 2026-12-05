@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFileHidden } from "../child-process";
 
 class PlatformHelperError extends Error {
 	constructor(
@@ -14,7 +14,7 @@ class PlatformHelperError extends Error {
 }
 export function boundedHelper(command: string, args: readonly string[], input?: unknown): Promise<string> {
 	return new Promise((resolve, reject) => {
-		const child = execFile(
+		const child = execFileHidden(
 			command,
 			[...args],
 			{

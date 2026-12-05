@@ -1,6 +1,6 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { attempt } from "../attempt";
+import { type ChildProcessWithoutNullStreams, spawnHidden } from "../child-process";
 
 export class UnsafeAclError extends Error {}
 const cache = new Map<string, string>();
@@ -37,7 +37,7 @@ class AclWorker {
 	private closed = false;
 	private idle?: ReturnType<typeof setTimeout>;
 	constructor() {
-		this.child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+		this.child = spawnHidden("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
 			windowsHide: true,
 			stdio: ["pipe", "pipe", "pipe"],
 		});
