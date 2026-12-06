@@ -45,7 +45,7 @@ signet workspace status
 
 The default is `~/.agents`. `SIGNET_PATH`, then `SIGNET_WORKSPACE`, override the
 persisted workspace selection. Check for those overrides before changing it.
-See [Workspace resolution](/cli/environment/#workspace-resolution).
+See [Workspace selection](/configuration/workspace-identity/#workspace-selection).
 
 To select another local directory, stop the daemon before copying workspace
 state:
