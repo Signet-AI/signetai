@@ -62,8 +62,9 @@ pushing so package visibility regressions do not look green while users see
 ## Upgrade flow
 
 ```bash
-# optional backup
-# docker run --rm -v signet_signet_data:/data -v "$PWD":/backup alpine tar czf /backup/signet-backup.tgz /data
+# optional backup (stop the daemon first; the archive holds the database and auth secret)
+# docker compose stop signet
+# docker run --rm -v signet_signet_data:/data -v "$PWD":/backup alpine sh -c 'umask 077 && tar czf /backup/signet-backup.tgz -C /data . && chmod 600 /backup/signet-backup.tgz'
 
 # pull new image and restart
 docker compose pull

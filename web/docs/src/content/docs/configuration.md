@@ -19,6 +19,8 @@ Name the file `agent.yaml`.
 
 Each time the daemon starts, it upgrades `agent.yaml` (or `AGENT.yaml`) in place before loading it. Each migration runs only when the file's top-level `configVersion` is below that migration's version. The current version is `9`. `config.yaml` is never migrated. A migration that fails is logged, and startup continues.
 
+A file that already has `configVersion: 0` or `configVersion: 1` is an exception. The first migration adds `configVersion: 2` above the old line instead of replacing it. Later migrations skip the file, the config loader rejects the duplicate key, and the daemon does not start. Back up the file, delete the old `configVersion` line, and start the daemon again ([#2387](https://github.com/Signet-AI/signetai/issues/2387)).
+
 The migrations:
 
 - move `embedding.baseUrl` to `embedding.base_url`
@@ -83,7 +85,7 @@ Change `memory.pipelineV2.paused` with `signet daemon pause` and `signet daemon 
 | `hooks` | Context that harness hooks inject | [Hooks and context injection](/configuration/hooks/) |
 | `auth` | Authentication mode, tokens, login, and rate limits | [Authentication](/auth/) |
 | `network.mode` | `localhost` or `tailscale` bind mode | [Daemon](/daemon/#network-binding) |
-| `daemon.url` | The daemon that the CLI and connectors talk to | [Remote connectors](/remote-connectors/) |
+| `daemon.url` | The daemon that the CLI talks to. Connectors do not read it; they use `SIGNET_DAEMON_URL` or the installer's `--url` | [Remote connectors](/remote-connectors/) |
 | `harnesses` | Harnesses whose managed configuration Signet syncs | [Harnesses](/harnesses/) |
 | `agents.roster` | Named agents and their memory read policies | [Memory and recall](/memory/#who-can-see-what) |
 | `git` | Workspace auto-commit and sync | [Operations API](/api/operations/) |

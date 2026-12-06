@@ -175,7 +175,7 @@ These settings apply to the next recall without a restart. Check a few represent
 
 ### Git
 
-`signet setup` writes a `.gitignore` when the workspace has none. It ignores everything except:
+`signet setup` and `signet sync` write a `.gitignore` when the workspace has none. A fresh `signet setup` run from the CLI is an exception: it copies the template over an existing `.gitignore`, and your own exclusions are lost. Save a copy of the file first and reapply your rules after setup ([#2386](https://github.com/Signet-AI/signetai/issues/2386)). The template ignores everything except:
 
 - Markdown, JSON, JSONL, HTML, and YAML files
 - the `skills/`, `tools/`, and `dreaming/` directories
@@ -195,6 +195,7 @@ A Git repository of the workspace is not a backup of its state. A full backup ne
 - `.secrets/`, plus the platform keychain entry that holds its key. See [Secrets](/secrets/#storage-and-recovery).
 - `runtime/auth-secret`, if you issue tokens. Tokens signed with a lost secret stop working.
 - the authored files at the root and `skills/`
+- `workspace-layout.json`, and every path it overrides. Overrides can point outside the workspace root.
 
 Stop the daemon before you copy `data/`. A SQLite copy taken during writes can be inconsistent. For a portable export, see [Data portability](/cli/data-portability/). For Docker volumes, see [Self-hosting](/self-hosting/#back-up-and-upgrade). [Workspace v2](/workspace-v2/#protection-and-restore-status) describes the protection status the daemon reports.
 

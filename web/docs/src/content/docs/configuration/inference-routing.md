@@ -3,8 +3,9 @@ title: "Inference and routing"
 description: "Configure inference accounts, targets, policies, workloads, and agent routes."
 ---
 
-Signet sends every model call through one router, configured under the top-level `inference` key in
-`agent.yaml`. The config has four layers:
+Signet sends every text-generation model call through one router, configured under the top-level
+`inference` key in `agent.yaml`. Embeddings do not use the router; they follow the `embedding`
+settings. The config has four layers:
 
 - **Accounts** hold credentials: an API key name or an OAuth subscription.
 - **Targets** say how to run a model: a provider API, a local server, or a harness through ACPX. Each
@@ -20,7 +21,8 @@ needed.
 ## Minimal example
 
 One local model is enough. With targets and no policies, the router creates a `default` policy over
-all route refs, so every workload has a route.
+all route refs, so every workload has a route. Streaming requests, such as `/api/inference/stream`,
+only use models that declare `streaming: true`.
 
 ```yaml
 inference:
@@ -31,6 +33,7 @@ inference:
       models:
         qwen:
           model: qwen3:4b
+          streaming: true
 ```
 
 A setup that uses an API model for chat and keeps background work on the local model:
@@ -73,6 +76,8 @@ inference:
     interactive:
       target: sonnet/default
     memoryExtraction:
+      target: local/qwen
+    default:
       target: local/qwen
 ```
 
@@ -149,7 +154,7 @@ Named credentials that targets reference with `account`.
 |-------|----------|---------|
 | `kind` | yes | `api` or `subscription_session`. |
 | `providerFamily` | yes | pi-ai provider id, for example `anthropic`, `openrouter`, `openai-codex`, or `github-copilot`. |
-| `credentialRef` | no | Name of the API key. Signet reads the environment variable with this name first, then the encrypted secret with this name. |
+| `credentialRef` | no | Name of the API key. Signet reads the environment variable with this name first, then the encrypted secret with this name. With `kind: subscription_session` and an OAuth `providerFamily`, a signed-in OAuth credential is used first, and `credentialRef` applies only when none is available. |
 | `label` | no | Display name. |
 | `sessionRef` | no | Parsed; not used by routing. |
 | `usageTier` | no | Parsed; not used by routing. |

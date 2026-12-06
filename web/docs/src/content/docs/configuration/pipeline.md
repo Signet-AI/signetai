@@ -41,7 +41,7 @@ memory:
 |---|---|---|
 | `enabled` | `true` | When `false`, the maintenance, document, synthesis, and hints workers do not start, Dreaming does not run, and session checkpoint extraction is skipped. Retention, the embedding tracker, reflections, and skill reconciliation still run. |
 | `paused` | `false` | When `true`, all pipeline workers stay stopped, including Dreaming, the embedding tracker, reflections, and skill reconciliation. Retention still runs. Change it with `signet daemon pause` and `signet daemon resume`. |
-| `mutationsFrozen` | `false` | Kill switch for memory writes. Remember, modify, forget, recover, edit, delete, tombstone, and supersede requests return `503`. Dreaming passes do not run, and the hints worker does not start. Checked on each request. |
+| `mutationsFrozen` | `false` | Kill switch for most memory writes. Remember, modify, forget, recover, edit, delete, tombstone, and supersede requests return `503`. Dreaming passes do not run, and the hints worker does not start. Checked on each request. Document ingest still creates document-chunk memories, and deleting a document still removes its chunk memories. |
 | `shadowMode` | `false` | Reported as the `shadow` mode in status. With `enabled: false`, it keeps session checkpoint extraction and graph feedback propagation running. |
 
 `signet setup` writes `enabled: false` when you choose no extraction provider and leave Dreaming off.
@@ -51,7 +51,7 @@ memory:
 | Key | Default | Range | Meaning |
 |---|---|---|---|
 | `worker.maxLlmConcurrency` | `2` | integer 1–256 | Shared limit on concurrent LLM calls |
-| `worker.maxRetries` | `3` | 1–10 | Attempts for a document ingest job |
+| `worker.maxRetries` | `3` | 1–10 | Lease limit for document ingest jobs. Each new job stores its own limit of 3 attempts, so a job is marked dead after 3 failures even when this is higher. Below 3, retries stop after this many attempts, but the failed job stays `pending` instead of `dead` ([#2356](https://github.com/Signet-AI/signetai/issues/2356)). |
 | `worker.leaseTimeoutMs` | `300000` | 10000–600000 | Age after which the stale-lease repair returns a leased job to the queue |
 
 `worker.maxLlmConcurrency` also sets the Pi agent worker thread limit: this value plus three for retained chat sessions. Dreaming runs no more concurrent passes than this limit.
@@ -134,8 +134,8 @@ At session start for a sub-agent session whose parent session can be resolved, t
 | Key | Default | Range | Meaning |
 |---|---|---|---|
 | `graph.enabled` | `true` | | Use the knowledge graph in recall. Traversal and aspect feedback also need it. |
-| `graph.boostWeight` | `0.15` | 0–1 | Weight of the graph boost in recall scores. `0` turns the boost off. |
-| `graph.boostTimeoutMs` | `500` | 50–5000 | Deadline for the graph boost lookup |
+| `graph.boostWeight` | `0.15` | 0–1 | Weight of the graph boost in recall scores. `0` turns the boost off. Applies only when traversal is not primary (`traversal.primary: false` or traversal off); traversal is primary by default. |
+| `graph.boostTimeoutMs` | `500` | 50–5000 | Deadline for the graph boost lookup. Applies only when traversal is not primary. |
 
 Traversal keys are in [Knowledge graph](/knowledge-graph/#configuration). Feedback keys are in [Aspect weights and maintenance](/knowledge-graph/#aspect-weights-and-maintenance).
 
