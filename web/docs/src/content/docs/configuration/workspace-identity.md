@@ -1,94 +1,201 @@
 ---
 title: "Workspace and identity"
-description: "Workspace resolution, managed identity files, and the safe agent.yaml baseline."
+description: "How Signet picks a workspace, what the workspace contains, identity files, embedding and search settings, and backups."
 ---
+
+A workspace is the directory that holds one Signet installation's configuration, identity files, database, transcripts, and runtime state.
 
 ## Workspace selection
 
-A Signet workspace owns its configuration, identity files, database, daemon state, and generated artifacts.
+The CLI picks the workspace from the first source that is set:
 
-Resolution is, in order:
+1. `--path <dir>`, on commands that accept it, such as `signet setup`, `signet daemon start`, and `signet status`.
+2. `SIGNET_PATH`.
+3. `SIGNET_WORKSPACE`.
+4. The saved selection in `$XDG_CONFIG_HOME/signet/workspace.json`. When `XDG_CONFIG_HOME` is unset, the file is `~/.config/signet/workspace.json`.
+5. `~/.agents`.
 
-1. An explicit CLI `--path` value.
-2. `SIGNET_PATH` for the current process.
-3. The persisted workspace selection.
-4. `~/.agents/`.
+The daemon uses the same order without step 1. `signet daemon start --path <dir>` starts the daemon with `SIGNET_PATH` set to that directory. Empty environment variables are skipped, and a leading `~` is expanded.
 
-Inspect or change the persisted selection with:
+When no environment variable is set and `workspace.json` is not valid JSON or has an empty `workspace` value, the CLI exits with an error and the daemon does not start. Signet does not fall back to `~/.agents` in that case.
+
+Check the result before you start or debug a daemon:
 
 ```bash
 signet workspace status
+```
+
+It prints the active path, its state, the source (`env`, `config`, or `default`), the `workspace.json` path, and the stored selection.
+
+The daemon and `signet daemon start` refuse to start when the selected workspace is:
+
+- **missing**: the directory was selected explicitly but does not exist
+- **incomplete**: it has a config file but no database, or a database but no config file
+
+Signet does not recreate a missing or incomplete workspace. Restore it, or run `signet setup` for that path. When the workspace was not selected explicitly and has no config and no database yet, `signet daemon start` runs setup in an interactive terminal and fails otherwise.
+
+### Change the saved workspace
+
+```bash
 signet workspace set /path/to/workspace
 ```
 
-Use `SIGNET_PATH` for a one-off daemon, test, or service invocation. Do not point two writable daemons at the same workspace.
+This command:
+
+1. copies the current workspace's files into the new directory, skipping symlinks and the runtime PID file and logs
+2. stops with a list of conflicts if a file in the destination differs, unless you pass `--force`
+3. updates discovered OpenClaw configs to the new path, unless you pass `--no-patch-openclaw`
+4. writes `workspace.json`
+
+Without a path, it offers a list of detected workspaces in an interactive terminal. Stop the daemon before you run it: the copy includes the SQLite database files and does not pause the daemon (BUGREF-L1-6). Start the daemon again afterward. `SIGNET_PATH` and `SIGNET_WORKSPACE` still take precedence over the saved selection.
+
+Do not point two daemons at the same workspace.
 
 ## Workspace files
 
-| File or directory                                | Ownership                                                                    |
-| ------------------------------------------------ | ---------------------------------------------------------------------------- |
-| `agent.yaml`                                     | Operator configuration.                                                      |
-| `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md` | Agent and user context. Preserve these as source material.                   |
-| `MEMORY.md`                                      | Generated working-memory projection. Do not hand-edit it.                    |
-| `HEARTBEAT.md`, `BOOTSTRAP.md`    | Prompts for their named special flows, not ordinary startup context.         |
-| `data/signet.db`                                 | Daemon-owned SQLite state. Do not edit with SQL while the daemon is running. |
-| `runtime/`                                       | Runtime state, logs, auth material, and telemetry audit data.                |
-| `.secrets/`                                      | Encrypted secret storage. Keep it out of source control.                     |
+`workspace-layout.json` selects the storage layout. New workspaces use v2. [Workspace v2](/workspace-v2/) describes layout versions, path overrides, and the v1 upgrade. The paths below are the v2 defaults.
 
-The configuration loader accepts the first present of `agent.yaml`, `AGENT.yaml`, or `config.yaml`, in that order. Prefer `agent.yaml` for new workspaces.
+| Path | Owner | Contents |
+|---|---|---|
+| `agent.yaml` | You | Configuration. See [Configuration](/configuration/). |
+| `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md` | You | Identity and user context. See [Identity files](#identity-files). |
+| `HEARTBEAT.md`, `BOOTSTRAP.md` | You | Prompts for heartbeat and bootstrap sessions, when listed under `identity.special` |
+| `MEMORY.md` | Daemon | Working-memory projection written by Dreaming. See [MEMORY.md](/pipeline/#memorymd). |
+| `SIGNET-ARCHITECTURE.md` | Daemon | Rewritten by the daemon when it differs from the generated version |
+| `.sigignore` | You | Ignore patterns for the workspace file watcher. Changes apply without a restart. |
+| `workspace-layout.json` | Daemon | Layout version and path overrides |
+| `skills/` | You and `signet skill` | Installed skills |
+| `files/` | You | Import inbox |
+| `data/signet.db` | Daemon | SQLite database. Do not edit it while the daemon runs. |
+| `data/imports/` | Daemon | Retained originals of imported files |
+| `transcripts/` | Daemon | Session transcripts as JSONL |
+| `runtime/` | Daemon | PID file, logs, locks, the token signing secret `auth-secret`, and downloaded accelerator runtimes |
+| `cache/` | Daemon | Rebuildable cache |
+| `.secrets/` | Daemon | Encrypted secret store. See [Secrets](/secrets/#storage-and-recovery). |
 
-## Minimal baseline
+## Identity files
 
-`signet setup` produces the right starting point for the installed release. A small hand-maintained configuration can look like this:
+The `identity` block decides which files load at session start:
 
 ```yaml
-agent:
-  name: "My Agent"
-  description: "Personal assistant"
-
-embedding:
-  provider: ollama
-  model: nomic-embed-text
-  base_url: http://127.0.0.1:11434
-
-search:
-  top_k: 20
-  min_score: 0.3
-
-memory:
-  pipelineV2:
-    autonomous:
-      enabled: true
-      frozen: false
-      maintenanceMode: execute
-
-auth:
-  mode: local
-
-network:
-  mode: localhost
+identity:
+  preset: openclaw
 ```
 
-This is a baseline, not a schema dump. Add only the options you operate. Configure model targets and workload bindings in [Inference and routing](/configuration/inference-routing/), not by reviving legacy `memory.synthesis` fields.
+| Preset | Startup files | Special files |
+|---|---|---|
+| `minimal` | `AGENTS.md` | none |
+| `hermes` | `SOUL.md`, `AGENTS.md` | none |
+| `openclaw` | `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md` | `HEARTBEAT.md` (heartbeat), `BOOTSTRAP.md` (bootstrap) |
+| `custom` | `AGENTS.md` | none |
+
+To choose files yourself, list them under `identity.startup.load`. A non-empty list replaces the preset's startup files:
+
+```yaml
+identity:
+  preset: custom
+  startup:
+    load:
+      - path: AGENTS.md
+        budget: 12000
+      - path: SOUL.md
+        role: persona
+        budget: 4000
+  special:
+    - path: HEARTBEAT.md
+      kind: heartbeat
+      budget: 4000
+```
+
+- `path` must be relative to the workspace and cannot contain `..`. A plain string also works as an entry.
+- `budget` is a positive number. `enabled: false` skips an entry.
+- `identity.special` entries need `kind: heartbeat` or `kind: bootstrap`. They load only for that kind of session.
+- With no `identity.startup.load` and no known preset, the startup files are `AGENTS.md` (12,000), `SOUL.md` (4,000), `IDENTITY.md` (2,000), `USER.md` (6,000), and `MEMORY.md` (10,000).
+
+The identity mode is read from `capabilities.identity.mode`, then `identity.mode`:
+
+| Mode | Behavior |
+|---|---|
+| `managed` (default) | Identity files load at session start, and the daemon syncs identity into the configured harnesses' files |
+| `passthrough` | Identity files load at session start. The daemon does not sync harness identity files and removes stale ones it generated. |
+| `off` | No identity files load. `identity.enabled: false` also selects `off`. |
+
+Signet reads the `identity` block only from `agent.yaml` (BUGREF-L1-1). How identity is combined with memories at session start, and per-harness overrides, are covered in [Hooks and context injection](/configuration/hooks/).
 
 ## Embeddings and search
 
-The embedding provider, model, dimensions, endpoint, and optional `api_key` belong under `embedding`. Supported embedding providers include native, llama.cpp, Ollama, and OpenAI-compatible remote providers. Store remote credentials through [Secrets](/secrets/) and reference them with `$secret:NAME` rather than writing a key into YAML.
+### `embedding`
 
-Changing an embedding profile initiates an index migration. Confirm its progress from the daemon status and embedding status endpoints before retiring the old provider or model.
-
-`top_k` and `min_score` bound candidate collection and returned results. `transcript_evidence_limit` (default 2, 0–5) caps how many session transcript excerpts recall returns; `0` disables them. Change search tuning deliberately and verify representative recall queries after restart.
-
-## Applying a change
-
-Most long-running workers receive configuration at pipeline start. Restart after changing embedding, inference, pipeline, auth, or network settings:
-
-```bash
-signet daemon restart
-signet daemon status --json
-curl -fsS http://127.0.0.1:3850/health/ready
+```yaml
+embedding:
+  provider: ollama
+  model: nomic-embed-text
+  dimensions: 768
 ```
 
-If a configuration error prevents startup, use the exact daemon error as the migration guide. Do not delete legacy keys blindly; preserve a backup of `agent.yaml`, make the smallest correction, then restart.
+| Key | Default | Accepted values | Meaning |
+|---|---|---|---|
+| `provider` | `native` | `local` (same as `native`), `native`, `llama-cpp`, `ollama`, `openai`, `none` | Embedding backend. `none` turns embeddings off. |
+| `model` | `nomic-embed-text-v1.5` | string | Model name sent to the provider |
+| `dimensions` | `768` | positive integer | Vector size. Must match the model. |
+| `base_url` | `ollama`: `http://127.0.0.1:11434`; `llama-cpp`: `http://127.0.0.1:8080`; `openai`: `https://api.openai.com/v1` | URL | Provider endpoint. `endpoint` is accepted as an alias. |
+| `api_key` | none | literal, `$secret:NAME`, or `op://` reference | Key for an OpenAI-compatible endpoint. Store it with [Secrets](/secrets/) and use `$secret:NAME`. |
+| `promptSubmitTimeoutMs` | `1000` | 1000–300000 | How long the prompt-submit hook waits for the query embedding |
+| `llamaCppMaxInputTokens` | `1400` | 128–131072 | Input token cap for llama.cpp embeddings |
+| `idleTtlMs` | `600000` | integer, clamped to 1000–86400000 | Idle time before the native model is unloaded |
+| `warmNative` | `true` | boolean | Use the built-in native model. With `false`, Signet skips it and tries a local llama.cpp or Ollama server instead; with `runtime: onnxruntime`, embedding fails. `SIGNET_EMBEDDING_WARM_NATIVE` overrides it. |
+| `preloadNative` | `false` | boolean | Check the native provider at startup. Other providers are always checked at startup. |
+| `runtime` | `wasm` | `wasm`, `onnxruntime` | Native embedding runtime. See [Speed up recall](/recall-acceleration/). |
+| `onnxRuntimePath` | none | absolute path or `~/` path | `onnxruntime-node` package directory |
+| `costRates` | none | map of provider to USD per million input tokens | Embedding cost reporting. `cost_rates` is an alias. See [Telemetry](/analytics/). |
 
-Related: [Daemon](/daemon/), [Pipeline configuration](/configuration/pipeline/), [Authentication](/auth/), [Upgrading](/upgrading/).
+When `provider` is omitted, the daemon uses `native` with its default model and ignores `model`, `dimensions`, `base_url`, and `api_key` (BUGREF-L1-3). Always set `provider`.
+
+Changing the provider, model, or dimensions starts a staged index rebuild the next time the daemon starts. Recall keeps using the current index until the new one is ready. `GET /api/status` reports progress in `embedding.migration`.
+
+### `search`
+
+| Key | Default | Accepted values | Meaning |
+|---|---|---|---|
+| `top_k` | `20` | positive integer | Candidates collected per retrieval channel |
+| `min_score` | `0.1` | 0–1 | Minimum keyword or vector score a hit needs before rank fusion |
+| `rehearsal_enabled` | `true` | boolean | Boost memories that were recalled often and recently |
+| `rehearsal_weight` | `0.1` | 0–1 | Strength of that boost |
+| `rehearsal_half_life_days` | `30` | ≥ 1 | How fast the boost fades after the last access |
+| `temporal_prior_enabled` | `true` | boolean | Boost newer memories when a query asks for recent information and sets no date range |
+| `temporal_prior_weight` | `0.15` | 0–1 | Strength of that boost |
+| `temporal_prior_half_life_days` | `14` | 1–365 | How fast the boost fades with memory age |
+| `transcript_evidence_limit` | `2` | integer 0–5 | Most session transcript excerpts recall returns. `0` turns them off. |
+
+Values outside these ranges reject the config file. `search.alpha` is retired and ignored. When it is present and `min_score` is not, `min_score` defaults to `0.3`.
+
+These settings apply to the next recall without a restart. Check a few representative queries after you change them.
+
+## Source control and backups
+
+### Git
+
+`signet setup` writes a `.gitignore` when the workspace has none. It ignores everything except:
+
+- Markdown, JSON, JSONL, HTML, and YAML files
+- the `skills/`, `tools/`, and `dreaming/` directories
+
+It also excludes database files and `.daemon/`.
+
+At startup, the daemon refreshes Signet's block in `.gitignore` when the workspace root is a Git repository, the file contains that block, and `.gitignore` has no uncommitted changes. The refreshed block also excludes `.secrets/`, `cache/`, `data/`, `files/`, `runtime/`, and `workspace-layout.json`.
+
+Under these rules, `agent.yaml`, the identity files, and `transcripts/**/*.jsonl` are tracked. Transcripts contain full conversation text. Check what a remote can see before you push the workspace. Auto-commit and sync are set under `git`; see [Operations API](/api/operations/).
+
+### Backups
+
+A Git repository of the workspace is not a backup of its state. A full backup needs:
+
+- `data/` (the database and imported originals)
+- `transcripts/`
+- `.secrets/`, plus the platform keychain entry that holds its key. See [Secrets](/secrets/#storage-and-recovery).
+- `runtime/auth-secret`, if you issue tokens. Tokens signed with a lost secret stop working.
+- the authored files at the root and `skills/`
+
+Stop the daemon before you copy `data/`. A SQLite copy taken during writes can be inconsistent. For a portable export, see [Data portability](/cli/data-portability/). For Docker volumes, see [Self-hosting](/self-hosting/#back-up-and-upgrade). [Workspace v2](/workspace-v2/#protection-and-restore-status) describes the protection status the daemon reports.
+
+Related: [Configuration](/configuration/), [Environment variables](/configuration/environment/), [Daemon](/daemon/), [Diagnostics](/diagnostics/).

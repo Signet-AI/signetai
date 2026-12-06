@@ -132,7 +132,7 @@ signet workspace set /path/to/workspace --force
 signet workspace set /path/to/workspace --no-patch-openclaw
 ```
 
-`workspace set` can migrate files to the target and records the persisted selection. Restart a running daemon afterward. The daemon has a different workspace resolver from the CLI today; see [CLI environment and exit codes](/cli/environment/#workspace-resolution).
+`workspace set` can migrate files to the target and records the persisted selection. Stop the daemon before you run it and start it again afterward. See [Change the saved workspace](/configuration/workspace-identity/#change-the-saved-workspace).
 
 ## `signet configure`
 

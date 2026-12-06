@@ -1,29 +1,26 @@
 ---
 title: "Teams"
-description: "Run one Signet daemon for a team and sign in from the dashboard, the CLI, and harnesses."
+description: "Run one Signet daemon for a team, hand out API keys, and connect people's browsers, CLIs, and harnesses."
 ---
 
-A team can share one Signet daemon. Run it in `team` mode, and every request needs a credential. People sign in to the dashboard in a browser, the CLI and harness connectors send an API key, and the daemon serves the same memory to all of them.
+This guide sets up one Signet daemon that several people share. You run the daemon in `team` mode, sign in to the dashboard as the admin, and give each person and device its own API key. For the modes, roles, token lifetimes, and rate limits, see [Authentication](/auth/).
 
-This guide covers setup and day-to-day access. [Authentication](/auth/) has the full reference for modes, roles, and scopes.
+## What you get
 
-## What team mode gives you today
+- One daemon and one workspace that everyone reads and writes, within the role and agent scope of their key.
+- A credential check on every request, including requests from the daemon host itself.
+- Dashboard sign-in with the admin password or with an API key.
+- API keys you can name, scope to an agent, give a role and an expiry, and revoke.
 
-- One daemon and one workspace that the whole team reads and writes.
-- A required credential on every request, from localhost too.
-- A dashboard sign-in screen, with password sign-in for the admin and API-key sign-in for everyone else.
-- API keys you can scope to an agent, give a role, set to expire, and revoke, from the dashboard or the CLI.
-- A dashboard that shows each person only what their key allows.
-
-It does not yet have accounts for individual people. Password sign-in is one shared admin login, and an API key identifies a key, not a person, so name each key after the person and device it belongs to. Anything a key's role and agent scope allow, its holder can read. Per-person accounts, SSO, and hidden classifications are planned but not available.
+Signet has no per-person accounts. Password sign-in is one shared admin login. An API key identifies a key, not a person, so name each key after the person and device that use it.
 
 ## Before you start
 
-- A machine your teammates can reach: a host on a private network or tailnet, or a public server behind HTTPS.
-- The Signet CLI installed on that machine, with a workspace.
-- A secret manager for the admin password and the API keys you hand out.
+- A machine your teammates can reach, on a private network or tailnet, or a public server behind HTTPS.
+- The Signet CLI and a workspace on that machine.
+- A secret manager for the admin password and the keys you hand out.
 
-Passwords and keys travel in requests. Off a private network, serve the daemon over HTTPS. The [Docker deployment](/self-hosting/) includes a Caddy proxy that handles TLS.
+Keys and passwords travel in request headers. Off a private network, serve the daemon over HTTPS. The [Docker deployment](/self-hosting/) includes a Caddy proxy that terminates TLS.
 
 ## 1. Put the daemon in team mode
 
@@ -37,55 +34,60 @@ auth:
   mode: team
 ```
 
-`network.mode: tailscale` makes the daemon listen on the network instead of only on localhost. See [Remote connectors](/remote-connectors/#1-prepare-the-signet-daemon-machine) for other ways to bind it. Don't use `hybrid` mode behind a reverse proxy on the same host: the daemon would treat proxied requests as local and skip authentication.
+`network.mode: tailscale` binds the daemon to `0.0.0.0`, so it listens on every interface, not only the tailnet. [Remote connectors](/remote-connectors/#1-prepare-the-signet-daemon-machine) covers binding and firewall checks.
 
-Running the Docker deployment? It starts in `team` mode already. Continue at step 3.
+Use `team`, not `hybrid`. In `hybrid` mode, a request that comes through a reverse proxy, tunnel, or port forward on the daemon host looks local and needs no credential. See [Modes](/auth/#modes).
 
-## 2. Start the daemon with an admin password
+If you use the Docker deployment, it already starts in `team` mode. Get the first admin credential from [First admin credential](/self-hosting/#first-admin-credential), then continue at step 3.
 
-Load the password from your secret manager into the environment, then start the daemon:
+## 2. Set an admin password
 
-```bash
-SIGNET_ADMIN_USERNAME=admin \
-SIGNET_ADMIN_PASSWORD='load-this-from-a-secret-manager' \
-signet daemon start
+Make a password hash with the snippet in [Password login configuration](/auth/#password-login-configuration), and add it to the same `agent.yaml`:
+
+```yaml
+auth:
+  mode: team
+  login:
+    password:
+      username: admin
+      passwordHash: "pbkdf2-sha256$210000$<salt>$<digest>"
 ```
 
-To keep a password across restarts without an environment variable, store a hash in `agent.yaml` instead. See [Password login configuration](/auth/#password-login-configuration).
+Restart the daemon so it also picks up the network mode from step 1:
 
-## 3. Sign in to the dashboard
+```bash
+signet daemon restart
+```
 
-Open the daemon's address in a browser, for example `http://signet-home:3850` or your HTTPS domain. Instead of the usual dashboard you see a sign-in screen that names the mode and address, such as `Team · signet-home:3850`.
+The daemon also reads `SIGNET_ADMIN_PASSWORD` and `SIGNET_ADMIN_PASSWORD_HASH` from its environment. On Linux with a systemd user session, and on macOS, `signet daemon start` launches the daemon through the service manager, which does not pass these variables on, so password login stays off (BUGREF-L2-4). Use the hash in `agent.yaml` there.
 
-Sign in with the admin username and password. The topbar then shows the same `Team · …` label. Select it to see who you're signed in as, your role, and when the session expires.
+## 3. Sign in as the admin
 
-If you run `signet dashboard` on the daemon machine with `SIGNET_API_KEY` set, the page opens already signed in.
+Open the daemon's address in a browser, for example `http://signet-host:3850` or your HTTPS domain. The dashboard shows a sign-in screen. Sign in with the admin username and password. [Dashboard: Signing in](/dashboard/#signing-in) describes the session notices and the topbar menu.
 
-## 4. Create a key for each teammate
+## 4. Create a key for each person and device
 
-Signed in as the admin, open **Settings → API keys** and fill in the form:
+In the dashboard, open **Settings → API keys** and fill in the form:
 
-- **Name**: the person and device, like `alice-laptop`.
-- **Role**: **Agent** reads and writes memories; **Read-only** can only recall. See [Roles and scopes](/auth/#roles-and-scopes).
-- **Agent**: optional. Limits the key to one agent's memories. Leave it empty to give the key the whole workspace within its role.
-- **Expires**: 30 days, 90 days, 1 year, or never.
+- **Name**: the person and device, for example `alice-laptop`.
+- **Role**: **Agent** reads and writes memories. **Read-only** can only recall. **Operator** and **Admin** add more permissions. See [Roles and scopes](/auth/#roles-and-scopes).
+- **Agent**: optional. Restricts the key to one agent's memories. Leave it empty to give the key every agent within its role.
+- **Expires**: 90 days (the default), 30 days, 1 year, or never.
 
-Select **Create key**. The key is shown once, with a copy button. Send it to the teammate through your secret manager, never in chat or email. The list below the form shows every key with its role, agent, last use, and expiry.
+Select **Create key**. The key is shown once, with a **Copy** button. Send it to the person through your secret manager. The list below the form shows each key's role, agent, last use, and expiry.
 
 ### From the command line
 
-To script key creation, use the CLI on the daemon machine. It needs an admin credential, so first trade the admin password for a short-lived admin session. `printf` keeps the password off the command line:
+The CLI needs an admin credential to manage keys. On the daemon machine, with `SIGNET_ADMIN_USERNAME` and `SIGNET_ADMIN_PASSWORD` exported from your secret manager, exchange the password for an admin session. `jq` reads the credentials from the environment, so they do not appear in the process list:
 
 ```bash
 export SIGNET_API_KEY="$(
-  printf '{"username":"%s","password":"%s"}' "$SIGNET_ADMIN_USERNAME" "$SIGNET_ADMIN_PASSWORD" |
+  jq -n '{username: env.SIGNET_ADMIN_USERNAME, password: env.SIGNET_ADMIN_PASSWORD}' |
     curl -fsS -X POST http://127.0.0.1:3850/api/auth/login \
       -H 'content-type: application/json' --data @- |
     jq -r .token
 )"
 ```
-
-On the Docker deployment, use the bootstrap token from [First admin credential](/self-hosting/#first-admin-credential) instead.
 
 Then create one key per person and device:
 
@@ -97,15 +99,24 @@ signet api-key create \
   --expires-at 2027-01-01T00:00:00Z
 ```
 
-The flags match the dashboard form. The raw key is printed once. `signet api-key list` shows existing keys and when each was last used.
+| Flag | Meaning |
+|---|---|
+| `--name <name>` | Required. Up to 128 characters. |
+| `--role <role>` | `admin`, `operator`, `agent`, or `readonly`. Default `agent`. |
+| `--agent-id <id>` | Restricts the key to this agent. |
+| `--expires-at <iso>` | ISO 8601 expiry. No expiry when omitted. |
+| `--connector <name>` | Marks the key as a connector key, which limits it to `recall`, `remember`, and `documents`. |
+| `--json` | Prints the response as JSON. |
 
-Key management counts against the daemon's admin rate limit of 10 requests a minute per credential, and everyone who signs in with the admin password shares one credential. If you hit it, the dashboard says how many seconds to wait.
+The CLI prints the raw key once. `signet api-key list` shows every key with its status and last use.
 
-## 5. Teammates sign in
+Key management counts against the `admin` rate limit, 10 requests a minute by default. All password sign-ins share one budget. When you reach it, the dashboard shows how many seconds to wait.
 
-**In a browser.** Open the daemon's address, select **Use an API key instead**, and paste the key. The dashboard swaps the key for a browser session and doesn't store the key itself.
+## 5. Teammates connect
 
-**With the CLI.** Point the CLI at the daemon and give it the key, loaded from a secret manager:
+**Browser.** Open the daemon's address, select **Use an API key instead**, and paste the key. The dashboard exchanges the key for a browser session and stores only the session.
+
+**CLI.** Set the daemon address and the key, loaded from a secret manager:
 
 ```bash
 export SIGNET_DAEMON_URL=https://signet.example.com
@@ -113,42 +124,21 @@ export SIGNET_API_KEY='load-this-from-a-secret-manager'
 signet dashboard
 ```
 
-`signet dashboard` opens the team daemon already signed in. The key never appears in the address bar: the CLI gets a one-time code that expires after 60 seconds, and the page exchanges it for a session. Other CLI commands use the same two variables. To make the address permanent, set `daemon.url` in the local `agent.yaml` instead of `SIGNET_DAEMON_URL`.
+`signet dashboard` opens the team daemon already signed in. It gets a one-time code that expires after 60 seconds, and the page exchanges the code for a session, so the key itself is not put in the URL. Other CLI commands use the same two variables. To keep the address, set `daemon.url` in the local `agent.yaml` instead of `SIGNET_DAEMON_URL`. The variable takes precedence over `daemon.url`.
 
-**From a harness.** To connect Claude Code, Codex, OpenCode, or another harness to the team daemon, follow [Remote connectors](/remote-connectors/).
+**Harness.** To connect Claude Code, Codex, OpenCode, or another harness, follow [Remote connectors](/remote-connectors/).
 
-## What teammates see
+**The daemon machine itself.** In `team` mode, the CLI and harnesses on the daemon machine also need a key. Create one for them, set `SIGNET_API_KEY` in their environment, and reinstall their connectors as described in [Remote connectors](/remote-connectors/#3-install-the-connector).
 
-The dashboard asks the daemon which permissions the signed-in key has and adjusts to them. With an **Agent** or **Read-only** key:
+## What non-admin keys see
 
-- Home and Memory work as usual within the key's role and agent scope.
-- Dreams, and the Connectors, Network, Inference, Secrets, API keys, Logs, and Advanced settings, say they require the admin permission instead of loading. The settings list marks them **Admin**.
-- The daily brief isn't generated automatically, because generating it needs the admin permission.
+The dashboard asks the daemon which permissions the key has. With an **Agent** or **Read-only** key:
 
-These notices only reflect what the daemon allows. The daemon enforces every request either way.
+- Home and Memory work within the key's role and agent scope.
+- Dreams, and the Connectors, Network, Inference, Secrets, API keys, Logs, and Advanced settings, show that they require the `admin` permission. The settings list marks them **Admin**.
+- The daily brief is not generated, because generating it needs the `admin` permission.
 
-## Sessions
-
-A browser session lasts `auth.sessionTokenTtlSeconds`, and never longer than the key it came from.
-
-- Five minutes before a session ends, a notice offers **Sign in again**. Choose **Not now** in the sign-in dialog to keep working until the session runs out.
-- When a session ends while someone is working, a sign-in dialog opens over the page so they keep their place. The dialog says why the session ended, for example that it expired or that the key was revoked.
-- After too many failed sign-ins, the form counts down until it accepts another attempt.
-- **Sign out of this browser**, in the topbar menu, ends the session in that browser only.
-
-## Remove a stored transcript
-
-An agent with `forget` permission can delete its own session transcript through
-`DELETE /api/sessions/:key/transcript`. Agent and project scope still apply;
-this does not grant access to another agent's sessions. Hard purge requires an
-admin credential with `admin` permission; it does not also require `forget`.
-Pinned memories remain recallable, and memories backed by other
-sessions keep their other source edges and are queued for Dreaming review.
-Follow the [API contract](/api/sessions-hooks/#delete-apisessionskeytranscript)
-until the response says `complete`; `pending` requires another DELETE. Include
-the returned `generation` on retries to avoid deleting a reused session key.
-Harness originals and user backups remain in either mode. Hard purge does not
-securely erase SQLite free pages.
+The daemon checks every request regardless of what the dashboard shows.
 
 ## Remove someone's access
 
@@ -159,17 +149,15 @@ signet api-key list
 signet api-key revoke <id-or-prefix>
 ```
 
-The key stops working at once for the CLI, connectors, and new sign-ins. A dashboard session already started with that key keeps working until it expires, because the daemon doesn't track sessions. A session never outlives `auth.sessionTokenTtlSeconds` or the key's own expiry.
-
-To end every session immediately, rotate the daemon's signing secret. That signs everyone out, including the admin. See [Rotate and recover](/auth/#rotate-and-recover).
+The key stops working for the CLI, connectors, and new sign-ins. A dashboard session already started with the key keeps working until it expires, at most `auth.sessionTokenTtlSeconds` (24 hours by default). To end every session at once, rotate the signing secret. That signs everyone out, including the admin. See [Rotate and recover](/auth/#rotate-and-recover).
 
 ## Troubleshooting
 
-**The dashboard shows "Password sign-in is not configured on this daemon."**
-The daemon started without `SIGNET_ADMIN_PASSWORD`, `SIGNET_ADMIN_PASSWORD_HASH`, or a stored hash. Set one and restart. API-key sign-in still works without it.
+**The sign-in screen says "Password sign-in is not configured on this daemon."**
+The daemon has no `auth.login.password.passwordHash`, and no `SIGNET_ADMIN_PASSWORD` or `SIGNET_ADMIN_PASSWORD_HASH` reached its environment. Set the hash in `agent.yaml` as in step 2 and restart. API-key sign-in still works.
 
 **"Too many attempts. Try again in 42s."**
-Sign-in is rate limited. Wait for the countdown.
+Sign-in is limited to 5 attempts a minute per client address. Wait for the countdown.
 
 **`signet dashboard` opens a local daemon instead of the team one.**
 Check that `SIGNET_DAEMON_URL` is exported in that shell, or that `daemon.url` is set in the local `agent.yaml`.
@@ -177,14 +165,5 @@ Check that `SIGNET_DAEMON_URL` is exported in that shell, or that `daemon.url` i
 **`signet dashboard` says "No Signet daemon answered at …".**
 The address is wrong or unreachable from this machine. Test it with `curl -i <address>/health`.
 
-**Check which credential a client is using.**
-`/api/auth/whoami` reports whether a credential is accepted, and why not if it isn't:
-
-```bash
-curl -fsS "$SIGNET_DAEMON_URL/api/auth/whoami" \
-  -H "Authorization: Bearer $SIGNET_API_KEY"
-```
-
-`"authenticated": true` with the key's `sub` means it works. Otherwise `error` gives the reason, such as `api key revoked` or `api key expired`.
-
-Related: [Authentication](/auth/), [Dashboard](/dashboard/#signing-in), [Self-hosting](/self-hosting/), [Remote connectors](/remote-connectors/).
+**A key is rejected.**
+Call `/api/auth/whoami` with it. `"authenticated": true` means the key works. Otherwise `error` gives the reason, such as `api key revoked` or `api key expired`. See [Check a credential](/auth/#check-a-credential).

@@ -29,7 +29,7 @@ curl -fsS http://127.0.0.1:3850/health/ready
 
 ## Network binding
 
-`SIGNET_PORT` defaults to `3850`. `SIGNET_BIND` controls the listening interface. `SIGNET_HOST` is the daemon's local-call host. `SIGNET_PATH` selects the workspace for the process.
+The daemon listens on port `3850`. A daemon you run directly reads `SIGNET_PORT`, but `signet daemon start` always starts it on `3850` (BUGREF-L2-3). `SIGNET_BIND` controls the listening interface. `SIGNET_HOST` is the daemon's local-call host. `SIGNET_PATH` selects the workspace for the process.
 
 The default network mode is loopback-only. For a trusted tailnet or private LAN, configure the workspace and restart:
 
@@ -46,7 +46,7 @@ signet daemon status --json
 A deployment manager can override the bind address explicitly:
 
 ```bash
-SIGNET_BIND=0.0.0.0 SIGNET_PORT=3850 signet daemon start
+SIGNET_BIND=0.0.0.0 signet daemon start
 ```
 
 An exposed interface is not an authentication setting. Use `auth.mode: team` for an untrusted or Internet-facing deployment. `hybrid` is convenient for a trusted workstation, but is not a public reverse-proxy security boundary. See [Authentication](/auth/) and [Self-Hosting](/self-hosting/).
@@ -88,7 +88,7 @@ Do not assume a file watcher makes every configuration key live. Use `/api/statu
 | `/api/pipeline/status`                                    | Pipeline state and runtime configuration summary.         |
 | `/api/diagnostics`                                        | Health report for authenticated operators where required. |
 | `/api/repair/*`                                           | Explicit repair actions with admin protection.            |
-| `/api/analytics/*`, `/api/telemetry/*`, `/api/timeline/*` | Operational metrics and investigation surfaces.           |
+| `/api/analytics/*`, `/api/telemetry/*`, `/api/logs`       | Operational metrics, telemetry state, and logs.           |
 
 The full request and response surface is in [HTTP API](/api/). Do not automate against a dashboard rendering when an API endpoint exists.
 
@@ -104,6 +104,6 @@ If the daemon will not start, capture the exact validation error and preserve th
 
 ## Persistent deployment
 
-The CLI manages daemon lifecycle; first-party persistent container deployment is documented in [Self-Hosting](/self-hosting/). If you run a host service manager, make it own a single daemon process, set `SIGNET_PATH` and networking explicitly, and verify restart behavior with health probes. Do not point multiple writers at one workspace.
+`signet daemon start` hands the daemon to launchd on macOS and to a transient systemd user unit on Linux, and starts a detached process elsewhere. [Run the daemon without Docker](/self-hosting/#run-the-daemon-without-docker) describes what each one does at login, boot, and stop. The first-party container deployment is in [Self-Hosting](/self-hosting/). Do not point two daemons at one workspace.
 
-Related: [Diagnostics](/diagnostics/), [Analytics](/analytics/), [Authentication](/auth/), [Upgrading](/upgrading/).
+Related: [Diagnostics](/diagnostics/), [Telemetry](/analytics/), [Authentication](/auth/), [Upgrading](/upgrading/).

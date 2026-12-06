@@ -49,7 +49,7 @@ The layout's `overrides` object can set `database`, `transcripts`, `runtime`,
 resolve against the workspace root. A `data` override also changes the default
 database and managed-import locations unless those have their own overrides.
 The workspace root itself is selected separately; see
-[Workspace resolution](/cli/environment/#workspace-resolution).
+[Workspace selection](/configuration/workspace-identity/#workspace-selection).
 
 Connected external sources remain at their configured locations. A layout
 upgrade does not copy them into `files/` or `data/imports/`.

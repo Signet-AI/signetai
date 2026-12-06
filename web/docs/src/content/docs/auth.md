@@ -1,115 +1,171 @@
 ---
 title: "Authentication"
-description: "Configure daemon authentication for local, hybrid, and team deployments."
+description: "Reference for daemon auth modes, the auth config keys, credentials, roles, permissions, and rate limits."
 ---
 
-Authentication is optional for a single local machine. Use `team` mode for a daemon shared over a network or by multiple people. Do not expose a daemon that remains in `local` mode.
-
-Setting up a daemon for several people? [Teams](/teams/) walks through it end to end, from team mode to dashboard sign-in and handing out keys.
+The daemon decides who may call it from `auth.mode`, the credential on each request, and the role and scope of that credential. This page is the reference. To set up one daemon for several people, follow [Teams](/teams/). To connect a harness on another machine, follow [Remote connectors](/remote-connectors/). The auth endpoints are documented in the [Core configuration API](/api/core-configuration/#auth).
 
 ## Modes
 
-- **`local`**: no bearer credential is required. This is the default and should remain localhost-only.
-- **`team`**: every protected request requires a valid bearer credential. Use this for a shared server or CI-facing daemon.
-- **`hybrid`**: localhost requests can proceed without a credential; remote requests require one. Do not rely on hybrid mode behind an untrusted same-host reverse proxy, because the daemon uses the TCP peer address to identify localhost traffic.
+| Mode | Credential required | Use it for |
+|---|---|---|
+| `local` (default) | Never. Every request has every permission. | A daemon bound to `127.0.0.1` on a single-user machine. |
+| `team` | On every request except the [open routes](#open-routes), including requests from localhost. | Any daemon that another machine or person can reach. |
+| `hybrid` | Only on requests whose TCP peer address is not loopback. A loopback request without a credential has every permission, including `admin`. | A daemon reached directly over the network, with no proxy, tunnel, or port forward on the daemon host. |
 
-## Configure a team daemon
+`hybrid` checks the TCP peer address (`127.0.0.1`, `::1`, or `::ffff:127.0.0.1`). It ignores forwarding headers. A reverse proxy, `tailscale serve`, an SSH tunnel, or any other forwarder on the daemon host connects from loopback, so every request it forwards gets full access without a credential. Any local user or process on the daemon host gets the same access. Use `team` unless none of this applies.
 
-Set the mode explicitly in the workspace `agent.yaml` used by the daemon:
+In `local` mode, only the `login` limiter applies. See [Rate limits](#rate-limits).
+
+### Open routes
+
+These routes answer without a credential in every mode:
+
+- `/health`, `/health/live`, `/health/ready`
+- `/api/mode`, which returns `{ "mode": "...", "requiresAuth": true|false }`. `requiresAuth` is `false` only in `local` mode.
+- `/api/auth/login`, `/api/auth/methods`, `/api/auth/whoami`, `/api/auth/handoff/redeem`
+- `/api/auth/sso/*` and `/api/auth/saml/*`, which return `501` because SSO and SAML are not implemented
+- `GET` and `HEAD` requests for the dashboard page and its static files
+
+`/api/auth/whoami` is the only open route that checks an API key sent to it. The other open routes ignore API keys.
+
+## Auth config keys
+
+Auth settings live under `auth` in the workspace `agent.yaml` that the daemon reads.
 
 ```yaml
-network:
-  mode: tailscale
-
 auth:
   mode: team
+  defaultTokenTtlSeconds: 604800
+  sessionTokenTtlSeconds: 86400
+  login:
+    password:
+      username: admin
+      passwordHash: "pbkdf2-sha256$210000$<salt>$<digest>"
+  rateLimits:
+    admin:
+      windowMs: 60000
+      max: 10
 ```
 
-`auth.mode` defaults to `local` when omitted. `network.mode: tailscale` makes the daemon bind for network access; use your network boundary, firewall, or reverse proxy deliberately.
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `local` | `local`, `team`, or `hybrid`. Any other value is rejected. |
+| `defaultTokenTtlSeconds` | `604800` (7 days) | Lifetime of a token from `POST /api/auth/token` when the request has no `ttlSeconds`. Must be positive. |
+| `sessionTokenTtlSeconds` | `86400` (24 hours) | Lifetime of a session from password login, an API-key sign-in, or a `signet dashboard` handoff. Must be positive. |
+| `login.password.username` | `admin` | Username for password login. `SIGNET_ADMIN_USERNAME` overrides it. |
+| `login.password.passwordHash` | none | A `pbkdf2-sha256$...` hash. `SIGNET_ADMIN_PASSWORD_HASH` overrides it. |
+| `login.sso.enabled`, `login.saml.enabled` | `false` | Parsed but unused. SSO and SAML login are not implemented. |
+| `rateLimits.<name>.windowMs`, `rateLimits.<name>.max` | See [Rate limits](#rate-limits) | Must be positive. Unknown limiter names are ignored. |
 
-Start the daemon with the password-login bootstrap supplied through a secret-safe environment mechanism:
+The older `auth.adminUser.username` and `auth.adminUser.passwordHash` keys are still read as a fallback for the `login.password` keys.
 
-```bash
-SIGNET_ADMIN_USERNAME=admin \
-SIGNET_ADMIN_PASSWORD='load-this-from-a-secret-manager' \
-signet daemon start
-```
+The daemon validates `auth` at startup and whenever `agent.yaml` changes. A valid change applies without a restart, and resets all rate-limit counters. An invalid change is rejected with the field name in the log, and the previous auth settings stay in effect.
 
-The daemon creates its signing secret under `runtime/auth-secret` for non-local modes. Do not copy, commit, or distribute that file. The password value is not written to `agent.yaml`; a persisted configuration may contain only a password hash.
+In `team` and `hybrid` modes the daemon signs tokens with a 32-byte secret at `$SIGNET_WORKSPACE/runtime/auth-secret`. It creates the file with mode `0600` when it is missing, and replaces it when its length is wrong. `local` mode does not create or use the secret.
 
-`signet daemon` by itself prints the command group help. The command that starts the service is `signet daemon start`.
+## Credentials
 
-## Bootstrap credentials safely
+The daemon accepts two kinds of bearer credential in the `Authorization` header:
 
-In team mode, token and API-key creation are admin-protected endpoints. A new server therefore needs an initial admin authentication path before it can issue API keys:
+- **API keys** start with `sig_sk_`. The daemon stores only a hash, and shows the raw key once, when it is created. A key has a name, a role, an optional agent scope, an optional permission list, and an optional expiry. It stays valid until it expires or is revoked. Create, list, and revoke keys in the dashboard under **Settings → API keys**, or with `signet api-key create`, `signet api-key list`, and `signet api-key revoke <id-or-prefix>`. These operations need the `admin` permission. The last-used time of a key is written at most once a minute.
+- **Signed tokens** are HMAC-SHA256 tokens signed with `runtime/auth-secret`. Each one carries its role, scope, permission list, and expiry. The daemon does not keep a list of them, so a signed token cannot be revoked by itself. It is valid until it expires or the secret changes.
 
-1. Set `SIGNET_ADMIN_PASSWORD` or `SIGNET_ADMIN_PASSWORD_HASH` when starting the daemon, as above.
-2. Sign in to the dashboard with that admin credential, or authenticate against `POST /api/auth/login` from a secret-aware client. The dashboard also accepts an API key, which it exchanges for a browser session, and `signet dashboard` opens it signed in when `SIGNET_API_KEY` is set. See [Dashboard](/dashboard/#signing-in).
-3. Use the resulting short-lived admin bearer session to create scoped API keys or tokens.
-4. Store each issued key only in the remote consumer's secret store. The raw API key is shown once.
+| Signed token | How it is issued | Lifetime |
+|---|---|---|
+| Password session | `POST /api/auth/login` | `sessionTokenTtlSeconds`. Role `admin`, empty scope. |
+| API-key session | `POST /api/auth/session` with an API key, which the dashboard calls when you sign in with a key | `sessionTokenTtlSeconds`, but never past the key's expiry. Same role, scope, and permissions as the key. |
+| Handoff session | `signet dashboard` calls `POST /api/auth/handoff`, and the page redeems the one-time code | The code expires after 60 seconds and works once. The session follows the API-key session rules. |
+| Admin-issued token | `POST /api/auth/token` (`admin` permission) | `ttlSeconds` from the request, or `defaultTokenTtlSeconds`. |
 
-Do not put the bootstrap password, admin bearer token, or issued key into shell history, source files, screenshots, or `agent.yaml`. `SIGNET_API_KEY` is the normal client environment variable; `SIGNET_TOKEN` remains an older alias.
+A session made from an API key keeps working after that key is revoked, until the session expires.
 
-## Create and use API keys
+The CLI and connectors read the credential from `SIGNET_API_KEY`. `SIGNET_TOKEN` is an older name for the same thing, used only when `SIGNET_API_KEY` is unset. See [Environment variables](/configuration/environment/).
 
-Admins signed in to the dashboard can create, list, and revoke keys under **Settings → API keys**. From the CLI, once an admin bearer credential is available as `SIGNET_API_KEY`, create a named, scoped remote-client key:
+## Password login configuration
 
-```bash
-signet api-key create \
-  --name "work-laptop-pi" \
-  --connector pi \
-  --agent-id pi-work-laptop
+Password login is enabled when the daemon process has `SIGNET_ADMIN_PASSWORD` or `SIGNET_ADMIN_PASSWORD_HASH` in its environment, or when `auth.login.password.passwordHash` is set. A plaintext password is accepted only from `SIGNET_ADMIN_PASSWORD`. When both a hash and a plaintext password are set, either one is accepted.
 
-signet api-key list
-signet api-key revoke <id-or-prefix>
-```
+A successful login returns an `admin` session for the configured username. Every password login uses the same identity, `dashboard:admin`, so all of them share one `admin` rate-limit budget. `POST /api/auth/login` returns `503` when password login is not configured, and `400` in `local` mode.
 
-`--agent-id` restricts the credential to that agent scope. Connector keys are intended for remote connectors and receive their connector permission set. Clients send keys as bearer credentials:
-
-```bash
-SIGNET_DAEMON_URL=https://signet.example.test:3850 \
-SIGNET_API_KEY='store-in-a-secret-manager' \
-signet connector install pi --agent-id pi-work-laptop
-```
-
-Verify an installed remote client without printing its key:
+The hash format is `pbkdf2-sha256$<iterations>$<salt>$<digest>`. The salt and digest are unpadded base64url. The iterations must be between 10,000 and 1,000,000, the salt must be at least 8 bytes, and the digest must be 32 bytes of PBKDF2-HMAC-SHA256. Signet has no command that makes the hash. This Node.js snippet makes one with 210,000 iterations and keeps the password out of shell history:
 
 ```bash
-curl -fsS "$SIGNET_DAEMON_URL/api/auth/whoami" \
-  -H "Authorization: Bearer ***"
+read -rs -p 'Admin password: ' SIGNET_PW; echo
+printf '%s' "$SIGNET_PW" | node -e '
+const c = require("node:crypto"); let p = "";
+process.stdin.on("data", (d) => (p += d)).on("end", () => {
+  const s = c.randomBytes(16), d = c.pbkdf2Sync(p, s, 210000, 32, "sha256");
+  console.log(`pbkdf2-sha256$210000$${s.toString("base64url")}$${d.toString("base64url")}`);
+});'
+unset SIGNET_PW
 ```
 
 ## Roles and scopes
 
-| Role | Intended access |
-|---|---|
-| `admin` | Administrative actions and all lower-level permissions. |
-| `operator` | Operational access without the admin permission. |
-| `agent` | Core memory and document operations. |
-| `readonly` | Recall only. |
+Each credential has one role. The role sets the most it may do:
 
-A scope can restrict a credential by agent, project, or user. Use the narrowest role and scope that a remote client needs. Admin credentials bypass normal scope restrictions, so keep them short-lived and tightly controlled.
+| Permission | `admin` | `operator` | `agent` | `readonly` |
+|---|---|---|---|---|
+| `recall` | yes | yes | yes | yes |
+| `remember` | yes | yes | yes | no |
+| `modify` | yes | yes | yes | no |
+| `forget` | yes | yes | yes | no |
+| `recover` | yes | yes | yes | no |
+| `documents` | yes | yes | yes | no |
+| `connectors` | yes | yes | no | no |
+| `diagnostics` | yes | yes | no | no |
+| `analytics` | yes | yes | no | no |
+| `admin` | yes | no | no | no |
 
-### Transcript deletion authorization
+A credential can also carry a permission list. A request then needs the permission in both the role and the list. API keys created for a connector (`--connector` in the CLI) get the list `recall`, `remember`, `documents` unless the request sets another. Keys created in the dashboard have no list, so their role alone applies.
 
-`DELETE /api/sessions/:key/transcript` requires `forget` permission in soft mode
-or `admin` permission for `?purge=hard`, and an
-explicit agent identity outside local mode. An agent-scoped credential supplies
-that identity; an unscoped credential must send it. Session ownership and project
-scope are checked before capture is bypassed or any evidence changes. Missing
-and out-of-scope sessions both return `404`. Hard purge (`?purge=hard`) requires
-an authenticated admin role in both team and hybrid modes, including localhost.
-An admin credential restricted to `["admin"]` may hard-purge but may not soft-delete;
-a credential restricted to `["forget"]` may soft-delete but may not hard-purge.
-Pinned memories are retained in either mode. See the
-[API contract](/api/sessions-hooks/#delete-apisessionskeytranscript).
+A scope restricts a credential to one `agent`, `project`, or `user`. A request that names a different agent, project, or user gets `403`. Requests that name no agent use the scoped agent. `signet api-key create --agent-id <id>` and the dashboard's **Agent** field both set the agent scope.
 
-## Password login configuration
+- `admin` credentials ignore scope.
+- A non-admin credential with an empty scope is not restricted by scope. The daemon logs a deprecation warning for it.
 
-Password login is enabled when one of these is available: `SIGNET_ADMIN_PASSWORD`, `SIGNET_ADMIN_PASSWORD_HASH`, or `auth.login.password.passwordHash` in `agent.yaml`. The default username is `admin`; set `SIGNET_ADMIN_USERNAME` or `auth.login.password.username` to change it. Persist a `pbkdf2-sha256$...` hash rather than a plaintext password.
+For who may delete a session transcript, see [`DELETE /api/sessions/:key/transcript`](/api/sessions-hooks/#delete-apisessionskeytranscript).
 
-SSO and SAML endpoints are reserved but are not configured login providers today.
+## Rate limits
+
+Each limiter allows `max` requests per `windowMs` for each credential. The window is fixed: it starts with the first counted request and resets when it ends. Requests without a credential share one budget. Counters live in memory, so a restart or an auth config reload resets them. A limited request gets `429` with a `Retry-After` header in seconds.
+
+| Limiter | Default | Counts |
+|---|---|---|
+| `forget` | 30 per 60 s | `DELETE /api/memory/:id`, `POST /api/memories/:id/tombstone`, and soft `DELETE /api/sessions/:key/transcript` |
+| `modify` | 60 per 60 s | `PATCH /api/memory/:id`, `POST /api/memory/modify`, `POST /api/memories/:id/supersede` |
+| `batchForget` | 5 per 60 s | `POST /api/memory/forget` |
+| `admin` | 10 per 60 s | `/api/auth/token`, every method on `/api/auth/api-keys`, `/api/pipeline/pause`, `/api/pipeline/resume`, and `DELETE /api/sessions/:key/transcript?purge=hard` |
+| `login` | 5 per 60 s | `POST /api/auth/login` and `POST /api/auth/handoff/redeem`, each with its own budget per client TCP address. This applies in every mode. Behind a reverse proxy on the same host, all clients share one budget. |
+| `recallLlm` | 60 per 60 s | `POST /api/memory/recall` with `aggregate: true` or with reranking by the extraction model enabled, and `POST /api/hooks/recall` with `aggregate: true` |
+| `forceDelete`, `inferenceExplain`, `inferenceExecute`, `inferenceGateway` | 3, 120, 20, 30 per 60 s | Nothing. The keys are accepted but no route applies them. (BUGREF-L3-3) |
+
+Board writes and `POST /api/cross-agent/messages` have a separate limit of 120 per minute per credential. It cannot be configured.
+
+Override a limiter under `auth.rateLimits`:
+
+```yaml
+auth:
+  rateLimits:
+    login:
+      windowMs: 60000
+      max: 3
+```
+
+## Check a credential
+
+`GET /api/auth/whoami` reports how the daemon sees the request's credential:
+
+```bash
+curl -fsS "$SIGNET_DAEMON_URL/api/auth/whoami" \
+  -H "Authorization: Bearer $SIGNET_API_KEY"
+```
+
+`authenticated: true` means the credential was accepted. `claims` shows its `sub`, role, and scope, and `permissions` lists what it may do. A rejected credential returns `authenticated: false` and the reason in `error`, for example `api key revoked`, `api key expired`, `token expired`, or `invalid api key`. In `local` mode, and for loopback requests without a credential in `hybrid` mode, `authenticated` is `false` and `effectiveAccess` is `true`. The full response is in the [API reference](/api/core-configuration/#get-apiauthwhoami).
 
 ## Rotate and recover
 
-Revoking an API key prevents further use of that key. The daemon rejects every request whose key check starts after the revocation is saved. A request whose key check was already running when the revocation was saved can still complete. Replacing or deleting the daemon signing secret invalidates existing signed tokens and dashboard sessions; restart the daemon afterward and issue fresh credentials. Treat this as an incident-recovery operation, not routine maintenance.
+- **One API key leaked or is no longer needed.** Revoke it in **Settings → API keys** or with `signet api-key revoke <id-or-prefix>`. Each later request with the key gets `401`. A request whose key check is already running when you revoke can still finish. Sessions made from the key last until they expire. Create a new key for the client.
+- **The admin password leaked.** Change `SIGNET_ADMIN_PASSWORD`, `SIGNET_ADMIN_PASSWORD_HASH`, or `auth.login.password.passwordHash`, restart the daemon, and then rotate the signing secret to end the sessions already issued.
+- **Rotate the signing secret.** Stop the daemon, delete `$SIGNET_WORKSPACE/runtime/auth-secret`, and start the daemon. It writes a new secret. Every signed token and dashboard session stops working, including your own. API keys keep working, because they do not depend on the secret. Do not copy, commit, or back up the secret to shared storage.

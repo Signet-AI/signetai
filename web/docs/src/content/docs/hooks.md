@@ -22,7 +22,7 @@ Each hook is an HTTP endpoint. Most harnesses reach it through `signet hook <nam
 
 Session start builds the context an agent sees before its first turn. It is the only hook that delivers identity files and the `MEMORY.md` working-memory layer. Session Continuity adds individually ranked memories as bounded previews. Each preview keeps the memory's full ID, so the agent can fetch the exact record with `memory_get` when a preview is truncated. See [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start).
 
-Startup candidates are ranked by project match first, then by an effective score: pinned memories score 1, and other memories score `importance × 0.95^ageDays`. `hooks.sessionStart.recencyBias` is parsed but does not affect this ranking ([#2347](https://github.com/Signet-AI/signetai/issues/2347)). Context profiles let a harness use smaller or larger startup budgets; the keys are in [Hooks config](/configuration/security-lifecycle/#hooks-config).
+Startup candidates are ranked by project match first, then by an effective score: pinned memories score 1, and other memories score `importance × 0.95^ageDays`. `hooks.sessionStart.recencyBias` is parsed but does not affect this ranking ([#2347](https://github.com/Signet-AI/signetai/issues/2347)). Context profiles let a harness use smaller or larger startup budgets; the keys are in [Hooks and context injection](/configuration/hooks/#context-profiles).
 
 A harness that reconnects to a restarted daemon mid-session sends `claimOnly: true`. Signet then renews the session claim and returns no context, because the conversation already has its original startup prompt.
 
