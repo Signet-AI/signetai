@@ -156,7 +156,7 @@ Rules for entries:
 - A zero or negative budget drops the entry. An entry without a budget is read in full.
 - Missing or empty files are skipped.
 
-When a profile sets `identity.files`, `MEMORY.md` is included only if it is in the list, and `includeRecentContext` is ignored. A listed `MEMORY.md` is withheld if the daemon cannot confirm it is current. This rule needs identity injection to be on. When `includeIdentity` or the profile's `identity.include` is `false`, `includeRecentContext` decides again, so set it to `false` too if `MEMORY.md` must stay out.
+When a profile sets `identity.files`, `MEMORY.md` is included only if it is in the list, and `includeRecentContext` is ignored. A listed `MEMORY.md` that Signet generated is withheld if the daemon cannot confirm it is current. A hand-written `MEMORY.md` is injected as written; this check does not apply to it. This rule needs identity injection to be on. When `includeIdentity` or the profile's `identity.include` is `false`, `includeRecentContext` decides again, so set it to `false` too if `MEMORY.md` must stay out.
 
 ## signet context compile
 

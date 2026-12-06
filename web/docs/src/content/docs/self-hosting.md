@@ -129,12 +129,13 @@ The overlay mounts that directory read-only at `/root/.codex` and sets `CODEX_HO
 
 ## Back up and upgrade
 
-Back up the workspace volume before an upgrade. Stop the daemon first so the SQLite files are consistent. The archive holds the database and `runtime/auth-secret`, so write it to a private directory and keep it owner-only:
+Back up the workspace volume before an upgrade. Stop the daemon first so the SQLite files are consistent. The archive holds the database and `runtime/auth-secret`, so write it to a private directory and keep it owner-only. `mktemp` creates the file as you, readable only by you, and the old archive is replaced only after the new one is written:
 
 ```bash
 docker compose stop signet
-docker run --rm -v signet_signet_data:/data -v "$PWD":/backup alpine \
-  sh -c 'umask 077 && tar czf /backup/signet-backup.tgz -C /data . && chmod 600 /backup/signet-backup.tgz'
+tmp=$(mktemp signet-backup.XXXXXX) &&
+  docker run --rm -v signet_signet_data:/data:ro alpine tar czf - -C /data . > "$tmp" &&
+  mv "$tmp" signet-backup.tgz
 docker compose start signet
 ```
 
@@ -169,7 +170,7 @@ signet daemon restart
 signet daemon status --json
 ```
 
-To start Signet at boot on Linux or under another supervisor, configure it to run one daemon per workspace, set `SIGNET_PATH`, `SIGNET_BIND`, and `SIGNET_PORT` explicitly, and check `/health/live` and `/health/ready` after each restart. Do not make `signet daemon start` the supervised command: it hands the daemon off or detaches it, so the supervisor cannot track the process, and it always uses port 3850. Signet has no documented foreground daemon command outside the Docker image, so the container is the supported way to run a supervised daemon today. See [Daemon](/daemon/) and [Environment variables](/configuration/environment/).
+To start Signet at boot on Linux or under another supervisor, configure it to run one daemon per workspace, set `SIGNET_PATH`, `SIGNET_BIND`, and `SIGNET_PORT` explicitly, and check `/health/live` and `/health/ready` after each restart. Do not make `signet daemon start` the supervised command: it hands the daemon off or detaches it, so the supervisor cannot track the process, and it always uses port 3850. Signet has no documented foreground daemon command outside the Docker image, so the container is the supported way to run a supervised daemon today. In the Compose stack, keep `SIGNET_PORT` at 3850: the bundled Caddyfile proxies to `signet:3850`, so change that upstream too if you change the port. See [Daemon](/daemon/) and [Environment variables](/configuration/environment/).
 
 ## Security checklist
 
