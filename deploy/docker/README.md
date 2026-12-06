@@ -65,7 +65,7 @@ pushing so package visibility regressions do not look green while users see
 # optional backup (stop the daemon first; the archive holds the database and auth secret)
 # docker compose stop signet
 # mktemp creates an owner-only file; the old archive is replaced only after the new one is written
-# tmp=$(mktemp signet-backup.XXXXXX) && docker run --rm -v signet_signet_data:/data:ro alpine tar czf - -C /data . > "$tmp" && mv "$tmp" signet-backup.tgz
+# tmp=$(mktemp signet-backup.XXXXXX) && docker run --rm -v signet_signet_data:/data:ro alpine tar czf - -C /data . > "$tmp" && mv "$tmp" signet-backup.tgz || rm -f "$tmp"
 
 # pull new image and restart
 docker compose pull

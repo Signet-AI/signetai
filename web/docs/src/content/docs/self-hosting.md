@@ -135,7 +135,7 @@ Back up the workspace volume before an upgrade. Stop the daemon first so the SQL
 docker compose stop signet
 tmp=$(mktemp signet-backup.XXXXXX) &&
   docker run --rm -v signet_signet_data:/data:ro alpine tar czf - -C /data . > "$tmp" &&
-  mv "$tmp" signet-backup.tgz
+  mv "$tmp" signet-backup.tgz || rm -f "$tmp"
 docker compose start signet
 ```
 
