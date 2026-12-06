@@ -135,9 +135,11 @@ Back up the workspace volume before an upgrade. Stop the daemon first so the SQL
 docker compose stop signet
 tmp=$(mktemp signet-backup.XXXXXX) &&
   docker run --rm -v signet_signet_data:/data:ro alpine tar czf - -C /data . > "$tmp" &&
-  mv "$tmp" signet-backup.tgz || rm -f "$tmp"
+  mv "$tmp" signet-backup.tgz || { rm -f "$tmp"; false; }
 docker compose start signet
 ```
+
+If the backup command fails, it removes the partial file and exits nonzero. Fix the cause before you upgrade.
 
 Upgrade with the published image:
 
