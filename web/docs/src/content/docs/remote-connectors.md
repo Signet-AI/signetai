@@ -100,9 +100,9 @@ signet connector install pi \
   --agent-id pi-work-laptop
 ```
 
-`signet connect <harness>` does the same thing. Harness ids: `claude-code`, `codex`, `gemini`, `hermes-agent`, `kimi`, `muse-code`, `oh-my-pi`, `openclaw`, `opencode`, `forge`, `pi`. An unknown id prints a success line but installs nothing. (BUGREF-L3-2)
+`signet connect <harness>` does the same thing. Harness ids: `claude-code`, `codex`, `gemini`, `hermes-agent`, `kimi`, `muse-code`, `oh-my-pi`, `openclaw`, `opencode`, `forge`, `pi`. An unknown id prints a success line but installs nothing. ([#2375](https://github.com/Signet-AI/signetai/issues/2375))
 
-`signet connect hermes --profile <name>` configures one Hermes profile instead. It ignores `--url`, `--api-key`, and `--agent-id`, so export `SIGNET_DAEMON_URL` and `SIGNET_API_KEY` before running it. (BUGREF-L3-1)
+`signet connect hermes --profile <name>` configures one Hermes profile instead. It ignores `--url`, `--api-key`, and `--agent-id`, so export `SIGNET_DAEMON_URL` and `SIGNET_API_KEY` before running it. ([#2374](https://github.com/Signet-AI/signetai/issues/2374))
 
 ### With a connector package
 
@@ -142,7 +142,7 @@ A file that holds the key is written with mode `0600`. An existing file that gro
 
 The Claude Code and Gemini installers do not write the daemon address or key. Set `SIGNET_DAEMON_URL` and `SIGNET_API_KEY` in the environment the harness starts from. The Claude Code hooks run the `signet` CLI, so that machine also needs the CLI.
 
-The OpenClaw plugin sends no credential, so it cannot use a daemon in `team` mode. (BUGREF-L3-4)
+The OpenClaw plugin sends no credential, so it cannot use a daemon in `team` mode. ([#2341](https://github.com/Signet-AI/signetai/issues/2341))
 
 Two installers have extra requirements:
 

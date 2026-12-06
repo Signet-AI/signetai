@@ -26,7 +26,7 @@ Commands with their own exit codes:
 
 `signet hook` exits 0 on daemon failures so a harness keeps running without Signet. `signet hook session-start` prints the identity files from disk when the daemon is offline or times out.
 
-Commands that need the daemon, such as `signet remember`, `signet recall`, and the `knowledge` and `ontology` commands, print "Daemon is not running" and exit `0` when the daemon is down (BUGREF-L2-5). Check `signet status --json` before you rely on them in a script.
+Commands that need the daemon, such as `signet remember`, `signet recall`, and the `knowledge` and `ontology` commands, print "Daemon is not running" and exit `0` when the daemon is down ([#2372](https://github.com/Signet-AI/signetai/issues/2372)). Check `signet status --json` before you rely on them in a script.
 
 ## Automation notes
 

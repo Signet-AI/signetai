@@ -7,7 +7,7 @@ Signet reads operator configuration from `agent.yaml` in the workspace root. `si
 
 ## Config file
 
-The daemon's main loader uses the first file that exists in this order: `agent.yaml`, `AGENT.yaml`, `config.yaml`. That loader covers `embedding`, `search`, `memory`, `auth`, `network`, and `hooks`. Other readers use shorter lists (BUGREF-L1-1):
+The daemon's main loader uses the first file that exists in this order: `agent.yaml`, `AGENT.yaml`, `config.yaml`. That loader covers `embedding`, `search`, `memory`, `auth`, `network`, and `hooks`. Other readers use shorter lists ([#2363](https://github.com/Signet-AI/signetai/issues/2363)):
 
 - Inference routing, `git`, the agent roster, and startup migrations read `agent.yaml` or `AGENT.yaml` only.
 - Identity file selection and the CLI's `daemon.url` read `agent.yaml` only.
@@ -25,7 +25,7 @@ The migrations:
 - move legacy provider and model settings into `inference` targets and workloads
 - remove retired synthesis, extraction-routing, and write-gate keys
 
-The first migration also rewrites some `false` values to `true`: `rehearsal_enabled`, `semanticContradictionEnabled`, `graphEnabled`, `rerankerEnabled`, `autonomousEnabled`, `allowUpdateDelete`, `agentFeedback`, and `enabled: false` after a `graph:`, `reranker:`, `autonomous:`, or `predictor:` key. That pattern can reach into the next block and turn its `enabled: false` into `true` (BUGREF-L1-7). `signet setup` does not write `configVersion`. If you disable any of these settings in a file without a `configVersion`, add `configVersion: 9` at the top of the file before the first start.
+The first migration also rewrites some `false` values to `true`: `rehearsal_enabled`, `semanticContradictionEnabled`, `graphEnabled`, `rerankerEnabled`, `autonomousEnabled`, `allowUpdateDelete`, `agentFeedback`, and `enabled: false` after a `graph:`, `reranker:`, `autonomous:`, or `predictor:` key. That pattern can reach into the next block and turn its `enabled: false` into `true` ([#2168](https://github.com/Signet-AI/signetai/issues/2168)). `signet setup` does not write `configVersion`. If you disable any of these settings in a file without a `configVersion`, add `configVersion: 9` at the top of the file before the first start.
 
 ## Validation
 
@@ -37,7 +37,7 @@ The daemon validates the file at startup and on every change:
 - Out-of-range numbers under `memory.pipelineV2` and `memory.dreaming` are clamped. A value of the wrong type uses the default. See [Pipeline configuration](/configuration/pipeline/).
 - Unknown keys are ignored.
 
-At startup, an invalid file stops the daemon with the error. A live change that fails validation is logged as `Rejected runtime config change`, and none of the reloads described below run. Endpoints that read the file on each request, including recall, remember, and the hooks, return errors until the file is valid again (BUGREF-L1-5). Fix the file promptly, or restore a backup.
+At startup, an invalid file stops the daemon with the error. A live change that fails validation is logged as `Rejected runtime config change`, and none of the reloads described below run. Endpoints that read the file on each request, including recall, remember, and the hooks, return errors until the file is valid again ([#2366](https://github.com/Signet-AI/signetai/issues/2366)). Fix the file promptly, or restore a backup.
 
 ## When changes apply
 

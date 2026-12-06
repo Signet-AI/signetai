@@ -29,7 +29,7 @@ curl -fsS http://127.0.0.1:3850/health/ready
 
 ## Network binding
 
-The daemon listens on port `3850`. A daemon you run directly reads `SIGNET_PORT`, but `signet daemon start` always starts it on `3850` (BUGREF-L2-3). `SIGNET_BIND` controls the listening interface. `SIGNET_HOST` is the daemon's local-call host. `SIGNET_PATH` selects the workspace for the process.
+The daemon listens on port `3850`. A daemon you run directly reads `SIGNET_PORT`, but `signet daemon start` always starts it on `3850` ([#2370](https://github.com/Signet-AI/signetai/issues/2370)). `SIGNET_BIND` controls the listening interface. `SIGNET_HOST` is the daemon's local-call host. `SIGNET_PATH` selects the workspace for the process.
 
 The default network mode is loopback-only. For a trusted tailnet or private LAN, configure the workspace and restart:
 
