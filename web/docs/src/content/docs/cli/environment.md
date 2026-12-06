@@ -22,7 +22,7 @@ Commands with their own exit codes:
 | `signet secret exec` | The exit code of the command it ran. `0` if the job was only queued. `1` if the request failed |
 | `signet secret exec-status <id>` | The job's exit code once it has a result, otherwise `0`. `1` if the request failed |
 | `signet hook <name>` (except `wake`) | `0` when the daemon is offline, times out, or returns an HTTP error; the hook is skipped and a reason goes to stderr. `0` when `SIGNET_BYPASS=1` or `SIGNET_NO_HOOKS=1`. `1` when the daemon answers with an `error` field or the hook options are invalid |
-| `signet hook wake` | `2` with the message on stderr when a wake message arrives. `0` otherwise, and always `0` with `--hook-json`. With a session key on stdin, it does not skip when the daemon is offline: it retries every 15 seconds for up to `--max-wait-seconds` (default `3300`). With `--no-wait` it tries once and exits `0` with nothing on stderr |
+| `signet hook wake` | `2` with the message on stderr when a wake message arrives, with or without `--no-wait`. `0` otherwise, and always `0` with `--hook-json`. With a session key on stdin, it does not skip when the daemon is offline: it retries every 15 seconds until `--max-wait-seconds` (default `3300`) runs out. That limit is checked between requests, so the command can run up to about 35 seconds past it. With `--no-wait` it tries once |
 
 `signet hook` exits 0 on daemon failures so a harness keeps running without Signet. `signet hook session-start` prints the identity files from disk when the daemon is offline or times out.
 

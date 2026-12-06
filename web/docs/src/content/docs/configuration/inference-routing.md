@@ -20,7 +20,7 @@ needed.
 
 ## Minimal example
 
-One local model is enough. With targets and no policies, the router creates a `default` policy over
+One local model is enough. With targets, no policies, and no `defaultPolicy`, the router creates a `default` policy over
 all route refs, so every workload has a route. Streaming requests, such as `/api/inference/stream`,
 only use models that declare `streaming: true`.
 

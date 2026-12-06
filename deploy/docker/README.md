@@ -64,7 +64,8 @@ pushing so package visibility regressions do not look green while users see
 ```bash
 # optional backup (stop the daemon first; the archive holds the database and auth secret)
 # docker compose stop signet
-# docker run --rm -v signet_signet_data:/data -v "$PWD":/backup alpine sh -c 'umask 077 && tar czf /backup/signet-backup.tgz -C /data . && chmod 600 /backup/signet-backup.tgz'
+# mktemp creates an owner-only file; the old archive is replaced only after the new one is written
+# tmp=$(mktemp signet-backup.XXXXXX) && docker run --rm -v signet_signet_data:/data:ro alpine tar czf - -C /data . > "$tmp" && mv "$tmp" signet-backup.tgz
 
 # pull new image and restart
 docker compose pull

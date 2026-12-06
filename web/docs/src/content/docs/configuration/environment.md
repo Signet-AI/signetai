@@ -29,7 +29,7 @@ The precedence among these is defined in [Workspace selection](/configuration/wo
 
 Exceptions:
 
-- Connectors skip a `SIGNET_PATH` or `SIGNET_WORKSPACE` that does not name an existing directory. They print a warning and use the next source instead.
+- Connectors that use Signet's shared workspace resolver skip a `SIGNET_PATH` or `SIGNET_WORKSPACE` that does not name an existing directory. They print a warning and use the next source instead. Standalone connector installers and the OpenCode plugin's offline identity fallback do not check: they use `SIGNET_PATH` as given.
 - Standalone connector installers (`npx @signetai/connector-<harness> install`) use `--path`, then `SIGNET_PATH`, then `~/.agents`. They do not read `SIGNET_WORKSPACE` or `workspace.json`, so pass `--path` to target any other workspace.
 - When `signet mcp` connects to a daemon on the same machine, it replaces `SIGNET_PATH` with the workspace that daemon reports.
 - The daemon's default log directory uses `SIGNET_PATH`, then `~/.agents`. It does not follow `SIGNET_WORKSPACE` or `workspace.json` ([#2373](https://github.com/Signet-AI/signetai/issues/2373)). `signet daemon start` always sets `SIGNET_PATH`, so this matters only when you run the daemon directly.
@@ -99,7 +99,7 @@ Who reads them:
 | Claude Code generated hooks | hook timeout = ⌈(budget + 5000 ms) / 1000⌉ s | hook timeout = ⌈(budget + 5000 ms) / 1000⌉ s |
 | Codex, Kimi, Muse Code generated hooks | hook timeout = ⌈budget / 1000⌉ + 5 s | hook timeout = ⌈budget / 1000⌉ + 2 s |
 
-The generated hook timeouts are written when the connector is installed. Rerun `signet sync` after you change a timeout variable so the harness config picks it up. Only the Muse Code hooks also store the variable itself. For Claude Code, Codex, and Kimi, also set it in the environment the harness starts from; otherwise `signet hook` inside the longer hook timeout still waits only the default.
+The generated hook timeouts are written when the connector is installed. Rerun `signet sync` after you change a timeout variable so the harness config picks it up. `signet sync` rewrites hooks only for the harnesses listed in the selected workspace's `agent.yaml`. For a connector installed with `npx @signetai/connector-<harness> install --path`, rerun that install with the same `--path` instead. Only the Muse Code hooks also store the variable itself. For Claude Code, Codex, and Kimi, also set it in the environment the harness starts from; otherwise `signet hook` inside the longer hook timeout still waits only the default.
 
 ## Hook and connector switches
 
