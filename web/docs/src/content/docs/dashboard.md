@@ -19,7 +19,7 @@ You can also open the daemon's address in any browser.
 
 ## Signing in
 
-A daemon in `local` mode needs no sign-in. In `team` mode, or in `hybrid` mode when you connect from another machine, the dashboard shows **Sign in to Signet** instead of empty panels. A `hybrid` daemon treats anything forwarded by a proxy or tunnel on its own host as local; see [Modes](/auth/#modes). See [Teams](/teams/) and [Auth](/auth/) for setting up those modes.
+A daemon in `local` mode needs no sign-in. In `team` mode, or in `hybrid` mode when you connect from another machine, the dashboard shows **Sign in to Signet** instead of empty panels. A `hybrid` daemon treats anything forwarded by a proxy or tunnel that connects to it over loopback as local; see [Modes](/auth/#modes). See [Teams](/teams/) and [Auth](/auth/) for setting up those modes.
 
 - **Username** and **Password** appear when the daemon has password login configured. Password sign-in gives an admin session.
 - **Use an API key instead** accepts an API key. The dashboard exchanges it for a browser session and stores only that session token, not the key.

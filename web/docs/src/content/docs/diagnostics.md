@@ -14,7 +14,7 @@ signet doctor
 signet daemon status --json
 signet daemon logs -n 200
 curl -fsS http://127.0.0.1:3850/health/ready
-curl -fsS -H "Authorization: Bearer $SIGNET_TOKEN" http://127.0.0.1:3850/api/diagnostics
+curl -fsS -H "Authorization: Bearer $SIGNET_API_KEY" http://127.0.0.1:3850/api/diagnostics
 ```
 
 | Source                                    | What it tells you                                                                                                       | Credential                         |
@@ -159,7 +159,7 @@ All `/api/repair/*` routes need the `admin` permission. Use them for a diagnosed
 | `POST /api/repair/prune-generic-entities` | Remove generic entities. Dry run unless `"dryRun": false`.                                |
 | `POST /api/repair/backfill-hints`        | Queue hint jobs for unscoped memories. Fails with 400 when hints are disabled.             |
 | `GET /api/repair/cold-stats`             | Cold-tier archive counts.                                                                  |
-| `GET /api/repair/dead-memories`          | Low-confidence memories not accessed recently.                                             |
+| `GET /api/repair/dead-memories`          | Memories with importance 0.8 or less that have low confidence, or have not been accessed recently (or, if never accessed, are old). |
 | `POST /api/repair/dead-memories/forget`  | Soft-delete the given IDs (up to 500). The response count is currently empty. ([#1781](https://github.com/Signet-AI/signetai/issues/1781)) |
 | `POST /api/repair/backfill-skipped`      | Retired. Returns 410; transcripts go straight to Dreaming.                                 |
 

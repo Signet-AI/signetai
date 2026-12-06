@@ -8,7 +8,7 @@ Background work is configured under `memory.pipelineV2` and `memory.dreaming` in
 How the loader treats these keys:
 
 - When `memory.pipelineV2` is absent, every key uses its default.
-- A number outside its range is clamped to the nearest limit. A value of the wrong type, or an unknown enum value, uses the default.
+- A number outside its range is clamped to the nearest limit. Most values of the wrong type, and most unknown enum values, use the default. The exceptions are `reranker.device`, `reranker.onnxRuntimePath`, and `reranker.cudaLibraryPaths`: an invalid value there rejects the whole file.
 - `memory.dreaming` values are clamped too, with a warning in the log.
 - Older flat names, such as `autonomousEnabled` or `documentChunkSize`, are still read when the nested key is absent. Use the nested form.
 - Retired keys reject the whole file. See [Retired keys](/configuration/#retired-keys).
@@ -97,7 +97,7 @@ Cooldowns and hourly budgets apply to repair requests sent with `x-signet-actor-
 | `documents.chunkOverlap` | `200` | 0–10000 | Characters shared by consecutive chunks |
 | `documents.maxContentBytes` | `10485760` | 1024–104857600 | Largest response body accepted when the worker fetches a URL document |
 
-Keep `chunkOverlap` smaller than `chunkSize`. When it is equal or larger, the worker stores only the first chunk and drops the rest of the document ([#2333](https://github.com/Signet-AI/signetai/issues/2333)). See [Documents](/documents/) and [Sources](/sources/) for ingest behavior.
+Keep `chunkOverlap` smaller than `chunkSize`. When it is equal or larger, the worker indexes only the first chunk; the rest of the document is not indexed ([#2333](https://github.com/Signet-AI/signetai/issues/2333)). See [Documents](/documents/) and [Sources](/sources/) for ingest behavior.
 
 ## Embedding tracker
 
@@ -116,7 +116,7 @@ The tracker runs when the embedding provider is not `none`, `enabled` is true, a
 | `guardrails.maxContentChars` | `800` | 50–100000 | `remember` content longer than this is split into several memories, unless the request has `structured` data. Oversized content cannot be combined with `supersedes`. |
 | `guardrails.chunkTargetChars` | `600` | 50–50000 | Target size for that split, which breaks on sentences |
 | `guardrails.recallTruncateChars` | `500` | 50–100000 | Recall shortens result content to this many characters and appends `[truncated]` |
-| `guardrails.contextBudgetChars` | `4000` | 200–100000 | Prompt-submit injection budget when `agent.yaml` has a `hooks` block without `hooks.userPromptSubmit.maxInjectChars` ([#2368](https://github.com/Signet-AI/signetai/issues/2368)). See [userPromptSubmit](/configuration/hooks/#userpromptsubmit). |
+| `guardrails.contextBudgetChars` | `4000` | 200–100000 | Prompt-submit injection budget when the config file has a `hooks` block and neither it nor the active context profile sets `userPromptSubmit.maxInjectChars` ([#2368](https://github.com/Signet-AI/signetai/issues/2368)). See [userPromptSubmit](/configuration/hooks/#userpromptsubmit). |
 
 These are read on each request.
 
@@ -203,7 +203,7 @@ Dreaming settings live under `memory.dreaming`, not `memory.pipelineV2`. [Dreami
 
 ## Keys with no effect
 
-The loader accepts these keys and clamps their values, but nothing reads them ([#2365](https://github.com/Signet-AI/signetai/issues/2365)):
+The loader accepts these keys and clamps their values, but they do not change behavior: some are never read, some are read and then overridden, and some are only stored or reported ([#2365](https://github.com/Signet-AI/signetai/issues/2365)):
 
 - `semanticContradictionEnabled` (reported in telemetry only) and `semanticContradictionTimeoutMs`
 - `extraction.strength`, `extraction.timeout`, `extraction.minConfidence`, `extraction.rateLimit`, `extraction.structuredOutput`

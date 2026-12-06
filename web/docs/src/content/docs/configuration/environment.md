@@ -5,12 +5,12 @@ description: "Every user-facing environment variable read by the Signet daemon, 
 
 Signet reads most settings from `agent.yaml`. The environment variables below override a setting for one process, carry credentials, or tune behavior that has no config key. For how the workspace directory is chosen, see [Workspace selection](/configuration/workspace-identity/#workspace-selection).
 
-Values are trimmed. An empty value counts as unset unless a row says otherwise.
+Whitespace and empty-value handling vary by variable and by integration. Use the exact values shown below, with no surrounding whitespace. For example, the pi and Oh My Pi extensions compare `SIGNET_ENABLED` to `false` exactly, and pi treats an empty `SIGNET_ENABLED` as enabled even when its config file disables it.
 
 ## Where variables take effect
 
 - **Daemon.** The daemon reads its environment when it starts. Restart it after changing a daemon variable.
-- **Daemon started by `signet daemon start`.** On Linux the CLI starts the daemon with `systemd-run --user`, and on macOS it writes a launchd job. In both cases the daemon gets only a fixed set of variables: `SIGNET_PATH`, `SIGNET_PORT` (always `3850`), `SIGNET_HOST`, `SIGNET_BIND`, `SIGNET_DAEMON_RUNTIME`, the four `SIGNET_TELEMETRY_*` variables, `HOME`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `HERMES_HOME`, `KIMI_SHARE_DIR`, `KIMI_CODE_HOME`, and internal runtime variables. The macOS job also gets `SIGNET_DIR` and `SIGNET_DASHBOARD_DIR`. Other variables exported in your shell, including log, credential, and provider variables, do not reach the daemon ([#2371](https://github.com/Signet-AI/signetai/issues/2371)). On Windows, or when `systemd-run` fails, the daemon inherits the full environment.
+- **Daemon started by `signet daemon start`.** On Linux the CLI starts the daemon with `systemd-run --user`, and on macOS it writes a launchd job. In both cases the CLI forwards only a fixed set of variables: `SIGNET_PATH`, `SIGNET_PORT` (always `3850`), `SIGNET_HOST`, `SIGNET_BIND`, `SIGNET_DAEMON_RUNTIME`, the four `SIGNET_TELEMETRY_*` variables, `HOME`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `HERMES_HOME`, `KIMI_SHARE_DIR`, `KIMI_CODE_HOME`, and internal runtime variables. The macOS job also gets `SIGNET_DIR` and `SIGNET_DASHBOARD_DIR`. Other variables set only in the shell that runs `signet daemon start`, including log, credential, and provider variables, are not forwarded to the daemon ([#2371](https://github.com/Signet-AI/signetai/issues/2371)). On Linux, the environment of your systemd user manager still applies to the daemon. On Windows, or when `systemd-run` fails, the daemon inherits the full environment.
 - **Port.** `signet daemon start` always starts the daemon on port 3850, even when `SIGNET_PORT` is set ([#2370](https://github.com/Signet-AI/signetai/issues/2370)). To use another port, run the daemon directly with `SIGNET_PORT` set.
 - **CLI.** Each `signet` command reads the environment of the shell that runs it.
 - **Generated harness config.** `signet sync`, `signet setup`, and `signet connector install` write some variables, such as the daemon URL, API key, agent ID, and hook timeouts, into the harness's own config files. Rerun `signet sync` after changing them. See [Remote harness connectors](/remote-connectors/).
@@ -31,7 +31,7 @@ Exceptions:
 
 - When `signet mcp` connects to a daemon on the same machine, it replaces `SIGNET_PATH` with the workspace that daemon reports.
 - The daemon's default log directory uses `SIGNET_PATH`, then `~/.agents`. It does not follow `SIGNET_WORKSPACE` or `workspace.json` ([#2373](https://github.com/Signet-AI/signetai/issues/2373)). `signet daemon start` always sets `SIGNET_PATH`, so this matters only when you run the daemon directly.
-- Queue diagnostics read their thresholds from `SIGNET_AGENTS_DIR`, then `AGENTS_DIR`, then `~/.agents/agent.yaml`, not from the selected workspace ([#1485](https://github.com/Signet-AI/signetai/issues/1485)).
+- Queue diagnostics always use the default queue thresholds. Their repair actions read pipeline settings from `SIGNET_AGENTS_DIR`, then `AGENTS_DIR`, then `~/.agents/agent.yaml`, not from the selected workspace ([#1485](https://github.com/Signet-AI/signetai/issues/1485)).
 
 ## Network and client connection
 
@@ -46,13 +46,15 @@ Exceptions:
 | `SIGNET_ACP_ALLOWED_ORIGINS` | unset | Comma-separated origins allowed as an ACP `baseUrl` even when they use `http` or a private or local host | daemon |
 | `OLLAMA_HOST` | `http://127.0.0.1:11434` | Ollama URL for the native-embedding fallback and the Ollama status probe. Must be a full URL | daemon |
 
-Client URL resolution:
+Client URL resolution in the CLI and the clients that use Signet's shared resolver:
 
 1. `SIGNET_DAEMON_URL`.
 2. `daemon.url` in `agent.yaml` (CLI only).
 3. `http://$SIGNET_HOST:$SIGNET_PORT`.
 
-A client rejects a `SIGNET_DAEMON_URL` that has a path, query, fragment, or embedded credentials. It also rejects a `SIGNET_PORT` outside 1–65535. The daemon does not reject a bad port: it falls back to 3850.
+These clients reject a `SIGNET_DAEMON_URL` that has a path, query, fragment, or embedded credentials. They also reject a `SIGNET_PORT` outside 1–65535. The daemon does not reject a bad port: it falls back to 3850.
+
+The OpenCode, pi, and Oh My Pi runtime integrations use `SIGNET_DAEMON_URL` when it is set and otherwise a fixed local default. They do not build a URL from `SIGNET_HOST` and `SIGNET_PORT`. Set the full `SIGNET_DAEMON_URL` for them when the daemon is not at the default address.
 
 When `signet daemon start` runs with `SIGNET_HOST` set and `SIGNET_BIND` unset, the daemon binds to `SIGNET_HOST`.
 
@@ -142,7 +144,7 @@ Session bypass through the API is described in [Bypass](/hooks/#bypass).
 
 | Variable | Default | Effect |
 |---|---|---|
-| `SIGNET_MAX_LLM_CONCURRENCY` | `memory.pipelineV2.worker.maxLlmConcurrency` (`2`) | Concurrent background LLM calls, 1–256. An invalid value logs a warning and the config value applies |
+| `SIGNET_MAX_LLM_CONCURRENCY` | `memory.pipelineV2.worker.maxLlmConcurrency` (`2`) | Concurrent background LLM calls. A positive integer overrides the config value and is capped at 256. Any other value logs a warning and the config value applies |
 | `SIGNET_INFERENCE_MAX_CONCURRENT_EXECUTE` | `8` | Concurrent `POST /api/inference/execute` requests |
 | `SIGNET_INFERENCE_MAX_CONCURRENT_NATIVE_STREAMS` | `8` | Concurrent native streaming requests |
 | `SIGNET_INFERENCE_MAX_CONCURRENT_GATEWAY_STREAMS` | `16` | Concurrent OpenAI-compatible gateway streams |

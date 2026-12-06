@@ -59,7 +59,7 @@ Do not point two daemons at the same workspace.
 |---|---|---|
 | `agent.yaml` | You | Configuration. See [Configuration](/configuration/). |
 | `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md` | You | Identity and user context. See [Identity files](#identity-files). |
-| `HEARTBEAT.md`, `BOOTSTRAP.md` | You | Prompts for heartbeat and bootstrap sessions, when listed under `identity.special` |
+| `HEARTBEAT.md`, `BOOTSTRAP.md` | You | Prompts for heartbeat and bootstrap sessions. `identity.special` can list them, but Signet's hooks do not load them. |
 | `MEMORY.md` | Daemon | Working-memory projection written by Dreaming. See [MEMORY.md](/pipeline/#memorymd). |
 | `SIGNET-ARCHITECTURE.md` | Daemon | Rewritten by the daemon when it differs from the generated version |
 | `.sigignore` | You | Ignore patterns for the workspace file watcher. Changes apply without a restart. |
@@ -89,7 +89,7 @@ identity:
 | `openclaw` | `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md` | `HEARTBEAT.md` (heartbeat), `BOOTSTRAP.md` (bootstrap) |
 | `custom` | `AGENTS.md` | none |
 
-To choose files yourself, list them under `identity.startup.load`. A non-empty list replaces the preset's startup files:
+To choose files yourself, list them under `identity.startup.load`. A non-empty list replaces the preset's list of ordinary startup files. Session start adds `AGENTS.md` and, by default, the current `MEMORY.md` separately, whether or not the list names them. Use `hooks.sessionStart.includeIdentity`, `hooks.sessionStart.includeRecentContext`, or a context profile's identity file list to control those two. See [Hooks and context injection](/configuration/hooks/). Example:
 
 ```yaml
 identity:
@@ -109,7 +109,7 @@ identity:
 
 - `path` must be relative to the workspace and cannot contain `..`. A plain string also works as an entry.
 - `budget` is a positive number. `enabled: false` skips an entry.
-- `identity.special` entries need `kind: heartbeat` or `kind: bootstrap`. They load only for that kind of session.
+- `identity.special` entries need `kind: heartbeat` or `kind: bootstrap`. The config accepts these entries, but Signet's hooks do not load them. Any heartbeat or bootstrap loading is up to the harness.
 - With no `identity.startup.load` and no known preset, the startup files are `AGENTS.md` (12,000), `SOUL.md` (4,000), `IDENTITY.md` (2,000), `USER.md` (6,000), and `MEMORY.md` (10,000).
 
 The identity mode is read from `capabilities.identity.mode`, then `identity.mode`:
@@ -138,7 +138,7 @@ embedding:
 | `provider` | `native` | `local` (same as `native`), `native`, `llama-cpp`, `ollama`, `openai`, `none` | Embedding backend. `none` turns embeddings off. |
 | `model` | `nomic-embed-text-v1.5` | string | Model name sent to the provider |
 | `dimensions` | `768` | positive integer | Vector size. Must match the model. |
-| `base_url` | `ollama`: `http://127.0.0.1:11434`; `llama-cpp`: `http://127.0.0.1:8080`; `openai`: `https://api.openai.com/v1` | URL | Provider endpoint. `endpoint` is accepted as an alias. |
+| `base_url` | `ollama`: `http://127.0.0.1:11434`; `llama-cpp`: `http://127.0.0.1:8080`; `openai`: `https://api.openai.com/v1` | URL | Provider endpoint. `endpoint` is accepted as an alias. The loader checks only that it is a string, not that it is a valid URL, so supply a full absolute URL. |
 | `api_key` | none | literal, `$secret:NAME`, or `op://` reference | Key for an OpenAI-compatible endpoint. Store it with [Secrets](/secrets/) and use `$secret:NAME`. |
 | `promptSubmitTimeoutMs` | `1000` | 1000–300000 | How long the prompt-submit hook waits for the query embedding |
 | `llamaCppMaxInputTokens` | `1400` | 128–131072 | Input token cap for llama.cpp embeddings |

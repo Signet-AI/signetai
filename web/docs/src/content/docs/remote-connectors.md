@@ -39,7 +39,7 @@ auth:
 
 `network.mode: tailscale` binds the daemon to `0.0.0.0`, which is every interface, not only the tailnet. Use a firewall, tailnet ACLs, or security groups to decide who can reach port 3850. If you manage the daemon process yourself, `SIGNET_BIND=0.0.0.0` sets the bind address directly.
 
-Use `team` mode for remote connectors. Every request then needs a key, including requests from the daemon machine. `hybrid` mode skips the check for requests from loopback, which includes anything forwarded by a proxy or tunnel on the daemon host. See [Modes](/auth/#modes).
+Use `team` mode for remote connectors. Every request then needs a key, including requests from the daemon machine. `hybrid` mode skips the check for requests from loopback, which includes anything forwarded by a proxy or tunnel that connects to the daemon over loopback. See [Modes](/auth/#modes).
 
 `team` mode needs an admin credential before you can create keys. If you have none yet, set an admin password as in [Teams](/teams/#2-set-an-admin-password). Then restart the daemon:
 
@@ -48,7 +48,14 @@ signet daemon restart
 signet daemon status --json
 ```
 
-The status should show `"bindHost": "0.0.0.0"` and `"networkMode": "tailscale"`.
+In `team` mode, `signet daemon status --json` confirms the daemon is running but shows `null` for the network fields ([#2383](https://github.com/Signet-AI/signetai/issues/2383)). Check them with an authenticated request instead, using an admin key or any key from [step 2](#2-create-a-key-for-the-connector):
+
+```bash
+curl -fsS http://127.0.0.1:3850/api/status \
+  -H "Authorization: Bearer $SIGNET_API_KEY"
+```
+
+The response should show `"bindHost": "0.0.0.0"` and `"networkMode": "tailscale"`.
 
 From the remote machine, check that the daemon answers and rejects requests without a key:
 

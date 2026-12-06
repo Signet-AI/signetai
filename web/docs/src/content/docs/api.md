@@ -64,19 +64,7 @@ Token scopes (`project`, `agent`, `user`) restrict mutations to records
 matching the scope. Admin role bypasses scope checks. Unscoped tokens have
 full access within their role.
 
-Rate limits apply in `team` and `hybrid` modes:
-
-| Operation      | Limit       |
-|----------------|-------------|
-| forget         | 30 / min    |
-| modify         | 60 / min    |
-| batchForget    | 5 / min     |
-| admin actions  | 10 / min    |
-| login attempts | 5 / min     |
-| inferenceExplain | 120 / min |
-| inferenceExecute | 20 / min  |
-| inferenceGateway | 30 / min  |
-| recallLlm      | 60 / min    |
+Rate limits and their defaults are listed in [Authentication](/auth/#rate-limits).
 
 Errors follow a consistent shape:
 

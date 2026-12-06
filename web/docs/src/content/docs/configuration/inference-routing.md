@@ -10,7 +10,7 @@ Signet sends every model call through one router, configured under the top-level
 - **Targets** say how to run a model: a provider API, a local server, or a harness through ACPX. Each
   target lists one or more named **models**. A route ref is `target/model`, for example
   `local/qwen`.
-- **Policies** and **task classes** decide which route refs are allowed and in what order.
+- **Policies** and **task classes** list route refs and set their order.
 - **Workloads** bind Signet's own jobs (chat, Dreaming, recall aggregation) to a policy or a route
   ref. **Agents** add per-agent rosters and pins.
 
@@ -93,19 +93,20 @@ For each request the router:
 4. Builds the candidate list in this order: explicit request targets, the agent's pin for the task
    class (or its `default` pin), the agent's `preferredTargets` for the task class, then either the
    workload's `target` or the task class `preferredTargets` + policy `taskTargets` + policy
-   `defaultTargets`. When the workload has no `target`, the rest of the allowed roster follows. The
-   policy's `fallbackTargets` come last.
-5. Removes refs outside the agent `roster` (all route refs when no roster is set), outside policy
-   `allow` (when set), and inside policy `deny`.
-6. Blocks candidates that fail a hard gate: privacy, `local_only` on a target whose kind is not
+   `defaultTargets`. When the workload has no `target`, the rest of the roster follows. Then come
+   the policy's `fallbackTargets` that are not already in the list. A ref that appears more than
+   once keeps its earliest position.
+5. Blocks candidates that fail a hard gate: privacy, `local_only` on a target whose kind is not
    `local`, tool use, streaming, multimodal input, context window, cost ceiling, latency (an estimate
    above twice the budget), an unavailable executor, or a missing, expired, or rate-limited account.
-7. Selects a candidate. `strict` takes the first allowed candidate in order. `automatic` and `hybrid`
-   take the highest score; the score favors earlier preference order, a reasoning depth that fits the
-   task, local executors, healthy runtime state, and fits within latency and cost limits. `hybrid`
-   currently behaves the same as `automatic`.
+6. Selects a candidate. `strict` takes the first candidate in order that passes the gates.
+   `automatic` and `hybrid` take the highest score; the score favors earlier preference order, a
+   reasoning depth that fits the task, local executors, healthy runtime state, and fits within
+   latency and cost limits. `hybrid` currently behaves the same as `automatic`.
 
-If the selected route fails when it runs, the router tries the other allowed candidates in turn.
+If the selected route fails when it runs, the router tries the remaining candidates in order.
+Cancellation and provider or session deadlines stop the retries. A streaming request that has
+already opened its stream returns the error instead of switching routes.
 
 ## Reference
 
@@ -254,8 +255,8 @@ All fields are optional. An empty policy is valid.
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `mode` | `automatic` | `strict`, `automatic`, or `hybrid`. See [How a route is chosen](#how-a-route-is-chosen). |
-| `allow` | all | Route refs the policy allows. |
-| `deny` | none | Route refs the policy removes. |
+| `allow` | all | Route refs listed as allowed. |
+| `deny` | none | Route refs listed as denied. |
 | `defaultTargets` | none | Preferred route refs, in order. |
 | `taskTargets` | none | Map of task class to preferred route refs. |
 | `fallbackTargets` | none | Route refs tried after the preferred ones. |
@@ -293,7 +294,7 @@ fields; a binding with none of them is ignored.
 |-------|---------|
 | `policy` | Policy id for this workload. |
 | `taskClass` | Task class for this workload's requests. |
-| `target` | Route ref (`target/model`) to prefer. With `target` set, only that ref and the policy's `fallbackTargets` are candidates. |
+| `target` | Route ref (`target/model`) to prefer. Setting `target` replaces the roster and the task class and policy preferences in the candidate list. Explicit request targets, agent pins, and agent `preferredTargets` still come before it, and the policy's `fallbackTargets` still follow. |
 
 | Workload key | Used by | Falls back to |
 |--------------|---------|---------------|
@@ -324,7 +325,7 @@ Per-agent routing, keyed by Signet agent id. All fields are optional.
 | Field | Meaning |
 |-------|---------|
 | `defaultPolicy` | Policy for this agent when the workload sets none. |
-| `roster` | Route refs this agent may use. Empty means all. |
+| `roster` | Route refs listed for this agent. Empty means all. |
 | `preferredTargets` | Map of task class to preferred route refs. |
 | `pinnedTargets` | Map of task class (or `default`) to one route ref. Placed ahead of all preferences. Usually managed with `signet route pin`. |
 
@@ -345,12 +346,13 @@ stdin:
 npx -y acpx@0.12.0 --format quiet --timeout <s> [flags] <agent> exec --file -
 ```
 
-Set the ACPX fields on the target directly, or inside an `acpx:` block. Both forms work. If an
-`acpx:` block exists, Signet reads only the block and ignores ACPX fields on the target itself
-(BUGREF-L4-2). The automatic migration of retired executors writes the block form.
+Set the ACPX fields on the target directly, or inside an `acpx:` block. Use one form per target.
+The automatic migration of retired executors writes the block form. Each example below goes under
+`inference.targets`.
+
+Flat form:
 
 ```yaml
-# flat form
 codex-cli:
   executor: acpx
   agent: codex
@@ -358,8 +360,11 @@ codex-cli:
   models:
     default:
       model: gpt-5.4-mini
+```
 
-# block form
+Block form:
+
+```yaml
 codex-cli:
   executor: acpx
   acpx:
@@ -383,11 +388,11 @@ codex-cli:
 | `hooks` | `inherit` | `disabled` sets `SIGNET_NO_HOOKS=1` and `SIGNET_ENABLED=false` for the harness and defaults `allowedTools` to an empty list. `enabled` clears `SIGNET_NO_HOOKS`. |
 | `terminal` | `inherit` | `false` or `disabled` passes `--no-terminal`. Also accepts `true`, `enabled`, `inherit`. |
 | `allowedTools` | | Passed as `--allowed-tools` (comma-joined). |
-| `format` | `quiet` | `quiet` or `json`. `json` parses ACPX JSON events and extracts the final reply. `outputFormat` is accepted too. |
-| `captureEvents` | `false` | `true` makes `json` the default format and passes JSON events to the caller, for example Dreaming. |
-| `maxCapturedEvents` | `200` | Maximum events passed to the caller per call. |
+| `format` | `quiet`, or `json` for sterile OpenCode targets and when `captureEvents` is `true` | `quiet` or `json`. `json` parses ACPX JSON events and extracts the final reply. `outputFormat` is accepted too. |
+| `captureEvents` | `false` | `true` makes `json` the default format. Routed callers, including Dreaming, do not receive the captured events. |
+| `maxCapturedEvents` | `200` | Maximum events captured per call. Like `captureEvents`, it has no effect on what routed callers receive. |
 | `emptyResponseRetries` | `1` | Fresh-session retries after an exit-0 empty reply. Capped at 3. Applies only to sterile targets: `hooks: disabled`, `permissions: deny-all`, and no allowed tools. |
-| `modelSelection` | `agent` for OpenCode, `acp` otherwise | `acp` passes the route's model as `--model`. `agent` leaves model choice to the harness's own config; `signet route doctor` warns about these targets. |
+| `modelSelection` | `agent` for OpenCode, `acp` otherwise | `acp` passes the route's model as `--model`. `agent` leaves model choice to the harness's own config, except that sterile OpenCode targets still receive the route's model through an injected OpenCode config; `signet route doctor` warns about these targets. |
 | `timeoutMs` | `60000` | Deadline per call when the caller sets none. A caller deadline, such as the Dreaming pass timeout, takes precedence. |
 | `extraArgs` | | Extra ACPX arguments, placed after Signet's flags and before the agent name. |
 
@@ -450,11 +455,11 @@ inference:
 
 - `hooks: disabled` without `allowedTools` passes an empty tool list. The agent then cannot call the
   Dreaming tools.
-- `mcp__signet_dreaming` is Claude Code's name for every tool of the `signet_dreaming` server.
-- With the tools allowed, `permissions: deny-all` is enough; `approve-all` is not needed.
+- Signet passes `allowedTools` to ACPX as given. Claude Code's convention is to name every tool of an
+  MCP server `mcp__<server>`, so `mcp__signet_dreaming` covers the `signet_dreaming` tools.
+- `permissions` is passed to ACPX as given.
 
-This setup was checked with Claude Code through ACPX 0.12.0, the version Signet pins by default.
-Other agents name MCP tools differently; their `allowedTools` entry has not been checked.
+Other agents name MCP tools differently. Check the agent's own naming before you set `allowedTools`.
 
 ## Retired executors
 
@@ -478,7 +483,7 @@ though the error message says a restart re-runs it ([#2376](https://github.com/S
 |---------|------|
 | `signet route list` | Shows policies, task classes, workload bindings, targets, and runtime health. `--json` for raw output. |
 | `signet route status` | Same output as `list`. |
-| `signet route doctor` | Lists unavailable route refs with the reason, ACPX targets with agent-managed model selection, and a warning when routing relies on the synthesized `default` policy. Exits 1 when a route ref is unavailable. |
+| `signet route doctor` | Lists unavailable route refs with the reason, ACPX targets with agent-managed model selection, and a warning when routing relies on the synthesized `default` policy. Exits 1 in text mode when a route ref is unavailable. With `--json` it reports the same issues but exits 0 ([#2384](https://github.com/Signet-AI/signetai/issues/2384)). |
 | `signet route explain <prompt>` | Dry-runs a decision and shows each candidate's reasons and blocks. Options: `--agent`, `--task-class`, `--operation` (default `interactive`), `--privacy`, `--policy`, `--target`, `--refresh`, `--debug`, `--json`. |
 | `signet route test <prompt>` | Runs a real routed prompt. Same options as `explain`, plus `--max-tokens` and `--timeout <ms>` (up to 600000). |
 | `signet route pin <targetRef>` | Writes `inference.agents.<agent>.pinnedTargets.<taskClass>`. `--agent` and `--task-class` default to `default`. |

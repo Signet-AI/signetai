@@ -87,7 +87,7 @@ docker compose exec signet \
 Use the token as a bearer credential:
 
 ```bash
-curl -fsS -H "Authorization: Bearer $SIGNET_TOKEN" https://signet.example.com/api/status
+curl -fsS -H "Authorization: Bearer $SIGNET_API_KEY" https://signet.example.com/api/status
 ```
 
 To use the dashboard, open your domain, choose **Use an API key instead**, and paste the token. The dashboard exchanges it for a session token.
@@ -158,7 +158,7 @@ After the restart, check `/health/ready` and the `version` field in `/health`. F
 
 There is no `signet daemon install` command. `signet daemon start` hands the daemon to the operating system's service manager when it can:
 
-- **macOS**: writes a per-workspace LaunchAgent, `~/Library/LaunchAgents/ai.signet.daemon.<hash>.plist`, with `RunAtLoad` and `KeepAlive`, and loads it with `launchctl`. launchd restarts the daemon if it exits and starts it at login. `signet daemon stop` unloads the job but leaves the plist in place, so launchd starts the daemon again at the next login. ([#2382](https://github.com/Signet-AI/signetai/issues/2382)) Startup stderr goes to `~/Library/Logs/Signet/ai.signet.daemon.<hash>.startup.log`.
+- **macOS**: writes a per-workspace LaunchAgent, `~/Library/LaunchAgents/ai.signet.daemon.<hash>.plist`, with `RunAtLoad` and `KeepAlive`, and loads it with `launchctl`. launchd restarts the daemon if it exits and starts it at login. `signet daemon stop` unloads the job but leaves the plist in place, so launchd starts the daemon again at the next login. When the job is loaded but the daemon does not answer its health check, `signet daemon stop` prints that the agent will not respawn until `signet daemon start`; the next login still starts it ([#2382](https://github.com/Signet-AI/signetai/issues/2382)). Startup stderr goes to `~/Library/Logs/Signet/ai.signet.daemon.<hash>.startup.log`.
 - **Linux**: runs the daemon as a transient systemd user unit named `signet-daemon-<pid>` through `systemd-run --user --collect`. The unit has no restart policy and is not started at boot. If `systemd-run` fails, the CLI starts a detached process instead. Startup stderr goes to `runtime/logs/startup.log` in the workspace.
 - **Other platforms**: the CLI starts a detached process.
 
