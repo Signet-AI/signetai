@@ -37,7 +37,7 @@ auth:
   mode: team
 ```
 
-`network.mode: tailscale` binds the daemon to `0.0.0.0`, which is every interface, not only the tailnet. Use a firewall, tailnet ACLs, or security groups to decide who can reach port 3850. If you manage the daemon process yourself, `SIGNET_BIND=0.0.0.0` sets the bind address directly.
+`network.mode: tailscale` binds the daemon to `0.0.0.0`, which is every interface, not only the tailnet. Tailnet ACLs only cover traffic that arrives over the tailnet. Also use a firewall or security group to close port 3850 on LAN and public interfaces. If you manage the daemon process yourself, `SIGNET_BIND=0.0.0.0` sets the bind address directly.
 
 Use `team` mode for remote connectors. Every request then needs a key, including requests from the daemon machine. `hybrid` mode skips the check for requests from loopback, which includes anything forwarded by a proxy or tunnel that connects to the daemon over loopback. See [Modes](/auth/#modes).
 
@@ -87,7 +87,7 @@ The CLI prints the `sig_sk_...` key once. Store it in your password manager.
 
 ## 3. Install the connector
 
-Install with the Signet CLI if the remote machine has it. Otherwise use the connector's npm package. Both accept the same flags:
+Install with the Signet CLI if the remote machine has it. Otherwise use the connector's npm package. The Kimi and Claude Code hooks run the `signet` CLI, so those harnesses need the CLI on the remote machine either way. Both install methods accept the same flags:
 
 | Flag | Meaning |
 |---|---|
@@ -144,6 +144,8 @@ The Codex, ForgeCode, Hermes Agent, Kimi, Muse Code, Oh My Pi, OpenCode, and Pi 
 - If `requiresAuth` is `true`, it writes the key.
 - If `requiresAuth` is `false`, it writes the configuration without a key, even if `SIGNET_API_KEY` is set.
 - If the call fails or the response is invalid, it writes no key and prints a warning. Check the daemon address and connectivity, then run the installer again.
+
+The Kimi installer writes the address and key into its hooks only, not into its MCP server entry. Also set `SIGNET_DAEMON_URL` and `SIGNET_API_KEY` in the environment Kimi starts from. Without them, the MCP tools use the local default address with no key.
 
 A file that holds the key is written with mode `0600`. An existing file that group or others can read is changed to owner-only. The OpenCode installer keeps the key in a separate file instead of its config, and sets the MCP server to `<daemon>/mcp` with bearer auth.
 

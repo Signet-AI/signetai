@@ -39,13 +39,13 @@ signet telemetry off
 
 ## Opt out
 
-`signet telemetry off` writes `telemetryEnabled: false`. The daemon then stops its collector, aborts a delivery in progress, and deletes events not yet sent. Events already sent stay in the local table.
+`signet telemetry off` writes `telemetryEnabled: false`. The daemon then stops its collector, aborts a delivery in progress, and tries to delete events not yet sent from the local table. If that delete fails, the daemon logs a warning and the events stay. Events already sent stay in the local table, and every event already written to the [audit log](#audit-log) stays in that file.
 
 `SIGNET_TELEMETRY_OPTOUT=1` (or `true`) turns telemetry off for one process regardless of `agent.yaml`:
 
 - it disables the daemon collector, CLI command events, and consent prompts;
 - it skips the npm installer's install count;
-- `signet daemon start` passes it on to the daemon it starts.
+- `signet daemon start` passes it on to the daemon it starts. If a daemon is already running, `signet daemon start` leaves it running with its old environment. Stop the daemon first, or use `signet telemetry off`.
 
 ```bash
 SIGNET_TELEMETRY_OPTOUT=1 npm install -g signetai

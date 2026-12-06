@@ -63,7 +63,7 @@ hooks:
 
 ### How startup memories are selected
 
-1. **Pool.** Signet reads the `3 × candidatePoolLimit` most recently created memories in the agent's scope. It keeps those with an effective score above 0.2, plus pinned memories, sorts them, and keeps the first `candidatePoolLimit`. Older memories outside that window are not candidates.
+1. **Pool.** Signet reads the `3 × candidatePoolLimit` most recently created memories in the agent's scope. It keeps those with an effective score above 0.2, plus pinned memories, sorts them, and keeps the first `candidatePoolLimit`. Older memories outside that window are not in this initial pool, though graph traversal (step 2) can still add them.
 2. **Ranking.** Candidates whose project matches the session's project come first. Within each group, candidates are ordered by effective score. When graph traversal is enabled, traversal results join the pool before the cut.
 3. **Selection.** Signet takes the first `recallLimit` ranked candidates. It keeps them in order while their estimated tokens fit within `maxInjectTokens`, and stops at the first one that does not fit.
 4. **Predicted context.** When the request includes a project, Signet adds up to 10 more memories from that project (600 characters in total). It finds them by matching terms that recur in that project's recent completed transcripts. Without a project, this step is skipped.
@@ -156,7 +156,7 @@ Rules for entries:
 - A zero or negative budget drops the entry. An entry without a budget is read in full.
 - Missing or empty files are skipped.
 
-When a profile sets `identity.files`, `MEMORY.md` is included only if it is in the list, and `includeRecentContext` is ignored. A listed `MEMORY.md` is withheld if the daemon cannot confirm it is current.
+When a profile sets `identity.files`, `MEMORY.md` is included only if it is in the list, and `includeRecentContext` is ignored. A listed `MEMORY.md` is withheld if the daemon cannot confirm it is current. This rule needs identity injection to be on. When `includeIdentity` or the profile's `identity.include` is `false`, `includeRecentContext` decides again, so set it to `false` too if `MEMORY.md` must stay out.
 
 ## signet context compile
 
