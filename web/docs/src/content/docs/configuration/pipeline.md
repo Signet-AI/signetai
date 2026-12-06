@@ -71,7 +71,7 @@ The maintenance worker runs diagnostics on a timer and repairs what it finds. [W
 | `maintenanceIntervalMs` | `1800000` | 60000–86400000 | Time between maintenance cycles |
 | `maintenanceMode` | `execute` | `execute`, `observe` | `observe` logs recommendations without running repairs |
 
-`autonomous.allowUpdateDelete` is accepted but has no effect (BUGREF-L1-4).
+`autonomous.allowUpdateDelete` is accepted but has no effect ([#2365](https://github.com/Signet-AI/signetai/issues/2365)).
 
 ### `repair`
 
@@ -97,7 +97,7 @@ Cooldowns and hourly budgets apply to repair requests sent with `x-signet-actor-
 | `documents.chunkOverlap` | `200` | 0–10000 | Characters shared by consecutive chunks |
 | `documents.maxContentBytes` | `10485760` | 1024–104857600 | Largest response body accepted when the worker fetches a URL document |
 
-Keep `chunkOverlap` smaller than `chunkSize`. When it is equal or larger, the worker stores only the first chunk and drops the rest of the document (BUGREF-L1-2). See [Documents](/documents/) and [Sources](/sources/) for ingest behavior.
+Keep `chunkOverlap` smaller than `chunkSize`. When it is equal or larger, the worker stores only the first chunk and drops the rest of the document ([#2333](https://github.com/Signet-AI/signetai/issues/2333)). See [Documents](/documents/) and [Sources](/sources/) for ingest behavior.
 
 ## Embedding tracker
 
@@ -116,7 +116,7 @@ The tracker runs when the embedding provider is not `none`, `enabled` is true, a
 | `guardrails.maxContentChars` | `800` | 50–100000 | `remember` content longer than this is split into several memories, unless the request has `structured` data. Oversized content cannot be combined with `supersedes`. |
 | `guardrails.chunkTargetChars` | `600` | 50–50000 | Target size for that split, which breaks on sentences |
 | `guardrails.recallTruncateChars` | `500` | 50–100000 | Recall shortens result content to this many characters and appends `[truncated]` |
-| `guardrails.contextBudgetChars` | `4000` | 200–100000 | Prompt-submit injection budget when `agent.yaml` has a `hooks` block without `hooks.userPromptSubmit.maxInjectChars` (BUGREF-L2-1). See [userPromptSubmit](/configuration/hooks/#userpromptsubmit). |
+| `guardrails.contextBudgetChars` | `4000` | 200–100000 | Prompt-submit injection budget when `agent.yaml` has a `hooks` block without `hooks.userPromptSubmit.maxInjectChars` ([#2368](https://github.com/Signet-AI/signetai/issues/2368)). See [userPromptSubmit](/configuration/hooks/#userpromptsubmit). |
 
 These are read on each request.
 
@@ -149,7 +149,7 @@ The hints worker asks a model for questions a future query might use to find eac
 | `hints.max` | `5` | 1–10 | Hints requested per memory |
 | `hints.timeout` | `60000` | 5000–120000 | Model call deadline in ms |
 | `hints.poll` | `5000` | 1000–60000 | Delay between worker cycles in ms |
-| `hints.maxTokens` | `256` | 64–1024 | No effect. The worker always requests 1024 output tokens (BUGREF-L1-4). |
+| `hints.maxTokens` | `256` | 64–1024 | No effect. The worker always requests 1024 output tokens ([#2365](https://github.com/Signet-AI/signetai/issues/2365)). |
 
 ## Reflections
 
@@ -203,7 +203,7 @@ Dreaming settings live under `memory.dreaming`, not `memory.pipelineV2`. [Dreami
 
 ## Keys with no effect
 
-The loader accepts these keys and clamps their values, but nothing reads them (BUGREF-L1-4):
+The loader accepts these keys and clamps their values, but nothing reads them ([#2365](https://github.com/Signet-AI/signetai/issues/2365)):
 
 - `semanticContradictionEnabled` (reported in telemetry only) and `semanticContradictionTimeoutMs`
 - `extraction.strength`, `extraction.timeout`, `extraction.minConfidence`, `extraction.rateLimit`, `extraction.structuredOutput`

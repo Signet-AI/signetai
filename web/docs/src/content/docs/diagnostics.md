@@ -139,7 +139,7 @@ All `/api/repair/*` routes need the `admin` permission. Use them for a diagnosed
 
 | Route                                    | Effect                                                                                     |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `GET /api/repair/integrity-check`        | Meant to return `PRAGMA quick_check` and `integrity_check` results; currently returns `{}`. (BUGREF-L5-1) Read `databaseIntegrity` in `/health` instead. |
+| `GET /api/repair/integrity-check`        | Meant to return `PRAGMA quick_check` and `integrity_check` results; currently returns `{}`. ([#1782](https://github.com/Signet-AI/signetai/issues/1782)) Read `databaseIntegrity` in `/health` instead. |
 | `POST /api/repair/rebuild-indexes`       | Integrity check, FTS repair, and one re-embed batch of up to 200 memories across all agents. |
 | `POST /api/repair/requeue-dead`          | Dead memory jobs back to pending (up to 50).                                               |
 | `POST /api/repair/release-leases`        | Stale leases back to pending.                                                              |
@@ -160,7 +160,7 @@ All `/api/repair/*` routes need the `admin` permission. Use them for a diagnosed
 | `POST /api/repair/backfill-hints`        | Queue hint jobs for unscoped memories. Fails with 400 when hints are disabled.             |
 | `GET /api/repair/cold-stats`             | Cold-tier archive counts.                                                                  |
 | `GET /api/repair/dead-memories`          | Low-confidence memories not accessed recently.                                             |
-| `POST /api/repair/dead-memories/forget`  | Soft-delete the given IDs (up to 500). The response count is currently empty. (BUGREF-L5-2) |
+| `POST /api/repair/dead-memories/forget`  | Soft-delete the given IDs (up to 500). The response count is currently empty. ([#1781](https://github.com/Signet-AI/signetai/issues/1781)) |
 | `POST /api/repair/backfill-skipped`      | Retired. Returns 410; transcripts go straight to Dreaming.                                 |
 
 `GET /api/troubleshoot/commands` and `POST /api/troubleshoot/exec` (also `admin`) run a fixed list of `signet` CLI commands for the dashboard.

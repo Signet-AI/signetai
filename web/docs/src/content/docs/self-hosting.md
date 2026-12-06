@@ -55,7 +55,7 @@ docker compose logs -f signet
 curl -fsSk https://localhost/health/ready
 ```
 
-With the default `SIGNET_DOMAIN=localhost`, Caddy serves HTTPS with its own local certificate authority and redirects HTTP to HTTPS. Use `-k` for `localhost`, or trust Caddy's root certificate. `curl -fsS http://localhost/health` follows no redirect and prints nothing. (BUGREF-L5-5) A real public domain gets a publicly trusted certificate.
+With the default `SIGNET_DOMAIN=localhost`, Caddy serves HTTPS with its own local certificate authority and redirects HTTP to HTTPS. Use `-k` for `localhost`, or trust Caddy's root certificate. `curl -fsS http://localhost/health` follows no redirect and prints nothing. A real public domain gets a publicly trusted certificate.
 
 - `/health`, `/health/live`, and `/health/ready` need no credential in any auth mode.
 - `/health` always answers HTTP 200. Read its `status` field: `healthy`, `degraded`, or `shutting_down`.
@@ -158,7 +158,7 @@ After the restart, check `/health/ready` and the `version` field in `/health`. F
 
 There is no `signet daemon install` command. `signet daemon start` hands the daemon to the operating system's service manager when it can:
 
-- **macOS**: writes a per-workspace LaunchAgent, `~/Library/LaunchAgents/ai.signet.daemon.<hash>.plist`, with `RunAtLoad` and `KeepAlive`, and loads it with `launchctl`. launchd restarts the daemon if it exits and starts it at login. `signet daemon stop` unloads the job but leaves the plist in place, so launchd starts the daemon again at the next login. (BUGREF-L5-6) Startup stderr goes to `~/Library/Logs/Signet/ai.signet.daemon.<hash>.startup.log`.
+- **macOS**: writes a per-workspace LaunchAgent, `~/Library/LaunchAgents/ai.signet.daemon.<hash>.plist`, with `RunAtLoad` and `KeepAlive`, and loads it with `launchctl`. launchd restarts the daemon if it exits and starts it at login. `signet daemon stop` unloads the job but leaves the plist in place, so launchd starts the daemon again at the next login. ([#2382](https://github.com/Signet-AI/signetai/issues/2382)) Startup stderr goes to `~/Library/Logs/Signet/ai.signet.daemon.<hash>.startup.log`.
 - **Linux**: runs the daemon as a transient systemd user unit named `signet-daemon-<pid>` through `systemd-run --user --collect`. The unit has no restart policy and is not started at boot. If `systemd-run` fails, the CLI starts a detached process instead. Startup stderr goes to `runtime/logs/startup.log` in the workspace.
 - **Other platforms**: the CLI starts a detached process.
 

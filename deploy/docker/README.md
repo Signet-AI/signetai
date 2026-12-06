@@ -11,7 +11,13 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Open `http://localhost/health` and `http://localhost/`.
+With the default `SIGNET_DOMAIN=localhost`, Caddy serves HTTPS with its own local certificate and redirects HTTP to HTTPS. Check health with:
+
+```bash
+curl -fsSk https://localhost/health
+```
+
+Then open `https://localhost/` and accept the local certificate, or trust Caddy's root certificate. A real domain in `SIGNET_DOMAIN` gets a publicly trusted certificate.
 
 ## Auth bootstrap (team mode default)
 

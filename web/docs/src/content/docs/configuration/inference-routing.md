@@ -103,7 +103,7 @@ For each request the router:
 7. Selects a candidate. `strict` takes the first allowed candidate in order. `automatic` and `hybrid`
    take the highest score; the score favors earlier preference order, a reasoning depth that fits the
    task, local executors, healthy runtime state, and fits within latency and cost limits. `hybrid`
-   currently behaves the same as `automatic` (BUGREF-L4-7).
+   currently behaves the same as `automatic`.
 
 If the selected route fails when it runs, the router tries the other allowed candidates in turn.
 
@@ -137,7 +137,7 @@ class that does not exist) are logged as warnings.
 
 A target that does not parse (for example `executor: acpx` without `agent`, or no model with a
 `model` value) is dropped without a warning; it does not appear in `signet route list`
-(BUGREF-L4-3).
+([#2377](https://github.com/Signet-AI/signetai/issues/2377)).
 
 ### inference.accounts
 
@@ -180,7 +180,7 @@ Without one the target is blocked with `missing credential`.
 
 A `local_only` task only runs on a target whose `kind` is `local`. A local `openai-compatible`
 server is inferred as `gateway`, so set `kind: local` on it to serve `local_only` tasks
-(BUGREF-L4-6).
+([#2380](https://github.com/Signet-AI/signetai/issues/2380)).
 
 #### Executors
 
@@ -222,7 +222,7 @@ For `executor: openrouter`, an `openrouter` block sets reasoning and OpenRouter 
 | Field | Meaning |
 |-------|---------|
 | `reasoning.enabled` | `true` requests `medium` reasoning, whatever the model's `reasoning` value. |
-| `reasoning.maxTokens` | Parsed but not sent (BUGREF-L4-5). |
+| `reasoning.maxTokens` | Parsed but not sent ([#2379](https://github.com/Signet-AI/signetai/issues/2379)). |
 | `provider.order`, `provider.only`, `provider.ignore` | Non-empty arrays of non-empty strings. |
 | `provider.allowFallbacks`, `provider.requireParameters` | JSON booleans. `"false"` is invalid. |
 | `provider.dataCollection` | `allow` or `deny`. |
@@ -270,7 +270,7 @@ All fields are optional. A task class tells the router what a kind of request ne
 |-------|---------|---------|
 | `reasoning` | `medium` | Required reasoning depth. Affects the score, not a gate. |
 | `toolsRequired` | | `true` blocks models with `toolUse: false`. |
-| `streamingPreferred` | | `true` blocks models without `streaming: true`. It is a requirement, not a preference (BUGREF-L4-8). |
+| `streamingPreferred` | | `true` blocks models without `streaming: true`. It is a requirement, not a preference ([#2381](https://github.com/Signet-AI/signetai/issues/2381)). |
 | `multimodalRequired` | | `true` blocks models without `multimodal: true`. |
 | `privacy` | `remote_ok` | Minimum target privacy. `local_only` also requires a target with kind `local`. |
 | `maxLatencyMs` | | Latency budget. Overrides the policy's. |
@@ -312,7 +312,7 @@ targets, routing is off and background model work has no provider.
 
 A `target` that names a missing route ref is a warning, not an error. The router then uses the
 policy's `fallbackTargets`; with the synthesized `default` policy that is every target
-(BUGREF-L4-4).
+([#2378](https://github.com/Signet-AI/signetai/issues/2378)).
 
 The Dashboard inference settings write targets named `background` and `aggregation`, bind
 `memoryExtraction` and `aggregateRecall` to them, and add a `default` policy when none exists.
@@ -467,7 +467,7 @@ On startup the daemon runs one-time config migrations. One of them rewrites
 `inference.targets.*.executor` values `claude-code`, `codex`, `opencode`, and `kimi` to `acpx` with
 an `acpx: { agent: ... }` block. It runs only once per workspace: after the first start
 `configVersion` is past it, so a retired executor added later is not migrated on restart, even
-though the error message says a restart re-runs it (BUGREF-L4-1). Edit such targets by hand. See
+though the error message says a restart re-runs it ([#2376](https://github.com/Signet-AI/signetai/issues/2376)). Edit such targets by hand. See
 [Upgrading](/upgrading/).
 
 ## Inspect routes
