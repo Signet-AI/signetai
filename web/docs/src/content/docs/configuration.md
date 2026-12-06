@@ -32,9 +32,9 @@ The first migration also rewrites some `false` values to `true`: `rehearsal_enab
 The daemon validates the file at startup and on every change:
 
 - The file must be a single YAML mapping. A syntax error or parser warning rejects it.
-- Wrong values in `embedding`, `search`, `network`, and `auth` reject the file, as do a relative `onnxRuntimePath` and an unknown `memory.pipelineV2.reranker.device`. The error names the file and the first bad field. The accepted values are listed in [Embeddings and search](/configuration/workspace-identity/#embeddings-and-search), [Network binding](/daemon/#network-binding), and [Authentication](/auth/#auth-config-keys).
+- Wrong values in `embedding`, `search`, `network`, and `auth` reject the file, as do invalid `memory.pipelineV2.reranker.device`, `reranker.onnxRuntimePath`, and `reranker.cudaLibraryPaths` values. For `embedding`, the check covers types and listed values; endpoint URL syntax is not validated. The error names the file and the first bad field. The accepted values are listed in [Embeddings and search](/configuration/workspace-identity/#embeddings-and-search), [Network binding](/daemon/#network-binding), and [Authentication](/auth/#auth-config-keys).
 - Retired keys reject the file. See [Retired keys](#retired-keys).
-- Out-of-range numbers under `memory.pipelineV2` and `memory.dreaming` are clamped. A value of the wrong type uses the default. See [Pipeline configuration](/configuration/pipeline/).
+- Out-of-range numbers under `memory.pipelineV2` and `memory.dreaming` are clamped. Most values of the wrong type use the default. See [Pipeline configuration](/configuration/pipeline/).
 - Unknown keys are ignored.
 
 At startup, an invalid file stops the daemon with the error. A live change that fails validation is logged as `Rejected runtime config change`, and none of the reloads described below run. Endpoints that read the file on each request, including recall, remember, and the hooks, return errors until the file is valid again ([#2366](https://github.com/Signet-AI/signetai/issues/2366)). Fix the file promptly, or restore a backup.

@@ -3,7 +3,7 @@ title: "Telemetry"
 description: "What anonymous usage data Signet collects, how consent works, how to turn it off, and where events go."
 ---
 
-Signet telemetry is anonymous usage data: install and version counts, platform, feature and harness use, token and cost totals per provider, and sanitized crash reports. Daemon and CLI telemetry is off until you turn it on. The npm installer sends one install count before you are asked; see [Opt out](#opt-out).
+Signet telemetry is anonymous usage data: install and version counts, platform, feature and harness use, token and cost totals per provider, and crash reports. Daemon and CLI telemetry is off until you turn it on. The npm installer sends one install count before you are asked; see [Opt out](#opt-out).
 
 ## Consent
 
@@ -17,11 +17,13 @@ Consent is stored in `agent.yaml` at `memory.pipelineV2.telemetryEnabled`:
 
 The key must be nested under `memory.pipelineV2`. A top-level `pipelineV2` key is ignored.
 
-Signet asks once, with **No** as the default, in these places:
+Signet asks once in these places:
 
 - interactive `signet setup`;
 - a successful `signet update install` in a terminal;
 - the dashboard.
+
+The CLI prompts default to **No**. The dashboard asks you to choose **Share usage data** or **Don't share**.
 
 Runs without a terminal on stdin and non-interactive setup (`--non-interactive`, `--file`, `--json`) never ask and never write a choice. A workspace that already has a value is not asked again.
 
@@ -106,14 +108,15 @@ After you opt in, every daemon and CLI event is also appended, one JSON object p
 
 ## What is never collected
 
+Normal usage events never include:
+
 - Memory content, recall query text, prompts, and responses.
-- File paths, usernames, and email addresses.
 - Command arguments. The CLI sends only the top-level command name.
 - Raw agent names. Inference events carry a hash of the agent ID salted with the install ID.
 - Raw session keys. Session events carry a hash of the session key.
-- Secrets, credentials, and provider error messages.
+- Credentials as event properties.
 
-Crash reports (`error.occurred`) contain the error type, the message truncated to 400 characters, the top 8 stack frames, and uptime. Control characters are replaced, and `/home/<user>` and `/Users/<user>` prefixes are replaced with `~`. (BUGREF-L5-3) Resource and runtime-pressure data is sent as coarse buckets, not raw values.
+Crash reports (`error.occurred`) are different. They contain the error type, the error message truncated to 400 characters, the first eight nonempty lines of the stack (the first line is usually the error heading), and uptime. Control characters in the message are replaced with spaces. The message and stack lines can contain whatever text the error had. Resource and runtime-pressure data is sent as coarse buckets, not raw values.
 
 ## Events
 
@@ -140,7 +143,7 @@ Sent by the daemon after opt-in:
 - `recall.attempted`, `recall.outcome`, `recall.performed`: recall surface, result counts, latency, and delivery outcome.
 - `source.lifecycle`: source connect, index, readiness, and freshness milestones, with a hashed source key and bucketed values.
 - `inference.route`, `inference.execute`, `inference.stream`, `inference.fallback`: routing decisions and outcomes.
-- `error.occurred`: sanitized crashes, unhandled rejections, event-loop stalls, and source telemetry write failures.
+- `error.occurred`: crashes, unhandled rejections, event-loop stalls, and source telemetry write failures.
 
 Sent by the CLI after opt-in:
 

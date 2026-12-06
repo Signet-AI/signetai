@@ -13,7 +13,7 @@ The daemon decides who may call it from `auth.mode`, the credential on each requ
 | `team` | On every request except the [open routes](#open-routes), including requests from localhost. | Any daemon that another machine or person can reach. |
 | `hybrid` | Only on requests whose TCP peer address is not loopback. A loopback request without a credential has every permission, including `admin`. | A daemon reached directly over the network, with no proxy, tunnel, or port forward on the daemon host. |
 
-`hybrid` checks the TCP peer address (`127.0.0.1`, `::1`, or `::ffff:127.0.0.1`). It ignores forwarding headers. A reverse proxy, `tailscale serve`, an SSH tunnel, or any other forwarder on the daemon host connects from loopback, so every request it forwards gets full access without a credential. Any local user or process on the daemon host gets the same access. Use `team` unless none of this applies.
+`hybrid` checks the TCP peer address (`127.0.0.1`, `::1`, or `::ffff:127.0.0.1`). It ignores forwarding headers. A reverse proxy, `tailscale serve`, an SSH tunnel, or any other forwarder that connects to the daemon over loopback makes every request it forwards look local, so each one gets full access without a credential. Any local user or process on the daemon host gets the same access. Use `team` unless none of this applies.
 
 In `local` mode, only the `login` limiter applies. See [Rate limits](#rate-limits).
 
@@ -129,7 +129,7 @@ For who may delete a session transcript, see [`DELETE /api/sessions/:key/transcr
 
 ## Rate limits
 
-Each limiter allows `max` requests per `windowMs` for each credential. The window is fixed: it starts with the first counted request and resets when it ends. Requests without a credential share one budget. Counters live in memory, so a restart or an auth config reload resets them. A limited request gets `429` with a `Retry-After` header in seconds.
+Each limiter allows `max` requests per `windowMs` for each credential subject (the `sub` claim). An API key and the sessions made from it share one budget. Admin-issued tokens use the subject `token:<role>`, so all such tokens with the same role share one budget. The `login` limiter counts by client TCP address instead. The window is fixed: it starts with the first counted request and resets when it ends. Requests without a credential share one budget. Counters live in memory, so a restart or an auth config reload resets them. A limited request gets `429` with a `Retry-After` header in seconds.
 
 | Limiter | Default | Counts |
 |---|---|---|
@@ -139,9 +139,8 @@ Each limiter allows `max` requests per `windowMs` for each credential. The windo
 | `admin` | 10 per 60 s | `/api/auth/token`, every method on `/api/auth/api-keys`, `/api/pipeline/pause`, `/api/pipeline/resume`, and `DELETE /api/sessions/:key/transcript?purge=hard` |
 | `login` | 5 per 60 s | `POST /api/auth/login` and `POST /api/auth/handoff/redeem`, each with its own budget per client TCP address. This applies in every mode. Behind a reverse proxy on the same host, all clients share one budget. |
 | `recallLlm` | 60 per 60 s | `POST /api/memory/recall` with `aggregate: true` or with reranking by the extraction model enabled, and `POST /api/hooks/recall` with `aggregate: true` |
-| `forceDelete`, `inferenceExplain`, `inferenceExecute`, `inferenceGateway` | 3, 120, 20, 30 per 60 s | Nothing. The keys are accepted but no route applies them. (BUGREF-L3-3) |
 
-Board writes and `POST /api/cross-agent/messages` have a separate limit of 120 per minute per credential. It cannot be configured.
+Board writes and `POST /api/cross-agent/messages` have a separate limit of 120 per minute per credential subject. It cannot be configured.
 
 Override a limiter under `auth.rateLimits`:
 

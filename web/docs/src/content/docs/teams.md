@@ -20,7 +20,7 @@ Signet has no per-person accounts. Password sign-in is one shared admin login. A
 - The Signet CLI and a workspace on that machine.
 - A secret manager for the admin password and the keys you hand out.
 
-Keys and passwords travel in request headers. Off a private network, serve the daemon over HTTPS. The [Docker deployment](/self-hosting/) includes a Caddy proxy that terminates TLS.
+API keys travel in request headers, and password sign-in sends the username and password in the request body. Off a private network, serve the daemon over HTTPS. The [Docker deployment](/self-hosting/) includes a Caddy proxy that terminates TLS.
 
 ## 1. Put the daemon in team mode
 
@@ -36,9 +36,9 @@ auth:
 
 `network.mode: tailscale` binds the daemon to `0.0.0.0`, so it listens on every interface, not only the tailnet. [Remote connectors](/remote-connectors/#1-prepare-the-signet-daemon-machine) covers binding and firewall checks.
 
-Use `team`, not `hybrid`. In `hybrid` mode, a request that comes through a reverse proxy, tunnel, or port forward on the daemon host looks local and needs no credential. See [Modes](/auth/#modes).
+Use `team`, not `hybrid`. In `hybrid` mode, a request that comes through a reverse proxy, tunnel, or port forward that connects to the daemon over loopback looks local and needs no credential. See [Modes](/auth/#modes).
 
-If you use the Docker deployment, it already starts in `team` mode. Get the first admin credential from [First admin credential](/self-hosting/#first-admin-credential), then continue at step 3.
+On a fresh Docker volume, the Docker deployment creates an `agent.yaml` with `auth.mode: team`. If you reuse an existing workspace, check its `auth.mode` and set it to `team` before you expose the service. Get the first admin credential from [First admin credential](/self-hosting/#first-admin-credential), then continue at step 3.
 
 ## 2. Set an admin password
 
@@ -59,7 +59,7 @@ Restart the daemon so it also picks up the network mode from step 1:
 signet daemon restart
 ```
 
-The daemon also reads `SIGNET_ADMIN_PASSWORD` and `SIGNET_ADMIN_PASSWORD_HASH` from its environment. On Linux with a systemd user session, and on macOS, `signet daemon start` launches the daemon through the service manager, which does not pass these variables on, so password login stays off ([#2371](https://github.com/Signet-AI/signetai/issues/2371)). Use the hash in `agent.yaml` there.
+The daemon also reads `SIGNET_ADMIN_PASSWORD` and `SIGNET_ADMIN_PASSWORD_HASH` from its environment. On Linux with a systemd user session, and on macOS, `signet daemon start` launches the daemon through the service manager. Variables set only in the shell that runs `signet daemon start` are not forwarded to it ([#2371](https://github.com/Signet-AI/signetai/issues/2371)), though on Linux the systemd user manager's own environment still applies. Put the hash in `agent.yaml` there.
 
 ## 3. Sign in as the admin
 

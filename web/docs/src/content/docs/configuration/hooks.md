@@ -38,7 +38,7 @@ hooks:
 
 ## How the block loads
 
-- The daemon reads `hooks` from `agent.yaml` on every hook request. A change applies to the next hook call without a restart.
+- On every hook request, the daemon reads `hooks` from the first file that exists among `agent.yaml`, `AGENT.yaml`, and `config.yaml` in the workspace. A change applies to the next hook call without a restart.
 - Numbers may be written as numeric strings, and booleans as `"true"` or `"false"`. A value of the wrong type is ignored, and the default applies.
 - An unknown key directly under `hooks` logs a warning. Unknown keys inside `sessionStart`, `userPromptSubmit`, or `preCompaction` are ignored without a warning.
 - `hooks.sessionStart.query` and `hooks.preCompaction.maxSummaryChars` are parsed but have no effect ([#2369](https://github.com/Signet-AI/signetai/issues/2369)).
@@ -88,7 +88,7 @@ Signet sets aside room for Session Continuity, active constraints, inherited sub
 | `maxInjectChars` | `500` (see below) | | Character budget for the rendered block, including its envelope |
 | `minScore` | `0.8` | clamped to 0–1 | Minimum recall score for a result to be injected |
 
-The `500` default applies only when `agent.yaml` has no `hooks` block. If a `hooks` block exists without `userPromptSubmit.maxInjectChars`, the budget is `memory.pipelineV2.guardrails.contextBudgetChars`, which defaults to `4000`. The workspace template written by `signet setup` includes a `hooks` block, so most installs get `4000` ([#2368](https://github.com/Signet-AI/signetai/issues/2368)). Set `maxInjectChars` explicitly to get a predictable budget.
+The `500` default applies only when the config file has no `hooks` block. If a `hooks` block exists and neither it nor the active [context profile](#context-profiles) sets `userPromptSubmit.maxInjectChars`, the budget is `memory.pipelineV2.guardrails.contextBudgetChars`, which defaults to `4000`. Any `hooks` setting switches the default, even an unrelated one such as `hooks.sessionStart.recallLimit` ([#2368](https://github.com/Signet-AI/signetai/issues/2368)). Set `maxInjectChars` explicitly to get a predictable budget.
 
 Recall runs only after a direct entity hit, meaning the prompt contains the name or an alias of an entity the agent knows. Low-signal prompts skip the entity check. Results below `minScore` and model-written recall summaries are dropped. Each remaining result is added in rank order if the rendered block still fits within `maxInjectChars`; a result that does not fit is skipped. The recall deadline is `embedding.promptSubmitTimeoutMs`. When the request's credential is scoped to a project, recall is limited to that project.
 
