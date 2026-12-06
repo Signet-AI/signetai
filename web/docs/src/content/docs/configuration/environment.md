@@ -99,7 +99,7 @@ Who reads them:
 | Claude Code generated hooks | hook timeout = ⌈(budget + 5000 ms) / 1000⌉ s | hook timeout = ⌈(budget + 5000 ms) / 1000⌉ s |
 | Codex, Kimi, Muse Code generated hooks | hook timeout = ⌈budget / 1000⌉ + 5 s | hook timeout = ⌈budget / 1000⌉ + 2 s |
 
-The generated hook timeouts are written when the connector is installed. Rerun `signet sync` after you change a timeout variable so the harness config picks it up. `signet sync` rewrites hooks only for the harnesses listed in the selected workspace's `agent.yaml`. For a connector installed with `npx @signetai/connector-<harness> install --path`, rerun that install with the same `--path` instead. Only the Muse Code hooks also store the variable itself. For Claude Code, Codex, and Kimi, also set it in the environment the harness starts from; otherwise `signet hook` inside the longer hook timeout still waits only the default.
+The generated hook timeouts are written when the connector is installed. Rerun `signet sync` after you change a timeout variable so the harness config picks it up. `signet sync` rewrites hooks only for the harnesses listed in the selected workspace's `agent.yaml`. For a connector installed with `npx @signetai/connector-<harness> install --path`, rerun that install with the same options you used the first time, such as `--path`, `--url`, and `--api-key`, instead. Only the Muse Code hooks also store the variable itself. For Claude Code, Codex, and Kimi, also set it in the environment the harness starts from; otherwise `signet hook` inside the longer hook timeout still waits only the default.
 
 ## Hook and connector switches
 
