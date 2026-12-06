@@ -224,10 +224,13 @@ async function pressEscape(): Promise<void> {
 	});
 }
 
-async function clickFirstResult(): Promise<string> {
+async function clickOtherPageResult(): Promise<string> {
 	const value = await evaluate(`(() => {
-		const link = document.querySelector("dialog .pagefind-ui__result-link");
+		const link = [...document.querySelectorAll("dialog .pagefind-ui__result-link")].find(
+			(candidate) => new URL(candidate.href).pathname !== location.pathname,
+		);
 		if (!link) return null;
+		link.scrollIntoView({ block: "center" });
 		const rect = link.getBoundingClientRect();
 		return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, path: new URL(link.href).pathname };
 	})()`);
@@ -344,7 +347,7 @@ describe("docs search lifecycle", () => {
 			"document.querySelector('dialog')?.open === true && document.activeElement?.matches('dialog input') === true",
 			"rapid reopening before the queued close notification",
 		);
-		const target = await clickFirstResult();
+		const target = await clickOtherPageResult();
 		await waitForTrue(`location.pathname === ${JSON.stringify(target)}`, "result navigation");
 		await waitForTrue("document.querySelector('dialog')?.open !== true", "result modal teardown");
 		expect(await evaluate("document.querySelector('dialog')?.open !== true")).toBe(true);
