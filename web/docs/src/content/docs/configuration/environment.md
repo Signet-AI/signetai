@@ -144,7 +144,7 @@ Session bypass through the API is described in [Bypass](/hooks/#bypass).
 
 | Variable | Default | Effect |
 |---|---|---|
-| `SIGNET_MAX_LLM_CONCURRENCY` | `memory.pipelineV2.worker.maxLlmConcurrency` (`2`) | Concurrent background LLM calls. A positive integer overrides the config value and is capped at 256. Any other value logs a warning and the config value applies |
+| `SIGNET_MAX_LLM_CONCURRENCY` | `memory.pipelineV2.worker.maxLlmConcurrency` (`2`) | Concurrent background LLM calls. A positive safe integer overrides the config value and is capped at 256. Any other value logs a warning and the config value applies |
 | `SIGNET_INFERENCE_MAX_CONCURRENT_EXECUTE` | `8` | Concurrent `POST /api/inference/execute` requests |
 | `SIGNET_INFERENCE_MAX_CONCURRENT_NATIVE_STREAMS` | `8` | Concurrent native streaming requests |
 | `SIGNET_INFERENCE_MAX_CONCURRENT_GATEWAY_STREAMS` | `16` | Concurrent OpenAI-compatible gateway streams |

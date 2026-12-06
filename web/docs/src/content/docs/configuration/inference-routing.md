@@ -105,8 +105,9 @@ For each request the router:
    latency and cost limits. `hybrid` currently behaves the same as `automatic`.
 
 If the selected route fails when it runs, the router tries the remaining candidates in order.
-Cancellation and provider or session deadlines stop the retries. A streaming request that has
-already opened its stream returns the error instead of switching routes.
+Cancellation stops the retries, and so do Pi provider and Pi agent-session deadlines. An ACPX
+timeout moves on to the next candidate. A streaming request that has already opened its stream
+returns the error instead of switching routes.
 
 ## Reference
 
@@ -455,8 +456,8 @@ inference:
 
 - `hooks: disabled` without `allowedTools` passes an empty tool list. The agent then cannot call the
   Dreaming tools.
-- Signet passes `allowedTools` to ACPX as given. Claude Code's convention is to name every tool of an
-  MCP server `mcp__<server>`, so `mcp__signet_dreaming` covers the `signet_dreaming` tools.
+- Signet passes `allowedTools` to ACPX as given. In Claude Code permission rules,
+  `mcp__signet_dreaming` matches every tool of the `signet_dreaming` server.
 - `permissions` is passed to ACPX as given.
 
 Other agents name MCP tools differently. Check the agent's own naming before you set `allowedTools`.
