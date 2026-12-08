@@ -71,13 +71,13 @@ signet setup --file ./setup-plan.json --dry-run
 
 Interactive setup requires a TTY and opens guided dashboard onboarding. For the default local workspace, the CLI tries the Signet Desktop installation through each OS's launch target: the Windows `signet://` registry handler, the `ai.signet.app` macOS bundle, or the `signet.desktop` Linux entry. If Desktop is unavailable or launch fails, it falls back to the local browser URL. Custom workspaces and remote daemons keep the browser handoff so Desktop cannot silently open a different workspace. On a fresh default interactive run, the CLI creates only the protected workspace and minimal configuration/database bootstrap needed to start that flow; it does not preselect providers or harnesses, create identity files, install skills, or initialize Git. Existing workspaces are not reset. For scripted or headless setup, the CLI still supports explicit flags, plans, and JSON output. It prints the onboarding URL if neither handoff can open.
 
-- `--non-interactive` with flags for a scripted setup or reconfiguration.
+- `--non-interactive` with flags for a scripted setup, or with supported flags to reconfigure.
 - `--file <path>` to apply a JSON setup plan.
 - `--json <plan>` to apply an inline JSON setup plan.
 - `--schema` to print the JSON Schema accepted by `--file` and `--json`.
 - `--dry-run` to resolve and print a plan without applying it.
 
-A `--file` or `--json` plan is for fresh setup. It does not carry credentials for an interactive provider connection. Reconfigure an existing installation in the dashboard or with `--non-interactive` flags. The retired `extractionConnect` plan field is rejected; provider sign-in runs through the daemon from the dashboard.
+A `--file` or `--json` plan is for fresh setup. It does not carry credentials for an interactive provider connection. Reconfigure an existing installation in the dashboard or with supported `--non-interactive` flags. Once the workspace has a memory database, these are `--harness`, `--identity-mode`, `--enable-dreaming`, `--disable-signet-secrets`, `--with-graphiq`, and `--disable-graphiq`. `--path`, `--deployment-type`, `--skip-git`, `--open-dashboard`, `--create-local-backup`, and `--allow-unprotected-workspace` are also accepted. In a flags-based run, any other flag, including `--dry-run`, exits with an error before anything changes. The retired `extractionConnect` plan field is rejected; provider sign-in runs through the daemon from the dashboard.
 
 ### Identity, location, and harness flags
 
@@ -141,7 +141,7 @@ signet configure
 signet config
 ```
 
-Both commands open the same dashboard onboarding modal as `signet setup`. Advanced settings remain in the dashboard; scripted changes use `signet setup --non-interactive`.
+Both commands open the same dashboard onboarding modal as `signet setup`. Advanced settings remain in the dashboard; supported scripted changes use `signet setup --non-interactive`.
 
 ## `signet index` and `signet graphiq`
 

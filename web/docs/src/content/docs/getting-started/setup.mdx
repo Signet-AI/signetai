@@ -94,7 +94,7 @@ If **Usage data** appears, choose whether to send anonymous usage data. At **Sum
 
 On an already configured workspace, `signet setup` starts or checks the daemon and reopens onboarding with the current configuration. Saved choices are not rolled back when you leave the flow. The browser remembers your place but restores no later than **Connection**, so the model test must run again.
 
-Passing configuration flags to an existing workspace requires `--non-interactive`, but that mode does not apply every fresh-install flag to an existing installation. In particular, use the dashboard to change an existing agent's name, providers, or remote URL.
+Passing configuration flags to an existing workspace requires `--non-interactive`. Once the workspace has a memory database, setup refuses fresh-install flags such as `--name`, `--embedding-provider`, `--extraction-provider`, `--remote-url`, and `--dry-run`: it names the unsupported flags, exits with an error, and changes nothing. Use the dashboard to change the agent's name or providers. To use a remote daemon, set `daemon.url` in `agent.yaml`.
 
 ## Headless setup
 
