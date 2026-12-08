@@ -1,10 +1,20 @@
 import {
+	type DaemonHealthState,
+	describeDaemonPhase,
+	type LiveDaemonHealthState,
+	probeDaemonHealth,
+	waitForDaemonReadiness,
+	LAUNCHD_DAEMON_LABEL,
+	launchdDaemonLabel,
+	launchdDaemonLegacyPlistPath,
+	launchdDaemonPlistPath,
 	resolveWorkspaceLayout,
 	spawnHidden as spawn,
 	spawnSyncHidden as spawnSync,
 	type SpawnSyncReturns,
 } from "@signet/core";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { assertHostPortAvailable, probeHostDaemon } from "./host-target.js";
 import {
 	appendFileSync,
 	closeSync,
@@ -80,8 +90,20 @@ export function resolveDaemonProbeUrls(
 	return [primary, ipv6.toString().replace(/\/$/, "")];
 }
 
+export type DaemonHealthProbeStatus =
+	| "healthy"
+	| "degraded"
+	| "starting"
+	| "migrating"
+	| "start-failed"
+	| "shutting-down"
+	| "listener-unhealthy"
+	| "process-unhealthy"
+	| "stale-artifact"
+	| "absent";
+
 export interface DaemonHealthProbe {
-	readonly status: "healthy" | "degraded" | "listener-unhealthy" | "process-unhealthy" | "stale-artifact" | "absent";
+	readonly status: DaemonHealthProbeStatus;
 	readonly detail: string;
 	readonly url: string | null;
 	readonly listenerPresent: boolean;
@@ -174,6 +196,10 @@ interface DaemonInstance {
 		readonly pending: number;
 		readonly failed: number;
 		readonly dead: number;
+		readonly quarantined: number;
+		readonly stuckSessions: number;
+		readonly waiting: number;
+		readonly dropped: number;
 	} | null;
 	readonly health: {
 		readonly score: number | null;
@@ -668,6 +694,63 @@ async function buildUnreachableDaemonProbe(agentsDir: string): Promise<DaemonHea
 	};
 }
 
+function pendingDaemonProbe(baseUrl: string, state: LiveDaemonHealthState): DaemonHealthProbe {
+	const status =
+		state.kind === "migrating"
+			? "migrating"
+			: state.kind === "failed"
+				? "start-failed"
+				: state.kind === "shutting_down"
+					? "shutting-down"
+					: "starting";
+	return {
+		status,
+		detail: `Daemon at ${baseUrl} is alive and ${describeDaemonPhase(state)}; it serves requests once it is ready`,
+		url: baseUrl,
+		listenerPresent: true,
+		processPid: state.pid,
+		stalePid: null,
+	};
+}
+
+async function findPendingDaemon(): Promise<{ readonly url: string; readonly state: LiveDaemonHealthState } | null> {
+	const states = await Promise.all(
+		resolveDaemonProbeUrls().map(async (url) => ({ url, state: await probeDaemonHealth(url, { timeoutMs: 1200 }) })),
+	);
+	for (const { url, state } of states) if (state.kind !== "down" && state.kind !== "ready") return { url, state };
+	return null;
+}
+
+export async function waitForLocalDaemonReady(
+	probe: () => Promise<DaemonHealthState> = async () => {
+		const states = await Promise.all(
+			resolveDaemonProbeUrls().map((url) => probeDaemonHealth(url, { timeoutMs: 1200 })),
+		);
+		return (
+			states.find((state) => state.kind === "ready") ??
+			states.find((state) => state.kind !== "down") ?? { kind: "down" }
+		);
+	},
+	report: (line: string) => void = (line) => console.log(chalk.dim(`  ${line}`)),
+): Promise<boolean> {
+	const result = await waitForDaemonReadiness({
+		probe,
+		downGraceMs: 5_000,
+		onState: (state) => report(`Daemon is ${describeDaemonPhase(state)}; waiting until it is ready...`),
+	});
+	if (result.kind === "ready") return true;
+	if (result.kind === "down")
+		console.error(chalk.red("The daemon stopped answering its liveness check before it became ready."));
+	else if (result.kind === "stalled")
+		console.error(
+			chalk.red(
+				`The daemon is still ${describeDaemonPhase(result.state)} and reported no progress for ${Math.round(result.stalledMs / 60_000)} minutes. Check \`signet daemon logs\`.`,
+			),
+		);
+	else console.error(chalk.red(`The daemon ${describeDaemonPhase(result.state)}. Check \`signet daemon logs\`.`));
+	return false;
+}
+
 let reachableDaemonUrlsFlight: Promise<string[]> | null = null;
 export function getReachableDaemonUrls(): Promise<string[]> {
 	if (reachableDaemonUrlsFlight !== null) return reachableDaemonUrlsFlight;
@@ -749,6 +832,10 @@ async function getDaemonInstances(): Promise<DaemonInstance[]> {
 								pending?: number;
 								failed?: number;
 								dead?: number;
+								quarantined?: number;
+								stuckSessions?: number;
+								waiting?: number;
+								dropped?: number;
 							};
 						};
 					};
@@ -839,6 +926,10 @@ async function getDaemonInstances(): Promise<DaemonInstance[]> {
 									pending: typeof transcripts.pending === "number" ? transcripts.pending : 0,
 									failed: typeof transcripts.failed === "number" ? transcripts.failed : 0,
 									dead: typeof transcripts.dead === "number" ? transcripts.dead : 0,
+									quarantined: typeof transcripts.quarantined === "number" ? transcripts.quarantined : 0,
+									stuckSessions: typeof transcripts.stuckSessions === "number" ? transcripts.stuckSessions : 0,
+									waiting: typeof transcripts.waiting === "number" ? transcripts.waiting : 0,
+									dropped: typeof transcripts.dropped === "number" ? transcripts.dropped : 0,
 								}
 							: null,
 						health,
@@ -1327,10 +1418,13 @@ async function readDaemonStatus(): Promise<{
 		};
 	}
 
-	const probe = await buildUnreachableDaemonProbe(AGENTS_DIR);
+	const pending = await findPendingDaemon();
+	const probe = pending
+		? pendingDaemonProbe(pending.url, pending.state)
+		: await buildUnreachableDaemonProbe(AGENTS_DIR);
 	return {
 		running: false,
-		workspacePath: null,
+		workspacePath: pending?.state.agentsDir ?? null,
 		pid: probe.processPid,
 		uptime: null,
 		version: null,
@@ -1744,26 +1838,14 @@ export function macOSLaunchAgentAttributionNotice(
 	const signer = runtimeName === "Bun" ? "Bun's signer (for example, Jarred Sumner)" : `${runtimeName}'s signer`;
 	return `macOS may show a Login Items / Background Activity notification naming ${signer} instead of Signet. This is expected when Signet is started from a source checkout or JavaScript daemon path. The public curl, npm, and Bun installers use the compiled Signet binary instead.`;
 }
-export const LAUNCHD_DAEMON_LABEL = "ai.signet.daemon";
+export { LAUNCHD_DAEMON_LABEL } from "@signet/core";
 
 function currentLaunchdDomain(): string {
 	const uid = typeof process.getuid === "function" ? process.getuid() : null;
 	return uid === null ? "gui/user" : `gui/${uid}`;
 }
 
-export function launchdDaemonLabel(agentsDir: string): string {
-	const workspaceHash = sha256(Buffer.from(normalize(agentsDir), "utf8")).slice(0, 12);
-	return `${LAUNCHD_DAEMON_LABEL}.${workspaceHash}`;
-}
-
-export function launchdDaemonLegacyPlistPath(home: string = homedir()): string {
-	return join(home, "Library", "LaunchAgents", `${LAUNCHD_DAEMON_LABEL}.plist`);
-}
-
-export function launchdDaemonPlistPath(agentsDir: string, home: string = homedir()): string {
-	return join(home, "Library", "LaunchAgents", `${launchdDaemonLabel(agentsDir)}.plist`);
-}
-
+export { launchdDaemonLabel, launchdDaemonLegacyPlistPath, launchdDaemonPlistPath } from "@signet/core";
 export function daemonStartupLogPath(
 	agentsDir: string,
 	platform: NodeJS.Platform = process.platform,
@@ -1963,6 +2045,7 @@ export async function waitForDaemonLiveness(
 	pause: (ms: number) => Promise<void> = sleep,
 	now: () => number = Date.now,
 	lifecycle?: DaemonStartLifecycleProbe,
+	probe: () => Promise<boolean> = isDaemonRunning,
 ): Promise<boolean> {
 	while (now() < deadline) {
 		await pause(250);
@@ -1978,7 +2061,7 @@ export async function waitForDaemonLiveness(
 		) {
 			return false;
 		}
-		if (await isDaemonRunning()) return true;
+		if (await probe()) return true;
 	}
 	return false;
 }
@@ -1987,7 +2070,10 @@ export async function startDaemon(
 	agentsDir: string = AGENTS_DIR,
 	preferredRuntime?: DaemonRuntime,
 	preferredDaemonPath?: string,
+	target?: { readonly origin: string },
 ): Promise<boolean> {
+	if (target) await assertHostPortAvailable(target.origin, resolveDaemonNetwork(agentsDir, process.env).bind);
+	const port = target ? Number(new URL(target.origin).port || "80") : DEFAULT_PORT;
 	const workspace = preflightWorkspace({
 		env: { ...process.env, SIGNET_PATH: agentsDir },
 	});
@@ -2004,10 +2090,12 @@ export async function startDaemon(
 		return false;
 	}
 	const runtimeRequested = preferredRuntime !== undefined || Boolean(process.env[DAEMON_RUNTIME_ENV]?.trim());
-	const daemonRunning = await isDaemonRunning();
+	const daemonRunning = target ? false : await isDaemonRunning();
 	const daemonProcess = await hasDaemonProcess(agentsDir);
+	if (target && daemonProcess) throw new Error("This workspace already owns a daemon; stop it before setup --host");
 	if (daemonRunning || daemonProcess) {
-		if (!runtimeRequested) return true;
+		if (!runtimeRequested) return daemonRunning ? await waitForLocalDaemonReady() : true;
+		if (daemonRunning && !(await waitForLocalDaemonReady())) return false;
 		const current = await getDaemonStatus();
 		if (current.running && current.runtime === runtime) return true;
 		if (!(await stopDaemon(agentsDir))) {
@@ -2052,7 +2140,8 @@ export async function startDaemon(
 	const nodePath = runtime === "bun-js" ? resolveDaemonJsNodePath(daemonPath) : null;
 	const daemonEnv = {
 		...process.env,
-		SIGNET_PORT: DEFAULT_PORT.toString(),
+		SIGNET_PORT: port.toString(),
+		...(target ? { SIGNET_DAEMON_URL: target.origin } : {}),
 		SIGNET_HOST: net.host,
 		SIGNET_BIND: net.bind,
 		SIGNET_PATH: agentsDir,
@@ -2066,12 +2155,13 @@ export async function startDaemon(
 	let procExited = false;
 	let processExit: DaemonStartProcessExit | null = null;
 	let startedByServiceManager = false;
+	let launchedPid: number | null = null;
 	if (process.platform === "linux") {
 		const systemdArgs = buildSystemdDaemonStartArgs({
 			daemonPath,
 			agentsDir,
 			runtime,
-			port: DEFAULT_PORT,
+			port,
 			host: net.host,
 			bind: net.bind,
 			startupLogPath,
@@ -2133,7 +2223,7 @@ export async function startDaemon(
 				daemonPath,
 				agentsDir,
 				runtime,
-				port: DEFAULT_PORT,
+				port,
 				host: net.host,
 				bind: net.bind,
 				startupLogPath,
@@ -2195,6 +2285,7 @@ export async function startDaemon(
 		});
 
 		if (typeof proc.pid === "number") {
+			launchedPid = proc.pid;
 			try {
 				writeFileSync(pidFile(agentsDir), `${proc.pid}\n`);
 			} catch {}
@@ -2216,8 +2307,37 @@ export async function startDaemon(
 				...(process.platform === "linux" ? { systemdUnitName } : {}),
 			}
 		: undefined;
-	const ready = await waitForDaemonLiveness(deadline, () => procExited, sleep, Date.now, lifecycleProbe);
+	const ownedPid = (): number | null => {
+		if (launchedPid !== null) return launchedPid;
+		const record = readDaemonLifecycleRecord(agentsDir);
+		return isDaemonLifecycleFromStartAttempt(
+			record,
+			startAttemptId,
+			attemptStartedAt,
+			process.platform === "linux" ? systemdUnitName : undefined,
+		)
+			? record.pid
+			: null;
+	};
+	const hostState = async (): Promise<DaemonHealthState> => {
+		const pid = ownedPid();
+		return target && pid !== null ? await probeHostDaemon(target.origin, pid, agentsDir) : { kind: "down" };
+	};
+	const probe = target ? async (): Promise<boolean> => (await hostState()).kind !== "down" : isDaemonRunning;
+	let ready: boolean;
+	try {
+		ready = await waitForDaemonLiveness(deadline, () => procExited, sleep, Date.now, lifecycleProbe, probe);
+		if (ready) ready = await waitForLocalDaemonReady(target ? hostState : undefined);
+	} catch (error) {
+		const pid = ownedPid();
+		if (target && pid !== null) await stopManagedDaemonProcess(pid);
+		throw error;
+	}
 	if (ready) return true;
+	if (target) {
+		const pid = ownedPid();
+		if (pid !== null) await stopManagedDaemonProcess(pid);
+	}
 
 	try {
 		const latestLifecycleRecord = readDaemonLifecycleRecord(agentsDir);
@@ -2333,8 +2453,4 @@ async function waitForPidExit(pid: number): Promise<boolean> {
 		await sleep(250);
 	}
 	return !isAlive(pid);
-}
-
-function sha256(buf: Buffer): string {
-	return createHash("sha256").update(buf).digest("hex");
 }

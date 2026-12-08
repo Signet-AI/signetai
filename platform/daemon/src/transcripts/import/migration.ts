@@ -1,16 +1,17 @@
-import { constants } from "node:fs";
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
 import { join } from "node:path";
+import { SYSTEM_AUTHOR } from "../../auth/audit-owner";
 import { dbOwnerQuery, dbOwnerTransaction } from "../../db/owner/runtime";
+import { signetExportV1Adapter } from "./adapter";
 import { appendTranscriptChunk, readTranscriptBytes, sealTranscriptUpload, TRANSCRIPT_UPLOAD_BYTES } from "./bytes";
+import { buildCompletedTranscriptCommit, canonicalTranscriptLine } from "./commit";
 import {
+	iterateContainedTranscriptDirectory,
 	openContainedTranscriptFile,
 	removeContainedTranscriptPath,
-	iterateContainedTranscriptDirectory,
+	resolveManagedTranscriptPath,
 } from "./safe-fs";
-import { resolveManagedTranscriptPath } from "./safe-fs";
-import { buildCompletedTranscriptCommit, canonicalTranscriptLine } from "./commit";
-import { signetExportV1Adapter } from "./adapter";
 export async function migrateTranscriptImportFile(
 	root: string,
 	agentId: string,
@@ -150,6 +151,7 @@ async function retainedCommit(agentId: string, recordId: string) {
 		JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(parts))),
 	);
 	return buildCompletedTranscriptCommit(raw, {
+		author: SYSTEM_AUTHOR,
 		agentId,
 		sourceId: record.source_id,
 		sourceRecordId: recordId,

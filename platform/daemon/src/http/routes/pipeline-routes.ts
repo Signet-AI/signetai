@@ -1,11 +1,25 @@
+import { listenNetworkMode, listenPlan } from "../server/listen-plan";
+import { operatorRestartCapabilities } from "../../runtime/operator/restart";
+import { registerPublicReadResponse, publicReadValue } from "../../recall/scope/public-response";
+import { logger } from "../../runtime/logging/logger";
+import type { ReadScope } from "../../recall/scope/read-scope";
+import { resolveKnowledgeReadScope } from "./read-scope";
+import { listDreamingAttention } from "../../dreaming/operations/capabilities";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { parseSimpleYaml, readPipelinePauseState, setPipelinePaused } from "@signet/core";
+import { parseSimpleYaml } from "@signet/core";
+import { changePipelinePause } from "../../workers/pipeline-control";
+import { IdentityError } from "../../auth/organization-store";
 import type { Context, Hono } from "hono";
-import { DbOwnerCancelledError, DbOwnerError } from "../../db/owner/client";
 import { isAgentRegistered, resolveAgentId, resolveDaemonAgentId } from "../../agents/identity/agent-id.js";
 import { requirePermission, requirePermissionWithRateLimit } from "../../auth";
+import type { Principal } from "../../auth/principal";
+import { principalAccess, reconcileAgentSources, resolveReadAgent } from "../../auth/agent-access";
+import { hybridProxyDetected } from "../../auth/middleware";
+import { auditRuntimeStatus } from "../../auth/organization-runtime";
+import type { ReadDb } from "../../db/owner/accessor";
 import { getDbAccessor } from "../../db/owner/accessor.js";
+import { DbOwnerCancelledError, isDbOwnerUnavailable } from "../../db/owner/client";
 import {
 	getDbOwnerMaintenanceState,
 	ownerQueryAll,
@@ -13,49 +27,44 @@ import {
 	withRegisteredDbOwnerMaintenance,
 } from "../../db/maintenance/maintenance.js";
 import { getVacuumConversionStatusAsync } from "../../db/maintenance/vacuum.js";
-import { type QueueCounts, getQueueDiagnosticsSnapshot } from "../../telemetry/diagnostics/queue.js";
+import { getQueueDiagnosticsSnapshot, type QueueCounts } from "../../telemetry/diagnostics/queue.js";
 import { readEmbeddingUsageSummary } from "../../embeddings/usage/usage";
-import { readWorkspaceLayoutStatus } from "../../workspace/layout-upgrade";
-import { getInferenceRouterOrNull } from "../../inference/router/router.js";
 import type { BackgroundWorkloadDiagnostics } from "../../inference/router/router.js";
+import { getInferenceRouterOrNull } from "../../inference/router/router.js";
 import { getLlmProvider } from "../../inference/router/llm.js";
 import { getMcpWorkloadDiagnostics } from "../mcp/route.js";
-import { getLlmConcurrencyStatus } from "../../inference/router/provider.js";
 import { graphWriteCaps, loadMemoryConfig } from "../../config/memory-config.js";
+import { audienceSubjectFromPrincipal, readableCompartments, resolveReadScope } from "../../recall/scope/read-scope";
 import {
-	getDreamingAttention,
-	getDreamingEvidenceExclusions,
-	getDreamingReviewedEvidence,
-	getDreamingPasses,
-	getDreamingPass,
-	getDreamingPassPolicy,
 	getActiveDreamingPasses,
+	getDreamingEvidenceExclusions,
+	getDreamingPass,
+	getDreamingPasses,
+	getDreamingPassPolicy,
 	getDreamingQualityReport,
+	getDreamingReviewedEvidence,
 	getDreamingState,
 	getDreamingToolCalls,
-} from "../../workers";
-import { getDreamingEvidenceCoverage } from "../../dreaming/evidence/coverage";
-import {
 	getDreamingWorker,
 	getDreamingWorkloadDiagnostics,
 	getPipelineWorkerStatus,
 	requestDreamingEvidenceRequeue,
-	requestDreamingReviewedEvidenceRequeue,
 } from "../../workers";
-import {
-	DREAMING_LIVE_HEARTBEAT_MS,
-	dreamingLiveEvents,
-	type DreamingLiveEvent,
-} from "../../dreaming/passes/live-events";
+import { getDreamingAttention, getDreamingAttentionScoped } from "../../dreaming/passes/attention";
 import { getFeedbackTelemetry } from "../../ontology/proposals/aspect-feedback.js";
 import { probeDreamingEpisodicBacklog } from "../../dreaming/passes/dreaming";
+import { getDreamingCapability, getDreamingCapabilityManifest } from "../../dreaming/operations/capabilities.js";
+import { getDreamingEvidenceCoverage } from "../../dreaming/evidence/coverage";
+import {
+	DREAMING_LIVE_HEARTBEAT_MS,
+	type DreamingLiveEvent,
+	dreamingLiveEvents,
+} from "../../dreaming/passes/live-events";
+import { applyDreamingOperations, DREAMING_MAX_OPERATIONS_PER_REQUEST } from "../../dreaming/operations/operations.js";
+import { callDreamingPassTool } from "../../dreaming/tools/pass-tools";
 import { DEFAULT_DREAMING_POLICIES } from "../../dreaming/passes/policies";
 import { getDreamingEpisodicTokenBacklogCachedOrNull } from "../../dreaming/passes/token-cache";
-import { getDreamingCapability, getDreamingCapabilityManifest } from "../../dreaming/operations/capabilities.js";
-import { callDreamingPassTool } from "../../dreaming/tools/pass-tools";
-import { DREAMING_MAX_OPERATIONS_PER_REQUEST, applyDreamingOperations } from "../../dreaming/operations/operations.js";
 import { AlreadyRunningError, type DreamingSchedulerStatus } from "../../dreaming/passes/worker.js";
-import { getSseDiagnosticsSnapshot, openBoundedSse } from "../server/sse-stream.js";
 import { getTraversalStatus } from "../../recall/graph/traversal.js";
 import {
 	getAvailableModels,
@@ -63,44 +72,53 @@ import {
 	getRegistryStatus,
 	refreshRegistry,
 } from "../../inference/router/model-registry.js";
+import { getLlmConcurrencyStatus } from "../../inference/router/provider.js";
+import { jsonBody } from "../server/request-body";
 import { getCachedResourceSnapshot } from "../../telemetry/pressure/resource-monitor.js";
 import { activeSessionCount, getBypassedSessionKeys, getSessionTrackerStats } from "../../sessions/tracker.js";
-import { telemetryDisabledByEnv } from "../../telemetry/usage/telemetry.js";
-import { getTranscriptCaptureStatus } from "../../transcripts/capture/worker.js";
-import { getTranscriptHealthReport } from "../../transcripts/store/health.js";
+import { getSseDiagnosticsSnapshot, openBoundedSse } from "../server/sse-stream.js";
 import { getWorkspaceStatusSummary } from "../../telemetry/diagnostics/status-summary.js";
+import { telemetryDisabledByEnv } from "../../telemetry/usage/telemetry.js";
+import { hookUploadPrincipalId } from "../../transcripts/capture/hook-uploads";
+import type { CaptureAuthor } from "../../transcripts/capture/owner";
+import { getTranscriptCaptureHealth, getTranscriptCaptureStatus } from "../../transcripts/capture/worker.js";
+import { getTranscriptHealthReport } from "../../transcripts/store/health.js";
+import { readWorkspaceLayoutStatus } from "../../workspace/layout-upgrade";
+import { isRetryableWritePressure, WRITE_PRESSURE_RETRY_AFTER_SECONDS } from "../../db/maintenance/write-pressure";
 import {
 	AGENTS_DIR,
-	BIND_HOST,
-	CURRENT_VERSION,
-	DAEMON_RUNTIME,
-	HOST,
-	LOG_DIR,
-	MEMORY_DB,
-	WORKSPACE_LAYOUT,
-	NETWORK_MODE,
-	PORT,
 	analyticsCollector,
 	authAdminLimiter,
 	authConfig,
+	BIND_HOST,
 	buildOpenClawHealth,
+	CURRENT_VERSION,
+	DAEMON_RUNTIME,
 	getCachedDiagnosticsReport,
 	getCachedDiagnosticsReportIfFresh,
 	getExtractionWorkloadState,
 	getUpdateState,
+	HOST,
 	invalidateDiagnosticsCache,
+	LOG_DIR,
+	MEMORY_DB,
+	type OpenClawHeartbeatData,
 	openClawHeartbeat,
+	PORT,
 	pipelineTransition,
 	providerRuntimeResolution,
 	readEnvTrimmed,
 	readPipelineMode,
-	restartPipelineRuntimeRef,
 	setOpenClawHeartbeat,
-	setPipelineTransition,
-	telemetryRef,
+	WORKSPACE_LAYOUT,
 } from "./state.js";
-import { STATUS_CACHE_TTL, cachedEmbeddingStatus, resolveScopedAgentId, statusCacheTime } from "./utils.js";
-import { WRITE_PRESSURE_RETRY_AFTER_SECONDS, isRetryableWritePressure } from "../../db/maintenance/write-pressure";
+import {
+	cachedEmbeddingStatus,
+	resolveMutationActor,
+	resolveScopedAgentId,
+	STATUS_CACHE_TTL,
+	statusCacheTime,
+} from "./utils.js";
 
 interface PipelineQueueBlock {
 	readonly memory: QueueCounts;
@@ -136,7 +154,7 @@ export function pipelineQueueBlock(options: { readonly allowSynchronousRead?: bo
 	try {
 		const accessor = getDbAccessor();
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		return accessor.withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
+		return accessor.withReadDb((db: ReadDb) => {
 			const snapshot = getQueueDiagnosticsSnapshot(db);
 			return {
 				memory: snapshot.memory,
@@ -243,6 +261,55 @@ function resolveScopedDreamAgent(
 	return resolveScopedAgentId(c, requestedDreamAgentId(c, body), resolveDaemonAgentId());
 }
 
+async function resolveScopedDreamRead(
+	c: Context,
+	body: Readonly<Record<string, unknown>> = {},
+): Promise<
+	| { readonly agentId: string; readonly readScope: ReadScope; readonly local: boolean }
+	| { readonly error: string; readonly status: 400 | 401 | 403 | 404 }
+> {
+	const principal: Principal | undefined = c.get("principal");
+	if (!principal || !["local", "user", "legacy"].includes(principal.kind))
+		return { error: "unauthorized", status: 401 };
+	const requested = reconcileAgentSources([
+		readString(body, "agentId"),
+		readString(body, "agent_id"),
+		c.req.query("agentId"),
+		c.req.query("agent_id"),
+		c.req.header("x-signet-agent-id"),
+	]);
+	if (!requested.ok) return { error: requested.error.reason, status: requested.error.status };
+	if (principal.boundAgentId && requested.value && requested.value !== principal.boundAgentId)
+		return { error: "agent_binding_conflict", status: 403 };
+	if (c.get("organization")) {
+		const readScope = await resolveKnowledgeReadScope(c, requested.value);
+		const agentId: unknown = c.get("readAuditAgent");
+		if (typeof agentId !== "string") throw new Error("Dreaming read agent is unresolved");
+		return { agentId, readScope, local: false };
+	}
+	const access = principalAccess(principal);
+	const resolved = access
+		? resolveReadAgent(principal, requested.value)
+		: resolveScopedDreamAgent(c, { ...body, agentId: requested.value ?? principal.boundAgentId ?? undefined });
+	if ("ok" in resolved && !resolved.ok) return { error: resolved.error.reason, status: resolved.error.status };
+	if (!("ok" in resolved) && resolved.error) return { error: resolved.error, status: 403 };
+	if (principal.kind === "user" && !access) return { error: "org_policy", status: 403 };
+	const agentId = "ok" in resolved ? resolved.value : resolved.agentId;
+	const legacyProject = c.get("auth")?.claims?.scope.project;
+	const projects = legacyProject
+		? principal.allowedProjects === null || principal.allowedProjects.includes(legacyProject)
+			? [legacyProject]
+			: []
+		: principal.allowedProjects;
+	const reach = { kind: "own" as const, agentId };
+	if (principal.kind === "legacy" && !access && !principal.boundAgentId && !c.get("auth")?.claims)
+		return { error: "unauthorized", status: 401 };
+	if (principal.kind === "legacy") return { agentId, local: false, readScope: { reach, compartments: [], projects } };
+	if (principal.kind === "user" && !principal.userId) return { error: "unauthorized", status: 401 };
+	const readScope = await resolveReadScope({ reach, projects }, audienceSubjectFromPrincipal(principal));
+	return { agentId, readScope, local: principal.kind === "local" && !principal.osIdentity };
+}
+
 function parseDreamingCursor(value: string | undefined): number | null | "invalid" {
 	if (value === undefined || value.trim() === "") return null;
 	if (!/^\d+$/.test(value.trim())) return "invalid";
@@ -281,47 +348,25 @@ export function getDreamingBlockedBy(
 }
 
 async function togglePipelinePause(c: Context, paused: boolean): Promise<Response> {
-	if (pipelineTransition) {
-		return c.json({ error: "Pipeline transition already in progress" }, 409);
-	}
-
-	const prev = readPipelinePauseState(AGENTS_DIR);
-	if (!prev.exists) {
-		return c.json({ error: "No Signet config file found" }, 404);
-	}
-
-	setPipelineTransition(true);
+	const p = c.get("principal");
+	if (!p) return c.json({ error: "authentication required", reason: "missing_credential" }, 401);
 	try {
-		const changed = prev.paused !== paused;
-		const next = changed ? setPipelinePaused(AGENTS_DIR, paused) : prev;
-		if (changed) {
-			if (!restartPipelineRuntimeRef) {
-				throw new Error("Pipeline runtime not initialized");
-			}
-			await restartPipelineRuntimeRef(loadMemoryConfig(AGENTS_DIR), telemetryRef);
-		}
-		const liveCfg = loadMemoryConfig(AGENTS_DIR);
-		return c.json({
-			success: true,
-			changed,
-			paused: next.paused,
-			file: next.file,
-			mode: readPipelineMode(liveCfg.pipelineV2),
-		});
-	} catch (err) {
-		const { logger } = await import("../../runtime/logging/logger.js");
-		logger.error(
-			"pipeline",
-			paused ? "Failed to pause pipeline" : "Failed to resume pipeline",
-			err instanceof Error ? err : new Error(String(err)),
-		);
-		return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
-	} finally {
-		setPipelineTransition(false);
+		return c.json(await changePipelinePause(p, paused));
+	} catch (error) {
+		if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
+		return c.json({ error: "Pipeline transition failed", reason: "pipeline_transition_failed" }, 500);
 	}
 }
 
+const scopedTotalsUnavailable = { status: "unavailable", reason: "scoped_totals_omitted" } as const;
+
+function captureAuthor(principal: Principal | undefined): CaptureAuthor | undefined {
+	if (!principal?.userId) return undefined;
+	return { userId: principal.userId, uploadPrincipal: hookUploadPrincipalId(principal) };
+}
+
 export function registerPipelineRoutes(app: Hono): void {
+	registerPublicReadResponse(app, "/api/dream/*");
 	app.use("/api/diagnostics", async (c, next) => {
 		return requirePermission("diagnostics", authConfig)(c, next);
 	});
@@ -329,6 +374,20 @@ export function registerPipelineRoutes(app: Hono): void {
 		return requirePermission("diagnostics", authConfig)(c, next);
 	});
 	app.get("/api/diagnostics/transcripts", async (c) => {
+		if (c.get("organization")) {
+			const scoped = await resolveScopedDreamRead(c);
+			if ("error" in scoped) return c.json({ error: scoped.error }, scoped.status);
+			return c.json({
+				...scopedTotalsUnavailable,
+				agentId: scoped.agentId,
+				capture: await getTranscriptCaptureHealth(
+					getDbAccessor(),
+					scoped.agentId,
+					scoped.readScope,
+					captureAuthor(c.get("principal")),
+				),
+			});
+		}
 		const requestedAgentId = c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id");
 		const scopedAgent = resolveScopedAgentId(c, requestedAgentId, resolveDaemonAgentId());
 		if (scopedAgent.error) {
@@ -338,9 +397,34 @@ export function registerPipelineRoutes(app: Hono): void {
 		return c.json(await getTranscriptHealthReport(getDbAccessor(), AGENTS_DIR, agentId));
 	});
 
-	app.get("/api/diagnostics/workloads", (c) => workloadDiagnostics(c));
+	app.get("/api/diagnostics/workloads", (c) =>
+		c.get("organization") ? c.json(scopedTotalsUnavailable) : workloadDiagnostics(c),
+	);
 
 	app.get("/api/status", async (c) => {
+		if (c.get("organization")) {
+			const author = captureAuthor(c.get("principal"));
+			return c.json({
+				...operatorRestartCapabilities(),
+				status: "running",
+				version: CURRENT_VERSION,
+				port: PORT,
+				runtime: DAEMON_RUNTIME,
+				auth: { hybridProxyDetected },
+				audit: { dropped: auditRuntimeStatus().dropped },
+				content: scopedTotalsUnavailable,
+				...(author
+					? {
+							transcripts: {
+								capture: {
+									scope: "own",
+									...(await getTranscriptCaptureHealth(getDbAccessor(), null, undefined, author)),
+								},
+							},
+						}
+					: {}),
+			});
+		}
 		const config = loadMemoryConfig(AGENTS_DIR);
 		const extractionWorkload = getExtractionWorkloadState({
 			enabled: false,
@@ -385,6 +469,10 @@ export function registerPipelineRoutes(app: Hono): void {
 					pending: number;
 					failed: number;
 					dead: number;
+					quarantined: number;
+					stuckSessions: number;
+					waiting: number;
+					dropped: number;
 					processing: number;
 			  }
 			| undefined;
@@ -394,12 +482,15 @@ export function registerPipelineRoutes(app: Hono): void {
 				pending: capture.pending,
 				failed: capture.failed,
 				dead: capture.dead,
+				...(await getTranscriptCaptureHealth(getDbAccessor(), resolveDaemonAgentId())),
 				processing: capture.processing,
 			};
 		} catch {}
 
 		return c.json({
 			status: "running",
+			auth: { hybridProxyDetected },
+			audit: auditRuntimeStatus(),
 			runtime: DAEMON_RUNTIME,
 			version: CURRENT_VERSION,
 			pid: process.pid,
@@ -408,7 +499,8 @@ export function registerPipelineRoutes(app: Hono): void {
 			port: PORT,
 			host: HOST,
 			bindHost: BIND_HOST,
-			networkMode: NETWORK_MODE,
+			networkMode: listenNetworkMode(),
+			binding: listenPlan(),
 			agentId: resolveDaemonAgentId(),
 			agentsDir: AGENTS_DIR,
 			memoryDb: existsSync(MEMORY_DB),
@@ -493,6 +585,7 @@ export function registerPipelineRoutes(app: Hono): void {
 	});
 
 	app.get("/api/diagnostics", async (c) => {
+		if (c.get("organization")) return c.json(scopedTotalsUnavailable);
 		const report = getCachedDiagnosticsReport();
 		const requestedAgentId = c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id");
 		const scopedAgent = resolveScopedAgentId(c, requestedAgentId, resolveDaemonAgentId());
@@ -508,6 +601,7 @@ export function registerPipelineRoutes(app: Hono): void {
 	app.get("/api/diagnostics/:domain", async (c, next) => {
 		const domain = c.req.param("domain");
 		if (domain === "queue" || domain === "openclaw" || domain === "workloads") return next();
+		if (c.get("organization")) return c.json(scopedTotalsUnavailable);
 		const report = getCachedDiagnosticsReport();
 
 		const domainData = report[domain as keyof typeof report];
@@ -520,7 +614,7 @@ export function registerPipelineRoutes(app: Hono): void {
 	app.post("/api/diagnostics/openclaw/heartbeat", async (c) => {
 		let body: unknown;
 		try {
-			body = await c.req.json();
+			body = await jsonBody(c)();
 		} catch {
 			return c.json({ error: "Invalid JSON" }, 400);
 		}
@@ -532,7 +626,7 @@ export function registerPipelineRoutes(app: Hono): void {
 			return c.json({ error: "pluginVersion (string) is required" }, 400);
 		}
 		const prev = openClawHeartbeat?.data;
-		const newData: import("./state.js").OpenClawHeartbeatData = {
+		const newData: OpenClawHeartbeatData = {
 			pluginVersion: b.pluginVersion.slice(0, 128),
 			hooksRegistered: Array.isArray(b.hooksRegistered)
 				? (b.hooksRegistered as unknown[])
@@ -565,10 +659,12 @@ export function registerPipelineRoutes(app: Hono): void {
 	});
 
 	app.get("/api/diagnostics/openclaw", (c) => {
+		if (c.get("organization")) return c.json(scopedTotalsUnavailable);
 		return c.json(buildOpenClawHealth());
 	});
 
 	app.get("/api/pipeline/status", async (c) => {
+		if (c.get("organization")) return c.json(scopedTotalsUnavailable);
 		const cfg = loadMemoryConfig(AGENTS_DIR);
 		const accessor = getDbAccessor();
 		const toCountMap = (rows: readonly { status: string; count: number }[]): Record<string, number> => {
@@ -585,7 +681,7 @@ export function registerPipelineRoutes(app: Hono): void {
 		const ownerRows = await withRegisteredDbOwnerMaintenance((maintenance) =>
 			ownerQueryAll<{ status: string; count: number }>(
 				maintenance.owner,
-				"http/routes/pipeline-routes.ts:588",
+				"db:pipeline.memory-job-counts.read",
 				"SELECT status, COUNT(*) as count FROM memory_jobs GROUP BY status",
 			),
 		);
@@ -680,12 +776,8 @@ export function registerPipelineRoutes(app: Hono): void {
 	app.use("/api/dream/operations", async (c, next) => {
 		return requirePermission("modify", authConfig)(c, next);
 	});
-	app.use("/api/dream/tools/*", async (c, next) => {
-		return requirePermission("modify", authConfig)(c, next);
-	});
-	app.use("/api/dream/tools", async (c, next) => {
-		return requirePermission("modify", authConfig)(c, next);
-	});
+	app.use("/api/dream/tools/*", async (c, next) => requirePermission("modify", authConfig)(c, next));
+	app.use("/api/dream/tools", async (c, next) => requirePermission("modify", authConfig)(c, next));
 	app.use("/api/dream/*", async (c, next) => {
 		if (
 			c.req.path === "/api/dream/operations" ||
@@ -697,58 +789,72 @@ export function registerPipelineRoutes(app: Hono): void {
 	});
 
 	app.get("/api/dream/evidence/coverage", async (c) => {
-		const scopedAgent = resolveScopedDreamAgent(c);
-		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+		const scopedAgent = await resolveScopedDreamRead(c);
+		if ("error" in scopedAgent) return c.json({ error: scopedAgent.error }, scopedAgent.status);
 		let registered: boolean;
 		try {
 			registered = await isAgentRegistered(scopedAgent.agentId);
 		} catch (error) {
-			if (error instanceof DbOwnerError && String(error.code).startsWith("DB_OWNER_")) {
-				return c.json({ error: error.message, code: String(error.code) }, 503);
+			if (isDbOwnerUnavailable(error)) {
+				c.header("Retry-After", String(WRITE_PRESSURE_RETRY_AFTER_SECONDS));
+				return c.json({ error: error.message, code: String(error.code), retryable: true }, 503);
 			}
 			throw error;
 		}
 		if (!registered) {
 			return c.json({ error: `Agent not found: ${scopedAgent.agentId}` }, 404);
 		}
+		if (!scopedAgent.local)
+			return c.json({ agentId: scopedAgent.agentId, status: "unavailable", reason: "scoped_totals_omitted" });
 		const coverage = await getDreamingEvidenceCoverage(getDbAccessor(), scopedAgent.agentId);
 		return c.json(coverage);
 	});
 	app.get("/api/dream/status", async (c) => {
 		const cfg = loadMemoryConfig(AGENTS_DIR);
 		const accessor = getDbAccessor();
-		const scopedAgent = resolveScopedDreamAgent(c);
-		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+		const scopedAgent = await resolveScopedDreamRead(c);
+		if ("error" in scopedAgent) return c.json({ error: scopedAgent.error }, scopedAgent.status);
 		const agentId = scopedAgent.agentId;
 
-		const state = await getDreamingState(accessor, agentId);
+		const state = await getDreamingState(accessor, agentId, null, scopedAgent.readScope);
 		const probe =
-			c.req.query("measure") === "1"
+			scopedAgent.local && c.req.query("measure") === "1"
 				? await probeDreamingEpisodicBacklog(accessor, agentId, cfg.dreaming.tokenThreshold)
 				: null;
 		const episodicTokensPending =
 			probe === null
-				? getDreamingEpisodicTokenBacklogCachedOrNull(agentId)
+				? scopedAgent.local
+					? getDreamingEpisodicTokenBacklogCachedOrNull(agentId)
+					: null
 				: probe.kind === "exact"
 					? probe.tokens
 					: null;
-		const passes = await getDreamingPasses(accessor, agentId, 10);
-		const exclusions = await getDreamingEvidenceExclusions(accessor, agentId);
-		const reviewedEvidence = await getDreamingReviewedEvidence(accessor, agentId);
-		const attention = getDreamingAttention(accessor, agentId);
+		const passes = await getDreamingPasses(accessor, agentId, 10, scopedAgent.readScope);
+		const exclusions = await getDreamingEvidenceExclusions(accessor, agentId, scopedAgent.readScope);
+		const reviewedEvidence = await getDreamingReviewedEvidence(accessor, agentId, scopedAgent.readScope);
+		const attention = await getDreamingAttentionScoped(accessor, agentId, {
+			limit: 20,
+			readScope: scopedAgent.readScope,
+		});
 		const worker = getDreamingWorker();
-		const activePasses = (worker?.activePasses ?? [])
-			.filter((pass) => pass.agentId === agentId || pass.scopes.includes(agentId))
-			.map((pass) => ({ passId: pass.passId, mode: pass.mode }));
+		const activePasses = (
+			await getActiveDreamingPasses(accessor, agentId, { readScope: scopedAgent.readScope, signal: c.req.raw.signal })
+		).map((pass) => ({
+			passId: pass.id,
+			mode: pass.mode,
+			...(pass.author ? { author: pass.author } : {}),
+			...(pass.team !== undefined ? { team: pass.team } : {}),
+			...(pass.classifications ? { classifications: pass.classifications } : {}),
+		}));
 
 		return c.json({
 			worker: {
 				running: worker !== null,
-				active: worker?.activeAgentId === agentId,
-				activeAgentId: worker?.activeAgentId === agentId ? agentId : null,
+				active: activePasses.length > 0,
+				activeAgentId: activePasses.length > 0 ? agentId : null,
 				activePasses,
 			},
-			scheduler: worker?.scheduler ?? null,
+			scheduler: scopedAgent.local ? (worker?.scheduler ?? null) : null,
 			state,
 			episodicTokensPending,
 			config: {
@@ -772,13 +878,16 @@ export function registerPipelineRoutes(app: Hono): void {
 		});
 	});
 	app.get("/api/dream/passes/active", async (c) => {
-		const scopedAgent = resolveScopedDreamAgent(c);
-		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+		const scopedAgent = await resolveScopedDreamRead(c);
+		if ("error" in scopedAgent) return c.json({ error: scopedAgent.error }, scopedAgent.status);
 		const requestSignal = c.req.raw.signal;
 		try {
 			return c.json({
 				agentId: scopedAgent.agentId,
-				items: await getActiveDreamingPasses(getDbAccessor(), scopedAgent.agentId, { signal: requestSignal }),
+				items: await getActiveDreamingPasses(getDbAccessor(), scopedAgent.agentId, {
+					signal: requestSignal,
+					readScope: scopedAgent.readScope,
+				}),
 			});
 		} catch (error) {
 			if (requestSignal.aborted && error instanceof DbOwnerCancelledError) return new Response(null, { status: 499 });
@@ -786,14 +895,17 @@ export function registerPipelineRoutes(app: Hono): void {
 		}
 	});
 	app.get("/api/dream/passes/:passId/events", async (c) => {
-		const scopedAgent = resolveScopedDreamAgent(c);
-		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+		const scopedAgent = await resolveScopedDreamRead(c);
+		if ("error" in scopedAgent) return c.json({ error: scopedAgent.error }, scopedAgent.status);
 		const passId = c.req.param("passId").trim();
 		if (!passId) return c.json({ error: "Missing Dreaming pass id" }, 400);
 		const requestSignal = c.req.raw.signal;
 		let pass: Awaited<ReturnType<typeof getDreamingPass>>;
 		try {
-			pass = await getDreamingPass(getDbAccessor(), scopedAgent.agentId, passId, { signal: requestSignal });
+			pass = await getDreamingPass(getDbAccessor(), scopedAgent.agentId, passId, {
+				signal: requestSignal,
+				readScope: scopedAgent.readScope,
+			});
 		} catch (error) {
 			if (requestSignal.aborted && error instanceof DbOwnerCancelledError) return new Response(null, { status: 499 });
 			throw error;
@@ -835,9 +947,68 @@ export function registerPipelineRoutes(app: Hono): void {
 					if (cursor !== undefined) lastCursor = cursor;
 					return true;
 				};
-				const writeLiveEvent = (event: DreamingLiveEvent): void => {
+				const finishScoped = (reason: string) => {
+					producer.writeFinal({ type: "overflow", reason, after: lastCursor, reconnect: true }, { event: "overflow" });
+					producer.close();
+				};
+				const pending: DreamingLiveEvent[] = [];
+				let pendingBytes = 0;
+				let draining = false;
+				producer.addDisposer(() => {
+					pending.length = 0;
+					pendingBytes = 0;
+				});
+				const send = (event: DreamingLiveEvent): void => {
 					if (!write(event.type, event, event.cursor)) return;
 					if (isTerminalDreamingEvent(event)) producer.close();
+				};
+				const drain = async (): Promise<void> => {
+					draining = true;
+					try {
+						while (pending.length > 0 && !producer.isClosed) {
+							const event = pending.shift();
+							if (!event) break;
+							pendingBytes -= Buffer.byteLength(JSON.stringify(event));
+							const current = await resolveScopedDreamRead(c);
+							if ("error" in current) {
+								finishScoped("scope_changed");
+								return;
+							}
+							const currentScope = current.readScope;
+							const visible = await getDreamingPass(getDbAccessor(), scopedAgent.agentId, passId, {
+								readScope: currentScope,
+								signal: producer.signal,
+							});
+							if (!visible) {
+								finishScoped("scope_changed");
+								return;
+							}
+							send(event);
+						}
+					} catch (error) {
+						if (!producer.signal.aborted)
+							logger.warn("pipeline", "Dreaming event scope read failed", {
+								passId,
+								error: error instanceof Error ? error.message : String(error),
+							});
+						if (!producer.signal.aborted) finishScoped("scope_unavailable");
+						else producer.close();
+					} finally {
+						draining = false;
+					}
+				};
+				const writeLiveEvent = (event: DreamingLiveEvent): void => {
+					if (scopedAgent.local && scopedAgent.readScope.projects === null) {
+						send(event);
+						return;
+					}
+					pendingBytes += Buffer.byteLength(JSON.stringify(event));
+					if (pendingBytes > DREAMING_LIVE_STREAM_HIGH_WATER_MARK_BYTES || pending.length >= 256) {
+						finishScoped("queue_limit");
+						return;
+					}
+					pending.push(event);
+					if (!draining) void drain();
 				};
 				try {
 					subscription = dreamingLiveEvents.subscribe(passId, afterCursor, (event) => {
@@ -881,39 +1052,47 @@ export function registerPipelineRoutes(app: Hono): void {
 					writeLiveEvent(event);
 				}
 				if (producer.isClosed) return;
-				if (subscription.snapshot.status !== "running") producer.close();
+				if (subscription.snapshot.status !== "running" && !scopedAgent.readScope) producer.close();
+				if (subscription.snapshot.status !== "running" && scopedAgent.readScope) {
+					const closeWhenDrained = setInterval(() => {
+						if (!draining && pending.length === 0) producer.close();
+					}, 10);
+					producer.addDisposer(() => clearInterval(closeWhenDrained));
+				}
 			},
 		});
 		return sse.response;
 	});
 	app.get("/api/dream/passes/:passId/tools", async (c) => {
-		const scopedAgent = resolveScopedDreamAgent(c);
-		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+		const scopedAgent = await resolveScopedDreamRead(c);
+		if ("error" in scopedAgent) return c.json({ error: scopedAgent.error }, scopedAgent.status);
 		const passId = c.req.param("passId").trim();
 		if (!passId) return c.json({ error: "Missing Dreaming pass id" }, 400);
 		return c.json({
 			agentId: scopedAgent.agentId,
 			passId,
-			items: await getDreamingToolCalls(getDbAccessor(), scopedAgent.agentId, passId),
+			items: await getDreamingToolCalls(getDbAccessor(), scopedAgent.agentId, passId, scopedAgent.readScope),
 		});
 	});
 	app.get("/api/dream/passes/:passId/policy", async (c) => {
-		const scopedAgent = resolveScopedDreamAgent(c);
-		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+		const scopedAgent = await resolveScopedDreamRead(c);
+		if ("error" in scopedAgent) return c.json({ error: scopedAgent.error }, scopedAgent.status);
 		const passId = c.req.param("passId").trim();
 		if (!passId) return c.json({ error: "Missing Dreaming pass id" }, 400);
-		const found = await getDreamingPassPolicy(getDbAccessor(), scopedAgent.agentId, passId);
+		const found = await getDreamingPassPolicy(getDbAccessor(), scopedAgent.agentId, passId, scopedAgent.readScope);
 		if (!found) return c.json({ error: "Dreaming pass not found" }, 404);
 		return c.json({ agentId: scopedAgent.agentId, passId, policy: found.policy });
 	});
 	app.get("/api/dream/quality", async (c) => {
-		const scopedAgent = resolveScopedDreamAgent(c);
-		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
-		return c.json(await getDreamingQualityReport(getDbAccessor(), scopedAgent.agentId));
+		const scopedAgent = await resolveScopedDreamRead(c);
+		if ("error" in scopedAgent) return c.json({ error: scopedAgent.error }, scopedAgent.status);
+		if (!scopedAgent.local || scopedAgent.readScope.projects !== null)
+			return c.json({ agentId: scopedAgent.agentId, unavailable: true });
+		return c.json(await getDreamingQualityReport(getDbAccessor(), scopedAgent.agentId, scopedAgent.readScope));
 	});
 
 	app.post("/api/dream/exclusions/requeue", async (c) => {
-		const raw: unknown = await c.req.json().catch(() => null);
+		const raw: unknown = await jsonBody(c)().catch(() => null);
 		if (raw === null) return c.json({ error: "Malformed JSON body" }, 400);
 		const body = asRecord(raw);
 		const sourceKind = readString(body, "sourceKind");
@@ -927,8 +1106,8 @@ export function registerPipelineRoutes(app: Hono): void {
 		}
 		const sourceId = readString(body, "sourceId");
 		if (!sourceId) return c.json({ error: "Missing episodic source id" }, 400);
-		const scopedAgent = resolveScopedDreamAgent(c, body);
-		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+		const scopedAgent = await resolveScopedDreamRead(c, body);
+		if ("error" in scopedAgent) return c.json({ error: scopedAgent.error }, scopedAgent.status);
 		const agentId = scopedAgent.agentId;
 		if (sourceKind === "summary") {
 			const accessor = getDbAccessor();
@@ -936,7 +1115,7 @@ export function registerPipelineRoutes(app: Hono): void {
 				async (maintenance) =>
 					(await ownerQueryOne<{ present: number }>(
 						maintenance.owner,
-						"http/routes/pipeline-routes.ts:939",
+						"db:pipeline.dream-evidence-preview.read",
 						"SELECT 1 AS present FROM dreaming_evidence_exclusions WHERE agent_id = ? AND source_kind = 'summary' AND source_id = ? AND resolved_at IS NULL",
 						[agentId, sourceId],
 					)) != null,
@@ -955,23 +1134,34 @@ export function registerPipelineRoutes(app: Hono): void {
 			if (ownerPresent) {
 				return c.json({ error: "Summary evidence requeue is retired; requeue the completed transcript instead" }, 410);
 			}
-			const reviewedSummaryRequeued = await requestDreamingReviewedEvidenceRequeue(
+			const reviewedSummaryRequeued = await requestDreamingEvidenceRequeue(
 				accessor,
 				agentId,
 				sourceKind,
 				sourceId,
+				scopedAgent.readScope,
+				{ reviewed: true, signal: c.req.raw.signal },
 			);
 			if (!reviewedSummaryRequeued) {
 				return c.json({ error: "Summary evidence requeue is retired; requeue the completed transcript instead" }, 410);
 			}
 			return c.json({ requeued: true, reviewedExcluded: true, agentId, sourceKind, sourceId });
 		}
-		const requeued = await requestDreamingEvidenceRequeue(getDbAccessor(), agentId, sourceKind, sourceId);
-		const reviewedRequeued = await requestDreamingReviewedEvidenceRequeue(
+		const requeued = await requestDreamingEvidenceRequeue(
 			getDbAccessor(),
 			agentId,
 			sourceKind,
 			sourceId,
+			scopedAgent.readScope,
+			{ signal: c.req.raw.signal },
+		);
+		const reviewedRequeued = await requestDreamingEvidenceRequeue(
+			getDbAccessor(),
+			agentId,
+			sourceKind,
+			sourceId,
+			scopedAgent.readScope,
+			{ reviewed: true, signal: c.req.raw.signal },
 		);
 		if (!requeued && !reviewedRequeued) return c.json({ error: "Dreaming evidence exclusion not found" }, 404);
 		return c.json({
@@ -983,7 +1173,7 @@ export function registerPipelineRoutes(app: Hono): void {
 		});
 	});
 	app.post("/api/dream/operations", async (c) => {
-		const raw: unknown = await c.req.json().catch(() => null);
+		const raw: unknown = await jsonBody(c)().catch(() => null);
 		if (raw === null) return c.json({ error: "Malformed JSON body" }, 400);
 		const body = asRecord(raw);
 		const operations = readArray(body, "operations");
@@ -994,11 +1184,31 @@ export function registerPipelineRoutes(app: Hono): void {
 		const scopedAgent = resolveScopedDreamAgent(c, body);
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const agentId = scopedAgent.agentId;
+		const principal: Principal | undefined = c.get("principal");
+		if (!principal) return c.json({ error: "unauthorized" }, 401);
+		const passId = readString(body, "passId");
+		if (body.passId !== undefined && passId === undefined)
+			return c.json({ error: "passId must be a non-empty string" }, 400);
+		const scopedRead = await resolveScopedDreamRead(c, body);
+		if ("error" in scopedRead) return c.json({ error: scopedRead.error }, scopedRead.status);
+		if (passId === undefined) {
+			if (!principal.permissions.has("admin") || requestedDreamAgentId(c, body) === undefined)
+				return c.json({ error: "A running owned Dreaming pass or an explicit admin target is required" }, 403);
+		} else {
+			const pass = await getDreamingPass(getDbAccessor(), agentId, passId, {
+				readScope: { ...scopedRead.readScope, reach: { kind: "own", agentId } },
+				signal: c.req.raw.signal,
+			});
+			if (!pass || pass.agentId !== agentId || pass.status !== "running")
+				return c.json({ error: "Dreaming pass not found" }, 404);
+		}
 		const actor = readString(body, "actor") ?? c.req.header("x-signet-actor") ?? "dreaming-agent";
 		const result = await applyDreamingOperations({
 			accessor: getDbAccessor(),
 			agentId,
 			actor,
+			passId,
+			readScope: scopedRead.readScope,
 			writeCaps: graphWriteCaps(loadMemoryConfig(AGENTS_DIR)),
 			operations: operations.map((rawOperation) => {
 				const operation = asRecord(rawOperation);
@@ -1016,21 +1226,46 @@ export function registerPipelineRoutes(app: Hono): void {
 	});
 	app.get("/api/dream/tools", (c) => c.json({ items: getDreamingCapabilityManifest() }));
 	app.post("/api/dream/tools/:capability", async (c) => {
-		const raw: unknown = await c.req.json().catch(() => null);
+		const raw: unknown = await jsonBody(c)().catch(() => null);
 		if (raw === null) return c.json({ error: "Malformed JSON body" }, 400);
 		const body = asRecord(raw);
-		const scopedAgent = resolveScopedDreamAgent(c, body);
-		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+		const readOnly =
+			getDreamingCapabilityManifest().find((item) => item.id === c.req.param("capability"))?.readOnly === true;
+		const scopedAgent = readOnly
+			? await resolveScopedDreamRead(c, body)
+			: (() => {
+					const write = resolveScopedDreamAgent(c, body);
+					return write.error
+						? { error: write.error, status: 403 as const }
+						: { agentId: write.agentId, readScope: undefined, local: false };
+				})();
+		if ("error" in scopedAgent) return c.json({ error: scopedAgent.error }, scopedAgent.status);
 		const input = asRecord(body.input);
 		const requestedInputAgent = readString(input, "agentId");
-		const foreign = requestedInputAgent !== undefined && requestedInputAgent !== scopedAgent.agentId;
+		const foreign =
+			requestedInputAgent !== undefined &&
+			requestedInputAgent !== scopedAgent.agentId &&
+			!(readOnly && scopedAgent.readScope);
+		const capabilityAgentId =
+			readOnly && scopedAgent.readScope ? (requestedInputAgent ?? scopedAgent.agentId) : scopedAgent.agentId;
 		const scopeError = { error: "Dreaming capability agent scope does not match the credential" };
 		const passId = readString(body, "passId");
 		if (passId === undefined && body.passId !== undefined) {
 			return c.json({ error: "passId must be a non-empty string" }, 400);
 		}
-		if (passId !== undefined) {
-			if (foreign) return c.json(scopeError, 403);
+		if (passId !== undefined && (!readOnly || !c.get("organization"))) {
+			if (requestedInputAgent !== undefined && requestedInputAgent !== scopedAgent.agentId)
+				return c.json(scopeError, 403);
+			if (c.get("principal")?.kind !== "local") {
+				const scopedRead = await resolveScopedDreamRead(c, body);
+				if ("error" in scopedRead) return c.json({ error: scopedRead.error }, scopedRead.status);
+				const pass = await getDreamingPass(getDbAccessor(), scopedAgent.agentId, passId, {
+					readScope: { ...scopedRead.readScope, reach: { kind: "own", agentId: scopedAgent.agentId } },
+					signal: c.req.raw.signal,
+				});
+				if (!pass || pass.agentId !== scopedAgent.agentId || pass.status !== "running")
+					return c.json({ error: "Dreaming pass not found" }, 404);
+			}
 			const outcome = await callDreamingPassTool({
 				passId,
 				agentId: scopedAgent.agentId,
@@ -1045,17 +1280,27 @@ export function registerPipelineRoutes(app: Hono): void {
 				outcome.result.ok ? 200 : outcome.result.retryable === true ? 503 : 400,
 			);
 		}
+		if (!readOnly) {
+			const principal: Principal | undefined = c.get("principal");
+			if (!principal) return c.json({ error: "unauthorized" }, 401);
+			if (!principal.permissions.has("admin") || requestedDreamAgentId(c, body) === undefined)
+				return c.json({ error: "A running owned Dreaming pass or an explicit admin target is required" }, 403);
+		}
+		const capabilityReadScope = readOnly
+			? scopedAgent.readScope
+			: await resolveKnowledgeReadScope(c, scopedAgent.agentId);
 		const capability = getDreamingCapability(
 			{
 				accessor: getDbAccessor(),
-				agentId: scopedAgent.agentId,
+				agentId: capabilityAgentId,
+				readScope: capabilityReadScope,
 				actor: readString(body, "actor") ?? c.req.header("x-signet-actor") ?? "dreaming-client",
 			},
 			c.req.param("capability"),
 		);
 		if (!capability) return c.json({ error: "Unknown Dreaming capability" }, 404);
 		if (foreign) return c.json(scopeError, 403);
-		const result = await capability.invoke({ ...input, agentId: scopedAgent.agentId });
+		const result = await capability.invoke({ ...input, agentId: capabilityAgentId });
 		return c.json({ ...result, agentId: scopedAgent.agentId }, result.ok ? 200 : result.retryable === true ? 503 : 400);
 	});
 
@@ -1073,7 +1318,7 @@ export function registerPipelineRoutes(app: Hono): void {
 		let mode: "compact" | "incremental" = "incremental";
 		let body: Record<string, unknown> = {};
 		if (contentType.includes("application/json")) {
-			const raw: unknown = await c.req.json().catch(() => null);
+			const raw: unknown = await jsonBody(c)().catch(() => null);
 			if (raw === null) {
 				return c.json({ error: "Malformed JSON body" }, 400);
 			}
@@ -1089,12 +1334,24 @@ export function registerPipelineRoutes(app: Hono): void {
 			return c.json({ error: "No inference provider is connected" }, 503);
 		}
 
+		let compartmentId: number | null = null;
+		if (body.compartmentId !== undefined && body.compartmentId !== null) {
+			if (typeof body.compartmentId !== "number" || !Number.isSafeInteger(body.compartmentId) || body.compartmentId < 1)
+				return c.json({ error: "compartmentId must be a positive integer or null" }, 400);
+			const principal = c.get("principal");
+			if (!principal) return c.json({ error: "unauthorized" }, 403);
+			if (principal.allowedProjects !== null) return c.json({ error: "project_not_permitted" }, 403);
+			const readable = await readableCompartments(audienceSubjectFromPrincipal(principal));
+			if (readable !== "all" && !readable.includes(body.compartmentId))
+				return c.json({ error: "classification_not_permitted" }, 403);
+			compartmentId = body.compartmentId;
+		}
 		let userRequest: { sourceRef: string; content: string } | undefined;
 		if (body.instructionSourceRef !== undefined) {
 			if (typeof body.instructionSourceRef !== "string" || body.instructionSourceRef.length > 200)
 				return c.json({ error: "Invalid instruction source reference" }, 400);
 			const capability = getDreamingCapability(
-				{ accessor: getDbAccessor(), agentId, actor: "dashboard-user" },
+				{ accessor: getDbAccessor(), agentId, actor: resolveMutationActor(c, "dashboard-user").changedBy },
 				"search_evidence",
 			);
 			if (!capability) return c.json({ error: "Evidence retrieval unavailable" }, 503);
@@ -1121,11 +1378,11 @@ export function registerPipelineRoutes(app: Hono): void {
 		}
 		let passId: string;
 		try {
-			passId = await worker.triggerAsync(mode, agentId, userRequest);
+			passId = await worker.triggerAsync(mode, agentId, userRequest, c.get("author"), compartmentId);
 		} catch (e) {
 			if (e instanceof AlreadyRunningError) return c.json({ error: e.message }, 409);
 			const msg = e instanceof Error ? e.message : String(e);
-			if (isRetryableWritePressure(e) || (e instanceof Error && e.name === "DbOwnerDeadlineError")) {
+			if (isRetryableWritePressure(e)) {
 				c.header("Retry-After", String(WRITE_PRESSURE_RETRY_AFTER_SECONDS));
 				return c.json({ error: msg, retryable: true }, 503);
 			}
@@ -1135,6 +1392,7 @@ export function registerPipelineRoutes(app: Hono): void {
 	});
 
 	app.get("/api/status/workspace", async (c) => {
+		if (c.get("organization")) return c.json(scopedTotalsUnavailable);
 		try {
 			return c.json(await getWorkspaceStatusSummary(getDbAccessor(), resolveDaemonAgentId()));
 		} catch {

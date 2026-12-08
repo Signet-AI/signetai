@@ -200,7 +200,7 @@ export function buildTimeline(sources: TimelineSources, entityId: string): Timel
 				        changed_by, reason, metadata, created_at
 				 FROM memory_history
 				 WHERE memory_id = ?
-				 ORDER BY created_at ASC`,
+				 ORDER BY created_at ASC, rowid ASC`,
 			)
 			.all(detection.memoryId) as unknown as HistoryRow[];
 		allEvents.push(...historyToEvents(historyRows));

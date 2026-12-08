@@ -1,7 +1,16 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { Context } from "hono";
+import { z } from "zod";
+import { requirePermission } from "../../auth";
+import { resolveReadAgent, type Result } from "../../auth/agent-access";
+import { requireLocalHost } from "../server/host-route-guard";
+import { authConfig } from "../routes/state";
 import type { Hono } from "hono";
-import { type ConcurrencyAdmission, createConcurrencyAdmission } from "../../runtime/concurrency/admission.js";
+import {
+	admissionKey,
+	type ConcurrencyAdmission,
+	createConcurrencyAdmission,
+} from "../../runtime/concurrency/admission.js";
 import { createMcpServer } from "./tools.js";
 
 interface ActiveMcpRequest {
@@ -31,8 +40,8 @@ export interface McpWorkloadDiagnostics {
 	readonly maxInFlight: number;
 }
 
-export function getMcpWorkloadDiagnostics(agentId = "default"): McpWorkloadDiagnostics {
-	const scopedAgentId = agentId.trim() || "default";
+export function getMcpWorkloadDiagnostics(agentId: string): McpWorkloadDiagnostics {
+	const scopedAgentId = agentId.trim();
 	const now = Date.now();
 	let inFlight = 0;
 	let oldestAgeMs: number | null = null;
@@ -49,19 +58,30 @@ function requestedMcpAgentId(c: Context): string | undefined {
 	return c.req.query("agentId")?.trim() || c.req.header("x-signet-agent-id")?.trim() || undefined;
 }
 
-function resolveMcpWorkloadAgentId(c: Context): string {
-	return c.get("auth")?.claims?.scope.agent?.trim() || requestedMcpAgentId(c) || "default";
+const LOCAL_WORKLOAD_AGENT = "default";
+function resolveMcpWorkloadAgentId(c: Context): Result<string> {
+	const requested = requestedMcpAgentId(c);
+	if (c.get("organization")) {
+		const principal = c.get("principal");
+		if (!principal) return { ok: false, error: { status: 403, reason: "agent_required", error: "agent required" } };
+		return resolveReadAgent(principal, requested);
+	}
+	return { ok: true, value: c.get("auth")?.claims?.scope.agent?.trim() || requested || LOCAL_WORKLOAD_AGENT };
 }
 
 export function mountMcpRoute(app: Hono): void {
 	app.all("/mcp", async (c) => {
-		if (!mcpAdmission.acquire()) {
+		const release = await mcpAdmission.acquire(admissionKey(c), c.req.raw.signal);
+		if (typeof release !== "function" || c.req.raw.signal.aborted) {
+			if (typeof release === "function") release();
+			c.header("Retry-After", String(typeof release === "function" ? 1 : release.retryAfter));
 			return c.json(
 				{
 					jsonrpc: "2.0",
+					reason: "admission",
 					error: {
 						code: -32000,
-						message: `Too many concurrent MCP requests (max ${MCP_MAX_IN_FLIGHT}); retry shortly`,
+						message: `Too many concurrent MCP requests (max ${mcpAdmission.maxInFlight}); retry shortly`,
 					},
 					id: null,
 				},
@@ -72,20 +92,49 @@ export function mountMcpRoute(app: Hono): void {
 		let transport: WebStandardStreamableHTTPServerTransport | null = null;
 		let server: Awaited<ReturnType<typeof createMcpServer>> | null = null;
 		try {
+			const workloadAgent = resolveMcpWorkloadAgentId(c);
+			if (!workloadAgent.ok)
+				return c.json(
+					{ error: workloadAgent.error.error, reason: workloadAgent.error.reason },
+					workloadAgent.error.status,
+				);
 			requestId = nextMcpRequestId++;
 			activeMcpRequests.set(requestId, {
-				agentId: resolveMcpWorkloadAgentId(c),
+				agentId: workloadAgent.value,
 				startedAt: Date.now(),
 			});
 			await mcpRequestGateForTests?.();
 			const parsedBody = await parseMcpJsonBody(c);
 			if (parsedBody instanceof Response) return parsedBody;
+			for (const element of Array.isArray(parsedBody) ? parsedBody : [parsedBody]) {
+				const call = z
+					.object({ method: z.literal("tools/call"), params: z.object({ name: z.string() }) })
+					.safeParse(element);
+				if (call.success && /^(?:signet_)?code_/.test(call.data.params.name)) {
+					const hostDenied = requireLocalHost(c);
+					if (hostDenied) return hostDenied;
+					const permission = /clear|index/.test(call.data.params.name) ? "admin" : "recall";
+					if (!c.get("principal"))
+						return c.json({ reason: "permission", required: permission, error: "A principal is required" }, 403);
+					const denied = await requirePermission(permission, authConfig)(c, () => Promise.resolve());
+					if (denied) return denied;
+				}
+			}
+
 			transport = new WebStandardStreamableHTTPServerTransport({
 				sessionIdGenerator: undefined,
 				enableJsonResponse: true,
 			});
+			const cookie = c.req.header("cookie");
+			const csrf = c.req.header("x-signet-csrf");
 			server = await createMcpServer({
 				authorizationHeader: c.req.header("authorization"),
+				allowEnvironmentAuth: false,
+				request: async (url, init) => app.request(new Request(url, init)),
+				forwardedHeaders: {
+					...(cookie ? { cookie } : {}),
+					...(csrf ? { "x-signet-csrf": csrf } : {}),
+				},
 				agentId: requestedMcpAgentId(c),
 			});
 			await server.connect(transport);
@@ -99,7 +148,7 @@ export function mountMcpRoute(app: Hono): void {
 					if (server) await server.close();
 				} finally {
 					if (requestId !== null) activeMcpRequests.delete(requestId);
-					mcpAdmission.release();
+					release();
 				}
 			}
 		}

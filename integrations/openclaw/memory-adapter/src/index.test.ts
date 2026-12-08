@@ -1,3 +1,6 @@
+import "../../../../tests/support/connector-safety.js";
+import { HookUploadFixture } from "../../../../tests/support/hook-upload-fixture";
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +22,9 @@ const originalFetch = globalThis.fetch;
 const originalSetInterval = globalThis.setInterval;
 const originalClearInterval = globalThis.clearInterval;
 const originalSignetPath = process.env.SIGNET_PATH;
+const originalApiKey = process.env.SIGNET_API_KEY;
+const originalHome = process.env.HOME;
+let uploads: HookUploadFixture;
 
 let intervalCallbacks: Array<() => void | Promise<void>> = [];
 let nextIntervalId = 1;
@@ -43,6 +49,12 @@ let lastCheckpointBody: unknown = null;
 let lastHeartbeatBody: unknown = null;
 let warnMessages: string[] = [];
 let testDir = "";
+
+async function waitForRequest(predicate: () => boolean): Promise<void> {
+	const deadline = Date.now() + 2000;
+	while (!predicate() && Date.now() < deadline) await Bun.sleep(5);
+	expect(predicate()).toBe(true);
+}
 
 function hit(path: string): void {
 	pathCounts.set(path, (pathCounts.get(path) ?? 0) + 1);
@@ -138,6 +150,7 @@ beforeEach(() => {
 	lastPreCompactionBody = null;
 	lastCompactionBody = null;
 	lastSessionEndBody = null;
+	uploads = new HookUploadFixture();
 	lastPromptSubmitBody = null;
 	lastMemoryRecallBody = null;
 	lastSessionSearchBody = null;
@@ -148,6 +161,10 @@ beforeEach(() => {
 	warnMessages = [];
 	testDir = mkdtempSync(join(tmpdir(), "signet-openclaw-test-"));
 	process.env.SIGNET_PATH = testDir;
+	process.env.HOME = testDir;
+	process.env.SIGNET_API_KEY = "openclaw-test-credential";
+	writeFileSync(join(testDir, "typed-session.jsonl"), "session evidence");
+	writeFileSync(join(testDir, "legacy-session.jsonl"), "session evidence");
 	writeFileSync(join(testDir, "AGENTS.md"), "Temporary test instructions for static identity fallback coverage.");
 
 	const mockFetch = Object.assign(
@@ -156,6 +173,11 @@ beforeEach(() => {
 			const path = new URL(url).pathname;
 			hit(path);
 			requestedUrls.push(url);
+			if (path.startsWith("/api/hooks/session-end/uploads")) {
+				const staged = await uploads.handle(new Request(url, init));
+				if (!staged) throw new Error("Unexpected staged upload request");
+				return staged;
+			}
 
 			switch (path) {
 				case "/health":
@@ -201,6 +223,18 @@ beforeEach(() => {
 					return jsonResponse(notificationInject ? { inject: notificationInject } : {});
 				case "/api/hooks/session-end":
 					lastSessionEndBody = init?.body ? JSON.parse(String(init.body)) : null;
+					if (isRecord(lastSessionEndBody) && lastSessionEndBody.transcriptUpload) {
+						expect(lastSessionEndBody.transcriptUpload).toEqual({ uploadId: uploads.uploadId });
+						expect(lastSessionEndBody.transcriptPath).toBeUndefined();
+						expect(lastSessionEndBody.transcript).toBeUndefined();
+						return jsonResponse({
+							memoriesSaved: 0,
+							queued: true,
+							transcriptCaptureJobId: uploads.uploadId,
+							transcriptOffset: Buffer.byteLength(uploads.transcript),
+							transcriptSha256: createHash("sha256").update(uploads.transcript).digest("hex"),
+						});
+					}
 					return jsonResponse({ memoriesSaved: 0 });
 				case "/api/hooks/pre-compaction":
 					lastPreCompactionBody = init?.body ? JSON.parse(String(init.body)) : null;
@@ -284,6 +318,9 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	for (const service of registeredServices) await service.stop();
+	if (originalApiKey === undefined) Reflect.deleteProperty(process.env, "SIGNET_API_KEY");
+	else process.env.SIGNET_API_KEY = originalApiKey;
 	globalThis.fetch = originalFetch;
 	globalThis.setInterval = originalSetInterval;
 	globalThis.clearInterval = originalClearInterval;
@@ -293,10 +330,9 @@ afterEach(async () => {
 		process.env.SIGNET_PATH = originalSignetPath;
 	}
 	rmSync(testDir, { recursive: true, force: true });
-	for (const service of registeredServices) {
-		await service.stop();
-	}
 	_resetRegistration();
+	if (originalHome === undefined) Reflect.deleteProperty(process.env, "HOME");
+	else process.env.HOME = originalHome;
 });
 
 describe("signet-memory-openclaw lifecycle hooks", () => {
@@ -632,7 +668,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 		expect(getHits("/api/hooks/session-start")).toBe(1);
 	});
 
-	it("uses a timeout-specific static fallback when session-start times out", async () => {
+	it("does not inject local identity when a remote session-start times out", async () => {
 		timeoutSessionStartCount = 1;
 		const result = await signet.onSessionStart("openclaw", {
 			daemonUrl: "http://daemon.test",
@@ -640,8 +676,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			sessionKey: "session-timeout",
 		});
 
-		expect(result?.inject).toContain("session-start timed out");
-		expect(result?.inject).not.toContain("daemon offline");
+		expect(result).toBeNull();
 	});
 
 	it("fires pre-compaction hook and deduplicates identical calls", async () => {
@@ -759,6 +794,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 		expect(afterCompaction).toBeDefined();
 
 		const sessionFile = join(testDir, "session-after.jsonl");
+		writeFileSync(sessionFile, "session evidence");
 		writeFileSync(
 			sessionFile,
 			[
@@ -800,6 +836,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 		expect(afterCompaction).toBeDefined();
 
 		const sessionFile = join(testDir, "session-after-event.jsonl");
+		writeFileSync(sessionFile, "session evidence");
 		writeFileSync(
 			sessionFile,
 			[
@@ -854,6 +891,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 		expect(afterCompaction).toBeDefined();
 
 		const sessionFile = join(testDir, "session-lineage-header.jsonl");
+		writeFileSync(sessionFile, "session evidence");
 		writeFileSync(
 			sessionFile,
 			[
@@ -888,6 +926,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 		expect(afterCompaction).toBeDefined();
 
 		const sessionFile = join(testDir, "session-after-dedupe.jsonl");
+		writeFileSync(sessionFile, "session evidence");
 		writeFileSync(
 			sessionFile,
 			[
@@ -1029,6 +1068,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 		expect(agentEnd).toBeDefined();
 
 		const sessionFile = join(testDir, "session-end.jsonl");
+		writeFileSync(sessionFile, "session evidence");
 		await agentEnd?.(
 			{
 				cwd: "/tmp/session-end-project",
@@ -1050,8 +1090,44 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			runtimePath: "plugin",
 			sessionId: "session-end-id",
 			sessionKey: "session-end-key",
-			transcriptPath: sessionFile,
+			transcriptUpload: { uploadId: uploads.uploadId },
+			boundary: "turn",
 		});
+		expect(uploads.transcript).toBe("session evidence");
+	});
+
+	it("captures the native agent_end message envelope without legacy session-file fields", async () => {
+		const { api, hooks } = createMockApi();
+		signetPlugin.register(api);
+		await hooks.get("agent_end")?.(
+			{
+				success: true,
+				messages: [
+					{ role: "user", content: "Native prompt" },
+					{ role: "assistant", content: "Native reply" },
+				],
+			},
+			{ agentId: "agent-1", sessionKey: "native-turn", sessionId: "native-session" },
+		);
+		expect(getHits("/api/hooks/session-end")).toBe(1);
+		expect(lastSessionEndBody).toMatchObject({
+			agentId: "agent-1",
+			sessionKey: "native-turn",
+			boundary: "turn",
+			transcriptUpload: { uploadId: uploads.uploadId },
+		});
+		expect(uploads.transcript).toBe(
+			'{"role":"user","content":"Native prompt"}\n{"role":"assistant","content":"Native reply"}',
+		);
+		expect(uploads.declarations).toEqual([
+			expect.objectContaining({
+				harness: "openclaw",
+				agentId: "agent-1",
+				sessionKey: "native-turn",
+				boundary: "turn",
+				baseOffset: 0,
+			}),
+		]);
 	});
 
 	it("extracts clean user message from event.messages instead of metadata-wrapped prompt", async () => {
@@ -1309,6 +1385,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 		expect(agentEnd).toBeDefined();
 
 		const sessionFile = join(testDir, "resolve-ctx-prefer.jsonl");
+		writeFileSync(sessionFile, "session evidence");
 		await agentEnd?.(
 			{
 				cwd: "/tmp/resolve-ctx",
@@ -1338,6 +1415,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 		expect(agentEnd).toBeDefined();
 
 		const sessionFile = join(testDir, "resolve-ctx-fallback.jsonl");
+		writeFileSync(sessionFile, "session evidence");
 		await agentEnd?.(
 			{
 				cwd: "/tmp/resolve-ctx-fallback",
@@ -1418,7 +1496,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 				sessionKey: "typed-ctx-key",
 				sessionId: "typed-ctx-id",
 				workspaceDir: "/tmp/typed-project",
-				sessionFile: "/tmp/typed-session.jsonl",
+				sessionFile: join(testDir, "typed-session.jsonl"),
 			},
 		);
 
@@ -1427,8 +1505,10 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			sessionKey: "typed-ctx-key",
 			sessionId: "typed-ctx-id",
 			cwd: "/tmp/typed-project",
-			transcriptPath: "/tmp/typed-session.jsonl",
+			transcriptUpload: { uploadId: uploads.uploadId },
+			boundary: "turn",
 		});
+		expect(uploads.transcript).toBe("session evidence");
 	});
 
 	it("works with extra event fields and no ctx fields (legacy OpenClaw)", async () => {
@@ -1444,7 +1524,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 				cwd: "/tmp/legacy-project",
 				sessionKey: "legacy-key",
 				sessionId: "legacy-id",
-				sessionFile: "/tmp/legacy-session.jsonl",
+				sessionFile: join(testDir, "legacy-session.jsonl"),
 				agentId: "agent-legacy",
 			},
 			{},
@@ -1455,8 +1535,10 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			sessionKey: "legacy-key",
 			sessionId: "legacy-id",
 			cwd: "/tmp/legacy-project",
-			transcriptPath: "/tmp/legacy-session.jsonl",
+			transcriptUpload: { uploadId: uploads.uploadId },
+			boundary: "turn",
 		});
+		expect(uploads.transcript).toBe("session evidence");
 	});
 
 	it("before_compaction resolves session identity from ctx when event lacks it", async () => {
@@ -1519,7 +1601,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 				ctx,
 			);
 		}
-		await Bun.sleep(0);
+		await waitForRequest(() => getHits("/api/hooks/session-checkpoint-extract") >= 1);
 		expect(getHits("/api/hooks/session-checkpoint-extract")).toBe(1);
 		for (let i = 0; i < 20; i++) {
 			await beforePromptBuild?.(
@@ -1531,7 +1613,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			);
 		}
 
-		await Bun.sleep(0);
+		await waitForRequest(() => getHits("/api/hooks/session-checkpoint-extract") >= 2);
 		expect(getHits("/api/hooks/session-checkpoint-extract")).toBe(2);
 	});
 
@@ -1622,7 +1704,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			);
 		}
 
-		await Bun.sleep(0);
+		await waitForRequest(() => getHits("/api/hooks/session-checkpoint-extract") >= 1);
 		expect(getHits("/api/hooks/session-checkpoint-extract")).toBe(1);
 	});
 
@@ -1644,7 +1726,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			);
 		}
 
-		await Bun.sleep(0);
+		await waitForRequest(() => getHits("/api/hooks/session-checkpoint-extract") >= 1);
 		expect(getHits("/api/hooks/session-checkpoint-extract")).toBe(1);
 	});
 
@@ -1663,7 +1745,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			await beforeAgentStart?.({ prompt: `Turn ${i + 1}` }, ctx);
 		}
 
-		await Bun.sleep(0);
+		await waitForRequest(() => getHits("/api/hooks/session-checkpoint-extract") >= 1);
 		expect(getHits("/api/hooks/session-checkpoint-extract")).toBe(1);
 	});
 
@@ -1684,7 +1766,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			await beforePromptBuild?.({ prompt: `Turn ${i + 1}`, messages: lastMsgs }, ctx);
 		}
 
-		await Bun.sleep(0);
+		await waitForRequest(() => getHits("/api/hooks/session-checkpoint-extract") >= 1);
 		expect(getHits("/api/hooks/session-checkpoint-extract")).toBe(1);
 		const body = lastCheckpointBody as Record<string, unknown>;
 		expect(body.transcriptPath).toBeUndefined();
@@ -1712,7 +1794,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 				ctx,
 			);
 		}
-		await Bun.sleep(0);
+		await waitForRequest(() => getHits("/api/hooks/session-checkpoint-extract") >= 1);
 		expect(getHits("/api/hooks/session-checkpoint-extract")).toBe(1);
 		checkpointResponse = { queued: true, jobId: "retry-1" };
 		await beforePromptBuild?.(
@@ -1722,7 +1804,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			},
 			ctx,
 		);
-		await Bun.sleep(0);
+		await waitForRequest(() => getHits("/api/hooks/session-checkpoint-extract") >= 2);
 		expect(getHits("/api/hooks/session-checkpoint-extract")).toBe(2);
 	});
 
@@ -1744,7 +1826,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 				ctx,
 			);
 		}
-		await Bun.sleep(0);
+		await waitForRequest(() => getHits("/api/hooks/session-checkpoint-extract") >= 1);
 		expect(getHits("/api/hooks/session-checkpoint-extract")).toBe(1);
 		for (let i = 0; i < 19; i++) {
 			await beforePromptBuild?.(
@@ -1755,7 +1837,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 				ctx,
 			);
 		}
-		await Bun.sleep(0);
+		await waitForRequest(() => getHits("/api/hooks/session-checkpoint-extract") >= 1);
 		expect(getHits("/api/hooks/session-checkpoint-extract")).toBe(1);
 	});
 });
@@ -1840,7 +1922,7 @@ describe("registration guard (#422)", () => {
 	it("publishes an OpenClaw diagnostics heartbeat after startup health succeeds", async () => {
 		const { api } = createMockApi({ registrationMode: "full", version: "test-plugin" });
 		signetPlugin.register(api);
-		await Bun.sleep(0);
+		await waitForRequest(() => lastHeartbeatBody !== null);
 
 		expect(lastHeartbeatBody).toMatchObject({
 			pluginVersion: "test-plugin",
@@ -2282,7 +2364,7 @@ describe("installSdkSanitizer", () => {
 });
 
 describe("daemonFetchResult body-read resilience", () => {
-	it("returns timeout fallback when body read is aborted mid-stream", async () => {
+	it("does not inject local identity after a remote body-read timeout", async () => {
 		globalThis.fetch = Object.assign(
 			async (input: RequestInfo | URL) => {
 				const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -2310,10 +2392,10 @@ describe("daemonFetchResult body-read resilience", () => {
 			sessionKey: "session-body-timeout",
 		});
 
-		expect(result?.inject).toContain("session-start timed out");
+		expect(result).toBeNull();
 	});
 
-	it("does not use timeout fallback when body read fails for a non-timeout reason", async () => {
+	it("does not inject local identity after a remote body-read failure", async () => {
 		globalThis.fetch = Object.assign(
 			async (input: RequestInfo | URL) => {
 				const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -2338,11 +2420,10 @@ describe("daemonFetchResult body-read resilience", () => {
 			sessionKey: "session-body-read-failure",
 		});
 
-		expect(result?.inject).toBeDefined();
-		expect(result?.inject).not.toContain("session-start timed out");
+		expect(result).toBeNull();
 	});
 
-	it("returns offline fallback when daemon sends empty body on session-start", async () => {
+	it("does not inject local identity after an empty remote response", async () => {
 		globalThis.fetch = Object.assign(
 			async (input: RequestInfo | URL) => {
 				const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -2361,8 +2442,7 @@ describe("daemonFetchResult body-read resilience", () => {
 			sessionKey: "session-empty-body",
 		});
 
-		expect(result?.inject).toBeDefined();
-		expect(result?.inject).not.toContain("session-start timed out");
+		expect(result).toBeNull();
 	});
 
 	it("logs diagnostic info with body length for empty body responses", async () => {

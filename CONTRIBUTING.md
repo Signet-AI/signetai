@@ -41,6 +41,12 @@ cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
 the `prepare` script. Run `bun run hooks:install` explicitly when re-enabling
 them after changing worktrees or Git configuration.
 
+Tests need the Bun version that `packageManager` in `package.json` pins, or
+newer; `bun run test:hermetic` refuses an older one. `bun run` puts every
+`node_modules/.bin` above the repository ahead of `PATH`, so a stray `bun`
+package installed in a parent directory, such as your home directory, can
+replace the Bun you meant to use.
+
 Before submitting changes, run the full check suite:
 
 ```bash

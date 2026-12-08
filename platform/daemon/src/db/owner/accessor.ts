@@ -3,18 +3,18 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
-	readFileSync,
 	readdirSync,
-	statSync,
+	readFileSync,
 	statfsSync,
+	statSync,
 	truncateSync,
 	unlinkSync,
 } from "node:fs";
 import {
 	open as openAsync,
-	rm as rmAsync,
 	readFile as readFileAsync,
 	rename as renameAsync,
+	rm as rmAsync,
 	unlink as unlinkAsync,
 	writeFile as writeFileAsync,
 } from "node:fs/promises";
@@ -22,6 +22,9 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
+	activeVectorProjectionTable,
+	withFtsAdmissionWrites,
+	configureEvidencePurgeConnection,
 	createMemoriesFts,
 	findSqliteVecExtension,
 	hasPendingMigrations,
@@ -31,30 +34,30 @@ import {
 	memoriesFtsNeedsTokenizerRepair,
 	readMemoriesFtsIntegrity,
 	readMemoriesFtsSql,
-	refreshMemoriesFtsState,
 	recreateMemoriesFts,
 	recreateMemoriesFtsSchema,
+	refreshMemoriesFtsState,
 	resolveSqliteJournalConfig,
-	runMigrations,
 	resolveWorkspacePath,
-	activeVectorProjectionTable,
+	syncEmbeddingCompartment,
+	missingCompartmentVectorSql,
+	runMigrations,
 } from "@signet/core";
-import { convertToIncrementalVacuum, DbSpacePreflightError, ensureVacuumConversionState } from "../maintenance/vacuum";
-import type { DbSpaceMetrics } from "../maintenance/vacuum";
-
-import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
-import { loadMemoryConfig } from "../../config/memory-config";
+import { closeDbAccessorParticipants } from "./accessor-lifecycle";
 import {
+	type DbOperationOutcome,
+	type DbRuntimeMetrics,
 	getDbRuntimeMetrics,
 	recordDbOperation,
 	resetDbObservability,
 	setDbQueueTelemetry,
-	type DbOperationOutcome,
-	type DbRuntimeMetrics,
 } from "../observability/observability";
-import { closeDbAccessorParticipants } from "./accessor-lifecycle";
-import { observeDbLatency } from "../../telemetry/pressure/runtime-pressure";
+import type { DbSpaceMetrics } from "../maintenance/vacuum";
+import { convertToIncrementalVacuum, DbSpacePreflightError, ensureVacuumConversionState } from "../maintenance/vacuum";
+import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import { resetFtsIndexState, setFtsIndexIncomplete } from "../integrity/fts-index-state";
+import { loadMemoryConfig } from "../../config/memory-config";
+import { observeDbLatency } from "../../telemetry/pressure/runtime-pressure";
 import {
 	beginSyncDbCall,
 	captureSyncDbCallSiteToken,
@@ -75,6 +78,8 @@ export interface SqliteRunResult {
 }
 
 export type SqliteStatement = {
+	readonly isFinalized?: boolean;
+	finalize?(): void;
 	run(...params: unknown[]): SqliteRunResult;
 	get(...params: unknown[]): Record<string, unknown> | undefined;
 	all<Row = unknown>(...params: unknown[]): Row[];
@@ -99,9 +104,59 @@ export function prepareTypedStatement<Row extends object>(
 	return db.prepare(sql) as unknown as TypedSqliteStatement<Row>;
 }
 
+type BorrowedStatement = { readonly isFinalized?: boolean; finalize?(): void };
+type StatementOwner = {
+	readonly release: () => void;
+	readonly compile: (sql: string) => SqliteStatement;
+	readonly lend: (statement: BorrowedStatement) => void;
+};
+const connectionStatementOwners = new WeakMap<SqliteDatabase, StatementOwner>();
+function statementOwner(connection: SqliteDatabase): StatementOwner {
+	const owner = connectionStatementOwners.get(connection);
+	if (!owner) throw new Error("SQLite statement owner is missing");
+	return owner;
+}
+function releaseConnectionStatements(connection: SqliteDatabase): void {
+	statementOwner(connection).release();
+}
+function ownSqliteStatements(connection: SqliteDatabase): SqliteDatabase {
+	const prepare = connection.prepare.bind(connection);
+	const close = connection.close.bind(connection);
+	const statements = new Set<BorrowedStatement>();
+	const release = () => {
+		connection.clearQueryCache?.();
+		for (const statement of statements) if (!statement.isFinalized) statement.finalize?.();
+		statements.clear();
+	};
+	connectionStatementOwners.set(connection, {
+		release,
+		compile: prepare,
+		lend: (statement) => {
+			statements.add(statement);
+		},
+	});
+	connection.prepare = (sql) => {
+		const statement = prepare(sql);
+		const finalize = statement.finalize?.bind(statement);
+		if (finalize) {
+			statements.add(statement);
+			statement.finalize = () => {
+				statements.delete(statement);
+				finalize();
+			};
+		}
+		return statement;
+	};
+	connection.close = (strict) => {
+		release();
+		close(strict);
+	};
+	return connection;
+}
 type SqliteDatabase = {
 	prepare(sql: string): SqliteStatement;
 	exec(sql: string): void;
+	clearQueryCache?(): void;
 	close(throwOnError?: boolean): void;
 	loadExtension?(path: string): void;
 };
@@ -1043,6 +1098,7 @@ export async function backupBeforeMigrationAsync(
 	schemaVersion: number,
 	deps: MigrationBackupDeps = migrationBackupDeps,
 	deadlineAt = Number.POSITIVE_INFINITY,
+	onProgress?: (copiedBytes: number) => void,
 ): Promise<string> {
 	if (deps !== migrationBackupDeps) {
 		const space = prepareMigrationBackup(db, dbPath, deps);
@@ -1060,7 +1116,7 @@ export async function backupBeforeMigrationAsync(
 		pruneMigrationBackups(dbPath, MAX_MIGRATION_BACKUPS, deps, undefined, false, db);
 		return backupDest;
 	}
-	return await streamedMigrationBackup(db, dbPath, schemaVersion, deadlineAt);
+	return await streamedMigrationBackup(db, dbPath, schemaVersion, deadlineAt, onProgress);
 }
 
 async function streamedMigrationBackup(
@@ -1068,6 +1124,7 @@ async function streamedMigrationBackup(
 	dbPath: string,
 	schemaVersion: number,
 	deadlineAt: number,
+	onProgress?: (copiedBytes: number) => void,
 ): Promise<string> {
 	try {
 		db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -1079,6 +1136,7 @@ async function streamedMigrationBackup(
 	const resume = await readMigrationBackupCursor(dbPath, sourceSize, sourceMtimeMs);
 	const backupDest = resume?.destination ?? migrationBackupDestination(dbPath, schemaVersion, migrationBackupDeps);
 	const offset = resume?.offset ?? 0;
+	onProgress?.(offset);
 	if (resume === undefined) {
 		try {
 			prepareMigrationBackup(db, dbPath, migrationBackupDeps);
@@ -1089,12 +1147,32 @@ async function streamedMigrationBackup(
 			throw error;
 		}
 		await probeMigrationBackupThroughput(dbPath, sourceSize, backupDest, sourceMode, 0, deadlineAt);
-		await copyMigrationBackupChunks(dbPath, backupDest, sourceSize, sourceMtimeMs, sourceMode, offset, deadlineAt);
+		await copyMigrationBackupChunks(
+			dbPath,
+			backupDest,
+			sourceSize,
+			sourceMtimeMs,
+			sourceMode,
+			offset,
+			deadlineAt,
+			undefined,
+			onProgress,
+		);
 	} else {
 		pruneStaleMigrationBackups(dbPath, sourceSize, sourceMtimeMs, migrationBackupDeps, db);
 		preflightResumedMigrationBackupSpace(dbPath, sourceSize, offset, migrationBackupDeps);
 		await probeMigrationBackupThroughput(dbPath, sourceSize, backupDest, sourceMode, offset, deadlineAt);
-		await copyMigrationBackupChunks(dbPath, backupDest, sourceSize, sourceMtimeMs, sourceMode, offset, deadlineAt);
+		await copyMigrationBackupChunks(
+			dbPath,
+			backupDest,
+			sourceSize,
+			sourceMtimeMs,
+			sourceMode,
+			offset,
+			deadlineAt,
+			undefined,
+			onProgress,
+		);
 	}
 	finishMigrationBackup(dbPath, backupDest, migrationBackupDeps);
 	pruneMigrationBackups(dbPath, MAX_MIGRATION_BACKUPS, migrationBackupDeps, undefined, false, db);
@@ -1271,6 +1349,7 @@ export async function copyMigrationBackupChunks(
 	offset: number,
 	deadlineAt: number,
 	readChunk?: MigrationBackupReadChunk,
+	onProgress?: (copiedBytes: number) => void,
 ): Promise<void> {
 	const source = await openAsync(dbPath, "r");
 	let destination: Awaited<ReturnType<typeof openAsync>> | undefined;
@@ -1321,6 +1400,7 @@ export async function copyMigrationBackupChunks(
 				destination: backupDest,
 				offset,
 			});
+			onProgress?.(offset);
 		}
 		if (Date.now() >= deadlineAt - MIGRATION_BACKUP_STARTUP_RESERVE_MS) {
 			throw new MigrationBackupAdmissionError(
@@ -1512,7 +1592,7 @@ function verifyMigrationArtifacts(writeConn: SqliteDatabase, auditHighWaterMark:
 				const row = writeConn
 					.prepare("SELECT 1 AS present FROM sqlite_schema WHERE type = ? AND name = ? LIMIT 1")
 					.get(type, name);
-				if (row === undefined) missing.push(`${type} ${name} (migration ${migration.version})`);
+				if (!row) missing.push(`${type} ${name} (migration ${migration.version})`);
 			}
 		}
 		for (const column of migration.artifacts?.columns ?? []) {
@@ -1545,9 +1625,16 @@ export interface DbAccessorInitializationResult {
 	readonly deferredMigrationVerification: boolean;
 }
 
+interface DbAccessorInitializationOptions {
+	readonly agentsDir?: string;
+	readonly deadlineAt?: number;
+	readonly onMigrationProgress?: (progress: import("@signet/core").MigrationProgress) => void;
+	readonly onMigrationsComplete?: () => number;
+}
+
 export async function initDbAccessorAsync(
 	path: string,
-	opts?: { readonly agentsDir?: string; readonly deadlineAt?: number },
+	opts?: DbAccessorInitializationOptions,
 ): Promise<DbAccessorInitializationResult> {
 	const writeConn = openDbAccessorConnection(path, opts);
 	const deferMigrations = shouldDeferPendingMigration(path, toMigrationDb(writeConn) as never, migrationBackupDeps);
@@ -1562,8 +1649,14 @@ export async function initDbAccessorAsync(
 	}
 	const migrationBackup = deferMigrations
 		? null
-		: await backupBeforePendingMigrationsAsync(writeConn, path, opts?.deadlineAt);
-	return finishDbAccessorInit(writeConn, opts, migrationBackup, opts?.deadlineAt, false);
+		: await backupBeforePendingMigrationsAsync(writeConn, path, opts?.deadlineAt, opts?.onMigrationProgress);
+	return finishDbAccessorInit(
+		writeConn,
+		opts,
+		migrationBackup,
+		opts?.onMigrationProgress ? Number.POSITIVE_INFINITY : opts?.deadlineAt,
+		false,
+	);
 }
 
 function openDbAccessorConnection(path: string, opts?: { readonly agentsDir?: string }): SqliteDatabase {
@@ -1580,7 +1673,7 @@ function openDbAccessorConnection(path: string, opts?: { readonly agentsDir?: st
 
 	configureCustomSqlite(opts?.agentsDir);
 
-	const writeConn = new (getDatabaseConstructor())(path);
+	const writeConn = ownSqliteStatements(new (getDatabaseConstructor())(path));
 	configurePragmas(writeConn, path);
 	loadVecExtension(writeConn);
 	return writeConn;
@@ -1604,14 +1697,25 @@ async function backupBeforePendingMigrationsAsync(
 	writeConn: SqliteDatabase,
 	path: string,
 	deadlineAt?: number,
+	onProgress?: (progress: import("@signet/core").MigrationProgress) => void,
 ): Promise<string | null> {
 	if (existsSync(path) && hasPendingMigrations(toMigrationDb(writeConn))) {
+		const schemaVersion = readCurrentSchemaVersion(writeConn);
 		return await backupBeforeMigrationAsync(
 			writeConn,
 			path,
-			readCurrentSchemaVersion(writeConn),
+			schemaVersion,
 			migrationBackupDeps,
-			deadlineAt,
+			onProgress ? Number.POSITIVE_INFINITY : deadlineAt,
+			onProgress
+				? (copiedBytes) =>
+						onProgress({
+							version: Math.max(1, schemaVersion),
+							name: "Pre-migration backup",
+							phase: "running",
+							completedOperations: copiedBytes,
+						})
+				: undefined,
 		);
 	}
 	return null;
@@ -1619,15 +1723,17 @@ async function backupBeforePendingMigrationsAsync(
 
 function finishDbAccessorInit(
 	writeConn: SqliteDatabase,
-	opts?: { readonly agentsDir?: string },
+	opts?: DbAccessorInitializationOptions,
 	migrationBackup?: string | null,
 	deadlineAt?: number,
 	skipMigrations = false,
 ): DbAccessorInitializationResult {
+	configureEvidencePurgeConnection(toMigrationDb(writeConn));
 	const auditHighWaterMark = migrationAuditHighWaterMark(writeConn);
 	if (!skipMigrations) {
 		assertMigrationStartupBudget(deadlineAt, "migrations");
-		runMigrations(toMigrationDb(writeConn));
+		runMigrations(toMigrationDb(writeConn), opts?.onMigrationProgress);
+		deadlineAt = opts?.onMigrationsComplete?.() ?? deadlineAt;
 	}
 	if (!skipMigrations && migrationBackup !== null && migrationBackup !== undefined) {
 		assertMigrationStartupBudget(deadlineAt, "migration artifact verification");
@@ -1676,7 +1782,7 @@ export function initDbAccessorLite(dbPathParam: string, vecExtensionPath: string
 	dbPath = dbPathParam;
 	vecExtPath = vecExtensionPath;
 
-	const writeConn = new (getDatabaseConstructor())(dbPathParam);
+	const writeConn = ownSqliteStatements(new (getDatabaseConstructor())(dbPathParam));
 	configurePragmas(writeConn, dbPathParam);
 
 	if (vecExtensionPath) {
@@ -1706,7 +1812,7 @@ export function initDbAccessorReadOnly(
 	dbPath = dbPathParam;
 	vecExtPath = vecExtensionPath;
 	configureCustomSqlite(opts?.agentsDir);
-	const readConn = new (getDatabaseConstructor())(dbPathParam, { readonly: true });
+	const readConn = ownSqliteStatements(new (getDatabaseConstructor())(dbPathParam, { readonly: true }));
 	loadVecExtension(readConn);
 	accessor = createAccessor(readConn);
 }
@@ -1715,15 +1821,8 @@ export function ensureFtsTable(db: SqliteDatabase, options: { readonly deferBack
 
 	if (sql === null) {
 		console.error("[db-accessor] memories_fts missing — recreating FTS5 table");
-		createMemoriesFts(db);
-		if (options.deferBackfill !== true) {
-			const backfilled = db.prepare("SELECT COUNT(*) as n FROM memories").get() as { n: number };
-			if (backfilled.n > 0) {
-				db.exec("INSERT INTO memories_fts(rowid, content) SELECT rowid, content FROM memories");
-				console.error(`[db-accessor] Backfilled ${backfilled.n} rows into memories_fts`);
-			}
-		}
-		if (options.deferBackfill !== true) refreshMemoriesFtsState(db);
+		if (options.deferBackfill === true) createMemoriesFts(db);
+		else recreateMemoriesFts(db);
 		return;
 	}
 
@@ -1816,7 +1915,7 @@ function activeVecTables(db: SqliteWriteSurface): { readonly table: string; read
 	const table = activeVectorProjectionTable(db);
 	try {
 		const rowids = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(`${table}_rowids`);
-		return { table, idTable: rowids === undefined ? table : `${table}_rowids` };
+		return { table, idTable: rowids ? `${table}_rowids` : table };
 	} catch {
 		return { table, idTable: table };
 	}
@@ -1825,15 +1924,15 @@ function activeVecTables(db: SqliteWriteSurface): { readonly table: string; read
 function hasMissingVecEmbeddings(db: SqliteWriteSurface, expectedDimensions: number): boolean {
 	try {
 		const targetTable = activeVecTables(db).idTable;
-		return (
+		return Boolean(
 			db
 				.prepare(
 					`SELECT 1 FROM embeddings e
 					 LEFT JOIN ${targetTable} v ON v.id = e.id
 					 LEFT JOIN vec_embeddings_quarantine q ON q.rowid = e.id
-					 WHERE v.id IS NULL AND q.rowid IS NULL AND e.dimensions = ? LIMIT 1`,
+					 WHERE ${missingCompartmentVectorSql(db, targetTable, "e")} AND q.rowid IS NULL AND e.dimensions = ? LIMIT 1`,
 				)
-				.get(expectedDimensions) !== undefined
+				.get(expectedDimensions),
 		);
 	} catch {
 		return false;
@@ -1857,7 +1956,7 @@ function missingVecEmbeddingsRows(
 			`SELECT e.id, e.vector FROM embeddings e
 			 LEFT JOIN ${targetTable} v ON v.id = e.id
 			 LEFT JOIN vec_embeddings_quarantine q ON q.rowid = e.id
-			 WHERE v.id IS NULL AND q.rowid IS NULL AND e.dimensions = ? AND e.id > ?
+			 WHERE ${missingCompartmentVectorSql(db, targetTable, "e")} AND q.rowid IS NULL AND e.dimensions = ? AND e.id > ?
 			 ORDER BY e.id LIMIT ?`,
 		)
 		.all(expectedDimensions, lastId, limit) as Array<{ id: string; vector: unknown }>;
@@ -1866,6 +1965,8 @@ function missingVecEmbeddingsRows(
 export interface VecBackfillOptions {
 	readonly maxBatches?: number;
 	readonly batchSize?: number;
+	readonly afterId?: string;
+	readonly budgetMs?: number;
 	readonly log?: (message: string) => void;
 	readonly warn?: (message: string) => void;
 }
@@ -1875,7 +1976,8 @@ export function backfillVecEmbeddings(
 	expectedDimensions: number,
 	deadlineAt?: number,
 	options: VecBackfillOptions = {},
-): void {
+): { readonly lastId: string; readonly processed: number } {
+	const startedAt = performance.now();
 	const log = options.log ?? console.error;
 	const warn = options.warn ?? console.warn;
 	ensureVecEmbeddingsQuarantineTable(db);
@@ -1884,17 +1986,19 @@ export function backfillVecEmbeddings(
 		Math.min(options.batchSize ?? VEC_EMBEDDING_BACKFILL_BATCH_SIZE, VEC_EMBEDDING_BACKFILL_BATCH_SIZE),
 	);
 	const vecTable = activeVecTables(db).table;
-	const insert = db.prepare(`INSERT OR REPLACE INTO ${vecTable} (id, embedding) VALUES (?, ?)`);
+
 	const quarantine = db.prepare(
 		"INSERT OR IGNORE INTO vec_embeddings_quarantine (rowid, dimensions, reason, quarantinedAt) VALUES (?, ?, ?, ?)",
 	);
-	let lastId = "";
+	let lastId = options.afterId ?? "";
 	let migrated = 0;
 	let totalRows = 0;
 	let batches = 0;
 	let deferred = false;
 	let lastBatchSize = batchSize;
 	let remainingRowsAtLeast = 0;
+	let sliced = false;
+	let processedTotal = 0;
 	const stopForBudget = (error: unknown, remainingHint = 1): boolean => {
 		if (!(error instanceof MigrationBackupAdmissionError) || error.reason !== "throughput") throw error;
 		deferred = true;
@@ -1926,6 +2030,10 @@ export function backfillVecEmbeddings(
 		try {
 			db.exec("BEGIN");
 			for (const [index, row] of rows.entries()) {
+				if (processedRows > 0 && options.budgetMs !== undefined && performance.now() - startedAt >= options.budgetMs) {
+					sliced = true;
+					break;
+				}
 				if (index % 100 === 0) assertMigrationStartupBudget(deadlineAt, "vector embedding backfill");
 				const decoded = decodeBackfillVector(row.vector, expectedDimensions);
 				if ("reason" in decoded) {
@@ -1935,7 +2043,12 @@ export function backfillVecEmbeddings(
 						warn(`[db-accessor] Quarantined malformed embedding row ${row.id}: ${reason}`);
 					}
 				} else {
-					insert.run(row.id, decoded.vector);
+					syncEmbeddingCompartment(
+						db,
+						"embeddings",
+						row.id,
+						vecTable === "vec_embeddings_staging" ? "vec_embeddings_staging" : "vec_embeddings",
+					);
 					migrated++;
 				}
 				batchLastId = row.id;
@@ -1943,6 +2056,7 @@ export function backfillVecEmbeddings(
 			}
 			db.exec("COMMIT");
 			lastId = batchLastId;
+			processedTotal += processedRows;
 		} catch (e) {
 			if (e instanceof MigrationBackupAdmissionError && e.reason === "throughput") {
 				try {
@@ -1954,6 +2068,7 @@ export function backfillVecEmbeddings(
 					throw commitError;
 				}
 				lastId = batchLastId;
+				processedTotal += processedRows;
 				stopForBudget(e, Math.max(1, rows.length - processedRows));
 				break;
 			}
@@ -1962,9 +2077,17 @@ export function backfillVecEmbeddings(
 			} catch {}
 			throw e;
 		}
+		if (sliced) {
+			deferred = true;
+			pendingVecBackfillDimensions = expectedDimensions;
+			remainingRowsAtLeast = Math.max(1, rows.length - processedRows);
+			break;
+		}
 		if (rows.length < batchSize) break;
 	}
 
+	const result = { lastId, processed: processedTotal };
+	if (sliced) return result;
 	if (migrated > 0) {
 		log(`[db-accessor] Backfilled ${migrated}/${totalRows} missing embeddings into ${vecTable}`);
 	}
@@ -1972,13 +2095,13 @@ export function backfillVecEmbeddings(
 		warn(
 			`[db-accessor] Deferred vector embedding backfill after ${migrated} rows; remaining rows at least ${remainingRowsAtLeast} will be completed post-ready`,
 		);
-		return;
+		return result;
 	}
 
 	try {
 		assertMigrationStartupBudget(deadlineAt, "vector embedding cleanup");
 	} catch (error) {
-		if (stopForBudget(error, 0)) return;
+		if (stopForBudget(error, 0)) return result;
 		throw error;
 	}
 	try {
@@ -1996,6 +2119,7 @@ export function backfillVecEmbeddings(
 		}
 	} catch {}
 	pendingVecBackfillDimensions = null;
+	return result;
 }
 
 export function hasPendingVecBackfill(): boolean {
@@ -2050,7 +2174,10 @@ function yieldToEventLoop(): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function createAccessor(writeConn: SqliteDatabase): RuntimeDbAccessor {
+function createAccessor(rawWriteConn: SqliteDatabase): RuntimeDbAccessor {
+	const owner = statementOwner(rawWriteConn);
+	const writeConn = withFtsAdmissionWrites(rawWriteConn, owner);
+	connectionStatementOwners.set(writeConn, owner);
 	let closed = false;
 	let writeDraining = false;
 	let writeActive = false;
@@ -2086,7 +2213,7 @@ function createAccessor(writeConn: SqliteDatabase): RuntimeDbAccessor {
 
 	function openReadConnection(): SqliteDatabase {
 		if (dbPath === null) throw new Error("DbAccessor not initialised");
-		const conn = new (getDatabaseConstructor())(dbPath, { readonly: true });
+		const conn = ownSqliteStatements(new (getDatabaseConstructor())(dbPath, { readonly: true }));
 		conn.exec("PRAGMA busy_timeout = 5000");
 		loadVecExtension(conn);
 		readInUse.add(conn);
@@ -2210,6 +2337,7 @@ function createAccessor(writeConn: SqliteDatabase): RuntimeDbAccessor {
 	}
 
 	function releaseRead(conn: SqliteDatabase): void {
+		releaseConnectionStatements(conn);
 		readInUse.delete(conn);
 		const waiter = readWaiters.shift();
 		if (waiter) {
@@ -2245,6 +2373,7 @@ function createAccessor(writeConn: SqliteDatabase): RuntimeDbAccessor {
 			outcome = "failed";
 			throw error;
 		} finally {
+			releaseConnectionStatements(writeConn);
 			lastWriteDurationMs = performance.now() - startedAt;
 			lastWriteQueueWaitMs = meta.queuedAt === undefined ? 0 : Math.max(0, startedAt - meta.queuedAt);
 			observeDbLatency(lastWriteDurationMs);

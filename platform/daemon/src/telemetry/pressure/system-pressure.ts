@@ -88,11 +88,21 @@ export function resetPressureState(): void {
 	recoveryOutcome = "not_observed";
 	lastWedgeEmitAt = 0;
 }
-export async function awaitPressureClear(timeoutMs = 30_000): Promise<boolean> {
+export async function awaitPressureClear(timeoutMs = 30_000, signal?: AbortSignal): Promise<boolean> {
 	if (currentLevel === "normal") return true;
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
-		await new Promise<void>((resolve) => setTimeout(resolve, 500));
+		if (signal?.aborted) return false;
+		await new Promise<void>((resolve) => {
+			const timer = setTimeout(done, 500);
+			signal?.addEventListener("abort", done, { once: true });
+			function done(): void {
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", done);
+				resolve();
+			}
+		});
+		if (signal?.aborted) return false;
 		tickPressureState();
 		if (getSystemPressure() === "normal") return true;
 	}

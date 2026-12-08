@@ -1,5 +1,16 @@
-import type { WriteDb } from "../db/owner/accessor";
+import { auditAuthoredWriteInTx, requireWriteAuthor, type WriteAuthor } from "../auth/audit-owner";
+import { prepareTypedStatement, type WriteDb } from "../db/owner/accessor";
+import { dreamingPassPartitionInDb, assertDreamingMutationLabelInDb } from "./classifications/owner";
+import { compartmentForWrite, readScopeSql, type ReadScope } from "@signet/core";
 import {
+	classificationVisibilityInDb,
+	detachNarrowingSupersedeLinkInTx,
+	supersedeAudienceCoversInDb,
+} from "./classifications/owner";
+import {
+	evidenceCompartmentInTx,
+	memoryWriteDedupeSql,
+	recordEvidenceCitationsInTx,
 	syncVecDeleteBySourceExceptHash,
 	syncVecDeleteBySourceId,
 	syncVecInsert,
@@ -8,15 +19,17 @@ import {
 import { markDerivedMemoriesStaleForSourceInTx } from "./derived-memory-provenance";
 import { isActiveEmbeddingConfig, resolveActiveEmbeddingConfig } from "../embeddings/index/state";
 import type { EmbeddingConfig } from "../config/memory-config";
+import { requireWriteProject, type WriteProject } from "./write-project";
 
 export interface IngestEnvelope {
+	author: WriteAuthor;
 	id: string;
 	content: string;
 	normalizedContent?: string | null;
 	contentHash: string;
 	who: string;
 	why: string | null;
-	project: string | null;
+	project: WriteProject;
 	importance: number;
 	type: string;
 	tags: string | null;
@@ -38,6 +51,9 @@ export interface IngestEnvelope {
 	visibility?: "global" | "private" | "archived";
 	reviewAfter?: string | null;
 	createdAt: string;
+	sessionKey?: string | null;
+	parentCompartment?: number | null;
+	evidence?: readonly import("../db/owner/helpers").CitationEvidence[];
 }
 
 export interface AccessUpdate {
@@ -56,6 +72,9 @@ export interface ModifyMemoryPatch {
 }
 
 export interface MutationContext {
+	readonly readScope: ReadScope | "internal";
+	passId?: string;
+	author?: WriteAuthor;
 	actorType?: string;
 	sessionId?: string;
 	requestId?: string;
@@ -73,7 +92,7 @@ export interface ModifyMemoryTxInput {
 	embeddingModelOnContentChange?: string | null;
 	embeddingVector?: readonly number[] | null;
 	embeddingConfig?: EmbeddingConfig;
-	ctx?: MutationContext;
+	ctx: MutationContext & { readonly author: WriteAuthor };
 }
 
 export type ModifyMemoryTxStatus =
@@ -103,7 +122,7 @@ export interface ForgetMemoryTxInput {
 	changedAt: string;
 	force: boolean;
 	ifVersion?: number;
-	ctx?: MutationContext;
+	ctx: MutationContext;
 }
 
 export type ForgetMemoryTxStatus =
@@ -128,7 +147,7 @@ export interface RecoverMemoryTxInput {
 	changedAt: string;
 	retentionWindowMs: number;
 	ifVersion?: number;
-	ctx?: MutationContext;
+	ctx: MutationContext;
 }
 
 export type RecoverMemoryTxStatus =
@@ -151,7 +170,7 @@ export interface SupersedeMemoryTxInput {
 	reason: string | null;
 	changedBy: string;
 	changedAt: string;
-	ctx?: MutationContext;
+	ctx: MutationContext;
 }
 
 export type SupersedeMemoryTxStatus =
@@ -163,7 +182,8 @@ export type SupersedeMemoryTxStatus =
 	| "self_supersede"
 	| "scope_mismatch"
 	| "already_superseded"
-	| "already_superseded_by_other";
+	| "already_superseded_by_other"
+	| "supersede_narrows_audience";
 
 export interface SupersedeMemoryTxResult {
 	status: SupersedeMemoryTxStatus;
@@ -194,6 +214,10 @@ export function insertHistoryEvent(
 	db: WriteDb,
 	args: {
 		readonly memoryId: string;
+		readonly workspaceAudit?: true;
+		readonly passId?: string;
+		readonly author?: WriteAuthor;
+		readonly agentId?: string | null;
 		readonly event: string;
 		readonly oldContent: string | null;
 		readonly newContent: string | null;
@@ -207,25 +231,45 @@ export function insertHistoryEvent(
 	},
 ): void {
 	const id = crypto.randomUUID();
-	db.prepare(
-		`INSERT INTO memory_history
+	if (args.workspaceAudit && (args.memoryId !== "system" || args.agentId !== undefined || args.passId !== undefined))
+		throw new Error("invalid_workspace_audit_scope");
+	const source = args.workspaceAudit ? "(SELECT NULL AS agent_id,NULL AS compartment_id)" : "memories";
+	const filter = args.workspaceAudit ? "" : "WHERE m.id=? AND (? IS NULL OR m.agent_id=?)";
+	const sourceArgs = args.workspaceAudit ? [] : [args.memoryId, args.agentId ?? null, args.agentId ?? null];
+	if (args.passId !== undefined) {
+		if (!args.agentId) throw new Error("history_agent_required");
+		assertDreamingMutationLabelInDb(
+			db,
+			"memories",
+			args.memoryId,
+			dreamingPassPartitionInDb(db, args.passId, args.agentId),
+		);
+	}
+	const result = db
+		.prepare(
+			`INSERT INTO memory_history
 		 (id, memory_id, event, old_content, new_content, changed_by, reason,
-		  metadata, created_at, actor_type, session_id, request_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-	).run(
-		id,
-		args.memoryId,
-		args.event,
-		args.oldContent,
-		args.newContent,
-		args.changedBy,
-		args.reason,
-		args.metadata,
-		args.createdAt,
-		args.actorType ?? null,
-		args.sessionId ?? null,
-		args.requestId ?? null,
-	);
+		  metadata, created_at, actor_type, session_id, request_id, agent_id, compartment_id, dreaming_pass_id)
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, m.agent_id, m.compartment_id, ? FROM ${source} m ${filter} RETURNING id`,
+		)
+		.get(
+			id,
+			args.memoryId,
+			args.event,
+			args.oldContent,
+			args.newContent,
+			args.changedBy,
+			args.reason,
+			args.metadata,
+			args.createdAt,
+			args.actorType ?? null,
+			args.sessionId ?? null,
+			args.requestId ?? null,
+			args.passId ?? null,
+			...sourceArgs,
+		);
+	if (result?.id !== id) throw new Error("history_memory_scope_missing");
+	auditAuthoredWriteInTx(db, args.author, `memory.${args.event}`, "memory", args.memoryId, args.agentId ?? null);
 }
 
 function invalidateDerivedMemoriesForMemoryInTx(
@@ -244,14 +288,25 @@ function invalidateDerivedMemoriesForMemoryInTx(
 	});
 }
 export function txIngestEnvelope(db: WriteDb, mem: IngestEnvelope): string {
+	if (!mem.agentId) throw new Error("agent_required");
+	const parentCompartment = mem.evidence
+		? evidenceCompartmentInTx(db, mem.agentId, mem.evidence, mem.parentCompartment)
+		: mem.parentCompartment;
+	const compartment = compartmentForWrite(db, {
+		agentId: mem.agentId,
+		sessionKey: mem.sessionKey,
+		memoryId: mem.id,
+		sourceId: mem.sourceId,
+		parentCompartment,
+	});
 	db.prepare(
 		`INSERT INTO memories
 		 (id, content, normalized_content, content_hash, who, why, project,
 		  importance, type, tags, pinned, is_deleted, extraction_status,
 		  embedding_model, extraction_model, created_at, updated_at, updated_by,
 		  source_type, source_id, source_path, runtime_path, idempotency_key, scope, agent_id, visibility,
-		  memory_kind, evidence_meta, review_after)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		  memory_kind, evidence_meta, review_after, author_user_id,compartment_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	).run(
 		mem.id,
 		mem.content,
@@ -259,7 +314,7 @@ export function txIngestEnvelope(db: WriteDb, mem: IngestEnvelope): string {
 		mem.contentHash,
 		mem.who,
 		mem.why,
-		mem.project,
+		requireWriteProject(mem.project).value,
 		mem.importance,
 		mem.type,
 		mem.tags,
@@ -277,23 +332,46 @@ export function txIngestEnvelope(db: WriteDb, mem: IngestEnvelope): string {
 		mem.runtimePath ?? null,
 		mem.idempotencyKey ?? null,
 		mem.scope ?? null,
-		mem.agentId ?? "default",
+		mem.agentId,
 		mem.visibility ?? "global",
 		mem.memoryKind ?? null,
 		mem.evidenceMeta ?? null,
 		mem.reviewAfter ?? null,
+		mem.author.userId,
+		compartment,
 	);
+	if (mem.evidence)
+		recordEvidenceCitationsInTx(db, {
+			agentId: mem.agentId,
+			derivedKind: "memory",
+			derivedId: mem.id,
+			evidence: mem.evidence,
+		});
+	auditAuthoredWriteInTx(db, mem.author, "memory.created", "memory", mem.id, mem.agentId);
 	return mem.id;
 }
+function mutationReadPredicate(db: WriteDb, readScope: ReadScope | "internal", author?: WriteAuthor) {
+	if (readScope === "internal") return { sql: "", args: [] };
+	if (!readScope) throw new Error("Mutation read scope is required");
+	const userId = author?.userId;
+	const scope =
+		readScope.organizationMode && userId
+			? { ...readScope, ...classificationVisibilityInDb(db, { userId, groupIds: [], local: false }) }
+			: readScope;
+	return readScopeSql("memories", scope);
+}
+
 export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyMemoryTxResult {
+	const access = mutationReadPredicate(db, input.ctx.readScope, input.ctx.author);
+	const author = requireWriteAuthor(input.ctx?.author);
 	const existing = db
 		.prepare(
 			`SELECT id, content, type, tags, importance, pinned, version, is_deleted,
 			        agent_id, project, scope, visibility, memory_kind
 			 FROM memories
-			 WHERE id = ?`,
+			 WHERE id = ?${access.sql}`,
 		)
-		.get(input.memoryId) as MutableMemoryRow | undefined;
+		.get(input.memoryId, ...access.args) as MutableMemoryRow | undefined;
 
 	if (!existing) {
 		return { status: "not_found", memoryId: input.memoryId };
@@ -326,9 +404,11 @@ export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyM
 	}
 	const isAttributeProjection =
 		existing.memory_kind === "derived" &&
-		db
-			.prepare("SELECT 1 FROM entity_attributes WHERE id = ? AND memory_id = ? AND agent_id = ?")
-			.get(existing.id, existing.id, existing.agent_id) !== undefined;
+		Boolean(
+			db
+				.prepare("SELECT 1 FROM entity_attributes WHERE id = ? AND memory_id = ? AND agent_id = ?")
+				.get(existing.id, existing.id, existing.agent_id),
+		);
 	if (
 		isAttributeProjection &&
 		((input.patch.content !== undefined && input.patch.content !== existing.content) ||
@@ -359,6 +439,11 @@ export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyM
 		finalContent = input.patch.content;
 
 		if (input.patch.contentHash !== undefined && input.patch.contentHash !== null) {
+			if (!existing.agent_id) throw new Error("agent_required");
+			const boundary = memoryWriteDedupeSql(db, {
+				writeScope: { agentId: existing.agent_id, memoryId: input.memoryId },
+				author,
+			});
 			const duplicate = db
 				.prepare(
 					`SELECT id FROM memories
@@ -368,7 +453,7 @@ export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyM
 					   AND COALESCE(project, '') = COALESCE(?, '')
 					   AND COALESCE(scope, '__NULL__') = COALESCE(?, '__NULL__')
 					   AND COALESCE(visibility, 'global') = COALESCE(?, 'global')
-					   AND is_deleted = 0
+					   AND is_deleted = 0 ${boundary.sql}
 					 LIMIT 1`,
 				)
 				.get(
@@ -378,6 +463,7 @@ export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyM
 					existing.project,
 					existing.scope,
 					existing.visibility,
+					...boundary.params,
 				) as { id: string } | undefined;
 			if (duplicate) {
 				return {
@@ -467,21 +553,39 @@ export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyM
 		}
 
 		if (newHash && input.embeddingVector && input.embeddingVector.length > 0 && embeddingGenerationActive) {
-			const embId = crypto.randomUUID();
+			if (!existing.agent_id) throw new Error("agent_required");
+			const compartment = compartmentForWrite(db, { agentId: existing.agent_id, memoryId: input.memoryId });
 			const blob = vectorToBlob(input.embeddingVector);
-			db.prepare(
-				`INSERT INTO embeddings
-				 (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at)
-				 VALUES (?, ?, ?, ?, 'memory', ?, ?, ?)
-				 ON CONFLICT(content_hash) DO UPDATE SET
+			const stored = db
+				.prepare(
+					`INSERT INTO embeddings
+				 (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id, compartment_id)
+				 VALUES (COALESCE((SELECT id FROM embeddings WHERE source_type='memory' AND source_id=? AND agent_id=? AND content_hash=? AND compartment_id IS ? ORDER BY id LIMIT 1),?), ?, ?, ?, 'memory', ?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO UPDATE SET
 				   vector = excluded.vector,
 				   dimensions = excluded.dimensions,
 				   source_type = excluded.source_type,
 				   source_id = excluded.source_id,
 				   chunk_text = excluded.chunk_text,
-				   created_at = excluded.created_at`,
-			).run(embId, newHash, blob, input.embeddingVector.length, input.memoryId, input.patch.content, input.changedAt);
-			syncVecInsert(db, embId, input.embeddingVector);
+				   created_at = excluded.created_at, agent_id = excluded.agent_id, compartment_id = excluded.compartment_id RETURNING id`,
+				)
+				.get(
+					input.memoryId,
+					existing.agent_id,
+					newHash,
+					compartment,
+					crypto.randomUUID(),
+					newHash,
+					blob,
+					input.embeddingVector.length,
+					input.memoryId,
+					input.patch.content,
+					input.changedAt,
+					existing.agent_id,
+					compartment,
+				);
+			if (typeof stored?.id !== "string") throw new Error("embedding_write_failed");
+			syncVecInsert(db, stored.id, input.embeddingVector);
 		}
 	}
 
@@ -498,6 +602,9 @@ export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyM
 			contentChanged,
 		}),
 		createdAt: input.changedAt,
+		author,
+		agentId: existing.agent_id,
+		passId: input.ctx?.passId,
 		actorType: input.ctx?.actorType,
 		sessionId: input.ctx?.sessionId,
 		requestId: input.ctx?.requestId,
@@ -512,13 +619,14 @@ export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyM
 	};
 }
 export function txForgetMemory(db: WriteDb, input: ForgetMemoryTxInput): ForgetMemoryTxResult {
+	const access = mutationReadPredicate(db, input.ctx.readScope, input.ctx.author);
 	const existing = db
 		.prepare(
 			`SELECT id, content, pinned, version, is_deleted, agent_id
 			 FROM memories
-			 WHERE id = ?`,
+			 WHERE id = ?${access.sql}`,
 		)
-		.get(input.memoryId) as
+		.get(input.memoryId, ...access.args) as
 		| {
 				id: string;
 				content: string;
@@ -603,6 +711,9 @@ export function txForgetMemory(db: WriteDb, input: ForgetMemoryTxInput): ForgetM
 			ifVersion: input.ifVersion ?? null,
 		}),
 		createdAt: input.changedAt,
+		author: input.ctx?.author,
+		agentId: existing.agent_id,
+		passId: input.ctx?.passId,
 		actorType: input.ctx?.actorType,
 		sessionId: input.ctx?.sessionId,
 		requestId: input.ctx?.requestId,
@@ -631,17 +742,17 @@ function normalizeMemoryScope(row: {
 }
 
 export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): SupersedeMemoryTxResult {
-	if (input.memoryId === input.supersededBy) {
+	const access = mutationReadPredicate(db, input.ctx.readScope, input.ctx.author);
+	if (!access.sql && input.memoryId === input.supersededBy) {
 		return { status: "self_supersede", memoryId: input.memoryId, supersededBy: input.supersededBy };
 	}
-
 	const existing = db
 		.prepare(
 			`SELECT id, content, version, is_deleted, superseded_by, agent_id, project, scope, visibility
 			 FROM memories
-			 WHERE id = ?`,
+			 WHERE id = ?${access.sql}`,
 		)
-		.get(input.memoryId) as
+		.get(input.memoryId, ...access.args) as
 		| {
 				id: string;
 				content: string;
@@ -655,44 +766,53 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 		  }
 		| undefined;
 	if (!existing) return { status: "not_found", memoryId: input.memoryId };
+	const currentSupersededBy = detachNarrowingSupersedeLinkInTx(db, existing.id, "supersede");
+	const selectTarget = () =>
+		db
+			.prepare(
+				`SELECT id, is_deleted, agent_id, project, scope, visibility
+			 FROM memories
+			 WHERE id = ?${access.sql}`,
+			)
+			.get(input.supersededBy, ...access.args) as
+			| {
+					id: string;
+					is_deleted: number;
+					agent_id: string | null;
+					project: string | null;
+					scope: string | null;
+					visibility: string | null;
+			  }
+			| undefined;
+	const scopedTarget = access.sql ? selectTarget() : undefined;
+	if (access.sql && !scopedTarget)
+		return { status: "target_not_found", memoryId: input.memoryId, supersededBy: input.supersededBy };
+	if (input.memoryId === input.supersededBy) {
+		return { status: "self_supersede", memoryId: input.memoryId, supersededBy: input.supersededBy };
+	}
 	if (existing.is_deleted === 1) {
 		return { status: "deleted", memoryId: input.memoryId, currentVersion: existing.version };
 	}
-	if (existing.superseded_by === input.supersededBy) {
+	if (currentSupersededBy === input.supersededBy) {
 		return {
 			status: "already_superseded",
 			memoryId: input.memoryId,
 			supersededBy: input.supersededBy,
 			currentVersion: existing.version,
-			currentSupersededBy: existing.superseded_by,
+			currentSupersededBy,
 		};
 	}
-	if (existing.superseded_by !== null && existing.superseded_by !== input.supersededBy) {
+	if (currentSupersededBy !== null) {
 		return {
 			status: "already_superseded_by_other",
 			memoryId: input.memoryId,
-			supersededBy: existing.superseded_by,
+			supersededBy: currentSupersededBy,
 			currentVersion: existing.version,
-			currentSupersededBy: existing.superseded_by,
+			currentSupersededBy,
 		};
 	}
 
-	const target = db
-		.prepare(
-			`SELECT id, is_deleted, agent_id, project, scope, visibility
-			 FROM memories
-			 WHERE id = ?`,
-		)
-		.get(input.supersededBy) as
-		| {
-				id: string;
-				is_deleted: number;
-				agent_id: string | null;
-				project: string | null;
-				scope: string | null;
-				visibility: string | null;
-		  }
-		| undefined;
+	const target = scopedTarget ?? selectTarget();
 	if (!target) return { status: "target_not_found", memoryId: input.memoryId, supersededBy: input.supersededBy };
 	if (target.is_deleted === 1)
 		return { status: "target_deleted", memoryId: input.memoryId, supersededBy: input.supersededBy };
@@ -706,6 +826,8 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 	) {
 		return { status: "scope_mismatch", memoryId: input.memoryId, supersededBy: input.supersededBy };
 	}
+	if (!supersedeAudienceCoversInDb(db, input.memoryId, input.supersededBy))
+		return { status: "supersede_narrows_audience", memoryId: input.memoryId, supersededBy: input.supersededBy };
 
 	db.prepare(
 		`UPDATE memories
@@ -728,9 +850,12 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 		reason: input.reason ?? "superseded",
 		metadata: JSON.stringify({
 			supersededBy: input.supersededBy,
-			previousSupersededBy: existing.superseded_by ?? null,
+			previousSupersededBy: currentSupersededBy,
 		}),
 		createdAt: input.changedAt,
+		author: input.ctx?.author,
+		agentId: existing.agent_id,
+		passId: input.ctx?.passId,
 		actorType: input.ctx?.actorType,
 		sessionId: input.ctx?.sessionId,
 		requestId: input.ctx?.requestId,
@@ -742,25 +867,22 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 		supersededBy: input.supersededBy,
 		currentVersion: existing.version,
 		newVersion: existing.version + 1,
-		currentSupersededBy: existing.superseded_by,
+		currentSupersededBy,
 	};
 }
 export function txRecoverMemory(db: WriteDb, input: RecoverMemoryTxInput): RecoverMemoryTxResult {
-	const existing = db
-		.prepare(
-			`SELECT id, content, version, is_deleted, deleted_at
-			 FROM memories
-			 WHERE id = ?`,
-		)
-		.get(input.memoryId) as
-		| {
-				id: string;
-				content: string;
-				version: number;
-				is_deleted: number;
-				deleted_at: string | null;
-		  }
-		| undefined;
+	const access = mutationReadPredicate(db, input.ctx.readScope, input.ctx.author);
+	const existing = prepareTypedStatement<{
+		id: string;
+		content: string;
+		version: number;
+		is_deleted: number;
+		deleted_at: string | null;
+		agent_id: string | null;
+	}>(db, `SELECT id,content,version,is_deleted,deleted_at,agent_id FROM memories WHERE id = ?${access.sql}`).get(
+		input.memoryId,
+		...access.args,
+	);
 
 	if (!existing) {
 		return { status: "not_found", memoryId: input.memoryId };
@@ -823,6 +945,9 @@ export function txRecoverMemory(db: WriteDb, input: RecoverMemoryTxInput): Recov
 			retentionWindowMs: input.retentionWindowMs,
 		}),
 		createdAt: input.changedAt,
+		author: input.ctx?.author,
+		agentId: existing.agent_id,
+		passId: input.ctx?.passId,
 		actorType: input.ctx?.actorType,
 		sessionId: input.ctx?.sessionId,
 		requestId: input.ctx?.requestId,

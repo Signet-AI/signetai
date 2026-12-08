@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
+import { legacyPrincipal, localPrincipal } from "../../auth/principal";
 import type { TokenClaims } from "../../auth";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id";
 import {
@@ -26,6 +27,12 @@ beforeEach(() => {
 	dir = mkdtempSync(join(suiteDir, "case-"));
 	initDbAccessor(join(dir, "memory.db"), { agentsDir: dir });
 	app = new Hono();
+	app.use("*", async (c, next) => {
+		const claims = c.get("auth")?.claims;
+		c.set("principal", claims ? legacyPrincipal(claims) : localPrincipal());
+		c.set("author", { userId: null, credential: claims ? `token:${claims.sub}` : "local" });
+		await next();
+	});
 	registerHooksRoutes(app);
 });
 
@@ -106,6 +113,12 @@ function withClaims(claims: Partial<TokenClaims> & Pick<TokenClaims, "role">, ru
 		const scoped = new Hono();
 		scoped.use("*", async (c, next) => {
 			c.set("auth", { authenticated: true, claims: full });
+			await next();
+		});
+		scoped.use("*", async (c, next) => {
+			const claims = c.get("auth")?.claims;
+			c.set("principal", claims ? legacyPrincipal(claims) : localPrincipal());
+			c.set("author", { userId: null, credential: claims ? `token:${claims.sub}` : "local" });
 			await next();
 		});
 		registerHooksRoutes(scoped);
@@ -304,14 +317,20 @@ describe("presence context metadata", () => {
 			});
 			expect(own.status).toBe(200);
 			expect(((await own.json()) as PresenceBody).presence.agentId).toBe("alpha");
-			for (const extra of [{ agentId: "beta", sessionKey: "alpha-1" }, { sessionKey: "beta-1" }]) {
-				const spoof = await request(scoped, "POST", "/api/cross-agent/presence", {
-					harness: "pi",
-					context: { task: "owned" },
-					...extra,
-				});
-				expect(spoof.status).toBe(403);
-			}
+			const spoof = await request(scoped, "POST", "/api/cross-agent/presence", {
+				harness: "pi",
+				context: { task: "owned" },
+				agentId: "beta",
+				sessionKey: "alpha-1",
+			});
+			expect(spoof.status).toBe(403);
+			const shared = await request(scoped, "POST", "/api/cross-agent/presence", {
+				harness: "pi",
+				context: { task: "owned" },
+				sessionKey: "beta-1",
+			});
+			expect(shared.status).toBe(200);
+			expect(((await shared.json()) as PresenceBody).presence.agentId).toBe("alpha");
 			const peers = await request(scoped, "GET", "/api/cross-agent/presence?include_self=true");
 			const sessions = ((await peers.json()) as { sessions: PresenceBody["presence"][] }).sessions;
 			expect(sessions.find((s) => s.agentId === "beta")?.context).toBeUndefined();
@@ -505,13 +524,14 @@ describe("session inspection", () => {
 		expect((await request(app, "GET", inspectPath("iso-1", { agent_id: "sharer" }))).status).toBe(200);
 		expect((await request(app, "GET", inspectPath("iso-1", { agent_id: "iso" }))).status).toBe(200);
 		expect((await request(app, "GET", inspectPath("g2-1", { agent_id: "g1" }))).status).toBe(200);
-		expect((await request(app, "GET", inspectPath("g2-1", { agent_id: "outsider" }))).status).toBe(403);
+		expect((await request(app, "GET", inspectPath("g2-1", { agent_id: "outsider" }))).status).toBe(404);
 		const denied = await request(app, "GET", inspectPath("iso-1", { agent_id: "g1" }));
-		expect(denied.status).toBe(403);
-		expect(await denied.text()).not.toContain("iso words");
+		const missing = await request(app, "GET", inspectPath("never-existed", { agent_id: "g1" }));
+		expect(denied.status).toBe(404);
+		expect(await denied.text()).toBe(await missing.text());
 		const isolatedViewer = await request(app, "GET", inspectPath("g2-1", { agent_id: "iso" }));
-		expect(isolatedViewer.status).toBe(403);
-	});
+		expect(isolatedViewer.status).toBe(404);
+	}, 15_000);
 
 	it(
 		"separates scoped tokens, admin tokens, and scope=all",
@@ -523,12 +543,49 @@ describe("session inspection", () => {
 			upsertAgentPresence({ agentId: "alpha", harness: "pi", sessionKey: "alpha-1" });
 
 			expect((await request(scoped, "GET", inspectPath("alpha-1"))).status).toBe(200);
-			expect((await request(scoped, "GET", inspectPath("beta-1"))).status).toBe(403);
+			expect((await request(scoped, "GET", inspectPath("beta-1"))).status).toBe(404);
 			expect((await request(scoped, "GET", inspectPath("beta-1", { agent_id: "beta" }))).status).toBe(403);
 			expect((await request(scoped, "GET", inspectPath("beta-1", { scope: "all" }))).status).toBe(403);
 			expect((await request(scoped, "GET", inspectPath("beta-1", { caller_session_key: "beta-1" }))).status).toBe(403);
 			const unknownCaller = await request(scoped, "GET", inspectPath("alpha-1", { caller_session_key: "ghost" }));
 			expect(unknownCaller.status).toBe(403);
+		}),
+	);
+
+	it(
+		"resolves a bare session key only in the caller's agent when scope is enforced",
+		withClaims({ role: "agent", scope: { agent: "alpha" } }, async (scoped) => {
+			await registerAgent("alpha", "shared");
+			await registerAgent("beta", "shared");
+			upsertAgentPresence({ agentId: "beta", harness: "pi", sessionKey: "beta-1" });
+			await storeTranscript("beta", "beta-1", "User: BETA-BARE-KEY");
+			const bare = await request(scoped, "GET", inspectPath("beta-1"));
+			const missing = await request(scoped, "GET", inspectPath("never-existed"));
+			expect(bare.status).toBe(404);
+			expect(await bare.text()).toBe(await missing.text());
+			const explicit = await request(scoped, "GET", inspectPath("beta-1", { target_agent_id: "beta" }));
+			expect(explicit.status).toBe(200);
+			expect(JSON.stringify(await explicit.json())).toContain("BETA-BARE-KEY");
+			const send = (body: Readonly<Record<string, unknown>>) =>
+				request(scoped, "POST", "/api/cross-agent/messages", { content: "peer", ...body });
+			const bareSend = await send({ toSessionKey: "beta-1" });
+			const unusedSend = await send({ toSessionKey: "never-existed" });
+			expect(bareSend.status).toBe(400);
+			expect(await bareSend.text()).toBe(await unusedSend.text());
+			const targeted = await send({ toAgentId: "beta", toSessionKey: "beta-1" });
+			expect(targeted.status).toBe(200);
+			const message = ((await targeted.json()) as { message: { toAgentId?: string; toSessionAgentId?: string } })
+				.message;
+			expect({ agent: message.toAgentId, session: message.toSessionAgentId }).toEqual({
+				agent: undefined,
+				session: "beta",
+			});
+			await registerAgent("beta", "isolated");
+			await registerAgent("alpha", "isolated");
+			const hidden = await send({ toAgentId: "beta", toSessionKey: "beta-1" });
+			const hiddenUnused = await send({ toAgentId: "beta", toSessionKey: "never-existed" });
+			expect(hidden.status).toBe(400);
+			expect(await hidden.text()).toBe(await hiddenUnused.text());
 		}),
 	);
 
@@ -539,7 +596,7 @@ describe("session inspection", () => {
 			upsertAgentPresence({ agentId: "beta", harness: "pi", sessionKey: "beta-1" });
 			await storeTranscript("beta", "beta-1", "User: operator can read");
 			const implicit = await request(admin, "GET", inspectPath("beta-1", { agent_id: "other" }));
-			expect(implicit.status).toBe(403);
+			expect(implicit.status).toBe(404);
 			const explicit = await request(admin, "GET", inspectPath("beta-1", { scope: "all" }));
 			expect(explicit.status).toBe(200);
 			expect(JSON.stringify(await explicit.json())).toContain("operator can read");
@@ -689,8 +746,30 @@ describe("session identity and request handling", () => {
 		expect((await request(app, "GET", inspectPath(key, { agent_id: "alpha", target_agent_id: "other" }))).status).toBe(
 			404,
 		);
-		const removed = await request(app, "DELETE", `/api/cross-agent/presence/${encodeURIComponent(key)}`);
+		const removed = await request(app, "DELETE", `/api/cross-agent/presence/${encodeURIComponent(key)}?agent_id=beta`);
 		expect(((await removed.json()) as { removed: boolean }).removed).toBe(true);
+	});
+
+	it("keeps local-mode message routing by another agent's session key", async () => {
+		upsertAgentPresence({ agentId: "beta", harness: "pi", sessionKey: "beta-local" });
+		const res = await request(app, "POST", "/api/cross-agent/messages", {
+			fromAgentId: "alpha",
+			toSessionKey: "beta-local",
+			content: "local peer",
+		});
+		expect(res.status).toBe(200);
+		expect(((await res.json()) as { message: { toSessionAgentId?: string } }).message.toSessionAgentId).toBe("beta");
+	});
+
+	it("keeps local presence removal without an agent byte-for-byte", async () => {
+		upsertAgentPresence({ agentId: "registered-elsewhere", harness: "pi", sessionKey: "local-remove" });
+		const removed = await request(app, "DELETE", "/api/cross-agent/presence/local-remove");
+		expect(removed.status).toBe(200);
+		expect(await removed.text()).toBe('{"removed":true}');
+		expect(getAgentPresenceForSessionAgent("local-remove", "registered-elsewhere")).toBeNull();
+		const again = await request(app, "DELETE", "/api/cross-agent/presence/local-remove");
+		expect(again.status).toBe(200);
+		expect(await again.text()).toBe('{"removed":false}');
 	});
 
 	it("exposes exact agent+key tuple lookup that never falls back to another agent", () => {

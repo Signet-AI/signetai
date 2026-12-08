@@ -1,9 +1,16 @@
+import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import * as prompts from "@inquirer/prompts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SIGNET_SECRETS_PLUGIN_ID, parseSimpleYaml, readGraphiqState, updateGraphiqActiveProject } from "@signet/core";
+import {
+	LATEST_SCHEMA_VERSION,
+	SIGNET_SECRETS_PLUGIN_ID,
+	parseSimpleYaml,
+	readGraphiqState,
+	updateGraphiqActiveProject,
+} from "@signet/core";
 import { detectExistingSetup, type SetupDetection } from "../lib/setup-detection.js";
 import { defaultBackupRoot, getSnapshotProtection } from "../lib/workspace-protection.js";
 import * as openUrl from "../lib/open-url.js";
@@ -12,6 +19,7 @@ import { readSetupCorePluginEnabled } from "./setup-plugins.js";
 import { runDashboardSetupBootstrap } from "./setup-fresh.js";
 import type { SetupDeps } from "./setup-types.js";
 import { setupWizard } from "./setup.js";
+import Database from "../sqlite.js";
 
 const NO_HARNESSES = {
 	claudeCode: false,
@@ -429,6 +437,53 @@ memory:
 		const state = readGraphiqState(basePath);
 		expect(state.enabled).toBe(false);
 		expect(state.activeProject).toBe(projectPath);
+	});
+
+	it("rolls back database initialization when a migration fails", async () => {
+		root = mkdtempSync(join(tmpdir(), "setup-atomic-schema-"));
+		const basePath = join(root, "agents");
+		const templatesPath = join(root, "templates");
+		const dbPath = join(basePath, "memory", "memories.db");
+		mkdirSync(join(basePath, "memory"), { recursive: true });
+		writeIdentityTemplates(templatesPath);
+		const seed = Database(dbPath);
+		seed.exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL, checksum TEXT);
+			CREATE TRIGGER reject_migration BEFORE INSERT ON schema_migrations WHEN NEW.version = 2
+			BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`);
+		seed.close();
+		spyOn(process, "exit").mockImplementation(() => {
+			throw new Error("setup exited");
+		});
+		const deps = stubDeps({ AGENTS_DIR: basePath, getTemplatesDir: mock(() => templatesPath) });
+		await expect(
+			runExistingSetupWizard(basePath, fakeDetection(basePath), {}, deps, {
+				nonInteractive: true,
+				skipGit: true,
+				allowUnprotectedWorkspace: true,
+			}),
+		).rejects.toThrow("setup exited");
+		const reopened = Database(dbPath);
+		try {
+			expect(reopened.prepare("SELECT version FROM schema_migrations").all()).toEqual([]);
+			expect(reopened.prepare("SELECT name FROM sqlite_master WHERE name = 'memories'").all()).toEqual([]);
+			reopened.exec("DROP TRIGGER reject_migration");
+		} finally {
+			reopened.close();
+		}
+		await runExistingSetupWizard(basePath, fakeDetection(basePath), {}, deps, {
+			nonInteractive: true,
+			skipGit: true,
+			allowUnprotectedWorkspace: true,
+		});
+		const recovered = Database(dbPath);
+		try {
+			expect(recovered.prepare("SELECT MAX(version) version FROM schema_migrations").get()).toEqual({
+				version: LATEST_SCHEMA_VERSION,
+			});
+			expect(recovered.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+		} finally {
+			recovered.close();
+		}
 	});
 
 	it("creates a v2 workspace when migrating an identity-only directory", async () => {
@@ -1618,7 +1673,7 @@ describe("interactive onboarding", () => {
 				detectExistingSetup: () => ({ ...fakeDetection(root), agentYaml: true }),
 			});
 			await setupWizard({}, deps);
-			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup`);
+			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup/personal`);
 			expect(parseSimpleYaml(readFileSync(join(root, "agent.yaml"), "utf8"))).toEqual({
 				...parseSimpleYaml(config),
 				memory: { pipelineV2: { telemetryEnabled: false } },
@@ -1723,7 +1778,7 @@ describe("first-run setup migration onboarding handoff", () => {
 			await setupWizard({}, deps);
 
 			expect(confirm).toHaveBeenCalledWith({ message: "Open the dashboard?", default: true });
-			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup`);
+			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup/personal`);
 		} finally {
 			confirm.mockRestore();
 			open.mockRestore();
@@ -1903,7 +1958,7 @@ describe("fresh interactive dashboard setup", () => {
 			expect(existsSync(join(basePath, "harnesses"))).toBe(false);
 			expect(existsSync(join(basePath, ".git"))).toBe(false);
 			expect(readdirSync(join(basePath, "skills"))).toEqual([]);
-			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup`);
+			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup/personal`);
 		} finally {
 			open.mockRestore();
 			server.stop(true);
@@ -1921,6 +1976,7 @@ describe("fresh interactive dashboard setup", () => {
 			port: 0,
 			fetch: () => Response.json({ agentsDir: basePath }),
 		});
+		const open = spyOn(openUrl, "openUrlWithFallback").mockResolvedValue(undefined);
 		const previousDaemonUrl = process.env.SIGNET_DAEMON_URL;
 		const previousTty = process.stdin.isTTY;
 		delete process.env.SIGNET_DAEMON_URL;
@@ -1947,7 +2003,9 @@ describe("fresh interactive dashboard setup", () => {
 			const config = parseSimpleYaml(readFileSync(join(basePath, "agent.yaml"), "utf8"));
 			expect(config.agent).toBeDefined();
 			expect(gitInit).not.toHaveBeenCalled();
+			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup/personal`);
 		} finally {
+			open.mockRestore();
 			server.stop(true);
 			Object.defineProperty(process.stdin, "isTTY", { value: previousTty, configurable: true });
 			if (previousDaemonUrl === undefined) delete process.env.SIGNET_DAEMON_URL;
@@ -2001,7 +2059,7 @@ describe("fresh interactive dashboard setup", () => {
 			expect(existsSync(join(snapshotPath, "agent.yaml"))).toBe(true);
 			expect(existsSync(join(snapshotPath, "data", "signet.db"))).toBe(true);
 			expect(existsSync(join(basePath, "AGENTS.md"))).toBe(false);
-			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup`);
+			expect(open).toHaveBeenCalledWith(`http://127.0.0.1:${server.port}/#setup/personal`);
 		} finally {
 			open.mockRestore();
 			server.stop(true);

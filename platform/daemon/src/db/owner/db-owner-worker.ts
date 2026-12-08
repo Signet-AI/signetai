@@ -1,53 +1,49 @@
-import { dirname, resolve } from "node:path";
-import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { executeEmbeddingProjectionInTx } from "../../embeddings/vectors/projection-owner";
+import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
+import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
+import { createHash, randomUUID } from "node:crypto";
+import { AUTHORITY_TABLES } from "../../auth/authority-epoch";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { ownerAdmittedScan } from "./native";
+
+import { resolveWriteCompartmentParameterInTx } from "./helpers";
+import { dirname, resolve } from "node:path";
 import {
-	resolveWorkspaceLayout,
+	compartmentForWrite,
+	configureEvidencePurgeConnection,
+	withWritePrincipal,
+	syncEmbeddingCompartment,
+	deleteCompartmentVectors,
 	activeVectorProjectionTable,
+	inFlightClassificationSql,
+	activeVectorSearchTables,
 	findSqliteVecExtension,
+	requireReadScope,
+	readScopeSql,
+	resolveWorkspaceLayout,
 	vectorSearchWithMetadata,
+	bindVectorAdmissionWriters,
+	withFtsAdmissionWrites,
+	FTS_BASES,
+	hasPendingFtsAdmissionRepair,
+	repairFtsAdmissionStepInTx,
 } from "@signet/core";
-import {
-	applyObsidianSourceStructureInTx,
-	applyObsidianSourceStructurePurgeInTx,
-	isObsidianSourceFileIndexedInTx,
-	purgeObsidianSourceFileStructureInTx,
-} from "../../sources/providers/obsidian/graph";
-import {
-	indexSourceArtifactStructureInTx,
-	purgeSourceArtifactStructureInTx,
-} from "../../sources/lifecycle/artifact-graph";
-import { purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
 import { removeAgentInTx } from "../../agents/identity/removal";
-import { upsertMemoryArtifactInTx, type MemoryArtifactUpsertFields } from "../../sources/lifecycle/memory-lineage";
-import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "../../sources/providers/native-memory/constants";
-import { applySourceSnapshotImportInTx } from "../../sources/lifecycle/snapshots";
-import { commitTranscriptImportBatchInTx, purgeTranscriptImportSourceInTx } from "../../transcripts/import/commit";
-import type { writeSessionTranscriptRow } from "../../transcripts/store/session-transcripts";
-import { getDreamingHygieneCandidatesInDb } from "../../ontology/graph/hygiene";
-import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
-import { DREAMING_SURPRISAL_SELECTOR_VERSION, selectDreamingSurprisalInDb } from "../../dreaming/passes/surprisal";
-import { sourceHasEligibleUnconsumedEvidence } from "../../dreaming/evidence/consumption";
+import type { ReadDb, WriteDb } from "./accessor";
+import { vectorToBlob } from "./helpers";
 import type {
 	DbOwnerCommand,
 	DbOwnerEvent,
 	DbOwnerJob,
 	DbOwnerJobMetrics,
+	DbOwnerNativeMemoryIndex,
 	DbOwnerParameter,
 	DbOwnerRecallPayload,
 	DbOwnerStatement,
-	DbOwnerNativeMemoryIndex,
 	DbOwnerVectorSearchPayload,
 } from "./protocol";
-import { applyVectorRepairBatch, VectorRepairAbortError } from "../../embeddings/vectors/repair-owner";
-import type { EmbeddingConfig } from "../../config/memory-config";
-import {
-	awaitEmbeddingProviderAvailable,
-	recordEmbeddingProviderFailure,
-} from "../../inference/embeddings/circuit-breaker";
-import { vectorToBlob } from "./helpers";
 import {
 	DB_OWNER_MAX_DEADLINE_MS,
 	DB_OWNER_MAX_MAINTENANCE_DEADLINE_MS,
@@ -57,6 +53,33 @@ import {
 	DB_OWNER_MAX_WORK_UNITS,
 	serializeError,
 } from "./protocol";
+import type { PragmaDb } from "../maintenance/vacuum";
+import {
+	awaitEmbeddingProviderAvailable,
+	recordEmbeddingProviderFailure,
+} from "../../inference/embeddings/circuit-breaker";
+import { getDreamingHygieneCandidatesInDb } from "../../ontology/graph/hygiene";
+import type { EmbeddingConfig } from "../../config/memory-config";
+import { type MemoryArtifactUpsertFields, upsertMemoryArtifactInTx } from "../../sources/lifecycle/memory-lineage";
+import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "../../sources/providers/native-memory/constants";
+import {
+	applyObsidianSourceStructureInTx,
+	applyObsidianSourceStructurePurgeInTx,
+	isObsidianSourceFileIndexedInTx,
+	purgeObsidianSourceFileStructureInTx,
+} from "../../sources/providers/obsidian/graph";
+import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
+import { sourceHasEligibleUnconsumedEvidence } from "../../dreaming/evidence/consumption";
+import { DREAMING_SURPRISAL_SELECTOR_VERSION, selectDreamingSurprisalInDb } from "../../dreaming/passes/surprisal";
+import type { writeSessionTranscriptRow } from "../../transcripts/store/session-transcripts";
+import {
+	indexSourceArtifactStructureInTx,
+	purgeSourceArtifactStructureInTx,
+} from "../../sources/lifecycle/artifact-graph";
+import { purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
+import { applySourceSnapshotImportInTx } from "../../sources/lifecycle/snapshots";
+import { commitTranscriptImportBatchInTx, purgeTranscriptImportSourceInTx } from "../../transcripts/import/commit";
+import { applyVectorRepairBatch, VectorRepairAbortError } from "../../embeddings/vectors/repair-owner";
 
 interface SqliteRunResult {
 	readonly changes: number;
@@ -84,7 +107,7 @@ interface SqliteDatabaseConstructor {
 
 interface JobExecutionContext {
 	readonly jobId: string;
-	readonly deadlineAt: number;
+	deadlineAt: number;
 	committed: boolean;
 }
 
@@ -96,6 +119,8 @@ class DbOwnerCancellationRequested extends Error {
 }
 
 const require = createRequire(import.meta.url);
+const PARENT_SHUTDOWN_GRACE_MS = 10_000;
+
 const Database = (
 	typeof (globalThis as Record<string, unknown>).Bun !== "undefined"
 		? require("bun:sqlite").Database
@@ -145,9 +170,31 @@ export function runDbOwnerWorker(): void {
 			return false;
 		}
 	}
+	const authorityInstance = randomUUID();
+	let authorityEpoch = 0n;
+	let authorityEpochReady = false;
 	const parentPid = process.ppid;
+	let parentShutdownGrace: ReturnType<typeof setTimeout> | undefined;
+	const awaitParentShutdown = (): void => {
+		if (parentShutdownGrace !== undefined) return;
+		parentShutdownGrace = setTimeout(() => closeAndExit(0), PARENT_SHUTDOWN_GRACE_MS);
+		parentShutdownGrace.unref();
+	};
+	process.on("SIGTERM", awaitParentShutdown);
+	process.on("SIGINT", awaitParentShutdown);
 	let db = undefined as unknown as SqliteDatabase;
+	let readDb: SqliteDatabase | undefined;
+	const scopedHeads = new ScopedHeadCache((key) => {
+		db.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
+		db.prepare("DELETE FROM temp.signet_head_scopes WHERE cache_key=?").run(key);
+	});
+	let headDataVersion: unknown;
+	const headClassificationScopes = new Map<string, string>();
 	let parentWatch: ReturnType<typeof setInterval> | undefined;
+	let ftsRepairTimer: ReturnType<typeof setTimeout> | undefined;
+	let ftsRepairDue = true;
+	let ftsRepairBackoff = 25;
+	let ftsRepairCursor = 0;
 	let workspaceRoot: string | undefined;
 	function bindTranscriptWorkspace(candidate: string): string {
 		if (!candidate) throw new Error("Transcript operation requires an explicit workspace");
@@ -161,15 +208,49 @@ export function runDbOwnerWorker(): void {
 	}
 	const closeAndExit = (code: number): never => {
 		if (parentWatch !== undefined) clearInterval(parentWatch);
+		if (ftsRepairTimer !== undefined) clearTimeout(ftsRepairTimer);
+		if (graceTimer !== undefined) clearTimeout(graceTimer);
 		try {
-			if (db !== undefined) db.close(true);
+			try {
+				readDb?.close(true);
+			} finally {
+				if (db !== undefined) db.close(true);
+			}
 		} finally {
 			process.exit(code);
 		}
 	};
 
 	function send(event: DbOwnerEvent): void {
-		process.stdout.write(`${JSON.stringify(event)}\n`);
+		if (authorityEpochReady && event.type === "result") {
+			const epoch = db.prepare("SELECT epoch FROM temp.signet_authority_epoch WHERE id=1").get()?.epoch;
+			if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 0)
+				throw new Error("Invalid authority epoch");
+			if (BigInt(epoch) !== authorityEpoch) {
+				scopedHeads.clear();
+				headClassificationScopes.clear();
+			}
+			authorityEpoch = BigInt(epoch);
+			for (const row of db.prepare("SELECT cache_key FROM temp.signet_head_dirty").all<{ cache_key: string }>())
+				scopedHeads.invalidate(row.cache_key);
+			db.exec("DELETE FROM temp.signet_head_dirty");
+		}
+		let frames: Iterable<string>;
+		try {
+			frames = encodeDbOwnerMessage(
+				JSON.stringify({ ...event, authorityVersion: `${authorityInstance}:${authorityEpoch}` }),
+			);
+		} catch (error) {
+			if (!(error instanceof DbOwnerFrameTooLargeError) || event.type !== "result") throw error;
+			send({
+				type: "result",
+				jobId: event.jobId,
+				outcome: "failed",
+				error: { name: error.code, message: error.message },
+			});
+			return;
+		}
+		for (const frame of frames) process.stdout.write(frame);
 	}
 	function writeDiagnostic(message: string): void {
 		process.stderr.write(`${message}\n`);
@@ -190,10 +271,15 @@ export function runDbOwnerWorker(): void {
 			Database.setCustomSQLite(sqlitePath);
 		}
 		db = new Database(dbPath);
+		configureEvidencePurgeConnection(db);
 		db.exec("PRAGMA busy_timeout = 5000");
 		db.exec("PRAGMA synchronous = FULL");
 		const vecExtension = findSqliteVecExtension();
-		if (vecExtension !== null) loadSqliteVecIfAvailable(db, vecExtension);
+		if (vecExtension !== null && loadSqliteVecIfAvailable(db, vecExtension))
+			bindVectorAdmissionWriters(db, activeVectorSearchTables(db), false);
+		db = withFtsAdmissionWrites(db);
+		installAuthorityEpoch();
+		installHeadInvalidation();
 	} catch (error) {
 		send({ type: "fatal", error: serializeError(error) });
 		closeAndExit(1);
@@ -268,15 +354,40 @@ export function runDbOwnerWorker(): void {
 	const foregroundQueue: DbOwnerJob[] = [];
 	const maintenanceQueue: DbOwnerJob[] = [];
 	let foregroundStreak = 0;
-	const MAX_FOREGROUND_BURST = 8;
+	const MAX_FOREGROUND_BURST = 32;
+	const FOREGROUND_GRACE_MS = 15;
+	const MAINTENANCE_STARVATION_MS = 250;
+	let lastForegroundAt = 0;
+	let lastMaintenanceAt = Date.now();
+	let graceTimer: ReturnType<typeof setTimeout> | undefined;
+	function maintenanceHoldMs(): number {
+		if (foregroundQueue.length > 0 || maintenanceQueue.length === 0) return 0;
+		const now = Date.now();
+		if (now - lastMaintenanceAt >= MAINTENANCE_STARVATION_MS) return 0;
+		return Math.max(0, FOREGROUND_GRACE_MS - (now - lastForegroundAt));
+	}
 	let activeJobId: string | null = null;
 	let writeBlocked = false;
 	let draining = false;
 
+	let metadataStreak = 0;
+	function metadataRead(job: DbOwnerJob): boolean {
+		return job.lane === "read" && job.request.kind === "query" && job.request.statement.readonly === true;
+	}
+	function nextForeground(): DbOwnerJob | undefined {
+		const metadataIndex = foregroundQueue.findIndex(metadataRead);
+		const corpusIndex = foregroundQueue.findIndex((job) => !metadataRead(job));
+		if (metadataIndex >= 0 && (metadataStreak < 8 || corpusIndex < 0)) {
+			metadataStreak = Math.min(8, metadataStreak + 1);
+			return foregroundQueue.splice(metadataIndex, 1)[0];
+		}
+		metadataStreak = 0;
+		return foregroundQueue.splice(Math.max(0, corpusIndex), 1)[0];
+	}
 	function nextJob(): DbOwnerJob | undefined {
 		if (foregroundQueue.length > 0 && (maintenanceQueue.length === 0 || foregroundStreak < MAX_FOREGROUND_BURST)) {
 			foregroundStreak += 1;
-			return foregroundQueue.shift();
+			return nextForeground();
 		}
 		if (maintenanceQueue.length > 0) {
 			foregroundStreak = 0;
@@ -284,12 +395,16 @@ export function runDbOwnerWorker(): void {
 		}
 		if (foregroundQueue.length > 0) {
 			foregroundStreak += 1;
-			return foregroundQueue.shift();
+			return nextForeground();
 		}
 		return undefined;
 	}
 
-	function bindParameter(value: DbOwnerParameter): unknown {
+	function bindParameter(value: DbOwnerParameter, writeBatch = false): unknown {
+		if (typeof value === "object" && value !== null && value.type === "compartment") {
+			if (!writeBatch) throw new Error("compartment_parameter_requires_batch");
+			return resolveWriteCompartmentParameterInTx(db, value);
+		}
 		if (typeof value === "object" && value !== null && value.type === "bytes") {
 			return Buffer.from(value.base64, "base64");
 		}
@@ -321,8 +436,12 @@ export function runDbOwnerWorker(): void {
 		return value;
 	}
 
-	function executeStatement(statement: DbOwnerStatement, context?: JobExecutionContext): unknown {
-		const params = (statement.params ?? []).map(bindParameter);
+	function executeStatement(
+		statement: DbOwnerStatement,
+		context?: JobExecutionContext,
+		writeTransaction = false,
+	): unknown {
+		const params = (statement.params ?? []).map((value) => bindParameter(value, writeTransaction));
 		const prepared = db.prepare(statement.sql);
 		if (statement.result === "all" && statement.readonly !== false)
 			return enforceResultLimit(statement, prepared.all(...params));
@@ -346,9 +465,14 @@ export function runDbOwnerWorker(): void {
 
 	function executeReadOnlyStatement(statement: DbOwnerStatement): unknown {
 		if (statement.result === "run") throw new Error("DB owner readonly statements must return rows");
-		const readonlyDb = new Database(ownerDbPath, { readonly: true });
+		const reuse = /^(SELECT|WITH)\b/i.test(statement.sql.trimStart());
+		const readonlyDb = (reuse ? readDb : undefined) ?? new Database(ownerDbPath, { readonly: true });
 		try {
-			const params = (statement.params ?? []).map(bindParameter);
+			if (readonlyDb !== readDb) {
+				configureEvidencePurgeConnection(readonlyDb);
+				if (reuse) readDb = readonlyDb;
+			}
+			const params = (statement.params ?? []).map((value) => bindParameter(value));
 			const prepared = readonlyDb.prepare(statement.sql);
 			try {
 				return statement.result === "all"
@@ -358,7 +482,7 @@ export function runDbOwnerWorker(): void {
 				prepared.finalize?.();
 			}
 		} finally {
-			readonlyDb.close(true);
+			if (readonlyDb !== readDb) readonlyDb.close(true);
 		}
 	}
 
@@ -370,10 +494,10 @@ export function runDbOwnerWorker(): void {
 			throw new Error(`DB owner transaction must contain 1 to ${DB_OWNER_MAX_TRANSACTION_STATEMENTS} statements`);
 		}
 		return withBusyRetry(() => {
-			const results = statements.map((statement) => executeStatement({ ...statement, transactional: false }, context));
-			for (let i = 0; i < results.length; i++) {
-				const statement = statements[i];
-				const result = results[i];
+			const results: unknown[] = [];
+			for (const statement of statements) {
+				const result = executeStatement({ ...statement, transactional: false }, context, true);
+				results.push(result);
 				if (
 					statement?.requireChanges === true &&
 					typeof result === "object" &&
@@ -392,6 +516,7 @@ export function runDbOwnerWorker(): void {
 		statements: readonly DbOwnerStatement[],
 		requireChanges: boolean,
 		context?: JobExecutionContext,
+		embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest,
 	): readonly unknown[] {
 		if (statements.length === 0) throw new Error("DB owner batch must contain at least one statement");
 		db.exec("BEGIN IMMEDIATE");
@@ -407,6 +532,7 @@ export function runDbOwnerWorker(): void {
 				}
 				results.push(result);
 			}
+			if (embeddingProjection) executeEmbeddingProjectionInTx(db, embeddingProjection);
 			commit(context);
 			return enforceResultLimit({ sql: "db-owner-batch", result: "all" }, results) as readonly unknown[];
 		} catch (error) {
@@ -418,7 +544,7 @@ export function runDbOwnerWorker(): void {
 	}
 
 	function executeStatementWithoutTransaction(statement: DbOwnerStatement): SqliteRunResult {
-		const params = (statement.params ?? []).map(bindParameter);
+		const params = (statement.params ?? []).map((value) => bindParameter(value, true));
 		return db.prepare(statement.sql).run(...params);
 	}
 
@@ -516,6 +642,7 @@ export function runDbOwnerWorker(): void {
 				enqueueDreamingAttentionInTx(db as never, {
 					agentId: request.input.agentId,
 					kind: "hygiene",
+					compartmentId: request.input.compartmentId,
 					subjectRef: candidate.subjectRef,
 					details: candidate.details,
 					priority: candidate.priority,
@@ -537,7 +664,13 @@ export function runDbOwnerWorker(): void {
 		context?: JobExecutionContext,
 	): unknown {
 		if (request.input.config.enabled === false) return null;
-		const selection = selectDreamingSurprisalInDb(db as never, request.input.agentId, request.input.config, null);
+		const selection = selectDreamingSurprisalInDb(
+			db as never,
+			request.input.agentId,
+			request.input.config,
+			null,
+			request.input.compartmentId,
+		);
 		if (selection.candidates.length === 0) return selection;
 		db.exec("BEGIN IMMEDIATE");
 		try {
@@ -545,6 +678,7 @@ export function runDbOwnerWorker(): void {
 				enqueueDreamingAttentionInTx(db as never, {
 					agentId: request.input.agentId,
 					kind: "surprisal",
+					compartmentId: request.input.compartmentId,
 					subjectRef: `memory:${candidate.id}`,
 					details: {
 						selector: DREAMING_SURPRISAL_SELECTOR_VERSION,
@@ -572,7 +706,11 @@ export function runDbOwnerWorker(): void {
 		request: Extract<DbOwnerJob["request"], { readonly kind: "dreaming_episodic_backlog" }>,
 	): Promise<number> {
 		const { getDreamingEpisodicTokenBacklogInDb } = await import("../../dreaming/passes/dreaming");
-		return await getDreamingEpisodicTokenBacklogInDb(db as never, request.input.agentId);
+		return await getDreamingEpisodicTokenBacklogInDb(
+			db as never,
+			request.input.agentId,
+			request.input.compartmentId ?? null,
+		);
 	}
 
 	async function executeDreamingEpisodicBacklogProbe(
@@ -584,6 +722,7 @@ export function runDbOwnerWorker(): void {
 			request.input.agentId,
 			request.input.tokenThreshold,
 			request.input.maxSources,
+			request.input.compartmentId ?? null,
 		);
 	}
 
@@ -591,14 +730,14 @@ export function runDbOwnerWorker(): void {
 		request: Extract<DbOwnerJob["request"], { readonly kind: "dreaming_episodic_backlog_exists" }>,
 	): Promise<boolean> {
 		const { hasDreamingEpisodicBacklogInDb } = await import("../../dreaming/passes/dreaming");
-		return hasDreamingEpisodicBacklogInDb(db as never, request.input.agentId);
+		return hasDreamingEpisodicBacklogInDb(db as never, request.input.agentId, request.input.compartmentId ?? null);
 	}
 
 	async function executeDreamingEvidenceSearch(
 		request: Extract<DbOwnerJob["request"], { readonly kind: "dreaming_evidence_search" }>,
 	): Promise<unknown> {
 		const { searchDreamingEvidenceInDb } = await import("../../dreaming/operations/capabilities");
-		return searchDreamingEvidenceInDb(db as never, request.input);
+		return searchDreamingEvidenceInDb(db, request.input);
 	}
 
 	async function executeDreamingEvidenceSource(
@@ -628,8 +767,8 @@ export function runDbOwnerWorker(): void {
 			try {
 				const { executeMemoryHead } = await import("../../dreaming/head/owner");
 				const publication = withBusyRetry(() =>
-					executeMemoryHead(db as never, dirname(dirname(ownerDbPath)), {
-						action: "read",
+					executeMemoryHead(db, dirname(dirname(ownerDbPath)), {
+						action: "publish",
 						agentId: request.input.agentId,
 					}),
 				);
@@ -663,6 +802,7 @@ export function runDbOwnerWorker(): void {
 			request.input.agentId,
 			request.input.result as never,
 			request.input.operations as never,
+			request.input.passId,
 		);
 	}
 
@@ -714,7 +854,7 @@ export function runDbOwnerWorker(): void {
 		request: Extract<DbOwnerJob["request"], { readonly kind: "source_evidence_eligibility" }>,
 	): boolean {
 		return sourceHasEligibleUnconsumedEvidence(
-			db as unknown as import("./accessor").ReadDb,
+			db as unknown as ReadDb,
 			request.input.agentId,
 			request.input.sourceEntryId,
 			request.input.legacyObsidianRoot,
@@ -725,7 +865,7 @@ export function runDbOwnerWorker(): void {
 		request: Extract<DbOwnerJob["request"], { readonly kind: "dreaming_evidence_coverage" }>,
 	): Promise<unknown> {
 		const { scanDreamingEvidenceCoverageStep } = await import("../../dreaming/evidence/coverage");
-		return scanDreamingEvidenceCoverageStep(db as unknown as import("./accessor").ReadDb, request.input);
+		return scanDreamingEvidenceCoverageStep(db as unknown as ReadDb, request.input);
 	}
 
 	function executeSourceGraph(
@@ -739,11 +879,11 @@ export function runDbOwnerWorker(): void {
 		try {
 			let result: unknown;
 			if (request.kind === "source_graph_index") {
-				result = applyObsidianSourceStructureInTx(db as unknown as import("./accessor").WriteDb, request.input);
+				result = applyObsidianSourceStructureInTx(db as unknown as WriteDb, request.input);
 			} else if (request.kind === "source_graph_file_purge") {
-				result = purgeObsidianSourceFileStructureInTx(db as unknown as import("./accessor").WriteDb, request.input);
+				result = purgeObsidianSourceFileStructureInTx(db as unknown as WriteDb, request.input);
 			} else {
-				result = applyObsidianSourceStructurePurgeInTx(db as unknown as import("./accessor").WriteDb, request.input);
+				result = applyObsidianSourceStructurePurgeInTx(db as unknown as WriteDb, request.input);
 			}
 			commit(context);
 			return result;
@@ -764,6 +904,7 @@ export function runDbOwnerWorker(): void {
 			agentId: input.agentId,
 			sourcePath,
 			sourceSha256: input.sourceHash,
+			author: input.author,
 			sourceKind: input.sourceKind,
 			sessionId: `native:${input.harness}:${sourcePath}`,
 			sessionKey: `native:${input.harness}`,
@@ -864,34 +1005,44 @@ export function runDbOwnerWorker(): void {
 				skipped++;
 				continue;
 			}
-			if (existing !== null) {
-				if (vecAvailable) database.prepare(`DELETE FROM ${vecTable} WHERE id = ?`).run(existing.id);
-				database.prepare("DELETE FROM embeddings WHERE id = ?").run(existing.id);
-			}
-			database
-				.prepare(
-					`INSERT INTO embeddings
-					 (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-					 ON CONFLICT(content_hash) DO UPDATE SET vector = excluded.vector, dimensions = excluded.dimensions,
-					 source_type = excluded.source_type, source_id = excluded.source_id, chunk_text = excluded.chunk_text,
-					 created_at = excluded.created_at, agent_id = excluded.agent_id`,
-				)
-				.run(
-					embeddingId,
-					contentHash,
-					vectorToBlob(vector),
-					vector.length,
-					"source_chunk",
-					chunk.id,
-					chunk.chunkText,
-					new Date().toISOString(),
-					input.agentId,
-				);
-			if (vecAvailable && vecDimensions === String(vector.length))
+			database.exec("BEGIN IMMEDIATE");
+			try {
+				if (existing !== null) {
+					if (vecAvailable) deleteCompartmentVectors(database, [existing.id]);
+					database.prepare("DELETE FROM embeddings WHERE id = ?").run(existing.id);
+				}
 				database
-					.prepare(`INSERT OR REPLACE INTO ${vecTable} (id, embedding) VALUES (?, ?)`)
-					.run(embeddingId, vectorToBlob(vector));
+					.prepare(
+						`INSERT INTO embeddings
+					 (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id,compartment_id)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,?)
+					 ON CONFLICT(id) DO UPDATE SET vector = excluded.vector, dimensions = excluded.dimensions,
+					 source_type = excluded.source_type, source_id = excluded.source_id, chunk_text = excluded.chunk_text,
+					 created_at = excluded.created_at, agent_id = excluded.agent_id,compartment_id=excluded.compartment_id`,
+					)
+					.run(
+						embeddingId,
+						contentHash,
+						vectorToBlob(vector),
+						vector.length,
+						"source_chunk",
+						chunk.id,
+						chunk.chunkText,
+						new Date().toISOString(),
+						input.agentId,
+						compartmentForWrite(database, { agentId: input.agentId, sourceId: chunk.id }),
+					);
+				if (vecAvailable && vecDimensions === String(vector.length)) {
+					for (const stored of database.prepare("SELECT id FROM embeddings WHERE id=?").all(embeddingId))
+						if (typeof stored === "object" && stored !== null && "id" in stored && typeof stored.id === "string")
+							syncEmbeddingCompartment(database, "embeddings", stored.id, vecTable);
+				}
+				database.exec("COMMIT");
+				if (context) context.committed = true;
+			} catch (error) {
+				database.exec("ROLLBACK");
+				throw error;
+			}
 			embedded++;
 		}
 		const prefix = `${input.sourceId}:${input.sourceExternalId ?? input.sourcePath}#`;
@@ -936,7 +1087,7 @@ export function runDbOwnerWorker(): void {
 		const graphCurrent =
 			input.graph !== undefined &&
 			!artifactChanged &&
-			isObsidianSourceFileIndexedInTx(db as unknown as import("./accessor").WriteDb, {
+			isObsidianSourceFileIndexedInTx(db as unknown as WriteDb, {
 				agentId: input.agentId,
 				sourceId: input.graph.sourceId,
 				filePath: sourcePath,
@@ -954,7 +1105,7 @@ export function runDbOwnerWorker(): void {
 				).run(input.agentId, checkpoint.sourceKey, sourcePath);
 			}
 			if (graphIndexed && input.graph !== undefined) {
-				applyObsidianSourceStructureInTx(db as unknown as import("./accessor").WriteDb, {
+				applyObsidianSourceStructureInTx(db as unknown as WriteDb, {
 					agentId: input.agentId,
 					sourceId: input.graph.sourceId,
 					sourceName: input.graph.sourceName,
@@ -1003,7 +1154,7 @@ export function runDbOwnerWorker(): void {
 	): unknown {
 		db.exec("BEGIN IMMEDIATE");
 		try {
-			const result = indexSourceArtifactStructureInTx(db as unknown as import("./accessor").WriteDb, request.input);
+			const result = indexSourceArtifactStructureInTx(db as unknown as WriteDb, request.input);
 			commit(context);
 			return result;
 		} catch (error) {
@@ -1020,7 +1171,7 @@ export function runDbOwnerWorker(): void {
 	): unknown {
 		db.exec("BEGIN IMMEDIATE");
 		try {
-			const result = purgeSourceArtifactStructureInTx(db as unknown as import("./accessor").WriteDb, request.input);
+			const result = purgeSourceArtifactStructureInTx(db as unknown as WriteDb, request.input);
 			commit(context);
 			return result;
 		} catch (error) {
@@ -1105,7 +1256,16 @@ export function runDbOwnerWorker(): void {
 		}
 		const { getDbAccessor } = await import("./accessor");
 		return await getDbAccessor().withReadDbAsync(
-			(db) => vectorSearchWithMetadata(db, new Float32Array(payload.queryEmbedding), payload.options),
+			(db) =>
+				vectorSearchWithMetadata(
+					db,
+					new Float32Array(payload.queryEmbedding),
+					{
+						...payload.options,
+						readScope: requireReadScope(payload.options.readScope),
+					},
+					ownerAdmittedScan(),
+				),
 			{ siteToken: "db:recall.vector.search.read", operation: "recall.vector-search" },
 		);
 	}
@@ -1118,7 +1278,30 @@ export function runDbOwnerWorker(): void {
 			while (!existsSync(releaseMarker)) await new Promise((resolve) => setTimeout(resolve, 5));
 		}
 		const { initDbAccessorAsync } = await import("./accessor");
-		const initialization = await initDbAccessorAsync(ownerDbPath, { agentsDir, deadlineAt: context?.deadlineAt });
+		let sequence = 0;
+		let lastProgressAt = 0;
+		const initialization = await initDbAccessorAsync(ownerDbPath, {
+			agentsDir,
+			deadlineAt: context?.deadlineAt,
+			onMigrationProgress:
+				context === undefined
+					? undefined
+					: (progress) => {
+							const now = Date.now();
+							if (progress.completedOperations !== 0 && progress.phase !== "complete" && now - lastProgressAt < 250)
+								return;
+							lastProgressAt = now;
+							send({ type: "migration_progress", jobId: context.jobId, sequence: ++sequence, progress });
+						},
+			onMigrationsComplete:
+				context === undefined
+					? undefined
+					: () => {
+							context.deadlineAt = Date.now() + 60_000;
+							send({ type: "migrations_complete", jobId: context.jobId });
+							return context.deadlineAt;
+						},
+		});
 		recallAccessorReady = true;
 		try {
 			const { refreshQueryPlannerStatisticsOnOpen } = await import("../maintenance/query-planner-statistics");
@@ -1137,21 +1320,368 @@ export function runDbOwnerWorker(): void {
 		};
 	}
 
+	function installAuthorityEpoch(): void {
+		db.exec(
+			"CREATE TEMP TABLE IF NOT EXISTS signet_authority_epoch (id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL); INSERT OR IGNORE INTO signet_authority_epoch VALUES (1,0)",
+		);
+		authorityEpochReady = true;
+		for (const table of [
+			...AUTHORITY_TABLES,
+			"classifications",
+			"classification_audience",
+			"classification_assignments",
+			"compartments",
+			"compartment_members",
+			"org_jobs",
+		]) {
+			const columns = db
+				.prepare(`PRAGMA table_info("${table}")`)
+				.all()
+				.flatMap((row) => {
+					if (typeof row !== "object" || row === null || !("name" in row) || typeof row.name !== "string") return [];
+					return [row.name];
+				});
+			if (columns.length === 0) continue;
+			for (const event of ["INSERT", "DELETE", "UPDATE"])
+				db.exec(`DROP TRIGGER IF EXISTS temp."signet_authority_${table}_${event}"`);
+			for (const event of ["INSERT", "DELETE"])
+				db.exec(
+					`CREATE TEMP TRIGGER IF NOT EXISTS "signet_authority_${table}_${event}" AFTER ${event} ON main."${table}" BEGIN UPDATE signet_authority_epoch SET epoch=epoch+1 WHERE id=1; END`,
+				);
+			const changed = columns
+				.filter(
+					(column) =>
+						![
+							"last_used_at",
+							"last_seen_at",
+							"updated_at",
+							...(table === "org_jobs" ? ["progress_json"] : []),
+						].includes(column),
+				)
+				.map((column) => {
+					const quoted = `"${column.replaceAll('"', '""')}"`;
+					return `OLD.${quoted} IS NOT NEW.${quoted}`;
+				})
+				.join(" OR ");
+			if (changed)
+				db.exec(
+					`CREATE TEMP TRIGGER IF NOT EXISTS "signet_authority_${table}_UPDATE" AFTER UPDATE ON main."${table}" WHEN ${changed} BEGIN UPDATE signet_authority_epoch SET epoch=epoch+1 WHERE id=1; END`,
+				);
+		}
+	}
+
+	function installHeadInvalidation(): void {
+		db.exec(
+			"CREATE TEMP TABLE IF NOT EXISTS signet_head_dependencies(cache_key TEXT NOT NULL, agent_id TEXT NOT NULL, kind TEXT NOT NULL, source_id TEXT NOT NULL, compartment_id INTEGER, PRIMARY KEY(cache_key,kind,source_id,compartment_id)); CREATE INDEX IF NOT EXISTS temp.signet_head_dependency_source ON signet_head_dependencies(kind,source_id,agent_id,compartment_id); CREATE TEMP TABLE IF NOT EXISTS signet_head_scopes(cache_key TEXT PRIMARY KEY,agent_id TEXT NOT NULL,compartments_json TEXT); CREATE TEMP TABLE IF NOT EXISTS signet_head_dirty(cache_key TEXT PRIMARY KEY)",
+		);
+		for (const [table, kind, id] of [
+			["memories", "memory", "id"],
+			["memory_artifacts", "artifact", "source_path"],
+			["session_transcripts", "transcript", "session_key"],
+			["session_summaries", "summary", "id"],
+		]) {
+			if (
+				table === undefined ||
+				kind === undefined ||
+				id === undefined ||
+				!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
+			)
+				continue;
+			const columns = db
+				.prepare(`PRAGMA table_info("${table}")`)
+				.all<{ name: string }>()
+				.map((row) => row.name);
+			if (
+				![
+					"agent_id",
+					"compartment_id",
+					id,
+					...(table === "memory_artifacts" ? ["source_node_id", "session_id", "session_key", "session_token"] : []),
+				].every((column) => columns.includes(column))
+			)
+				continue;
+			for (const operation of ["INSERT", "UPDATE", "DELETE"]) {
+				const readable = (reference: string) =>
+					`d.source_id IN (${(table === "memory_artifacts" ? ["source_path", "source_node_id", "session_id", "session_key", "session_token"] : [id]).map((column) => `${reference}.${column}`).join(",")}) AND d.agent_id=${reference}.agent_id AND (${reference}.compartment_id IS NULL OR s.compartments_json IS NULL OR EXISTS(SELECT 1 FROM json_each(s.compartments_json) WHERE value=${reference}.compartment_id))`;
+				const changed =
+					operation === "DELETE"
+						? readable("OLD")
+						: operation === "INSERT"
+							? readable("NEW")
+							: `((${readable("OLD")}) OR (${readable("NEW")}))`;
+				const evidenceChanged =
+					operation === "UPDATE"
+						? ` AND (${columns
+								.filter((column) => !["last_accessed", "access_count"].includes(column))
+								.map((column) => {
+									const name = `"${column.replaceAll('"', '""')}"`;
+									return `OLD.${name} IS NOT NEW.${name}`;
+								})
+								.join(" OR ")})`
+						: "";
+				db.exec(
+					`CREATE TEMP TRIGGER IF NOT EXISTS signet_head_${table}_${operation} AFTER ${operation} ON main.${table} BEGIN INSERT INTO signet_head_dirty SELECT DISTINCT d.cache_key FROM signet_head_dependencies d JOIN signet_head_scopes s ON s.cache_key=d.cache_key WHERE d.kind='${kind}' AND (${changed})${evidenceChanged} AND NOT EXISTS(SELECT 1 FROM signet_head_dirty WHERE cache_key=d.cache_key); END`,
+				);
+			}
+		}
+		for (const table of [
+			"memory_md_heads",
+			"memory_head_revisions",
+			"memory_head_entries",
+			"memory_head_revision_entries",
+		]) {
+			if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) continue;
+			const columns = db
+				.prepare(`PRAGMA table_info("${table}")`)
+				.all<{ name: string }>()
+				.map((row) => row.name);
+			if (!columns.includes("agent_id") || (table !== "memory_md_heads" && !columns.includes("compartment_id")))
+				continue;
+			for (const operation of ["INSERT", "UPDATE", "DELETE"]) {
+				const reference = operation === "DELETE" ? "OLD" : "NEW";
+				const changed =
+					operation === "UPDATE"
+						? ` AND (${columns
+								.filter(
+									(column) =>
+										!["created_at", "updated_at", "lease_token", "lease_owner", "lease_expires_at"].includes(column),
+								)
+								.map((column) => {
+									const name = `"${column.replaceAll('"', '""')}"`;
+									return `OLD.${name} IS NOT NEW.${name}`;
+								})
+								.join(" OR ")})`
+						: "";
+				const readable = (row: string) =>
+					`s.agent_id=${row}.agent_id AND (${table === "memory_md_heads" ? "1=1" : `${row}.compartment_id IS NULL OR s.compartments_json IS NULL OR EXISTS(SELECT 1 FROM json_each(s.compartments_json) WHERE value=${row}.compartment_id)`})`;
+				const agentMatch =
+					operation === "UPDATE" ? `((${readable("OLD")}) OR (${readable("NEW")}))` : readable(reference);
+				db.exec(
+					`CREATE TEMP TRIGGER IF NOT EXISTS signet_head_${table}_${operation} AFTER ${operation} ON main.${table} BEGIN INSERT INTO signet_head_dirty SELECT cache_key FROM signet_head_scopes s WHERE ${agentMatch}${changed} AND NOT EXISTS(SELECT 1 FROM signet_head_dirty WHERE cache_key=s.cache_key); END`,
+				);
+			}
+		}
+	}
+
 	async function execute(job: DbOwnerJob, context: JobExecutionContext): Promise<unknown> {
-		if (job.request.kind === "initialize") return await executeInitialization(job.request.agentsDir, context);
+		if (job.request.kind === "session_start_candidates") {
+			if (job.lane !== "read") throw new Error("Candidate pools require the read lane");
+			const scope = requireReadScope(job.request.scope);
+			const limit = job.request.limit;
+			if (!Number.isSafeInteger(limit) || limit < 0 || limit > 10000) throw new Error("Invalid candidate pool limit");
+			const { activeMemoryStateSql } = await import("../../recall/search/memory-search");
+			const visible = readScopeSql("m", scope, { current: true });
+			return executeReadOnlyStatement({
+				readonly: true,
+				result: "all",
+				params: [...visible.args, limit],
+				sql: `WITH candidate_window AS MATERIALIZED (
+			 SELECT m.rowid AS candidate_rowid,m.created_at FROM memories m
+			 WHERE 1=1${activeMemoryStateSql("m")}${visible.sql}
+			 ORDER BY m.created_at DESC LIMIT ?
+			) SELECT m.id,m.content,m.type,m.importance,m.tags,m.pinned,m.project,m.created_at,
+			 m.source_type,m.source_id,COALESCE(m.access_count,0) AS access_count
+			 FROM candidate_window c JOIN memories m ON m.rowid=c.candidate_rowid ORDER BY c.created_at DESC`,
+			});
+		}
+		if (job.request.kind === "initialize") {
+			const value = await executeInitialization(job.request.agentsDir, context);
+			db = withFtsAdmissionWrites(db);
+			installAuthorityEpoch();
+			installHeadInvalidation();
+			return value;
+		}
+		if (job.request.kind === "auth_observations") {
+			if (job.lane === "read" || job.request.observations.length > 128)
+				throw new Error("Invalid authentication observation batch");
+			const until = performance.now() + 20;
+			let applied = 0;
+			db.exec("BEGIN IMMEDIATE");
+			try {
+				for (const observation of job.request.observations) {
+					if (applied > 0 && performance.now() >= until) break;
+					if (!/^[a-zA-Z0-9_-]{1,128}$/.test(observation.id) || !Number.isFinite(Date.parse(observation.at)))
+						throw new Error("Invalid authentication observation");
+					const table =
+						observation.kind === "api_key"
+							? "api_keys"
+							: observation.kind === "session"
+								? "auth_sessions"
+								: observation.kind === "device"
+									? "devices"
+									: null;
+					if (table === null) throw new Error("Invalid authentication observation kind");
+					const column = table === "devices" ? "last_seen_at" : "last_used_at";
+					db.prepare(`UPDATE ${table} SET ${column}=? WHERE id=? AND (${column} IS NULL OR ${column}<=?)`).run(
+						observation.at,
+						observation.id,
+						new Date(Date.parse(observation.at) - 60000).toISOString(),
+					);
+					applied++;
+				}
+				commit(context);
+				return applied;
+			} catch (error) {
+				db.exec("ROLLBACK");
+				throw error;
+			}
+		}
 		if (job.request.kind === "query") {
 			return job.request.statement.readonly
 				? executeReadOnlyStatement(job.request.statement)
 				: executeStatement(job.request.statement, context);
 		}
-		if (job.request.kind === "memory_head") {
-			const { executeMemoryHead } = await import("../../dreaming/head/owner");
+		if (job.request.kind === "content_read") {
+			const { executeContentRead } = await import("../../recall/scope/content-read-owner");
+			return executeContentRead(db, job.request.request, () => {
+				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+				if (job.lane === "read" && Date.now() >= job.deadlineAt)
+					throw Object.assign(new Error("DB owner content read exceeded its deadline"), { code: "DB_OWNER_DEADLINE" });
+			});
+		}
+		if (job.request.kind === "embedding_projection") {
+			const { executeEmbeddingProjection } = await import("../../embeddings/vectors/projection-owner");
+			const result = executeEmbeddingProjection(db, job.request.request);
+			context.committed = true;
+			return result;
+		}
+		if (job.request.kind === "fts_partition") {
+			const { createMemoriesFts, recreateMemoriesFtsSchema } = await import("@signet/core");
+			db.exec("BEGIN IMMEDIATE");
+			try {
+				if (job.request.action === "rebuild") recreateMemoriesFtsSchema(db);
+				else createMemoriesFts(db);
+				db.exec("COMMIT");
+				context.committed = true;
+				return { ok: true };
+			} catch (error) {
+				db.exec("ROLLBACK");
+				throw error;
+			}
+		}
+		if (job.request.kind === "operator_job") {
+			const { executeOperatorJob } = await import("../../runtime/operator/jobs-owner");
+			const result = executeOperatorJob(db, job.request.request);
+			context.committed = true;
+			return result;
+		}
+		if (job.request.kind === "database_probe") {
+			if (job.lane !== "read") throw new Error("Database probes require the read lane");
+			return db.prepare("SELECT 1").get();
+		}
+		if (job.request.kind === "classification") {
+			const { executeClassification } = await import("../../memory/classifications/owner");
 			const request = job.request.request;
-			return withBusyRetry(() => executeMemoryHead(db as never, dirname(dirname(ownerDbPath)), request), context);
+			const result =
+				request.op === "execute" || request.op === "rebuild"
+					? withWritePrincipal(undefined, () => executeClassification(db, request))
+					: executeClassification(db, request);
+			context.committed = true;
+			return result;
+		}
+		if (job.request.kind === "memory_head") {
+			const { executeMemoryHead, requireMemoryHeadAgentId } = await import("../../dreaming/head/owner");
+			const request = job.request.request;
+			if (request.action === "inspect") {
+				requireMemoryHeadAgentId(request.agentId);
+				if (Buffer.byteLength(request.content) > 262144) throw new Error("Memory file exceeds inspection budget");
+				const scope = requireReadScope(request.readScope);
+				if (scope.inFlightUserId === "") throw new Error("In-flight reader identity required");
+				const version = db.prepare("PRAGMA data_version").get()?.data_version;
+				if (version !== headDataVersion) {
+					scopedHeads.clear();
+					headClassificationScopes.clear();
+					headDataVersion = version;
+				}
+				const head = db
+					.prepare("SELECT revision,revision_id,content_hash,is_current FROM memory_md_heads WHERE agent_id=?")
+					.get(request.agentId);
+				const epoch = db.prepare("SELECT epoch FROM temp.signet_authority_epoch WHERE id=1").get()?.epoch;
+				const { inFlightUserId, ...readerScope } = scope;
+				let classificationScope = "";
+				if (inFlightUserId !== undefined) {
+					const scopeKey = JSON.stringify([request.agentId, inFlightUserId, epoch]);
+					if (Buffer.byteLength(scopeKey) > 512) return executeMemoryHead(db, dirname(dirname(ownerDbPath)), request);
+					const known = headClassificationScopes.get(scopeKey);
+					if (known !== undefined) classificationScope = known;
+					else {
+						const blocked = db
+							.prepare(
+								`SELECT j.id FROM org_jobs j WHERE ${inFlightClassificationSql("j")} AND json_extract(CASE WHEN json_valid(j.params_json) THEN j.params_json ELSE '{}' END,'$.target.agentId')=? ORDER BY j.id LIMIT 129`,
+							)
+							.all<{ id: string }>(inFlightUserId, inFlightUserId, request.agentId);
+						if (
+							blocked.length > 128 ||
+							blocked.some((row) => typeof row.id !== "string" || Buffer.byteLength(row.id) > 128)
+						)
+							return executeMemoryHead(db, dirname(dirname(ownerDbPath)), request);
+						classificationScope =
+							blocked.length === 0 ? "" : createHash("sha256").update(JSON.stringify(blocked)).digest("hex");
+						if (headClassificationScopes.size >= 2048) headClassificationScopes.clear();
+						headClassificationScopes.set(scopeKey, classificationScope);
+					}
+				}
+				const key = createHash("sha256")
+					.update(JSON.stringify([request.agentId, readerScope, classificationScope]))
+					.digest("hex");
+				const fence = JSON.stringify([head, epoch, createHash("sha256").update(request.content).digest("hex")]);
+				const cached = scopedHeads.get(key, fence);
+				if (cached !== undefined) return cached;
+				const dependencies = new Set<string>();
+				const result = executeMemoryHead(db, dirname(dirname(ownerDbPath)), request, dependencies);
+				if (
+					result.generated === true &&
+					(result.status === "current" || result.status === "stale") &&
+					(typeof result.content === "string" || result.content === null) &&
+					dependencies.size <= 12800 &&
+					[...dependencies].reduce((bytes, value) => bytes + Buffer.byteLength(value), 0) <= 262144 &&
+					Buffer.byteLength(JSON.stringify(scope)) <= 32768 &&
+					scope.projects === null
+				) {
+					scopedHeads.set(key, fence, { generated: true, status: result.status, content: result.content });
+					try {
+						if (scopedHeads.get(key, fence) !== undefined) {
+							db.prepare("INSERT INTO temp.signet_head_scopes(cache_key,agent_id,compartments_json) VALUES(?,?,?)").run(
+								key,
+								request.agentId,
+								scope.compartments === "all" ? null : JSON.stringify(scope.compartments),
+							);
+							db.prepare(
+								"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id) VALUES(?,?,'head',?)",
+							).run(key, request.agentId, request.agentId);
+							for (const reference of dependencies) {
+								const dependency: unknown = JSON.parse(reference);
+								if (
+									!Array.isArray(dependency) ||
+									typeof dependency[0] !== "string" ||
+									typeof dependency[1] !== "string" ||
+									!(dependency[2] === null || typeof dependency[2] === "number")
+								)
+									throw new Error("Invalid scoped head dependency");
+								db.prepare(
+									"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id,compartment_id) VALUES(?,?,?,?,?)",
+								).run(key, request.agentId, dependency[0], dependency[1], dependency[2]);
+							}
+						}
+					} catch (error) {
+						scopedHeads.invalidate(key);
+						throw error;
+					}
+				}
+				return result;
+			}
+			if (request.action === "read") return executeMemoryHead(db, dirname(dirname(ownerDbPath)), request);
+			if (job.lane !== "write") throw new Error("Memory head mutation requires the write lane");
+			return withBusyRetry(() => executeMemoryHead(db, dirname(dirname(ownerDbPath)), request), context);
 		}
 		if (job.request.kind === "transaction") return executeTransaction(job.request.transaction.statements, context);
 		if (job.request.kind === "batch")
-			return executeBatch(job.request.statements, job.request.requireChanges === true, context);
+			return executeBatch(
+				job.request.statements,
+				job.request.requireChanges === true,
+				context,
+				job.request.embeddingProjection,
+			);
 		if (job.request.kind === "source_snapshot_import") return executeSourceSnapshotImport(job.request, context);
 		if (job.request.kind === "vector_repair") return executeVectorRepair(job.request, context);
 		if (job.request.kind === "session_transcript_lifecycle") {
@@ -1159,6 +1689,28 @@ export function runDbOwnerWorker(): void {
 			const input = job.request.input;
 			return withBusyRetry(() => updateTranscriptLifecycleInTx(db, input), context);
 		}
+		if (job.request.kind === "transcript_capture_transition") {
+			const { transitionTranscriptCaptureInTx } = await import("../../transcripts/capture/owner");
+			const input = job.request.input;
+			return withBusyRetry(() => transitionTranscriptCaptureInTx(db, input), context);
+		}
+		if (job.request.kind === "transcript_capture_enqueue") {
+			const { enqueueTranscriptCaptureInTx, discardRejectedHookSnapshotInTx } = await import(
+				"../../transcripts/capture/owner"
+			);
+			const input = job.request.input;
+			const result = withBusyRetry(() => {
+				try {
+					return { ok: true, value: enqueueTranscriptCaptureInTx(db, input) } as const;
+				} catch (error) {
+					if (!discardRejectedHookSnapshotInTx(db, input, error)) throw error;
+					return { ok: false, error } as const;
+				}
+			}, context);
+			if (!result.ok) throw result.error;
+			return result.value;
+		}
+
 		if (job.request.kind === "session_transcript_capture") {
 			const { captureSessionTranscriptOwned } = await import("../../transcripts/store/session-transcripts");
 			const root = bindTranscriptWorkspace(job.request.input.input.basePath);
@@ -1178,6 +1730,20 @@ export function runDbOwnerWorker(): void {
 			);
 		}
 		if (job.request.kind === "transcript_bulk_commit") return executeTranscriptBulkCommit(job.request, context);
+		if (job.request.kind === "filesystem_document_write") {
+			const { writeFilesystemDocumentInTx } = await import("../../embeddings/vectors/projection-owner");
+			const request = job.request;
+			return withBusyRetry(() => writeFilesystemDocumentInTx(db, request.input), context);
+		}
+		if (job.request.kind === "session_finalizer_author") {
+			const { readSessionFinalizerAuthorInTx } = await import("./helpers");
+			return readSessionFinalizerAuthorInTx(db, job.request.agentId, job.request.sessionKey);
+		}
+		if (job.request.kind === "session_checkpoint_write") {
+			const { writeSessionCheckpointInTx } = await import("../../transcripts/store/session-transcripts");
+			const request = job.request;
+			return withBusyRetry(() => writeSessionCheckpointInTx(db, request.input, request.maxPerSession), context);
+		}
 		if (job.request.kind === "session_transcript_write")
 			return await executeSessionTranscriptWrite(job.request, context);
 		if (job.request.kind === "session_compaction_summary")
@@ -1190,12 +1756,58 @@ export function runDbOwnerWorker(): void {
 			return await executeDreamingEpisodicBacklogProbe(job.request);
 		if (job.request.kind === "dreaming_episodic_backlog_exists")
 			return await executeDreamingEpisodicBacklogExists(job.request);
+		if (job.request.kind === "dreaming_read_scope") {
+			const { readDreamingScopeInDb } = await import("../../dreaming/operations/capabilities");
+			return readDreamingScopeInDb(db, job.request.input);
+		}
+		if (job.request.kind === "dreaming_graph_read") {
+			const { readDreamingGraphInDb } = await import("../../dreaming/operations/capabilities");
+			return readDreamingGraphInDb(db, job.request.input);
+		}
 		if (job.request.kind === "dreaming_evidence_search") return await executeDreamingEvidenceSearch(job.request);
+		if (job.request.kind === "dreaming_evidence_prepare") {
+			if (job.lane !== "write") throw new Error("Dreaming evidence preparation requires the write lane");
+			const { prepareDreamingEvidenceInDb } = await import("../../dreaming/operations/capabilities");
+			const input = job.request.input;
+			return withBusyRetry(() => prepareDreamingEvidenceInDb(db, input), context);
+		}
+		if (job.request.kind === "dreaming_imported_source_attention") {
+			if (job.lane !== "write") throw new Error("Imported source attention requires the write lane");
+			const { importedSourceAttentionUpsert } = await import("../../dreaming/evidence/consumption");
+			const input = job.request;
+			return withBusyRetry(() => {
+				importedSourceAttentionUpsert(db, input.agentId, input.sourceId);
+				return { ok: true };
+			}, context);
+		}
 		if (job.request.kind === "dreaming_evidence_source") return await executeDreamingEvidenceSource(job.request);
 		if (job.request.kind === "dreaming_evidence_review") return await executeDreamingEvidenceReview(job.request);
 		if (job.request.kind === "dreaming_pass_finalize") return executeDreamingPassFinalize(job.request, context);
 		if (job.request.kind === "dreaming_review_due") return await executeDreamingReviewDue(job.request);
 		if (job.request.kind === "dreaming_evidence_classify") return await executeDreamingEvidenceClassify(job.request);
+		if (job.request.kind === "dreaming_evidence_manual_requeue") {
+			if (job.lane !== "write") throw new Error("Manual requeue requires the write lane");
+			const input = job.request.input;
+			const { requestDreamingEvidenceRequeueInDb } = await import("../../dreaming/passes/dreaming");
+			const { requestDreamingReviewedEvidenceRequeueInTx } = await import("../../dreaming/evidence/reviews");
+			db.exec("BEGIN IMMEDIATE");
+			try {
+				const changed = input.reviewed
+					? requestDreamingReviewedEvidenceRequeueInTx(
+							db,
+							input.agentId,
+							input.sourceKind,
+							input.sourceId,
+							input.readScope,
+						)
+					: requestDreamingEvidenceRequeueInDb(db, input.agentId, input.sourceKind, input.sourceId, input.readScope);
+				commit(context);
+				return changed;
+			} catch (error) {
+				db.exec("ROLLBACK");
+				throw error;
+			}
+		}
 		if (job.request.kind === "dreaming_evidence_requeue")
 			return await executeDreamingEvidenceRequeue(job.request, context);
 		if (job.request.kind === "embedding_migration_progress") {
@@ -1242,6 +1854,69 @@ export function runDbOwnerWorker(): void {
 				throw error;
 			}
 		}
+		if (job.request.kind === "reflection_generate") {
+			const { txCreateDailyReflections } = await import("../../workers/reflection-owner");
+			const input = job.request.input;
+			return withBusyRetry(() => txCreateDailyReflections(db, input), context);
+		}
+		if (job.request.kind === "diagnostics_schema")
+			return (await import("../../telemetry/diagnostics/diagnostics")).readDatabaseSchemaAsync(db, job.request.scope);
+		if (job.request.kind === "diagnostics_sample")
+			return (await import("../../telemetry/diagnostics/diagnostics")).readTableSampleAsync(
+				db,
+				job.request.table,
+				job.request.limit,
+				job.request.offset,
+				job.request.scope,
+			);
+		if (job.request.kind === "search_telemetry_export_page")
+			return (await import("../../telemetry/diagnostics/diagnostics")).readSearchTelemetryExportPage(
+				job.request.query,
+				job.request.cursor,
+				db,
+			);
+		if (job.request.kind === "search_telemetry_read")
+			return (await import("../../telemetry/diagnostics/diagnostics")).readScopedSearchTelemetry(job.request.query, db);
+		if (job.request.kind === "queue_diagnostics_read")
+			return (await import("../../telemetry/diagnostics/queue")).getQueueDiagnosticsSnapshot(db, {
+				scope: job.request.scope,
+				fresh: true,
+			});
+
+		if (job.request.kind === "dreaming_reviewed_read")
+			return (await import("../../recall/scope/content-read-owner")).readDreamingReviewedEvidenceInOwner(
+				db,
+				job.request.agentId,
+				job.request.scope,
+			);
+		if (job.request.kind === "reflection_list") {
+			const { readReflectionsInOwner } = await import("../../workers/reflection-owner");
+			return readReflectionsInOwner(db, job.request.scope, job.request.input);
+		}
+		if (job.request.kind === "reflection_get") {
+			const { readReflectionInOwner } = await import("../../workers/reflection-owner");
+			return readReflectionInOwner(db, job.request.scope, job.request.id);
+		}
+		if (job.request.kind === "reflection_answer") {
+			const { txAnswerReflection } = await import("../../workers/reflection-owner");
+			const input = job.request.input;
+			return withBusyRetry(() => txAnswerReflection(db, input), context);
+		}
+		if (job.request.kind === "connector_errors") {
+			const { connectorErrorsInOwner } = await import("../../auth/audit-owner");
+			return connectorErrorsInOwner(db, ownerDbPath, job.request.input);
+		}
+		if (job.request.kind === "organization_purge_plan") {
+			const { planOffboardPurgeInTx } = await import("../../auth/organization-purge");
+			return planOffboardPurgeInTx(db, job.request.userId, job.request.scope, job.request.classificationId);
+		}
+		if (job.request.kind === "organization_memory_purge") {
+			const { purgeAuthoredMemoryBatchInTx } = await import("../../auth/organization-purge");
+			const userId = job.request.userId;
+			const author = job.request.author;
+			const options = { scope: job.request.scope, classificationId: job.request.classificationId };
+			return withBusyRetry(() => purgeAuthoredMemoryBatchInTx(db, userId, author, options), context);
+		}
 		if (job.request.kind === "agent_remove") {
 			db.exec("BEGIN IMMEDIATE");
 			try {
@@ -1271,21 +1946,33 @@ export function runDbOwnerWorker(): void {
 			if (!Number.isInteger(job.request.expectedDimensions) || job.request.expectedDimensions <= 0) {
 				throw new RangeError("DB owner vector backfill dimensions must be a positive integer");
 			}
+			if (
+				job.request.afterId !== undefined &&
+				(typeof job.request.afterId !== "string" || job.request.afterId.length > 512)
+			)
+				throw new RangeError("DB owner vector backfill cursor is invalid");
+			if (
+				job.request.budgetMs !== undefined &&
+				(!Number.isInteger(job.request.budgetMs) || job.request.budgetMs < 1 || job.request.budgetMs > 1_000)
+			)
+				throw new RangeError("DB owner vector backfill budget must be 1 to 1000 ms");
 			const { backfillVecEmbeddings } = await import("./accessor");
-			backfillVecEmbeddings(db as never, job.request.expectedDimensions, context.deadlineAt, {
+			const slice = backfillVecEmbeddings(db as never, job.request.expectedDimensions, context.deadlineAt, {
 				maxBatches: job.request.maxBatches,
 				batchSize: job.request.batchSize,
+				afterId: job.request.afterId,
+				budgetMs: job.request.budgetMs,
 				log: writeDiagnostic,
 				warn: writeDiagnostic,
 			});
 			if (context !== undefined) context.committed = true;
-			return { completed: true };
+			return { completed: true, ...slice };
 		}
 		if (job.request.kind === "vacuum_conversion") {
 			const { convertToIncrementalVacuum } = await import("../maintenance/vacuum");
 			const pauseMs = Number.parseInt(process.env.SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS ?? "0", 10);
 			const activeFile = process.env.SIGNET_TEST_DB_OWNER_VACUUM_ACTIVE_FILE;
-			const converted = convertToIncrementalVacuum(db as unknown as import("../maintenance/vacuum").PragmaDb, {
+			const converted = convertToIncrementalVacuum(db as unknown as PragmaDb, {
 				dbPath: ownerDbPath,
 				log: () => {},
 				beforeVacuum: () => {
@@ -1334,15 +2021,69 @@ export function runDbOwnerWorker(): void {
 		send({ type: "result", jobId, outcome: "failed", error: { name, message } });
 	}
 
+	function scheduleFtsRepair(delay = 25): void {
+		if (ftsRepairTimer !== undefined) return;
+		ftsRepairTimer = setTimeout(() => {
+			ftsRepairTimer = undefined;
+			ftsRepairDue = true;
+			runNext();
+		}, delay);
+	}
+	function repairFtsBatch(): void {
+		ftsRepairDue = false;
+		if (writeBlocked) {
+			scheduleFtsRepair(1000);
+			return;
+		}
+		try {
+			let pending = false;
+			for (let offset = 0; offset < FTS_BASES.length; offset++) {
+				const base = FTS_BASES[(ftsRepairCursor + offset) % FTS_BASES.length];
+				if (base === undefined || !hasPendingFtsAdmissionRepair(db, base)) continue;
+				ftsRepairCursor = (ftsRepairCursor + offset + 1) % FTS_BASES.length;
+				db.exec("PRAGMA busy_timeout=0");
+				db.exec("BEGIN IMMEDIATE");
+				try {
+					repairFtsAdmissionStepInTx(db, base, 100, performance.now() + 20);
+					db.exec("COMMIT");
+				} catch (error) {
+					db.exec("ROLLBACK");
+					throw error;
+				}
+				pending = true;
+				break;
+			}
+			ftsRepairBackoff = 25;
+			if (pending) scheduleFtsRepair();
+		} catch {
+			scheduleFtsRepair(ftsRepairBackoff);
+			ftsRepairBackoff = Math.min(1000, ftsRepairBackoff * 2);
+			writeDiagnostic("FTS partition repair deferred; durable progress is retained");
+		} finally {
+			db.exec("PRAGMA busy_timeout=5000");
+		}
+	}
 	function runNext(): void {
 		if (draining) return;
 		draining = true;
 		const next = async (): Promise<void> => {
+			if (ftsRepairDue) repairFtsBatch();
+			const hold = maintenanceHoldMs();
+			if (hold > 0) {
+				draining = false;
+				if (graceTimer === undefined)
+					graceTimer = setTimeout(() => {
+						graceTimer = undefined;
+						runNext();
+					}, hold);
+				return;
+			}
 			const job = nextJob();
 			if (job === undefined) {
 				draining = false;
 				return;
 			}
+			if (job.workloadClass === "maintenance") lastMaintenanceAt = Date.now();
 			activeJobId = job.id;
 			send({ type: "started", jobId: job.id, workloadClass: job.workloadClass });
 			const startedAt = Date.now();
@@ -1353,8 +2094,10 @@ export function runDbOwnerWorker(): void {
 				} else if (Date.now() >= job.deadlineAt) {
 					result(job.id, "timed_out");
 				} else {
-					const value = await execute(job, context);
-					if (cancellationRequested(job.id) && !context.committed) result(job.id, "cancelled");
+					const value = await withWritePrincipal(job.writePrincipal, () => execute(job, context));
+					if (job.lane === "read" && Date.now() >= job.deadlineAt && !context.committed)
+						result(job.id, "timed_out", undefined, { startedAt, finishedAt: Date.now() });
+					else if (cancellationRequested(job.id) && !context.committed) result(job.id, "cancelled");
 					else
 						result(job.id, "completed", value, {
 							startedAt,
@@ -1374,7 +2117,9 @@ export function runDbOwnerWorker(): void {
 					});
 				}
 			} finally {
+				if (job.workloadClass !== "maintenance") lastForegroundAt = Date.now();
 				activeJobId = null;
+				if (job.lane !== "read") scheduleFtsRepair();
 				setImmediate(() => void next());
 			}
 		};
@@ -1435,12 +2180,26 @@ export function runDbOwnerWorker(): void {
 		runNext();
 	}
 
-	let input = "";
+	scheduleFtsRepair();
+	const input = new DbOwnerLineBuffer(undefined, (head, reason) => {
+		const jobId = /^\{"type":"submit","job":\{"id":"([^"\\]+)"/.exec(head)?.[1];
+		const message =
+			reason === "DB_OWNER_FRAME_TOO_LARGE"
+				? "DB owner protocol frame exceeds its byte limit"
+				: "DB owner protocol message was malformed";
+		if (jobId === undefined) writeDiagnostic(`${message}; rejected an unattributed frame`);
+		else failed(jobId, reason, message);
+	});
 	process.stdin.setEncoding("utf8");
 	process.stdin.on("data", (chunk: string) => {
-		input += chunk;
-		const lines = input.split("\n");
-		input = lines.pop() ?? "";
+		let lines: readonly string[];
+		try {
+			lines = input.read(chunk);
+		} catch (error) {
+			send({ type: "fatal", error: serializeError(error) });
+			closeAndExit(1);
+			return;
+		}
 		for (const line of lines) {
 			if (line.length === 0) continue;
 			try {

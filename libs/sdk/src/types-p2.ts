@@ -34,6 +34,8 @@ export interface UserPromptSubmitResponse {
 	readonly engine?: string;
 	readonly sessionKnown?: boolean;
 	readonly warnings?: readonly string[];
+	readonly captured?: "dropped";
+	readonly captureReason?: "backlog_full" | "admission_failed";
 }
 
 export interface SessionEndResponse {

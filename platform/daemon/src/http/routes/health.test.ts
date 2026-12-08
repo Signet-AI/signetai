@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { MAX_READ_CONNECTIONS, closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
-import type { DbOwnerClient, DbOwnerHealth } from "../../db/owner/client";
+import { createDbOwnerClient, type DbOwnerClient, type DbOwnerHealth } from "../../db/owner/client";
 import type { QueueHealth } from "../../telemetry/diagnostics/diagnostics";
 import { EMPTY_QUEUE_COUNTS } from "../../telemetry/diagnostics/queue";
 import { publishDatabaseIntegrityStatus, resetGlobalIntegrityLatch } from "../../db/integrity/integrity";
@@ -17,6 +17,9 @@ import { getEventLoopLiveness, resetDbObservability } from "../../db/observabili
 import { startEventLoopMonitor, stopResourceMonitors } from "../../telemetry/pressure/resource-monitor";
 import { resetPressureState } from "../../telemetry/pressure/system-pressure";
 import { mountHealthRoutes } from "./health";
+import { loadMemoryConfig } from "../../config/memory-config";
+import { setDreamingWorker } from "../../workers";
+import { startDreamingWorker } from "../../dreaming/passes/worker";
 
 let dir = "";
 let savedSignetPath: string | undefined;
@@ -44,6 +47,7 @@ function makeOwnerHealth(generation: number): DbOwnerHealth {
 	return {
 		...lane,
 		initialization: "ready",
+		lastMeasuredAtMs: Date.now(),
 		databaseReady: true,
 		lanes: { read: lane, write: lane, maintenance: lane },
 	};
@@ -64,14 +68,14 @@ function makeQueueHealth(): QueueHealth {
 	};
 }
 
-function makeOwner(getHealth: () => DbOwnerHealth, migrationsOk = true): DbOwnerClient {
+function makeOwner(getHealth: () => DbOwnerHealth, migrationsOk = true, queueHealth = makeQueueHealth): DbOwnerClient {
 	return {
 		health: getHealth,
 		submit: (request: { readonly kind?: string }) => ({
 			job: { enqueuedAt: Date.now() },
 			result: Promise.resolve(
 				request.kind === "health_ready"
-					? { migrationsOk, queueHealth: makeQueueHealth() }
+					? { migrationsOk, queueHealth: queueHealth() }
 					: request.kind === "embedding_migration_progress"
 						? null
 						: { value: 1 },
@@ -108,6 +112,79 @@ afterEach(async () => {
 });
 
 describe("GET /health owner diagnostics", () => {
+	test("reports Dreaming registration independently of database readiness and active passes", async () => {
+		const owner = makeOwner(() => makeOwnerHealth(1));
+		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(dir, "memory", "memories.db"), owner }));
+		const app = makeApp();
+		const health = async () => (await app.request("/health")).json();
+		expect(await health()).toMatchObject({ db: true, workers: { dreaming: { registered: false } } });
+		const worker = startDreamingWorker(getDbAccessor(), loadMemoryConfig(dir).dreaming, dir, "default", {
+			enabled: () => false,
+		});
+		try {
+			setDreamingWorker(worker);
+			expect(worker.running).toBe(false);
+			expect(await health()).toMatchObject({ db: true, workers: { dreaming: { registered: true } } });
+		} finally {
+			worker.stop();
+			setDreamingWorker(null);
+		}
+		expect(await health()).toMatchObject({ db: true, workers: { dreaming: { registered: false } } });
+	});
+
+	for (const measuredAt of [null, 1]) {
+		test(`reports stale owner liveness without probing: ${measuredAt}`, async () => {
+			const owner = makeOwner(() => ({ ...makeOwnerHealth(1), lastMeasuredAtMs: measuredAt }));
+			registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(dir, "memory", "memories.db"), owner }));
+			const response = await makeApp().request("http://localhost/health");
+			const body: unknown = await response.json();
+			expect(body).toMatchObject({
+				status: "degraded",
+				db: false,
+				dbOwnerLiveness: {
+					checkedAtMs: measuredAt,
+					stale: true,
+					ageMs: measuredAt === null ? null : expect.any(Number),
+				},
+			});
+		});
+	}
+
+	test("health answers without waiting for active maintenance", async () => {
+		const owner = createDbOwnerClient({ dbPath: join(dir, "memory", "memories.db") });
+		await owner.start();
+		await owner.initialize(dir);
+		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(dir, "memory", "memories.db"), owner }));
+		expect(
+			await owner.submit({ kind: "database_probe" }, { operation: "health.probe-test", lane: "read", deadlineMs: 1000 })
+				.result,
+		).toEqual({ "1": 1 });
+		let activeFinished = false;
+		const active = owner.submit(
+			{ kind: "sleep", durationMs: 100 },
+			{ operation: "maintenance.active-health-test", lane: "maintenance", deadlineMs: 1000 },
+		);
+		void active.result.then(() => {
+			activeFinished = true;
+		});
+		while (owner.health().activeJobId !== active.job.id) await Bun.sleep(1);
+		let maintenanceFinished = false;
+		const queued = owner
+			.submit(
+				{ kind: "sleep", durationMs: 300 },
+				{ operation: "maintenance.queued-health-test", lane: "maintenance", deadlineMs: 1000 },
+			)
+			.result.then(() => {
+				maintenanceFinished = true;
+			});
+		const response = await makeApp().request("http://localhost/health");
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({ db: true });
+		expect(maintenanceFinished).toBe(false);
+		expect(activeFinished).toBe(false);
+		await Promise.all([active.result, queued]);
+	});
+
 	test("reports a missing configured workspace as degraded", async () => {
 		const missingPath = join(dir, "moved-workspace");
 		process.env.SIGNET_PATH = missingPath;
@@ -348,6 +425,52 @@ describe("GET /health/live", () => {
 });
 
 describe("GET /health/ready", () => {
+	test("organization readiness does not expose hidden queue counts, ids, errors, or threshold changes", async () => {
+		const { readOrganization } = await import("../../auth/organization-store");
+		const organization = await readOrganization();
+		let hidden = false;
+		const owner = makeOwner(
+			() => makeOwnerHealth(1),
+			true,
+			() =>
+				hidden
+					? {
+							...makeQueueHealth(),
+							depth: 100_000,
+							deadRate: 1,
+							oldestAgeSec: 100_000,
+							memory: { ...EMPTY_QUEUE_COUNTS, dead: 100_000, lastError: "hidden queue error" },
+							oldestDeadMemoryJob: {
+								id: "hidden-job",
+								harness: "test",
+								sessionKey: "hidden-session",
+								createdAt: "2000",
+								attempts: 5,
+								error: "hidden queue error",
+							},
+						}
+					: makeQueueHealth(),
+		);
+		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(dir, "memory", "memories.db"), owner }));
+		const app = new Hono();
+		app.use("*", async (c, next) => {
+			c.set("organization", organization);
+			await next();
+		});
+		mountHealthRoutes(app);
+		const before = await app.request("/health/ready");
+		expect(before.status).toBe(200);
+		const beforeBody = await before.json();
+		hidden = true;
+		const after = await app.request("/health/ready");
+		expect(after.status).toBe(200);
+		const afterBody = await after.json();
+		expect(afterBody.checks.queue).toEqual(beforeBody.checks.queue);
+		expect(afterBody.reasons).toEqual(beforeBody.reasons);
+		expect(JSON.stringify(afterBody)).not.toContain("hidden");
+		expect(afterBody.checks.embedding).not.toHaveProperty("migration");
+	});
+
 	test("returns 200 ready when the db is migrated and healthy", async () => {
 		const owner = makeOwner(() => makeOwnerHealth(1));
 		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(dir, "memory", "memories.db"), owner }));

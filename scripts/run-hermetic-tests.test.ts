@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildHermeticEnvironment } from "./run-hermetic-tests";
+import { buildHermeticEnvironment, unsupportedBun } from "./run-hermetic-tests";
 
 test("the hermetic environment moves home but keeps the Rust toolchain installation", () => {
 	const root = mkdtempSync(join(tmpdir(), "signet-hermetic-env-"));
@@ -28,4 +28,13 @@ test("the hermetic environment moves home but keeps the Rust toolchain installat
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
+});
+
+test("the hermetic runner refuses a Bun older than the packageManager pin", () => {
+	const older = unsupportedBun("1.3.8", "/home/someone/node_modules/.bin/bun", "bun@1.4.2");
+	expect(older).toContain("Bun 1.4.2");
+	expect(older).toContain("/home/someone/node_modules/.bin/bun is Bun 1.3.8");
+	expect(unsupportedBun("1.4.2", "/usr/bin/bun", "bun@1.4.2")).toBeNull();
+	expect(unsupportedBun("1.5.0", "/usr/bin/bun", "bun@1.4.2")).toBeNull();
+	expect(unsupportedBun("1.4.2", "/usr/bin/bun", "npm@10.0.0")).toContain("packageManager");
 });

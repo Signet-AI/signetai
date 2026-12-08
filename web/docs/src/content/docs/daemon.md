@@ -43,7 +43,7 @@ signet daemon restart
 signet daemon status --json
 ```
 
-A deployment manager can override the bind address explicitly:
+A deployment manager running `auth.mode: team` can override the bind address explicitly. In `local` and `hybrid` modes a non-loopback bind is refused and the daemon stays on `127.0.0.1`:
 
 ```bash
 SIGNET_BIND=0.0.0.0 signet daemon start

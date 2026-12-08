@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
 import * as nodeCrypto from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createApiKey, listApiKeys, revokeApiKey, verifyApiKey } from "./api-keys";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
 import * as ownerRuntime from "../db/owner/runtime";
 import { dbOwnerBatch, dbOwnerQuery, ownerStatement } from "../db/owner/runtime";
+import { createApiKey, listApiKeys, revokeApiKey, verifyApiKey } from "./api-keys";
 import { checkPermission } from "./policy";
+import { flushAuthObservations } from "./observations";
+import * as observations from "./observations";
 
 let tempDir = "";
 
@@ -17,6 +19,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	await ownerRuntime.closeDbOwner();
 	await closeDbAccessor();
 	rmSync(tempDir, { recursive: true, force: true });
 });
@@ -51,6 +54,18 @@ function duringScrypt(change: () => Promise<void> | void): { readonly mockRestor
 }
 
 describe("api keys", () => {
+	test("member keys retain explicit permission limits", async () => {
+		const created = createApiKey(getDbAccessor(), {
+			name: "member automation",
+			role: "member",
+			scope: { agent: "alice" },
+			permissions: ["recall"],
+		});
+		const verified = await verifyApiKey(created.key);
+		expect(verified.claims).toMatchObject({ role: "member", scope: { agent: "alice" }, permissions: ["recall"] });
+		expect(checkPermission(verified.claims, "remember", "team").allowed).toBe(false);
+		expect(checkPermission(verified.claims, "audit", "team").allowed).toBe(false);
+	});
 	test("creates a connector key, stores only metadata, and verifies the raw secret", async () => {
 		const created = createApiKey(getDbAccessor(), { name: "work laptop pi", connector: "pi", agentId: "agent-pi" });
 		expect(created.key.startsWith("sig_sk_")).toBe(true);
@@ -124,10 +139,50 @@ describe("api keys", () => {
 		expect(await verifyApiKey(created.key)).toMatchObject({ authenticated: false, error: "api key expired" });
 	});
 
+	test("last-use observations coalesce and reject oversized owner turns", async () => {
+		const created = createApiKey(getDbAccessor(), { name: "observed key" });
+		const client = await ownerRuntime.getDbOwner();
+		const at = Date.now() - 5000;
+		for (let i = 0; i < 80; i++)
+			await observations.recordAuthObservation("api_key", created.id, new Date(at + i).toISOString());
+		expect(await lastUsedAt(created.id)).toBeNull();
+		await flushAuthObservations();
+		expect(await lastUsedAt(created.id)).toBe(new Date(at + 79).toISOString());
+		await expect(
+			client.submit(
+				{
+					kind: "auth_observations",
+					observations: Array.from({ length: 129 }, () => ({
+						kind: "api_key" as const,
+						id: created.id,
+						at: new Date().toISOString(),
+					})),
+				},
+				{ lane: "maintenance", operation: "auth.observations.test", deadlineMs: 5000 },
+			).result,
+		).rejects.toThrow("Invalid authentication observation batch");
+		expect(await lastUsedAt(created.id)).toBe(new Date(at + 79).toISOString());
+	});
+	test("drains every queued last-use batch before owner shutdown", async () => {
+		const created = createApiKey(getDbAccessor(), { name: "shutdown observation" });
+		const at = new Date(Date.now() - 5000).toISOString();
+		for (let i = 0; i < 128; i++) await observations.recordAuthObservation("api_key", crypto.randomUUID(), at);
+		await observations.recordAuthObservation("api_key", created.id, at);
+		expect(await lastUsedAt(created.id)).toBeNull();
+		await observations.stopAuthObservations();
+		await expect(observations.recordAuthObservation("api_key", created.id, at)).rejects.toThrow("closing");
+		await closeDbAccessor();
+		initDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
+		expect(await lastUsedAt(created.id)).toBe(at);
+		expect((await verifyApiKey(created.key)).authenticated).toBe(true);
+	});
+
 	test("records last use at most once a minute per key", async () => {
 		const created = createApiKey(getDbAccessor(), { name: "container claude", connector: "claude-code" });
 
 		expect((await verifyApiKey(created.key)).authenticated).toBe(true);
+		expect(await lastUsedAt(created.id)).toBeNull();
+		await flushAuthObservations();
 		const first = await lastUsedAt(created.id);
 		expect(first).toEqual(expect.any(String));
 
@@ -138,6 +193,8 @@ describe("api keys", () => {
 		const stale = new Date(Date.now() - 61_000).toISOString();
 		await setKeyColumn(created.id, "last_used_at", stale);
 		expect((await verifyApiKey(created.key)).authenticated).toBe(true);
+		expect(await lastUsedAt(created.id)).toBe(stale);
+		await flushAuthObservations();
 		const refreshed = await lastUsedAt(created.id);
 		expect(refreshed).not.toBe(stale);
 		expect(Date.parse(refreshed ?? "")).toBeGreaterThan(Date.parse(stale));
@@ -158,6 +215,7 @@ describe("api keys", () => {
 		} finally {
 			staleRead.mockRestore();
 		}
+		await flushAuthObservations();
 		expect(await lastUsedAt(created.id)).toBe(recent);
 	});
 
@@ -175,11 +233,13 @@ describe("api keys", () => {
 
 	test("a key revoked while its last use is recorded does not authenticate", async () => {
 		const created = createApiKey(getDbAccessor(), { name: "container claude", connector: "claude-code" });
-		const batch = dbOwnerBatch;
-		const write = spyOn(ownerRuntime, "dbOwnerBatch").mockImplementationOnce((async (statements, options) => {
-			revokeApiKey(getDbAccessor(), created.prefix);
-			return batch(statements, options);
-		}) as typeof dbOwnerBatch);
+		const record = observations.recordAuthObservation;
+		const write = spyOn(observations, "recordAuthObservation").mockImplementationOnce(
+			async (kind: Parameters<typeof observations.recordAuthObservation>[0], id: string, at: string) => {
+				revokeApiKey(getDbAccessor(), created.prefix);
+				return record(kind, id, at);
+			},
+		);
 		try {
 			expect(await verifyApiKey(created.key)).toMatchObject({ authenticated: false, error: "api key revoked" });
 			expect(write).toHaveBeenCalledTimes(1);
@@ -190,12 +250,14 @@ describe("api keys", () => {
 
 	test("a key that expires while its last use is recorded does not authenticate", async () => {
 		const created = createApiKey(getDbAccessor(), { name: "container claude", connector: "claude-code" });
-		const batch = dbOwnerBatch;
-		const write = spyOn(ownerRuntime, "dbOwnerBatch").mockImplementationOnce((async (statements, options) => {
-			await setKeyColumn(created.id, "expires_at", new Date(Date.now() + 20).toISOString());
-			await Bun.sleep(40);
-			return batch(statements, options);
-		}) as typeof dbOwnerBatch);
+		const record = observations.recordAuthObservation;
+		const write = spyOn(observations, "recordAuthObservation").mockImplementationOnce(
+			async (kind: Parameters<typeof observations.recordAuthObservation>[0], id: string, at: string) => {
+				await setKeyColumn(created.id, "expires_at", new Date(Date.now() + 20).toISOString());
+				await Bun.sleep(40);
+				return record(kind, id, at);
+			},
+		);
 		try {
 			expect(await verifyApiKey(created.key)).toMatchObject({ authenticated: false, error: "api key expired" });
 		} finally {

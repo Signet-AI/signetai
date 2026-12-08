@@ -15,6 +15,7 @@ import {
 import { createRequire } from "node:module";
 import { arch, platform } from "node:os";
 import { dirname, join } from "node:path";
+import { nativeWorkerBootstrap } from "./lib/native-worker-bootstrap";
 import {
 	type ShippedPackage,
 	packagesFromMetafile,
@@ -156,6 +157,9 @@ const workerEntries = [
 	["native-memory-source-worker", "platform/daemon/src/sources/providers/native-memory/native-memory-source-worker.ts"],
 	["harness-install-worker", "platform/daemon/src/harness/install/harness-install-worker.ts"],
 	["harness-health-worker", "platform/daemon/src/harness/health/harness-health-worker.ts"],
+	["projection-worker", "platform/daemon/src/embeddings/vectors/projection-worker.ts"],
+	["export-worker", "platform/daemon/src/embeddings/vectors/export-worker.ts"],
+	["content-compute-worker", "platform/daemon/src/transcripts/content/content-compute-worker.ts"],
 	["embedding-worker", "platform/daemon/src/inference/embeddings/embedding-worker.ts"],
 	["dreaming-token-worker", "platform/daemon/src/inference/providers/dreaming-token-worker.ts"],
 	["pi-agent-worker", "platform/daemon/src/inference/providers/pi-agent-worker.ts"],
@@ -223,7 +227,19 @@ function sqliteVecAsset(): { readonly name: string; readonly contentBase64: stri
 
 for (const [name, entry] of workerEntries) {
 	const output = join(workerDir, `${name}.mjs`);
-	runBunBuild(["--target=bun", "--format=esm", "--outfile", output, ...nativeWorkerExternalArgs, entry]);
+	let input: string = entry;
+	if (name === "db-owner-worker") {
+		input = join(buildDir, "db-owner-native.ts");
+		writeFileSync(
+			input,
+			nativeWorkerBootstrap(
+				join(root, entry),
+				join(root, "platform/daemon/src/runtime/update/native-runtime-assets.ts"),
+				nativeAddonAssets.filter((asset) => asset.name === "signet-native"),
+			),
+		);
+	}
+	runBunBuild(["--target=bun", "--format=esm", "--outfile", output, ...nativeWorkerExternalArgs, input]);
 	assertNoUnbundledRelativeRequires(output, name);
 }
 

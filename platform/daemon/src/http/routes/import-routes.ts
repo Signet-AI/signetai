@@ -1,14 +1,19 @@
+import { createHash } from "node:crypto";
+import { IdentityError } from "../../auth/organization-store";
+import { importActor } from "../../memory/classifications/classifications";
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
-import type { Context } from "hono";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
+import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { requirePermission } from "../../auth";
 import { getPeerAddress } from "../../auth/middleware";
 import { type DocumentImportStatus, importDocument } from "../../sources/imports/document-import-service";
-import { IMPORT_MAX_BATCH_BYTES, IMPORT_MAX_FILES, IMPORT_MAX_FILE_BYTES } from "../../sources/imports/normalizer";
-import { ImportAdmissionConflictError, type DurableImportAdmission } from "../../sources/imports/inbox";
+import { type DurableImportAdmission, ImportAdmissionConflictError } from "../../sources/imports/inbox";
+import { IMPORT_MAX_BATCH_BYTES, IMPORT_MAX_FILE_BYTES, IMPORT_MAX_FILES } from "../../sources/imports/normalizer";
+import { requireLocalHost } from "../server/host-route-guard";
 import { isWorkspacePrivatePath } from "../../workspace/private-paths";
 import { AGENTS_DIR, authConfig, getCurrentAgentsDir } from "./state.js";
+import { resolveScopedAgentId } from "./utils";
 
 const MAX_MULTIPART_OVERHEAD = 1 * 1024 * 1024;
 const MAX_MULTIPART_BYTES = IMPORT_MAX_BATCH_BYTES + MAX_MULTIPART_OVERHEAD;
@@ -22,6 +27,10 @@ export interface ImportRouteDeps {
 export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 	app.use("/api/sources/import", async (c, next) => requirePermission("documents", authConfig)(c, next));
 	app.post("/api/sources/import", async (c) => {
+		const resolved = resolveScopedAgentId(c, undefined, resolveDaemonAgentId());
+		if (resolved.error) return c.json({ error: resolved.error }, 403);
+		const author = c.get("author");
+		if (!author) return c.json({ error: "author_required" }, 403);
 		const contentLength = Number.parseInt(c.req.header("content-length") ?? "", 10);
 		if (Number.isFinite(contentLength) && contentLength > IMPORT_MAX_BATCH_BYTES + MAX_MULTIPART_OVERHEAD) {
 			return c.json({ error: `Import batch exceeds the ${IMPORT_MAX_BATCH_BYTES} byte limit` }, 413);
@@ -40,6 +49,8 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 			.getAll("paths")
 			.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
 		if (pathEntries.length > 0) {
+			const hostDenied = requireLocalHost(c);
+			if (hostDenied) return hostDenied;
 			const denied = await requirePermission("admin", authConfig)(c, () => Promise.resolve());
 			if (denied) return denied;
 			if (!isLoopbackRequest(c))
@@ -64,6 +75,14 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 		if (uploadedEntries.length + pathEntries.length > IMPORT_MAX_FILES)
 			return c.json({ error: `Import accepts at most ${IMPORT_MAX_FILES} files` }, 413);
 
+		const classificationValue = form.get("classificationId");
+		if (
+			classificationValue !== null &&
+			(typeof classificationValue !== "string" || !classificationValue || classificationValue.length > 200)
+		)
+			return c.json({ error: "invalid classificationId" }, 400);
+		const classificationId = classificationValue ?? undefined;
+		const actor = importActor(c.get("principal"));
 		const duplicateModeValue = form.get("duplicateMode");
 		const duplicateMode =
 			duplicateModeValue === "replace" || duplicateModeValue === "reimport" ? duplicateModeValue : "skip";
@@ -117,18 +136,39 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 			const fileBytes = new Uint8Array(await file.arrayBuffer());
 			let admission: Awaited<ReturnType<DurableImportAdmission["admit"]>> | undefined;
 			try {
-				admission = await deps.durableImportAdmission.admit({
-					fileName: file.name,
-					bytes: fileBytes,
-					contentType: file.type,
-					idempotencyKey: requestIdempotencyKey ? `${requestIdempotencyKey}:${file.name}` : undefined,
-				});
-				if (admission.status === "imported" || admission.status === "duplicate") {
-					statuses.push({ fileName: file.name, status: admission.status, sourceId: admission.sourceId ?? "" });
-					continue;
-				}
-				await deps.durableImportAdmission.begin(admission.key);
 				const result = await importDocument({
+					classificationId,
+					actor,
+					admitOriginal: async () => {
+						const scopedKey =
+							actor && !actor.local
+								? createHash("sha256")
+										.update(
+											JSON.stringify([
+												resolved.agentId,
+												author.userId,
+												classificationId ?? null,
+												duplicateMode,
+												requestIdempotencyKey ?? null,
+												file.name,
+											]),
+										)
+										.update(requestIdempotencyKey ? "" : fileBytes)
+										.digest("hex")
+								: requestIdempotencyKey
+									? `${requestIdempotencyKey}:${file.name}`
+									: undefined;
+						admission = await deps.durableImportAdmission.admit({
+							fileName: file.name,
+							bytes: fileBytes,
+							contentType: file.type,
+							idempotencyKey: scopedKey,
+						});
+						if (admission.status !== "imported" && admission.status !== "duplicate")
+							await deps.durableImportAdmission.begin(admission.key);
+					},
+					agentId: resolved.agentId,
+					author,
 					fileName: file.name,
 					bytes: fileBytes,
 					contentType: file.type,
@@ -136,16 +176,18 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 					maxPersistedBytes: IMPORT_MAX_BATCH_BYTES - normalizedBatchBytes,
 				});
 				normalizedBatchBytes += result.persistedBytes;
-				await deps.durableImportAdmission.complete({
-					key: admission.key,
-					status: result.status.status,
-					...(result.status.status === "failed"
-						? { error: result.status.error }
-						: { sourceId: result.status.sourceId }),
-				});
+				if (admission && admission.status !== "imported" && admission.status !== "duplicate")
+					await deps.durableImportAdmission.complete({
+						key: admission.key,
+						status: result.status.status,
+						...(result.status.status === "failed"
+							? { error: result.status.error }
+							: { sourceId: result.status.sourceId }),
+					});
 				statuses.push(result.status);
 				if (result.status.status === "imported") imported++;
 			} catch (error) {
+				if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
 				if (error instanceof ImportAdmissionConflictError)
 					return c.json({ error: "Import admission key conflicts with different content" }, 409);
 				const message = error instanceof Error ? error.message : "durable import failed";

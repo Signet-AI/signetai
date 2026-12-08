@@ -1,57 +1,73 @@
+import { readScopeSql } from "../../recall/scope/read-scope";
+import { purgeHookUploadSessionBatchInTx } from "../capture/owner";
 import { createHash } from "node:crypto";
-import { attempt } from "@signet/core";
-import { normalizeSessionTranscript } from "./normalization";
-import { upsertThreadHead } from "../../memory/thread-heads";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { compartmentForWrite } from "@signet/core";
 import { dirname, join } from "node:path";
-import { resolveWorkspaceLayout } from "@signet/core";
-import { extractAnchorTerms } from "../../recall/text/anchor-terms";
+import { attempt, resolveWorkspaceLayout, redactCredentials } from "@signet/core";
+import {
+	evidenceCompartmentInTx,
+	recordEvidenceCitationsInTx,
+	readSessionFinalizerAuthorInTx,
+	type CitationEvidence,
+} from "../../db/owner/helpers";
+import type { WriteCheckpointParams } from "../../sessions/checkpoints";
+import { auditAuthoredWriteInTx, requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
 import {
 	type DbAccessor,
-	type ReadDb,
-	type WriteDb,
 	getDbAccessor,
 	prepareTypedStatement,
+	type ReadDb,
+	type WriteDb,
 } from "../../db/owner/accessor";
-import { redactSessionTranscriptUploadBatchInTx } from "../import/commit";
-import { writeTranscriptAudit } from "./audit";
-import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
-import { txForgetMemory } from "../../memory/transactions";
 import {
-	markDerivedMemoriesStaleForSourceInTx,
+	dbOwnerSessionFinalizerAuthor,
+	dbOwnerCommitCompactionSummary,
+	dbOwnerWriteSessionTranscript,
+	getDbOwnerForAccessor,
+} from "../../db/owner/runtime";
+import { cancellableOwner, ownerReadAll, ownerReadOne } from "../../db/owner/sql";
+import {
 	linkDerivedMemorySourcesInTx,
+	markDerivedMemoriesStaleForSourceInTx,
 } from "../../memory/derived-memory-provenance";
+import { logger } from "../../runtime/logging/logger";
+import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
+import { normalizeSessionKey } from "../../sessions/end-state";
 import { redactTranscriptFileBatch, removeTranscriptDeletionTemp, type TranscriptFileCheckpoint } from "./files";
-import { purgeMemoryEmbeddingsInTx, purgeMemoryInTx } from "../../sources/lifecycle/purge-tx";
-import { captureTranscriptOwned } from "./lifecycle";
 import type {
+	TranscriptBypass,
 	TranscriptCaptureInput,
 	TranscriptDeleteInput,
 	TranscriptDeleteResult,
 	TranscriptLifecycleInput,
 	TranscriptLifecycleResult,
-	TranscriptBypass,
 } from "./lifecycle";
+import { captureTranscriptOwned, type TranscriptCaptureAdmission } from "./lifecycle";
 import {
-	dbOwnerWriteSessionTranscript,
-	dbOwnerCommitCompactionSummary,
-	getDbOwnerForAccessor,
-} from "../../db/owner/runtime";
-import { logger } from "../../runtime/logging/logger";
-import { normalizeSessionKey } from "../../sessions/end-state";
-import { sanitizeFtsQuery } from "../../recall/search/memory-search";
+	derivedPurgeOutcome,
+	purgeColdEvidenceInTx,
+	purgeMemoryEmbeddingsInTx,
+	purgeMemoryInTx,
+} from "../../sources/lifecycle/purge-tx";
+import { upsertThreadHead } from "../../memory/thread-heads";
+import { txForgetMemory } from "../../memory/transactions";
+import { writeTranscriptAudit } from "./audit";
+import { redactSessionTranscriptUploadBatchInTx } from "../import/commit";
 import {
-	type TranscriptIdentity,
-	type TranscriptSessionKeyClassification,
 	canonicalTranscriptPath,
-	transcriptPrefix,
 	digestTranscriptTurns,
 	legacyTranscriptTurns,
 	readCanonicalTranscriptSessionKeys,
 	sanitizeHarnessPath,
 	sessionSeqCacheKey,
+	type TranscriptIdentity,
+	type TranscriptSessionKeyClassification,
+	transcriptPrefix,
 	transcriptTextToTurns,
 } from "./jsonl";
+import { normalizeSessionTranscript } from "./normalization";
+import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
 
 interface EvidenceTurn {
 	readonly role: string;
@@ -77,22 +93,30 @@ function evidenceTurns(harness: string, transcript: string, raw?: string): reado
 	return (records.length > 0 ? records : transcriptTextToTurns(transcript)).filter((turn) => turn.content.length > 0);
 }
 
+function transcriptFilterWatermark(
+	db: ReadDb,
+	input: { readonly agentId: string; readonly sessionKey: string | null; readonly sessionId?: string | null },
+): { readonly watermark: string } | undefined {
+	const key = input.sessionKey ?? input.sessionId;
+	if (
+		!key ||
+		!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_transcript_deletions'").get()
+	)
+		return undefined;
+	return prepareTypedStatement<{ watermark: string }>(
+		db,
+		"SELECT watermark FROM session_transcript_deletions WHERE agent_id = ? AND session_key = ?",
+	).get(input.agentId, normalizeSessionKey(key));
+}
+
 export function filterTranscriptMessagesInDb<T extends EvidenceTurn>(
 	db: ReadDb,
 	input: { readonly agentId: string; readonly sessionKey: string | null; readonly sessionId?: string | null },
 	turns: readonly T[],
 ): readonly T[] {
 	const key = input.sessionKey ?? input.sessionId;
-	if (
-		!key ||
-		!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_transcript_deletions'").get()
-	)
-		return turns;
-	const row = prepareTypedStatement<{ watermark: string }>(
-		db,
-		"SELECT watermark FROM session_transcript_deletions WHERE agent_id = ? AND session_key = ?",
-	).get(input.agentId, normalizeSessionKey(key));
-	if (!row) return turns;
+	const row = transcriptFilterWatermark(db, input);
+	if (!key || !row) return turns;
 	const prefixes = prepareTypedStatement<{ generation: number; origin: string; record_count: number }>(
 		db,
 		"SELECT generation,origin,record_count FROM session_transcript_deleted_prefixes WHERE agent_id = ? AND session_key = ? ORDER BY generation,origin",
@@ -126,6 +150,7 @@ export function filterTranscriptRecordsInDb(
 		readonly rawTranscript?: string;
 	},
 ): string {
+	if (!transcriptFilterWatermark(db, input)) return input.transcript;
 	const turns = evidenceTurns(input.harness, input.transcript, input.rawTranscript);
 	const kept = filterTranscriptMessagesInDb(db, input, turns);
 	if (kept === turns || (kept.length === turns.length && !input.rawTranscript)) return input.transcript;
@@ -143,17 +168,68 @@ export async function commitCompactionSummary(accessor: DbAccessor, input: Compa
 }
 
 export interface CompactionSummaryInput {
+	readonly author: WriteAuthor;
 	readonly agentId: string;
 	readonly sessionKey: string | null;
 	readonly harness: string;
-	readonly project: string | null;
+	readonly project: WriteProject;
 	readonly summary: string;
 	readonly summaryId: string;
 	readonly now: string;
 	readonly capturedAt?: string;
 }
 
-export function commitCompactionSummaryInTx(db: WriteDb, input: CompactionSummaryInput): boolean {
+export interface CompactionSummaryOwnerInput extends Omit<CompactionSummaryInput, "project"> {
+	readonly project: WriteProjectMessage;
+}
+
+export async function sessionFinalizerAuthor(
+	accessor: DbAccessor,
+	agentId: string,
+	sessionKey: string,
+): Promise<WriteAuthor> {
+	return await dbOwnerSessionFinalizerAuthor(accessor, agentId, sessionKey);
+}
+
+export function writeSessionCheckpointInTx(db: WriteDb, params: WriteCheckpointParams, maxPerSession: number): void {
+	const admittedAuthor = requireWriteAuthor(params.author);
+	const author =
+		params.trigger === "ttl_expired" && admittedAuthor.credential === "system"
+			? readSessionFinalizerAuthorInTx(db, params.agentId, params.sessionKey)
+			: admittedAuthor;
+	const compartment = compartmentForWrite(db, { agentId: params.agentId, sessionKey: params.sessionKey });
+	const now = new Date().toISOString();
+	const json = (values: readonly string[] | undefined) => (values?.length ? JSON.stringify(values) : null);
+	db.prepare(`INSERT INTO session_checkpoints
+		(id,session_key,harness,project,project_normalized,trigger,digest,prompt_count,memory_queries,recent_remembers,focal_entity_ids,focal_entity_names,active_aspect_ids,surfaced_constraint_count,traversal_memory_count,created_at,agent_id,compartment_id,author_user_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+		crypto.randomUUID(),
+		params.sessionKey,
+		params.harness,
+		params.project ?? null,
+		params.projectNormalized ?? null,
+		params.trigger,
+		redactCredentials(params.digest),
+		params.promptCount,
+		json(params.memoryQueries),
+		json(params.recentRemembers.map((text) => redactCredentials(text))),
+		json(params.focalEntityIds),
+		json(params.focalEntityNames),
+		json(params.activeAspectIds),
+		params.surfacedConstraintCount ?? null,
+		params.traversalMemoryCount ?? null,
+		now,
+		params.agentId,
+		compartment,
+		author.userId,
+	);
+	db.prepare(`DELETE FROM session_checkpoints WHERE id IN (
+		SELECT id FROM session_checkpoints WHERE session_key=? AND agent_id=? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?
+	)`).run(params.sessionKey, params.agentId, maxPerSession);
+}
+
+export function commitCompactionSummaryInTx(db: WriteDb, input: CompactionSummaryOwnerInput): boolean {
+	const project = WriteProject.fromOwnerMessage(input.project).value;
 	if (
 		!admitSessionTranscriptInDb(db, {
 			agentId: input.agentId,
@@ -162,13 +238,27 @@ export function commitCompactionSummaryInTx(db: WriteDb, input: CompactionSummar
 		})
 	)
 		return false;
+	const evidence: CitationEvidence[] =
+		input.sessionKey &&
+		prepareTypedStatement<{ session_key: string }>(
+			db,
+			"SELECT session_key FROM session_transcripts WHERE agent_id=? AND session_key=?",
+		).get(input.agentId, input.sessionKey)
+			? [{ kind: "transcript", id: input.sessionKey }]
+			: [];
+	const compartmentId = compartmentForWrite(db, {
+		agentId: input.agentId,
+		sessionKey: input.sessionKey,
+		memoryId: input.summaryId,
+		parentCompartment: evidenceCompartmentInTx(db, input.agentId, evidence),
+	});
 	db.prepare(
 		`INSERT INTO memories (
 			id, content, type, importance, source_id, source_type,
 			who, tags, project, agent_id, created_at, updated_at, updated_by,
-			memory_kind
+			memory_kind, compartment_id, author_user_id
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	).run(
 		input.summaryId,
 		input.summary,
@@ -178,28 +268,31 @@ export function commitCompactionSummaryInTx(db: WriteDb, input: CompactionSummar
 		input.harness,
 		"system",
 		`session,summary,${input.harness}`,
-		input.project,
+		project,
 		input.agentId,
 		input.now,
 		input.now,
 		"system",
 		null,
+		compartmentId,
+		input.author.userId,
 	);
 
+	auditAuthoredWriteInTx(db, input.author, "summary.created", "memory", input.summaryId, input.agentId);
 	const table = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_summaries'`).get();
 	if (!table) return true;
 	const nodeId = input.sessionKey
 		? `${JSON.stringify([input.agentId, input.sessionKey])}:compaction:${Date.parse(input.now)}`
 		: crypto.randomUUID();
 	db.prepare(
-		`INSERT OR REPLACE INTO session_summaries (
+		`INSERT INTO session_summaries (
 			id, project, depth, kind, content, token_count,
 			earliest_at, latest_at, session_key, harness,
-			agent_id, source_type, source_ref, meta_json, created_at
-		) VALUES (?, ?, 0, 'session', ?, ?, ?, ?, ?, ?, ?, 'compaction', ?, ?, ?)`,
+			agent_id, source_type, source_ref, meta_json, created_at, compartment_id, author_user_id
+		) VALUES (?, ?, 0, 'session', ?, ?, ?, ?, ?, ?, ?, 'compaction', ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,token_count=excluded.token_count,latest_at=excluded.latest_at,compartment_id=excluded.compartment_id,author_user_id=excluded.author_user_id`,
 	).run(
 		nodeId,
-		input.project,
+		project,
 		input.summary,
 		Math.ceil(input.summary.length / 4),
 		input.now,
@@ -210,28 +303,27 @@ export function commitCompactionSummaryInTx(db: WriteDb, input: CompactionSummar
 		input.sessionKey,
 		JSON.stringify({ source: "compaction-complete" }),
 		input.now,
+		compartmentId,
+		input.author.userId,
 	);
+	recordEvidenceCitationsInTx(db, {
+		agentId: input.agentId,
+		derivedKind: "memory",
+		derivedId: input.summaryId,
+		evidence: [...evidence, { kind: "summary", id: nodeId }],
+	});
 	upsertThreadHead(db, {
 		agentId: input.agentId,
 		nodeId,
 		content: input.summary,
 		latestAt: input.now,
-		project: input.project,
+		project,
 		sessionKey: input.sessionKey,
 		sourceType: "compaction",
 		sourceRef: input.sessionKey,
 		harness: input.harness,
 	});
 	return true;
-}
-
-interface TranscriptRow {
-	readonly session_key: string;
-	readonly project: string | null;
-	readonly seen_at: string;
-	readonly excerpt?: string | null;
-	readonly content?: string;
-	readonly rank?: number | null;
 }
 
 interface StoredTranscriptBackfillRow {
@@ -390,7 +482,7 @@ export async function captureSessionTranscriptOwned(
 	db: ReadDb,
 	input: TranscriptCaptureInput,
 	basePath: string,
-): Promise<import("./lifecycle").TranscriptCaptureAdmission> {
+): Promise<TranscriptCaptureAdmission> {
 	if (input.kind === "promotion") {
 		const replacements = input.input.replacements
 			.filter((entry) => admitSessionTranscriptInDb(db, entry.identity))
@@ -422,6 +514,10 @@ export async function captureSessionTranscriptOwned(
 			basePath,
 		});
 	if (input.kind === "turns") return { status: "admitted", capture: { ...input, input: { ...input.input, basePath } } };
+	if (input.textDeferred === true) {
+		if (transcriptFilterWatermark(db, input.input)) return { status: "text_required" };
+		return { status: "admitted", capture: { ...input, input: { ...input.input, basePath } } };
+	}
 
 	return {
 		status: "admitted",
@@ -464,11 +560,16 @@ export function deleteSessionTranscriptInTx(
 	basePath: string,
 	deadlineAt: number,
 ): TranscriptDeleteResult {
+	const memoryRead = input.readScope ? readScopeSql("m", input.readScope) : { sql: "", args: [] };
+	const evidenceRead = (alias: string) =>
+		input.readScope
+			? readScopeSql(alias, input.readScope, { visibility: null, memory: null, session: "session_key", source: null })
+			: { sql: "", args: [] };
 	const previous = transcriptDeletion(db, input.agentId, input.sessionKey);
 	const stored = prepareTypedStatement<{ harness: string | null; project: string | null; content: string }>(
 		db,
-		"SELECT harness, project, content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-	).get(input.agentId, input.sessionKey);
+		`SELECT harness, project, content FROM session_transcripts t WHERE agent_id = ? AND session_key = ?${evidenceRead("t").sql}`,
+	).get(input.agentId, input.sessionKey, ...evidenceRead("t").args);
 	const claim = prepareTypedStatement<{ harness: string | null }>(
 		db,
 		"SELECT harness FROM session_claims WHERE agent_id = ? AND session_key = ? AND state = 'active' AND expires_at > ?",
@@ -484,7 +585,7 @@ export function deleteSessionTranscriptInTx(
 	if (input.generation !== undefined && input.generation !== generation) return { status: "conflict", generation };
 	const scope = [input.agentId, input.sessionKey, generation];
 	if (previous?.receipt_generation !== generation) {
-		const counts = { transcripts: Number(stored !== undefined) };
+		const counts = { transcripts: Number(Boolean(stored)) };
 		db.prepare("DELETE FROM session_extract_cursors WHERE agent_id = ? AND session_key = ?").run(
 			input.agentId,
 			input.sessionKey,
@@ -538,8 +639,17 @@ export function deleteSessionTranscriptInTx(
 		]) {
 			const sources = prepareTypedStatement<{ id: string }>(
 				db,
-				`SELECT ${column} AS id FROM ${table} t WHERE t.agent_id = ? AND ${kind === "artifact" ? "COALESCE(NULLIF(t.session_key, ''),t.session_id)" : "t.session_key"} IN (?, ?) ${kind === "artifact" ? "AND t.source_kind IN ('transcript','summary','compaction','manifest')" : ""} AND NOT EXISTS (SELECT 1 FROM session_transcript_deleted_sources d WHERE d.agent_id = t.agent_id AND d.session_key = ? AND d.generation = ? AND d.kind = ? AND d.id = t.${column}) LIMIT ?`,
-			).all(input.agentId, input.sessionKey, `session:${input.sessionKey}`, input.sessionKey, generation, kind, budget);
+				`SELECT ${column} AS id FROM ${table} t WHERE t.agent_id = ? AND ${kind === "artifact" ? "COALESCE(NULLIF(t.session_key, ''),t.session_id)" : "t.session_key"} IN (?, ?) ${kind === "artifact" ? "AND t.source_kind IN ('transcript','summary','compaction','manifest')" : ""} AND NOT EXISTS (SELECT 1 FROM session_transcript_deleted_sources d WHERE d.agent_id = t.agent_id AND d.session_key = ? AND d.generation = ? AND d.kind = ? AND d.id = t.${column})${evidenceRead("t").sql} LIMIT ?`,
+			).all(
+				input.agentId,
+				input.sessionKey,
+				`session:${input.sessionKey}`,
+				input.sessionKey,
+				generation,
+				kind,
+				...evidenceRead("t").args,
+				budget,
+			);
 			for (const source of sources) {
 				db.prepare(
 					"INSERT OR IGNORE INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES (?,?,?,?,?)",
@@ -569,24 +679,27 @@ export function deleteSessionTranscriptInTx(
 			SELECT m.id,m.pinned,m.source_id,m.source_type,m.type FROM session_transcript_deleted_sources d
 			JOIN derived_memory_sources s ON s.agent_id = d.agent_id AND s.source_kind = d.kind AND s.source_id = d.id
 			JOIN memories m ON m.agent_id = s.agent_id AND m.id = s.derived_memory_id
-			WHERE d.agent_id = ? AND d.session_key = ? AND d.generation = ? AND d.outcome = 'deleted'
+			WHERE d.agent_id = ? AND d.session_key = ? AND d.generation = ? AND d.outcome = 'deleted'${memoryRead.sql}
 			UNION ALL
 			SELECT m.id,m.pinned,m.source_id,m.source_type,m.type FROM memories m
 			WHERE m.agent_id = ? AND m.source_id IN (?, ?) AND (m.type = 'session_summary' OR m.source_type IN ('transcript','session','session_summary','checkpoint'))
-			AND NOT EXISTS (SELECT 1 FROM session_transcript_deleted_sources d WHERE d.agent_id = m.agent_id AND d.session_key = ? AND d.generation = ? AND d.kind = 'memory' AND d.id = m.id)
+			AND NOT EXISTS (SELECT 1 FROM session_transcript_deleted_sources d WHERE d.agent_id = m.agent_id AND d.session_key = ? AND d.generation = ? AND d.kind = 'memory' AND d.id = m.id)${memoryRead.sql}
 			UNION ALL
 			SELECT m.id,m.pinned,m.source_id,m.source_type,m.type FROM session_transcript_deleted_sources d JOIN memories m ON m.agent_id = d.agent_id AND m.id = d.id
-			WHERE d.agent_id = ? AND d.session_key = ? AND d.generation = ? AND d.kind = 'memory' AND d.outcome = 'deleted' AND ? = 1
+			WHERE d.agent_id = ? AND d.session_key = ? AND d.generation = ? AND d.kind = 'memory' AND d.outcome = 'deleted' AND ? = 1${memoryRead.sql}
 			LIMIT 1`,
 		).get(
 			...scope,
+			...memoryRead.args,
 			input.agentId,
 			input.sessionKey,
 			`session:${input.sessionKey}`,
 			input.sessionKey,
 			generation,
+			...memoryRead.args,
 			...scope,
 			row.hard,
+			...memoryRead.args,
 		);
 		if (!memory) {
 			phase = "cleanup";
@@ -608,24 +721,16 @@ export function deleteSessionTranscriptInTx(
 					"SELECT 1 FROM session_transcript_deleted_sources WHERE agent_id = ? AND session_key = ? AND generation = ? AND kind = ? AND id = ? AND outcome = 'deleted' LIMIT 1",
 				)
 				.get(...scope, sourceKind, memory.source_id);
-		const outcome = memory.pinned === 1 ? "pinned" : external || otherProvenance ? "mixed" : "deleted";
+		const outcome = derivedPurgeOutcome(memory.pinned === 1, Boolean(external), Boolean(otherProvenance));
 		const old = prepareTypedStatement<{ outcome: string }>(
 			db,
 			"SELECT outcome FROM session_transcript_deleted_sources WHERE agent_id = ? AND session_key = ? AND generation = ? AND kind = 'memory' AND id = ?",
 		).get(...scope, memory.id);
 		if (outcome !== "deleted") {
-			if (outcome === "mixed" && memory.source_id !== null && sourceKind !== null && !otherProvenance)
-				linkDerivedMemorySourcesInTx(db, {
-					agentId: input.agentId,
-					derivedMemoryId: memory.id,
-					sources: [{ sourceKind, sourceId: memory.source_id }],
-					createdAt: row.watermark,
-				});
 			if (memory.source_id !== null && !otherProvenance)
-				db.prepare("UPDATE memories SET source_id = NULL, source_type = NULL WHERE id = ? AND agent_id = ?").run(
-					memory.id,
-					input.agentId,
-				);
+				db.prepare(
+					"UPDATE memories SET source_id = NULL, source_type = NULL, stale_at=CASE WHEN ?='mixed' THEN COALESCE(stale_at,?) ELSE stale_at END WHERE id = ? AND agent_id = ?",
+				).run(outcome, row.watermark, memory.id, input.agentId);
 			if (outcome === "mixed") {
 				const sources = prepareTypedStatement<{ source_kind: string; source_id: string }>(
 					db,
@@ -651,17 +756,20 @@ export function deleteSessionTranscriptInTx(
 			if (old?.outcome !== outcome) add(outcome === "pinned" ? "retainedPinned" : "retainedMixed", 1);
 		}
 		if (outcome === "deleted") {
-			const result = txForgetMemory(db, {
-				memoryId: memory.id,
-				reason: "session transcript deleted",
-				force: false,
-				preservePinnedDerived: true,
-				changedBy: input.changedBy,
-				changedAt: row.watermark,
-				ctx: { actorType: "operator" },
-			});
+			const result =
+				input.readScope && row.hard === 1
+					? { status: "deleted" }
+					: txForgetMemory(db, {
+							memoryId: memory.id,
+							reason: "session transcript deleted",
+							force: false,
+							preservePinnedDerived: true,
+							changedBy: input.changedBy,
+							changedAt: row.watermark,
+							ctx: { readScope: "internal", actorType: "operator" },
+						});
 			if (result.status === "pinned_requires_force") throw new Error("Pinned memory changed during deletion");
-			add("embeddings", purgeMemoryEmbeddingsInTx(db, memory.id));
+			add("embeddings", purgeMemoryEmbeddingsInTx(db, memory.id, input.readScope));
 			db.prepare(
 				"UPDATE entity_attributes SET status = 'archived', archived_at = ?, archive_reason = 'session transcript deleted' WHERE memory_id = ? AND agent_id = ?",
 			).run(row.watermark, memory.id, input.agentId);
@@ -685,7 +793,7 @@ export function deleteSessionTranscriptInTx(
 				)
 				.all(input.agentId, memory.id, ...scope).length,
 		);
-		if (outcome === "deleted" && row.hard === 1) purgeMemoryInTx(db, memory.id);
+		if (outcome === "deleted" && row.hard === 1) purgeMemoryInTx(db, memory.id, input.readScope);
 		db.prepare(
 			"INSERT INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id,outcome) VALUES (?,?,?,'memory',?,?) ON CONFLICT(agent_id,session_key,generation,kind,id) DO UPDATE SET outcome = excluded.outcome",
 		).run(...scope, memory.id, outcome);
@@ -693,6 +801,13 @@ export function deleteSessionTranscriptInTx(
 	}
 	if (Date.now() >= deadlineAt - 100) budget = 0;
 	if (phase === "cleanup" && budget > 0) {
+		for (const key of [input.sessionKey, `session:${input.sessionKey}`])
+			purgeColdEvidenceInTx(db, key, input.agentId, input.readScope);
+		const hookRows = purgeHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
+		if (hookRows > 0) {
+			add("hookUploadRows", hookRows);
+			budget = 0;
+		}
 		const redacted = redactSessionTranscriptUploadBatchInTx(db, input.agentId, input.sessionKey);
 		if (redacted !== 0) {
 			add("uploadedBytes", Math.max(0, redacted));
@@ -718,8 +833,8 @@ export function deleteSessionTranscriptInTx(
 			if (budget === 0) break;
 			const items = prepareTypedStatement<{ id: string }>(
 				db,
-				`SELECT ${column} AS id FROM ${table} WHERE agent_id = ? AND ${table === "memory_artifacts" ? "COALESCE(NULLIF(session_key, ''),session_id)" : "session_key"} IN (?, ?) ${table === "memory_artifacts" ? "AND source_kind IN ('transcript','summary','compaction','manifest')" : ""} LIMIT ?`,
-			).all(input.agentId, input.sessionKey, `session:${input.sessionKey}`, budget);
+				`SELECT ${column} AS id FROM ${table} t WHERE agent_id = ? AND ${table === "memory_artifacts" ? "COALESCE(NULLIF(session_key, ''),session_id)" : "session_key"} IN (?, ?) ${table === "memory_artifacts" ? "AND source_kind IN ('transcript','summary','compaction','manifest')" : ""}${evidenceRead("t").sql} LIMIT ?`,
+			).all(input.agentId, input.sessionKey, `session:${input.sessionKey}`, ...evidenceRead("t").args, budget);
 			for (const item of items) {
 				if (table === "session_summaries") {
 					db.prepare("DELETE FROM session_summary_children WHERE parent_id = ? OR child_id = ?").run(item.id, item.id);
@@ -973,18 +1088,11 @@ export interface StoredTranscriptInfo {
 }
 
 export interface SessionTranscriptUpsertOptions {
+	readonly author?: WriteAuthor;
 	readonly rawTranscript?: string;
 	readonly completedAt?: string;
 	readonly preserveExistingContent?: boolean;
 	readonly signal?: AbortSignal;
-}
-
-export interface TranscriptHit {
-	readonly sessionKey: string;
-	readonly project: string | null;
-	readonly updatedAt: string;
-	readonly excerpt: string;
-	readonly rank: number;
 }
 
 interface BackfillSeen {
@@ -1048,10 +1156,7 @@ function diagnoseCompletedMismatch(
 function tableExists(name: string): boolean {
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		return getDbAccessor().withReadDb(
-			(db: import("../../db/owner/accessor").ReadDb) => tableExistsInDatabase(db, name),
-			"db:transcript.table.exists",
-		);
+		return getDbAccessor().withReadDb((db: ReadDb) => tableExistsInDatabase(db, name), "db:transcript.table.exists");
 	} catch {
 		return false;
 	}
@@ -1060,8 +1165,8 @@ function tableExists(name: string): boolean {
 function sessionTranscriptsHasColumn(column: string): boolean {
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		return getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-			const cols = db.prepare("PRAGMA table_info(session_transcripts)").all() as ReadonlyArray<Record<string, unknown>>;
+		return getDbAccessor().withReadDb((db: ReadDb) => {
+			const cols = db.prepare("PRAGMA table_info(session_transcripts)").all<Record<string, unknown>>();
 			return cols.some((col) => col.name === column);
 		}, "db:transcript.column.exists");
 	} catch {
@@ -1208,7 +1313,7 @@ async function backfillDatabaseTranscripts(
 		let offset = 0;
 		while (true) {
 			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-			const rows = getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
+			const rows = getDbAccessor().withReadDb((db: ReadDb) => {
 				const cols = db.prepare("PRAGMA table_info(session_transcripts)").all() as ReadonlyArray<
 					Record<string, unknown>
 				>;
@@ -1403,44 +1508,13 @@ function writeMarker(markerPath: string, agentId?: string): boolean {
 function hasUpdatedAt(): boolean {
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		return getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-			const cols = db.prepare("PRAGMA table_info(session_transcripts)").all() as ReadonlyArray<Record<string, unknown>>;
+		return getDbAccessor().withReadDb((db: ReadDb) => {
+			const cols = db.prepare("PRAGMA table_info(session_transcripts)").all<Record<string, unknown>>();
 			return cols.some((col) => col.name === "updated_at");
 		}, "db:transcript.updated-at.exists");
 	} catch {
 		return false;
 	}
-}
-
-function cleanExcerpt(text: string): string {
-	return text
-		.replace(/^(?:Human|User|Assistant):\s*/gim, "")
-		.replace(/\s+/g, " ")
-		.trim();
-}
-
-function buildExcerpt(content: string, query: string): string {
-	const base = cleanExcerpt(content);
-	if (base.length <= 220) return base;
-
-	const terms = query
-		.toLowerCase()
-		.split(/\W+/)
-		.filter((term) => term.length >= 3)
-		.slice(0, 8);
-	const lower = base.toLowerCase();
-
-	for (const term of terms) {
-		const idx = lower.indexOf(term);
-		if (idx === -1) continue;
-		const start = Math.max(0, idx - 90);
-		const end = Math.min(base.length, idx + 130);
-		const prefix = start > 0 ? "..." : "";
-		const suffix = end < base.length ? "..." : "";
-		return `${prefix}${base.slice(start, end).trim()}${suffix}`;
-	}
-
-	return `${base.slice(0, 217).trim()}...`;
 }
 
 export function upsertSessionTranscript(
@@ -1457,7 +1531,7 @@ export function upsertSessionTranscript(
 
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
-		return (accessor ?? getDbAccessor()).withWriteTx((db: import("../../db/owner/accessor").WriteDb) => {
+		return (accessor ?? getDbAccessor()).withWriteTx((db: WriteDb) => {
 			return (
 				writeSessionTranscriptRow(db, { sessionKey, transcript, harness, project, agentId, capturedAt, ...options }) ===
 				"written"
@@ -1481,6 +1555,7 @@ export type SessionTranscriptWriteInput = Omit<SessionTranscriptUpsertOptions, "
 	readonly capturedAt?: string;
 	readonly sameProjectOnly?: boolean;
 	readonly append?: boolean;
+	readonly replace?: { readonly from: string; readonly to: string };
 };
 
 export function writeSessionTranscriptRow(
@@ -1489,7 +1564,7 @@ export function writeSessionTranscriptRow(
 ): "written" | "skipped" | "conflict" {
 	const { sessionKey, harness, project, agentId, capturedAt } = input;
 	const transcript = input.append ? input.transcript : filterTranscriptRecordsInDb(db, input);
-	if (sessionKey.trim().length === 0 || transcript.trim().length === 0) return "skipped";
+	if (sessionKey.trim().length === 0 || (transcript.trim().length === 0 && !input.replace)) return "skipped";
 	if (!tableExistsInDatabase(db, "session_transcripts")) return "skipped";
 	if (!admitSessionTranscriptInDb(db, { ...input, live: input.append === true })) return "skipped";
 	if (input.sameProjectOnly) {
@@ -1500,25 +1575,45 @@ export function writeSessionTranscriptRow(
 			.get(sessionKey, agentId) as { project: string } | null | undefined;
 		if (owner != null && owner.project !== (project ?? "")) return "conflict";
 	}
-	const existing =
+	const stored =
 		input.append || input.preserveExistingContent ? readExactTranscriptContent(db, sessionKey, agentId) : undefined;
+	const replace = input.replace;
+	const existing = replace && stored ? stored.replace(replace.from, () => replace.to) : stored;
 	const retainedTranscript = input.append
 		? [existing?.trimEnd(), transcript.trim()].filter((part) => part && part.trim().length > 0).join("\n")
 		: mergeTranscriptContent(existing ?? "", transcript);
 	const now = capturedAt ?? new Date().toISOString();
-	const cols = db.prepare("PRAGMA table_info(session_transcripts)").all() as ReadonlyArray<Record<string, unknown>>;
+	const cols = db.prepare("PRAGMA table_info(session_transcripts)").all<Record<string, unknown>>();
 	const hasUpdated = cols.some((col) => col.name === "updated_at");
 	const hasCompleted = cols.some((col) => col.name === "completed_at");
 	const hasHash = cols.some((col) => col.name === "content_hash");
 	const contentHash = createHash("sha256").update(retainedTranscript).digest("hex");
-	const insertColumns = ["session_key", "content", "harness", "project", "agent_id", "created_at"];
-	const values: unknown[] = [sessionKey, retainedTranscript, harness, project, agentId, now];
+	const previous = prepareTypedStatement<{ speaker_user_id: string | null }>(
+		db,
+		"SELECT speaker_user_id FROM session_transcripts WHERE agent_id=? AND session_key=?",
+	).get(agentId, sessionKey);
+	if (input.author && previous?.speaker_user_id && previous.speaker_user_id !== input.author.userId) return "conflict";
+	const speakerUserId = input.author?.userId ?? previous?.speaker_user_id ?? null;
+	const insertColumns = ["session_key", "content", "harness", "project", "agent_id", "created_at", "compartment_id"];
+	const values: unknown[] = [
+		sessionKey,
+		retainedTranscript,
+		harness,
+		project,
+		agentId,
+		now,
+		compartmentForWrite(db, { agentId, sessionKey }),
+	];
 	const updates = [
 		"content = excluded.content",
 		"harness = excluded.harness",
 		"project = COALESCE(excluded.project, session_transcripts.project)",
 		"agent_id = excluded.agent_id",
+		"compartment_id = excluded.compartment_id",
 	];
+	insertColumns.push("speaker_user_id");
+	values.push(speakerUserId);
+	updates.push("speaker_user_id = COALESCE(session_transcripts.speaker_user_id,excluded.speaker_user_id)");
 	const sameContent = hasHash
 		? "(session_transcripts.content_hash = excluded.content_hash OR (session_transcripts.content_hash IS NULL AND session_transcripts.content = excluded.content))"
 		: "session_transcripts.content = excluded.content";
@@ -1578,23 +1673,6 @@ export async function upsertSessionTranscriptAsync(
 	}
 }
 
-export async function appendSessionTranscriptAsync(
-	input: {
-		readonly sessionKey: string;
-		readonly agentId: string;
-		readonly harness: string;
-		readonly project: string | null;
-		readonly transcript: string;
-	},
-	accessor: DbAccessor = getDbAccessor(),
-): Promise<void> {
-	const written = await writeSessionTranscriptAsync(
-		{ ...input, append: true, capturedAt: new Date().toISOString() },
-		accessor,
-	);
-	if (!written) throw new Error("Transcript append did not write a row");
-}
-
 async function writeSessionTranscriptAsync(
 	input: SessionTranscriptWriteInput & { readonly signal?: AbortSignal },
 	accessor: DbAccessor,
@@ -1628,7 +1706,7 @@ export function markSessionTranscriptCompletedInTx(
 	completedAt: string,
 ): boolean {
 	updateTranscriptLifecycleInTx(db, { agentId, sessionKey, action: "end" });
-	const columns = db.prepare("PRAGMA table_info(session_transcripts)").all() as ReadonlyArray<Record<string, unknown>>;
+	const columns = db.prepare("PRAGMA table_info(session_transcripts)").all<Record<string, unknown>>();
 	if (!columns.some((column) => column.name === "completed_at")) return false;
 	const hasUpdated = columns.some((column) => column.name === "updated_at");
 	const set = hasUpdated ? "completed_at = ?, updated_at = ?" : "completed_at = ?";
@@ -1647,7 +1725,7 @@ export function markSessionTranscriptCompleted(
 	if (sessionKey.trim().length === 0 || agentId.trim().length === 0) return false;
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
-		return (accessor ?? getDbAccessor()).withWriteTx((db: import("../../db/owner/accessor").WriteDb) => {
+		return (accessor ?? getDbAccessor()).withWriteTx((db: WriteDb) => {
 			if (!tableExistsInDatabase(db, "session_transcripts")) return false;
 			return markSessionTranscriptCompletedInTx(db, sessionKey, agentId, completedAt);
 		}, "db:transcript.row.complete");
@@ -1679,7 +1757,7 @@ export function getStoredSessionTranscriptInfo(sessionKey: string, agentId: stri
 	const seenExpr = hasUpdated ? "COALESCE(updated_at, created_at)" : "created_at";
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		return getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
+		return getDbAccessor().withReadDb((db: ReadDb) => {
 			const row = db
 				.prepare(
 					`SELECT session_key, agent_id, content, harness, project, created_at, ${updatedAtExpr}, ${completedAtExpr}, ${contentHashExpr}
@@ -1723,10 +1801,11 @@ function readStoredSessionTranscriptInfo(
 	db: ReadDb,
 	sessionKey: string,
 	agentId: string,
+	includeContent: boolean,
 ): StoredTranscriptInfo | undefined {
 	const aliases = [...new Set([sessionKey, canonicalizeTranscriptLookup(sessionKey)])];
 	const placeholders = aliases.map(() => "?").join(", ");
-	const cols = db.prepare("PRAGMA table_info(session_transcripts)").all() as ReadonlyArray<Record<string, unknown>>;
+	const cols = db.prepare("PRAGMA table_info(session_transcripts)").all<Record<string, unknown>>();
 	const hasUpdated = cols.some((col) => col.name === "updated_at");
 	const hasCompleted = cols.some((col) => col.name === "completed_at");
 	const hasHash = cols.some((col) => col.name === "content_hash");
@@ -1734,9 +1813,10 @@ function readStoredSessionTranscriptInfo(
 	const completedAtExpr = hasCompleted ? "completed_at" : "NULL AS completed_at";
 	const contentHashExpr = hasHash ? "content_hash" : "NULL AS content_hash";
 	const seenExpr = hasUpdated ? "COALESCE(updated_at, created_at)" : "created_at";
+	const contentExpr = includeContent ? "content" : "'' AS content";
 	const row = db
 		.prepare(
-			`SELECT session_key, agent_id, content, harness, project, created_at, ${updatedAtExpr}, ${completedAtExpr}, ${contentHashExpr}
+			`SELECT session_key, agent_id, ${contentExpr}, harness, project, created_at, ${updatedAtExpr}, ${completedAtExpr}, ${contentHashExpr}
 			 FROM session_transcripts
 			 WHERE agent_id = ? AND session_key IN (${placeholders})
 			 ORDER BY CASE WHEN session_key = ? THEN 0 ELSE 1 END, ${seenExpr} DESC
@@ -1773,15 +1853,95 @@ export async function getStoredSessionTranscriptInfoStrictAsync(
 	agentId: string,
 	accessor: DbAccessor = getDbAccessor(),
 	signal?: AbortSignal,
+	includeContent = true,
 ): Promise<StoredTranscriptInfo | undefined> {
 	if (sessionKey.trim().length === 0 || agentId.trim().length === 0) return undefined;
 	return await accessor.withReadDbAsync(
 		(db) => {
 			if (!tableExistsInDatabase(db, "session_transcripts")) return undefined;
-			return readStoredSessionTranscriptInfo(db, sessionKey, agentId);
+			return readStoredSessionTranscriptInfo(db, sessionKey, agentId, includeContent);
 		},
 		{ siteToken: "db:transcript.info.read-async", operation: "transcripts.lookup", signal },
 	);
+}
+
+export interface StoredSessionRef {
+	readonly sessionKey: string;
+	readonly agentId: string;
+}
+
+export interface StoredSessionScope {
+	readonly project: string | null;
+	readonly hasEvidence: boolean;
+}
+
+export function storedSessionScopeKey(ref: StoredSessionRef): string {
+	return `${ref.agentId}\n${ref.sessionKey}`;
+}
+
+const STORED_SESSION_SCOPE_BATCH = 200;
+
+export async function readStoredSessionScopesAsync(
+	refs: readonly StoredSessionRef[],
+	accessor: DbAccessor = getDbAccessor(),
+	signal?: AbortSignal,
+): Promise<ReadonlyMap<string, StoredSessionScope>> {
+	const scopes = new Map<string, StoredSessionScope>();
+	const wanted = refs.filter((ref) => ref.sessionKey.trim().length > 0 && ref.agentId.trim().length > 0);
+	if (wanted.length === 0) return scopes;
+	const owner = cancellableOwner(await getDbOwnerForAccessor(accessor), signal);
+	const options = { operation: "db:transcript.scope.read", deadlineMs: 5_000 } as const;
+	const columns = await ownerReadAll<{ readonly name: string }>(
+		owner,
+		"SELECT name FROM pragma_table_info('session_transcripts')",
+		[],
+		options,
+	);
+	if (columns.length === 0) return scopes;
+	const seenExpr = columns.some((col) => col.name === "updated_at") ? "COALESCE(updated_at, created_at)" : "created_at";
+	for (let start = 0; start < wanted.length; start += STORED_SESSION_SCOPE_BATCH) {
+		const batch = wanted.slice(start, start + STORED_SESSION_SCOPE_BATCH);
+		const lookups = batch.flatMap((ref) =>
+			[...new Set([ref.sessionKey, canonicalizeTranscriptLookup(ref.sessionKey)])].map((alias) => [ref.agentId, alias]),
+		);
+		const rows = await ownerReadAll<{
+			readonly agent_id: string;
+			readonly session_key: string;
+			readonly project: string | null;
+			readonly has_evidence: number;
+			readonly seen: string;
+		}>(
+			owner,
+			`SELECT agent_id, session_key, project, length(trim(content)) > 0 AS has_evidence, ${seenExpr} AS seen
+			 FROM session_transcripts
+			 WHERE ${lookups.map(() => "(agent_id = ? AND session_key = ?)").join(" OR ")}`,
+			lookups.flat(),
+			{ ...options, estimatedWorkUnits: batch.length },
+		);
+		for (const ref of batch) {
+			const aliases = new Set([ref.sessionKey, canonicalizeTranscriptLookup(ref.sessionKey)]);
+			const exact = (key: string): number => (key === ref.sessionKey ? 0 : 1);
+			const row = rows
+				.filter((candidate) => candidate.agent_id === ref.agentId && aliases.has(candidate.session_key))
+				.sort((a, b) => exact(a.session_key) - exact(b.session_key) || b.seen.localeCompare(a.seen))[0];
+			if (row) scopes.set(storedSessionScopeKey(ref), { project: row.project, hasEvidence: row.has_evidence === 1 });
+		}
+	}
+	return scopes;
+}
+
+export async function readTranscriptCaptureJobScopeAsync(
+	accessor: DbAccessor,
+	agentId: string,
+	id: string,
+): Promise<{ readonly sessionKey: string | null; readonly project: string | null } | null> {
+	const row = await ownerReadOne<{ readonly session_key: string | null; readonly project: string | null }>(
+		await getDbOwnerForAccessor(accessor),
+		"SELECT session_key, project FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
+		[id, agentId],
+		{ operation: "db:transcript.capture.scope", deadlineMs: 5_000 },
+	);
+	return row ? { sessionKey: row.session_key, project: row.project } : null;
 }
 
 export async function getStoredSessionTranscriptInfoAsync(
@@ -1789,9 +1949,10 @@ export async function getStoredSessionTranscriptInfoAsync(
 	agentId: string,
 	accessor: DbAccessor = getDbAccessor(),
 	signal?: AbortSignal,
+	includeContent = true,
 ): Promise<StoredTranscriptInfo | undefined> {
 	try {
-		return await getStoredSessionTranscriptInfoStrictAsync(sessionKey, agentId, accessor, signal);
+		return await getStoredSessionTranscriptInfoStrictAsync(sessionKey, agentId, accessor, signal, includeContent);
 	} catch (error) {
 		if (signal?.aborted) throw error;
 		return undefined;
@@ -1808,7 +1969,7 @@ export function getSessionTranscriptContent(
 	const placeholders = aliases.map(() => "?").join(", ");
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		return getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
+		return getDbAccessor().withReadDb((db: ReadDb) => {
 			const row = db
 				.prepare(
 					`SELECT content FROM session_transcripts
@@ -1841,7 +2002,7 @@ export function findStaleLiveSessions(staleOlderThanMs: number, limit = 50): Sta
 	const lastActivity = hasUpdatedAt() ? "updated_at" : "created_at";
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		return getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
+		return getDbAccessor().withReadDb((db: ReadDb) => {
 			const rows = db
 				.prepare(
 					`SELECT session_key, agent_id, harness, project, content, ${lastActivity} AS last_activity
@@ -1870,182 +2031,6 @@ export function findStaleLiveSessions(staleOlderThanMs: number, limit = 50): Sta
 			}));
 		}, "db:transcript.stale.list");
 	} catch {
-		return [];
-	}
-}
-
-export function searchTranscriptFallback(params: {
-	readonly query: string;
-	readonly agentId: string;
-	readonly sessionKey?: string;
-	readonly project?: string;
-	readonly limit: number;
-	readonly allowScanFallback?: boolean;
-}): TranscriptHit[] {
-	const limit = Math.max(1, Math.min(8, Math.trunc(params.limit)));
-	if (!tableExists("session_transcripts")) return [];
-
-	const seenExpr = hasUpdatedAt() ? "COALESCE(st.updated_at, st.created_at)" : "st.created_at";
-	const sameProject = (project: string | null): number =>
-		params.project && project && params.project === project ? 0 : 1;
-	const exactQuery = params.query.trim();
-	if (exactQuery.length > 0) {
-		const aliases = [...new Set([exactQuery, canonicalizeTranscriptLookup(exactQuery)])];
-		const hasSessionId = sessionTranscriptsHasColumn("session_id");
-		const placeholders = aliases.map(() => "?").join(", ");
-		const keyPredicates = [`st.session_key IN (${placeholders})`];
-		if (hasSessionId) keyPredicates.push(`st.session_id IN (${placeholders})`);
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const exactRows: TranscriptRow[] = getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-			const args: unknown[] = [
-				params.agentId,
-				...aliases,
-				...(hasSessionId ? aliases : []),
-				exactQuery,
-				params.project ?? "",
-				limit,
-			];
-			return db
-				.prepare(
-					[
-						`SELECT st.session_key, st.project, ${seenExpr} AS seen_at, st.content, 0 AS rank`,
-						"FROM session_transcripts st",
-						"WHERE st.agent_id = ?",
-						`AND (${keyPredicates.join(" OR ")})`,
-						`ORDER BY CASE WHEN st.session_key = ? THEN 0 ELSE 1 END, CASE WHEN st.project = ? THEN 0 ELSE 1 END, ${seenExpr} DESC LIMIT ?`,
-					].join("\n"),
-				)
-				.all(...args) as unknown as TranscriptRow[];
-		}, "db:transcript.search.exact");
-		if (exactRows.length > 0) {
-			return exactRows
-				.map((row) => ({
-					sessionKey: row.session_key,
-					project: row.project,
-					updatedAt: row.seen_at,
-					excerpt: buildExcerpt(typeof row.content === "string" ? row.content : "", params.query),
-					rank: 0,
-				}))
-				.sort((a, b) => sameProject(a.project) - sameProject(b.project))
-				.slice(0, limit);
-		}
-	}
-
-	try {
-		if (tableExists("session_transcripts_fts")) {
-			const anchors = extractAnchorTerms(params.query)
-				.map((term) => term.replace(/[_:/.-]+/g, " "))
-				.join(" ");
-			const ftsQueries = [...new Set([sanitizeFtsQuery(params.query), sanitizeFtsQuery(anchors)].filter(Boolean))];
-			for (const fts of ftsQueries) {
-				try {
-					const rows: TranscriptRow[] =
-						// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-						getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-							const parts = [
-								`SELECT st.session_key, st.project, ${seenExpr} AS seen_at,`,
-								`snippet(session_transcripts_fts, 0, '', '', ' … ', 18) AS excerpt,`,
-								"bm25(session_transcripts_fts) AS rank",
-								"FROM session_transcripts_fts",
-								"JOIN session_transcripts st ON st.rowid = session_transcripts_fts.rowid",
-								"WHERE session_transcripts_fts MATCH ?",
-								"AND st.agent_id = ?",
-							];
-							const args: unknown[] = [fts, params.agentId];
-							if (params.sessionKey) {
-								parts.push("AND st.session_key != ?");
-								args.push(params.sessionKey);
-							}
-							parts.push(`ORDER BY rank ASC, ${seenExpr} DESC LIMIT ?`);
-							args.push(limit * 2);
-							return db.prepare(parts.join("\n")).all(...args) as unknown as TranscriptRow[];
-						}, "db:transcript.search.fts");
-
-					const hits = rows
-						.map((row) => ({
-							sessionKey: row.session_key,
-							project: row.project,
-							updatedAt: row.seen_at,
-							excerpt: buildExcerpt(typeof row.excerpt === "string" ? row.excerpt : "", params.query),
-							rank: typeof row.rank === "number" ? row.rank : 0,
-						}))
-						.filter((row) => row.excerpt.length > 0)
-						.sort((a, b) => sameProject(a.project) - sameProject(b.project) || a.rank - b.rank)
-						.slice(0, limit);
-					if (hits.length > 0) return hits;
-				} catch (error) {
-					logger.warn(
-						"transcripts",
-						params.allowScanFallback === false
-							? "Transcript FTS query failed, skipping scan fallback"
-							: "Transcript FTS query failed, falling back to LIKE",
-						{
-							error: error instanceof Error ? error.message : String(error),
-						},
-					);
-				}
-			}
-		}
-	} catch (error) {
-		logger.warn("transcripts", "Transcript FTS table check failed", {
-			error: error instanceof Error ? error.message : String(error),
-		});
-	}
-	if (params.allowScanFallback === false) return [];
-
-	const words = params.query
-		.toLowerCase()
-		.split(/\W+/)
-		.filter((term) => term.length >= 3)
-		.slice(0, 5);
-	const anchors = extractAnchorTerms(params.query).slice(0, 5);
-	const terms = anchors.length > 0 ? anchors : words;
-	if (terms.length === 0) return [];
-
-	try {
-		const rows: TranscriptRow[] =
-			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-			getDbAccessor().withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-				const score = terms.map(() => "CASE WHEN LOWER(st.content) LIKE ? THEN 1 ELSE 0 END").join(" + ");
-				const any = terms.map(() => "LOWER(st.content) LIKE ?").join(" OR ");
-				const parts = [
-					`SELECT st.session_key, st.project, ${seenExpr} AS seen_at, st.content, ${score} AS rank`,
-					"FROM session_transcripts st",
-					"WHERE st.agent_id = ?",
-				];
-				const args: unknown[] = [];
-				for (const term of terms) {
-					args.push(`%${term}%`);
-				}
-				args.push(params.agentId);
-				if (params.sessionKey) {
-					parts.push("AND st.session_key != ?");
-					args.push(params.sessionKey);
-				}
-				parts.push(`AND (${any})`);
-				for (const term of terms) {
-					args.push(`%${term}%`);
-				}
-				parts.push(`ORDER BY rank DESC, ${seenExpr} DESC LIMIT ?`);
-				args.push(limit);
-				return db.prepare(parts.join("\n")).all(...args) as unknown as TranscriptRow[];
-			}, "db:transcript.search.like");
-
-		return rows
-			.map((row) => ({
-				sessionKey: row.session_key,
-				project: row.project,
-				updatedAt: row.seen_at,
-				excerpt: buildExcerpt(typeof row.content === "string" ? row.content : "", params.query),
-				rank: typeof row.rank === "number" ? row.rank : 0,
-			}))
-			.filter((row) => row.excerpt.length > 0)
-			.sort((a, b) => sameProject(a.project) - sameProject(b.project) || b.rank - a.rank)
-			.slice(0, limit);
-	} catch (error) {
-		logger.warn("transcripts", "Transcript fallback search failed", {
-			error: error instanceof Error ? error.message : String(error),
-		});
 		return [];
 	}
 }

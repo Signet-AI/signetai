@@ -1,3 +1,4 @@
+import { hookLifecycle } from "./hook-lifecycle.js";
 import {
 	type DaemonClient,
 	type DaemonRequestClient,
@@ -10,6 +11,7 @@ export type { DaemonClient, DaemonRequestClient, DaemonStatusClient };
 
 export function createDaemonClient(daemonUrl: string): DaemonStatusClient & DaemonRequestClient {
 	return createBaseDaemonClient(daemonUrl, {
+		hookLifecycle,
 		logPrefix: "signet-pi",
 		actorName: "pi-extension",
 		runtimePath: RUNTIME_PATH,

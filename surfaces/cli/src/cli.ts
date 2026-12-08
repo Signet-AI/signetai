@@ -40,13 +40,30 @@ import {
 } from "@signet/core";
 import { detectExistingSetup } from "./lib/setup-detection.js";
 import chalk from "chalk";
-import { Command } from "commander";
+import { Command, CommanderError } from "commander";
+import { confirm, isCancel } from "@clack/prompts";
+import { onboardOrganizationHarnesses } from "./features/organization-onboarding.js";
 
 import { registerBrowseCommand } from "./browse.js";
 import { registerAccelerateCommands } from "./commands/accelerate.js";
 import { registerAgentCommands } from "./commands/agent.js";
 import { registerApiKeyCommands } from "./commands/api-key.js";
 import { registerAppCommands, registerDefaultAction } from "./commands/app.js";
+import { registerAuthCommands, reportAuthError } from "./commands/auth.js";
+import { registerOrganizationCommands } from "./commands/organization.js";
+import { registerRemoteCommands } from "./commands/remote.js";
+import { convertWorkspace, registerOrganizationConvert } from "./commands/organization-convert.js";
+import { registerOrganizationPassword } from "./commands/organization-password.js";
+import { registerOrganizationEmail } from "./commands/organization-email.js";
+import { cliTarget, cliTransport, registerOrganizationTarget } from "./lib/organization-target.js";
+import {
+	organizationDashboard,
+	organizationPause,
+	organizationRestart,
+	organizationStatus,
+} from "./commands/organization-client.js";
+import { organizationDoctor } from "./commands/organization-doctor.js";
+import { organizationLogs } from "./commands/organization-logs.js";
 import { registerConnectorCommands } from "./commands/connector.js";
 import { registerContextCommands } from "./commands/context.js";
 import { registerDaemonCommands } from "./commands/daemon.js";
@@ -54,6 +71,7 @@ import { registerDesktopCommands } from "./commands/desktop.js";
 import { registerDreamCommands } from "./commands/dream.js";
 import { registerGitCommands } from "./commands/git.js";
 import { registerGraphiqCommands } from "./commands/graphiq.js";
+import { createHookFetch } from "./lib/hook-transport.js";
 import { registerHookCommands } from "./commands/hook.js";
 import { registerKnowledgeCommands } from "./commands/knowledge.js";
 import { registerMemoryCommands } from "./commands/memory.js";
@@ -88,7 +106,7 @@ import { copyDirRecursive, syncBuiltinSkills, syncTemplates } from "./features/s
 import { flushCliTelemetry, recordCommandInvoked } from "./features/telemetry.js";
 import { signetBanner } from "./lib/banner.js";
 import { registerCliPreAction } from "./lib/cli-pre-action.js";
-import { createDaemonClient, ensureDaemonRunning } from "./lib/daemon.js";
+import { createDaemonClient, ensureDaemonRunning, readDaemonUrlConfig, saveDaemonLoginUrl } from "./lib/daemon.js";
 import { createOfflineSecretApiCall, createSecretCommandApiCall } from "./lib/secrets.js";
 import {
 	checkForUpdates,
@@ -823,6 +841,12 @@ function createExtensionSymlink(stateDir: string, globalPath: string, silent?: b
 
 program.name("signet").version(VERSION);
 program.showHelpAfterError();
+program.exitOverride();
+program.configureOutput({
+	writeErr: (value) => {
+		if (!process.argv.includes("--json")) process.stderr.write(value);
+	},
+});
 program.addHelpText(
 	"after",
 	`
@@ -842,6 +866,14 @@ Examples:
 `,
 );
 
+registerOrganizationTarget(program, { configUrl: readDaemonUrlConfig(AGENTS_DIR) });
+registerOrganizationCommands(program, {
+	configUrl: readDaemonUrlConfig(AGENTS_DIR),
+	fetchStream: (path, opts) => fetchDaemonStream(path, opts),
+});
+registerOrganizationConvert(program);
+registerOrganizationPassword(program);
+registerOrganizationEmail(program, { configUrl: readDaemonUrlConfig(AGENTS_DIR) });
 registerCliPreAction(program, {
 	agentsDir: AGENTS_DIR,
 	version: VERSION,
@@ -868,6 +900,42 @@ const healthDeps = {
 	normalizeAgentPath,
 	parseIntegerValue,
 	signetLogo,
+};
+
+const showTargetStatus = async (options: { path?: string; json?: boolean }): Promise<void> => {
+	const remote = cliTransport();
+	if (remote) return organizationStatus(remote, options.json);
+	const client = createDaemonClient(DEFAULT_PORT, options.path ?? AGENTS_DIR);
+	const mode = await client.fetchDaemonResult<{ mode: string }>("/api/mode");
+	if (mode.ok && mode.data.mode === "team") {
+		const health = await client.fetchDaemonResult("/health");
+		if (!health.ok) throw new Error(health.error ?? "Host status unavailable");
+		if (!options.json) console.log(`Signet organization host\nTransport: ${client.transport}`);
+		console.log(
+			JSON.stringify({ transport: client.transport, daemon: health.data }, null, options.json ? undefined : 2),
+		);
+		return;
+	}
+	if (!mode.ok && mode.reason === "http" && (mode.status === 401 || mode.status === 403))
+		throw new Error("Organization host status requires the private socket or a signed-in remote target");
+	return showStatus(options, healthDeps);
+};
+const setTargetPause = async (paused: boolean, options?: { path?: string; json?: boolean }): Promise<void> => {
+	const remote = cliTransport();
+	if (remote) return organizationPause(remote, paused, options?.json);
+	return (paused ? doPause : doResume)(options ?? {}, daemonDeps);
+};
+const showTargetDashboard = async (options: { path?: string }): Promise<void> => {
+	const remote = cliTransport();
+	const target = cliTarget();
+	if (remote && target)
+		return organizationDashboard(
+			remote,
+			target.url,
+			program.opts().nonInteractive === true,
+			(await import("open")).default,
+		);
+	return launchDashboard(options, daemonDeps);
 };
 
 const runSyncTemplates = (basePath = AGENTS_DIR): Promise<void> => {
@@ -936,7 +1004,7 @@ const setupDeps: import("./features/setup-types.js").SetupDeps = {
 		}),
 	isDaemonRunning,
 	isGitRepo,
-	launchDashboard: (options) => launchDashboard(options, daemonDeps),
+	launchDashboard: (options) => showTargetDashboard(options),
 	normalizeAgentPath,
 	normalizeChoice,
 	normalizeStringValue,
@@ -964,11 +1032,17 @@ registerAppCommands(program, {
 			}
 		}
 	},
-	launchDashboard: (options) => launchDashboard(options, daemonDeps),
+	launchDashboard: (options) => showTargetDashboard(options),
 	migrateSchema: (options) => migrateSchema(options, daemonDeps),
 	setupWizard: (options) => setupWizard(options, setupDeps),
-	showDoctor: (options) => showDoctor(options, healthDeps),
-	showStatus: (options) => showStatus(options, healthDeps),
+	showDoctor: (options) => {
+		const transport = cliTransport();
+		const target = cliTarget();
+		return transport && target
+			? organizationDoctor(transport, target.url, options.json)
+			: showDoctor(options, healthDeps);
+	},
+	showStatus: (options) => showTargetStatus(options),
 	syncTemplates: () => runSyncTemplates(),
 });
 
@@ -980,21 +1054,45 @@ registerDesktopCommands(program, {
 });
 
 registerDaemonCommands(program, {
-	doPause: (options) => doPause(options, daemonDeps),
-	doRestart: (options) => doRestart(options, daemonDeps),
-	doResume: (options) => doResume(options, daemonDeps),
+	doPause: (options) => setTargetPause(true, options),
+	doRestart: (options) => {
+		const transport = cliTransport();
+		return transport ? organizationRestart(transport, options ?? {}) : doRestart(options ?? {}, daemonDeps);
+	},
+	doResume: (options) => setTargetPause(false, options),
 	doStart: (options) => doStart(options, daemonDeps),
 	doStop: (options) => doStop(options, daemonDeps),
-	showLogs: (options) => showLogs(options, daemonDeps),
-	showStatus: (options) => showStatus(options, healthDeps),
+	showLogs: async (options) => {
+		if (cliTransport()) return organizationLogs(fetchDaemonStream, options);
+		if (options.json) throw new Error("JSON log output requires an organization target");
+		return showLogs(options, daemonDeps);
+	},
+	showStatus: (options) => showTargetStatus(options),
 });
 
+registerAuthCommands(program, {
+	configUrl: readDaemonUrlConfig(AGENTS_DIR),
+	saveUrl: (url) => saveDaemonLoginUrl(url),
+	afterLogin: (context) =>
+		onboardOrganizationHarnesses(context, {
+			agentsDir: AGENTS_DIR,
+			interactive: process.stdin.isTTY === true,
+			print: console.log,
+			confirm: async (message) => {
+				const value = await confirm({ message, initialValue: false });
+				if (isCancel(value))
+					throw new Error("Connection cancelled; login was kept and no further harnesses were changed");
+				return value;
+			},
+		}),
+});
+registerRemoteCommands(program, {
+	convert: async (options) => {
+		await convertWorkspace(options);
+	},
+});
 registerConnectorCommands(program, {
-	agentsDir: AGENTS_DIR,
-	configureHarnessHooks,
-});
-
-registerGraphiqCommands(program, {
+	configUrl: readDaemonUrlConfig(AGENTS_DIR),
 	agentsDir: AGENTS_DIR,
 });
 
@@ -1006,6 +1104,7 @@ const { fetchFromDaemon, fetchDaemonResult, fetchDaemonStream, fetchDaemonRaw, s
 	DEFAULT_PORT,
 	AGENTS_DIR,
 );
+registerGraphiqCommands(program, { agentsDir: AGENTS_DIR, fetchFromDaemon });
 const offlineSecretApiCall = createOfflineSecretApiCall();
 const secretCommandApiCall = createSecretCommandApiCall({
 	daemonApiCall: secretApiCall,
@@ -1086,6 +1185,7 @@ registerWorkspaceCommands(program, {
 });
 
 registerHookCommands(program, {
+	createHookFetch,
 	AGENTS_DIR,
 	fetchDaemonResult,
 	readStaticIdentity,
@@ -1150,6 +1250,7 @@ registerGitCommands(program, {
 registerVectorCommands(program, {
 	AGENTS_DIR,
 	signetLogo,
+	daemonOwnsWorkspace: async (agentsDir) => (await isDaemonRunning()) || (await hasDaemonProcess(agentsDir)),
 });
 
 registerAccelerateCommands(program, {
@@ -1179,5 +1280,12 @@ registerDefaultAction(program, {
 if (isDaemonEntrypoint) {
 	await import("../../../platform/daemon/src/daemon.js");
 } else {
-	program.parse();
+	try {
+		await program.parseAsync();
+	} catch (error) {
+		if (error instanceof CommanderError) {
+			process.exitCode = error.exitCode;
+			if (error.exitCode !== 0 && process.argv.includes("--json")) reportAuthError(error, true);
+		} else reportAuthError(error, process.argv.includes("--json"));
+	}
 }

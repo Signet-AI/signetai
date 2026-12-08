@@ -2,12 +2,17 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type WorkspaceLayoutVersion, currentArtifactRelativePath, resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor } from "../../db/owner/accessor";
-import { type TranscriptCaptureStatusSummary, getTranscriptCaptureStatus } from "../capture/worker";
+import {
+	type TranscriptCaptureHealth,
+	type TranscriptCaptureStatusSummary,
+	getTranscriptCaptureHealth,
+	getTranscriptCaptureStatus,
+} from "../capture/worker";
 
 export interface TranscriptHealthReport {
 	readonly ok: boolean;
 	readonly agentId: string | null;
-	readonly capture: TranscriptCaptureStatusSummary;
+	readonly capture: TranscriptCaptureStatusSummary & TranscriptCaptureHealth;
 	readonly sessionStore: {
 		readonly rows: number;
 		readonly oldestUpdatedAt: string | null;
@@ -93,7 +98,10 @@ export async function getTranscriptHealthReport(
 	basePath: string,
 	agentId?: string | null,
 ): Promise<TranscriptHealthReport> {
-	const capture = await getTranscriptCaptureStatus(dbAccessor, agentId);
+	const capture = {
+		...(await getTranscriptCaptureStatus(dbAccessor, agentId)),
+		...(await getTranscriptCaptureHealth(dbAccessor, agentId)),
+	};
 	const sessionStore = await dbAccessor.withReadDbAsync(
 		async (db) => {
 			const where = agentId ? "WHERE agent_id = ?" : "";
@@ -110,7 +118,7 @@ export async function getTranscriptHealthReport(
 				newestUpdatedAt: asStringOrNull(row?.newest_updated_at),
 			};
 		},
-		{ siteToken: "transcripts/store/health.ts:97" },
+		{ siteToken: "db:transcript.health.session-store" },
 	);
 	const artifacts = await dbAccessor.withReadDbAsync(
 		async (db) => {
@@ -158,9 +166,13 @@ export async function getTranscriptHealthReport(
 				missingSummaryArtifacts,
 			};
 		},
-		{ siteToken: "transcripts/store/health.ts:115" },
+		{ siteToken: "db:transcript.health.artifacts" },
 	);
-	const ok = capture.failed === 0 && capture.dead === 0 && artifacts.missingTranscriptArtifacts === 0;
+	const ok =
+		capture.failed === 0 &&
+		capture.dead === 0 &&
+		capture.quarantined === 0 &&
+		artifacts.missingTranscriptArtifacts === 0;
 	return {
 		ok,
 		agentId: agentId ?? null,

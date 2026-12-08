@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
 import { useAgentConfig } from "@/lib/agent-config";
 import { api } from "@/lib/api";
+import { useWhoami } from "@/lib/session";
 import { useAsync } from "@/lib/use-async";
 
 export function renderTelemetryParagraph(text: string) {
@@ -20,18 +21,16 @@ export function renderTelemetryParagraph(text: string) {
 export function TelemetryConsentDialog() {
 	const store = useAgentConfig();
 	const status = useAsync(() => api.getStatus(), { key: "status" });
+	const organization = useWhoami() !== null;
 	const [open, setOpen] = useState(false);
 	const dialog = useRef<HTMLDivElement>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const decided = useRef(false);
 	useEffect(() => {
-		if (
-			!store.ready ||
-			!status.data ||
-			status.data.telemetryDisabledByEnv ||
-			readTelemetryConsent(store.agent) !== undefined
-		)
-			return;
+		if (decided.current || !store.ready || !status.data) return;
+		decided.current = true;
+		if (status.data.telemetryDisabledByEnv || readTelemetryConsent(store.agent) !== undefined) return;
 		setOpen(true);
 	}, [store.ready, store.agent, status.data]);
 	const choose = async (enabled: boolean) => {
@@ -44,7 +43,7 @@ export function TelemetryConsentDialog() {
 	};
 	return (
 		<ConfirmationDialog
-			open={open && store.ready && Boolean(status.data) && !status.data?.telemetryDisabledByEnv}
+			open={open && !organization && store.ready && Boolean(status.data) && !status.data?.telemetryDisabledByEnv}
 			contentProps={{
 				ref: dialog,
 				showCloseButton: false,

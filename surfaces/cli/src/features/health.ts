@@ -84,6 +84,10 @@ interface DaemonStatus {
 		readonly pending: number;
 		readonly failed: number;
 		readonly dead: number;
+		readonly quarantined?: number;
+		readonly stuckSessions?: number;
+		readonly waiting?: number;
+		readonly dropped?: number;
 	} | null;
 	readonly health?: {
 		readonly score: number | null;
@@ -119,7 +123,17 @@ interface DaemonStatus {
 		readonly checkedAt: string | null;
 	} | null;
 	readonly probe?: {
-		readonly status: "healthy" | "degraded" | "listener-unhealthy" | "process-unhealthy" | "stale-artifact" | "absent";
+		readonly status:
+			| "healthy"
+			| "degraded"
+			| "starting"
+			| "migrating"
+			| "start-failed"
+			| "shutting-down"
+			| "listener-unhealthy"
+			| "process-unhealthy"
+			| "stale-artifact"
+			| "absent";
 		readonly detail: string;
 		readonly url: string | null;
 		readonly listenerPresent: boolean;
@@ -338,7 +352,9 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 		}
 		const transcripts = report.daemon.transcripts;
 		if (transcripts) {
-			const unhealthy = transcripts.failed > 0 || transcripts.dead > 0;
+			const quarantined = transcripts.quarantined ?? 0;
+			const dropped = transcripts.dropped ?? 0;
+			const unhealthy = transcripts.failed > 0 || transcripts.dead > 0 || quarantined > 0 || dropped > 0;
 			const pending = transcripts.pending > 0;
 			const icon = unhealthy ? chalk.red("✗") : pending ? chalk.yellow("◐") : chalk.green("✓");
 			const label = unhealthy
@@ -347,8 +363,34 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 					? chalk.yellow("pending")
 					: chalk.green("healthy");
 			console.log(
-				`    ${icon} Transcript capture ${label}${transcripts.pending > 0 ? chalk.dim(` (${transcripts.pending} pending)`) : ""}${transcripts.failed + transcripts.dead > 0 ? chalk.dim(` (${transcripts.failed + transcripts.dead} failed/dead)`) : ""}`,
+				`    ${icon} Transcript capture ${label}${transcripts.pending > 0 ? chalk.dim(` (${transcripts.pending} pending)`) : ""}${transcripts.failed + transcripts.dead > 0 ? chalk.dim(` (${transcripts.failed + transcripts.dead} failed/dead)`) : ""}${quarantined > 0 ? chalk.dim(` (${quarantined} quarantined)`) : ""}`,
 			);
+			if (quarantined > 0)
+				console.log(
+					chalk.dim(
+						"      Quarantined captures crashed the daemon twice and are kept, not retried. After fixing the cause, run `signet repair queue requeue --tables capture --apply`.",
+					),
+				);
+			const stuckSessions = transcripts.stuckSessions ?? 0;
+			if (stuckSessions > 0)
+				console.log(
+					chalk.yellow(
+						`      ${stuckSessions} session${stuckSessions === 1 ? " has" : "s have"} 32 or more live turns that were not captured. New turns are still recorded after them; requeue or inspect the stuck captures.`,
+					),
+				);
+			if (dropped > 0)
+				console.log(
+					chalk.red(
+						`      ${dropped} turn${dropped === 1 ? " was" : "s were"} not captured because the capture backlog was full. A gap marks each one in its transcript; the turns around it were kept.`,
+					),
+				);
+			const waiting = transcripts.waiting ?? 0;
+			if (waiting > 0)
+				console.log(
+					chalk.yellow(
+						`      ${waiting} capture${waiting === 1 ? " has" : "s have"} waited more than two minutes. They are recorded and will be written in order once capture catches up.`,
+					),
+				);
 		}
 		const extractionNotice = getExtractionStatusNotice(report.daemon);
 		if (extractionNotice) {
@@ -379,7 +421,16 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 	} else {
 		const probe = report.daemon.probe;
 		const unresponsive = probe?.status === "listener-unhealthy" || probe?.status === "process-unhealthy";
-		if (unresponsive) {
+		const pending = probe?.status === "starting" || probe?.status === "migrating";
+		if (pending) {
+			console.log(`  ${chalk.yellow("◐")} Daemon ${chalk.yellow(probe.status)}`);
+			console.log(chalk.dim(`    ${probe.detail}`));
+		} else if (probe?.status === "start-failed" || probe?.status === "shutting-down") {
+			console.log(
+				`  ${chalk.red("○")} Daemon ${chalk.red(probe.status === "start-failed" ? "failed to start" : "shutting down")}`,
+			);
+			console.log(chalk.dim(`    ${probe.detail}`));
+		} else if (unresponsive) {
 			console.log(`  ${chalk.yellow("◐")} Daemon ${chalk.yellow("unresponsive")}`);
 			console.log(chalk.dim(`    ${probe.detail}`));
 			console.log(
@@ -762,6 +813,24 @@ function addDaemonProbeFindings(report: StatusReport, findings: DoctorFinding[])
 	const probe = report.daemon.probe;
 	if (!probe || probe.status === "healthy") return;
 	const logDir = daemonLogDirHint(report.basePath);
+
+	if (probe.status === "starting" || probe.status === "migrating") {
+		findings.push({
+			level: "warn",
+			message: `Daemon is ${probe.status === "migrating" ? "migrating the database" : "starting"} and not serving requests yet.`,
+			fix: "Wait for it to finish; `signet daemon status` shows its progress. Do not restart it while it migrates.",
+		});
+		return;
+	}
+
+	if (probe.status === "start-failed") {
+		findings.push({
+			level: "error",
+			message: "Daemon is alive but its database owner failed to start.",
+			fix: `Inspect ${join(logDir, "daemon.err.log")}, then run \`signet daemon restart\`.`,
+		});
+		return;
+	}
 
 	if (probe.status === "listener-unhealthy") {
 		findings.push({

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { purgeFtsAgentPartitionsInTx } from "@signet/core";
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -113,15 +114,54 @@ function agentScopedTables(db: WriteDb): string[] {
 describe("DELETE /api/agents/:name", () => {
 	beforeEach(async () => {
 		await write((db) => {
-			for (const table of agentScopedTables(db)) db.prepare(`DELETE FROM "${table}"`).run();
+			for (const table of agentScopedTables(db)) {
+				if (table !== "fts_shard_keys") db.prepare(`DELETE FROM "${table}"`).run();
+			}
 			for (const table of ["agents", "memory_history", "memory_jobs", "memory_entity_mentions", "relations"]) {
 				db.prepare(`DELETE FROM ${table}`).run();
+			}
+			for (const row of db.prepare("SELECT DISTINCT agent_id FROM fts_shard_keys").all() as Array<{
+				agent_id: string;
+			}>) {
+				purgeFtsAgentPartitionsInTx(db, row.agent_id);
 			}
 			seedAgent(db, "doomed");
 			seedAgent(db, "keeper");
 			db.prepare(
 				"INSERT INTO memory_entity_mentions (memory_id, entity_id) VALUES ('doomed-mem-2', 'keeper-beta')",
 			).run();
+		});
+	});
+
+	it("keeps keyword partitions writable after purging the newest agent", async () => {
+		await write((db) => seedAgent(db, "newest"));
+		const response = await app.request("/api/agents/newest?purge=true", { method: "DELETE" });
+		expect(response.status).toBe(200);
+
+		await write((db) => {
+			const partitions = (
+				db
+					.prepare(
+						"SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%\\_\\_admission\\_%' ESCAPE '\\' AND sql LIKE 'CREATE VIRTUAL TABLE%' ORDER BY name",
+					)
+					.all() as Array<{ name: string }>
+			).map((row) => row.name);
+			const keys = (
+				db.prepare("SELECT base, id FROM fts_shard_keys ORDER BY base, id").all() as Array<{ base: string; id: number }>
+			).map((row) => `${row.base}__admission_${row.id}`);
+			expect(partitions).toEqual([...keys].sort());
+			db.prepare(
+				"INSERT INTO agents (id, name, read_policy, policy_group, created_at, updated_at) VALUES ('later', 'later', 'isolated', NULL, ?, ?)",
+			).run(NOW, NOW);
+			db.prepare(
+				"INSERT INTO memories (id, content, agent_id, visibility, created_at, updated_at) VALUES ('later-mem', 'later fact', 'later', 'global', ?, ?)",
+			).run(NOW, NOW);
+			const member = db
+				.prepare(
+					"SELECT k.agent_id FROM fts_shard_members m JOIN fts_shard_keys k ON k.id = m.partition_id WHERE m.base = 'memories_fts' AND m.rowid = (SELECT rowid FROM memories WHERE id = 'later-mem')",
+				)
+				.get();
+			expect(member).toEqual({ agent_id: "later" });
 		});
 	});
 

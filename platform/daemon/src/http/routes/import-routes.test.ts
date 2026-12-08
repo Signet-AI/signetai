@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadSourcesConfig } from "@signet/core";
+import { addImportedSource, loadSourcesConfig } from "@signet/core";
 import { Hono } from "hono";
+import { localPrincipal } from "../../auth/principal";
+import { LOCAL_AUTHOR } from "../../auth/audit-owner";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
 import { IMPORT_MAX_BATCH_BYTES } from "../../sources/imports/normalizer";
 import { purgeSourceArtifactStructureInTx } from "../../sources/lifecycle/artifact-graph";
@@ -43,7 +45,7 @@ describe("import routes", () => {
 	});
 
 	function app(): Hono {
-		const instance = new Hono();
+		const instance = admittedLocalApp();
 		registerImportRoutes(instance, {
 			durableImportAdmission: {
 				admit: async ({ fileName, bytes }) => ({
@@ -59,6 +61,36 @@ describe("import routes", () => {
 		return instance;
 	}
 
+	it("local re-import preserves the pre-registry source ID golden", async () => {
+		const sourceId = "import:e56c76bed6269b89:419e2ff8";
+		const legacy = addImportedSource(
+			{
+				fileName: "golden.md",
+				format: "markdown",
+				agentId: "import-test-agent",
+				contentHash: "e56c76bed6269b89a21624022927aa12373087b27da6bbc54d950e15a3be68e6",
+				sourceId,
+			},
+			dir,
+		);
+		expect(legacy.ok).toBe(true);
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const response = await app().request("/api/sources/import", {
+				method: "POST",
+				body: formWithFile(new File(["legacy local golden document"], "golden.md", { type: "text/markdown" })),
+			});
+			expect(response.status).toBe(201);
+			expect((await response.json()).files[0].sourceId).toBe(sourceId);
+		}
+		expect(loadSourcesConfig(dir).sources.map((source) => source.id)).toEqual([sourceId]);
+		expect(loadSourcesConfig(dir).sources[0]?.providerSettings?.contentRegistry).toBe(true);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT source_id FROM import_content_registry WHERE agent_id='import-test-agent'").all(),
+			),
+		).toEqual([{ source_id: sourceId }]);
+	});
+
 	it("admits multipart bytes before document normalization", async () => {
 		const seen: Uint8Array[] = [];
 		const admission: DurableImportAdmission = {
@@ -69,7 +101,7 @@ describe("import routes", () => {
 			begin: async () => {},
 			complete: async () => {},
 		};
-		const instance = new Hono();
+		const instance = admittedLocalApp();
 		registerImportRoutes(instance, { durableImportAdmission: admission });
 		const response = await instance.request("/api/sources/import", {
 			method: "POST",
@@ -89,7 +121,7 @@ describe("import routes", () => {
 			begin: async () => {},
 			complete: async () => {},
 		};
-		const instance = new Hono();
+		const instance = admittedLocalApp();
 		registerImportRoutes(instance, { durableImportAdmission: admission });
 		const form = new FormData();
 		form.append("files", new File(["a"], "a.txt"));
@@ -446,7 +478,7 @@ describe("import routes", () => {
 	it("maps an explicit idempotency conflict to 409 without beginning publication", async () => {
 		let began = false;
 		let completed = false;
-		const instance = new Hono();
+		const instance = admittedLocalApp();
 		registerImportRoutes(instance, {
 			durableImportAdmission: {
 				admit: async ({ idempotencyKey }) => {
@@ -503,3 +535,13 @@ describe("import routes", () => {
 		expect(await response.json()).toEqual({ error: "Import batch exceeds the 104857600 byte limit" });
 	});
 });
+
+function admittedLocalApp(): Hono {
+	const app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("principal", localPrincipal());
+		c.set("author", LOCAL_AUTHOR);
+		await next();
+	});
+	return app;
+}

@@ -1,3 +1,4 @@
+import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { SignetTransport } from "../transport.js";
 import { SignetApiError, SignetNetworkError, SignetTimeoutError } from "../errors.js";
@@ -22,6 +23,36 @@ afterEach(() => {
 });
 
 describe("SignetTransport", () => {
+	test.each([399, 400, 401])("a clamped retry waking at %i ms is final and never dispatches late", async (wake) => {
+		let now = 0;
+		let attempts = 0;
+		const waits: number[] = [];
+		const transport = new SignetTransport(
+			{
+				baseUrl: "http://127.0.0.1:1",
+				timeoutMs: 400,
+				retryDelayMs: 0,
+				fetch: async () => {
+					attempts++;
+					return Response.json(
+						{ error: "Busy", retryable: true },
+						{ status: 503, headers: { "retry-after": "99999" } },
+					);
+				},
+			},
+			{
+				now: () => now,
+				sleep: async (ms) => {
+					waits.push(ms);
+					now = waits.length === 1 ? wake : 400;
+				},
+			},
+		);
+		await expect(transport.get("/pressure")).rejects.toMatchObject({ status: 503, body: { retryable: true } });
+		expect(attempts).toBe(wake <= 400 ? 2 : 1);
+		expect(waits).toEqual([400]);
+	});
+
 	test("successful GET returns parsed JSON", async () => {
 		const payload = { ok: true, data: [1, 2, 3] };
 		const server = mockServer(() => Response.json(payload));
@@ -144,19 +175,25 @@ describe("SignetTransport", () => {
 	});
 
 	test("rejects a negative retry count at construction", () => {
-		expect(() => new SignetTransport({ retries: -1 })).toThrow("retries");
+		expect(() => new SignetTransport({ baseUrl: "https://org.example", retries: -1 })).toThrow("retries");
 	});
 
 	test("rejects an excessive retry count at construction", () => {
-		expect(() => new SignetTransport({ retries: Number.MAX_SAFE_INTEGER })).toThrow("retries");
+		expect(() => new SignetTransport({ baseUrl: "https://org.example", retries: Number.MAX_SAFE_INTEGER })).toThrow(
+			"retries",
+		);
 	});
 
 	test("rejects timeout values outside the runtime timer range", () => {
-		expect(() => new SignetTransport({ timeoutMs: 2_147_483_648 })).toThrow("timeoutMs");
+		expect(() => new SignetTransport({ baseUrl: "https://org.example", timeoutMs: 2_147_483_648 })).toThrow(
+			"timeoutMs",
+		);
 	});
 
 	test("rejects retry backoff that exceeds the runtime timer range", () => {
-		expect(() => new SignetTransport({ retries: 2, retryDelayMs: 1_073_741_824 })).toThrow("retryDelayMs");
+		expect(
+			() => new SignetTransport({ baseUrl: "https://org.example", retries: 2, retryDelayMs: 1_073_741_824 }),
+		).toThrow("retryDelayMs");
 	});
 
 	test("caller abort stops an idempotent request without retrying", async () => {
@@ -219,7 +256,7 @@ describe("SignetTransport", () => {
 
 		const transport = new SignetTransport({
 			baseUrl: `http://localhost:${port}`,
-			retries: 3,
+			retries: 2,
 			retryDelayMs: 10,
 			timeoutMs: 1000,
 		});
@@ -255,7 +292,7 @@ describe("SignetTransport", () => {
 		});
 
 		await transport.get("/check-headers");
-		expect(receivedHeaders["x-signet-actor"]).toBe("test-agent");
+		expect(receivedHeaders["x-signet-actor"]).toBe("");
 		expect(receivedHeaders["x-custom"]).toBe("custom-value");
 	});
 

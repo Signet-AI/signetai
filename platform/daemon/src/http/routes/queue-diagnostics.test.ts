@@ -9,6 +9,9 @@ import { registerQueueDiagnosticsRoutes } from "./queue-diagnostics";
 
 function makeAccessor(db: Database): DbAccessor {
 	return {
+		async withReadDbAsync<T>(fn: (readDb: ReadDb) => T | Promise<T>): Promise<T> {
+			return await fn(db);
+		},
 		withReadDb<T>(fn: (readDb: ReadDb) => T): T {
 			return fn(db as unknown as ReadDb);
 		},
@@ -22,6 +25,9 @@ function makeAccessor(db: Database): DbAccessor {
 				db.exec("ROLLBACK");
 				throw err;
 			}
+		},
+		async withWriteTxAsync<T>(fn: (writeDb: WriteDb) => T): Promise<T> {
+			return this.withWriteTx(fn);
 		},
 		close(): void {},
 	};
@@ -170,6 +176,40 @@ describe("POST /api/diagnostics/queue/repair", () => {
 		const body = (await res.json()) as { success: boolean; message: string };
 		expect(body.success).toBe(false);
 		expect(body.message).toContain("summary worker retired");
+	});
+
+	it("requeues a quarantined transcript capture only when capture is selected", async () => {
+		env.db
+			.prepare(
+				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript,
+					captured_at, status, attempts, max_attempts, created_at, updated_at, error)
+				 VALUES ('tcj_poison', 'default', 'codex', 's', 's', 'User: x', ?, 'quarantined', 2, 5, ?, ?, ?)`,
+			)
+			.run(
+				"2026-06-20T10:00:00.000Z",
+				"2026-06-20T10:00:00.000Z",
+				"2026-06-20T10:00:00.000Z",
+				"crashed_daemon (2/2): the daemon exited while this capture was processing; quarantined until an operator retries it",
+			);
+		const status = () =>
+			env.db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = 'tcj_poison'").get();
+		const memoryOnly = await env.app.request("/api/diagnostics/queue/repair", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ action: "requeue", tables: ["memory"], dryRun: false }),
+		});
+		expect(memoryOnly.status).toBe(200);
+		expect(status()).toMatchObject({ status: "quarantined", attempts: 2 });
+		const capture = await env.app.request("/api/diagnostics/queue/repair", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ action: "requeue", tables: ["capture"], dryRun: false }),
+		});
+		const body = (await capture.json()) as { success: boolean; affected: number; message: string };
+		expect(capture.status, body.message).toBe(200);
+		expect(body).toMatchObject({ success: true, affected: 1 });
+		expect(body.message).toContain("1 quarantined transcript capture(s)");
+		expect(status()).toEqual({ status: "pending", attempts: 0, error: null });
 	});
 
 	it("rejects invalid action with 400", async () => {

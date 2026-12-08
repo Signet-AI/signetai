@@ -1,36 +1,74 @@
 import { withSessionArtifactLease, SessionArtifactLeaseTimeoutError } from "./artifact-lease";
-import { resolveDefaultBasePath } from "@signet/core";
+import { createHash, randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import { attemptAsync, resolveDefaultBasePath } from "@signet/core";
+import { logger } from "../../runtime/logging/logger";
 import {
 	rememberTranscriptLifecycleSequence,
 	withTranscriptLifecycleIntents,
 	type TranscriptLifecycleIntent,
 } from "./lifecycle-intents";
-import { getDbAccessor } from "../../db/owner/accessor";
-import { dbOwnerTranscriptOperation, getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { getDbAccessor, type DbAccessor } from "../../db/owner/accessor";
+import { TranscriptCaptureQueue } from "../capture/queue";
+import { requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
+import { upsertSessionTranscriptAsync, getStoredSessionTranscriptInfoAsync } from "./session-transcripts";
+import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
+import {
+	dbOwnerCaptureTransition,
+	dbOwnerPlanLiveTurn,
+	dbOwnerRecordLiveTurn,
+	dbOwnerTranscriptOperation,
+	getDbOwnerForAccessor,
+} from "../../db/owner/runtime";
+import type { CaptureGeneration, LiveTurnDropReason } from "../capture/owner";
+import { computeContent } from "../content/client";
 import { bypassSession, unbypassSession } from "../../sessions/tracker";
 import type { writeTranscriptAudit } from "./audit";
 import {
+	appendCanonicalLiveTurns,
 	appendCanonicalTranscriptTurns,
-	writeCanonicalTranscriptSnapshot,
+	type writeCanonicalTranscriptSnapshot,
 	appendCanonicalTranscriptSnapshotIfMissing,
 	canonicalTranscriptPath,
 	rewriteReplacingLiveOnlySessions,
 	withTranscriptFileLock,
 	TranscriptLockTimeoutError,
 	sessionSeqCacheKey,
-	type CanonicalTranscriptRecord,
 } from "./jsonl";
 
 export type TranscriptCaptureInput = (
 	| { readonly kind: "audit"; readonly input: Parameters<typeof writeTranscriptAudit>[0] }
-	| { readonly kind: "backfill"; readonly input: Parameters<typeof appendCanonicalTranscriptSnapshotIfMissing>[0] }
+	| {
+			readonly kind: "backfill";
+			readonly input: Parameters<typeof appendCanonicalTranscriptSnapshotIfMissing>[0];
+			readonly textDeferred?: true;
+	  }
 	| {
 			readonly kind: "snapshot";
+			readonly textDeferred?: true;
 			readonly input: Omit<Parameters<typeof writeCanonicalTranscriptSnapshot>[0], "onLegacySessionReplaced"> & {
 				readonly rawTranscript?: string;
+				readonly projection?: {
+					readonly completedAt?: string;
+					readonly endedAt: string | null;
+					readonly writeSession: boolean;
+					readonly preserveExistingContent: boolean;
+					readonly capturedAt: string;
+					readonly index: boolean;
+				};
 			};
 	  }
-	| { readonly kind: "turns"; readonly input: Parameters<typeof appendCanonicalTranscriptTurns>[0] }
+	| {
+			readonly kind: "turns";
+			readonly input: Parameters<typeof appendCanonicalTranscriptTurns>[0] & {
+				readonly projection?: {
+					readonly author: WriteAuthor;
+					readonly transcript: string;
+					readonly commit?: CaptureGeneration;
+					readonly queue?: boolean;
+				};
+			};
+	  }
 	| {
 			readonly kind: "promotion";
 			readonly input: {
@@ -48,6 +86,7 @@ export type TranscriptCaptureInput = (
 
 export type TranscriptCaptureAdmission =
 	| { readonly status: "admitted"; readonly capture: Exclude<TranscriptCaptureInput, { readonly kind: "audit" }> }
+	| { readonly status: "text_required" }
 	| import("./audit").TranscriptAuditWrite
 	| null;
 
@@ -63,6 +102,61 @@ export type TranscriptLifecycleInput =
 export interface TranscriptBypass {
 	readonly agent_id: string;
 	readonly session_key: string;
+}
+
+type CanonicalCapture = Exclude<TranscriptCaptureInput, { readonly kind: "audit" }>;
+type CanonicalCaptureResult = readonly string[] | string | boolean | null;
+const captureQueues = new WeakMap<DbAccessor, TranscriptCaptureQueue<CanonicalCapture, CanonicalCaptureResult>>();
+
+async function admitCapture(input: TranscriptCaptureInput, accessor: DbAccessor): Promise<TranscriptCaptureAdmission> {
+	const owner = await getDbOwnerForAccessor(accessor);
+	const admit = (request: TranscriptCaptureInput) =>
+		dbOwnerTranscriptOperation<TranscriptCaptureAdmission>(
+			owner,
+			{ kind: "session_transcript_capture", input: request },
+			{ operation: "transcripts.capture", deadlineMs: 2_000 },
+		);
+	if (input.kind !== "snapshot" && input.kind !== "backfill") return admit(input);
+	const deferred = await admit(
+		input.kind === "snapshot"
+			? { ...input, textDeferred: true, input: { ...input.input, transcript: "", rawTranscript: undefined } }
+			: { ...input, textDeferred: true, input: { ...input.input, transcript: "" } },
+	);
+	if (deferred === null) return null;
+	if (!("status" in deferred)) throw new Error("Invalid deferred transcript admission");
+	if (deferred.status === "text_required") return admit(input);
+	const capture = deferred.capture;
+	if (capture.kind === "snapshot" && input.kind === "snapshot")
+		return {
+			status: "admitted",
+			capture: {
+				kind: "snapshot",
+				input: { ...capture.input, transcript: input.input.transcript, rawTranscript: input.input.rawTranscript },
+			},
+		};
+	if (capture.kind === "backfill" && input.kind === "backfill")
+		return {
+			status: "admitted",
+			capture: { kind: "backfill", input: { ...capture.input, transcript: input.input.transcript } },
+		};
+	throw new Error("Invalid deferred transcript admission");
+}
+
+function coveredCapture(active: CanonicalCapture, incoming: CanonicalCapture): boolean {
+	return (
+		active.kind === "snapshot" &&
+		incoming.kind === "snapshot" &&
+		active.input.sourcePath === incoming.input.sourcePath &&
+		active.input.harness === incoming.input.harness &&
+		active.input.sessionId === incoming.input.sessionId &&
+		active.input.project === incoming.input.project &&
+		active.input.sourceFormat === incoming.input.sourceFormat &&
+		active.input.preserveExistingSession === incoming.input.preserveExistingSession &&
+		active.input.replaceSourceSnapshot === incoming.input.replaceSourceSnapshot &&
+		active.input.rawTranscript === incoming.input.rawTranscript &&
+		active.input.transcript === incoming.input.transcript &&
+		JSON.stringify(active.input.projection) === JSON.stringify(incoming.input.projection)
+	);
 }
 
 export async function restoreTranscriptBypasses(): Promise<void> {
@@ -117,52 +211,122 @@ export class TranscriptCapturePendingError extends Error {
 	}
 }
 
+export class TranscriptCaptureDeferredError extends Error {
+	readonly captured = "pending";
+	readonly jobId: string;
+	constructor(jobId: string, cause: unknown) {
+		super(
+			`Live turn ${jobId} is durable in the canonical transcript; its projection is queued for the capture worker`,
+			{
+				cause,
+			},
+		);
+		this.name = "TranscriptCaptureDeferredError";
+		this.jobId = jobId;
+	}
+}
+
+export class TranscriptCaptureQueuedError extends Error {
+	readonly jobId: string;
+	readonly captured: "pending" | "dropped";
+	readonly reason: LiveTurnDropReason | null;
+	constructor(jobId: string, captured: "pending");
+	constructor(jobId: string, captured: "dropped", reason: LiveTurnDropReason);
+	constructor(jobId: string, captured: "pending" | "dropped", reason: LiveTurnDropReason | null = null) {
+		super(
+			captured === "pending"
+				? `Live turn ${jobId} is recorded and queued behind earlier turns of its session`
+				: reason === "speaker_conflict"
+					? `Live turn ${jobId} was not captured: its session belongs to another speaker; a gap is recorded in its place`
+					: `Live turn ${jobId} was not captured: the capture backlog is full; a gap is recorded in its place`,
+		);
+		this.name = "TranscriptCaptureQueuedError";
+		this.jobId = jobId;
+		this.captured = captured;
+		this.reason = reason;
+	}
+}
+
+interface CaptureOptions {
+	readonly signal?: AbortSignal;
+}
+
 export function captureTranscriptOwned(
 	input: Extract<TranscriptCaptureInput, { kind: "audit" }>,
+	options?: CaptureOptions,
 ): Promise<import("./audit").TranscriptAuditWrite | null>;
-export function captureTranscriptOwned(input: Extract<TranscriptCaptureInput, { kind: "turns" }>): Promise<boolean>;
+export function captureTranscriptOwned(
+	input: Extract<TranscriptCaptureInput, { kind: "turns" }>,
+	options?: CaptureOptions,
+): Promise<boolean>;
 export function captureTranscriptOwned(
 	input: Extract<TranscriptCaptureInput, { kind: "snapshot" }>,
-): Promise<readonly CanonicalTranscriptRecord[] | null>;
+	options?: CaptureOptions,
+): Promise<string | null>;
 export function captureTranscriptOwned(
 	input: Extract<TranscriptCaptureInput, { kind: "backfill" }>,
+	options?: CaptureOptions,
 ): Promise<string | null>;
 export function captureTranscriptOwned(
 	input: Extract<TranscriptCaptureInput, { kind: "promotion" }>,
+	options?: CaptureOptions,
 ): Promise<readonly string[]>;
 export async function captureTranscriptOwned(
 	input: TranscriptCaptureInput,
-): Promise<
-	| import("./audit").TranscriptAuditWrite
-	| readonly CanonicalTranscriptRecord[]
-	| readonly string[]
-	| string
-	| boolean
-	| null
-> {
-	const owner = await getDbOwnerForAccessor(getDbAccessor());
-	const admit = async (): Promise<TranscriptCaptureAdmission> => {
-		return dbOwnerTranscriptOperation<TranscriptCaptureAdmission>(
-			owner,
-			{ kind: "session_transcript_capture", input },
-			{ operation: "transcripts.capture", deadlineMs: 2_000 },
-		);
-	};
+	options?: CaptureOptions,
+): Promise<import("./audit").TranscriptAuditWrite | readonly string[] | string | boolean | null> {
+	const accessor = getDbAccessor();
+	const admitted: TranscriptCaptureAdmission =
+		input.kind === "turns"
+			? {
+					status: "admitted",
+					capture: { ...input, input: { ...input.input, basePath: resolve(input.input.basePath) } },
+				}
+			: await admitCapture(input, accessor);
 	if (input.kind === "audit") {
-		const result = await admit();
-		if (result === null || "latestPath" in result) return result;
+		if (admitted === null || "latestPath" in admitted) return admitted;
 		throw new Error("Invalid transcript audit admission");
 	}
+	if (!admitted) return input.kind === "turns" ? false : input.kind === "promotion" ? [] : null;
+	if (!("capture" in admitted)) throw new Error("Invalid canonical transcript admission");
+	let queue = captureQueues.get(accessor);
+	if (!queue) {
+		queue = new TranscriptCaptureQueue(
+			(capture, signal) => performCanonicalCapture(capture, accessor, signal),
+			coveredCapture,
+		);
+		captureQueues.set(accessor, queue);
+	}
+	const identity = admitted.capture.input;
+	return queue.run(
+		JSON.stringify([identity.basePath, identity.agentId, identity.sessionKey]),
+		admitted.capture,
+		options?.signal,
+	);
+}
+
+async function performCanonicalCapture(
+	input: CanonicalCapture,
+	accessor: DbAccessor,
+	signal?: AbortSignal,
+): Promise<CanonicalCaptureResult> {
 	try {
 		return await withTranscriptFileLock(
 			canonicalTranscriptPath(input.input.basePath, input.input.harness),
 			async () => {
-				const admitted = await admit();
+				const admitted = await admitCapture(input, accessor);
 				if (!admitted) return input.kind === "turns" ? false : input.kind === "promotion" ? [] : null;
 				if (!("capture" in admitted)) throw new Error("Invalid canonical transcript admission");
 				const capture = admitted.capture;
-				if (capture.kind === "turns") return appendCanonicalTranscriptTurns(capture.input, { lockHeld: true });
-				if (capture.kind === "snapshot") return writeCanonicalTranscriptSnapshot(capture.input, { lockHeld: true });
+				if (capture.input.basePath !== input.input.basePath)
+					throw new Error("Transcript capture workspace changed under its lock");
+				if (capture.kind === "turns") return await commitLiveTurns(capture, accessor);
+				if (capture.kind === "snapshot") {
+					const { text } = await computeContent({ op: "write-snapshot", input: capture.input }, signal);
+					if (text === null) return null;
+					await projectCanonicalCapture(capture, text, accessor, signal);
+					return text;
+				}
 				if (capture.kind === "backfill")
 					return appendCanonicalTranscriptSnapshotIfMissing(capture.input, undefined, { lockHeld: true });
 				const replacements = new Map(
@@ -183,7 +347,182 @@ export async function captureTranscriptOwned(
 	}
 }
 
+async function openLiveTurn(
+	capture: Extract<CanonicalCapture, { readonly kind: "turns" }>,
+	accessor: DbAccessor,
+): Promise<CaptureGeneration | null> {
+	const projection = capture.input.projection;
+	if (!projection || projection.commit) return projection?.commit ?? null;
+	if (!capture.input.sessionKey) throw new Error("Live capture projection requires a session");
+	const author = requireWriteAuthor(projection.author);
+	const captureId = randomUUID();
+	const intent = {
+		id: `tcj_${captureId.replaceAll("-", "")}`,
+		agentId: capture.input.agentId,
+		harness: capture.input.harness,
+		sessionKey: capture.input.sessionKey,
+		project: capture.input.project ?? null,
+		sourceIdentity: `live-turns:${captureId}`,
+		sourceSha256: createHash("sha256").update(projection.transcript).digest("hex"),
+		transcript: projection.transcript,
+		rawTranscript: JSON.stringify({ schema: "signet.live-turns.v1", author, turns: capture.input.turns }),
+		capturedAt: capture.input.capturedAt ?? new Date().toISOString(),
+	};
+	const recorded = await dbOwnerRecordLiveTurn(
+		await getDbOwnerForAccessor(accessor),
+		{ action: "record-turn", at: new Date().toISOString(), intent, inline: projection.queue !== true, admit: false },
+		{ operation: "transcript-capture.record-turn" },
+	);
+	if (recorded === "rejected") throw new Error("Live turn intent was not recorded");
+	if (recorded === "dropped") throw new TranscriptCaptureQueuedError(intent.id, "dropped", "backlog_full");
+	if (recorded !== "inline") throw new TranscriptCaptureQueuedError(intent.id, "pending");
+	return {
+		id: intent.id,
+		agentId: intent.agentId,
+		sourceSha256: intent.sourceSha256,
+		sourceSizeBytes: null,
+		sourceMtimeMs: null,
+	};
+}
+
+async function commitLiveTurns(
+	capture: Extract<CanonicalCapture, { readonly kind: "turns" }>,
+	accessor: DbAccessor,
+): Promise<boolean> {
+	const projection = capture.input.projection;
+	const commit = await openLiveTurn(capture, accessor);
+	if (!projection || !commit) return await appendCanonicalTranscriptTurns(capture.input, { lockHeld: true });
+	const sessionKey = capture.input.sessionKey;
+	if (!sessionKey) throw new Error("Live capture projection requires a session");
+	const owner = await getDbOwnerForAccessor(accessor);
+	let appended = false;
+	let dropped: LiveTurnDropReason | null = null;
+	try {
+		const plan = await dbOwnerPlanLiveTurn(
+			owner,
+			{ action: "plan-turn", agentId: commit.agentId, jobId: commit.id, turns: capture.input.turns },
+			{ operation: "transcript-capture.plan-turn" },
+		);
+		if (plan.waiting && projection.commit)
+			throw new TranscriptCapturePendingError("An earlier live turn of this session is still queued");
+		dropped = plan.dropped;
+		const { outcome, rebuild } = await appendCanonicalLiveTurns(
+			{
+				...capture.input,
+				...(dropped ? { turns: [] } : {}),
+				replay: projection.commit !== undefined,
+				gaps: plan.gaps,
+				gapMarker: plan.marker,
+			},
+			{ lockHeld: true },
+		);
+		appended = true;
+		const superseded = outcome === "superseded";
+		const present =
+			outcome === "unchanged" &&
+			capture.input.exact !== true &&
+			(await getStoredSessionTranscriptInfoAsync(sessionKey, capture.input.agentId, accessor))?.content.endsWith(
+				projection.transcript,
+			) === true;
+		const at = new Date().toISOString();
+		const target = {
+			agentId: capture.input.agentId,
+			sessionKey,
+			harness: capture.input.harness,
+			project: capture.input.project ?? null,
+		};
+		await dbOwnerCaptureTransition(
+			owner,
+			{
+				action: "commit-turn",
+				job: commit,
+				at,
+				index: { ...target, answered: capture.input.turns.at(-1)?.role === "assistant" },
+				projection: {
+					...target,
+					author: requireWriteAuthor(projection.author),
+					transcript: projection.transcript,
+					capturedAt: at,
+				},
+				present,
+				superseded,
+				rebuild: outcome === "filled" ? (rebuild ?? null) : null,
+			},
+			{ operation: "transcript-capture.commit-turn" },
+		);
+	} catch (error) {
+		if (projection.commit) throw error;
+		if (!appended) {
+			await dbOwnerCaptureTransition(
+				owner,
+				{ action: "abandon-turn", job: commit },
+				{ operation: "transcript-capture.abandon-turn" },
+			);
+			throw error;
+		}
+		const deferred = await attemptAsync(() =>
+			dbOwnerCaptureTransition(
+				owner,
+				{ action: "defer-turn", job: commit, at: new Date().toISOString() },
+				{ operation: "transcript-capture.defer-turn" },
+			),
+		);
+		if (deferred === 0) throw error;
+		if (deferred === undefined)
+			logger.warn("transcripts", "Live turn stays processing until the next boot recovers it", {
+				jobId: commit.id,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		throw new TranscriptCaptureDeferredError(commit.id, error);
+	}
+	if (dropped && !projection.commit) throw new TranscriptCaptureQueuedError(commit.id, "dropped", dropped);
+	return true;
+}
+
+async function projectCanonicalCapture(
+	capture: Extract<CanonicalCapture, { readonly kind: "snapshot" }>,
+	transcript: string,
+	accessor: DbAccessor,
+	signal?: AbortSignal,
+): Promise<void> {
+	const projection = capture.input.projection;
+	if (!projection) return;
+	if (capture.input.sessionKey && projection.writeSession) {
+		const written = await upsertSessionTranscriptAsync(
+			capture.input.sessionKey,
+			transcript,
+			capture.input.harness,
+			capture.input.project ?? null,
+			capture.input.agentId,
+			projection.capturedAt,
+			accessor,
+			{
+				completedAt: projection.completedAt,
+				preserveExistingContent: projection.preserveExistingContent,
+				signal,
+			},
+		);
+		if (!written) throw new Error("Snapshot capture projection was not committed");
+	}
+	if (!projection.index) return;
+	const sessionId = capture.input.sessionId ?? capture.input.sessionKey;
+	if (!sessionId) throw new Error("Indexed capture requires a session identity and transcript");
+	await indexCanonicalTranscriptJsonl({
+		agentId: capture.input.agentId,
+		sessionId,
+		sessionKey: capture.input.sessionKey,
+		project: capture.input.project ?? null,
+		harness: capture.input.harness,
+		capturedAt: capture.input.capturedAt ?? new Date().toISOString(),
+		startedAt: null,
+		endedAt: projection.endedAt ?? null,
+		transcript,
+		signal,
+	});
+}
+
 export interface TranscriptDeleteInput {
+	readonly readScope?: import("../../recall/scope/read-scope").ReadScope;
 	readonly generation?: number;
 	readonly basePath: string;
 	readonly sessionKey: string;

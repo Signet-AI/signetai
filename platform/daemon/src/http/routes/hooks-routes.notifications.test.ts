@@ -4,16 +4,14 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import type { TokenClaims } from "../../auth";
-import {
-	createAgentMessage,
-	resetCrossAgentStateForTest,
-	upsertAgentPresence,
-} from "../../agents/cross-agent/messages";
-import { getSynthesisWorker } from "../hooks/hooks";
+import { legacyPrincipal, localPrincipal } from "../../auth/principal";
+import { closeCrossAgentFixture, createAgentMessage } from "../../agents/cross-agent/__tests__/cross-agent-fixture";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id";
+import type { TokenClaims } from "../../auth";
+import { resetCrossAgentStateForTest, upsertAgentPresence } from "../../agents/cross-agent/messages";
+import { getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
 import { dbOwnerBatch, ownerStatement } from "../../db/owner/runtime";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { getSynthesisWorker } from "../hooks/hooks";
 
 const previousSignetPath = process.env.SIGNET_PATH;
 const suiteDir = mkdtempSync(join(tmpdir(), "signet-notification-routes-suite-"));
@@ -28,12 +26,18 @@ beforeEach(() => {
 	dir = mkdtempSync(join(suiteDir, "case-"));
 	initDbAccessor(join(dir, "memory.db"), { agentsDir: dir });
 	app = new Hono();
+	app.use("*", async (c, next) => {
+		const claims = c.get("auth")?.claims;
+		c.set("principal", claims ? legacyPrincipal(claims) : localPrincipal());
+		c.set("author", { userId: null, credential: claims ? `token:${claims.sub}` : "local" });
+		await next();
+	});
 	registerHooksRoutes(app);
 });
 
 afterEach(async () => {
 	resetCrossAgentStateForTest();
-	await closeDbAccessor();
+	await closeCrossAgentFixture();
 	rmSync(dir, { recursive: true, force: true });
 });
 
@@ -56,7 +60,7 @@ async function post(path: string, body: Readonly<Record<string, unknown>>): Prom
 
 describe("cross-agent notification routes", () => {
 	it("lists other agents' messages only in operator scope", async () => {
-		createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "private" });
+		await createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "private" });
 		const normal = await app.request("/api/cross-agent/messages?agent_id=default");
 		expect(((await normal.json()) as { items: unknown[] }).items).toHaveLength(0);
 		const all = await app.request("/api/cross-agent/messages?scope=all");
@@ -83,9 +87,15 @@ describe("cross-agent notification routes", () => {
 			c.set("auth", { authenticated: true, claims });
 			await next();
 		});
+		scoped.use("*", async (c, next) => {
+			const claims = c.get("auth")?.claims;
+			c.set("principal", claims ? legacyPrincipal(claims) : localPrincipal());
+			c.set("author", { userId: null, credential: claims ? `token:${claims.sub}` : "local" });
+			await next();
+		});
 		registerHooksRoutes(scoped);
 		try {
-			createAgentMessage({ fromAgentId: "beta", toAgentId: "gamma", content: "admin view" });
+			await createAgentMessage({ fromAgentId: "beta", toAgentId: "gamma", content: "admin view" });
 			const response = await scoped.request("/api/cross-agent/messages?scope=all");
 			expect(response.status).toBe(200);
 			expect(((await response.json()) as { items: unknown[] }).items).toHaveLength(1);
@@ -121,7 +131,7 @@ describe("cross-agent notification routes", () => {
 
 	it("injects unread messages at a compatible hook and suppresses them after explicit acknowledgement", async () => {
 		upsertAgentPresence({ agentId: "beta", harness: "opencode", sessionKey: "session-beta" });
-		const message = createAgentMessage({
+		const message = await createAgentMessage({
 			fromAgentId: "alpha",
 			toAgentId: "beta",
 			type: "question",
@@ -163,7 +173,7 @@ describe("cross-agent notification routes", () => {
 
 	it("rejects unsupported hooks and cross-agent acknowledgements", async () => {
 		upsertAgentPresence({ agentId: "beta", harness: "opencode", sessionKey: "session-beta" });
-		const message = createAgentMessage({
+		const message = await createAgentMessage({
 			fromAgentId: "alpha",
 			toAgentId: "beta",
 			type: "info",
@@ -198,7 +208,7 @@ describe("cross-agent notification routes", () => {
 			invalidateAgentScopeCache("ops");
 			upsertAgentPresence({ agentId: "ops", harness: "hermes", sessionKey: "session-ops" });
 			upsertAgentPresence({ agentId: "beta", harness: "pi", sessionKey: "session-beta" });
-			createAgentMessage({ fromAgentId: "beta", toAgentId: "ops", type: "info", content: "For ops only" });
+			await createAgentMessage({ fromAgentId: "beta", toAgentId: "ops", type: "info", content: "For ops only" });
 
 			const sent = await post("/api/cross-agent/messages", {
 				content: "From ops",
@@ -251,10 +261,16 @@ describe("cross-agent notification routes", () => {
 			c.set("auth", { authenticated: true, claims });
 			await next();
 		});
+		scoped.use("*", async (c, next) => {
+			const claims = c.get("auth")?.claims;
+			c.set("principal", claims ? legacyPrincipal(claims) : localPrincipal());
+			c.set("author", { userId: null, credential: claims ? `token:${claims.sub}` : "local" });
+			await next();
+		});
 		registerHooksRoutes(scoped);
 		try {
 			upsertAgentPresence({ agentId: "alpha", harness: "hermes", sessionKey: "session-alpha" });
-			createAgentMessage({ fromAgentId: "beta", toAgentId: "alpha", type: "info", content: "For alpha only" });
+			await createAgentMessage({ fromAgentId: "beta", toAgentId: "alpha", type: "info", content: "For alpha only" });
 
 			const denied = await scoped.request("/api/cross-agent/messages?scope=all");
 			expect(denied.status).toBe(403);
@@ -277,7 +293,7 @@ describe("cross-agent notification routes", () => {
 		}
 	});
 	it("attaches pending messages to the universal session-start response", async () => {
-		const message = createAgentMessage({
+		const message = await createAgentMessage({
 			fromAgentId: "alpha",
 			toAgentId: "beta",
 			type: "decision_update",

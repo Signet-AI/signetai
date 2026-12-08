@@ -24,6 +24,9 @@ const targets: Array<{
 	{ entrypoint: "./src/inference/embeddings/embedding-worker.ts", outfile: "./dist/embedding-worker.js" },
 	{ entrypoint: "./src/harness/install/harness-install-worker.ts", outfile: "./dist/harness-install-worker.js" },
 	{ entrypoint: "./src/harness/health/harness-health-worker.ts", outfile: "./dist/harness-health-worker.js" },
+	{ entrypoint: "./src/embeddings/vectors/projection-worker.ts", outfile: "./dist/projection-worker.js" },
+	{ entrypoint: "./src/embeddings/vectors/export-worker.ts", outfile: "./dist/export-worker.js" },
+	{ entrypoint: "./src/transcripts/content/content-compute-worker.ts", outfile: "./dist/content-compute-worker.js" },
 	{ entrypoint: "./src/inference/providers/dreaming-token-worker.ts", outfile: "./dist/dreaming-token-worker.js" },
 	{ entrypoint: "./src/inference/providers/pi-agent-worker.ts", outfile: "./dist/pi-agent-worker.js" },
 	{

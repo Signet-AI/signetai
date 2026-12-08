@@ -183,7 +183,7 @@ export interface RecallResponse {
 	readonly sources?: Readonly<Record<string, string>>;
 }
 
-export type { RememberResult } from "@signet/core";
+export type { RememberResult } from "@signet/core/remember";
 
 export interface MemoryListResponse {
 	readonly memories: readonly MemoryRecord[];
@@ -376,6 +376,13 @@ export interface HealthResponse {
 	readonly version: string;
 	readonly port: number;
 	readonly agentsDir: string;
+}
+
+export interface LivenessResponse {
+	readonly status: "healthy" | "starting" | "migrating" | "failed" | "shutting_down";
+	readonly pid: number;
+	readonly agentsDir?: string;
+	readonly db?: false;
 }
 
 export interface StatusResponse {
@@ -1194,11 +1201,4 @@ export type {
 	AgentMessage,
 	AgentMessageListResponse,
 	AgentMessageSendResponse,
-	ComparisonsByProjectResponse,
-	ComparisonsByEntityResponse,
-	ComparisonsListResponse,
-	TrainingRun,
-	TrainingRunsResponse,
-	TrainingPairsCountResponse,
-	TrainPredictorResponse,
 } from "./types-p2.js";

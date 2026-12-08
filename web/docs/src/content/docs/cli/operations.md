@@ -3,6 +3,116 @@ title: "Runtime operations"
 description: "Inspect status, open the dashboard, route inference, manage the daemon, update, and bypass hooks."
 ---
 
+## Private host socket
+
+For a local workspace, the CLI automatically uses the running daemon's owned Unix socket when it exists. It does not need an organization bearer token. A remote target never selects that socket. Use `--local` to select the host workspace when your default target is remote, `--socket <path>` to override its path, and `--no-socket` to force TCP. An unsafe or explicitly selected unavailable socket fails without trying a different transport.
+
+```bash
+signet --local daemon status --json
+signet --local --socket /run/user/1000/signet/<workspace-hash>.sock git status
+signet --local org remote-features list
+signet --local org remote-features allow git.sync
+signet --local org remote-features deny git.sync
+```
+
+Organization host status reports `transport: "socket"` and the daemon's health projection, without opening the database for counts. Host feature changes require the socket, are audited with the OS uid and username, and survive restarts. Network administrators can inspect the policy but cannot change it. Allowing a feature does not grant missing credential permissions. See [Server tasks](/organization/#server-tasks) for feature groups and operations that can never be enabled remotely.
+
+Agent-targeted host requests need `--agent <id>`; the local identity never selects `default` implicitly and does not bypass classification. The socket is unavailable on Windows, so host tasks there require stopping the daemon. There is no privileged TCP fallback.
+
+`signet graphiq update` invokes the daemon's managed updater. On a running organization host, GraphIQ status, installation, removal, and indexing also use the daemon rather than editing its plugin configuration in the CLI. Index purging with `--purge-indexes` is not supported through the running organization daemon and fails explicitly. Existing personal-mode and offline GraphIQ workflows remain available.
+
+## `signet org convert`
+
+Turns the personal workspace on this machine into an organization in place, and back again while you are still its only user. It runs over the private socket (on Windows, over loopback with the one-time setup token and a per-conversion control token). **Settings → Organization** in a dashboard opened on this machine runs the same daemon operation.
+
+```bash
+signet org convert [--org-name <name>] [--username <name>] [--display-name <name>] [--email <email>]
+                   [--password-stdin] [--harness <name[=agent]>...] [--legacy-keys assign|revoke]
+                   [--host-feature <feature>...] [--backup-root <path>] [--no-wait] [--json]
+signet org convert --status [--json]
+signet org convert --revert [--json]
+```
+
+The daemon snapshots the workspace, the command commits the conversion and stores your login and one connector key per harness, then the daemon switches itself to team mode without a restart. Interactive runs ask for the organization name, a **Username** (what you type to sign in: lowercase letters, numbers, dots or dashes; your account name on this machine is suggested), a **Display name** and a password. The command then waits for private labeling and prints each agent's progress; `--no-wait` returns once the mode has switched, and `--status` only reports. Rerun it to continue an interrupted conversion. `--non-interactive` requires `--password-stdin`; there is no password argument. See [Convert a personal workspace](/organization/#convert-a-personal-workspace) for what changes and when revert is allowed.
+
+While private labeling is still running, rerunning `signet org convert` prints how many of your agents are labeled. If labeling failed, it shows the failure and retries the failed agents without restarting the daemon. `--json` returns the conversion status, including `labeling.pending`, `labeling.failed`, `labeling.complete`, and `labeling.errors`.
+
+`--harness name=agent` binds that harness's connector key to the agent. When a harness is bound to only one agent, its key is stored under the harness's own name, so the harness picks it up without `signet connect`. When one harness is bound to several agents, only the `default` agent's key uses the plain name; the others are stored as `name.agent`, and harnesses do not read those yet.
+
+## `signet remote`
+
+```bash
+signet remote enable [--public-url <https-origin>] [--yes] [--password-stdin] [--json]
+signet remote status [--json]
+signet remote disable [--json]
+```
+
+Run on the machine that hosts Signet. Each command asks the daemon over the private socket to change remote access, the same operation as **Settings → Devices → Remote access**. `enable` shares this Signet over your tailnet with `tailscale serve`, or uses the public URL of your own HTTPS proxy, and prints the `signet setup --join` command for your other devices. It refuses while Tailscale Funnel is on and never replaces another app's serve handler. On a personal workspace it offers to convert first (`--yes` converts without asking). Exit codes: 2 for a personal workspace or missing password input, 4 when the daemon refuses a caller that isn't the host, 1 for other failures.
+
+## `signet auth password`, `profile`, `approve`
+
+`signet auth password` changes your password (prompts, or `--password-stdin` with the current and new password on two lines) and signs out your other sessions on every device (browsers, CLI and desktop), keeping only the one that made the change. API keys keep working; use `signet api-key list` and `signet api-key revoke` to manage them. `signet auth profile [--display-name <name>]` shows or changes your display name. `signet auth approve <code> [--deny]` approves or denies a device sign-in code shown on another device.
+
+## `signet org settings`, `invites`, `keys`, `upgrade`
+
+```bash
+signet org settings show
+signet org settings set [--name <name>] [--audit-retention-days <n>] [--session-ttl <seconds>]
+                        [--connector-key-ttl <seconds>] [--password-login on|off] [--require-sso on|off]
+signet org invites list | revoke <id> | resend <id> | link <id>
+signet org keys list [--user <id>] [--kind <kind>] | revoke <id...> [--wait] | assign <id> <user>
+signet org upgrade status [job] | preview --plan <file> | revise <job> --revision <r> --plan <file>
+                   | confirm|cancel|resume <job> --revision <r>
+signet audit --export [--actor <id>] [--action <action>] [--since <iso>]
+```
+
+These call the same daemon routes as the dashboard's settings, invitations, key, upgrade and audit views. `audit --export` streams newline-delimited JSON to stdout.
+
+## `signet org email`
+
+```bash
+signet org email show
+signet org email set --preset resend|postmark|ses|mailgun|google|fastmail|other --from <address>
+                     [--from-name <name>] [--reply-to <address>] [--host <host>] [--port <n>]
+                     [--security tls|starttls|none] [--username <name> | --no-username]
+                     [--password-stdin | --change-password] [--password-reset on|off]
+signet org email test
+signet org email disable
+signet org invites resend <id>
+```
+
+`set` fills the host, port, security and username from the preset; any flag overrides it. It prompts for the password or API key with hidden input when none is stored yet, or reads it from `--password-stdin`; `--non-interactive` refuses to prompt. Later changes keep the stored password unless you pass `--change-password` or `--password-stdin`. The password is stored in Signet Secrets and never printed. `test` sends a test email to your own profile address and fails with the server's answer. `disable` cancels queued email and removes the stored password. `invites resend` emails a new link for a pending invitation and prints another to copy; earlier links stop working. It needs a public URL. `invites link` prints a new link to copy without emailing; the previous copied link stops working. See [Email](/organization/#email).
+
+## `signet org password reset`
+
+Resets your organization password from the machine Signet runs on, for when you are the organization's only user and have lost the password.
+
+```bash
+signet org password reset                   # prompts twice, input hidden
+printf '%s' "$PW" | signet org password reset --password-stdin --non-interactive
+```
+
+The request goes over the private local socket and is accepted only from your OS user. It is refused over TCP (`host_operation_local_only`) and once any second account exists (`password_reset_requires_single_user`); in that case another administrator resets it. A reset signs out every session of that user, browser, CLI and desktop alike, including refresh tokens. API and connector keys keep working; revoke them with `signet api-key revoke` if they may be compromised. The reset is recorded in the audit log as `user.password_reset`.
+
+## People, teams and agent access
+
+Against an organization, an administrator manages the same things as Settings → People, Teams, Agents and Access:
+
+```bash
+signet org teams create Platform --description "Core services"
+signet org agents create "Payments bot" --team grp_platform        # team agent for an existing team
+signet org agents create "Research assistant" --new-team Research  # creates the team too
+signet org agents create "My notes" --personal
+signet org agents create "Support bot" --everyone                  # every active person uses it
+signet org agents show agent-123            # who can use it, how, and why
+signet org access usr_bob                   # everything Bob can reach
+signet org access explain usr_bob agent-123 # why Bob can or cannot use one agent
+signet org access grant usr_bob agent-123   # adds Bob to the agent's team
+signet org access revoke usr_bob agent-123  # removes Bob from the agent's team
+```
+
+`grant` and `revoke` work only on team agents, because a team agent's access comes from its team; the reply names the team and the other team agents the change affects. The organization agent and agents for everyone are already shared with every active person (`409 everyone_has_access`), and a personal agent belongs to one person. All commands accept `--json` and `--url`. See [Who can use an agent](/organization/#who-can-use-an-agent).
+
 ## `signet status`
 
 Show daemon liveness and readiness, Dreaming and extraction state, the memory-job

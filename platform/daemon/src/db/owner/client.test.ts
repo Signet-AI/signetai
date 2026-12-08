@@ -1,5 +1,6 @@
+import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test, setSystemTime, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
 	existsSync,
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	createDbOwnerClient,
+	type DbOwnerSubmitOptions,
 	DB_OWNER_CANCEL_REGISTRY_MAX_AGE_MS,
 	DbOwnerAdmissionError,
 	DbOwnerCancelledError,
@@ -24,14 +26,18 @@ import {
 	MAX_DB_OWNER_PENDING_JOBS,
 	MAX_DB_OWNER_WORK_UNITS,
 } from "./client";
+import type { DbOwnerRequest } from "./protocol";
+import { getDreamingCapability } from "../../dreaming/operations/capabilities";
 import { shouldRecordDbOwnerCancellation } from "./db-owner-worker";
-import { findSqliteVecExtension } from "@signet/core";
-import { closeDbAccessor, initDbAccessor } from "./accessor";
+import { findSqliteVecExtension, runMigrations, vectorSearchWithMetadata } from "@signet/core";
+import { startEmbeddingIndexMigration } from "../../embeddings/index/migration";
+import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./accessor";
 import { closeDbOwnerDuringShutdown } from "../../runtime/shutdown/shutdown";
 import {
 	closeRegisteredDbOwnerMaintenance,
 	createDbOwnerMaintenance,
 	registerDbOwnerMaintenance,
+	ownerHasPendingVecBackfill,
 	runOwnerMaintenanceWithRetry,
 } from "../maintenance/maintenance";
 import { recallThroughDbOwner } from "./recall";
@@ -86,6 +92,114 @@ async function rejectedThrow(promise: Promise<unknown>): Promise<() => never> {
 }
 
 describe("DB owner client", () => {
+	test("paused embedding startup repairs legacy admission without starting a model build", async () => {
+		let native: typeof import("@signet/native");
+		try {
+			native = await import("@signet/native");
+		} catch (error) {
+			throw new Error("This vector admission test requires bun run build:native", { cause: error });
+		}
+		if (typeof native.scanAdmittedVectors !== "function")
+			throw new Error("This vector admission test requires a current bun run build:native");
+		const fixture = await makeMigratedDb();
+		const extension = findSqliteVecExtension();
+		if (!extension) throw Error("vec_required");
+		const setup = new Database(fixture.path);
+		setup.loadExtension(extension);
+		const vector = new Float32Array(768);
+		vector[0] = 1;
+		setup.exec(
+			"INSERT INTO memories(id,content,created_at,updated_at,agent_id) VALUES('paused-memory','fixture','2020','2020','default')",
+		);
+		setup
+			.prepare(
+				"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('paused-vector','hash','memory','paused-memory',?,768,'2020','default','')",
+			)
+			.run(vector);
+		setup.prepare("INSERT INTO vec_embeddings(id,embedding) VALUES('paused-vector',?)").run(vector);
+		setup.exec("UPDATE vector_shard_repairs SET phase='pending',active_generation=0 WHERE projection='vec_embeddings'");
+		setup.close();
+		initDbAccessor(fixture.path);
+		const accessor = getDbAccessor();
+		const owned = createDbOwnerClient({ dbPath: fixture.path });
+		try {
+			const db = new Database(fixture.path, { readonly: true });
+			db.loadExtension(extension);
+			try {
+				const before = db.query("SELECT * FROM embedding_index_state").all();
+				const handle = await startEmbeddingIndexMigration({
+					accessor,
+					owner: owned,
+					paused: true,
+					configured: {
+						provider: "ollama",
+						model: "must-not-build",
+						dimensions: 768,
+						base_url: "http://127.0.0.1:11434",
+					},
+					fetchEmbedding: async () => {
+						throw Error("unexpected_derivation");
+					},
+					checkProvider: async () => {
+						throw Error("unexpected_provider");
+					},
+					pollMs: 1,
+					batchSize: 1,
+				});
+				try {
+					expect(handle).toBeNull();
+					expect(db.query("SELECT * FROM embedding_index_state").all()).toEqual(before);
+					expect(
+						vectorSearchWithMetadata(db, vector, {
+							limit: 1,
+							currentOnly: true,
+							readScope: { reach: { kind: "own", agentId: "default" }, projects: null, compartments: "all" },
+						}),
+					).toMatchObject({ completeness: "complete", results: [{ id: "paused-memory" }] });
+				} finally {
+					await handle?.stop();
+				}
+			} finally {
+				db.close();
+			}
+		} finally {
+			await owned.close();
+			await closeDbAccessor();
+			rmSync(fixture.directory, { recursive: true, force: true });
+		}
+	});
+	test("routes imported-source attention through the explicit agent and effective source label", async () => {
+		const fixture = await makeMigratedDb();
+		const setup = new Database(fixture.path);
+		upgradeDreamingPartitions(setup);
+		setup.exec(
+			"INSERT INTO agents(id,name,kind,created_at,updated_at) VALUES('attention-agent','Attention agent','legacy','now','now'); INSERT INTO classifications(id,name) VALUES('cls_import_secret','Import secret'); INSERT INTO compartments(id,key) VALUES(17,'cls_import_secret'); INSERT INTO compartment_members(compartment_id,classification_id) VALUES(17,'cls_import_secret'); INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('source','source-note','attention-agent','cls_import_secret'); INSERT INTO session_transcripts(agent_id,session_key,source_id,content,compartment_id,created_at,completed_at) VALUES('attention-agent','imported-session','source-note','Imported evidence',17,'now','now')",
+		);
+		setup.close(true);
+		const owned = createDbOwnerClient({ dbPath: fixture.path });
+		try {
+			await owned.ready;
+			const result = await owned.submit(
+				{ kind: "dreaming_imported_source_attention", agentId: "attention-agent", sourceId: "source-note" },
+				{ operation: "test.imported-attention", lane: "write", deadlineMs: 5000, estimatedWorkUnits: 200 },
+			).result;
+			expect(result).toEqual({ ok: true });
+			const db = new Database(fixture.path, { readonly: true });
+			try {
+				expect(db.query("SELECT agent_id,compartment_id,subject_ref FROM dreaming_attention").all()).toEqual([
+					{ agent_id: "attention-agent", compartment_id: 17, subject_ref: "source:source-note" },
+				]);
+				expect(
+					db.query("SELECT evidence_kind,evidence_id FROM evidence_citations WHERE derived_kind='attention'").all(),
+				).toEqual([{ evidence_kind: "transcript", evidence_id: "imported-session" }]);
+			} finally {
+				db.close(true);
+			}
+		} finally {
+			await owned.close();
+			rmSync(fixture.directory, { recursive: true, force: true });
+		}
+	}, 20000);
 	let client: ReturnType<typeof createDbOwnerClient> | null = null;
 	let directory: string | null = null;
 
@@ -134,6 +248,456 @@ describe("DB owner client", () => {
 			throw new Error(`DB owner survivor(s) detected: ${survivors.join(", ")}`);
 		}
 	}
+
+	test("reads stay fresh and isolated across schema, connection state and rejected writes", async () => {
+		const fixture = makeDb();
+		directory = fixture.directory;
+		const owned = createDbOwnerClient({ dbPath: fixture.path });
+		client = owned;
+		const query = (sql: string) =>
+			owned.submit<readonly Record<string, unknown>[]>(
+				{ kind: "query", statement: { sql, result: "all", readonly: true } },
+				{ operation: "test.read-isolation", lane: "read", deadlineMs: 5_000 },
+			).result;
+		const content = () => query("SELECT content, 'a' LIKE 'A' AS insensitive FROM memories");
+		const state = () =>
+			query(
+				"WITH state AS (SELECT recursive_triggers FROM pragma_recursive_triggers) SELECT recursive_triggers, 'a' LIKE 'A' AS insensitive FROM state",
+			);
+		const expectedState = [{ recursive_triggers: 1, insensitive: 1 }];
+		expect(await state()).toEqual(expectedState);
+		expect(await content()).toEqual([{ content: "owner-routed recall", insensitive: 1 }]);
+		await query("PRAGMA recursive_triggers = OFF");
+		expect(await state()).toEqual(expectedState);
+		await query("PRAGMA case_sensitive_like = ON");
+		expect(await state()).toEqual(expectedState);
+		expect(await content()).toEqual([{ content: "owner-routed recall", insensitive: 1 }]);
+		await query("CREATE TEMP TABLE residue (value TEXT)");
+		expect(await state()).toEqual(expectedState);
+		expect(await query("SELECT name FROM sqlite_temp_master WHERE name='residue'")).toEqual([]);
+		await query("ATTACH DATABASE ':memory:' AS residue");
+		expect(await state()).toEqual(expectedState);
+		await expect(query("SELECT name FROM residue.sqlite_master")).rejects.toThrow();
+		await query("BEGIN");
+		expect(await state()).toEqual(expectedState);
+		await owned.submit(
+			{
+				kind: "transaction",
+				transaction: {
+					statements: [
+						{ sql: "ALTER TABLE memories ADD COLUMN label TEXT", result: "run" },
+						{ sql: "UPDATE memories SET content='updated', label='current'", result: "run" },
+					],
+				},
+			},
+			{ operation: "test.write-between-reads", lane: "write", deadlineMs: 5_000 },
+		).result;
+		expect(await query("WITH current AS (SELECT content,label FROM memories) SELECT * FROM current")).toEqual([
+			{ content: "updated", label: "current" },
+		]);
+		for (const sql of [
+			"DELETE FROM memories RETURNING id",
+			"WITH ignored AS (SELECT 1) DELETE FROM memories RETURNING id",
+		]) {
+			await expect(query(sql)).rejects.toThrow(/readonly/);
+		}
+		expect(await content()).toEqual([{ content: "updated", insensitive: 1 }]);
+	});
+
+	test("Dreaming evidence search on the read owner never acquires leases", async () => {
+		const database = await makeMigratedDb();
+		directory = database.directory;
+		const db = new Database(database.path);
+		db.exec(
+			"INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status) VALUES('read-pass','default','default','incremental-content','running')",
+		);
+		db.exec(
+			"INSERT INTO memories(id,content,memory_kind,agent_id,created_at,updated_at) VALUES('read-evidence','read lane evidence','episodic','default',datetime('now'),datetime('now'))",
+		);
+		db.close();
+		client = createDbOwnerClient({ dbPath: database.path, workerRole: "recall" });
+		const result = await client.submit<{
+			readonly ok: boolean;
+			readonly items: readonly { readonly sourceRef: string }[];
+		}>(
+			{ kind: "dreaming_evidence_search", input: { agentId: "default", passId: "read-pass", evidenceLeaseMs: 60_000 } },
+			{ operation: "dreaming.read-lane-proof", lane: "read", deadlineMs: 10_000 },
+		).result;
+		expect(result.ok).toBe(true);
+		expect(result.items.map((item) => item.sourceRef)).toEqual(["memory:read-evidence"]);
+		const rows = await recallThroughDbOwner<{ readonly count: number }>(
+			client,
+			"SELECT COUNT(*) AS count FROM dreaming_evidence_leases",
+		);
+		expect(rows).toEqual([{ count: 0 }]);
+	});
+
+	test("Dreaming read search stays responsive while another connection holds the writer", async () => {
+		const database = await makeMigratedDb();
+		directory = database.directory;
+		const db = new Database(database.path);
+		db.exec(
+			"INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status) VALUES('read-pass','default','default','incremental-content','running')",
+		);
+		db.exec(
+			"INSERT INTO memories(id,content,memory_kind,agent_id,created_at,updated_at) VALUES('read-evidence','read lane evidence','episodic','default',datetime('now'),datetime('now'))",
+		);
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		db.exec("BEGIN IMMEDIATE");
+		let ticks = 0;
+		const timer = setInterval(() => ticks++, 5);
+		try {
+			const result = await client.submit<{
+				readonly ok: boolean;
+				readonly items: readonly { readonly sourceRef: string }[];
+			}>(
+				{
+					kind: "dreaming_evidence_search",
+					input: { agentId: "default", passId: "read-pass", sourceRef: "memory:read-evidence" },
+				},
+				{ operation: "dreaming.read-lock-proof", lane: "read", deadlineMs: 1_000 },
+			).result;
+			expect(result.ok).toBe(true);
+			expect(result.items.map((item) => item.sourceRef)).toEqual(["memory:read-evidence"]);
+			expect(ticks).toBeGreaterThan(0);
+		} finally {
+			clearInterval(timer);
+			db.exec("ROLLBACK");
+			db.close();
+		}
+	});
+
+	test("Dreaming evidence preparation revalidates passes and bounds write batches", async () => {
+		const database = await makeMigratedDb();
+		directory = database.directory;
+		const db = new Database(database.path);
+		upgradeDreamingPartitions(db);
+		db.exec(
+			"INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status) VALUES('prepare-pass','default','default','incremental-content','running')",
+		);
+		db.exec(
+			"INSERT INTO memories(id,content,memory_kind,agent_id,created_at,updated_at) VALUES('prepare-evidence','leaseable evidence','episodic','default',datetime('now'),datetime('now'))",
+		);
+		db.close();
+		client = createDbOwnerClient({ dbPath: database.path });
+		const owner = client;
+		const input = {
+			agentId: "default",
+			passId: "prepare-pass",
+			sourceRefs: ["memory:prepare-evidence"],
+			action: "lease",
+			ttlMs: 60_000,
+		} as const;
+		const write = { operation: "dreaming.prepare-proof", lane: "write", deadlineMs: 10_000 } as const;
+		const leased = await owner.submit({ kind: "dreaming_evidence_prepare", input }, write).result;
+		expect(leased).toMatchObject({ ok: true, items: [{ sourceRef: "memory:prepare-evidence" }] });
+		expect(
+			await owner.submit({ kind: "dreaming_evidence_prepare", input: { ...input, action: "speakers" } }, write).result,
+		).toMatchObject({
+			ok: true,
+			items: [{ sourceRef: "memory:prepare-evidence", speaker: { kind: "local_anonymous" } }],
+		});
+		expect(
+			await rejectedThrow(
+				owner.submit({ kind: "dreaming_evidence_prepare", input: { ...input, agentId: "unrelated" } }, write).result,
+			),
+		).toThrow("agent_not_permitted");
+		expect(
+			await rejectedThrow(
+				owner.submit(
+					{
+						kind: "dreaming_evidence_prepare",
+						input: { ...input, sourceRefs: Array.from({ length: 51 }, () => "memory:prepare-evidence") },
+					},
+					write,
+				).result,
+			),
+		).toThrow("evidence_preparation_limit");
+		expect(
+			await rejectedThrow(
+				owner.submit({ kind: "dreaming_evidence_prepare", input }, { ...write, lane: "read" }).result,
+			),
+		).toThrow("requires the write lane");
+		await owner.submit(
+			{
+				kind: "query",
+				statement: { sql: "UPDATE dreaming_passes SET status='failed' WHERE id='prepare-pass'", result: "run" },
+			},
+			write,
+		).result;
+		for (const action of ["lease", "speakers"] as const)
+			expect(
+				await rejectedThrow(
+					owner.submit({ kind: "dreaming_evidence_prepare", input: { ...input, action } }, write).result,
+				),
+			).toThrow("Dreaming pass is not running");
+	});
+
+	test("Dreaming capability uses a read search followed by separate bounded lease and speaker jobs", async () => {
+		const database = await makeMigratedDb();
+		directory = database.directory;
+		const db = new Database(database.path);
+		upgradeDreamingPartitions(db);
+		db.exec(
+			"INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status) VALUES('capability-pass','default','default','incremental-hygiene','running')",
+		);
+		db.exec(
+			"INSERT INTO memories(id,content,memory_kind,agent_id,created_at,updated_at) VALUES('capability-evidence','capability evidence','episodic','default',datetime('now'),datetime('now'))",
+		);
+		db.close();
+		initDbAccessor(database.path);
+		client = createDbOwnerClient({ dbPath: database.path });
+		const owner = client;
+		const jobs: Array<{ readonly kind: string; readonly lane: string }> = [];
+		registerDbOwnerMaintenance(
+			createDbOwnerMaintenance({
+				dbPath: database.path,
+				owner: {
+					...owner,
+					submit<Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions) {
+						jobs.push({ kind: request.kind, lane: options.lane });
+						return owner.submit<Result>(request, options);
+					},
+				},
+			}),
+		);
+		try {
+			const capability = getDreamingCapability(
+				{
+					accessor: getDbAccessor(),
+					agentId: "default",
+					actor: "test",
+					passId: "capability-pass",
+					evidenceLeaseMs: 60_000,
+				},
+				"search_evidence",
+			);
+			if (!capability) throw new Error("search_evidence missing");
+			const result = await capability.invoke({ agentId: "default" });
+			expect(result).toMatchObject({
+				ok: true,
+				items: [{ sourceRef: "memory:capability-evidence", speaker: { kind: "local_anonymous" } }],
+			});
+			expect(jobs).toEqual([
+				{ kind: "dreaming_evidence_search", lane: "read" },
+				{ kind: "dreaming_evidence_prepare", lane: "write" },
+				{ kind: "dreaming_evidence_prepare", lane: "write" },
+			]);
+			expect(
+				await recallThroughDbOwner<{ readonly pass_id: string }>(owner, "SELECT pass_id FROM dreaming_evidence_leases"),
+			).toEqual([{ pass_id: "capability-pass" }]);
+			const peer = getDreamingCapability(
+				{
+					accessor: getDbAccessor(),
+					agentId: "default",
+					actor: "test",
+					passId: "peer-pass",
+					evidenceLeaseMs: 60_000,
+				},
+				"search_evidence",
+			);
+			await owner.submit(
+				{
+					kind: "query",
+					statement: {
+						sql: "INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status) VALUES('peer-pass','default','default','incremental-hygiene','running')",
+						result: "run",
+					},
+				},
+				{ operation: "dreaming.peer-fixture", lane: "write", deadlineMs: 5_000 },
+			).result;
+			if (!peer) throw new Error("search_evidence missing");
+			expect(await peer.invoke({ agentId: "default" })).toMatchObject({ ok: true, items: [] });
+			await owner.submit(
+				{
+					kind: "dreaming_pass_finalize",
+					input: {
+						passId: "capability-pass",
+						agentId: "default",
+						mode: "incremental-hygiene",
+						scopes: ["default"],
+						transcriptManifestEntries: [],
+						tokensConsumed: null,
+						inputTokens: null,
+						outputTokens: null,
+						cacheReadTokens: null,
+						cacheCreationTokens: null,
+						peakContextTokens: null,
+						totalCost: null,
+						applied: 0,
+						failed: 0,
+						summary: "Lease cleanup",
+						rejectedEvidence: [],
+						memoryHeadCommitInput: null,
+						hasBacklogByScope: [],
+						nextWatermarkByScope: [],
+					},
+				},
+				{ operation: "dreaming.finalize-fixture", lane: "write", deadlineMs: 5_000 },
+			).result;
+			expect(await peer.invoke({ agentId: "default" })).toMatchObject({
+				ok: true,
+				items: [{ sourceRef: "memory:capability-evidence" }],
+			});
+		} finally {
+			await closeDbAccessor();
+		}
+	});
+
+	test("Dreaming read search scopes rows before limits and preparation skips only missing items", async () => {
+		const database = await makeMigratedDb();
+		directory = database.directory;
+		const db = new Database(database.path);
+		upgradeDreamingPartitions(db);
+		db.exec("INSERT INTO classifications(id,name) VALUES('secret-read','Secret')");
+		db.exec("INSERT INTO compartments(id,key) VALUES(92,'secret-read')");
+		db.exec("INSERT INTO compartment_members(compartment_id,classification_id) VALUES(92,'secret-read')");
+		db.exec(
+			"INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status) VALUES('scope-pass','default','default','incremental-content','running')",
+		);
+		db.exec(
+			"INSERT INTO memories(id,content,memory_kind,agent_id,compartment_id,created_at,updated_at) VALUES('visible-evidence','needle evidence','episodic','default',NULL,'2025-01-01','2025-01-01'),('hidden-evidence','needle evidence','episodic','default',92,'2026-01-01','2026-01-01'),('other-agent','needle evidence','episodic','unrelated',NULL,'2027-01-01','2027-01-01')",
+		);
+		db.exec(
+			"INSERT INTO users(id,username,display_name,role) VALUES('missing-person-user','missing-person','Missing Person','member')",
+		);
+		db.exec(
+			"INSERT INTO session_transcripts(agent_id,session_key,content,speaker_user_id,created_at,completed_at) VALUES('default','missing-person-session','Unresolved speaker evidence','missing-person-user','2024-01-01','2024-01-01')",
+		);
+		db.close();
+		client = createDbOwnerClient({ dbPath: database.path });
+		const read = { operation: "dreaming.scope-limit-proof", lane: "read", deadlineMs: 10_000 } as const;
+		expect(
+			await client.submit(
+				{
+					kind: "dreaming_evidence_search",
+					input: { agentId: "default", passId: "scope-pass", query: "needle", limit: 1 },
+				},
+				read,
+			).result,
+		).toMatchObject({ ok: true, items: [{ sourceRef: "memory:visible-evidence" }] });
+		for (const sourceRef of ["memory:hidden-evidence", "memory:missing-evidence", "memory:other-agent"])
+			expect(
+				await client.submit(
+					{ kind: "dreaming_evidence_search", input: { agentId: "default", passId: "scope-pass", sourceRef } },
+					read,
+				).result,
+			).toEqual({ ok: false, error: "Evidence source not found" });
+		const result = await client.submit(
+			{
+				kind: "dreaming_evidence_prepare",
+				input: {
+					agentId: "default",
+					passId: "scope-pass",
+					sourceRefs: ["memory:missing-evidence", "memory:visible-evidence", "memory:hidden-evidence"],
+					action: "speakers",
+				},
+			},
+			{ ...read, lane: "write" },
+		).result;
+		expect(result).toMatchObject({
+			ok: true,
+			items: [{ sourceRef: "memory:visible-evidence", speaker: { kind: "local_anonymous" } }],
+			itemErrors: [
+				{ sourceRef: "memory:missing-evidence", error: "Evidence source not found" },
+				{ sourceRef: "memory:hidden-evidence", error: "Evidence source not found" },
+			],
+		});
+		const unresolved = await client.submit(
+			{
+				kind: "dreaming_evidence_prepare",
+				input: {
+					agentId: "default",
+					passId: "scope-pass",
+					sourceRefs: ["transcript:missing-person-session", "memory:visible-evidence"],
+					action: "speakers",
+				},
+			},
+			{ ...read, lane: "write" },
+		).result;
+		expect(unresolved).toMatchObject({
+			ok: true,
+			items: [{ sourceRef: "memory:visible-evidence" }],
+			itemErrors: [{ sourceRef: "transcript:missing-person-session", error: "person_identity_missing" }],
+		});
+		expect(
+			await recallThroughDbOwner<{ readonly count: number }>(
+				client,
+				"SELECT COUNT(*) AS count FROM entities WHERE person_user_id='missing-person-user'",
+			),
+		).toEqual([{ count: 0 }]);
+	});
+
+	test("finalizes a classified content head without creating a plaintext head", async () => {
+		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-classified-head-"));
+		mkdirSync(join(directory, "data"));
+		const path = join(directory, "data", "signet.db");
+		const db = new Database(path);
+		runMigrations(db);
+		upgradeDreamingPartitions(db);
+		db.exec("INSERT OR IGNORE INTO agents(id,name) VALUES('ant','Ant')");
+		db.exec("INSERT INTO classifications(id,name) VALUES('private','Private')");
+		db.exec("INSERT INTO compartments(id,key) VALUES(9,'private')");
+		db.exec("INSERT INTO compartment_members(compartment_id,classification_id) VALUES(9,'private')");
+		db.exec(
+			"INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status,compartment_id) VALUES('private-pass','ant','ant','incremental-content','running',9)",
+		);
+		db.close();
+		client = createDbOwnerClient({ dbPath: path });
+		const metadata = {
+			operation: "classified-head-fixture",
+			lane: "write",
+			deadlineMs: 10_000,
+			estimatedWorkUnits: 500,
+		} as const;
+		await client.submit(
+			{ kind: "memory_head", request: { action: "read", agentId: "ant", passId: "private-pass" } },
+			metadata,
+		).result;
+		await client.submit(
+			{
+				kind: "dreaming_pass_finalize",
+				input: {
+					passId: "private-pass",
+					mode: "incremental-content",
+					agentId: "ant",
+					scopes: ["ant"],
+					transcriptManifestEntries: [],
+					tokensConsumed: null,
+					inputTokens: null,
+					outputTokens: null,
+					cacheReadTokens: null,
+					cacheCreationTokens: null,
+					peakContextTokens: null,
+					totalCost: null,
+					applied: 0,
+					failed: 0,
+					summary: "Private pass",
+					rejectedEvidence: [],
+					memoryHeadCommitInput: { agentId: "ant", passId: "private-pass", entries: [] },
+					hasBacklogByScope: [],
+					nextWatermarkByScope: [],
+				},
+			},
+			metadata,
+		).result;
+		expect(
+			readdirSync(directory, { recursive: true, encoding: "utf8" }).some((path) => path.endsWith("MEMORY.md")),
+		).toBe(false);
+		const result = await client.submit(
+			{
+				kind: "query",
+				statement: {
+					sql: "SELECT status,compartment_id FROM dreaming_passes WHERE id='private-pass'",
+					params: [],
+					result: "get",
+				},
+			},
+			{ ...metadata, lane: "read" },
+		).result;
+		expect(result).toEqual({ status: "completed", compartment_id: 9 });
+	}, 15_000);
 
 	test("closes the owner during maintenance drain without waiting for the job deadline", async () => {
 		if (process.platform === "win32") return;
@@ -201,6 +765,61 @@ describe("DB owner client", () => {
 		}
 	});
 
+	test("classified vectors stop reporting pending backfill once every row has its shard vector", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		const fixture = new Database(database.path);
+		fixture.exec(
+			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB, compartment_id INTEGER); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY); CREATE TABLE vec_embeddings__c1 (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_quarantine (rowid TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, reason TEXT, quarantinedAt TEXT)",
+		);
+		const vector = Buffer.from(new Float32Array([1, 2]).buffer);
+		fixture
+			.prepare("INSERT INTO embeddings (id, dimensions, vector, compartment_id) VALUES ('labeled', 2, ?, 1)")
+			.run(vector);
+		fixture.prepare("INSERT INTO vec_embeddings__c1 (id, embedding) VALUES ('labeled', ?)").run(vector);
+		fixture.close(true);
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		expect(await ownerHasPendingVecBackfill(client, 2)).toBe(false);
+		await client.submit(
+			{
+				kind: "query",
+				statement: {
+					sql: "INSERT INTO embeddings (id, dimensions, vector, compartment_id) VALUES ('unprojected', 2, x'0000803f00000040', 1)",
+					result: "run",
+				},
+			},
+			{ operation: "test.unprojected-labeled-vector", lane: "write", deadlineMs: 5_000 },
+		).result;
+		expect(await ownerHasPendingVecBackfill(client, 2)).toBe(true);
+		let cursor = "";
+		for (let slice = 0; slice < 10; slice++) {
+			const result = await client.submit<{ readonly processed: number; readonly lastId: string }>(
+				{
+					kind: "vector_backfill",
+					expectedDimensions: 2,
+					maxBatches: 1,
+					batchSize: 500,
+					afterId: cursor,
+					budgetMs: 20,
+				},
+				{ operation: "test.classified-backfill", lane: "maintenance", deadlineMs: 10_000 },
+			).result;
+			if (result.processed === 0 && cursor === "") break;
+			cursor = result.processed === 0 ? "" : result.lastId;
+		}
+		expect(await ownerHasPendingVecBackfill(client, 2)).toBe(false);
+		expect(
+			await client.submit(
+				{
+					kind: "query",
+					statement: { sql: "SELECT id FROM vec_embeddings__c1 ORDER BY id", result: "all", readonly: true },
+				},
+				{ operation: "test.classified-shard-rows", lane: "read", deadlineMs: 5_000 },
+			).result,
+		).toEqual([{ id: "labeled" }, { id: "unprojected" }]);
+	});
+
 	test("keeps owner IPC clean while running vector backfill slices", async () => {
 		const database = makeDb();
 		directory = database.directory;
@@ -229,7 +848,8 @@ describe("DB owner client", () => {
 					{ kind: "vector_backfill", expectedDimensions: 2, maxBatches: 1, batchSize: 500 },
 					{ operation: "maintenance.vector-backfill-regression", lane: "maintenance", deadlineMs: 10_000 },
 				).result,
-			).toEqual({ completed: true });
+			).toMatchObject({ completed: true });
+			expect(await ownerHasPendingVecBackfill(client, 2)).toBe(iteration < 2);
 			const maintenance = client.health();
 			expect(maintenance).toMatchObject({
 				state: "ready",
@@ -306,6 +926,348 @@ describe("DB owner client", () => {
 			else process.env.SIGNET_DB_OWNER_TEST_STARTUP_RELEASE = previousRelease;
 		}
 	});
+
+	test("B5 late completion rule does not time out a write-lane read-only job", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		await client.submit(
+			{ kind: "query", statement: { sql: "SELECT 1 AS warm", result: "get" } },
+			{ operation: "test.write-lane.warm", lane: "write", deadlineMs: 5000 },
+		).result;
+
+		const original = setTimeout;
+		const delayed = spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
+			original(callback, ms && ms > 0 && ms <= 80 ? 1500 : ms, ...args),
+		);
+		try {
+			const job = client.submit<{ n: number }>(
+				{
+					kind: "query",
+					statement: {
+						sql: "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<2000000) SELECT MAX(x) AS n FROM n",
+						result: "get",
+					},
+				},
+				{ operation: "test.write-lane.deadline", lane: "write", deadlineMs: 80 },
+			);
+			expect(await job.result).toEqual({ n: 2000000 });
+		} finally {
+			delayed.mockRestore();
+		}
+	});
+	test("A15 read results delivered past their deadline reject even when the timer has not run", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		const handle = client.submit(
+			{ kind: "query", statement: { sql: "SELECT content FROM memories WHERE id='m1'", result: "get" } },
+			{ operation: "deadline-at-delivery", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 1 },
+		);
+		try {
+			setSystemTime(new Date(handle.job.deadlineAt + 1));
+			await expect(handle.result).rejects.toBeInstanceOf(DbOwnerDeadlineError);
+		} finally {
+			setSystemTime();
+		}
+	});
+
+	test("registered daemon owner starts and recovers after a mid-job process kill", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: database.path, owner: client }));
+		const owner = await getDbOwner();
+		await owner.start();
+		const firstPid = owner.health().pid;
+		if (firstPid === null) throw new Error("missing registered owner pid");
+		const active = owner.submit(
+			{ kind: "sleep", durationMs: 1000 },
+			{ operation: "maintenance.kill-proof", lane: "maintenance", deadlineMs: 2000 },
+		);
+		const failure = rejected(active.result);
+		await waitFor(() => owner.health().activeJobId === active.job.id);
+		process.kill(firstPid, "SIGKILL");
+		expect(await failure).toMatchObject({ code: "DB_OWNER_DIED" });
+		await owner.start();
+		expect(owner.health().pid).not.toBe(firstPid);
+		expect(
+			await owner.submit(
+				{ kind: "query", statement: { sql: "SELECT 1 ok", result: "get", readonly: true } },
+				{ operation: "organization.restart-proof", lane: "read", deadlineMs: 1000 },
+			).result,
+		).toEqual({ ok: 1 });
+	});
+
+	test("carries a request larger than one protocol frame without replacing the owner", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		const before = client.health();
+		const payload = `${"Σ".repeat(40 * 1024 * 1024)}😀tail`;
+		const result = await client.submit<{ readonly bytes: number }>(
+			{
+				kind: "query",
+				statement: { sql: "SELECT length(CAST(? AS BLOB)) AS bytes", params: [payload], result: "get" },
+			},
+			{ operation: "multi-frame", lane: "read", deadlineMs: 30_000 },
+		).result;
+		expect(result).toMatchObject({ bytes: Buffer.byteLength(payload) });
+		expect(client.health()).toMatchObject({ pid: before.pid, generation: before.generation, state: "ready" });
+	}, 60_000);
+
+	test("serializes and writes a very large request without blocking the event loop", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		const payload = "x".repeat(160 * 1024 * 1024);
+		let worst = 0;
+		let last = performance.now();
+		const timer = setInterval(() => {
+			const now = performance.now();
+			worst = Math.max(worst, now - last);
+			last = now;
+		}, 5);
+		try {
+			const result = await client.submit<{ readonly bytes: number }>(
+				{
+					kind: "query",
+					statement: { sql: "SELECT length(CAST(? AS BLOB)) AS bytes", params: [payload], result: "get" },
+				},
+				{ operation: "large-serialization", lane: "read", deadlineMs: 60_000 },
+			).result;
+			await Bun.sleep(20);
+			expect(result).toMatchObject({ bytes: payload.length });
+		} finally {
+			clearInterval(timer);
+		}
+		expect(worst).toBeLessThan(200);
+	}, 120_000);
+
+	test("holds a second large request until the owner settles the first", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		const workerPath = join(database.directory, "large-budget-worker.js");
+		await Bun.write(
+			workerPath,
+			[
+				'process.stdout.write(JSON.stringify({ type: "ready", pid: process.pid }) + "\\n");',
+				"let partial = [], inMessage = false, head = '', receiving = 0, held = 0, peak = 0;",
+				"const reply = (jobId, result) => process.stdout.write(JSON.stringify({ type: 'result', jobId, outcome: 'completed', result }) + '\\n');",
+				"function handle(line) {",
+				"  if (line.startsWith('\\u001e')) {",
+				"    if (!inMessage) { inMessage = true; receiving++; peak = Math.max(peak, held + receiving); head = line.slice(1, 512); }",
+				"    return;",
+				"  }",
+				"  if (line === '\\u001d') {",
+				"    inMessage = false; receiving--; held++;",
+				'    const jobId = /"id":"([^"]+)"/.exec(head)[1];',
+				"    setTimeout(() => { held--; reply(jobId, { peak }); }, 300);",
+				"    return;",
+				"  }",
+				"  if (!line) return;",
+				"  const command = JSON.parse(line);",
+				"  if (command.type === 'submit') reply(command.job.id, { peak });",
+				"  if (command.type === 'shutdown') process.exit(0);",
+				"}",
+				"process.stdin.setEncoding('utf8');",
+				"process.stdin.on('data', (chunk) => {",
+				"  for (let start = 0; ; ) {",
+				"    const end = chunk.indexOf('\\n', start);",
+				"    if (end < 0) { partial.push(chunk.slice(start)); return; }",
+				"    const line = partial.join('') + chunk.slice(start, end);",
+				"    partial = [];",
+				"    handle(line);",
+				"    start = end + 1;",
+				"  }",
+				"});",
+			].join("\n"),
+		);
+		client = createDbOwnerClient({ dbPath: database.path, workerPath });
+		await client.start();
+		const large = (marker: string) =>
+			client?.submit<{ readonly peak: number }>(
+				{
+					kind: "query",
+					statement: { sql: "SELECT ? AS value", params: [`${marker}${"x".repeat(70 * 1024 * 1024)}`], result: "get" },
+				},
+				{ operation: "large-budget", lane: "read", deadlineMs: 30_000 },
+			).result;
+		const results = await Promise.all([large("first"), large("second")]);
+		expect(results).toEqual([{ peak: 1 }, { peak: 1 }]);
+	}, 60_000);
+
+	test("dispatches a waiting large request ahead of later large requests and alone when over budget", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		const workerPath = join(database.directory, "large-fifo-worker.js");
+		await Bun.write(
+			workerPath,
+			[
+				'process.stdout.write(JSON.stringify({ type: "ready", pid: process.pid }) + "\\n");',
+				"let partial = [], inMessage = false, head = '', receiving = 0, held = 0, arrivals = 0, peak = 0;",
+				"const reply = (jobId, result) => process.stdout.write(JSON.stringify({ type: 'result', jobId, outcome: 'completed', result }) + '\\n');",
+				"function handle(line) {",
+				"  if (line.startsWith('\\u001e')) {",
+				"    if (!inMessage) { inMessage = true; receiving++; peak = held + receiving; head = line.slice(1, 512); }",
+				"    return;",
+				"  }",
+				"  if (line === '\\u001d') {",
+				"    inMessage = false; receiving--; held++;",
+				'    const jobId = /"id":"([^"]+)"/.exec(head)[1];',
+				"    const result = { arrival: arrivals++, peak };",
+				"    setTimeout(() => { held--; reply(jobId, result); }, 300);",
+				"    return;",
+				"  }",
+				"  if (!line) return;",
+				"  const command = JSON.parse(line);",
+				"  if (command.type === 'submit') reply(command.job.id, { arrival: -1, peak: 0 });",
+				"  if (command.type === 'shutdown') process.exit(0);",
+				"}",
+				"process.stdin.setEncoding('utf8');",
+				"process.stdin.on('data', (chunk) => {",
+				"  for (let start = 0; ; ) {",
+				"    const end = chunk.indexOf('\\n', start);",
+				"    if (end < 0) { partial.push(chunk.slice(start)); return; }",
+				"    const line = partial.join('') + chunk.slice(start, end);",
+				"    partial = [];",
+				"    handle(line);",
+				"    start = end + 1;",
+				"  }",
+				"});",
+			].join("\n"),
+		);
+		client = createDbOwnerClient({ dbPath: database.path, workerPath });
+		await client.start();
+		const large = (marker: string, mebi: number) => {
+			const handle = client?.submit<{ readonly arrival: number; readonly peak: number }>(
+				{
+					kind: "query",
+					statement: {
+						sql: "SELECT ? AS value",
+						params: [`${marker}${"x".repeat(mebi * 1024 * 1024)}`],
+						result: "get",
+					},
+				},
+				{ operation: "large-fifo", lane: "read", deadlineMs: 60_000 },
+			);
+			if (!handle) throw new Error("client not started");
+			return handle.result;
+		};
+		const first = large("first", 40);
+		await Bun.sleep(100);
+		const huge = large("huge", 140);
+		const stream: Promise<{ readonly arrival: number; readonly peak: number }>[] = [];
+		for (let index = 0; index < 6; index++) {
+			await Bun.sleep(150);
+			stream.push(large(`stream-${index}`, 40));
+		}
+		expect(await first).toMatchObject({ arrival: 0 });
+		expect(await huge).toEqual({ arrival: 1, peak: 1 });
+		for (const result of await Promise.all(stream)) expect(result.arrival).toBeGreaterThan(1);
+	}, 120_000);
+
+	test("reaps oversized protocol frames with a typed failure before replacement startup", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		const workerPath = join(database.directory, "oversized-owner-worker.js");
+		writeFileSync(
+			workerPath,
+			`process.stdin.setEncoding('utf8');
+			process.stdout.write(JSON.stringify({type:'ready',pid:process.pid})+'\\n');
+			process.stdin.on('data', () => { process.stdout.write('x'.repeat(64*1024*1024+1)); });`,
+		);
+		client = createDbOwnerClient({ dbPath: database.path, workerPath });
+		await client.start();
+		const firstPid = client.health().pid;
+		if (firstPid === null) throw new Error("oversized owner missing");
+		const handle = client.submit(
+			{ kind: "query", statement: { sql: "SELECT 1", result: "all" } },
+			{ operation: "oversized-frame", lane: "read", deadlineMs: 1000 },
+		);
+		expect(await rejected(handle.result)).toMatchObject({ code: "DB_OWNER_FRAME_TOO_LARGE" });
+		await waitFor(() => !processExists(firstPid));
+		expect(client.health()).toMatchObject({ state: "failed", pid: null });
+		await client.start();
+		expect(client.health().pid).not.toBe(firstPid);
+		expect(client.health().state).toBe("ready");
+	});
+
+	test("owner answers an oversized frame with a typed job failure and keeps serving", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		const owner = Bun.spawn([process.execPath, join(import.meta.dir, "db-owner-worker.ts")], {
+			env: {
+				...process.env,
+				SIGNET_DB_OWNER_DB_PATH: database.path,
+				SIGNET_DB_OWNER_WORKER: "1",
+				SIGNET_DB_OWNER_CANCEL_REGISTRY: join(database.directory, "cancel-registry"),
+			},
+			stdin: "pipe",
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const events: Record<string, unknown>[] = [];
+		const reading = (async () => {
+			const decoder = new TextDecoder();
+			let buffered = "";
+			for await (const chunk of owner.stdout) {
+				buffered += decoder.decode(chunk, { stream: true });
+				let newline = buffered.indexOf("\n");
+				while (newline !== -1) {
+					events.push(JSON.parse(buffered.slice(0, newline)));
+					buffered = buffered.slice(newline + 1);
+					newline = buffered.indexOf("\n");
+				}
+			}
+		})();
+		const submit = (id: string, params: readonly string[]) => {
+			const now = Date.now();
+			owner.stdin.write(
+				`${JSON.stringify({
+					type: "submit",
+					job: {
+						id,
+						operation: "oversized-frame",
+						lane: "read",
+						workloadClass: "foreground",
+						enqueuedAt: now,
+						deadlineAt: now + 10_000,
+						estimatedWorkUnits: 1,
+						cancellation: "pending",
+						request: {
+							kind: "query",
+							statement: { sql: "SELECT length(?) AS bytes", params, result: "get" },
+						},
+					},
+				})}\n`,
+			);
+			owner.stdin.flush();
+		};
+		const resultFor = async (jobId: string) => {
+			await waitFor(() => events.some((event) => event.type === "result" && event.jobId === jobId), 30_000);
+			return events.find((event) => event.type === "result" && event.jobId === jobId);
+		};
+		try {
+			await waitFor(() => events.some((event) => event.type === "ready"), 30_000);
+			submit("oversized", ["x".repeat(65 * 1024 * 1024)]);
+			expect(await resultFor("oversized")).toMatchObject({
+				outcome: "failed",
+				error: { name: "DB_OWNER_FRAME_TOO_LARGE" },
+			});
+			submit("after", ["still serving"]);
+			expect(await resultFor("after")).toMatchObject({ outcome: "completed", result: { bytes: 13 } });
+			expect(owner.exitCode).toBeNull();
+		} finally {
+			owner.kill();
+			await owner.exited;
+			await reading;
+		}
+	}, 60_000);
 
 	test("reaps malformed protocol output before allowing replacement startup", async () => {
 		const database = makeDb();
@@ -640,6 +1602,83 @@ describe("DB owner client", () => {
 		}
 	});
 
+	test("interactive reads drain a principal burst before queued maintenance", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		const owner = client;
+		await owner.start();
+		const blocker = owner.submit(
+			{ kind: "sleep", durationMs: 100 },
+			{ operation: "maintenance.active-turn", lane: "maintenance", deadlineMs: 1000 },
+		);
+		await waitFor(() => owner.health().activeJobId === blocker.job.id);
+		const finished: string[] = [];
+		const maintenance = owner
+			.submit(
+				{ kind: "sleep", durationMs: 0 },
+				{ operation: "maintenance.following-turn", lane: "maintenance", deadlineMs: 1000 },
+			)
+			.result.then(() => {
+				finished.push("maintenance");
+			});
+		const reads = Array.from({ length: 64 }, (_, i) =>
+			owner
+				.submit(
+					{ kind: "query", statement: { sql: "SELECT 1 ok", result: "get", readonly: true } },
+					{ operation: "organization.read", lane: "read", deadlineMs: 1000 },
+				)
+				.result.then((result) => {
+					expect(result).toEqual({ ok: 1 });
+					finished.push(`read-${i}`);
+				}),
+		);
+		await Promise.all([blocker.result, maintenance, ...reads]);
+		expect(finished).toEqual([
+			...Array.from({ length: 32 }, (_, i) => `read-${i}`),
+			"maintenance",
+			...Array.from({ length: 32 }, (_, i) => `read-${i + 32}`),
+		]);
+	});
+
+	test("metadata reads pass queued corpus turns without starving them", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		const owner = client;
+		await owner.start();
+		const blocker = owner.submit(
+			{ kind: "sleep", durationMs: 100 },
+			{ operation: "maintenance.active", lane: "maintenance", deadlineMs: 1000 },
+		);
+		await waitFor(() => owner.health().activeJobId === blocker.job.id);
+		const finished: string[] = [];
+		const corpus = Array.from({ length: 2 }, (_, i) =>
+			owner
+				.submit({ kind: "sleep", durationMs: 1 }, { operation: "recall.corpus", lane: "read", deadlineMs: 1000 })
+				.result.then(() => {
+					finished.push(`corpus-${i}`);
+				}),
+		);
+		const metadata = Array.from({ length: 20 }, (_, i) =>
+			owner
+				.submit(
+					{ kind: "query", statement: { sql: "SELECT 1 ok", result: "get", readonly: true } },
+					{ operation: "organization.read", lane: "read", deadlineMs: 1000 },
+				)
+				.result.then(() => {
+					finished.push(`metadata-${i}`);
+				}),
+		);
+		await Promise.all([blocker.result, ...corpus, ...metadata]);
+		expect(finished).toEqual([
+			...Array.from({ length: 8 }, (_, i) => `metadata-${i}`),
+			"corpus-0",
+			...Array.from({ length: 8 }, (_, i) => `metadata-${i + 8}`),
+			"corpus-1",
+			...Array.from({ length: 4 }, (_, i) => `metadata-${i + 16}`),
+		]);
+	});
 	test("abandons a slow recall read without replacing its owner", async () => {
 		const database = makeDb();
 		directory = database.directory;
@@ -779,6 +1818,54 @@ describe("DB owner client", () => {
 		expect(await rejectedThrow(transaction.result)).toThrow("DB owner transaction precondition changed zero rows");
 		const rows = await recallThroughDbOwner<{ id: string }>(client, "SELECT id FROM memories ORDER BY id");
 		expect(rows).toEqual([{ id: "m1" }]);
+	});
+
+	test("redispatches a never-dispatched write across hard retirement", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		const active = client.submit(
+			{
+				kind: "query",
+				statement: {
+					sql: "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT SUM(x) FROM n",
+					result: "get",
+					readonly: true,
+				},
+			},
+			{ operation: "test.retirement-runaway", lane: "read", deadlineMs: 100 },
+		);
+		const expired = active.result.catch((error: unknown) => error);
+		const owned = client;
+		const result = await new Promise<unknown>((resolve, reject) => {
+			setTimeout(
+				() => {
+					const handle = owned.submit(
+						{
+							kind: "query",
+							statement: { sql: "INSERT INTO memories(id,content) VALUES('undispatched','once')", result: "run" },
+						},
+						{ operation: "test.never-dispatched-write", lane: "write", deadlineMs: 3000 },
+					);
+					void handle.result.then(resolve, reject);
+					const until = Date.now() + 5;
+					while (Date.now() < until) {}
+				},
+				Math.max(0, active.job.deadlineAt + 999 - Date.now()),
+			);
+		});
+		expect(result).toBeDefined();
+		expect(await expired).toBeInstanceOf(DbOwnerDeadlineError);
+		expect(owned.health().generation).toBe(2);
+		const rows = await owned.submit(
+			{
+				kind: "query",
+				statement: { sql: "SELECT id,content FROM memories WHERE id='undispatched'", result: "all", readonly: true },
+			},
+			{ operation: "test.verify-undispatched-write", lane: "read", deadlineMs: 1000 },
+		).result;
+		expect(rows).toEqual([{ id: "undispatched", content: "once" }]);
 	});
 
 	test("retires a broken stdin without starving the queue in a retry loop", async () => {
@@ -944,6 +2031,28 @@ describe("DB owner client", () => {
 		);
 		expect(await fast.result).toEqual([{ value: 1 }]);
 		expect(client.health().generation).toBe(2);
+	});
+
+	test("keeps serving through a process-group SIGTERM until its client closes it", async () => {
+		if (process.platform === "win32") return;
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+		const pid = client.health().pid;
+		if (pid === null) throw new Error("owner did not publish a pid");
+		process.kill(pid, "SIGTERM");
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		expect(() => process.kill(pid, 0)).not.toThrow();
+		const answer = client.submit<unknown[]>(
+			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
+			{ operation: "shutdown.release-after-group-sigterm", lane: "write", deadlineMs: 1_000 },
+		);
+		expect(await answer.result).toEqual([{ value: 1 }]);
+		expect(client.health()).toMatchObject({ pid, generation: 1 });
+		await client.close();
+		client = null;
+		expect(() => process.kill(pid, 0)).toThrow();
 	});
 
 	test("recovers capacity after owner retirement despite a late old-owner result", async () => {
@@ -1691,9 +2800,39 @@ process.stdin.on("data", (chunk) => {
 		).toEqual({ value: 1 });
 	});
 
+	test("reports no pending vector backfill for a corpus without embeddings", async () => {
+		const database = await makeMigratedDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.start();
+
+		expect(await client.initialize(database.directory)).toEqual({
+			initialized: true,
+			pendingVecBackfill: false,
+			extensionPath: findSqliteVecExtension(),
+		});
+	});
+
 	test("carries pending vector backfill state through the initialize protocol", async () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
+		const fixture = new Database(database.path);
+		fixture
+			.prepare(
+				"INSERT INTO embeddings (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			)
+			.run(
+				"pending-backfill",
+				"hash-pending-backfill",
+				Buffer.from(new Float32Array(768).fill(0.5).buffer),
+				768,
+				"memory",
+				"pending-backfill-memory",
+				"pending backfill",
+				"2026-01-01T00:00:00.000Z",
+				"default",
+			);
+		fixture.close();
 		client = createDbOwnerClient({ dbPath: database.path });
 		await client.start();
 

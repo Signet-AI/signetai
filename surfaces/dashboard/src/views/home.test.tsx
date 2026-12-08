@@ -62,6 +62,15 @@ beforeAll(() => {
 		if (path.includes("/api/agents")) {
 			return Response.json({ agents: [] });
 		}
+		if (path.includes("/api/reflections/generate")) {
+			return Response.json(
+				{
+					error: "No AI provider is set up. Set one up in Settings > Inference to generate daily briefs.",
+					reason: "inference_not_configured",
+				},
+				{ status: 409 },
+			);
+		}
 		if (path.includes("/api/reflections/today")) {
 			return Response.json({ items: [] });
 		}
@@ -172,6 +181,34 @@ test("asks for a provider while Dreaming waits for inference", async () => {
 	}
 });
 
+test("the daily brief says no AI provider is set up and links to inference settings", async () => {
+	harnessPayload = { harnesses: [], configuredHarnesses: ["codex"] };
+	const [container, root] = await renderHome();
+	try {
+		const brief = () => container.querySelector(".home-daily-brief");
+		for (let attempt = 0; attempt < 50 && !brief()?.textContent?.includes("No AI provider"); attempt += 1) {
+			await act(async () => {
+				await flush();
+			});
+		}
+		expect(brief()?.textContent).toContain("No AI provider is set up, so Signet can't write daily briefs yet.");
+		expect(brief()?.textContent).not.toContain("LLM generation failed");
+		expect(brief()?.textContent).not.toContain("Generate today's briefs");
+		const link = [...(brief()?.querySelectorAll("button") ?? [])].find((button) =>
+			button.textContent?.includes("Settings › Inference"),
+		);
+		expect(link).toBeDefined();
+		await act(async () => {
+			link?.click();
+			await flush();
+		});
+		expect(window.location.hash).toContain("inference");
+	} finally {
+		await unmountHome(root);
+		container.remove();
+	}
+});
+
 test("does not ask for a provider when Dreaming is blocked by the pipeline or turned off", async () => {
 	harnessPayload = { harnesses: [], configuredHarnesses: ["codex"] };
 	for (const dreaming of [
@@ -193,6 +230,103 @@ test("does not ask for a provider when Dreaming is blocked by the pipeline or tu
 		}
 	}
 	statusPayload = { agentId: null };
+});
+
+test("lists sessions whose live turns are stuck uncaptured", async () => {
+	harnessPayload = { harnesses: [], configuredHarnesses: ["codex"] };
+	statusPayload = {
+		agentId: null,
+		transcripts: { capture: { pending: 0, failed: 0, dead: 0, quarantined: 0, stuckSessions: 2, processing: 0 } },
+	};
+	const [container, root] = await renderHome();
+	try {
+		for (let attempt = 0; attempt < 50 && !container.textContent?.includes("weren't captured"); attempt += 1) {
+			await act(async () => {
+				await flush();
+			});
+		}
+		const item = [...container.querySelectorAll(".home-attention-item")].find((element) =>
+			element.textContent?.includes("2 sessions have turns that weren't captured"),
+		);
+		expect(item?.textContent).toContain("New turns are still recorded");
+		const logs = [...(item?.querySelectorAll("button") ?? [])].find((button) => button.textContent === "Logs");
+		expect(logs).toBeDefined();
+		await act(async () => {
+			logs?.click();
+			await flush();
+		});
+		expect(window.location.hash).toContain("logs");
+	} finally {
+		statusPayload = { agentId: null };
+		await unmountHome(root);
+		container.remove();
+	}
+});
+
+test("lists captures that have waited more than two minutes", async () => {
+	harnessPayload = { harnesses: [], configuredHarnesses: ["codex"] };
+	statusPayload = {
+		agentId: null,
+		transcripts: {
+			capture: { pending: 7, failed: 0, dead: 0, quarantined: 0, stuckSessions: 0, waiting: 7, processing: 0 },
+		},
+	};
+	const [container, root] = await renderHome();
+	try {
+		for (
+			let attempt = 0;
+			attempt < 50 && !container.textContent?.includes("waited more than two minutes");
+			attempt += 1
+		) {
+			await act(async () => {
+				await flush();
+			});
+		}
+		const item = [...container.querySelectorAll(".home-attention-item")].find((element) =>
+			element.textContent?.includes("7 captures have waited more than two minutes"),
+		);
+		expect(item?.textContent).toContain("written to your transcripts in order");
+	} finally {
+		statusPayload = { agentId: null };
+		await unmountHome(root);
+		container.remove();
+	}
+});
+
+test("lists turns that were not captured", async () => {
+	harnessPayload = { harnesses: [], configuredHarnesses: ["codex"] };
+	statusPayload = {
+		agentId: null,
+		transcripts: {
+			capture: {
+				pending: 0,
+				failed: 0,
+				dead: 0,
+				quarantined: 0,
+				stuckSessions: 0,
+				waiting: 0,
+				dropped: 3,
+				processing: 0,
+			},
+		},
+	};
+	const [container, root] = await renderHome();
+	try {
+		for (let attempt = 0; attempt < 50 && !container.textContent?.includes("backlog was full"); attempt += 1) {
+			await act(async () => {
+				await flush();
+			});
+		}
+		const item = [...container.querySelectorAll(".home-attention-item")].find((element) =>
+			element.textContent?.includes("3 turns were not captured"),
+		);
+		expect(item?.textContent).toContain("marked by a gap in its transcript");
+		expect([...(item?.querySelectorAll("button") ?? [])].map((button) => button.textContent)).toEqual(["Logs"]);
+	} finally {
+		statusPayload = { agentId: null };
+		await unmountHome(root);
+		container.remove();
+	}
 });
 
 test("a failed connector refresh does not invite repair of an existing connection", async () => {

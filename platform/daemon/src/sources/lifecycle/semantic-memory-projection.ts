@@ -45,6 +45,7 @@ export function purgeAttributeMemoryProjectionsInTx(
 		}
 		const result = txForgetMemory(db, {
 			memoryId: row.memory_id,
+			ctx: { readScope: "internal" },
 			reason: "Source disconnected",
 			changedBy: "source-purge",
 			changedAt,

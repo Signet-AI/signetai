@@ -1,11 +1,15 @@
+import { listenPlan } from "../server/listen-plan";
+import { remoteHostPolicyStatus } from "../../runtime/operator/settings";
+import { organizationModeStatus } from "../../auth/organization-mode-guard";
 import { preflightWorkspace } from "@signet/core";
+import { localEndpointStatus } from "../server/local-endpoint";
 import type { Hono } from "hono";
 import { getDatabaseIntegrityStatus } from "../../db/integrity/integrity";
 import { type ReadPressure, type WritePressure, getDbAccessor } from "../../db/owner/accessor";
-import type { DbOwnerHealth } from "../../db/owner/client";
+import { DB_OWNER_LIVENESS_STALE_MS, type DbOwnerHealth } from "../../db/owner/client";
 import {
+	getDbOwnerMaintenance,
 	getDbOwnerMaintenanceState,
-	ownerQueryOne,
 	withRegisteredDbOwnerMaintenance,
 } from "../../db/maintenance/maintenance";
 import { getDbRuntimeMetrics, getEventLoopLiveness } from "../../db/observability/observability";
@@ -18,6 +22,7 @@ import {
 import { getAllFeatureFlags } from "../../config/feature-flags";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { getCachedResourceSnapshot } from "../../telemetry/pressure/resource-monitor";
+import { getDreamingWorker } from "../../workers";
 import { getUpdateState } from "../../runtime/update/system";
 import type { readEmbeddingIndexMigrationProgress } from "../../embeddings/index/state";
 import {
@@ -55,7 +60,9 @@ interface EmbeddingCheck {
 	readonly checkedAt?: string;
 	readonly migration?: ReturnType<typeof readEmbeddingIndexMigrationProgress>;
 }
-async function checkEmbedding(): Promise<{ ok: boolean; detail: EmbeddingCheck; reason: string | null }> {
+async function checkEmbedding(
+	includeMigration = true,
+): Promise<{ ok: boolean; detail: EmbeddingCheck; reason: string | null }> {
 	let cfg: ReturnType<typeof loadMemoryConfig>["embedding"];
 	try {
 		cfg = loadMemoryConfig(getCurrentAgentsDir()).embedding;
@@ -69,10 +76,11 @@ async function checkEmbedding(): Promise<{ ok: boolean; detail: EmbeddingCheck; 
 	}
 	let migration: ReturnType<typeof readEmbeddingIndexMigrationProgress> = null;
 	try {
-		migration =
-			(await withRegisteredDbOwnerMaintenance((ownerMaintenance) =>
-				ownerMaintenance.embeddingMigrationProgress(cfg.base_url),
-			)) ?? null;
+		migration = !includeMigration
+			? null
+			: ((await withRegisteredDbOwnerMaintenance((ownerMaintenance) =>
+					ownerMaintenance.embeddingMigrationProgress(cfg.base_url),
+				)) ?? null);
 	} catch {}
 	const migrationDetail = migration === null ? {} : { migration };
 
@@ -158,9 +166,10 @@ function checkInference(): { ok: boolean; detail: InferenceCheck; reason: string
 }
 
 export function mountHealthRoutes(app: Hono): void {
-	app.get("/health", async (c) => {
+	const workspaceSnapshot = preflightWorkspace();
+	app.get("/health", (c) => {
 		const us = getUpdateState();
-		const workspace = preflightWorkspace();
+		const workspace = workspaceSnapshot;
 		let dbOk = false;
 		let dbWriter: WritePressure | null = null;
 		let dbReader: ReadPressure | null = null;
@@ -168,48 +177,46 @@ export function mountHealthRoutes(app: Hono): void {
 		let dbOwner: DbOwnerHealth | null = null;
 		try {
 			const accessor = getDbAccessor();
-			try {
-				const ownerHealth = await withRegisteredDbOwnerMaintenance(async (ownerMaintenance) => {
-					try {
-						await ownerQueryOne(ownerMaintenance.owner, "http/routes/health.ts:174", "SELECT 1", [], {
-							deadlineMs: 500,
-						});
-						dbOk = true;
-					} catch {}
-					return ownerMaintenance.health();
-				});
-				if (ownerHealth !== undefined) {
-					dbOwner = ownerHealth;
-				}
-			} catch {}
+			dbOwner = getDbOwnerMaintenance()?.health() ?? null;
 			dbWriter = accessor.getWritePressure?.() ?? null;
 			dbReader = accessor.getReadPressure?.() ?? null;
 			dbRuntime = accessor.getDbRuntimePressure?.().runtime ?? dbRuntime;
 		} catch {}
 
+		const checkedAtMs = dbOwner?.lastMeasuredAtMs ?? null;
+		const ageMs = checkedAtMs === null ? null : Math.max(0, Date.now() - checkedAtMs);
+		const dbOwnerLiveness = { checkedAtMs, ageMs, stale: ageMs === null || ageMs > DB_OWNER_LIVENESS_STALE_MS };
+		dbOk = dbOwner?.state === "ready" && dbOwner.databaseReady && !dbOwnerLiveness.stale;
 		const databaseIntegrity = getDatabaseIntegrityStatus(dbOwner);
 		const eventLoop = getEventLoopLiveness();
 		const ownerState = getDbOwnerMaintenanceState();
 		return c.json({
 			status: shuttingDown
 				? "shutting_down"
-				: ownerState === "closing"
-					? "degraded"
-					: !dbOk
+				: dbOwner?.initialization === "migrating"
+					? "migrating"
+					: ownerState === "closing"
 						? "degraded"
-						: workspace.status === "missing" || workspace.status === "incomplete"
+						: !dbOk
 							? "degraded"
-							: databaseIntegrity.state === "corrupt" ||
-									databaseIntegrity.state === "unavailable" ||
-									databaseIntegrity.state === "degraded"
+							: workspace.status === "missing" || workspace.status === "incomplete"
 								? "degraded"
-								: "healthy",
+								: databaseIntegrity.state === "corrupt" ||
+										databaseIntegrity.state === "unavailable" ||
+										databaseIntegrity.state === "degraded" ||
+										organizationModeStatus().blocked
+									? "degraded"
+									: "healthy",
 			uptime: process.uptime(),
 			pid: process.pid,
 			version: CURRENT_VERSION,
 			runtime: DAEMON_RUNTIME,
 			port: PORT,
 			agentsDir: AGENTS_DIR,
+			binding: listenPlan(),
+			localEndpoint: localEndpointStatus(),
+			organizationMode: organizationModeStatus(),
+			remoteFeatures: remoteHostPolicyStatus(),
 			workspace: {
 				status: workspace.status,
 				path: workspace.path,
@@ -217,10 +224,12 @@ export function mountHealthRoutes(app: Hono): void {
 				reasons: workspace.reasons,
 			},
 			db: dbOk,
+			workers: { dreaming: { registered: getDreamingWorker() !== null } },
 			dbWriter,
 			dbReader,
 			dbRuntime,
 			dbOwner,
+			dbOwnerLiveness,
 			databaseIntegrity,
 			eventLoop,
 			shuttingDown,
@@ -289,7 +298,7 @@ export function mountHealthRoutes(app: Hono): void {
 		if (dbOk && !migrationsOk) {
 			reasons.push("pending migrations");
 		}
-		const queueHealth = dbResult?.queueHealth ?? null;
+		const queueHealth = c.get("organization") ? null : (dbResult?.queueHealth ?? null);
 		if (queueHealth !== null) {
 			if (queueHealth.depth > QUEUE_MAX_DEPTH) {
 				reasons.push(`queue backlog depth ${queueHealth.depth} exceeds ${QUEUE_MAX_DEPTH}`);
@@ -303,9 +312,11 @@ export function mountHealthRoutes(app: Hono): void {
 				);
 			}
 		}
-		const queue: QueueHealth | { readonly error: string } = queueHealth ?? { error: "database unavailable" };
+		const queue = c.get("organization")
+			? { status: "unavailable", reason: "Use scoped queue diagnostics" }
+			: (queueHealth ?? { error: "database unavailable" });
 
-		const embedding = await checkEmbedding();
+		const embedding = await checkEmbedding(!c.get("organization"));
 		if (embedding.reason !== null) reasons.push(embedding.reason);
 
 		const inference = checkInference();

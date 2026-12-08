@@ -6,6 +6,10 @@ import {
 	parseRecallPayload,
 	parseRememberResponse,
 } from "@signet/core";
+import { attributed } from "./result-attribution.js";
+import { printResultAttribution } from "../lib/result-attribution.js";
+import { cliTarget } from "../lib/organization-target.js";
+import { runOrganizationOperatorJob } from "./organization-jobs.js";
 import chalk from "chalk";
 import type { Command } from "commander";
 import ora from "ora";
@@ -32,6 +36,60 @@ interface MemoryDeps {
 }
 
 export function registerMemoryCommands(program: Command, deps: MemoryDeps): void {
+	const memory = program.command("memory").description("Read visible memories");
+	const readMemory = async (path: string, json = false) => {
+		if (!(await deps.ensureDaemonForSecrets())) return;
+		const result = await deps.secretApiCall("GET", path);
+		if (!result.ok) throw new Error("Memory read failed");
+		if (json) {
+			console.log(JSON.stringify(result.data, null, 2));
+			return;
+		}
+		const raw: unknown = result.data;
+		const values =
+			typeof raw === "object" && raw !== null && Array.isArray(Reflect.get(raw, "memories"))
+				? Reflect.get(raw, "memories")
+				: Array.isArray(raw)
+					? raw
+					: [raw];
+		const objects: object[] = Array.isArray(values)
+			? values.filter((row: unknown): row is object => typeof row === "object" && row !== null)
+			: [];
+		const rows = await attributed(objects, deps.secretApiCall, true);
+		for (const row of rows) {
+			const content: unknown = Reflect.get(row, "content");
+			if (typeof content !== "string") throw new Error("Invalid memory content");
+			console.log(content);
+			printResultAttribution(row);
+		}
+	};
+	memory
+		.command("list")
+		.option("--json")
+		.option("--agent <id>")
+		.action(async (options) => readMemory("/api/memories?limit=100", options.json));
+	memory
+		.command("show <id>")
+		.option("--json")
+		.option("--agent <id>")
+		.action(async (id: string, options) => readMemory(`/api/memory/${encodeURIComponent(id)}`, options.json));
+	program
+		.command("search <query>")
+		.option("--json")
+		.option("--agent <id>")
+		.action(async (query: string, options) => {
+			if (!(await deps.ensureDaemonForSecrets())) return;
+			const result = await deps.secretApiCall("POST", "/api/memory/recall", { query });
+			if (!result.ok) throw new Error("Search failed");
+			if (options.json) {
+				console.log(JSON.stringify(result.data, null, 2));
+				return;
+			}
+			const parsed = parseRecallPayload(result.data);
+			const rows = await attributed(parsed.rows, deps.secretApiCall, true);
+			console.log(formatRecallText(Object.assign({}, result.data, { results: rows })));
+		});
+
 	program
 		.command("remember <content>")
 		.description("Save a memory (auto-embedded for vector search)")
@@ -83,7 +141,11 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 			}
 
 			const result = parseRememberResponse(data);
-			const label = result.deduped ? "Already saved" : "Saved";
+			const label = !result.deduped
+				? "Saved"
+				: !result.chunked && result.replayMismatch
+					? "Already saved; the stored memory differs from this request"
+					: "Already saved";
 			if (result.chunked) {
 				spinner.succeed(`${label} ${result.chunk_count} chunks: ${chalk.cyan(result.group_id)}`);
 				for (const id of result.ids) console.log(`  ${chalk.cyan(id)}`);
@@ -195,7 +257,8 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 				return;
 			}
 
-			console.log(`\n${formatRecallText(filtered)}\n`);
+			const rows = await attributed(parsed.rows, deps.secretApiCall, true);
+			console.log(`\n${formatRecallText(Object.assign({}, filtered, { results: rows }))}\n`);
 		});
 
 	const embedCmd = program.command("embed").description("Embedding management (audit, backfill)");
@@ -203,8 +266,10 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 	embedCmd
 		.command("audit")
 		.description("Check embedding coverage for memories")
+		.option("--wait", "Wait for the organization audit job")
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
+			if (await runOrganizationOperatorJob({ action: "embed.audit" }, options)) return;
 			if (!(await deps.ensureDaemonForSecrets())) return;
 
 			const spinner = ora("Checking embedding coverage...").start();
@@ -258,12 +323,30 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 	embedCmd
 		.command("backfill")
 		.description("Generate missing embeddings or migrate existing vectors to the configured model")
+		.option("--wait", "Wait for the organization backfill job")
 		.option("--dry-run", "Preview what would be embedded without making changes")
 		.option("--model-mismatch", "Select vectors stored under a different model or dimensions")
 		.option("--all", "Select all active memories (requires --dry-run or an explicit migration run)")
 		.option("--batch-size <n>", "Number of memories to embed per batch", Number.parseInt, 50)
 		.option("--json", "Output as JSON")
-		.action(async (options) => {
+		.action(async (options, command: Command) => {
+			if (cliTarget()?.remote) {
+				if (options.all || options.modelMismatch)
+					throw new Error(
+						"Organization backfill does not migrate embedding profiles; run the migration on the instance host with --local.",
+					);
+				await runOrganizationOperatorJob(
+					{
+						action: "embed.backfill",
+						options: {
+							dryRun: options.dryRun === true,
+							maxBatch: command.getOptionValueSource("batchSize") === "default" ? 20 : options.batchSize,
+						},
+					},
+					options,
+				);
+				return;
+			}
 			if (!(await deps.ensureDaemonForSecrets())) return;
 			if (options.all === true && options.dryRun !== true && options.modelMismatch !== true) {
 				console.error(

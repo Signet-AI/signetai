@@ -1,3 +1,4 @@
+import { purgeFtsAgentPartitionsInTx } from "@signet/core";
 import type { WriteDb } from "../../db/owner/accessor";
 import { syncVecDeleteByEmbeddingIds } from "../../db/owner/helpers";
 import { txDecrementEntityMentions } from "../../ontology/graph/transactions";
@@ -45,6 +46,7 @@ export function removeAgentInTx(db: WriteDb, input: AgentRemovalInput): AgentRem
 	const rows: Rows = {};
 	if (input.mode === "purge") purgeAgentRowsInTx(db, input, rows);
 	else archiveAgentRowsInTx(db, input, rows);
+	deleteCounted(db, rows, "classification_assignments", "agent_id = ?", [input.agentId]);
 	deleteCounted(db, rows, "agents", "id = ?", [input.agentId]);
 	return { status: "removed", mode: input.mode, rows };
 }
@@ -99,7 +101,7 @@ function archiveAgentRowsInTx(db: WriteDb, input: AgentRemovalInput, rows: Rows)
 		 WHERE ${unarchived}`,
 	).run(input.changedAt, input.changedBy, input.agentId);
 	record(rows, "memories", memories);
-	const reason = `agent ${input.agentId} archived`;
+	const reason = "agent archived";
 	for (const table of ONTOLOGY_ARCHIVE_TABLES) {
 		const count = countWhere(db, table, "agent_id = ? AND status = 'active'", [input.agentId]);
 		db.prepare(
@@ -166,11 +168,13 @@ function purgeAgentRowsInTx(db: WriteDb, input: AgentRemovalInput, rows: Rows): 
 	recordHistoryInTx(db, rows, input, "purged", "agent_id = ?");
 
 	const tables = agentScopedTables(db);
+	const swept = tables.filter((table) => table !== "fts_shard_keys");
 	for (let pass = 0; pass < MAX_SWEEP_PASSES; pass++) {
 		let changed = 0;
-		for (const table of tables) changed += deleteCounted(db, rows, table, "agent_id = ?", [agentId]);
+		for (const table of swept) changed += deleteCounted(db, rows, table, "agent_id = ?", [agentId]);
 		if (changed === 0) break;
 	}
+	record(rows, "fts_shard_keys", purgeFtsAgentPartitionsInTx(db, agentId));
 	const remaining = tables.filter((table) => countWhere(db, table, "agent_id = ?", [agentId]) > 0);
 	if (remaining.length > 0) {
 		throw new Error(`agent purge left rows in: ${remaining.join(", ")}`);
@@ -187,6 +191,7 @@ function agentScopedTables(db: WriteDb): string[] {
 		.all() as Array<{ name: string }>;
 	return tables
 		.map((row) => row.name)
+		.filter((name) => name !== "audit_events")
 		.filter((name) =>
 			(db.prepare(`PRAGMA table_info("${name}")`).all() as Array<{ name: string }>).some(
 				(column) => column.name === "agent_id",

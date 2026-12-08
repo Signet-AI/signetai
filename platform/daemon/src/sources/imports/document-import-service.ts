@@ -1,5 +1,9 @@
-import { addImportedSource, loadSourcesConfig, markSourceIndexed, removeSourceIfGeneration } from "@signet/core";
+import { resolveImportSourceIdentity } from "./source-identity";
+import { randomUUID } from "node:crypto";
+import { importClassificationRequest, type ClassificationActor } from "../../memory/classifications/classifications";
+import { addImportedSource, markSourceIndexed, removeSourceIfGeneration } from "@signet/core";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
+import { requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
 import { getDbAccessor, runWriteTxAsync } from "../../db/owner/accessor";
 import { IMPORT_MAX_BATCH_BYTES, IMPORT_MAX_FILE_BYTES, normalizeImportedFile } from "./normalizer";
 import { markImportedSourceUnsupported } from "../lifecycle/imported-lifecycle";
@@ -34,6 +38,7 @@ export type DocumentImportStatus =
 	| { readonly fileName: string; readonly status: "failed"; readonly error: string };
 
 export interface DocumentImportInput {
+	readonly author: WriteAuthor;
 	readonly fileName: string;
 	readonly bytes: Uint8Array;
 	readonly contentType?: string;
@@ -41,6 +46,9 @@ export interface DocumentImportInput {
 	readonly maxPersistedBytes?: number;
 	readonly agentId?: string;
 	readonly workspaceRoot?: string;
+	readonly classificationId?: string;
+	readonly actor?: ClassificationActor;
+	readonly admitOriginal?: () => Promise<void>;
 }
 
 export interface DocumentImportResult {
@@ -48,6 +56,7 @@ export interface DocumentImportResult {
 	readonly persistedBytes: number;
 }
 export async function importDocument(input: DocumentImportInput): Promise<DocumentImportResult> {
+	requireWriteAuthor(input.author);
 	if (input.bytes.byteLength === 0)
 		return { status: { fileName: input.fileName, status: "failed", error: "File is empty" }, persistedBytes: 0 };
 	if (input.bytes.byteLength > IMPORT_MAX_FILE_BYTES)
@@ -86,27 +95,60 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 	const agentsDir = input.workspaceRoot ?? process.env.SIGNET_PATH;
 	const agentId = input.agentId ?? resolveDaemonAgentId();
 	const duplicateMode = input.duplicateMode ?? "skip";
-	const replacedSource =
-		duplicateMode === "replace"
-			? loadSourcesConfig(agentsDir).sources.find(
-					(source) =>
-						source.kind === "import" &&
-						source.providerSettings?.contentHash === normalized.value.contentHash &&
-						source.providerSettings?.agentId === agentId,
-				)
-			: undefined;
+	const identity = await resolveImportSourceIdentity({
+		...input,
+		agentId,
+		contentHash: normalized.value.contentHash,
+		newGeneration: duplicateMode !== "skip",
+		workspaceRoot: agentsDir,
+	});
+	const duplicateSource = identity.duplicate;
+	const replacedSource = duplicateMode === "replace" ? duplicateSource : undefined;
+	const sourceId = identity.sourceId;
+	await importClassificationRequest({
+		op: "import-document",
+		input: {
+			author: input.author,
+			jobId: randomUUID(),
+			agentId,
+			sourceId,
+			duplicateSourceId: duplicateSource?.id,
+			classificationId: input.classificationId,
+			actor: input.actor,
+		},
+	});
+	await input.admitOriginal?.();
 	const added = addImportedSource(
 		{
+			writeIdentity: input.author
+				? { agentId, authorUserId: input.author.userId, authorCredential: input.author.credential }
+				: undefined,
 			fileName: normalized.value.fileName,
+			classificationKey: identity.classificationKey,
+			contentRegistry: true,
+			duplicateSourceId: duplicateSource?.id ?? null,
 			contentHash: normalized.value.contentHash,
 			format: normalized.value.format,
 			agentId,
 			duplicateMode: replacedSource === undefined ? duplicateMode : "reimport",
+			sourceId,
 		},
 		agentsDir,
 	);
 	if (added.ok === false)
 		return { status: { fileName: input.fileName, status: "failed", error: added.error }, persistedBytes };
+	if (added.source.id !== sourceId)
+		await importClassificationRequest({
+			op: "import-document",
+			input: {
+				author: input.author,
+				jobId: randomUUID(),
+				agentId,
+				sourceId: added.source.id,
+				classificationId: input.classificationId,
+				actor: input.actor,
+			},
+		});
 	const existingOutcome =
 		added.duplicate && duplicateMode === "skip" && added.source.lastIndexedAt !== undefined
 			? readImportedSourceOutcome(added.source.id, agentId)
@@ -127,6 +169,7 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 		const sourceKind = `source_import_${normalized.value.format}`;
 		const now = new Date().toISOString();
 		await indexExternalMemoryArtifact({
+			author: input.author,
 			agentId,
 			sourcePath,
 			sourceKind: normalized.value.format === "json" ? "source_import_json_projection" : sourceKind,
@@ -141,6 +184,7 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 		});
 		if (normalized.value.format === "json")
 			await indexExternalMemoryArtifact({
+				author: input.author,
 				agentId,
 				sourcePath: `${sourcePath}#canonical`,
 				sourceKind: "source_import_json_canonical",
@@ -175,6 +219,7 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 			const rowStart = typeof chunk.sourceMeta.rowStart === "number" ? chunk.sourceMeta.rowStart : 0;
 			const rowEnd = typeof chunk.sourceMeta.rowEnd === "number" ? chunk.sourceMeta.rowEnd : rowStart;
 			await indexExternalMemoryArtifact({
+				author: input.author,
 				agentId,
 				sourcePath: `${sourcePath}#rows-${rowStart}-${rowEnd}`,
 				sourceKind: "source_import_csv_chunk",

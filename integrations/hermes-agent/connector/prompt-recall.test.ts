@@ -1,3 +1,4 @@
+import "../../../tests/support/connector-safety.js";
 import { afterAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -35,6 +36,7 @@ const PRELUDE = [
 	"submitted = []",
 	"stopped = []",
 	"class FakeClient:",
+	"    agent_id = 'fixture-agent'",
 	"    delays = {}",
 	"    responses = {}",
 	"    def user_prompt_submit(self, key, msg, **kw):",
@@ -210,6 +212,7 @@ describe("Hermes prompt recall timing", () => {
 		const out = py([
 			"class Broken(FakeClient):",
 			"    def is_available(self): return True",
+			'    def daemon_state(self): return "ready"',
 			"    def session_start(self, key, **kw): raise RuntimeError('transport failed')",
 			"sig.SignetClient = lambda **kw: Broken()",
 			"try:",

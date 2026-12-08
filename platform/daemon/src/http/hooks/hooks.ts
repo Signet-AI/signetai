@@ -1,19 +1,31 @@
+import type { Principal } from "../../auth/principal";
+import {
+	HookUploadBusy,
+	hookUploadScope,
+	hookUploadStaging,
+	hookUploadResult,
+	hookUploadWorkSignal,
+	type HookUploadRow,
+} from "../../transcripts/capture/hook-uploads";
+import { UploadGenerationChanged } from "../../transcripts/import/staged-upload-owner";
 import { requestMemoryHead } from "../../dreaming/head/head";
 import { buildCrossAgentSessionSection } from "../../agents/cross-agent/session-section";
 import { budgetIdentityContent } from "../../harness/identity/context";
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import {
-	type AgentRosterReadPolicy,
 	type PROMPT_CONTEXT_VERSION,
+	type ReadScope,
 	createPromptContext,
 	identityModeManagesFiles,
 	identityModeReadsFiles,
 	loadIdentityMode,
+	requireReadScope,
 	resolveDefaultBasePath,
 	resolveWorkspaceLayout,
 	redactCredentials,
 	resolveStartupIdentityFiles,
+	readScopeSql,
 } from "@signet/core";
 import { emitLifecycleProvider } from "@signet/lifecycle-proof";
 import { ensureAgentRegistered, getAgentScope, resolveAgentId } from "../../agents/identity/agent-id";
@@ -52,7 +64,7 @@ import {
 } from "../../harness/identity/context";
 import { propagateMemoryStatus } from "../../ontology/graph/knowledge-graph";
 import { logger } from "../../runtime/logging/logger";
-import { buildAgentScopeClause } from "../../recall/search/memory-access-scope";
+import { evidenceScopeSql } from "../../recall/scope/tables";
 import * as memoryCandidates from "../../memory/candidates";
 import { type ScoredMemory, buildActiveConstraintsSection } from "../../memory/candidates";
 import { effectiveScore, inferType, isDuplicate } from "../../memory/classification";
@@ -61,7 +73,7 @@ import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory
 import {
 	type RecallResponse,
 	type RecallResult,
-	currentMemorySql,
+	activeMemoryStateSql,
 	hybridRecall,
 } from "../../recall/search/memory-search";
 import { recordMemorySearchTelemetry } from "../../telemetry/search/memory-search";
@@ -146,7 +158,6 @@ import {
 } from "../../sessions/start-state";
 import { getExpiryWarning } from "../../sessions/tracker";
 import {
-	appendSessionTranscriptAsync,
 	findStaleLiveSessions,
 	getStoredSessionTranscriptInfoAsync,
 	upsertSessionTranscriptAsync,
@@ -160,10 +171,13 @@ import { assembleInheritedContextBlock, resolveParentSession } from "../../agent
 import { awaitPressureClear, isSystemPressureHigh } from "../../telemetry/pressure/system-pressure";
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
 import * as transcriptCapture from "../../transcripts/capture/capture";
+import { TranscriptCapturePressureError } from "../../transcripts/capture/queue";
+import type { LiveTurnDropReason } from "../../transcripts/capture/owner";
 import {
 	enqueueTranscriptCaptureJob,
 	getTranscriptCaptureStatus,
 	runTranscriptCaptureOnce,
+	waitForPendingPromptCaptures,
 } from "../../transcripts/capture/worker";
 import {
 	normalizeCodexTranscript,
@@ -258,9 +272,13 @@ function identityBudgetFor(path: string): number {
 	return IDENTITY_BUDGET_BY_FILE[filename] ?? 4_000;
 }
 
+import { requireWriteAuthor } from "../../auth/audit-owner";
+import { sessionFinalizerAuthor } from "../../transcripts/store/session-transcripts";
+
 export type { HooksConfig };
 
 export interface SessionStartRequest {
+	author: import("../../auth/audit-owner").WriteAuthor;
 	harness: string;
 	project?: string;
 	cwd?: string;
@@ -304,6 +322,7 @@ export interface SessionStartResponse {
 }
 
 export interface PreCompactionRequest {
+	author: import("../../auth/audit-owner").WriteAuthor;
 	harness: string;
 	sessionContext?: string;
 	messageCount?: number;
@@ -318,6 +337,7 @@ export interface PreCompactionResponse {
 }
 
 export interface UserPromptSubmitRequest {
+	author: import("../../auth/audit-owner").WriteAuthor;
 	harness: string;
 	project?: string;
 	agentId?: string;
@@ -342,6 +362,8 @@ export interface UserPromptSubmitResponse {
 	queryTerms?: string;
 	engine?: string;
 	warnings?: string[];
+	captured?: "dropped";
+	captureReason?: "backlog_full" | "admission_failed";
 }
 export function formatPromptClockContext(date: Date, requestedTimeZone?: string): string {
 	let localTimeZone = "UTC";
@@ -378,6 +400,8 @@ export function formatPromptClockContext(date: Date, requestedTimeZone?: string)
 }
 
 export interface SessionEndRequest {
+	author: import("../../auth/audit-owner").WriteAuthor;
+	transcriptUpload?: { uploadId: string };
 	harness: string;
 	transcriptPath?: string;
 	transcript?: string;
@@ -393,12 +417,16 @@ export interface SessionEndRequest {
 
 export interface SessionEndResponse {
 	memoriesSaved: number;
+	captureFailed?: boolean;
 	queued?: boolean;
 	jobId?: string;
 	transcriptCaptureJobId?: string;
+	transcriptOffset?: number;
+	transcriptSha256?: string;
 }
 
 export interface StopRequest {
+	author: import("../../auth/audit-owner").WriteAuthor;
 	harness: string;
 	sessionKey: string;
 	agentId: string;
@@ -408,6 +436,8 @@ export interface StopRequest {
 
 export interface StopResponse {
 	recorded: boolean;
+	captured?: "pending" | "dropped";
+	captureReason?: LiveTurnDropReason;
 	skipped?: true;
 	duplicateRuntimePath?: true;
 	claimedBy?: string;
@@ -416,6 +446,7 @@ export interface StopResponse {
 }
 
 export interface CheckpointExtractRequest {
+	author: import("../../auth/audit-owner").WriteAuthor;
 	harness: string;
 	sessionKey: string;
 	agentId?: string;
@@ -498,10 +529,12 @@ function buildPluginPromptContributionSection(target: PluginPromptTargetV1, log:
 		return "";
 	}
 }
-async function getSessionGapSummary(): Promise<string | undefined> {
+async function getSessionGapSummary(scope: ReadScope): Promise<string | undefined> {
 	if (!existsSync(getMemoryDbPath())) return undefined;
 
 	try {
+		const sessions = evidenceScopeSql("st", scope, { memory: null, session: "session_key", source: "source_id" });
+		const memories = readScopeSql("m", scope);
 		const row = await ownerReadOne<{
 			readonly last_end: string | null;
 			readonly memory_count: number;
@@ -509,14 +542,14 @@ async function getSessionGapSummary(): Promise<string | undefined> {
 		}>(
 			await getDbOwner(),
 			`WITH last_session AS (
-				SELECT MAX(completed_at) AS last_end FROM session_transcripts
+				SELECT MAX(st.completed_at) AS last_end FROM session_transcripts st WHERE 1 = 1${sessions.sql}
 			)
 			SELECT
 				last_end,
-				(SELECT COUNT(*) FROM memories WHERE created_at > last_end AND is_deleted = 0) AS memory_count,
-				(SELECT COUNT(*) FROM session_transcripts WHERE completed_at > last_end) AS session_count
+				(SELECT COUNT(*) FROM memories m WHERE m.created_at > last_end AND m.is_deleted = 0${memories.sql}) AS memory_count,
+				(SELECT COUNT(*) FROM session_transcripts st WHERE st.completed_at > last_end${sessions.sql}) AS session_count
 			FROM last_session`,
-			[],
+			[...sessions.args, ...memories.args, ...sessions.args],
 			{
 				operation: "session-start.session-gap-summary",
 				lane: "read",
@@ -532,17 +565,15 @@ async function getSessionGapSummary(): Promise<string | undefined> {
 	}
 }
 
-async function fetchTraversalCandidates(memoryIds: ReadonlyArray<string>, agentId: string): Promise<ScoredMemory[]> {
-	return memoryCandidates.fetchTraversalCandidates(getMemoryDbPath(), memoryIds, agentId);
+async function fetchTraversalCandidates(memoryIds: ReadonlyArray<string>, scope: ReadScope): Promise<ScoredMemory[]> {
+	return memoryCandidates.fetchTraversalCandidates(getMemoryDbPath(), memoryIds, scope);
 }
 export async function getAllScoredCandidates(
 	project: string | undefined,
 	limit: number,
-	agentId = "default",
-	readPolicy: AgentRosterReadPolicy = "isolated",
-	policyGroup: string | null = null,
+	scope: ReadScope,
 ): Promise<ScoredMemory[]> {
-	return memoryCandidates.getAllScoredCandidates(getMemoryDbPath(), project, limit, agentId, readPolicy, policyGroup);
+	return memoryCandidates.getAllScoredCandidates(getMemoryDbPath(), project, limit, scope);
 }
 
 async function getPredictedContextMemories(
@@ -550,20 +581,9 @@ async function getPredictedContextMemories(
 	limit: number,
 	charBudget: number,
 	excludeIds: ReadonlySet<string>,
-	agentId: string,
-	readPolicy: AgentRosterReadPolicy = "isolated",
-	policyGroup: string | null = null,
+	scope: ReadScope,
 ): Promise<ScoredMemory[]> {
-	return memoryCandidates.getPredictedContextMemories(
-		getMemoryDbPath(),
-		project,
-		limit,
-		charBudget,
-		excludeIds,
-		agentId,
-		readPolicy,
-		policyGroup,
-	);
+	return memoryCandidates.getPredictedContextMemories(getMemoryDbPath(), project, limit, charBudget, excludeIds, scope);
 }
 
 function loadHooksConfig(): HooksConfig {
@@ -576,8 +596,8 @@ function loadHooksConfigForHarness(harness: string) {
 
 async function getRecentMemories(
 	limit: number,
-	recencyBias = 0.7,
-	agentScope?: { agentId: string; readPolicy: AgentRosterReadPolicy; policyGroup: string | null },
+	recencyBias: number,
+	readScope: ReadScope,
 ): Promise<
 	Array<{
 		id: string;
@@ -591,15 +611,13 @@ async function getRecentMemories(
 
 	try {
 		const owner = await getDbOwner(getMemoryDbPath());
-		const scope = agentScope
-			? buildAgentScopeClause(agentScope.agentId, agentScope.readPolicy, agentScope.policyGroup)
-			: { sql: " AND m.visibility != 'archived'", args: [] };
+		const scope = readScopeSql("m", readScope, { current: true });
 		const query = `
         SELECT
           m.id, m.content, m.type, m.importance, m.created_at,
           (julianday('now') - julianday(m.created_at)) as age_days
         FROM memories m
-        WHERE 1 = 1${currentMemorySql("m")}${scope.sql}
+        WHERE 1 = 1${activeMemoryStateSql("m")}${scope.sql}
         ORDER BY
           (m.importance * ${1 - recencyBias}) +
           (1.0 / (1.0 + (julianday('now') - julianday(m.created_at)))) * ${recencyBias}
@@ -638,7 +656,12 @@ function boundSessionStartAggregate(stableSystemPrompt: string, rawInject: strin
 	return "";
 }
 
-export async function handleSessionStart(req: SessionStartRequest): Promise<SessionStartResponse> {
+export async function handleSessionStart(
+	req: SessionStartRequest,
+	readScope: ReadScope,
+): Promise<SessionStartResponse> {
+	const scope = requireReadScope(readScope);
+	requireWriteAuthor(req.author);
 	const start = Date.now();
 	const agentId = resolveAgentId(req);
 	await ensureAgentRegistered(agentId);
@@ -673,6 +696,11 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 
 	if (isClearSessionStart(req)) {
 		const sessionKey = req.sessionKey?.trim();
+		if (sessionKey)
+			await waitForPendingPromptCaptures(getDbAccessor(), agentId, sessionKey, {
+				harness: req.harness,
+				project: req.project ?? "",
+			});
 		const recoveredSessionEnd = await recoverMissingSessionEndOnClearStart(req, agentId, new Date().toISOString());
 		clearSessionStartDedupe(req);
 		clearSessionEndTelemetry({
@@ -772,6 +800,7 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 				action: "inspect",
 				agentId,
 				content: readIdentityFile(agentsDir, path, 262144, identityFiles) ?? "",
+				readScope: scope,
 			});
 			return inspected.content ? budgetIdentityContent(redactCredentials(inspected.content), budget) : undefined;
 		} catch (error) {
@@ -800,25 +829,28 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 	const traversalCfg = memoryCfg.pipelineV2.traversal;
 	const traversalEnabled = memoryCfg.pipelineV2.graph.enabled && traversalCfg?.enabled === true;
 	const traversalAgentId = agentId;
-	const agentScope = await getAgentScope(traversalAgentId);
 	let inheritedSection = "";
 	if (req.sessionKey && existsSync(getMemoryDbPath())) {
 		try {
 			const subagentCfg = memoryCfg.pipelineV2.subagents ?? { inheritContext: true, tailChars: 3000 };
 			const block = await getDbAccessor().withReadDbAsync(
 				async (db) => {
-					const parent = resolveParentSession(db, {
-						harness: req.harness,
-						project: req.project,
-						sessionKey: req.sessionKey,
-						agentId: traversalAgentId,
-						harnessAgentId: req.harnessAgentId,
-						parentSessionKey: req.parentSessionKey,
-						parentKey: req.parentKey,
-						parentId: req.parentId,
-						parentID: req.parentID,
-					});
-					return parent ? assembleInheritedContextBlock(db, parent, subagentCfg) : null;
+					const parent = resolveParentSession(
+						db,
+						{
+							harness: req.harness,
+							project: req.project,
+							sessionKey: req.sessionKey,
+							agentId: traversalAgentId,
+							harnessAgentId: req.harnessAgentId,
+							parentSessionKey: req.parentSessionKey,
+							parentKey: req.parentKey,
+							parentId: req.parentId,
+							parentID: req.parentID,
+						},
+						scope,
+					);
+					return parent ? assembleInheritedContextBlock(db, parent, subagentCfg, scope) : null;
 				},
 				{ siteToken: "db:hooks.session-start.inheritance" },
 			);
@@ -846,13 +878,7 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 	const recallLimit = Math.max(1, config.recallLimit ?? 50);
 	const candidatePoolLimit = Math.max(recallLimit, config.candidatePoolLimit ?? 100);
 	const _candidatesStart = Date.now();
-	const allCandidates = await getAllScoredCandidates(
-		req.project,
-		candidatePoolLimit,
-		traversalAgentId,
-		agentScope.readPolicy,
-		agentScope.policyGroup,
-	);
+	const allCandidates = await getAllScoredCandidates(req.project, candidatePoolLimit, scope);
 	const candidatesMs = Date.now() - _candidatesStart;
 	const candidateById = new Map(allCandidates.map((candidate) => [candidate.id, candidate]));
 	const candidateSourceById = new Map<string, SessionMemoryCandidate["source"]>(
@@ -885,18 +911,17 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 			const focal = await resolveFocalEntitiesViaOwner(owner, traversalAgentId, {
 				project: req.project,
 				sessionKey: req.sessionKey,
+				readScope: scope,
 			});
 			traversalFocalSource = focal.source;
 			traversalEntities = focal.entityIds.length;
 			traversalEntityNames = focal.entityNames;
 
 			if (focal.entityIds.length > 0) {
-				const traversalResult = await traverseKnowledgeGraphViaOwner(
-					focal.entityIds,
-					owner,
-					traversalAgentId,
-					traversalRuntimeCfg,
-				);
+				const traversalResult = await traverseKnowledgeGraphViaOwner(focal.entityIds, owner, traversalAgentId, {
+					...traversalRuntimeCfg,
+					readScope: scope,
+				});
 				traversalTimedOut = traversalResult.timedOut;
 				traversalTraversedEntities = traversalResult.entityCount;
 				traversalMemories = traversalResult.memoryIds.size;
@@ -914,7 +939,7 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 					}
 				}
 
-				const traversalRows = await fetchTraversalCandidates([...traversalResult.memoryIds], traversalAgentId);
+				const traversalRows = await fetchTraversalCandidates([...traversalResult.memoryIds], scope);
 				for (const row of traversalRows) {
 					const existing = candidateById.get(row.id);
 					if (existing) {
@@ -983,15 +1008,7 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 	);
 	let memories = selectWithEstimatedTokenBudget(sortedCandidates.slice(0, recallLimit), tokenBudget);
 	const existingIds = new Set(memories.map((m) => m.id));
-	const predictedMemories = await getPredictedContextMemories(
-		req.project,
-		10,
-		600,
-		existingIds,
-		agentId,
-		agentScope.readPolicy,
-		agentScope.policyGroup,
-	);
+	const predictedMemories = await getPredictedContextMemories(req.project, 10, 600, existingIds, scope);
 	if (predictedMemories.length > 0) {
 		memories = [...predictedMemories, ...memories];
 	}
@@ -1000,6 +1017,7 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 	const sessionStartDedupe = await applyRecallDedupeAsync({
 		sessionKey: sessionStartRecallSessionKey,
 		agentId,
+		readScope: scope,
 		surface: "api.hooks.session-start",
 		mode: "automatic",
 		includeRecalled: false,
@@ -1077,7 +1095,7 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 		dynamicParts.push(systemPluginContext);
 	}
 	dynamicParts.push("[memory active]");
-	const gapSummary = await getSessionGapSummary();
+	const gapSummary = await getSessionGapSummary(scope);
 	if (gapSummary) {
 		dynamicParts.push(gapSummary);
 	}
@@ -1155,7 +1173,7 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 		try {
 			const dbAcc = getDbAccessor();
 			const withinMs = 4 * 60 * 60 * 1000;
-			let checkpoint = req.sessionKey ? getLatestCheckpointBySession(dbAcc, req.sessionKey) : undefined;
+			let checkpoint = req.sessionKey ? getLatestCheckpointBySession(dbAcc, req.sessionKey, scope) : undefined;
 			if (!checkpoint) {
 				let projNorm: string | undefined;
 				if (req.project) {
@@ -1165,7 +1183,7 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 						projNorm = req.project;
 					}
 				}
-				checkpoint = getLatestCheckpoint(dbAcc, projNorm, withinMs);
+				checkpoint = getLatestCheckpoint(dbAcc, projNorm, withinMs, scope);
 			}
 
 			if (checkpoint) {
@@ -1252,6 +1270,7 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 	const claimedMemories = await claimRecallItemsAsync({
 		sessionKey: sessionStartRecallSessionKey,
 		agentId,
+		readScope: scope,
 		surface: "api.hooks.session-start",
 		mode: "automatic",
 		items: sessionContinuity.included,
@@ -1326,7 +1345,12 @@ export async function handleSessionStart(req: SessionStartRequest): Promise<Sess
 	});
 }
 
-export async function handlePreCompaction(req: PreCompactionRequest): Promise<PreCompactionResponse> {
+export async function handlePreCompaction(
+	req: PreCompactionRequest,
+	readScope: ReadScope,
+): Promise<PreCompactionResponse> {
+	const scope = requireReadScope(readScope);
+	requireWriteAuthor(req.author);
 	const config = loadHooksConfig().preCompaction || {};
 
 	logger.info("hooks", "Pre-compaction hook", {
@@ -1343,12 +1367,10 @@ ${guidelines}
 `;
 
 	if (config.includeRecentMemories !== false) {
-		const agentId = resolveAgentId(req);
-		const agentScope = await getAgentScope(agentId);
 		const configuredLimit =
 			typeof config.memoryLimit === "number" && Number.isFinite(config.memoryLimit) ? config.memoryLimit : 5;
 		const memoryLimit = Math.max(0, Math.min(50, Math.trunc(configuredLimit)));
-		const recentMemories = await getRecentMemories(memoryLimit, 0.9, { agentId, ...agentScope });
+		const recentMemories = await getRecentMemories(memoryLimit, 0.9, scope);
 		if (recentMemories.length > 0) {
 			summaryPrompt += "\nRecent memories for reference:\n";
 			for (const mem of recentMemories) {
@@ -1372,6 +1394,8 @@ ${guidelines}
 				getDbAccessor(),
 				{
 					sessionKey: snap.sessionKey,
+					agentId: resolveAgentId(req),
+					author: req.author,
 					harness: snap.harness,
 					project: snap.project,
 					projectNormalized: snap.projectNormalized,
@@ -1521,7 +1545,6 @@ type UserPromptSubmitDeps = {
 	readonly consumeState: typeof consumeState;
 	readonly queueCheckpointWrite: typeof queueCheckpointWrite;
 	readonly formatPeriodicDigest: typeof formatPeriodicDigest;
-	readonly appendSessionTranscriptAsync: typeof appendSessionTranscriptAsync;
 	readonly getExpiryWarning: typeof getExpiryWarning;
 	readonly hybridRecall: typeof hybridRecall;
 	readonly fetchEmbedding: typeof fetchEmbedding;
@@ -1542,7 +1565,6 @@ const DEFAULT_USER_PROMPT_SUBMIT_DEPS: UserPromptSubmitDeps = {
 	consumeState,
 	queueCheckpointWrite,
 	formatPeriodicDigest,
-	appendSessionTranscriptAsync,
 	getExpiryWarning,
 	hybridRecall,
 	fetchEmbedding,
@@ -1552,9 +1574,22 @@ const DEFAULT_USER_PROMPT_SUBMIT_DEPS: UserPromptSubmitDeps = {
 
 export async function handleUserPromptSubmit(
 	req: UserPromptSubmitRequest,
-	overrides?: Partial<UserPromptSubmitDeps>,
-	scope: { readonly project?: string } = {},
+	overrides: Partial<UserPromptSubmitDeps> | undefined,
+	scope: { readonly project?: string; readonly principal?: Principal; readonly readScope: ReadScope },
 ): Promise<UserPromptSubmitResponse> {
+	const capture: { dropped?: "backlog_full" | "admission_failed" } = {};
+	const response = await submitUserPrompt(req, overrides, scope, capture);
+	return capture.dropped ? { ...response, captured: "dropped", captureReason: capture.dropped } : response;
+}
+
+async function submitUserPrompt(
+	req: UserPromptSubmitRequest,
+	overrides: Partial<UserPromptSubmitDeps> | undefined,
+	scope: { readonly project?: string; readonly principal?: Principal; readonly readScope: ReadScope },
+	capture: { dropped?: "backlog_full" | "admission_failed" },
+): Promise<UserPromptSubmitResponse> {
+	const promptScope = requireReadScope(scope.readScope);
+	requireWriteAuthor(req.author);
 	const deps = { ...DEFAULT_USER_PROMPT_SUBMIT_DEPS, ...overrides };
 	const start = deps.now();
 	const clockContext = formatPromptClockContext(new Date(start));
@@ -1594,6 +1629,8 @@ export async function handleUserPromptSubmit(
 				deps.queueCheckpointWrite(
 					{
 						sessionKey: snap.sessionKey,
+						agentId: resolveAgentId(req),
+						author: req.author,
 						harness: snap.harness,
 						project: snap.project,
 						projectNormalized: snap.projectNormalized,
@@ -1614,9 +1651,11 @@ export async function handleUserPromptSubmit(
 		}
 	}
 
+	let captureWarning: string | undefined;
 	if (req.sessionKey && userMessage.trim().length > 0) {
 		try {
-			const appended = await transcriptCapture.appendCanonicalLiveTranscriptTurns({
+			const recorded = await transcriptCapture.enqueueLivePromptCapture({
+				author: req.author,
 				basePath: getAgentsDir(),
 				agentId,
 				harness: req.harness,
@@ -1625,21 +1664,15 @@ export async function handleUserPromptSubmit(
 				userMessage,
 				lastAssistantMessage: req.lastAssistantMessage,
 			});
-			if (appended) {
-				await deps.appendSessionTranscriptAsync({
-					sessionKey: req.sessionKey,
-					agentId,
-					harness: req.harness,
-					project: req.project ?? null,
-					transcript: transcriptCapture.formatLivePromptTranscript(userMessage, req.lastAssistantMessage),
-				});
-			} else {
-				logger.warn("hooks", "Duplicate transcript evidence; projection append skipped and any prior gap remains", {
-					sessionKey: req.sessionKey,
-				});
+			if (recorded?.captured === "dropped") {
+				capture.dropped = "backlog_full";
+				captureWarning =
+					"Signet's capture backlog is full, so this turn was not recorded; a gap marks its place in the transcript.";
 			}
 		} catch (error) {
-			logger.warn("hooks", "Prompt transcript append failed", {
+			capture.dropped = "admission_failed";
+			captureWarning = "Prompt evidence admission failed; transcript capture must be retried from the source.";
+			logger.warn("hooks", "Prompt transcript admission failed", {
 				error: error instanceof Error ? error.message : String(error),
 				sessionKey: req.sessionKey,
 			});
@@ -1647,7 +1680,8 @@ export async function handleUserPromptSubmit(
 	}
 	const metadataHeader = "";
 	const expiryWarning = req.sessionKey ? deps.getExpiryWarning(req.sessionKey, agentId) : null;
-	const warnings = expiryWarning ? [expiryWarning] : undefined;
+	const warningItems = [expiryWarning, captureWarning].filter((warning): warning is string => Boolean(warning));
+	const warnings = warningItems.length > 0 ? warningItems : undefined;
 
 	if (submitCfg.enabled === false) {
 		return finalizeUserPromptSubmitSuccess(
@@ -1713,9 +1747,12 @@ export async function handleUserPromptSubmit(
 			() => controller.abort(new Error("Prompt-submit recall exceeded its deadline")),
 			timeoutMs,
 		);
+		const readScope = promptScope;
 		const providerOutcome = recallPromptEntityContext(deps, {
 			userMessage,
 			agentId,
+			readScope,
+			principal: scope.principal,
 			sessionKey: recallSessionKey(req),
 			project: scope.project,
 			limit: submitCfg.recallLimit ?? 10,
@@ -1781,6 +1818,7 @@ export async function handleUserPromptSubmit(
 				? await claimRecallItemsAsync({
 						sessionKey: recallSessionKey(req),
 						agentId,
+						readScope: promptScope,
 						surface: PROMPT_RECALL_SURFACE,
 						mode: "automatic",
 						items: recall.results,
@@ -1896,7 +1934,8 @@ export async function handleUserPromptSubmit(
 			clockContext,
 			inject: "",
 			memoryCount: 0,
-			warnings,
+			engine: "provider-error",
+			warnings: [...(warnings ?? []), "Prompt recall unavailable"],
 		};
 	}
 }
@@ -1915,26 +1954,32 @@ async function recallPromptEntityContext(
 	input: {
 		readonly userMessage: string;
 		readonly agentId: string;
+		readonly readScope: ReadScope;
 		readonly sessionKey: string | null;
 		readonly project: string | undefined;
 		readonly limit: number;
 		readonly minScore: number;
 		readonly cfg: ReturnType<typeof loadMemoryConfig>;
 		readonly signal: AbortSignal;
+		readonly principal: Principal | undefined;
 	},
 ): Promise<PromptEntityRecall> {
-	const entities = await deps.matchPromptEntities(getMemoryDbPath(), input.agentId, input.userMessage, input.signal);
+	const entities = await deps.matchPromptEntities(
+		getMemoryDbPath(),
+		input.agentId,
+		input.userMessage,
+		input.signal,
+		input.readScope,
+	);
 	if (entities.length === 0) return { entities, results: [], engine: "no-entity" };
 	const query = stripProvenanceBlocks(input.userMessage);
 	if (!query) return { entities, results: [], engine: "no-recall-hit" };
-	const scope = await deps.getAgentScope(input.agentId);
 	const recall = await deps.hybridRecall(
 		{
 			query,
 			limit: input.limit,
 			agentId: input.agentId,
-			readPolicy: scope.readPolicy,
-			policyGroup: scope.policyGroup,
+			readScope: input.readScope,
 			...(input.project ? { project: input.project } : {}),
 			...(input.sessionKey ? { skipDeliveredIn: input.sessionKey } : {}),
 			recallSurface: PROMPT_RECALL_SURFACE,
@@ -1988,40 +2033,42 @@ function isClearSessionStart(req: SessionStartRequest): boolean {
 	return req.source?.trim().toLowerCase() === "clear";
 }
 async function appendLiveAssistantTurn(params: {
+	readonly author: import("../../auth/audit-owner").WriteAuthor;
 	readonly harness: string;
 	readonly sessionKey: string;
 	readonly agentId: string;
 	readonly project: string | null;
 	readonly message: string;
-}): Promise<boolean> {
+}): Promise<boolean | "pending" | { readonly dropped: LiveTurnDropReason }> {
 	const assistantLine = transcriptCapture.formatLiveAssistantTranscript(params.message);
 	if (!assistantLine) return false;
-	const appended = await transcriptCapture.appendCanonicalLiveAssistantTurn({ basePath: getAgentsDir(), ...params });
-	if (!appended) {
-		logger.warn("hooks", "Duplicate transcript evidence; projection append skipped and any prior gap remains", {
-			sessionKey: params.sessionKey,
-		});
-		return true;
+	let queue = false;
+	try {
+		await waitForPendingPromptCaptures(getDbAccessor(), params.agentId, params.sessionKey);
+	} catch (error) {
+		if (!(error instanceof TranscriptCapturePressureError)) throw error;
+		queue = true;
 	}
-	await appendSessionTranscriptAsync({
-		sessionKey: params.sessionKey,
-		agentId: params.agentId,
-		harness: params.harness,
-		project: params.project,
-		transcript: assistantLine,
+	const appended = await transcriptCapture.appendCanonicalLiveAssistantTurn({
+		basePath: getAgentsDir(),
+		...params,
+		queue,
 	});
-	return true;
+	return appended === false ? true : appended;
 }
 
 export async function handleStop(req: StopRequest): Promise<StopResponse> {
+	requireWriteAuthor(req.author);
 	const recorded = await appendLiveAssistantTurn({
+		author: req.author,
 		harness: req.harness,
 		sessionKey: req.sessionKey,
 		agentId: req.agentId,
 		project: req.cwd ?? null,
 		message: req.lastAssistantMessage,
 	});
-	return { recorded };
+	if (typeof recorded === "object") return { recorded: false, captured: "dropped", captureReason: recorded.dropped };
+	return recorded === "pending" ? { recorded: true, captured: "pending" } : { recorded };
 }
 
 async function appendSessionEndAssistantTurn(
@@ -2029,9 +2076,10 @@ async function appendSessionEndAssistantTurn(
 	sessionKey: string | undefined,
 	agentId: string,
 ): Promise<void> {
-	if (!sessionKey || req.transcriptPath || req.transcript?.trim()) return;
+	if (!sessionKey || req.transcriptUpload || req.transcriptPath || req.transcript?.trim()) return;
 	try {
 		await appendLiveAssistantTurn({
+			author: req.author,
 			harness: req.harness,
 			sessionKey,
 			agentId,
@@ -2047,13 +2095,89 @@ async function appendSessionEndAssistantTurn(
 	}
 }
 
-export async function handleSessionEnd(req: SessionEndRequest): Promise<SessionEndResponse> {
+async function captureSessionEndEvidence(
+	req: SessionEndRequest,
+	upload: HookUploadRow | undefined,
+	endedAt: string | null,
+): Promise<SessionEndResponse> {
+	const sessionKey = req.sessionKey || req.sessionId;
+	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey });
+	const capturedAt = req.capturedAt ?? new Date().toISOString();
+	await ensureAgentRegistered(agentId);
+	const rawTranscript = req.transcriptPath ? "" : (req.transcript ?? "");
+	const transcript = rawTranscript ? normalizeSessionTranscript(req.harness, rawTranscript) : "";
+	const sessionId = deriveSessionEndFallbackId(req.sessionId?.trim() || sessionKey, req.transcriptPath, transcript);
+
+	let transcriptCaptureJobId: string | null = null;
+	if (upload || req.transcriptPath || transcript.trim().length > 0 || sessionKey !== null) {
+		try {
+			transcriptCaptureJobId = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				agentId,
+				upload: upload ? hookUploadScope(upload) : undefined,
+				expectedSourceSha256: upload?.sha256,
+				uploadBytes: upload?.upload_size ?? undefined,
+				harness: req.harness,
+				sessionKey: sessionKey ?? null,
+				sessionId,
+				project: req.cwd ?? null,
+				transcript: req.transcriptPath ? "" : transcript,
+				transcriptPath: req.transcriptPath ?? null,
+				basePath: getAgentsDir(),
+				capturedAt,
+				endedAt,
+			});
+		} catch (error) {
+			if (upload || isRetryableWritePressure(error)) throw error;
+			logger.warn("hooks", "Transcript capture enqueue failed", {
+				error: error instanceof Error ? error.message : String(error),
+				sessionKey,
+			});
+		}
+	}
+
+	if (upload) {
+		const receipt = hookUploadResult(await hookUploadStaging.get(hookUploadScope(upload)));
+		if (receipt) return receipt;
+	}
+	return {
+		memoriesSaved: 0,
+		queued: Boolean(transcriptCaptureJobId),
+		...(transcriptCaptureJobId ? { transcriptCaptureJobId } : {}),
+	};
+}
+
+export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUploadRow): Promise<SessionEndResponse> {
+	requireWriteAuthor(req.author);
+	if (upload) {
+		const cached = hookUploadResult(upload);
+		if (cached) return cached;
+		const sealed = await hookUploadStaging
+			.seal({
+				...hookUploadScope(upload),
+				generation: upload.upload_generation,
+				signal: hookUploadWorkSignal(60_000),
+			})
+			.catch(async (error: unknown) => {
+				if (!(error instanceof UploadGenerationChanged)) throw error;
+				const settled = hookUploadResult(await hookUploadStaging.get(hookUploadScope(upload)));
+				if (settled) return { kind: "settled", receipt: settled } as const;
+				throw new HookUploadBusy();
+			});
+		if (sealed.kind === "settled") return sealed.receipt;
+		if (sealed.kind === "consumed") {
+			const replay = hookUploadResult(sealed.upload);
+			if (replay) return replay;
+		}
+	}
+	if (upload?.boundary === "turn") return captureSessionEndEvidence(req, upload, null);
 	const sessionKey = req.sessionKey || req.sessionId;
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey: req.sessionKey || req.sessionId });
 	await ensureAgentRegistered(agentId);
 	await appendSessionEndAssistantTurn(req, sessionKey, agentId);
 	const endedAt = req.capturedAt ?? new Date().toISOString();
-	const boundaryReason = normalizeSessionBoundaryReason(req.reason);
+	const boundaryReason = upload
+		? normalizeSessionBoundaryReason("session_shutdown")
+		: normalizeSessionBoundaryReason(req.reason);
 	try {
 		await flushPendingCheckpoints();
 	} catch (err) {
@@ -2106,6 +2230,8 @@ export async function handleSessionEnd(req: SessionEndRequest): Promise<SessionE
 				getDbAccessor(),
 				{
 					sessionKey: snap.sessionKey,
+					agentId: resolveAgentId(req),
+					author: req.author,
 					harness: snap.harness,
 					project: snap.project,
 					projectNormalized: snap.projectNormalized,
@@ -2139,33 +2265,7 @@ export async function handleSessionEnd(req: SessionEndRequest): Promise<SessionE
 		});
 		return { memoriesSaved: 0, queued: false };
 	}
-	const rawTranscript = req.transcriptPath ? "" : (req.transcript ?? "");
-	const transcript = rawTranscript ? normalizeSessionTranscript(req.harness, rawTranscript) : "";
-	const sessionId = deriveSessionEndFallbackId(req.sessionId?.trim() || sessionKey, req.transcriptPath, transcript);
-
-	let transcriptCaptureJobId: string | null = null;
-	if (req.transcriptPath || transcript.trim().length > 0 || sessionKey !== null) {
-		try {
-			transcriptCaptureJobId = await enqueueTranscriptCaptureJob(getDbAccessor(), {
-				agentId,
-				harness: req.harness,
-				sessionKey: sessionKey ?? null,
-				sessionId,
-				project: req.cwd ?? null,
-				transcript: req.transcriptPath ? "" : transcript,
-				transcriptPath: req.transcriptPath ?? null,
-				basePath: getAgentsDir(),
-				capturedAt: endedAt,
-				endedAt,
-			});
-		} catch (error) {
-			if (isRetryableWritePressure(error)) throw error;
-			logger.warn("hooks", "Transcript capture enqueue failed", {
-				error: error instanceof Error ? error.message : String(error),
-				sessionKey,
-			});
-		}
-	}
+	const captured = await captureSessionEndEvidence(req, upload, endedAt);
 
 	scheduleDeferredSessionEndWork({
 		sessionKey,
@@ -2173,11 +2273,7 @@ export async function handleSessionEnd(req: SessionEndRequest): Promise<SessionE
 		memoryCfg,
 	});
 
-	return {
-		memoriesSaved: 0,
-		queued: Boolean(transcriptCaptureJobId),
-		...(transcriptCaptureJobId ? { transcriptCaptureJobId } : {}),
-	};
+	return captured;
 }
 type StaleSessionSweepResult = { closed: number; skipped: number; totalMatching: number };
 
@@ -2234,6 +2330,7 @@ async function runStaleSessionSweep(options: {
 
 		try {
 			await handleSessionEnd({
+				author: await sessionFinalizerAuthor(getDbAccessor(), session.agentId, session.sessionKey),
 				harness: session.harness ?? "hermes-agent",
 				sessionKey: session.sessionKey,
 				agentId: session.agentId,
@@ -2303,6 +2400,7 @@ async function deferSessionEndWork(params: {
 }
 
 export async function handleCheckpointExtract(req: CheckpointExtractRequest): Promise<CheckpointExtractResponse> {
+	requireWriteAuthor(req.author);
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey: req.sessionKey });
 	await ensureAgentRegistered(agentId);
 	const memoryCfg = loadMemoryConfig(getAgentsDir());
@@ -2365,6 +2463,8 @@ export async function handleCheckpointExtract(req: CheckpointExtractRequest): Pr
 				getDbAccessor(),
 				{
 					sessionKey: snap.sessionKey,
+					agentId: resolveAgentId(req),
+					author: req.author,
 					harness: snap.harness,
 					project: snap.project,
 					projectNormalized: snap.projectNormalized,

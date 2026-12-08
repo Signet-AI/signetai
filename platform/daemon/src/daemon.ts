@@ -1,23 +1,31 @@
 #!/usr/bin/env node
 import { workspaceLayoutStartup } from "./workspace/layout-startup";
-import { stopPiAgentWorkers } from "./inference/providers/pi-agent-client";
+import { type ListenPlan, localAllReadScope } from "@signet/core";
+import { stopProjectionWorkers } from "./embeddings/vectors/projection-worker-client";
+import { stopContentCompute } from "./transcripts/content/client";
+import { abortHookUploadWork, purgeExpiredHookUploads } from "./transcripts/capture/hook-uploads";
+import type { Server } from "node:net";
+import { stopAuthObservations } from "./auth/observations";
+import { SYSTEM_AUTHOR } from "./auth/audit-owner";
+import { startClassificationRecovery } from "./memory/classifications/classifications";
 import { requestMemoryHead } from "./dreaming/head/head";
+import { stopPiAgentWorkers } from "./inference/providers/pi-agent-client";
 
 import "./http/server/bun-socket-polyfill";
-import { spawnHidden as spawn } from "@signet/core";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { realpathSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { opendir, readFile as readFileAsync, stat as statAsync, unlink as unlinkAsync } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import {
-	DAEMON_RUNTIME_ENV,
 	type AgentDefinition,
 	buildArchitectureDoc,
 	configuredRoutingTargetRefs,
+	DAEMON_RUNTIME_ENV,
+	findSqliteVecExtension,
+	formatWorkspacePreflightError,
 	identityModeManagesFiles,
 	loadConfiguredHarnesses,
 	loadIdentityMode,
@@ -27,20 +35,26 @@ import {
 	parseRoutingTargetRef,
 	parseSimpleYaml,
 	preflightWorkspace,
-	formatWorkspacePreflightError,
+	redactCredentials,
 	resolveDefaultBasePath,
 	resolveWorkspaceLayout,
 	routingTargetLocality,
-	redactCredentials,
+	spawnHidden as spawn,
 	stripSignetBlock,
-	activeVectorProjectionTable,
 } from "@signet/core";
 import { watch } from "chokidar";
 import { Hono } from "hono";
 import { resolveDaemonAgentId } from "./agents/identity/agent-id";
 import { yieldEvery } from "./runtime/concurrency/async-yield";
-import { createToken, requirePermission } from "./auth";
+import { createAuthMiddleware, createToken, requirePermission } from "./auth";
+import {
+	pauseOrganizationRuntime,
+	startOrganizationRuntime,
+	stopOrganizationRuntime,
+} from "./auth/organization-runtime";
 import { bindWithRetry } from "./http/server/bind-with-retry";
+import { internalSelfHost, planDaemonListen, recordDaemonListen } from "./http/server/listen-plan";
+import { refuseOutsideLocalAuthority } from "./http/server/local-authority";
 import {
 	migrateConfig,
 	migrateEmbeddingBaseUrl,
@@ -50,21 +64,16 @@ import {
 	migrateRetiredMemoryPipelineRoutingV9,
 	migrateSessionSynthesisRoute,
 } from "./config/migration";
-import { findSqliteVecExtension } from "@signet/core";
 import { clearAllPresence, reconcileAcpDeliveries } from "./agents/cross-agent/messages";
-import {
-	MIGRATION_VERIFY_FAILED_STATUS,
-	MIGRATION_VERIFY_PARKED_STATUS,
-	nextIncrementalIntegrityRetryDelay,
-	readMigrationVerifyCheckpoint,
-	runIncrementalDatabaseIntegrityCheck,
-} from "./db/integrity/incremental";
-import {
-	createMigrationVerifySetupRetry,
-	migrationVerifyCheckpointKey,
-	runMigrationIntegrityVerifyGate,
-} from "./db/integrity/migration-verify";
 import { readRetainedMigrationVerifyStatus } from "./db/integrity/migration-startup";
+import { initializeOperatorRestart, reconcileSupervisedRestart } from "./runtime/operator/restart";
+import { resolveDaemonRestartMode } from "./runtime/shutdown/restart";
+import {
+	closeDbOwnerDuringShutdown,
+	createShutdownRequestGate,
+	forceExitDuringShutdownFlush,
+	runShutdownCleanup,
+} from "./runtime/shutdown/shutdown";
 import {
 	getDatabaseIntegrityStatus,
 	publishDatabaseIntegrityStatus,
@@ -75,16 +84,15 @@ import {
 	DatabaseIntegrityCorruptError,
 	getDbAccessor,
 	getVectorRuntimeStatus,
-	VEC_EMBEDDING_POST_READY_BUDGET_MS,
-	pendingMigrationBackupPath,
 	initDbAccessorLite,
 	initDbAccessorReadOnly,
 	isVectorRuntimeUsable,
+	pendingMigrationBackupPath,
 	pruneMigrationBackupsAfterIntegrity,
 	resolveSqliteRuntimeConfig,
 	setDatabaseIntegrityWritesBlocked,
+	VEC_EMBEDDING_POST_READY_BUDGET_MS,
 } from "./db/owner/accessor";
-import { type VacuumConversionHandle, startVacuumConversionWorker } from "./db/maintenance/vacuum-worker";
 import {
 	createDbOwnerClient,
 	DB_OWNER_SURVIVABLE_CODES,
@@ -92,53 +100,92 @@ import {
 	type DbOwnerClientOptions,
 	DbOwnerError,
 } from "./db/owner/client";
-import type { DbOwnerParameter } from "./db/owner/protocol";
 import {
-	type DbOwnerMaintenance,
 	closeRegisteredDbOwnerMaintenance,
 	createDbOwnerMaintenance,
+	type DbOwnerMaintenance,
 	ownerQueryAll,
 	ownerQueryOne,
 	ownerRunStatement,
 	ownerTransaction,
 	registerDbOwnerMaintenance,
+	ownerHasPendingVecBackfill,
 } from "./db/maintenance/maintenance";
+import {
+	closeDbOwner,
+	dbOwnerBatch,
+	dbOwnerQuery,
+	dbOwnerTransaction,
+	getDbOwnerForAccessor,
+	ownerStatement,
+} from "./db/owner/runtime";
+import { ownerReadOne } from "./db/owner/sql";
+import { startVacuumConversionWorker, type VacuumConversionHandle } from "./db/maintenance/vacuum-worker";
 import {
 	createDeferredRuntimeGate,
 	createDeferredRuntimeScheduler,
 	releaseDeferredRuntimeGateIfSafe,
 } from "./runtime/startup/deferred-runtime-gate";
-import {
-	closeDbOwnerDuringShutdown,
-	createShutdownRequestGate,
-	forceExitDuringShutdownFlush,
-	runShutdownCleanup,
-} from "./runtime/shutdown/shutdown";
-import { dbOwnerBatch, dbOwnerQuery, ownerStatement } from "./db/owner/runtime";
-import { ownerReadOne } from "./db/owner/sql";
 import type { QueuePressureSnapshot } from "./telemetry/diagnostics/queue";
+import { importDocument } from "./sources/imports/document-import-service";
+import { startDeferredRuntimeAfterDreaming } from "./dreaming/passes/startup";
 import { fetchEmbedding } from "./inference/embeddings/fetch";
 import { type EmbeddingIndexMigrationHandle, startEmbeddingIndexMigration } from "./embeddings/index/migration";
+import {
+	type VectorProjectionMaintenanceHandle,
+	startVectorProjectionMaintenance,
+} from "./embeddings/vectors/projection-maintenance";
 import {
 	type EmbeddingIndexStateRow,
 	parseEmbeddingIndexStateRow,
 	resolveActiveEmbeddingConfigFromState,
 } from "./embeddings/index/state";
-import { completeFtsStartupRecovery } from "./db/integrity/fts-startup-recovery";
 import { type EmbeddingTrackerHandle, startEmbeddingTracker } from "./embeddings/index/tracker";
 import { initFeatureFlags } from "./config/feature-flags";
 import { writeFileIfChangedAsync } from "./sources/providers/filesystem/file-sync";
-import { createSignetHttpServer } from "./http/server/server";
-import { syncAgentWorkspaces } from "./harness/identity/sync";
+import { completeFtsStartupRecovery } from "./db/integrity/fts-startup-recovery";
+import { stopHarnessHealth } from "./harness/health/health";
 import {
-	type InferenceStatusSummary,
+	getSynthesisWorker as getSynthesisRenderWorker,
+	setSynthesisWorker as setSynthesisRenderWorker,
+	sweepStaleSessions,
+} from "./http/hooks/hooks";
+import { closeSignetHttpServer, createSignetHttpServer } from "./http/server/server";
+import { workspaceSocketPath } from "@signet/core/local-endpoint";
+import {
+	blockOrganizationWithoutTeamMode,
+	refuseAuthMode,
+	setOrganizationRequiresTeam,
+} from "./auth/organization-mode-guard";
+import { organizationRequiresTeamMode } from "./auth/organization-store";
+import { resumeConversionAfterBoot } from "./workspace/conversion";
+import { bindLocalEndpoint, unavailableLocalEndpoint } from "./http/server/local-endpoint";
+import { loadRemoteHostFeatures } from "./runtime/operator/settings";
+import {
+	admitUnderAuthority,
+	registerOrganizationModeApplier,
+	reloadAuthority,
+} from "./auth/organization-mode-transition";
+import { cancelRemoteAccess, teardownRemoteExposure } from "./http/server/remote-access";
+import { syncAgentWorkspaces } from "./harness/identity/sync";
+import { DbOwnedImportAdmissionLedger } from "./sources/imports/admission-ledger";
+import { admitImport } from "./sources/imports/inbox";
+import {
+	MIGRATION_VERIFY_FAILED_STATUS,
+	MIGRATION_VERIFY_PARKED_STATUS,
+	nextIncrementalIntegrityRetryDelay,
+	readMigrationVerifyCheckpoint,
+	runIncrementalDatabaseIntegrityCheck,
+} from "./db/integrity/incremental";
+import {
 	getOrCreateInferenceRouter,
+	type InferenceStatusSummary,
 	isInferenceRouterConfigPath,
 } from "./inference/router/router.js";
 import { fetchInternal } from "./http/server/internal-fetch";
 import {
-	type DaemonLifecycle,
 	classifyPreviousDaemonExit,
+	type DaemonLifecycle,
 	previousExitTelemetryProperties,
 	readDaemonLifecycle,
 	terminalLifecycleFields,
@@ -147,16 +194,27 @@ import {
 import { closeInferenceProviderResolver, initInferenceProviderResolver } from "./inference/router/llm";
 import { logger } from "./runtime/logging/logger";
 import {
-	type ResolvedMemoryConfig,
+	type ManualInboxAdmission,
+	type ManualInboxWorkerHandle,
+	startManualInboxWorker,
+} from "./sources/imports/manual-inbox-worker";
+import { mountMcpRoute } from "./http/mcp";
+import {
 	graphWriteCaps,
 	loadMemoryConfig,
+	type ResolvedMemoryConfig,
 	readRuntimeConfig,
 	retiredDreamingIdentityFiles,
 } from "./config/memory-config";
 import { registerGlobalMiddleware } from "./http/server/middleware";
 import {
-	type NativeMemoryBridgeHandle,
+	createMigrationVerifySetupRetry,
+	migrationVerifyCheckpointKey,
+	runMigrationIntegrityVerifyGate,
+} from "./db/integrity/migration-verify";
+import {
 	configuredNativeMemorySources,
+	type NativeMemoryBridgeHandle,
 	resolveEmbeddingBridgeOptions,
 	startNativeMemoryBridge,
 } from "./sources/providers/native-memory/provider";
@@ -169,11 +227,7 @@ import {
 	startPipeline,
 	stopPipeline,
 } from "./workers";
-import { randomUUID } from "node:crypto";
 import { recordDreamingPassTelemetry } from "./dreaming/passes/dreaming";
-import { importedSourceAttentionUpsert } from "./dreaming/evidence/consumption";
-import { dbOwnerTransaction } from "./db/owner/runtime";
-import { startDeferredRuntimeAfterDreaming } from "./dreaming/passes/startup";
 import { type DreamingWorkerHandle, startDreamingWorker } from "./dreaming/passes/worker";
 import { retireLegacyExtractionJobsAsync } from "./ontology/extraction/fallback";
 import { invalidateTraversalCache } from "./recall/graph/traversal";
@@ -181,6 +235,7 @@ import { stopModelRegistry } from "./inference/router/model-registry";
 import { configureLlmConcurrency } from "./inference/router/provider";
 import { type ReflectionWorkerHandle, startReflectionWorker } from "./workers/reflection";
 import { startReconciler } from "./workers/skills/reconciler";
+import { mountProtectionRoutes } from "./workspace/protection.js";
 import {
 	getResourceSnapshot,
 	logFdSnapshot,
@@ -189,28 +244,75 @@ import {
 	stopResourceMonitors,
 } from "./telemetry/pressure/resource-monitor";
 import { buildResourceUtilizationTelemetry } from "./telemetry/pressure/resource-telemetry";
+import { registerAuthRoutes } from "./http/routes/auth-routes.js";
+import { registerBoardRoutes } from "./http/routes/board-routes.js";
+import { mountChangelogRoutes } from "./http/routes/changelog.js";
+import { registerConnectorRoutes } from "./http/routes/connectors-routes.js";
+import { setupDashboardRoutes } from "./http/routes/dashboard.js";
+import { registerDatabaseDiagnosticsRoutes } from "./http/routes/database-diagnostics.js";
+import {
+	ensureWorkspaceGitignore,
+	getGitStatus,
+	gitConfig,
+	gitPull,
+	gitPush,
+	gitSync,
+	scheduleAutoCommit,
+	setGitMigrationControl,
+	startGitSyncTimer,
+	stopGitSyncTimer,
+} from "./http/routes/git-sync.js";
+import { registerGraphiqRoutes } from "./http/routes/graphiq-routes.js";
+import { registerHarnessInstallRoutes, stopHarnessInstall } from "./http/routes/harness-install";
+import { mountHealthRoutes } from "./http/routes/health.js";
+import { registerHooksRoutes } from "./http/routes/hooks-routes.js";
+import { registerImportRoutes } from "./http/routes/import-routes.js";
+import { mountInferenceRoutes } from "./http/routes/inference.js";
+import { registerKnowledgeRoutes } from "./http/routes/knowledge-routes.js";
+import { mountMarketplaceReviewsRoutes } from "./http/routes/marketplace-reviews.js";
+import { registerMemoryRoutes } from "./http/routes/memory-routes.js";
+import { registerMiscRoutes } from "./http/routes/misc-routes.js";
+import { registerOntologyRoutes } from "./http/routes/ontology-routes.js";
+import { registerPipelineRoutes } from "./http/routes/pipeline-routes.js";
+import { registerPluginRoutes } from "./http/routes/plugins-routes.js";
+import { registerQueueDiagnosticsRoutes } from "./http/routes/queue-diagnostics.js";
+import { registerReflectionRoutes } from "./http/routes/reflection-routes.js";
+import { registerRepairRoutes } from "./http/routes/repair-routes.js";
+import { registerSecretRoutes } from "./http/routes/secrets-routes.js";
+import { registerSessionRoutes } from "./http/routes/session-routes.js";
+import { mountSkillAnalyticsRoutes } from "./http/routes/skill-analytics.js";
+import { mountSkillsRoutes, setFetchEmbedding } from "./http/routes/skills.js";
+import {
+	cleanupSourceDeletionTombstones,
+	finalizeCancelledSourceIndexJob,
+	registerSourcesRoutes,
+	stopSourceIndexJobs,
+} from "./http/routes/sources-routes.js";
 import {
 	AGENTS_DIR,
+	analyticsCollector,
+	authConfig,
+	authSecret,
 	BIND_HOST,
+	BIND_OVERRIDE,
+	bindAbort,
+	CONFIGURED_NETWORK_MODE,
 	CURRENT_VERSION,
 	DAEMON_DIR,
 	DAEMON_RUNTIME,
 	HOST,
-	INTERNAL_SELF_HOST,
+	invalidateDiagnosticsCache,
 	LOG_DIR,
 	MEMORY_DB,
 	PID_FILE,
 	PORT,
-	type RuntimeProviderName,
-	type RuntimeSynthesisProviderName,
-	analyticsCollector,
-	authConfig,
-	authSecret,
-	bindAbort,
-	invalidateDiagnosticsCache,
 	providerRuntimeResolution,
 	providerTracker,
+	type RuntimeProviderName,
+	type RuntimeSynthesisProviderName,
 	reloadAuthState,
+	readAuthState,
+	commitAuthState,
 	setCheckpointPruneTimer,
 	setEmbeddingTrackerHandle,
 	setHeartbeatTimer,
@@ -220,15 +322,17 @@ import {
 	embeddingTrackerHandle as sharedEmbeddingTrackerHandle,
 	shuttingDown,
 } from "./http/routes/state.js";
+import { registerTelemetryRoutes } from "./http/routes/telemetry-routes.js";
+import { registerTranscriptImportRoutes } from "./http/routes/transcript-import-routes.js";
+import { checkEmbeddingProvider } from "./http/routes/utils.js";
 import {
-	type PressureRecoveryOutcome,
 	buildRuntimePressureEnvelope,
 	countActiveWorkers,
+	type PressureRecoveryOutcome,
 	setRuntimePressureEnvelope,
 } from "./telemetry/pressure/runtime-pressure";
 import { flushPendingCheckpoints, initCheckpointFlush, pruneCheckpointsAsync } from "./sessions/checkpoints";
 import { createSessionClaimStore } from "./sessions/claims";
-import { restoreTranscriptBypasses } from "./transcripts/store/lifecycle";
 import {
 	releaseAllSessions,
 	restorePersistedSessionsAsync,
@@ -237,6 +341,7 @@ import {
 	startSessionCleanup,
 	stopSessionCleanup,
 } from "./sessions/tracker";
+import { restoreTranscriptBypasses } from "./transcripts/store/lifecycle";
 import { createTtlEvictionHandler } from "./sessions/ttl-finalizer";
 import { createSingleFlightRunner } from "./runtime/concurrency/single-flight-runner";
 import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "./runtime/service/single-instance-lock";
@@ -260,105 +365,48 @@ import {
 	sourceFailureClass,
 	trackSourceLifecycleWrite,
 } from "./telemetry/search/source-lifecycle";
-import { getStartupRecoveryCompletion, runStartupRecovery } from "./db/integrity/startup-recovery";
+import {
+	getStartupRecoveryCompletion,
+	observeStartupRecoveryCompletion,
+	runStartupRecovery,
+} from "./db/integrity/startup-recovery";
+import { isReadyResponse } from "./workers/synthesis/protocol";
 import {
 	getPressureRecoveryOutcome,
 	getSystemPressure,
 	reportStartupGrace,
 } from "./telemetry/pressure/system-pressure";
 import {
-	type TelemetryCollector,
-	type TelemetryConfigSnapshot,
 	createTelemetryCollector,
 	defaultTelemetryLogPath,
 	discardUnsentTelemetry,
 	sanitizeCrashError,
 	setActiveTelemetry,
 	stopActiveTelemetry,
+	type TelemetryCollector,
+	type TelemetryConfigSnapshot,
 	telemetryDisabledByEnv,
 } from "./telemetry/usage/telemetry";
-import { type TranscriptCaptureWorkerHandle, startTranscriptCaptureWorker } from "./transcripts/capture/worker";
-import {
-	type TranscriptRecoveryWorkerHandle,
-	startTranscriptRecoveryWorker,
-} from "./transcripts/recovery/transcript-recovery-worker";
-import { type TranscriptImportWorkerHandle, startTranscriptImportWorker } from "./transcripts/import/worker";
-import { MigrationControlBoundary } from "./db/maintenance/workspace-writer-barrier";
-import { createOwnerTranscriptImportStore } from "./transcripts/import/store";
-import { DbOwnedImportAdmissionLedger } from "./sources/imports/admission-ledger";
-import { admitImport } from "./sources/imports/inbox";
-import {
-	startManualInboxWorker,
-	type ManualInboxAdmission,
-	type ManualInboxWorkerHandle,
-} from "./sources/imports/manual-inbox-worker";
-import { importDocument } from "./sources/imports/document-import-service";
+import { startTranscriptCaptureWorker, type TranscriptCaptureWorkerHandle } from "./transcripts/capture/worker";
 import { stageTranscriptImport } from "./transcripts/import/admission";
-
-import { resolveDaemonRestartMode } from "./runtime/shutdown/restart";
+import { nextTranscriptImportAgent } from "./transcripts/import/commit";
+import { registerClassificationRoutes } from "./http/routes/classification-routes";
+import { createOwnerTranscriptImportStore } from "./transcripts/import/store";
+import { startTranscriptImportWorker, type TranscriptImportWorkerHandle } from "./transcripts/import/worker";
 import {
-	getSynthesisWorker as getSynthesisRenderWorker,
-	setSynthesisWorker as setSynthesisRenderWorker,
-	sweepStaleSessions,
-} from "./http/hooks/hooks";
-import { mountMcpRoute } from "./http/mcp";
-import { registerAuthRoutes } from "./http/routes/auth-routes.js";
-import { mountChangelogRoutes } from "./http/routes/changelog.js";
-import { stopHarnessHealth } from "./harness/health/health";
-import { registerHarnessInstallRoutes, stopHarnessInstall } from "./http/routes/harness-install";
-import { registerConnectorRoutes } from "./http/routes/connectors-routes.js";
-import { setupDashboardRoutes } from "./http/routes/dashboard.js";
-import { registerDatabaseDiagnosticsRoutes } from "./http/routes/database-diagnostics.js";
-import {
-	ensureWorkspaceGitignore,
-	getGitStatus,
-	gitConfig,
-	gitPull,
-	gitPush,
-	gitSync,
-	scheduleAutoCommit,
-	startGitSyncTimer,
-	stopGitSyncTimer,
-	setGitMigrationControl,
-} from "./http/routes/git-sync.js";
-import { registerGraphiqRoutes } from "./http/routes/graphiq-routes.js";
-import { mountHealthRoutes } from "./http/routes/health.js";
-import { mountProtectionRoutes } from "./workspace/protection.js";
-import { registerHooksRoutes } from "./http/routes/hooks-routes.js";
-import { registerBoardRoutes } from "./http/routes/board-routes.js";
-import { registerImportRoutes } from "./http/routes/import-routes.js";
-import { registerTranscriptImportRoutes } from "./http/routes/transcript-import-routes.js";
-import { mountInferenceRoutes } from "./http/routes/inference.js";
-import { registerKnowledgeRoutes } from "./http/routes/knowledge-routes.js";
-import { mountMarketplaceReviewsRoutes } from "./http/routes/marketplace-reviews.js";
-import { registerMemoryRoutes } from "./http/routes/memory-routes.js";
-import { registerMiscRoutes } from "./http/routes/misc-routes.js";
-import { registerOntologyRoutes } from "./http/routes/ontology-routes.js";
-import { registerPipelineRoutes } from "./http/routes/pipeline-routes.js";
-import { registerPluginRoutes } from "./http/routes/plugins-routes.js";
-import { registerQueueDiagnosticsRoutes } from "./http/routes/queue-diagnostics.js";
-import { registerReflectionRoutes } from "./http/routes/reflection-routes.js";
-import { registerRepairRoutes } from "./http/routes/repair-routes.js";
-import { registerSecretRoutes } from "./http/routes/secrets-routes.js";
-import { registerSessionRoutes } from "./http/routes/session-routes.js";
-import { mountSkillAnalyticsRoutes } from "./http/routes/skill-analytics.js";
-import { mountSkillsRoutes, setFetchEmbedding } from "./http/routes/skills.js";
-import {
-	cleanupSourceDeletionTombstones,
-	finalizeCancelledSourceIndexJob,
-	registerSourcesRoutes,
-	stopSourceIndexJobs,
-} from "./http/routes/sources-routes.js";
-import { registerTelemetryRoutes } from "./http/routes/telemetry-routes.js";
-import { checkEmbeddingProvider } from "./http/routes/utils.js";
-import { isReadyResponse } from "./workers/synthesis/protocol";
+	startTranscriptRecoveryWorker,
+	type TranscriptRecoveryWorkerHandle,
+} from "./transcripts/recovery/transcript-recovery-worker";
 import { initUpdateSystem, startUpdateTimer, stopUpdateTimer } from "./runtime/update/system";
 import { createAgentsWatcherIgnoreMatcher } from "./sources/providers/filesystem/watcher-ignore";
+import { MigrationControlBoundary } from "./db/maintenance/workspace-writer-barrier";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-let httpServer: import("node:net").Server | null = null;
+const httpServers: Server[] = [];
+const listenerAddresses = new Map<Server, string>();
+let localEndpoint: Awaited<ReturnType<typeof bindLocalEndpoint>> | null = null;
 let dbOwnerClient: DbOwnerClient | null = null;
 let dbOwnerMaintenanceHandle: DbOwnerMaintenance | null = null;
 let globalVerifyInFlight = false;
@@ -369,6 +417,7 @@ let dreamingWorkerHandle: DreamingWorkerHandle | null = null;
 let reflectionWorkerHandle: ReflectionWorkerHandle | null = null;
 let embeddingTrackerHandle: EmbeddingTrackerHandle | null = null;
 let embeddingIndexMigrationHandle: EmbeddingIndexMigrationHandle | null = null;
+let vectorProjectionMaintenanceHandle: VectorProjectionMaintenanceHandle | null = null;
 let vacuumConversionHandle: VacuumConversionHandle | null = null;
 let embeddingPromotionRestart: Promise<void> | null = null;
 let skillReconcilerHandle: ReturnType<typeof startReconciler> | null = null;
@@ -482,42 +531,6 @@ async function ownerQueuePressureSnapshot(owner: DbOwnerClient): Promise<QueuePr
 	};
 }
 
-async function ownerHasPendingVecBackfill(owner: DbOwnerClient, expectedDimensions: number): Promise<boolean> {
-	const read = async <Row>(
-		sql: string,
-		params: readonly DbOwnerParameter[],
-		operation: string,
-	): Promise<Row | undefined> =>
-		await owner.awaitResult(
-			owner.submit<Row | undefined>(
-				{ kind: "query", statement: { sql, params: [...params], result: "get", transactional: false, readonly: true } },
-				{ operation, lane: "read", deadlineMs: 5_000 },
-			),
-			5_000,
-		);
-	const indexState = await read<{ readonly active_profile_json?: unknown }>(
-		"SELECT active_profile_json FROM embedding_index_state WHERE id = 1",
-		[],
-		"maintenance.vec-backfill-probe-slot",
-	).catch(() => undefined);
-	const activeTable = activeVectorProjectionTable({ prepare: () => ({ get: () => indexState }) });
-	const rowids = await read<{ readonly present?: number }>(
-		"SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
-		[`${activeTable}_rowids`],
-		"maintenance.vec-backfill-probe-schema",
-	);
-	const targetTable = rowids === undefined ? activeTable : `${activeTable}_rowids`;
-	const pending = await read<{ readonly present?: number }>(
-		`SELECT 1 AS present FROM embeddings e
-		 LEFT JOIN ${targetTable} v ON v.id = e.id
-		 LEFT JOIN vec_embeddings_quarantine q ON q.rowid = e.id
-		 WHERE v.id IS NULL AND q.rowid IS NULL AND e.dimensions = ? LIMIT 1`,
-		[expectedDimensions],
-		"maintenance.vec-backfill-probe",
-	);
-	return pending !== undefined;
-}
-
 export function countConnectorsActive(connectors: readonly { readonly status: string }[]): number {
 	return connectors.filter((cn) => cn.status !== "error").length;
 }
@@ -559,6 +572,7 @@ mountHealthRoutes(app);
 mountProtectionRoutes(app, { workspacePath: process.env.SIGNET_PATH });
 mountMcpRoute(app);
 registerAuthRoutes(app);
+registerClassificationRoutes(app);
 
 registerMemoryRoutes(app, { recallOwner });
 registerHooksRoutes(app);
@@ -642,6 +656,13 @@ const MEMORY_IMPORT_POLL_MS = 30_000;
 const STALE_SESSION_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
 const ACP_DELIVERY_RECONCILIATION_INTERVAL_MS = 30_000;
 const STALE_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const HOOK_HEAD_IDLE_TTL_MS = Number(process.env.SIGNET_HOOK_HEAD_IDLE_TTL_MS ?? STALE_SESSION_TTL_MS);
+if (
+	!Number.isSafeInteger(HOOK_HEAD_IDLE_TTL_MS) ||
+	HOOK_HEAD_IDLE_TTL_MS < 1 ||
+	HOOK_HEAD_IDLE_TTL_MS > 7 * 24 * 60 * 60 * 1000
+)
+	throw new RangeError("SIGNET_HOOK_HEAD_IDLE_TTL_MS must be an integer from 1 through 604800000");
 const MEMORY_IMPORT_FILE_DELAY_MS = 50;
 let memoryImportTimer: ReturnType<typeof setInterval> | null = null;
 let staleSessionSweepTimer: ReturnType<typeof setInterval> | null = null;
@@ -817,6 +838,7 @@ ${fileList}
 						name === "MEMORY.md" &&
 						(
 							await requestMemoryHead<{ generated: boolean }>({
+								readScope: localAllReadScope({ kind: "own", agentId: "default" }),
 								action: "inspect",
 								agentId: "default",
 								content: fileContent,
@@ -1342,7 +1364,7 @@ async function ingestMemoryMarkdown(filePath: string): Promise<number> {
 		}
 
 		try {
-			const response = await fetchInternal(`http://${INTERNAL_SELF_HOST}:${PORT}/api/memory/remember`, {
+			const response = await fetchInternal(`http://${internalSelfHost()}:${PORT}/api/memory/remember`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
@@ -1508,9 +1530,17 @@ function stopMemoryImportPoller(): void {
 function startStaleSessionSweeper(): void {
 	if (staleSessionSweepTimer !== null) return;
 	staleSessionSweepTimer = setInterval(() => {
-		sweepStaleSessions({ staleOlderThanMs: STALE_SESSION_TTL_MS, limit: 10 }).catch((e) => {
-			logger.error("daemon", "Stale session sweep failed", undefined, {
-				message: e instanceof Error ? e.message : String(e),
+		void Promise.allSettled([
+			sweepStaleSessions({ staleOlderThanMs: STALE_SESSION_TTL_MS, limit: 10 }),
+			purgeExpiredHookUploads({ idleTtlMs: HOOK_HEAD_IDLE_TTL_MS }),
+		]).then((results) => {
+			results.forEach((result, index) => {
+				if (result.status !== "rejected") return;
+				const error: unknown = result.reason;
+				logger.error("daemon", "Session maintenance failed", undefined, {
+					task: index === 0 ? "stale-session-sweep" : "hook-upload-expiry",
+					message: error instanceof Error ? error.message : String(error),
+				});
 			});
 		});
 	}, STALE_SESSION_SWEEP_INTERVAL_MS);
@@ -1557,6 +1587,18 @@ function invalidateInferenceConfigForPath(path: string): void {
 	getOrCreateInferenceRouter(AGENTS_DIR).invalidateConfig();
 }
 
+function applyAuthorityFromDisk(): void {
+	void reloadAuthority().then(
+		(applied) => logger.info("config", "Auth config reloaded from disk", { mode: applied?.mode ?? null }),
+		(error) =>
+			logger.error(
+				"config",
+				"Refused an auth config change; the daemon keeps its current authority",
+				error instanceof Error ? error : new Error(String(error)),
+			),
+	);
+}
+
 function startFileWatcher() {
 	watcher = watch(
 		[
@@ -1596,12 +1638,7 @@ function startFileWatcher() {
 		scheduleAutoCommit(path);
 
 		if (isRuntimeConfig) {
-			try {
-				reloadAuthState(AGENTS_DIR);
-				logger.info("config", "Auth config reloaded from disk");
-			} catch (e) {
-				logger.error("config", "Failed to reload auth config", e as Error);
-			}
+			applyAuthorityFromDisk();
 			telemetryTransition = telemetryTransition
 				.then(async () => {
 					const config = loadMemoryConfig(AGENTS_DIR);
@@ -1732,6 +1769,10 @@ async function stopPipelineRuntime(): Promise<void> {
 		} catch {}
 		embeddingIndexMigrationHandle = null;
 	}
+	if (vectorProjectionMaintenanceHandle) {
+		await vectorProjectionMaintenanceHandle.stop();
+		vectorProjectionMaintenanceHandle = null;
+	}
 	if (sharedEmbeddingTrackerHandle) {
 		try {
 			await sharedEmbeddingTrackerHandle.stop();
@@ -1752,13 +1793,6 @@ async function stopPipelineRuntime(): Promise<void> {
 	if (reflectionWorkerHandle) {
 		reflectionWorkerHandle.stop();
 		reflectionWorkerHandle = null;
-	}
-
-	if (transcriptCaptureWorkerHandle) {
-		try {
-			transcriptCaptureWorkerHandle.stop();
-		} catch {}
-		transcriptCaptureWorkerHandle = null;
 	}
 
 	try {
@@ -1949,7 +1983,7 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 							inferenceAvailable: async (agentId) =>
 								(await router.explain({ agentId, operation: "memory_extraction" })).ok,
 							acpxMcp: {
-								daemonUrl: `http://${INTERNAL_SELF_HOST}:${PORT}`,
+								daemonUrl: `http://${internalSelfHost()}:${PORT}`,
 								authorizationTokenForAgent: (agentId) =>
 									authSecret
 										? createToken(
@@ -2003,10 +2037,6 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 		dimensions: memoryCfg.embedding.dimensions,
 	});
 
-	if (!transcriptCaptureWorkerHandle) {
-		transcriptCaptureWorkerHandle = await startTranscriptCaptureWorker(getDbAccessor(), AGENTS_DIR);
-	}
-
 	const routerStatus = await router.status(false);
 	const statusValue = routerStatus.ok ? routerStatus.value : null;
 	const extractionWorkloadConfigured = await router.hasWorkload("memory_extraction");
@@ -2057,6 +2087,10 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 		dbOwnerMaintenanceHandle = initializeDbOwnerMaintenance();
 	}
 
+	const retentionConfig = {
+		...DEFAULT_RETENTION,
+		telemetryRetentionMs: memoryCfg.pipelineV2.telemetry.retentionDays * 86400000,
+	};
 	if (memoryCfg.pipelineV2.enabled && !pipelinePaused) {
 		startPipeline(
 			getDbAccessor(),
@@ -2069,6 +2103,7 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 			analyticsCollector,
 			telemetry,
 			dbOwnerMaintenanceHandle ?? undefined,
+			retentionConfig,
 		);
 		if (activeEmbeddingCfg.provider === "native" && activeEmbeddingCfg.warmNative !== false) {
 			const { configureNativeEmbeddingAssets } = await import("./inference/embeddings/native");
@@ -2079,7 +2114,7 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 			});
 		}
 	} else {
-		ensureRetentionWorker(getDbAccessor(), DEFAULT_RETENTION, dbOwnerMaintenanceHandle ?? undefined);
+		ensureRetentionWorker(getDbAccessor(), retentionConfig, dbOwnerMaintenanceHandle ?? undefined);
 	}
 
 	if (activeEmbeddingCfg.provider !== "none" && memoryCfg.pipelineV2.embeddingTracker.enabled && !pipelinePaused) {
@@ -2094,27 +2129,28 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 		);
 		setEmbeddingTrackerHandle(embeddingTrackerHandle);
 	}
-	if (!pipelinePaused) {
-		try {
-			embeddingIndexMigrationHandle = await startEmbeddingIndexMigration({
-				accessor: getDbAccessor(),
-				configured: memoryCfg.embedding,
-				readConfigured: () => loadMemoryConfig(AGENTS_DIR).embedding,
-				fetchEmbedding,
-				checkProvider: checkEmbeddingProvider,
-				owner: dbOwnerClient ?? undefined,
-				pollMs: memoryCfg.pipelineV2.embeddingTracker.pollMs,
-				batchSize: memoryCfg.pipelineV2.embeddingTracker.batchSize,
-				onPromoted: () => {
-					restartAfterEmbeddingPromotion(telemetry);
-				},
-			});
-		} catch (error) {
-			logger.warn("embedding", "Embedding index migration deferred after startup admission failure", {
-				error: error instanceof Error ? error.message : String(error),
-			});
-		}
+	try {
+		embeddingIndexMigrationHandle = await startEmbeddingIndexMigration({
+			accessor: getDbAccessor(),
+			paused: pipelinePaused,
+			configured: memoryCfg.embedding,
+			readConfigured: () => loadMemoryConfig(AGENTS_DIR).embedding,
+			fetchEmbedding,
+			checkProvider: checkEmbeddingProvider,
+			owner: dbOwnerClient ?? undefined,
+			pollMs: memoryCfg.pipelineV2.embeddingTracker.pollMs,
+			batchSize: memoryCfg.pipelineV2.embeddingTracker.batchSize,
+			onPromoted: () => {
+				restartAfterEmbeddingPromotion(telemetry);
+			},
+		});
+	} catch (error) {
+		logger.warn("embedding", "Embedding index migration deferred after startup admission failure", {
+			error: error instanceof Error ? error.message : String(error),
+		});
 	}
+	if (dbOwnerClient && !vectorProjectionMaintenanceHandle)
+		vectorProjectionMaintenanceHandle = startVectorProjectionMaintenance(dbOwnerClient);
 
 	if (memoryCfg.pipelineV2.reflections.enabled && !pipelinePaused) {
 		try {
@@ -2142,35 +2178,42 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 queueMicrotask(() => setRestartPipelineRuntime(restartPipelineRuntime));
 
 async function cleanup() {
+	let organizationShutdownError: Error | null = null;
 	const vacuumConversionWorker = vacuumConversionHandle;
 	vacuumConversionHandle = null;
 	const vacuumConversionStop = vacuumConversionWorker?.stop() ?? Promise.resolve();
 	setShuttingDown(true);
-	daemonMigrationControl.beginDrain();
-	const writerDrain = await daemonMigrationControl.close();
-	if (!writerDrain.closed) logger.warn("daemon", "Workspace writer drain timed out", writerDrain);
+	if (authConfig.mode === "team") pauseOrganizationRuntime();
 	bindAbort.abort();
+	abortHookUploadWork();
+	const captureWorker = transcriptCaptureWorkerHandle;
+	transcriptCaptureWorkerHandle = null;
+	const captureWorkerStop = captureWorker?.stop() ?? Promise.resolve();
 	await stopHarnessInstall();
 	await stopHarnessHealth();
 	logger.info("daemon", "Shutting down");
 
-	if (httpServer) {
-		const srv = httpServer;
-		await new Promise<void>((resolve) => {
-			const timeout = setTimeout(() => {
-				logger.warn("daemon", "HTTP server drain timed out, forcing close");
-				if ("closeAllConnections" in srv && typeof srv.closeAllConnections === "function") {
-					srv.closeAllConnections();
-				}
-				resolve();
-			}, 15_000);
-			srv.close(() => {
-				clearTimeout(timeout);
-				resolve();
-			});
-		});
-		httpServer = null;
+	if (localEndpoint) {
+		await localEndpoint.close();
+		localEndpoint = null;
 	}
+	const closing = httpServers.splice(0);
+	listenerAddresses.clear();
+	cancelRemoteAccess();
+	if ((await Promise.all(closing.map((server) => closeSignetHttpServer(server)))).some(Boolean))
+		logger.warn("daemon", "HTTP server drain timed out, forcing close");
+	await stopAuthObservations();
+	if (authConfig.mode === "team") {
+		try {
+			await stopOrganizationRuntime();
+		} catch (error) {
+			organizationShutdownError = error instanceof Error ? error : new Error(String(error));
+		}
+	}
+	await captureWorkerStop;
+	daemonMigrationControl.beginDrain();
+	const writerDrain = await daemonMigrationControl.close();
+	if (!writerDrain.closed) logger.warn("daemon", "Workspace writer drain timed out", writerDrain);
 
 	if (syncTimer) {
 		clearTimeout(syncTimer);
@@ -2200,6 +2243,7 @@ async function cleanup() {
 		checkpointPruneTimer = undefined;
 		setCheckpointPruneTimer(undefined);
 	}
+	await stopProjectionWorkers();
 	await stopPiAgentWorkers(true);
 	stopResourceMonitors();
 	logFdSnapshot("cleanup-start");
@@ -2235,6 +2279,7 @@ async function cleanup() {
 		} catch {}
 		transcriptRecoveryWorkerHandle = null;
 	}
+	await stopContentCompute();
 	await stopPipelineRuntime();
 
 	const maintenanceHandle = dbOwnerMaintenanceHandle;
@@ -2287,7 +2332,8 @@ async function cleanup() {
 
 	await recallDbOwner?.close();
 	recallDbOwner = null;
-	closeDbAccessor();
+	await closeDbOwner();
+	await closeDbAccessor();
 
 	if (watcher) {
 		logFdSnapshot("pre-cleanup-watcher");
@@ -2300,6 +2346,7 @@ async function cleanup() {
 			unlinkSync(PID_FILE);
 		} catch {}
 	}
+	if (organizationShutdownError) throw organizationShutdownError;
 }
 
 let lifecycleStartedAt = "";
@@ -2528,6 +2575,95 @@ async function main() {
 	dbOwnerClient = recallOwner;
 	await dbOwnerClient.start();
 	const owner = dbOwnerClient;
+	const { createServer: nodeCreateServer } = await import("node:http");
+	const BIND_MAX_DELAY_MS = 30_000;
+	const BIND_RETRY_BASE_MS = 1000;
+	let bootstrapComplete = false;
+	const diagnosticPaths = new Set(["/health", "/health/live", "/health/ready", "/api/status"]);
+	const bootstrapApp = new Hono();
+	const bootstrapAuth = createAuthMiddleware(authConfig, authSecret);
+	bootstrapApp.use("*", async (c, next) => {
+		if (c.req.method === "GET" && diagnosticPaths.has(c.req.path)) return next();
+		if (c.req.header("authorization") || c.req.header("cookie")) return c.json({ error: "database_initializing" }, 503);
+		return bootstrapAuth(c, next);
+	});
+	bootstrapApp.all("*", (c) => {
+		const health = owner.health();
+		const status = shuttingDown
+			? "shutting_down"
+			: health.initialization === "migrating"
+				? "migrating"
+				: health.state === "failed"
+					? "failed"
+					: "starting";
+		const readable = c.req.method === "GET" && diagnosticPaths.has(c.req.path);
+		const answers = readable && (c.req.path === "/health/live" || c.req.path === "/api/status");
+		return c.json(
+			{
+				status,
+				pid: process.pid,
+				agentsDir: AGENTS_DIR,
+				db: false,
+				dbOwner: health,
+				...(readable ? {} : { error: "database_initializing" }),
+			},
+			answers ? 200 : 503,
+		);
+	});
+	const listen = planDaemonListen(CONFIGURED_NETWORK_MODE, BIND_OVERRIDE, authConfig.mode);
+	recordDaemonListen(listen, []);
+	if (listen.status === "loopback" || listen.status === "tailnet")
+		logger.info("daemon", "Listen addresses planned", { ...listen });
+	else logger.warn("daemon", "Listen addresses planned", { ...listen });
+	const bindAddress = (address: string, maxDelayMs: number) =>
+		new Promise<{ address: string; port: number }>((resolve, reject) => {
+			bindWithRetry({
+				port: PORT,
+				hostname: address,
+				signal: bindAbort.signal,
+				maxDelayMs,
+				baseDelayMs: BIND_RETRY_BASE_MS,
+				createServer: () =>
+					createSignetHttpServer({
+						fetch: (request, env) =>
+							admitUnderAuthority(
+								request,
+								() =>
+									refuseOutsideLocalAuthority(request, env, authConfig.mode) ??
+									(bootstrapComplete ? app.fetch(request, env) : bootstrapApp.fetch(request, env)),
+							),
+						hostname: address,
+						createServer: nodeCreateServer,
+					}),
+				onBound: (server) => {
+					httpServers.push(server);
+					listenerAddresses.set(server, address);
+				},
+				onListening: resolve,
+				onFatalError: reject,
+			});
+		});
+	const bindings = await Promise.all(listen.addresses.map((address) => bindAddress(address, BIND_MAX_DELAY_MS)));
+	recordDaemonListen(listen, [...listenerAddresses.values()]);
+	const closeListenersOutside = async (plan: ListenPlan) => {
+		const wanted = new Set(plan.addresses);
+		const removed = httpServers.filter((server) => !wanted.has(listenerAddresses.get(server) ?? ""));
+		for (const server of removed) {
+			httpServers.splice(httpServers.indexOf(server), 1);
+			listenerAddresses.delete(server);
+		}
+		await Promise.all(removed.map((server) => closeSignetHttpServer(server)));
+		recordDaemonListen(plan, [...listenerAddresses.values()]);
+	};
+	const bindListeners = async (plan: ListenPlan) => {
+		const present = new Set(listenerAddresses.values());
+		const missing = plan.addresses.filter((address) => !present.has(address));
+		const results = await Promise.allSettled(missing.map((address) => bindAddress(address, BIND_RETRY_BASE_MS * 4)));
+		const failed = missing.filter((_, index) => results[index]?.status === "rejected");
+		if (failed.length) logger.warn("daemon", "Listen addresses could not be bound after a mode change", { failed });
+		recordDaemonListen(plan, [...listenerAddresses.values()]);
+		return { bound: [...listenerAddresses.values()], failed };
+	};
 	const retainedMigrationBackupPath = pendingMigrationBackupPath(MEMORY_DB);
 	let retainedMigrationCorrupt = false;
 	let retainedMigrationStatus: string | null = null;
@@ -2620,7 +2756,26 @@ async function main() {
 	startFdPollMonitor();
 
 	dbOwnerMaintenanceHandle = initializeDbOwnerMaintenance();
-	if (!migrationIntegrityWritesBlocked) runStartupRecovery(getDbAccessor(), { owner: dbOwnerClient });
+	setOrganizationRequiresTeam(await organizationRequiresTeamMode());
+	if (blockOrganizationWithoutTeamMode(authConfig.mode))
+		logger.warn("auth", "Claimed organization started without auth.mode: team; serving health and conversion only", {
+			mode: authConfig.mode,
+		});
+	if (authConfig.mode === "team" && !migrationIntegrityWritesBlocked)
+		await startOrganizationRuntime(`http://127.0.0.1:${PORT}`, AGENTS_DIR);
+	if (!migrationIntegrityWritesBlocked) {
+		vectorProjectionMaintenanceHandle ??= startVectorProjectionMaintenance(owner);
+		runStartupRecovery(getDbAccessor(), { owner: dbOwnerClient });
+		void startClassificationRecovery(dbOwnerClient).then(() =>
+			resumeConversionAfterBoot(AGENTS_DIR, { workspace: AGENTS_DIR, port: PORT }).catch((error: unknown) =>
+				logger.warn(
+					"auth",
+					"Conversion settlement after boot did not finish",
+					error instanceof Error ? error : { error: String(error) },
+				),
+			),
+		);
+	}
 
 	const { extensionPath } = getVectorRuntimeStatus();
 	const bundled = join(__dirname, "synthesis-render-worker.js");
@@ -2723,7 +2878,7 @@ async function main() {
 			platform: process.platform,
 			uptimeMs: 0,
 		});
-		void getStartupRecoveryCompletion().then((recovery) => {
+		void observeStartupRecoveryCompletion((recovery) => {
 			if (recovery.recoveryPhase !== "complete") return;
 			for (let index = 0; index < Math.min(recovery.orphanedPassesSwept, 100); index++) {
 				recordDreamingPassTelemetry({
@@ -2753,6 +2908,11 @@ async function main() {
 		}
 	}
 
+	if (!migrationIntegrityWritesBlocked && !shuttingDown) {
+		const captureWorker = await startTranscriptCaptureWorker(getDbAccessor(), AGENTS_DIR);
+		if (shuttingDown) await captureWorker.stop();
+		else transcriptCaptureWorkerHandle = captureWorker;
+	}
 	const deferredRuntimeGate = createDeferredRuntimeGate();
 	const deferredRuntimeScheduler = createDeferredRuntimeScheduler({
 		gate: deferredRuntimeGate,
@@ -2777,6 +2937,7 @@ async function main() {
 		completeIntegrityOnCallback: false,
 	});
 
+	const VEC_BACKFILL_SLICE_MS = 20;
 	let daemonPendingVecBackfill = pendingVecBackfillFromInitialization;
 	let vecBackfillScheduled = false;
 	const probePendingVecBackfill = async (): Promise<boolean> => {
@@ -2825,6 +2986,7 @@ async function main() {
 							return;
 						}
 						const deadlineAt = Date.now() + VEC_EMBEDDING_POST_READY_BUDGET_MS;
+						let cursor = "";
 						for (;;) {
 							if (migrationIntegrityWritesBlocked) return;
 							if (Date.now() >= deadlineAt) {
@@ -2838,12 +3000,18 @@ async function main() {
 							}
 							const vectorBackfillOwner = dbOwnerClient;
 							if (vectorBackfillOwner === null) return;
-							const backfill = vectorBackfillOwner.submit<{ readonly completed: boolean }>(
+							const backfill = vectorBackfillOwner.submit<{
+								readonly completed: boolean;
+								readonly lastId: string;
+								readonly processed: number;
+							}>(
 								{
 									kind: "vector_backfill",
 									expectedDimensions: activeEmbedding.dimensions,
 									maxBatches: 1,
 									batchSize: 500,
+									afterId: cursor,
+									budgetMs: VEC_BACKFILL_SLICE_MS,
 								},
 								{
 									operation: "maintenance.vec-backfill",
@@ -2852,9 +3020,14 @@ async function main() {
 									estimatedWorkUnits: 1,
 								},
 							);
-							await vectorBackfillOwner.awaitResult(backfill, remainingMs);
+							const slice = await vectorBackfillOwner.awaitResult(backfill, remainingMs);
 							await new Promise<void>((resolve) => setImmediate(resolve));
-							if (!(await probePendingVecBackfillWithRetry())) return;
+							if (slice.processed > 0) {
+								cursor = slice.lastId;
+								continue;
+							}
+							if (cursor === "") return;
+							cursor = "";
 						}
 					} finally {
 						vecBackfillScheduled = false;
@@ -2882,6 +3055,55 @@ async function main() {
 					error: error instanceof Error ? error.message : String(error),
 				});
 			});
+	initUpdateSystem(
+		CURRENT_VERSION,
+		AGENTS_DIR,
+		(preferredExecutablePath) => {
+			if (resolveDaemonRestartMode() === "service-manager") {
+				logger.info("daemon", "Update installed; releasing lock for launchd KeepAlive restart");
+				setTimeout(() => {
+					requestShutdown("update:launchd-restart", 0, undefined, false);
+				}, 500);
+				return;
+			}
+
+			const daemonScript = process.argv[1] ?? "";
+			if (!daemonScript) {
+				logger.warn("daemon", "Cannot self-restart: process.argv[1] is empty, falling back to clean exit");
+				setTimeout(() => {
+					requestShutdown("update:no-self-restart", 0, undefined, false);
+				}, 500);
+				return;
+			}
+
+			logger.info("daemon", "Spawning replacement daemon process", {
+				execPath: preferredExecutablePath ?? process.execPath,
+				script: daemonScript,
+			});
+
+			const replacement = spawn(preferredExecutablePath ?? process.execPath, [daemonScript], {
+				detached: true,
+				stdio: "ignore",
+				env: {
+					...process.env,
+					SIGNET_PORT: String(PORT),
+					SIGNET_HOST: HOST,
+					SIGNET_PATH: AGENTS_DIR,
+					SIGNET_DAEMON_ENTRYPOINT: "1",
+				},
+			});
+			replacement.unref();
+
+			logger.info("daemon", "Replacement daemon spawned, exiting current process");
+			setTimeout(() => {
+				requestShutdown("update:replacement-spawned", 0, undefined, false);
+			}, 500);
+		},
+		{
+			logger,
+			onUpgraded: (from, to) => telemetryRef?.record("version.upgraded", { from, to }),
+		},
+	);
 	const startPostReadyRuntime = async (): Promise<void> => {
 		await deferredRuntimeGate.waitForIntegrity();
 		if (migrationIntegrityWritesBlocked) {
@@ -2894,9 +3116,6 @@ async function main() {
 
 		initCheckpointFlush(getDbAccessor());
 
-		if (!transcriptCaptureWorkerHandle) {
-			transcriptCaptureWorkerHandle = await startTranscriptCaptureWorker(getDbAccessor(), AGENTS_DIR);
-		}
 		if (!transcriptRecoveryWorkerHandle) {
 			transcriptRecoveryWorkerHandle = startTranscriptRecoveryWorker(
 				getDbAccessor(),
@@ -2908,13 +3127,19 @@ async function main() {
 			transcriptImportWorkerHandle = startTranscriptImportWorker({
 				store: createOwnerTranscriptImportStore(),
 				agentId: resolveDaemonAgentId(),
+				nextAgentId: nextTranscriptImportAgent,
 				workspaceRoot: AGENTS_DIR,
-				onBatch: async (_jobId, sourceId) => {
-					const nudge = importedSourceAttentionUpsert(resolveDaemonAgentId(), sourceId);
-					await dbOwnerTransaction([{ sql: nudge.sql, params: nudge.params, result: "run" }], {
-						operation: "sources.import.dreaming-attention",
-						lane: "write",
-					});
+				onBatch: async (_jobId, sourceId, agentId) => {
+					const owner = await getDbOwnerForAccessor(getDbAccessor());
+					await owner.submit(
+						{ kind: "dreaming_imported_source_attention", agentId, sourceId },
+						{
+							operation: "sources.import.dreaming-attention",
+							lane: "write",
+							deadlineMs: 5000,
+							estimatedWorkUnits: 200,
+						},
+					).result;
 				},
 			});
 		}
@@ -2966,6 +3191,7 @@ async function main() {
 				dispatchDocument: async (row) => {
 					if (!row.bytes) throw new Error("managed import original is unavailable");
 					const result = await importDocument({
+						author: SYSTEM_AUTHOR,
 						fileName: row.fileName,
 						bytes: row.bytes,
 						agentId,
@@ -2977,6 +3203,7 @@ async function main() {
 				dispatchTranscript: async (row) => {
 					if (!row.bytes) throw new Error("managed transcript original is unavailable");
 					const staged = await stageTranscriptImport({
+						author: SYSTEM_AUTHOR,
 						agentId,
 						fileName: row.fileName,
 						bytes: row.bytes,
@@ -3006,56 +3233,7 @@ async function main() {
 		setCheckpointPruneTimer(checkpointPruneTimer);
 
 		startGitSyncTimer();
-		initUpdateSystem(
-			CURRENT_VERSION,
-			AGENTS_DIR,
-			(preferredExecutablePath) => {
-				if (resolveDaemonRestartMode() === "service-manager") {
-					logger.info("daemon", "Update installed; releasing lock for launchd KeepAlive restart");
-					setTimeout(() => {
-						requestShutdown("update:launchd-restart", 0, undefined, false);
-					}, 500);
-					return;
-				}
 
-				const daemonScript = process.argv[1] ?? "";
-				if (!daemonScript) {
-					logger.warn("daemon", "Cannot self-restart: process.argv[1] is empty, falling back to clean exit");
-					setTimeout(() => {
-						requestShutdown("update:no-self-restart", 0, undefined, false);
-					}, 500);
-					return;
-				}
-
-				logger.info("daemon", "Spawning replacement daemon process", {
-					execPath: preferredExecutablePath ?? process.execPath,
-					script: daemonScript,
-				});
-
-				const replacement = spawn(preferredExecutablePath ?? process.execPath, [daemonScript], {
-					detached: true,
-					stdio: "ignore",
-					env: {
-						...process.env,
-						SIGNET_PORT: String(PORT),
-						SIGNET_HOST: HOST,
-						SIGNET_BIND: BIND_HOST,
-						SIGNET_PATH: AGENTS_DIR,
-						SIGNET_DAEMON_ENTRYPOINT: "1",
-					},
-				});
-				replacement.unref();
-
-				logger.info("daemon", "Replacement daemon spawned, exiting current process");
-				setTimeout(() => {
-					requestShutdown("update:replacement-spawned", 0, undefined, false);
-				}, 500);
-			},
-			{
-				logger,
-				onUpgraded: (from, to) => telemetryRef?.record("version.upgraded", { from, to }),
-			},
-		);
 		initFeatureFlags(AGENTS_DIR);
 		startUpdateTimer();
 	};
@@ -3077,10 +3255,7 @@ async function main() {
 		});
 	}
 
-	const { createServer: nodeCreateServer } = await import("node:http");
-
-	const BIND_MAX_DELAY_MS = 30_000;
-	const BIND_RETRY_BASE_MS = 1000;
+	await initializeOperatorRestart(AGENTS_DIR, () => requestShutdown("operator_restart", 0));
 	const INCREMENTAL_INTEGRITY_TABLES_PER_RUN = 8;
 	const INCREMENTAL_INTEGRITY_RUN_BUDGET_MS = 5_000;
 	const INCREMENTAL_INTEGRITY_OWNER_DEADLINE_MS = 1_000;
@@ -3091,6 +3266,9 @@ async function main() {
 			port: info.port,
 		});
 		logger.info("daemon", "Daemon ready");
+		void reconcileSupervisedRestart().catch((error: unknown) =>
+			logger.error("daemon", "Restart completion could not be recorded", error instanceof Error ? error : undefined),
+		);
 		const migrationBackupPendingAtReady = pendingMigrationBackupPath(MEMORY_DB) !== null;
 		if (
 			releaseDeferredRuntimeGateIfSafe(deferredRuntimeGate, {
@@ -3624,23 +3802,54 @@ async function main() {
 		});
 	};
 
-	bindWithRetry({
-		port: PORT,
-		hostname: BIND_HOST,
-		signal: bindAbort.signal,
-		maxDelayMs: BIND_MAX_DELAY_MS,
-		baseDelayMs: BIND_RETRY_BASE_MS,
-		createServer: () =>
-			createSignetHttpServer({
-				fetch: app.fetch,
-				hostname: BIND_HOST,
-				createServer: nodeCreateServer,
-			}),
-		onBound: (server) => {
-			httpServer = server;
-		},
-		onListening,
+	const remoteFeatures = await loadRemoteHostFeatures(AGENTS_DIR, authConfig.mode === "team");
+	if (remoteFeatures.startsWith("invalid("))
+		logger.warn("daemon", "Remote host features unavailable", { remoteFeatures });
+	try {
+		localEndpoint = await bindLocalEndpoint(workspaceSocketPath(AGENTS_DIR), app.fetch);
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		unavailableLocalEndpoint(reason);
+		logger.warn("daemon", "Local endpoint unavailable", { reason });
+	}
+
+	bootstrapComplete = true;
+	const deferredAuthority = registerOrganizationModeApplier(async () => {
+		const next = readAuthState(AGENTS_DIR);
+		const unchanged = { bound: [...listenerAddresses.values()], failed: [] };
+		if (!next) return { mode: authConfig.mode, listeners: unchanged };
+		if (next.mode === authConfig.mode) {
+			commitAuthState(next);
+			blockOrganizationWithoutTeamMode(authConfig.mode);
+			return { mode: authConfig.mode, listeners: unchanged };
+		}
+		if (next.mode === "local") {
+			try {
+				await teardownRemoteExposure(
+					null,
+					{ workspace: AGENTS_DIR, port: PORT },
+					{ consultTailscale: "when-enabled", trustedProxies: "all" },
+				);
+			} catch (error) {
+				refuseAuthMode(next.mode);
+				throw error;
+			}
+		}
+		const plan = planDaemonListen(CONFIGURED_NETWORK_MODE, BIND_OVERRIDE, next.mode);
+		await closeListenersOutside(plan);
+		commitAuthState(next);
+		const listeners = await bindListeners(plan);
+		blockOrganizationWithoutTeamMode(authConfig.mode);
+		if (authConfig.mode === "team") await startOrganizationRuntime(`http://127.0.0.1:${PORT}`, AGENTS_DIR);
+		else await stopOrganizationRuntime();
+		await loadRemoteHostFeatures(AGENTS_DIR, authConfig.mode === "team");
+		return { mode: authConfig.mode, listeners };
 	});
+	if (deferredAuthority) applyAuthorityFromDisk();
+	const [primary, ...secondary] = bindings;
+	if (!primary) throw new Error("Daemon has no listen address");
+	for (const binding of secondary) logger.info("daemon", "Server listening", binding);
+	onListening(primary);
 }
 
 function isMainEntrypoint(): boolean {

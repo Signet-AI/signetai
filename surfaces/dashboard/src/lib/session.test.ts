@@ -1,6 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
+import { serve } from "bun";
+import { organizationDashboard } from "../../../cli/src/commands/organization-client";
+import { NodeTransport, resolveTarget } from "../../../../libs/sdk/src/node";
 import { installDashboardDomGlobals } from "@/test/dom-globals";
 
 type Reply = { readonly status: number; readonly body: unknown; readonly headers?: Record<string, string> };
@@ -46,9 +49,21 @@ if (!process.env.SIGNET_SESSION_TEST_CHILD) {
 	const header = (init: RequestInit | undefined, name: string): string | null => new Headers(init?.headers).get(name);
 
 	beforeAll(async () => {
-		restore = installDashboardDomGlobals(
-			new Window({ url: "http://127.0.0.1:3860/#signet-handoff=code-1&view=graph" }),
-		);
+		const server = serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: () => Response.json({ code: "code-1", expiresAt: new Date(Date.now() + 60_000).toISOString() }),
+		});
+		let url = "";
+		try {
+			const target = await resolveTarget({ env: { SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "fixture" } });
+			await organizationDashboard(new NodeTransport(target), target.url, false, async (value) => {
+				url = value;
+			});
+		} finally {
+			server.stop(true);
+		}
+		restore = installDashboardDomGlobals(new Window({ url: `${url}&view=graph` }));
 		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 			const path = String(input);
 			calls.push({ path, init });
@@ -65,10 +80,25 @@ if (!process.env.SIGNET_SESSION_TEST_CHILD) {
 	describe("dashboard session", () => {
 		test("redeems a CLI handoff code and removes it from the URL", async () => {
 			handler = (path) =>
-				path === "/api/auth/handoff/redeem" ? { status: 200, body: { token: "session-1" } } : signedIn;
+				path === "/api/auth/handoff/redeem"
+					? {
+							status: 200,
+							body: {
+								confirmationRequired: true,
+								user: { id: "alice", displayName: "Alice" },
+								organization: { name: "Acme" },
+							},
+						}
+					: signedIn;
 			await session.startSession();
+			expect(session.readToken()).toBeNull();
+			expect(session.currentDashboardHandoff()?.userName).toBe("Alice");
+			handler = (path) =>
+				path === "/api/auth/handoff/redeem" ? { status: 200, body: { token: "session-1" } } : signedIn;
+			await session.confirmDashboardHandoff();
 			expect(location.hash).toBe("#view=graph");
-			expect(localStorage.getItem(session.TOKEN_KEY)).toBe("session-1");
+			expect(localStorage.getItem(session.TOKEN_KEY)).toBeNull();
+			expect(session.readToken()).toBe("session-1");
 			const redeem = calls.find((call) => call.path === "/api/auth/handoff/redeem");
 			expect(JSON.parse(String(redeem?.init?.body))).toEqual({ code: "code-1" });
 			expect(session.currentSession().kind).toBe("signed-in");
@@ -76,11 +106,25 @@ if (!process.env.SIGNET_SESSION_TEST_CHILD) {
 
 		test("redeems a handoff opened in a tab that already shows the dashboard", async () => {
 			handler = (path) =>
-				path === "/api/auth/handoff/redeem" ? { status: 200, body: { token: "session-3" } } : signedIn;
+				path === "/api/auth/handoff/redeem"
+					? {
+							status: 200,
+							body: {
+								confirmationRequired: true,
+								user: { id: "carol", displayName: "Carol" },
+								organization: { name: "Acme" },
+							},
+						}
+					: signedIn;
 			location.hash = "#signet-handoff=code-2";
 			await new Promise((resolve) => setTimeout(resolve, 20));
 			expect(location.hash).toBe("");
-			expect(localStorage.getItem(session.TOKEN_KEY)).toBe("session-3");
+			expect(session.readToken()).toBe("session-1");
+			expect(session.currentDashboardHandoff()?.userName).toBe("Carol");
+			handler = (path) =>
+				path === "/api/auth/handoff/redeem" ? { status: 200, body: { token: "session-3" } } : signedIn;
+			await session.confirmDashboardHandoff();
+			expect(session.readToken()).toBe("session-3");
 		});
 
 		test("a 401 mid-session ends the session in place and drops the dead token", async () => {
@@ -109,7 +153,10 @@ if (!process.env.SIGNET_SESSION_TEST_CHILD) {
 			expect(result.ok).toBe(true);
 			const exchange = calls.find((call) => call.path === "/api/auth/session");
 			expect(header(exchange?.init, "Authorization")).toBe("Bearer sig_sk_k1_secret");
-			expect(localStorage.getItem(session.TOKEN_KEY)).toBe("session-2");
+			expect(header(exchange?.init, "Content-Type")).toBe("application/json");
+			expect(exchange?.init?.body).toBe("{}");
+			expect(localStorage.getItem(session.TOKEN_KEY)).toBeNull();
+			expect(session.readToken()).toBe("session-2");
 			expect(session.authHeaders()).toEqual({ Authorization: "Bearer session-2" });
 		});
 
@@ -178,7 +225,7 @@ if (!process.env.SIGNET_SESSION_TEST_CHILD) {
 			expect(after.kind === "signed-in" && after.expiresSoon).toBe(true);
 		});
 
-		test("does not warn about a session that starts inside the warning window", async () => {
+		test("warns about a session that starts inside the warning window", async () => {
 			handler = () =>
 				whoami({
 					authenticated: true,
@@ -188,7 +235,7 @@ if (!process.env.SIGNET_SESSION_TEST_CHILD) {
 				});
 			await session.refreshSession();
 			const state = session.currentSession();
-			expect(state.kind === "signed-in" && state.expiresSoon).toBe(false);
+			expect(state.kind === "signed-in" && state.expiresSoon).toBe(true);
 		});
 
 		test("renewal opens sign-in without dropping the session, and can be cancelled", async () => {
@@ -246,15 +293,14 @@ if (!process.env.SIGNET_SESSION_TEST_CHILD) {
 			expect(session.currentSession().kind).toBe("signed-in");
 		});
 
-		test("a token written during a check is checked instead of being discarded", async () => {
-			localStorage.setItem(session.TOKEN_KEY, "session-old");
+		test("obsolete stored credentials are not sent", async () => {
+			await session.signOut();
+			localStorage.setItem(session.TOKEN_KEY, "session-obsolete");
 			handler = (_path, init) => {
-				if (header(init, "Authorization") === "Bearer session-new") return signedIn;
-				localStorage.setItem(session.TOKEN_KEY, "session-new");
-				return whoami({ authenticated: false, effectiveAccess: false, error: "token expired" });
+				expect(header(init, "Authorization")).toBeNull();
+				return signedIn;
 			};
 			await session.refreshSession();
-			expect(localStorage.getItem(session.TOKEN_KEY)).toBe("session-new");
 			expect(session.currentSession().kind).toBe("signed-in");
 		});
 
@@ -264,7 +310,7 @@ if (!process.env.SIGNET_SESSION_TEST_CHILD) {
 			}) as unknown as typeof fetch;
 			await session.refreshSession();
 			expect(session.currentSession().kind).toBe("unreachable");
-			expect(session.can(session.currentSession(), "admin")).toBe(true);
+			expect(session.can(session.currentSession(), "admin")).toBe(false);
 		});
 	});
 }

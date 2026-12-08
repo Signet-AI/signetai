@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SignetSourceEntry } from "@signet/core";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
-import { hashNormalizedBody, upsertMemoryArtifactInTx } from "./memory-lineage";
+import { hashNormalizedBody } from "./artifact-body";
+import { upsertMemoryArtifactInTx } from "./memory-lineage";
 import {
 	SOURCE_SNAPSHOT_VERSION,
 	type SourceSnapshot,

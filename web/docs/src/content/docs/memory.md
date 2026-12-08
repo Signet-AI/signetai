@@ -54,6 +54,8 @@ Recall gathers candidates from several channels at once:
 - **Meaning**, by comparing embeddings. When the vector extension is unavailable, Signet compares against the newest 10,000 vectors only, and marks the result `meta.vectorCompleteness: "recent-window"` when older vectors were left out.
 - **The knowledge graph**, by matching entity, aspect, and claim paths and walking links from entities named in the query.
 
+Vector search runs inside the caller's view. Shards are admitted under the caller's read scope before vector search. Within admitted shards, currentness, memory scope, and metadata filters apply before exact top-k selection, so ineligible rows do not consume result slots. If an authorized search would span more than 4,096 physical shards, recall skips its vector channels and continues with keyword and graph evidence. The successful response includes `meta.degraded: ["vector_fanout_cap"]`, `meta.partial: true`, and `meta.vectorCompleteness: "unavailable"`; it does not return a silently truncated vector result. The daemon logs the reason.
+
 It merges these, keeps only what the caller may see, reranks the top candidates (with a small local model by default, or your LLM if you configure that), and returns the best results. To make reranking faster, see [Speed up recall](/recall-acceleration/). The details of ranking are in [Pipeline and storage](/architecture/pipeline-storage/#knowledge-graph-and-retrieval).
 
 ### Who can see what

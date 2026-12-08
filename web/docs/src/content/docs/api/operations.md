@@ -230,10 +230,30 @@ Returns `400` for unknown domains.
 ### GET /api/diagnostics/transcripts
 
 Scoped transcript capture diagnostics. Returns durable capture queue counts,
-session transcript row age metadata, manifest/artifact counts, pending or failed
+including `capture.quarantined`, which also makes `ok` false, and
+`capture.stuckSessions`, the number of sessions holding 32 or more live turns
+that were not captured (quarantined, dead, or out of retries); new turns of
+those sessions are still recorded. `capture.waiting` counts captures that can
+still complete but were admitted more than two minutes ago; they are kept and
+commit in order once the worker reaches them, and a growing count means capture
+is not keeping up. `capture.dropped` counts turns that were not captured
+because the agent's capture backlog was full. It also returns session transcript row age
+metadata, manifest/artifact counts, pending or failed
 summary counts, missing transcript/summary artifact counts, and transcript audit
 log metadata. Agent-scoped requests do not expose legacy flat audit log counts
 because those filenames are not agent-scoped.
+
+In organization mode the daemon-wide totals are omitted
+(`status: "unavailable"`, `reason: "scoped_totals_omitted"`), but the response
+includes `agentId`, `capture.quarantined`, `capture.stuckSessions`,
+`capture.waiting`, and `capture.dropped` for the selected agent (`?agentId=`);
+the dashboard asks for each agent the caller can act as. The counts cover the
+captures the caller authored plus those the caller can read: those whose stored session transcript
+is in the caller's projects and classifications, plus captures of a session
+with no stored transcript yet in the caller's projects when the caller reads
+every classification. Retry them with the organization operator job
+`queue.requeue` and `options.tables: ["capture"]`, which applies the same
+scope.
 
 ### GET /api/diagnostics/workloads
 
@@ -251,6 +271,20 @@ The response contains `agentId`, `inference` (`active`, `agentSessions`,
 at most 8 at a time.
 
 ### GET /api/diagnostics/database/schema
+
+In organization mode, counts and samples include only content readable by the
+caller. Tables without an enforceable content scope have `rowCount: null` and
+sampling is unavailable. Classification index shards are omitted. The
+`diagnostics` permission does not override classification audiences. Runtime
+tables without a supported provenance policy expose schema metadata only.
+Cited records and their copies hide as soon as classification starts, before
+the classification job finishes updating their labels.
+
+Queue diagnostics (`GET /api/diagnostics/queue`) likewise count only jobs whose
+parent memory is readable. Hidden jobs cannot supply the oldest-job ID or error
+text. This endpoint still requires administrator permission. Queue repair is unavailable
+in organization mode (`403`, `reason: "org_policy"`) because its global
+mutations and affected-row counts do not enforce a content scope.
 
 Read-only SQLite schema explorer data for the dashboard database table view.
 Returns live table metadata grouped by conceptual area, with row counts,
@@ -771,6 +805,8 @@ converted databases report `not_required` or `completed`.
 ### POST /api/pipeline/pause
 
 Pause the extraction runtime in-place without restarting the daemon.
+Live transcript capture and the canonical-history recovery it requires
+continue, so pausing derivation does not discard evidence.
 Requires `admin` permission and uses the admin rate limit bucket.
 
 Returns `409` if another pause/resume transition is already running.

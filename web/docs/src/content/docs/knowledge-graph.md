@@ -125,8 +125,8 @@ Attributed statements that do not become current truth. Main fields:
 - `status`: `active`, `archived`, or `superseded`
 - `supersedes_assertion_id`, archive fields, timestamps
 
-Assertions are written by the assertion endpoints and, when
-`write_assertions` is set, by `POST /api/ontology/extract`. They do not pass
+Assertions are written by the assertion endpoints. `POST /api/ontology/extract`
+only previews them and rejects `write_assertions: true`. They do not pass
 through the operation handlers below and do not write `ontology_proposals`
 rows.
 

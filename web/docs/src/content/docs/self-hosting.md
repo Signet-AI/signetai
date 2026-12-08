@@ -176,7 +176,7 @@ To start Signet at boot on Linux or under another supervisor, configure it to ru
 
 ## Security checklist
 
-- The daemon binds `127.0.0.1` by default. `network.mode: tailscale` binds `0.0.0.0`; `SIGNET_BIND` overrides both. Use either only on a trusted network.
+- The daemon binds `127.0.0.1` by default. `network.mode: tailscale` and an explicit non-loopback `SIGNET_BIND` take effect only with `auth.mode: team`; other modes stay on loopback. Use either only on a trusted network.
 - Keep `auth.mode: team` for shared, proxied, or public deployments. `hybrid` trusts uncredentialed loopback requests and is not a boundary for a reverse proxy.
 - Do not publish port 3850 from the Compose stack. Caddy is the entry point.
 - Give each connector or automation client its own named API key, and revoke it when the client is retired.

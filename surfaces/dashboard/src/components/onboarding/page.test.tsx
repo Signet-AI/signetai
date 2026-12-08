@@ -6,6 +6,7 @@ import { act } from "react";
 let createRoot: typeof import("react-dom/client").createRoot;
 let OnboardingPage: typeof import("./page").OnboardingPage;
 let TelemetryConsentDialog: typeof import("../telemetry-consent").TelemetryConsentDialog;
+let refreshSession: typeof import("@/lib/session").refreshSession;
 let configFails = false;
 let optOut = false;
 
@@ -15,8 +16,10 @@ const originalEvent = globalThis.Event;
 const originalCustomEvent = globalThis.CustomEvent;
 let config = "name: Example\nharnesses: []\noperator_setting: preserved\n";
 let saveFails = false;
+let organizationSession = false;
 let savedOAuth = false;
 let probeError: string | null = null;
+let rememberReply: Record<string, unknown> = { id: "first-memory" };
 const calls: string[] = [];
 let identityFiles: Record<string, string> = {};
 let importFiles: Array<{ id: string; name: string }> = [];
@@ -40,6 +43,7 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 		({ createRoot } = await import("react-dom/client"));
 		({ OnboardingPage } = await import("./page"));
 		({ TelemetryConsentDialog } = await import("../telemetry-consent"));
+		({ refreshSession } = await import("@/lib/session"));
 		globalThis.fetch = async (input, init) => {
 			const path = String(input);
 			calls.push(`${init?.method ?? "GET"} ${path}`);
@@ -64,7 +68,20 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 					],
 				});
 			}
-			if (path === "/api/status")
+			if (path === "/api/auth/whoami")
+				return organizationSession
+					? Response.json({
+							authenticated: true,
+							accessMode: "authenticated",
+							mode: "team",
+							organization: { name: "Acme", agentModel: "personal", agentId: "org-agent" },
+							user: { id: "usr_alice", username: "alice", displayName: "Alice", role: "admin" },
+							credential: { id: "ses_alice", kind: "session" },
+							agents: { defaultRead: "alice", defaultWrite: "alice" },
+							permissions: ["admin"],
+						})
+					: Response.json({ authenticated: false, effectiveAccess: true, mode: "local" });
+			if (path === "/api/status" || path.startsWith("/api/status?"))
 				return Response.json({
 					agentId: "alice",
 					agentsDir: "/fixture",
@@ -145,7 +162,7 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 				expect(body.agentId).toBe("alice");
 				expect(body.visibility).toBe("private");
 				expect(body.idempotencyKey).toBeTruthy();
-				return Response.json({ id: "first-memory" });
+				return Response.json(rememberReply);
 			}
 			if (path.startsWith("/memory/search?")) {
 				expect(path).toContain("agentId=alice");
@@ -227,6 +244,38 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 			}
 		},
 	);
+
+	test("an organization session never asks for agent.yaml telemetry consent", async () => {
+		config = "memory: {}\n";
+		organizationSession = true;
+		await refreshSession();
+		const view = await mount({}, true);
+		try {
+			expect(document.querySelector('[role="dialog"]')).toBeNull();
+		} finally {
+			organizationSession = false;
+			await refreshSession();
+			await view.close();
+		}
+	});
+
+	test("consent is decided once per load, so a later status without the env opt-out keeps it closed", async () => {
+		config = "memory: {}\n";
+		optOut = true;
+		const view = await mount({}, true);
+		try {
+			optOut = false;
+			await act(async () => {
+				dashboardQueryCache.invalidate();
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			});
+			expect(calls.filter((call) => call.startsWith("GET /api/status")).length).toBeGreaterThan(1);
+			expect(document.querySelector('[role="dialog"]')).toBeNull();
+		} finally {
+			optOut = false;
+			await view.close();
+		}
+	});
 
 	test("upgrade consent still asks when onboarding was left unfinished", async () => {
 		config = "memory: {}\n";
@@ -488,6 +537,32 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 			const query = new URLSearchParams({ q: "I prefer short answers.", agentId: "alice", limit: "20" });
 			expect(calls).toContain(`GET /memory/search?${query}`);
 		} finally {
+			await view.close();
+		}
+	});
+
+	test("a replayed remember that differs recalls and shows the stored memory", async () => {
+		config = "name: Example\nharnesses: []\n";
+		rememberReply = { id: "first-memory", deduped: true, replayMismatch: true, content: "I prefer long answers." };
+		const view = await mount();
+		try {
+			await view.click("Get started");
+			await view.click("Continue");
+			await view.input("Agent name", "Fixture Agent");
+			await view.click("Save identity");
+			await view.click("Continue");
+			await view.click("Set up later");
+			await view.click("Continue");
+			await view.click("Save search settings");
+			await view.input("Your first memory", "I prefer short answers.");
+			await view.click("Remember this");
+			expect(document.body.textContent).toContain("I prefer long answers.");
+			expect(document.body.textContent).toContain("already saved");
+			await view.click("Recall it");
+			const query = new URLSearchParams({ q: "I prefer long answers.", agentId: "alice", limit: "20" });
+			expect(calls).toContain(`GET /memory/search?${query}`);
+		} finally {
+			rememberReply = { id: "first-memory" };
 			await view.close();
 		}
 	});

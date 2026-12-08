@@ -12,6 +12,8 @@ This page covers how `signet` reports success and failure to scripts. Environmen
 | `0` | The command completed. See the exceptions below. |
 | `1` | A command, validation, request, or daemon error. Also used for unknown commands and invalid options. |
 | `2` | `signet doctor` found a degraded installation. `signet hook wake` delivered a wake message. |
+| `3` | Authentication required or expired (`401`); `--json` includes the reason. |
+| `4` | Permission denied (`403`); `--json` includes the reason. |
 
 Commands with their own exit codes:
 

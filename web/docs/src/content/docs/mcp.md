@@ -72,6 +72,14 @@ agent's memories. The stdio server (`signet mcp`) does not read
 `SIGNET_AGENT_ID` from its own environment. `memory_list` does not accept
 `all`; the all-agents view is for operator surfaces such as the dashboard.
 
+In a claimed organization, the credential identifies the person and bounds the
+agent and project reach. Knowledge expansion tools keep the same requested agent
+as memory tools. Reads use the caller's classification audiences, including when
+an MCP tool forwards to another HTTP endpoint. Cookie-authenticated HTTP MCP
+requests preserve the session cookie and CSRF header; they never substitute the
+daemon's environment credential. The daemon attributes operations to the
+verified caller, not an MCP-supplied actor header.
+
 ## Tool Reference
 
 All tools are defined in `platform/daemon/src/http/mcp/tools.ts`. Tool handlers
@@ -270,6 +278,14 @@ history tracking).
 ```
 
 **Daemon endpoint:** `PATCH /api/memory/:id`
+
+### memory_recover
+
+Recover a soft-deleted memory within the retention window. Requires `recover`
+permission. Accepts `id`, `reason`, and optional `agent_id`. Recovery uses the same
+daemon operation as the HTTP recovery route; in organization mode, a caller
+outside the memory's classification audience receives the same error as for a
+missing ID. Admin and compliance permissions do not bypass that audience.
 
 ### memory_forget
 
@@ -470,7 +486,7 @@ route.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `session_key` | string | yes | Peer session key from `agent_peers` |
-| `session_agent_id` | string | no | Owning agent id; `404` if it does not match |
+| `session_agent_id` | string | no | Owning agent id; `404` if it does not match. Required for another agent's session when credentials are scoped |
 | `agent_id` | string | no | Your agent id (defaults to the authenticated scope) |
 | `caller_session_key` | string | no | Your own session key |
 | `max_messages` | number | no | 1 to 5 (default 3) |
@@ -499,7 +515,7 @@ Use `board_post` for discussion that does not need an immediate answer.
 | `from_agent_id` | string | no | Sender agent id |
 | `from_session_key` | string | no | Sender session key |
 | `to_agent_id` | string | no | Target agent id |
-| `to_session_key` | string | no | Active target session key; use `to_agent_id` for durable delivery when the session is offline |
+| `to_session_key` | string | no | Active target session key; use `to_agent_id` alone for durable delivery when the session is offline. With scoped credentials a key alone names only your own agent's sessions; add `to_agent_id` for another agent's session |
 | `broadcast` | boolean | no | Broadcast to all sessions |
 | `type` | enum | no | `assist_request`, `decision_update`, `info`, `question` |
 | `via` | enum | no | `local` (default) or `acp` |
@@ -929,3 +945,5 @@ Phase 2 tool candidates (not yet implemented):
 - `diagnostics` — health score summary
 - `config_read` — read agent config
 - `document_ingest` — ingest a document
+
+The `/mcp` transport does not grant read access as a whole. HTTP-backed tools re-enter their HTTP permission and scope checks. Non-HTTP GraphIQ tools require `recall` for reads and `admin` for clearing or indexing, including compatibility aliases. A missing principal or permission cannot execute a plugin command. JSON-RPC batch bodies apply the same gate to every element before dispatch. If any element fails that gate, the whole batch returns `403` and no tool handler runs.

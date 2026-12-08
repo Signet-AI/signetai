@@ -1,5 +1,8 @@
+import { resolveImportSourceIdentity } from "../../sources/imports/source-identity";
 import { createHash, randomUUID } from "node:crypto";
 import { addImportedSource, resolveDefaultBasePath } from "@signet/core";
+import type { ClassificationActor } from "../../memory/classifications/classifications";
+import type { WriteAuthor } from "../../auth/audit-owner";
 import {
 	appendTranscriptChunk,
 	beginTranscriptUpload,
@@ -12,11 +15,14 @@ import { withTranscriptImportOperationLock } from "./operation-lock";
 import { controlImport, createJob, createOwnerTranscriptImportStore } from "./store";
 
 export interface TranscriptImportAdmissionInput {
+	readonly author: WriteAuthor;
 	readonly agentId: string;
 	readonly fileName: string;
 	readonly bytes: Uint8Array;
 	readonly duplicateMode?: "skip" | "replace" | "reimport";
 	readonly workspaceRoot?: string;
+	readonly classificationId?: string;
+	readonly actor?: ClassificationActor;
 }
 
 export interface TranscriptImportAdmissionResult {
@@ -38,11 +44,14 @@ export async function stageTranscriptImport(
 		const fileId = randomUUID();
 		const scope: TranscriptUploadScope = { agentId: input.agentId, jobId, fileId, generation: 0 };
 		await createJob({
+			author: input.author,
 			jobId,
 			agentId: input.agentId,
 			schemaId: "signet-export",
 			duplicateMode: input.duplicateMode ?? "skip",
 			files: [{ id: fileId, name: input.fileName }],
+			classificationId: input.classificationId,
+			actor: input.actor,
 		});
 		await beginTranscriptUpload(scope, input.bytes.byteLength);
 		for (let offset = 0; offset < input.bytes.byteLength; offset += TRANSCRIPT_UPLOAD_BYTES) {
@@ -51,19 +60,38 @@ export async function stageTranscriptImport(
 		}
 		const sealed = await sealTranscriptUpload(scope);
 		if (!sealed.content_hash) throw new Error("transcript import did not seal");
+		const identity = await resolveImportSourceIdentity({
+			...input,
+			jobId,
+			contentHash: sealed.content_hash,
+			newGeneration: input.duplicateMode === "reimport",
+			workspaceRoot: input.workspaceRoot ?? resolveDefaultBasePath(),
+		});
+		const duplicate = identity.duplicate;
+		const sourceId = identity.sourceId;
+		await bindTranscriptSource(scope, sourceId, duplicate?.id);
 		const added = addImportedSource(
 			{
 				fileName: input.fileName,
+				writeIdentity: {
+					agentId: input.agentId,
+					authorUserId: input.author.userId,
+					authorCredential: input.author.credential,
+				},
+				classificationKey: identity.classificationKey,
+				contentRegistry: true,
+				duplicateSourceId: duplicate?.id ?? null,
 				contentHash: sealed.content_hash,
 				format: "jsonl",
 				agentId: input.agentId,
 				duplicateMode: input.duplicateMode ?? "skip",
 				importKey: `${jobId}:${fileId}:0`,
+				sourceId,
 			},
 			input.workspaceRoot ?? resolveDefaultBasePath(),
 		);
 		if (!added.ok) throw new Error(added.error);
-		await bindTranscriptSource(scope, added.source.id);
+		if (added.source.id !== sourceId) await bindTranscriptSource(scope, added.source.id);
 		const started = await controlImport(createOwnerTranscriptImportStore(), {
 			jobId,
 			agentId: input.agentId,

@@ -1,9 +1,24 @@
+import { observeRequestOwnerJob } from "../observability/request-profile";
 import { randomUUID } from "node:crypto";
-import { spawnHidden as spawn, type ChildProcess } from "@signet/core";
+import {
+	DB_OWNER_FRAME_PART_CHARS,
+	DbOwnerFrameTooLargeError,
+	DbOwnerLineBuffer,
+	encodeDbOwnerBytes,
+	encodeDbOwnerMessage,
+} from "./line-buffer";
+import {
+	spawnHidden as spawn,
+	type ChildProcess,
+	currentWritePrincipal,
+	recordClassifiedDestination,
+} from "@signet/core";
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveEmbeddedWorkerPath } from "../../runtime/update/native-runtime-assets";
+import { plainValueChars } from "../../transcripts/content/compute";
+import { computeContent } from "../../transcripts/content/client";
 import { MigrationControlBoundary } from "../maintenance/workspace-writer-barrier";
 import type {
 	DbOwnerCommand,
@@ -26,8 +41,15 @@ import {
 
 export type { DbOwnerLane, DbOwnerRequest, DbOwnerWorkloadClass } from "./protocol";
 
+function serializeSubmission(job: DbOwnerJob): string | Promise<Uint8Array> {
+	const submission = { type: "submit", job };
+	const chars = plainValueChars(submission, DB_OWNER_FRAME_PART_CHARS);
+	if (chars === null || chars <= DB_OWNER_FRAME_PART_CHARS) return JSON.stringify(submission);
+	return computeContent({ op: "json", value: submission });
+}
+
 export type DbOwnerHealthState = "starting" | "ready" | "dead" | "failed" | "closed";
-export type DbOwnerInitializationState = "not_started" | "running" | "ready" | "failed";
+export type DbOwnerInitializationState = "not_started" | "running" | "migrating" | "ready" | "failed";
 export const MAX_DB_OWNER_PENDING_JOBS = DB_OWNER_MAX_QUEUE_DEPTH;
 export const MAX_DB_OWNER_FOREGROUND_JOBS = DB_OWNER_MAX_QUEUE_DEPTH;
 export const MAX_DB_OWNER_MAINTENANCE_JOBS = DB_OWNER_MAX_QUEUE_DEPTH;
@@ -35,6 +57,9 @@ export const MAX_DB_OWNER_WORK_UNITS = DB_OWNER_MAX_WORK_UNITS;
 export const MAX_DB_OWNER_DEADLINE_MS = DB_OWNER_MAX_DEADLINE_MS;
 export const MAX_DB_OWNER_RESULT_BYTES = DB_OWNER_MAX_RESULT_BYTES;
 const dbOwnerWallClockNow = Date.now.bind(Date);
+export const DB_OWNER_LIVENESS_STALE_MS = 5_000;
+export const DB_OWNER_HARD_DEADLINE_GRACE_MS = 1_000;
+export const DB_OWNER_MIGRATION_STALL_MS = 30_000;
 const DB_OWNER_CLOSE_WAIT_MS = 1_000;
 const DB_OWNER_CLOSE_FORCE_KILL_AFTER_MS = 250;
 
@@ -53,6 +78,8 @@ export interface DbOwnerLaneHealth {
 }
 
 export interface DbOwnerHealth {
+	readonly migration?: import("@signet/core").MigrationProgress | null;
+	readonly lastMeasuredAtMs?: number | null;
 	readonly state: DbOwnerHealthState;
 	readonly initialization: DbOwnerInitializationState;
 	readonly databaseReady: boolean;
@@ -103,6 +130,7 @@ export interface DbOwnerClient {
 	awaitResult<Result>(handle: DbOwnerJobHandle<Result>, timeoutMs?: number): Promise<Result>;
 	cancel(jobId: string): void;
 	health(): DbOwnerHealth;
+	authorityVersion?(): string | null;
 	close(): Promise<void>;
 	migrationControl(): MigrationControlBoundary;
 }
@@ -125,6 +153,23 @@ export class DbOwnerDeadlineError extends DbOwnerError {
 	constructor(jobId: string) {
 		super("DB_OWNER_DEADLINE", `DB owner job ${jobId} exceeded its deadline`);
 		this.name = "DbOwnerDeadlineError";
+	}
+}
+
+export class DbOwnerMigrationStalledError extends DbOwnerError {
+	constructor(version: number) {
+		super(
+			"DB_OWNER_MIGRATION_STALLED",
+			`Migration ${version} made no observable database progress for ${DB_OWNER_MIGRATION_STALL_MS}ms`,
+		);
+		this.name = "DB_OWNER_MIGRATION_STALLED";
+	}
+}
+
+export class DbOwnerRetiredError extends DbOwnerError {
+	constructor(jobId: string) {
+		super("owner_retired", `DB owner generation retired after job ${jobId} exceeded its hard deadline`);
+		this.name = "DbOwnerRetiredError";
 	}
 }
 
@@ -165,17 +210,39 @@ export const DB_OWNER_SURVIVABLE_CODES: ReadonlySet<string> = new Set([
 	"DB_OWNER_CANCELLED",
 	"DB_OWNER_QUEUE_FULL",
 	"DB_OWNER_WORK_BUDGET",
+	"owner_retired",
 ] as const);
+
+const DB_OWNER_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
+	...DB_OWNER_SURVIVABLE_CODES,
+	"DB_OWNER_DIED",
+	"DB_OWNER_START_TIMEOUT",
+	"DB_OWNER_CLOSED",
+	"DB_OWNER_WRITES_BLOCKED",
+	"DB_OWNER_MIGRATION_STALLED",
+]);
+
+export function isDbOwnerUnavailable(error: unknown): error is DbOwnerError {
+	return (
+		error instanceof DbOwnerError &&
+		(error instanceof DbOwnerDiedError || DB_OWNER_UNAVAILABLE_CODES.has(String(error.code)))
+	);
+}
 
 interface PendingJob<Result> {
 	readonly job: DbOwnerJob;
 	readonly resolve: (value: Result | PromiseLike<Result>) => void;
 	readonly reject: (reason?: unknown) => void;
-	readonly timer: ReturnType<typeof setTimeout>;
+	timer: ReturnType<typeof setTimeout>;
+	readonly expire: () => void;
+	progressSequence: number;
+	migrationsComplete: boolean;
 	readonly resolveMetrics: (value: DbOwnerJobMetrics | undefined) => void;
 	settled: boolean;
 	dispatched: boolean;
 	dispatching: boolean;
+	largeMessageChars: number;
+	readonly deadlineMs: number;
 }
 
 export interface DbOwnerClientOptions {
@@ -188,6 +255,7 @@ export interface DbOwnerClientOptions {
 }
 
 const DEFAULT_DB_OWNER_START_TIMEOUT_MS = 15_000;
+export const DB_OWNER_LARGE_MESSAGE_BUDGET_CHARS = 128 * 1024 * 1024;
 export const DB_OWNER_CANCEL_REGISTRY_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 const CANCEL_REGISTRY_PREFIX = ".db-owner-cancel-";
 
@@ -259,9 +327,19 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	let pid: number | null = null;
 	let activeJobId: string | null = null;
 	let lastError: string | null = null;
+	let lastMeasuredAtMs: number | null = null;
+	let authorityVersion: string | null = null;
+	let livenessTimer: ReturnType<typeof setInterval> | null = null;
+	let livenessPending = false;
 	let initialization: DbOwnerInitializationState = "not_started";
+	let migration: import("@signet/core").MigrationProgress | null = null;
+	let initializationAgentsDir: string | undefined;
+	let recovery: Promise<void> | null = null;
+	const hardDeadlineTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	let sequence = 0;
-	let input = "";
+	const input = new DbOwnerLineBuffer();
+	let largeMessageChars = 0;
+	const largeMessageQueue: { readonly jobId: string; readonly chars: number }[] = [];
 	let stderr = "";
 	let writeBlocked = false;
 	const migrationControl =
@@ -308,6 +386,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		return {
 			state,
 			initialization,
+			migration,
+			lastMeasuredAtMs,
 			databaseReady: initialization === "ready",
 			pid,
 			generation,
@@ -322,7 +402,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		};
 	}
 
-	function write(owner: ChildProcess, command: DbOwnerCommand): Promise<void> {
+	let frameTail: Promise<void> = Promise.resolve();
+	let framedWrites = 0;
+
+	function writableStdin(owner: ChildProcess) {
 		const stdin = owner.stdin;
 		if (
 			child !== owner ||
@@ -332,11 +415,70 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			stdin.destroyed ||
 			stdin.writableEnded
 		) {
-			return Promise.reject(new DbOwnerDiedError());
+			return null;
+		}
+		return stdin;
+	}
+
+	async function writeFrames(owner: ChildProcess, frames: Iterable<string | Uint8Array>): Promise<void> {
+		let previous: string | Uint8Array | null = null;
+		let started = false;
+		const interrupted = () =>
+			started ? new Error("DB owner input closed during a multi-part message") : new DbOwnerDiedError();
+		for (const frame of frames) {
+			if (previous !== null) {
+				const stdin = writableStdin(owner);
+				if (stdin === null) throw interrupted();
+				stdin.write(previous);
+				started = true;
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			}
+			previous = frame;
+		}
+		const stdin = writableStdin(owner);
+		if (stdin === null) throw interrupted();
+		await new Promise<void>((resolve, reject) => {
+			stdin.write(previous ?? "", (error?: Error | null) => {
+				if (error === undefined || error === null) resolve();
+				else reject(error);
+			});
+		});
+	}
+
+	function write(owner: ChildProcess, command: DbOwnerCommand | string | Uint8Array): Promise<void> {
+		const stdin = writableStdin(owner);
+		if (stdin === null) return Promise.reject(new DbOwnerDiedError());
+		let frames: Iterable<string | Uint8Array>;
+		try {
+			frames =
+				command instanceof Uint8Array
+					? encodeDbOwnerBytes(command)
+					: encodeDbOwnerMessage(typeof command === "string" ? command : JSON.stringify(command));
+		} catch (error) {
+			return Promise.reject(error);
+		}
+		if (framedWrites > 0 || !Array.isArray(frames)) {
+			const previous = frameTail;
+			framedWrites++;
+			const queued = (async () => {
+				try {
+					await Promise.allSettled([previous]);
+					await writeFrames(owner, frames);
+				} finally {
+					framedWrites--;
+				}
+			})();
+			frameTail = queued;
+			return queued;
 		}
 		return new Promise<void>((resolve, reject) => {
 			try {
-				stdin.write(`${JSON.stringify(command)}\n`, (error?: Error | null) => {
+				let previous: string | Uint8Array | null = null;
+				for (const frame of frames) {
+					if (previous !== null) stdin.write(previous);
+					previous = frame;
+				}
+				stdin.write(previous ?? "", (error?: Error | null) => {
 					if (error === undefined || error === null) resolve();
 					else reject(error);
 				});
@@ -353,6 +495,49 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		clearTimeout(job.timer);
 		if (activeJobId === jobId) activeJobId = null;
 		callback(job);
+		releaseLargeMessage(job);
+	}
+
+	function admitLargeMessage(jobId: string, entry: PendingJob<unknown>, chars: number): boolean {
+		if (entry.largeMessageChars > 0 || chars <= DB_OWNER_FRAME_PART_CHARS) return true;
+		dropSettledLargeMessages();
+		if (
+			largeMessageQueue.length > 0 ||
+			(largeMessageChars > 0 && largeMessageChars + chars > DB_OWNER_LARGE_MESSAGE_BUDGET_CHARS)
+		) {
+			clearTimeout(entry.timer);
+			largeMessageQueue.push({ jobId, chars });
+			return false;
+		}
+		largeMessageChars += chars;
+		entry.largeMessageChars = chars;
+		return true;
+	}
+
+	function dropSettledLargeMessages(): void {
+		for (let next = largeMessageQueue[0]; next !== undefined; next = largeMessageQueue[0]) {
+			const queued = pending.get(next.jobId);
+			if (queued !== undefined && !queued.settled) return;
+			largeMessageQueue.shift();
+		}
+	}
+
+	function releaseLargeMessage(entry: PendingJob<unknown>): void {
+		if (entry.largeMessageChars > 0) {
+			largeMessageChars -= entry.largeMessageChars;
+			entry.largeMessageChars = 0;
+		}
+		dropSettledLargeMessages();
+		for (let next = largeMessageQueue[0]; next !== undefined; next = largeMessageQueue[0]) {
+			if (largeMessageChars > 0 && largeMessageChars + next.chars > DB_OWNER_LARGE_MESSAGE_BUDGET_CHARS) return;
+			largeMessageQueue.shift();
+			const queued = pending.get(next.jobId);
+			if (queued === undefined || queued.settled) continue;
+			largeMessageChars += next.chars;
+			queued.largeMessageChars = next.chars;
+			queued.timer = setTimeout(queued.expire, queued.deadlineMs);
+			dispatch(next.jobId);
+		}
 	}
 
 	function rejectAll(error: Error, dispatchedOnly = false): void {
@@ -376,6 +561,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		dispatchedOnly = false,
 	): void {
 		if (owner !== null && child !== owner) return;
+		for (const timer of hardDeadlineTimers.values()) clearTimeout(timer);
+		hardDeadlineTimers.clear();
 		const retired = child;
 		const retiredClose = activeChildClose;
 		child = null;
@@ -383,11 +570,11 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		if (retiredClose !== null) retiredChildClose = retiredClose;
 		pid = null;
 		activeJobId = null;
-		input = "";
+		input.reset();
 		startPromise = null;
 		state = closed ? "closed" : nextState;
 		lastError = error.message;
-		if (initialization === "running") initialization = "failed";
+		if (initialization === "running" || initialization === "migrating") initialization = "failed";
 		const rejectStartup = startupReject;
 		startupResolve = null;
 		startupReject = null;
@@ -404,9 +591,84 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		}
 	}
 
+	function startLivenessMonitor(): void {
+		if (livenessTimer !== null) return;
+		livenessTimer = setInterval(() => {
+			if (
+				closed ||
+				state !== "ready" ||
+				initialization !== "ready" ||
+				livenessPending ||
+				pending.size > 0 ||
+				abandonedMetrics.size > 0
+			)
+				return;
+			if (lastMeasuredAtMs !== null && dbOwnerWallClockNow() - lastMeasuredAtMs < 1000) return;
+			try {
+				livenessPending = true;
+				const probe = submit(
+					{ kind: "database_probe" },
+					{ operation: "owner.liveness", lane: "read", deadlineMs: 500 },
+				);
+				void probe.result.then(
+					() => {
+						livenessPending = false;
+					},
+					(error: unknown) => {
+						livenessPending = false;
+						lastError = error instanceof Error ? error.message : "Owner liveness probe failed";
+					},
+				);
+			} catch (error) {
+				livenessPending = false;
+				lastError = error instanceof Error ? error.message : "Owner liveness admission failed";
+			}
+		}, 1000);
+		livenessTimer.unref();
+	}
+
+	function armHardDeadline(owner: ChildProcess, jobId: string, deadlineAt: number): void {
+		const previous = hardDeadlineTimers.get(jobId);
+		if (previous !== undefined) clearTimeout(previous);
+		const timer = setTimeout(
+			() => {
+				if (closed || child !== owner || !hardDeadlineTimers.has(jobId)) return;
+				const reinitialize = initialization === "ready";
+				retireOwner(new DbOwnerRetiredError(jobId), owner, "failed", true);
+				initialization = "not_started";
+				const replacement = (async () => {
+					await start();
+					if (reinitialize && !closed) await initialize(initializationAgentsDir);
+				})();
+				recovery = replacement;
+				void replacement.then(
+					() => {
+						if (recovery === replacement) recovery = null;
+					},
+					(error: unknown) => {
+						if (recovery === replacement) recovery = null;
+						if (!closed) {
+							state = "failed";
+							initialization = "failed";
+							lastError = error instanceof Error ? error.message : String(error);
+						}
+					},
+				);
+			},
+			Math.max(0, deadlineAt + DB_OWNER_HARD_DEADLINE_GRACE_MS - dbOwnerWallClockNow()),
+		);
+		hardDeadlineTimers.set(jobId, timer);
+	}
+
 	function handleEvent(owner: ChildProcess, event: DbOwnerEvent): void {
 		if (child !== owner) return;
+		authorityVersion =
+			typeof event.authorityVersion === "string" && /^[a-f0-9-]{36}:[0-9]{1,40}$/.test(event.authorityVersion)
+				? event.authorityVersion
+				: null;
+		if (event.type !== "fatal") lastMeasuredAtMs = dbOwnerWallClockNow();
 		if (event.type === "ready") {
+			startLivenessMonitor();
 			state = "ready";
 			pid = event.pid;
 			void write(owner, { type: "set_write_blocked", blocked: writeBlocked }).catch((error: unknown) => {
@@ -419,7 +681,64 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			return;
 		}
 		if (event.type === "started") {
-			if (pending.has(event.jobId)) activeJobId = event.jobId;
+			const entry = pending.get(event.jobId);
+			if (entry !== undefined) {
+				activeJobId = event.jobId;
+				armHardDeadline(owner, event.jobId, entry.job.deadlineAt);
+			}
+			return;
+		}
+		if (event.type === "migration_progress") {
+			const entry = pending.get(event.jobId);
+			if (
+				entry?.job.request.kind !== "initialize" ||
+				entry.migrationsComplete ||
+				event.sequence <= entry.progressSequence
+			)
+				return;
+			if (
+				!Number.isSafeInteger(event.sequence) ||
+				!Number.isSafeInteger(event.progress.version) ||
+				event.progress.version < 1 ||
+				typeof event.progress.name !== "string" ||
+				event.progress.name.length > 256 ||
+				(event.progress.phase !== "running" && event.progress.phase !== "complete") ||
+				!Number.isSafeInteger(event.progress.completedOperations) ||
+				event.progress.completedOperations < 0
+			)
+				throw new Error("Invalid migration progress");
+			if (
+				migration !== null &&
+				(migration.name !== "Pre-migration backup" || event.progress.name === migration.name) &&
+				(event.progress.version < migration.version ||
+					(event.progress.version === migration.version &&
+						event.progress.name === migration.name &&
+						event.progress.completedOperations <= migration.completedOperations &&
+						event.progress.phase === migration.phase))
+			)
+				return;
+			entry.progressSequence = event.sequence;
+			migration = event.progress;
+			initialization = "migrating";
+			clearTimeout(entry.timer);
+			const hardTimer = hardDeadlineTimers.get(event.jobId);
+			if (hardTimer !== undefined) clearTimeout(hardTimer);
+			hardDeadlineTimers.delete(event.jobId);
+			entry.timer = setTimeout(() => {
+				if (child !== owner || closed) return;
+				retireOwner(new DbOwnerMigrationStalledError(event.progress.version), owner, "failed");
+			}, DB_OWNER_MIGRATION_STALL_MS);
+			return;
+		}
+		if (event.type === "migrations_complete") {
+			const entry = pending.get(event.jobId);
+			if (entry?.job.request.kind !== "initialize" || entry.migrationsComplete) return;
+			entry.migrationsComplete = true;
+			migration = null;
+			initialization = "running";
+			clearTimeout(entry.timer);
+			entry.timer = setTimeout(entry.expire, 60_000);
+			armHardDeadline(owner, event.jobId, dbOwnerWallClockNow() + 60_000);
 			return;
 		}
 		if (event.type === "fatal") {
@@ -432,6 +751,9 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			);
 			return;
 		}
+		const hardTimer = hardDeadlineTimers.get(event.jobId);
+		if (hardTimer !== undefined) clearTimeout(hardTimer);
+		hardDeadlineTimers.delete(event.jobId);
 		const pendingJob = pending.get(event.jobId);
 		pendingJob?.resolveMetrics(event.metrics);
 		const abandonedResolveMetrics = abandonedMetrics.get(event.jobId);
@@ -446,7 +768,9 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		settle(event.jobId, (job) => {
 			if (job.settled) return;
 			job.settled = true;
-			if (event.outcome === "completed") {
+			if (event.outcome === "completed" && job.job.lane === "read" && dbOwnerWallClockNow() >= job.job.deadlineAt) {
+				job.reject(new DbOwnerDeadlineError(event.jobId));
+			} else if (event.outcome === "completed") {
 				job.resolve(event.result as never);
 			} else if (event.outcome === "cancelled") {
 				job.reject(new DbOwnerCancelledError(event.jobId));
@@ -464,9 +788,13 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 
 	function handleStdout(owner: ChildProcess, chunk: string): void {
 		if (child !== owner) return;
-		input += chunk;
-		const lines = input.split("\n");
-		input = lines.pop() ?? "";
+		let lines: readonly string[];
+		try {
+			lines = input.read(chunk);
+		} catch (error) {
+			retireOwner(error instanceof Error ? error : new Error(String(error)), owner, "failed", true);
+			return;
+		}
 		for (const line of lines) {
 			if (line.length === 0) continue;
 			try {
@@ -491,7 +819,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			child = null;
 			pid = null;
 			activeJobId = null;
-			input = "";
+			input.reset();
 			startPromise = null;
 			state = "closed";
 			lastError = null;
@@ -603,8 +931,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	}
 
 	function dispatch(jobId: string): void {
-		void start().then(
-			() => {
+		const prepared =
+			recovery !== null && pending.get(jobId)?.job.request.kind !== "initialize" ? recovery.then(start) : start();
+		void prepared.then(
+			async () => {
 				const entry = pending.get(jobId);
 				if (entry === undefined || entry.settled) return;
 				const owner = child;
@@ -612,8 +942,32 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 					dispatch(jobId);
 					return;
 				}
+				const serialized = serializeSubmission(entry.job);
+				let submission: string | Uint8Array;
+				if (typeof serialized === "string") submission = serialized;
+				else {
+					try {
+						submission = await serialized;
+					} catch (error) {
+						settle(jobId, (job) => {
+							job.resolveMetrics(undefined);
+							if (!job.settled) {
+								job.settled = true;
+								job.reject(error);
+							}
+						});
+						return;
+					}
+					const current = pending.get(jobId);
+					if (current === undefined || current.settled) return;
+					if (child !== owner || state !== "ready") {
+						dispatch(jobId);
+						return;
+					}
+				}
+				if (!admitLargeMessage(jobId, entry, submission.length)) return;
 				entry.dispatching = true;
-				void write(owner, { type: "submit", job: entry.job }).then(
+				void write(owner, submission).then(
 					() => {
 						const current = pending.get(jobId);
 						if (current === undefined || current.settled) return;
@@ -632,6 +986,16 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 					},
 					(error: unknown) => {
 						const current = pending.get(jobId);
+						if (error instanceof DbOwnerFrameTooLargeError) {
+							settle(jobId, (job) => {
+								job.resolveMetrics(undefined);
+								if (!job.settled) {
+									job.settled = true;
+									job.reject(new DbOwnerError(error.code, error.message));
+								}
+							});
+							return;
+						}
 						if (error instanceof DbOwnerDiedError && current !== undefined) current.dispatching = false;
 						if (child !== owner || closed) return;
 						const transportError =
@@ -645,6 +1009,17 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				);
 			},
 			(error: unknown) => {
+				const entry = pending.get(jobId);
+				if (
+					error instanceof DbOwnerRetiredError &&
+					entry !== undefined &&
+					!entry.dispatched &&
+					!entry.dispatching &&
+					!closed
+				) {
+					dispatch(jobId);
+					return;
+				}
 				settle(jobId, (entry) => {
 					entry.resolveMetrics(undefined);
 					if (!entry.settled) {
@@ -705,6 +1080,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		const now = dbOwnerWallClockNow();
 		const job: DbOwnerJob = {
 			id: `db-owner-${process.pid}-${++sequence}`,
+			writePrincipal: currentWritePrincipal(),
 			operation: submitOptions.operation,
 			lane: submitOptions.lane,
 			...(submitOptions.lane === "verify" ? { allowWriteBlocked: true } : {}),
@@ -721,7 +1097,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			resolveMetrics = resolve;
 		});
 		const result = new Promise<Result>((resolve, reject) => {
-			const timer = setTimeout(() => {
+			const expire = (): void => {
 				const entry = pending.get(job.id);
 				if (entry === undefined || entry.settled) return;
 				lastError = `deadline exceeded for ${job.id}`;
@@ -743,8 +1119,12 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				if (dispatched && owner !== null && state === "ready") {
 					void write(owner, { type: "cancel", jobId: job.id }).catch(() => {});
 				}
-			}, submitOptions.deadlineMs);
+			};
+			const timer = setTimeout(expire, submitOptions.deadlineMs);
 			pendingJob = {
+				expire,
+				progressSequence: 0,
+				migrationsComplete: false,
 				job,
 				resolve,
 				reject,
@@ -753,13 +1133,24 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				settled: false,
 				dispatched: false,
 				dispatching: false,
+				largeMessageChars: 0,
+				deadlineMs: submitOptions.deadlineMs,
 			};
 			pending.set(job.id, pendingJob as PendingJob<unknown>);
 			void metrics.then(release, release);
 			if (request.kind === "initialize") initialization = "running";
 			dispatch(job.id);
 		});
-		return { job, result, metrics, cancel: () => cancel(job.id) };
+		observeRequestOwnerJob(request, submitOptions.lane, submitOptions.operation, now, metrics);
+		return {
+			job,
+			result: result.catch((error: unknown) => {
+				recordClassifiedDestination(error);
+				throw error;
+			}),
+			metrics,
+			cancel: () => cancel(job.id),
+		};
 	}
 
 	function cancel(jobId: string): void {
@@ -823,6 +1214,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 
 	async function close(): Promise<void> {
 		if (closePromise !== null) return closePromise;
+		for (const timer of hardDeadlineTimers.values()) clearTimeout(timer);
+		hardDeadlineTimers.clear();
+		if (livenessTimer !== null) clearInterval(livenessTimer);
+		livenessTimer = null;
 		migrationControl.beginDrain();
 		const owner = child;
 		const ownerClose = activeChildClose;
@@ -886,11 +1281,13 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	}
 
 	async function initialize(agentsDir?: string): Promise<DbOwnerInitializationResult> {
+		initializationAgentsDir = agentsDir;
+		migration = null;
 		const handle = submit<DbOwnerInitializationResult>(
 			{ kind: "initialize", agentsDir },
 			{ operation: "db.initialize", lane: "maintenance", deadlineMs: 60_000, estimatedWorkUnits: 10_000 },
 		);
-		return await awaitResult<DbOwnerInitializationResult>(handle, 60_000);
+		return await handle.result;
 	}
 
 	return {
@@ -901,6 +1298,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		awaitResult,
 		cancel,
 		health: currentHealth,
+		authorityVersion: () => (state === "ready" ? authorityVersion : null),
 		close,
 		migrationControl: () => migrationControl,
 	};

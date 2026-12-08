@@ -12,7 +12,7 @@ const loopback = { incoming: { socket: { remoteAddress: "127.0.0.1" } } };
 let agentsDir: string;
 let secretPath: string;
 let appFactory: typeof import("hono").Hono;
-let createAuthMiddleware: typeof import("../../auth").createAuthMiddleware;
+let createIdentityMiddleware: typeof import("../../auth/identity-middleware").createIdentityMiddleware;
 let createToken: typeof import("../../auth").createToken;
 let registerImportRoutes: typeof import("./import-routes").registerImportRoutes;
 let registerSourcesRoutes: typeof import("./sources-routes").registerSourcesRoutes;
@@ -31,7 +31,7 @@ function writeAuthConfig(mode: "local" | "team"): void {
 function teamApp(): Hono {
 	if (state.authConfig.mode === "team" && !state.authSecret) throw new Error("expected auth secret in team mode");
 	const app = new appFactory();
-	app.use("*", createAuthMiddleware(state.authConfig, state.authSecret));
+	app.use("*", createIdentityMiddleware(state.authConfig, state.authSecret));
 	registerSourcesRoutes(app, { agentsDir });
 	registerImportRoutes(app, {
 		durableImportAdmission: {
@@ -46,9 +46,9 @@ function teamApp(): Hono {
 	return app;
 }
 
-function bearer(role: TokenRole): Record<string, string> {
+function bearer(role: TokenRole, sub = `source-auth-${role}`): Record<string, string> {
 	if (!state.authSecret) throw new Error("expected auth secret");
-	const token = createToken(state.authSecret, { sub: `source-auth-${role}`, role, scope: { agent: "agent-a" } }, 60);
+	const token = createToken(state.authSecret, { sub, role, scope: { agent: "agent-a" } }, 60);
 	return { authorization: `Bearer ${token}` };
 }
 
@@ -67,7 +67,8 @@ beforeAll(async () => {
 	process.env.SIGNET_PATH = agentsDir;
 	process.env.SIGNET_AGENT_ID = "agent-a";
 	appFactory = (await import("hono")).Hono;
-	({ createAuthMiddleware, createToken } = await import("../../auth"));
+	({ createToken } = await import("../../auth"));
+	({ createIdentityMiddleware } = await import("../../auth/identity-middleware"));
 	({ registerImportRoutes } = await import("./import-routes"));
 	({ registerSourcesRoutes } = await import("./sources-routes"));
 	({ initDbAccessor, closeDbAccessor } = await import("../../db/owner/accessor"));
@@ -145,6 +146,23 @@ describe("source route authorization in team mode", () => {
 		});
 		expect(agent.status).toBe(201);
 		expect(admitted).toEqual(["note.txt"]);
+		const legacyKey = await teamApp().request("http://localhost/api/sources/import", {
+			method: "POST",
+			headers: bearer("agent", "api-key:source-auth-key"),
+			body: upload(),
+		});
+		expect(legacyKey.status).toBe(201);
+		expect(admitted).toEqual(["note.txt", "note.txt"]);
+		admitted = [];
+		const classified = upload();
+		classified.append("classificationId", "unreadable-classification");
+		const deniedClassification = await teamApp().request("http://localhost/api/sources/import", {
+			method: "POST",
+			headers: bearer("agent"),
+			body: classified,
+		});
+		expect(deniedClassification.status).toBe(403);
+		expect(admitted).toEqual([]);
 	});
 
 	it("requires admin for routes that read or browse the daemon host", async () => {

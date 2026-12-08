@@ -10,12 +10,19 @@ import {
 import chalk from "chalk";
 import type { Command } from "commander";
 import type { DaemonFetchResult } from "../lib/daemon.js";
+import { reportAuthError } from "./auth.js";
+import { apiError, SignetError } from "../../../../libs/sdk/src/errors.js";
+import { nativeSessionEndEvent } from "../lib/hook-lifecycle.js";
 
 interface HookDeps {
+	readonly remote?: boolean;
+	readonly createHookFetch?: (
+		harness: string,
+	) => Promise<HookDeps["fetchDaemonResult"] & { readonly remote?: boolean }>;
 	readonly AGENTS_DIR: string;
 	readonly fetchDaemonResult: <T>(
 		path: string,
-		opts?: RequestInit & { timeout?: number },
+		opts?: RequestInit & { timeout?: number; nativeHookEvent?: string },
 	) => Promise<DaemonFetchResult<T>>;
 	readonly readStaticIdentity: (basePath: string, status?: string) => string | null;
 	readonly sleep?: (ms: number) => Promise<void>;
@@ -349,6 +356,16 @@ export function buildSessionStartFallback(
 	return readStaticIdentity(agentsDir);
 }
 
+function captureDropNotice(data: unknown): string | null {
+	if (typeof data !== "object" || data === null || !("captured" in data) || data.captured !== "dropped") return null;
+	const reason = "captureReason" in data && typeof data.captureReason === "string" ? data.captureReason : "unknown";
+	if (reason === "backlog_full")
+		return "[signet] this turn was not captured: the capture backlog is full. A gap marks its place in the transcript; run `signet status` for details.\n";
+	if (reason === "speaker_conflict")
+		return "[signet] this turn was not captured: its session belongs to another person. A gap marks its place in the transcript; run `signet status` for details.\n";
+	return `[signet] this turn was not captured (${reason}). Run \`signet status\` for details.\n`;
+}
+
 function formatHookFailure(
 	name: string,
 	res: {
@@ -372,7 +389,7 @@ async function fetchHookData<T>(
 	deps: HookDeps,
 	name: string,
 	path: string,
-	opts?: RequestInit & { timeout?: number },
+	opts?: RequestInit & { timeout?: number; nativeHookEvent?: string },
 ): Promise<T | null> {
 	const res = await deps.fetchDaemonResult<T>(path, {
 		...opts,
@@ -384,16 +401,76 @@ async function fetchHookData<T>(
 }
 
 export function registerHookCommands(program: Command, deps: HookDeps): void {
-	const hookCmd = program.command("hook").description("Lifecycle hooks for harness integration");
+	const hookCmd = program
+		.command("hook")
+		.description("Lifecycle hooks for harness integration")
+		.option("--json", "Machine-readable failures");
 
-	hookCmd.hook("preAction", () => {
+	hookCmd.hook("preAction", async (_command, action) => {
 		if (process.env.SIGNET_NO_HOOKS === "1" || process.env.SIGNET_BYPASS === "1") {
 			process.exit(0);
 		}
+		if (deps.createHookFetch) {
+			const options = action.optsWithGlobals();
+			const harness = typeof options.harness === "string" ? options.harness : "cli";
+			const fetch = await deps.createHookFetch(harness).catch((error: unknown): never => {
+				reportAuthError(error, options.json === true);
+				return process.exit(process.exitCode ?? 1);
+			});
+			deps = {
+				...deps,
+				fetchDaemonResult: async <T>(
+					path: string,
+					request?: RequestInit & { timeout?: number; nativeHookEvent?: string },
+				) => {
+					const result = await fetch<T>(path, request);
+					if (!result.ok && (result.status === 401 || result.status === 403 || fetch.remote)) {
+						const body = result.body;
+						const reason =
+							typeof body === "object" && body !== null && "reason" in body && typeof body.reason === "string"
+								? body.reason
+								: result.reason;
+						const error = result.status
+							? apiError(result.status, body)
+							: new SignetError(result.error ?? "Hook delivery failed", reason);
+						reportAuthError(error, options.json === true);
+						process.exit(process.exitCode ?? 1);
+					}
+					return result;
+				},
+				readStaticIdentity: fetch.remote ? () => null : deps.readStaticIdentity,
+				remote: fetch.remote,
+			};
+		}
 	});
 	hookCmd.hook("postAction", () => {
-		process.exit(0);
+		process.exit(process.exitCode ?? 0);
 	});
+
+	for (const event of ["remember", "recall"] as const) {
+		hookCmd
+			.command(event)
+			.description("Translate legacy harness memory commands")
+			.requiredOption("-H, --harness <harness>", "Harness name")
+			.option("--json", "Output as JSON")
+			.action(async (options) => {
+				const input = await readJson(deps.stdin);
+				if (!input) throw new Error("A JSON hook payload is required");
+				const response = await deps.fetchDaemonResult<unknown>(`/api/hooks/${event}`, {
+					method: "POST",
+					body: JSON.stringify({ ...input, harness: options.harness, runtimePath: "legacy" }),
+					timeout: 15_000,
+				});
+				if (!response.ok) {
+					process.exitCode = 1;
+					console.error(
+						JSON.stringify({ error: "Signet hook request failed", reason: response.reason, status: response.status }),
+					);
+					return;
+				}
+				console.log(JSON.stringify(response.data));
+			});
+	}
 
 	hookCmd
 		.command("session-start")
@@ -509,6 +586,8 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 				if (options.codexJson) printCodexHookOutput("UserPromptSubmit");
 				process.exit(0);
 			}
+			const dropped = captureDropNotice(data);
+			if (dropped) process.stderr.write(dropped);
 			const dynamicContext = [data.dynamicContext ?? data.inject, data.clockContext]
 				.filter((part): part is string => typeof part === "string" && part.trim().length > 0)
 				.join("\n\n");
@@ -620,6 +699,8 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify(buildSessionEndBody(body, options.harness)),
+				nativeHookEvent:
+					pickString(body.hook_event_name, body.hookEventName, body.reason) || nativeSessionEndEvent(options.harness),
 				timeout: 60_000,
 			});
 			if (!data) {
@@ -635,7 +716,17 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 		.description("Record the assistant reply that ends a turn")
 		.requiredOption("-H, --harness <harness>", "Harness name")
 		.action(async (options) => {
-			const body = buildStopBody(await readJson(deps.stdin), options.harness);
+			const input = (await readJson(deps.stdin)) ?? {};
+			if (deps.remote && pickString(input.transcript_path, input.transcriptPath, input.transcript)) {
+				await fetchHookData(deps, "stop", "/api/hooks/session-end", {
+					method: "POST",
+					body: JSON.stringify(buildSessionEndBody(input, options.harness)),
+					nativeHookEvent: pickString(input.hook_event_name, input.hookEventName) || "Stop",
+					timeout: 60_000,
+				});
+				return;
+			}
+			const body = buildStopBody(input, options.harness);
 			if (!body) return;
 			const now = deps.now ?? Date.now;
 			const sleep = deps.sleep ?? defaultSleep;
@@ -648,7 +739,11 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 					return;
 				}
 				const res = await deps.fetchDaemonResult("/api/hooks/stop", { ...request, timeout: remaining });
-				if (res.ok) return;
+				if (res.ok) {
+					const dropped = captureDropNotice(res.data);
+					if (dropped) process.stderr.write(dropped);
+					return;
+				}
 				const busy = res.reason === "http" && res.status === 503;
 				if (busy && attempt < STOP_MAX_ATTEMPTS && deadline - now() > STOP_RETRY_SLEEP_MS) {
 					await sleep(STOP_RETRY_SLEEP_MS);

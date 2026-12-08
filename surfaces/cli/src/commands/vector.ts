@@ -1,345 +1,132 @@
 import { confirm } from "@inquirer/prompts";
-import { existsSync, rmSync, statSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { loadSqliteVec, resolveWorkspaceLayout } from "@signet/core";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+	activeVectorSearchTables,
+	loadSqliteVec,
+	repairVectorAdmissionStepInTx,
+	resolveWorkspaceLayout,
+	runMigrations,
+	type MigrationDb,
+} from "@signet/core";
 import chalk from "chalk";
 import type { Command } from "commander";
-import ora from "ora";
 import Database from "../sqlite.js";
-
-interface Source {
-	readonly type: "zvec" | "blob" | "vec_table";
-	readonly path: string;
-	readonly count: number;
-}
+import { cliTarget } from "../lib/organization-target.js";
 
 interface VectorDeps {
 	readonly AGENTS_DIR: string;
 	readonly signetLogo: () => string;
+	readonly daemonOwnsWorkspace: (agentsDir: string) => Promise<boolean>;
+}
+
+function inspect(db: MigrationDb): { partitioned: boolean; count: number } {
+	const partitioned = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE name='vector_shard_repairs'").get());
+	const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE name='embeddings'").get();
+	const count = exists ? db.prepare("SELECT COUNT(*) n FROM embeddings").get()?.n : 0;
+	if (typeof count !== "number") throw new Error("Embedding count unavailable");
+	return { partitioned, count };
+}
+
+async function migrateOffline(db: MigrationDb): Promise<void> {
+	runMigrations(db);
+	const active = activeVectorSearchTables(db);
+	const dimensions = db.prepare(`SELECT dimensions FROM ${active.embeddings} LIMIT 1`).get()?.dimensions;
+	if (typeof dimensions !== "number" || !Number.isSafeInteger(dimensions) || dimensions < 1 || dimensions > 65536)
+		throw new Error("Embedding dimensions unavailable or invalid");
+	db.exec(
+		`CREATE VIRTUAL TABLE IF NOT EXISTS ${active.projection} USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[${dimensions}] distance_metric=cosine)`,
+	);
+	const deadline = performance.now() + 300000;
+	for (;;) {
+		if (performance.now() >= deadline)
+			throw new Error("Vector repair paused at its checkpoint; rerun migrate-vectors to resume");
+		db.exec("BEGIN IMMEDIATE");
+		try {
+			const result = repairVectorAdmissionStepInTx(db, active.projection, active.embeddings);
+			if (result.phase === "busy" || result.phase === "unavailable") throw new Error(`Vector repair ${result.phase}`);
+			db.exec("COMMIT");
+			if (result.phase === "ready") break;
+		} catch (error) {
+			db.exec("ROLLBACK");
+			throw error;
+		}
+		await delay(0);
+	}
+	const unresolved = db
+		.prepare(
+			"SELECT 1 FROM vector_shard_unresolved u CROSS JOIN vector_shard_repairs r ON r.projection=u.projection WHERE u.projection=? AND u.generation=r.active_generation LIMIT 1",
+		)
+		.get(active.projection);
+	if (unresolved) throw new Error("Vector repair is partial: source ownership unresolved; BLOB payloads retained");
 }
 
 export function registerVectorCommands(program: Command, deps: VectorDeps): void {
 	program
 		.command("migrate-vectors")
-		.description("Migrate existing BLOB vectors to sqlite-vec format")
-		.option("--keep-blobs", "Keep old BLOB column after migration (safer for rollback)")
-		.option("--remove-zvec", "Delete vectors.zvec file after successful migration")
-		.option("--dry-run", "Show what would be migrated without making changes")
-		.option("--rollback", "Rollback to BLOB format (not implemented in Phase 1)")
-		.action(async (opts) => {
-			const root = deps.AGENTS_DIR;
-			const layout = resolveWorkspaceLayout(root);
-			const dbPath = layout.database;
-
-			console.log(deps.signetLogo());
-			console.log(chalk.bold("  Vector Migration\n"));
-
-			if (opts.rollback) {
-				console.log(chalk.yellow("  Rollback is not implemented in Phase 1."));
-				console.log(chalk.dim("  If you used --keep-blobs during migration, you can manually"));
-				console.log(chalk.dim("  restore by dropping vec_embeddings table and using the BLOB column."));
-				return;
-			}
-
-			if (!existsSync(dbPath)) {
-				console.log(chalk.yellow("  No memories database found."));
-				console.log(chalk.dim(`  Expected: ${dbPath}`));
-				return;
-			}
-
-			console.log(chalk.dim("  Detecting vector sources..."));
-			const sources = await detectSources(root);
-			const vec = sources.find((source) => source.type === "vec_table");
-
-			if (vec) {
-				console.log(chalk.green(`  vec_embeddings table already populated with ${vec.count} vectors`));
-				console.log(chalk.dim("  Migration appears to have already been run."));
-
-				const zvec = sources.find((source) => source.type === "zvec");
-				if (zvec && opts.removeZvec) {
-					const ok = await confirm({
-						message: `Delete ${zvec.path}?`,
-						default: false,
-					});
-					if (ok) {
-						rmSync(zvec.path);
-						console.log(chalk.dim(`  Removed ${zvec.path}`));
-					}
+		.description("Rebuild vector admission partitions offline")
+		.option("--keep-blobs", "Compatibility flag; BLOB payloads are always retained for rebuilds")
+		.option("--remove-zvec", "Delete vectors.zvec after verified migration")
+		.option("--dry-run", "Inspect vector storage without making changes")
+		.option("--yes", "Confirm the offline migration without prompting")
+		.option("--rollback", "Report rollback support")
+		.action(
+			async (opts: {
+				rollback?: boolean;
+				keepBlobs?: boolean;
+				removeZvec?: boolean;
+				dryRun?: boolean;
+				yes?: boolean;
+			}) => {
+				if (cliTarget()?.remote) throw new Error("Vector migration requires the local offline workspace");
+				console.log(deps.signetLogo());
+				if (opts.rollback) throw new Error("Vector rollback is not supported; restore a workspace backup instead");
+				const layout = resolveWorkspaceLayout(deps.AGENTS_DIR);
+				if (!existsSync(layout.database)) throw new Error("No workspace database found");
+				if (!opts.dryRun && (await deps.daemonOwnsWorkspace(deps.AGENTS_DIR)))
+					throw new Error("The daemon owns this workspace; stop it before offline vector migration");
+				const preview = Database(layout.database, { readonly: true });
+				let state: ReturnType<typeof inspect>;
+				try {
+					state = inspect(preview);
+				} finally {
+					preview.close();
 				}
-				return;
-			}
-
-			const blob = sources.find((source) => source.type === "blob");
-			if (!blob) {
-				console.log(chalk.yellow("  No existing embeddings found to migrate."));
-				console.log(chalk.dim("  The embeddings table is empty or already migrated."));
-				return;
-			}
-
-			console.log();
-			console.log(chalk.cyan("  Migration Plan:"));
-			console.log(chalk.dim(`    Source: ${blob.path}`));
-			console.log(chalk.dim(`    Embeddings to migrate: ${blob.count}`));
-			console.log(chalk.dim(`    Keep BLOB column: ${opts.keepBlobs ? "yes" : "no"}`));
-
-			const zvec = sources.find((source) => source.type === "zvec");
-			if (zvec) {
-				console.log(chalk.dim(`    zvec file found: ${zvec.path}`));
-				if (opts.removeZvec) {
-					console.log(chalk.dim("    Will be deleted after migration"));
-				}
-			}
-
-			if (opts.dryRun) {
-				console.log();
-				console.log(chalk.yellow("  Dry run complete. No changes made."));
-				console.log(chalk.dim("  Run without --dry-run to perform migration."));
-				return;
-			}
-
-			console.log();
-			const ok = await confirm({
-				message: `Migrate ${blob.count} embeddings to sqlite-vec?`,
-				default: true,
-			});
-
-			if (!ok) {
-				console.log(chalk.dim("  Migration cancelled."));
-				return;
-			}
-
-			const spinner = ora("Migrating vectors...").start();
-
-			let db: ReturnType<typeof Database> | null = null;
-			try {
-				db = Database(dbPath);
-
-				if (!loadSqliteVec(db)) {
-					spinner.fail("sqlite-vec extension not found — cannot migrate vectors.");
+				console.log(
+					state.partitioned
+						? `  Existing admission partitions; ${state.count} embedding records. Repair resumes through the shard synchronization owner.`
+						: `  Legacy vector storage; ${state.count} embedding records.`,
+				);
+				if (opts.dryRun || state.count === 0) return;
+				if (
+					!opts.yes &&
+					!(await confirm({ message: "Rebuild vector partitions in this offline workspace?", default: false }))
+				)
 					return;
-				}
-
-				const row = db.prepare("SELECT dimensions FROM embeddings LIMIT 1").get();
-				const dims = readDims(row) ?? 768;
-
-				spinner.text = `Creating vec_embeddings table (${dims}d)...`;
-				db.exec("DROP TABLE IF EXISTS vec_embeddings");
-				db.exec(`
-					CREATE VIRTUAL TABLE vec_embeddings USING vec0(
-						id TEXT PRIMARY KEY,
-						embedding FLOAT[${dims}] distance_metric=cosine
-					);
-				`);
-
-				spinner.text = "Reading existing embeddings...";
-				const embeddings = db.prepare("SELECT id, vector, dimensions FROM embeddings").all();
-				const rows = readEmbeddings(embeddings);
-				const total = rows.length;
-				let migrated = 0;
-				let failed = 0;
-
-				const stmt = db.prepare(`
-					INSERT OR REPLACE INTO vec_embeddings (id, embedding)
-					VALUES (?, ?)
-				`);
-
-				for (const row of rows) {
+				const { acquireSingleInstanceLock, releaseSingleInstanceLock } = await import(
+					"../../../../platform/daemon/src/runtime/service/single-instance-lock"
+				);
+				const lock = acquireSingleInstanceLock(join(layout.runtime, "daemon.lock"));
+				if (!lock) throw new Error("The workspace lock is owned or unavailable; vector migration refused");
+				try {
+					const db = Database(layout.database);
 					try {
-						const buf = row.vector;
-						const vec = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-						stmt.run(row.id, vec);
-						migrated++;
-
-						if (migrated % 50 === 0 || migrated === total) {
-							spinner.text = `Migrating ${migrated}/${total} embeddings...`;
+						if (!loadSqliteVec(db)) throw new Error("sqlite-vec extension unavailable");
+						await migrateOffline(db);
+						if (opts.removeZvec) {
+							const zvec = join(layout.data, "vectors.zvec");
+							if (existsSync(zvec)) rmSync(zvec);
 						}
-					} catch (err) {
-						failed++;
-						console.error(`\n  Failed to migrate embedding ${row.id}: ${readErr(err)}`);
+						console.log(
+							chalk.green("  Vector admission partitions verified. Agent and compartment metadata preserved."),
+						);
+					} finally {
+						db.close();
 					}
+				} finally {
+					releaseSingleInstanceLock(lock);
 				}
-
-				if (!opts.keepBlobs && migrated > 0) {
-					spinner.text = "Removing old BLOB column...";
-					try {
-						db.exec(`
-							CREATE TABLE embeddings_new (
-								id TEXT PRIMARY KEY,
-								content_hash TEXT NOT NULL UNIQUE,
-								dimensions INTEGER NOT NULL,
-								source_type TEXT NOT NULL,
-								source_id TEXT NOT NULL,
-								chunk_text TEXT NOT NULL,
-								created_at TEXT NOT NULL
-							);
-
-							INSERT INTO embeddings_new (id, content_hash, dimensions, source_type, source_id, chunk_text, created_at)
-							SELECT id, content_hash, dimensions, source_type, source_id, chunk_text, created_at
-							FROM embeddings;
-
-							DROP TABLE embeddings;
-							ALTER TABLE embeddings_new RENAME TO embeddings;
-
-							CREATE INDEX IF NOT EXISTS idx_embeddings_source ON embeddings(source_type, source_id);
-							CREATE INDEX IF NOT EXISTS idx_embeddings_hash ON embeddings(content_hash);
-						`);
-					} catch (err) {
-						spinner.warn("Could not remove BLOB column");
-						console.log(chalk.dim(`  ${readErr(err)}`));
-						console.log(chalk.dim("  Vectors were migrated successfully. BLOB column retained."));
-					}
-				}
-
-				spinner.succeed(chalk.green(`Migrated ${migrated} embeddings to sqlite-vec format`));
-
-				if (failed > 0) {
-					console.log(chalk.yellow(`  ${failed} embeddings failed to migrate`));
-				}
-
-				if (opts.removeZvec && zvec) {
-					try {
-						rmSync(zvec.path);
-						console.log(chalk.dim(`  Removed ${zvec.path}`));
-					} catch (err) {
-						console.log(chalk.yellow(`  Could not remove zvec file: ${readErr(err)}`));
-					}
-				}
-
-				console.log();
-				console.log(chalk.dim("  You may need to restart the daemon for changes to take effect:"));
-				console.log(chalk.cyan("    signet daemon restart"));
-			} catch (err) {
-				spinner.fail("Migration failed");
-				console.error(chalk.red(`  ${readErr(err)}`));
-				process.exit(1);
-			} finally {
-				if (db) {
-					db.close();
-				}
-			}
-		});
-}
-
-async function detectSources(root: string): Promise<Source[]> {
-	const out: Source[] = [];
-	const dir = resolveWorkspaceLayout(root).data;
-	const zvec = join(dir, "vectors.zvec");
-
-	if (existsSync(zvec)) {
-		try {
-			statSync(zvec);
-			out.push({ type: "zvec", path: zvec, count: 0 });
-		} catch {}
-	}
-
-	const dbPath = resolveWorkspaceLayout(root).database;
-	if (!existsSync(dbPath)) {
-		return out;
-	}
-
-	let db: ReturnType<typeof Database> | null = null;
-	try {
-		db = Database(dbPath, { readonly: true });
-		const table = db
-			.prepare(`
-				SELECT name FROM sqlite_master
-				WHERE type='table' AND name='embeddings'
-			`)
-			.get();
-
-		if (!table) {
-			db.close();
-			return out;
-		}
-
-		const cols = db.prepare("PRAGMA table_info(embeddings)").all();
-		const vector = readVectorCol(cols);
-
-		if (vector?.type === "BLOB") {
-			const row = db.prepare("SELECT COUNT(*) as count FROM embeddings").get();
-			const count = readCount(row);
-			if (count > 0) {
-				out.push({ type: "blob", path: dbPath, count });
-			}
-		}
-
-		const vecTable = db
-			.prepare(`
-				SELECT name FROM sqlite_master
-				WHERE type='table' AND name='vec_embeddings'
-			`)
-			.get();
-
-		if (vecTable) {
-			const row = db.prepare("SELECT COUNT(*) as count FROM vec_embeddings").get();
-			const count = readCount(row);
-			if (count > 0) {
-				out.push({ type: "vec_table", path: dbPath, count });
-			}
-		}
-	} catch {
-	} finally {
-		if (db) {
-			db.close();
-		}
-	}
-
-	return out;
-}
-
-function readErr(err: unknown): string {
-	return err instanceof Error ? err.message : "Unknown error";
-}
-
-function readCount(row: unknown): number {
-	if (typeof row !== "object" || row === null || !("count" in row)) {
-		return 0;
-	}
-	const count = row.count;
-	return typeof count === "number" ? count : 0;
-}
-
-function readDims(row: unknown): number | null {
-	if (typeof row !== "object" || row === null || !("dimensions" in row)) {
-		return null;
-	}
-	const dims = row.dimensions;
-	return typeof dims === "number" ? dims : null;
-}
-
-function readVectorCol(rows: unknown): { readonly type: string } | null {
-	if (!Array.isArray(rows)) {
-		return null;
-	}
-
-	for (const row of rows) {
-		if (typeof row !== "object" || row === null || !("name" in row) || !("type" in row)) {
-			continue;
-		}
-		const name = row.name;
-		const type = row.type;
-		if (name === "vector" && typeof type === "string") {
-			return { type };
-		}
-	}
-
-	return null;
-}
-
-function readEmbeddings(rows: unknown): Array<{ readonly id: string; readonly vector: Buffer }> {
-	if (!Array.isArray(rows)) {
-		return [];
-	}
-
-	return rows.flatMap((row) => {
-		if (typeof row !== "object" || row === null || !("id" in row) || !("vector" in row)) {
-			return [];
-		}
-		const id = row.id;
-		const vector = row.vector;
-		if (typeof id !== "string" || !Buffer.isBuffer(vector)) {
-			return [];
-		}
-		return [{ id, vector }];
-	});
+			},
+		);
 }

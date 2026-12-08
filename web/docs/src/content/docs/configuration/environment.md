@@ -41,7 +41,7 @@ Exceptions:
 |---|---|---|---|
 | `SIGNET_PORT` | `3850` | Daemon listen port. Clients use it to build the local daemon URL | daemon, CLI, connectors, plugins |
 | `SIGNET_HOST` | `127.0.0.1` | Host that clients use for the local daemon URL. A hostname or IP address, not a URL | daemon, CLI, connectors, plugins |
-| `SIGNET_BIND` | from `network.mode` | Daemon listen address. `localhost` mode binds `127.0.0.1`; `tailscale` mode binds `0.0.0.0` | daemon, `signet daemon start` |
+| `SIGNET_BIND` | from `network.mode` | Daemon listen address. `localhost` mode binds `127.0.0.1`; in team mode, `tailscale` mode binds loopback plus tailnet addresses. Outside team mode a non-loopback bind is refused and the daemon listens on `127.0.0.1` | daemon, `signet daemon start` |
 | `SIGNET_DAEMON_URL` | unset | Daemon origin for clients, such as `https://signet.example.com` | CLI, connectors, plugins |
 | `SIGNET_AGENT_ID` | `default` | Agent that requests act for when they do not name one | daemon, CLI hooks, connectors, plugins |
 | `SIGNET_TRUSTED_DAEMON_ORIGINS` | unset | Comma-separated remote daemon origins that the Hermes Agent plugin may send its API key to | Hermes Agent |
@@ -68,11 +68,12 @@ The Hermes Agent plugin sends its token only to loopback daemons and the origins
 |---|---|---|---|
 | `SIGNET_API_KEY` | unset | Bearer token sent to the daemon | CLI, connectors, plugins, MCP server |
 | `SIGNET_TOKEN` | unset | Legacy name for `SIGNET_API_KEY`, used only when `SIGNET_API_KEY` is unset | CLI, connectors, plugins, MCP server |
+| `SIGNET_API_KEY_FILE` | unset | Private credential-file override. Connectors normally use their registry entry | SDK-backed CLI clients |
 | `SIGNET_ADMIN_USERNAME` | `auth.login.password.username` (`admin`) | Dashboard password-login username | daemon |
 | `SIGNET_ADMIN_PASSWORD` | unset | Plaintext dashboard password. Turns on password login | daemon |
 | `SIGNET_ADMIN_PASSWORD_HASH` | `auth.login.password.passwordHash` | `pbkdf2-sha256$...` password hash. Turns on password login | daemon |
 
-Connector installers write `SIGNET_API_KEY` into harness config only when the daemon reports that it requires authentication. Store these values in a secret manager or the service environment, not in committed files. Token roles, scopes, and password login are described in [Authentication](/auth/).
+Harness integrations resolve their daemon target and key through the Signet registry. Connector installers do not write `SIGNET_API_KEY`, `SIGNET_TOKEN`, or bearer headers into installed hooks, MCP configs, or process arguments. Hermes snapshots the active profile from `HERMES_HOME`; it does not use process-global URL or key variables as its connection authority. Store these values in a secret manager or the service environment, not in committed files. Token roles, scopes, and password login are described in [Authentication](/auth/).
 
 ## Hook timeouts
 

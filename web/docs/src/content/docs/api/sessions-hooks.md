@@ -166,6 +166,28 @@ cache-stable `<signet-memory-context>` envelope or `contextHash`, so a clock-onl
 change does not invalidate memory-context replay. Bypassed, internal, duplicate,
 and other no-op responses retain their existing no-context shape.
 
+The prompt is recorded as transcript evidence before recall runs. A turn that
+arrives while its session already has 32 turns in progress, or its agent 128,
+is still recorded and commits after the earlier turns, in order. Only when the
+text of the agent's turns that can still commit exceeds 64 MiB is a turn not
+captured; failed, quarantined, and dropped captures do not count toward that
+budget. The response then stays `200` and adds:
+
+```json
+{
+  "captured": "dropped",
+  "captureReason": "backlog_full",
+  "warnings": ["Signet's capture backlog is full, so this turn was not recorded; a gap marks its place in the transcript."]
+}
+```
+
+The transcript keeps a gap record at the turn's place (see below), and the turn
+is counted as `dropped` in status. `captureReason: "admission_failed"` means
+the daemon could not record the turn at all, for example because its database
+owner was unavailable; no gap or count is written in that case. Harnesses do
+not retry prompt hooks; `signet hook user-prompt-submit` prints a notice on
+stderr, and the OpenClaw adapter logs a warning.
+
 Under sustained concurrency (many harnesses submitting at once), the daemon
 caps in-flight prompt-submit work: once more than 8 submissions are processing
 concurrently, the hook returns `503` with a `Retry shortly` error instead of
@@ -287,6 +309,22 @@ exactly-once API. The daemon skips the write and returns `recorded: false` with
 runtime path (`duplicateRuntimePath`, `claimedBy`) or the session has ended
 (`sessionEnded`), and with `bypassed: true` when the session is bypassed.
 
+`202` with `{ "recorded": true, "captured": "pending" }` means the reply is
+durable in the canonical JSONL transcript but its `session_transcripts`
+projection did not commit, for example because of database write pressure or
+an owner deadline. The turn stays queued and the capture worker completes it in
+order, exactly once, before later turns of the session. The harness does not
+need to retry. A failure before the JSONL append still returns an error and
+records nothing. A reply that arrives while its session's earlier turns are
+still queued past the live-turn limits, or that waits longer than the two
+second turn barrier, is recorded the same way and also answers `202` pending.
+
+`200` with `{ "recorded": false, "captured": "dropped", "captureReason":
+"backlog_full" }` means the agent's capture backlog exceeded 64 MiB and the
+reply was not captured. `captureReason: "speaker_conflict"` means the session
+already belongs to another person, so the reply was not captured. A gap record
+marks its place, and `signet hook stop` prints a notice on stderr.
+
 **Errors**
 
 - `400`: missing `harness` or `sessionKey`, or a non-string `lastAssistantMessage`.
@@ -313,6 +351,7 @@ Releases the session's runtime path claim.
   "harness": "claude-code",
   "sessionKey": "session-uuid",
   "sessionId": "session-uuid",
+  "reason": "session_shutdown",
   "transcriptPath": "/tmp/signet/session-transcript.txt",
   "capturedAt": "2026-08-03T20:00:00.000Z",
   "reason": "session_shutdown",
@@ -341,8 +380,11 @@ fills it from the hook payload's `last_assistant_message`.
 `cwd` is optional. With a project-scoped credential it must pass the
 credential's project scope check, and an omitted `cwd` uses the credential's
 project; a mismatch returns `403`.
-`transcriptPath` or inline `transcript` may be provided for transcript
-capture. `capturedAt` is optional for live hooks; importers should supply the
+`transcriptPath` (local capture), inline `transcript`, or
+`transcriptUpload: {"uploadId": "<upload UUID>"}` may be provided for capture.
+A staged upload replaces both `transcript` and `transcriptPath`; combining them
+returns `400`. Staged capture requires a recognized session boundary other
+than `clear`, such as `session_shutdown`. `capturedAt` is optional for live hooks; importers should supply the
 original ISO-8601 event time so temporal reasoning retains source chronology.
 Signet stores a cleaned conversation-only transcript as episodic evidence and
 may retain raw auditable traces separately in daemon logs.
@@ -361,6 +403,162 @@ rewritten. There is no summary-worker job or generated session-summary artifact
 in this path. The response includes `transcriptCaptureJobId` when transcript
 capture was queued. Poll `GET /api/hooks/transcript-capture/:jobId?agentId=<agent>`
 until the status is `completed`; the receipt never exposes transcript content.
+The status is `pending`, `processing`, `completed`, `failed` (retrying), `dead`
+(attempts exhausted), or `quarantined`. A quarantined capture was running when
+the daemon was killed or crashed twice in a row. It is not retried
+automatically, its staged transcript is kept, and `error` starts with
+`crashed_daemon`. An administrator retries it with the queue `requeue` action
+and `tables: ["capture"]`.
+
+A live prompt or Stop turn that is quarantined, or whose retries are
+exhausted, does not block later turns of its session. The canonical JSONL
+records a gap at its place: a record with `"synthetic": "capture_gap"`, the
+stuck `capture_id`, and the content `[signet: turn not captured (capture <id>)]`.
+A gap is not evidence of what anyone said. It never enters the session
+transcript, search, recall, or Dreaming, and a session-end snapshot from the
+harness replaces it. A retried capture fills the gap in place with the same
+`seq`, also after the session ended; if a later snapshot already holds the turn,
+the retry adds nothing. A turn dropped because the capture backlog was full
+leaves a gap with the content `[signet: turn not captured (backlog full)]`,
+written when the turn's place in the session is reached; it is never filled.
+A queued turn whose author is not the person its session belongs to (for
+example a turn queued across an organization conversion that was later
+reverted) is not written into that session: it leaves a gap with the content
+`[signet: turn not captured (speaker conflict)]` and is counted as `dropped`.
+Queued and quarantined turns keep their text across
+restarts until they commit, an operator retries them, or the session is
+deleted. Stuck turns do not count toward the live-turn limits; a session with
+32 or more of them is reported as `stuckSessions` in `GET /api/status` and
+`GET /api/diagnostics/transcripts`.
+
+### POST /api/hooks/session-end/uploads
+
+Declares remote session-end evidence that exceeds the 4 MiB inline capture
+limit. Requires `remember` permission. The Node SDK and Hermes Python transport
+perform this transfer automatically for remote transcript-file capture.
+
+```json
+{
+  "harness": "codex",
+  "sessionKey": "session-uuid",
+  "agentId": "alice",
+  "totalBytes": 6291456,
+  "sha256": "<64 lowercase hexadecimal characters>"
+}
+```
+
+`totalBytes` is the exact file length, from 1 byte through 256 MiB; larger declarations return `413`. `sha256`
+is the SHA-256 digest of the complete original bytes. The resolved agent and
+connector's harness binding must match. Creation runs the same session-control
+admission as session-end before reserving space or accepting staged chunks. Repeating a declaration for the same
+principal, harness, session, and digest returns the same upload under its
+original credential binding. A principal outside the destination's classification
+audience receives `403` with reason `classified_destination` before an upload
+row, capacity reservation, or staged chunk exists.
+
+**Response: `201`**
+
+```json
+{
+  "uploadId": "00000000-0000-4000-8000-000000000001",
+  "chunkBytes": 1048576,
+  "receivedBytes": 0
+}
+```
+
+`400` rejects malformed bounds or a digest with the wrong format. Capacity or
+concurrent-transfer limits can return `503`; retain the evidence and retry.
+
+### PATCH /api/hooks/session-end/uploads/:id
+
+Durably appends raw bytes, not JSON. Requires `remember` permission and the
+same principal and credential that created the upload.
+
+| Header | Value |
+|--------|-------|
+| `Content-Type` | `application/octet-stream` |
+| `upload-offset` | Zero-based byte offset |
+| `upload-checksum` | Lowercase hexadecimal SHA-256 of this chunk |
+
+Send at most `chunkBytes` per request. Offsets and non-final chunk lengths must
+be multiples of 64 KiB. A final chunk may be shorter. The response is
+`200 {"uploadId": "<upload UUID>", "receivedBytes": 1048576}`. The offset is
+advanced only after durable storage. Replaying an already stored byte range
+with the same bytes is safe; use the returned offset, which may be ahead of
+that replayed chunk. Invalid bounds or chunk checksums return `400`.
+
+### GET /api/hooks/session-end/uploads/:id
+
+Returns `200 {"uploadId": "<upload UUID>", "chunkBytes": 1048576,
+"receivedBytes": 2097152}`. Requires `remember` permission and the upload's
+original principal and credential. Read this offset after a connection loss or
+client restart; never assume that a lost acknowledgement means a lost write.
+Missing, expired, or other-principal uploads return the same `404` response.
+
+Once every byte is uploaded, call `POST /api/hooks/session-end` with the same
+harness, session, and agent, plus `transcriptUpload: {"uploadId": "<upload UUID>"}`.
+The daemon verifies the whole-file digest and uses normal session-end speaker,
+compartment, and transcript-admission policy. Capture admission, consumption,
+and the original replay receipt commit in one transaction. Repeating session-end
+with that upload returns the original result, including after daemon restart
+and when the repeats arrive concurrently: a delivery that loses the race reads
+the winner's result (the same refusal, such as `409 transcript_base_mismatch`),
+or answers a retryable `503` if no result is recorded yet.
+`queued: true` acknowledges capture admission, not completed processing; poll
+the capture receipt when completion matters.
+
+A full snapshot of a session with finalized evidence is compared with that
+evidence before admission. A rewrite returns non-retryable
+`409 transcript_rewrite_on_closed_session`. A comparison that cannot start or
+stops returns retryable `503` with `transcript_capture_queue_full` or
+`transcript_capture_queue_deadline`. Only after three admitted comparisons of
+the same upload stall or see the stored transcript change does a delivery end
+with non-retryable `409 transcript_comparison_unavailable`; a busy or restarting
+daemon never makes a refusal terminal. A JSON
+record longer than 32 Mi characters returns non-retryable
+`413 transcript_record_too_large`. Terminal refusals discard the upload, release
+its reservation, and replay the same response. See
+[Organizations](/organization/) for limits.
+
+An upload that has not been delivered expires two minutes after its last
+declaration or chunk; a delivered but unconsumed upload expires after 24 hours.
+Both are purged with their chunks. Consumption releases the reservation down to the staged bytes.
+When capture completes, its job-completion transaction deletes the chunks and
+staging row and releases the remaining reservation. A small authority-bound
+receipt preserves replay for seven days after consumption, then expires in the
+upload sweep. Terminal capture failures release staging the same way; replay
+returns `queued: false` and `captureFailed: true`. Normal session-transcript
+deletion also purges its receipts. The client outbox keeps its upload ID and
+last acknowledged offset across process exits. Replay asks the server for its
+current offset and resumes there. A stored ID returning `404` or `410` is
+cleared before re-hashing and redeclaring the same original file. A `422` checksum
+rejection gets one recovery attempt; a second rejection remains pending.
+Keep the original client file until handoff
+is acknowledged; if it changes during an interrupted transfer, delivery fails
+and the outbox retains the original reference rather than sending replacement
+bytes as the original evidence.
+
+Hook staging reserves the declared size plus 4 KiB per 64 KiB storage chunk.
+A principal can hold at most eight open uploads and four concurrent PATCHes, and
+its undelivered uploads together can reserve at most one 256 MiB snapshot plus
+chunk overhead.
+The global PATCH limit remains sixteen; a full pool returns `503 busy`.
+
+### DELETE /api/hooks/session-end/uploads/:id
+
+Abort an unconsumed upload. The same principal, credential, agent, harness, and
+session binding required for upload reads applies. The transaction removes
+staged bytes and releases the reservation. Success returns `{"aborted": true}`;
+missing and other-principal IDs return identical `404` responses. A consumed
+upload belongs to its capture job and cannot be aborted.
+
+Upload gaps, overlaps, and replays with different bytes return `409` with
+`reason: "upload_offset_conflict"` and the durable `receivedBytes`. Finalizing
+before all declared bytes arrive returns `409 upload_incomplete`. A whole-file
+checksum mismatch returns `422 upload_checksum_mismatch`, records failure,
+and releases staging; declaring the same content again creates a fresh ID.
+Unexpected upload-service failures return `503 upload_unavailable` rather than
+being exposed as caller-error `500` responses.
 
 ### POST /api/hooks/remember
 
@@ -382,6 +580,11 @@ Explicit memory save from within a session. Requires `remember` permission.
 ### POST /api/hooks/recall
 
 Explicit memory query from within a session. Requires `recall` permission.
+
+While keyword admission shards are being repaired, this endpoint returns HTTP
+`503` with `reason: "fts_shard_repair_pending"`, `retryable: true`, an empty
+`results` array, and `Retry-After: 1`. Retry after the repair finishes; no stale
+keyword results are returned.
 
 **Request body**
 
@@ -1177,7 +1380,8 @@ Policy lookup failures fail closed to the caller's own sessions.
 
 Bounded drilldown into one active session. URL-encode the session key.
 
-**Query parameters:** `target_agent_id` (owner; `404` on mismatch), `agent_id`
+**Query parameters:** `target_agent_id` (owner; `404` on mismatch; required for
+another agent's session when auth scope is enforced), `agent_id`
 and `caller_session_key` (the caller, resolved against the authenticated
 scope), `max_messages` (1 to 5, default 3), and `scope=all` (local mode or an
 admin token only).
@@ -1219,11 +1423,10 @@ plain-text tail starts inside a block longer than 32 KiB and no delimiters occur
 in the returned tail, its prior hidden state cannot be reconstructed; this
 best-effort preview is not a complete hidden-content filtering guarantee.
 The query still reads the stored value server-side (the 32 KiB bound applies to
-returned content, not database I/O). Presence keys are global per session key:
-when another agent registers a key, the old owner's presence and context are
-discarded, a removal event is emitted for the old audience, and a fresh presence
-is created. The lookup is the exact `(sessionKey, owner)` tuple;
-`target_agent_id` never falls back to another agent's session.
+returned content, not database I/O). Presence is keyed by agent and session
+key, so two agents using the same key never evict each other. The lookup is the
+exact `(sessionKey, owner)` tuple; `target_agent_id` never falls back to another
+agent's session.
 
 Hermes retains explicit task/resource metadata for same-id refreshes and verified
 compression continuations (`reason=compression`, parent equal to the active key,
@@ -1232,8 +1435,10 @@ clears it; a parent id alone is not evidence of continuity.
 
 **Access.** The caller can inspect sessions of its own agent. Otherwise its
 read policy applies: `shared` may inspect any agent, `group` only agents in the
-same policy group, `isolated` only itself, and denial returns `403`. A missing
-session, or a `target_agent_id` that does not own the key, returns `404`. A
+same policy group, `isolated` only itself. A denied session, a missing
+session, or a `target_agent_id` that does not own the key returns the same
+`404`. When auth scope is enforced (organization mode or a scoped token), a key
+without `target_agent_id` names only the caller's own agent's sessions. A
 scoped token cannot name another agent as the caller. `scope=all` bypasses the
 read policy and is limited to local mode or an admin token.
 

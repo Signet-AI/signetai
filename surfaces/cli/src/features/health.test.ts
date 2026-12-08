@@ -1,3 +1,4 @@
+import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -1038,6 +1039,33 @@ describe("showStatus readiness labeling", () => {
 			expect(output).toContain("Daemon running");
 			expect(output).not.toContain("(live)");
 			expect(output).not.toContain("Readiness degraded");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("flags quarantined transcript captures and names the operator retry", async () => {
+		const root = mkdtempSync(join(tmpdir(), "health-status-quarantine-"));
+		try {
+			const base = runningDaemonDeps(root, {
+				status: "healthy",
+				detail: "/health responded",
+				url: "http://127.0.0.1:3850",
+				listenerPresent: true,
+				processPid: 42,
+				stalePid: null,
+			});
+			const daemon = await base.getDaemonStatus();
+			const output = await captureStatus({
+				...base,
+				getDaemonStatus: async () => ({
+					...daemon,
+					transcripts: { pending: 0, failed: 0, dead: 0, quarantined: 1 },
+				}),
+			});
+			expect(output).toContain("Transcript capture needs attention");
+			expect(output).toContain("(1 quarantined)");
+			expect(output).toContain("signet repair queue requeue --tables capture --apply");
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

@@ -4,12 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, getVectorRuntimeStatus, initDbAccessor } from "../../../db/owner/accessor";
 import { type EmbeddingConfig, loadMemoryConfig } from "../../../config/memory-config";
-import { hybridRecall } from "../../../recall/search/memory-search";
+import { hybridRecall as scopedHybridRecall } from "../../../recall/search/memory-search";
 import {
 	awaitEmbeddingProviderAvailable,
 	resetEmbeddingCircuitBreakers,
 } from "../../../inference/embeddings/circuit-breaker";
 import { logger } from "../../../runtime/logging/logger";
+import { getDbOwnerForAccessor } from "../../../db/owner/runtime";
+import { repairVectorAdmissionThroughOwner } from "../../../embeddings/vectors/projection";
 import {
 	buildObsidianSourceChunks,
 	indexObsidianSourceEmbeddings,
@@ -17,6 +19,16 @@ import {
 	purgeObsidianSourceFileEmbeddings,
 	type SourceEmbeddingFetch,
 } from "./embeddings";
+import { type LocalScopeHint, withLocalReadScope } from "../../../recall/scope/test-support/local-read-scope";
+import type { RecallParams } from "../../../recall/search/memory-search";
+
+type ScopedHybridRecallRest = Parameters<typeof scopedHybridRecall> extends [unknown, ...infer Rest] ? Rest : never;
+function hybridRecall(
+	params: Omit<RecallParams, "readScope"> & LocalScopeHint,
+	...rest: ScopedHybridRecallRest
+): ReturnType<typeof scopedHybridRecall> {
+	return scopedHybridRecall(withLocalReadScope(params), ...rest);
+}
 
 const embeddingConfig: EmbeddingConfig = {
 	provider: "native",
@@ -35,7 +47,7 @@ describe("Obsidian source embeddings", () => {
 	let prevSignetPath: string | undefined;
 	let prevAgentId: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-obsidian-embeddings-"));
 		vault = join(dir, "vault");
 		mkdirSync(join(dir, "memory"), { recursive: true });
@@ -45,6 +57,7 @@ describe("Obsidian source embeddings", () => {
 		process.env.SIGNET_PATH = dir;
 		process.env.SIGNET_AGENT_ID = "obsidian-embedding-agent";
 		initDbAccessor(join(dir, "memory", "memories.db"));
+		await repairVectorAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()));
 	});
 
 	afterEach(async () => {

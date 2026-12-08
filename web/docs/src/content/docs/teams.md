@@ -34,9 +34,9 @@ auth:
   mode: team
 ```
 
-`network.mode: tailscale` binds the daemon to `0.0.0.0`, so it listens on every interface, not only the tailnet. [Remote connectors](/remote-connectors/#1-prepare-the-signet-daemon-machine) covers binding and firewall checks.
+`network.mode: tailscale` makes the daemon listen on its tailnet addresses as well as on localhost; outside `team` mode it stays on loopback. See [Network binding](/daemon/#network-binding) for other ways to bind it.
 
-Use `team`, not `hybrid`. In `hybrid` mode, a request that comes through a reverse proxy, tunnel, or port forward that connects to the daemon over loopback looks local and needs no credential. See [Modes](/auth/#modes).
+Use `team`, not `hybrid`. In `hybrid` mode, a request that reaches the daemon over loopback through a tunnel, a port forward, or a proxy that sends no forwarding headers looks local and needs no credential. See [Modes](/auth/#modes).
 
 On a fresh Docker volume, the Docker deployment creates an `agent.yaml` with `auth.mode: team`. If you reuse an existing workspace, check its `auth.mode` and set it to `team` before you expose the service. Get the first admin credential from [First admin credential](/self-hosting/#first-admin-credential), then continue at step 3.
 
@@ -128,7 +128,7 @@ signet dashboard
 
 **Harness.** To connect Claude Code, Codex, OpenCode, or another harness, follow [Remote connectors](/remote-connectors/).
 
-**The daemon machine itself.** In `team` mode, the CLI and harnesses on the daemon machine also need a key. Create one for them, set `SIGNET_API_KEY` in their environment, and reinstall their connectors as described in [Remote connectors](/remote-connectors/#3-install-the-connector).
+**The daemon machine itself.** In `team` mode, the CLI and harnesses on the daemon machine also need a credential. Sign in and connect each harness as described in [Sign in and connect](/remote-connectors/#sign-in-and-connect).
 
 ## What non-admin keys see
 

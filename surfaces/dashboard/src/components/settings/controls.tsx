@@ -64,15 +64,18 @@ export function SettingInput({
 	placeholder,
 	onChange,
 	type = "text",
+	label,
 }: {
 	value: string;
 	placeholder?: string;
 	onChange: (value: string) => void;
 	type?: string;
+	label?: string;
 }) {
 	return (
 		<div className="settings-control">
 			<Input
+				aria-label={label}
 				type={type}
 				value={value}
 				placeholder={placeholder}

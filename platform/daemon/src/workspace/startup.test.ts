@@ -15,6 +15,10 @@ import { join } from "node:path";
 import { buildHermeticEnvironment } from "../../../../scripts/run-hermetic-tests";
 import { runMigrations } from "../../../core/src/migrations";
 import { resolveWorkspaceLayout } from "../../../core/src/workspace-layout";
+import { createDbOwnerClient } from "../db/owner/client";
+import { runIncrementalDatabaseIntegrityCheck } from "../db/integrity/incremental";
+import { repairVectorAdmissionThroughOwner } from "../embeddings/vectors/projection";
+import { upgradeWorkspaceLayout } from "./layout-upgrade";
 
 const daemonScript = join(import.meta.dir, "../daemon.ts");
 const tempDirs: string[] = [];
@@ -174,6 +178,7 @@ describe("daemon workspace startup preflight", () => {
 				signal: AbortSignal.timeout(5_000),
 			});
 			expect(firstResponse.status).toBe(401);
+			await until(() => daemon.output().includes("Daemon ready"));
 
 			writeFileSync(configPath, rejected);
 			await until(() => daemon.output().includes("Rejected runtime config change"));
@@ -221,6 +226,21 @@ describe("daemon workspace startup preflight", () => {
 			"",
 		].join("\n");
 		writeFileSync(join(workspace, "agent.yaml"), config);
+		upgradeWorkspaceLayout(workspace);
+		const owner = createDbOwnerClient({ dbPath: resolveWorkspaceLayout(workspace).database });
+		try {
+			await owner.initialize(workspace);
+			await repairVectorAdmissionThroughOwner(owner);
+			let integrity = await runIncrementalDatabaseIntegrityCheck({ owner, tablesPerRun: 64, maxWorkUnits: 64 });
+			for (let batch = 1; batch < 16 && integrity.phase === "running" && integrity.remainingObjects > 64; batch += 1) {
+				integrity = await runIncrementalDatabaseIntegrityCheck({ owner, tablesPerRun: 64, maxWorkUnits: 64 });
+			}
+			expect(integrity.phase).toBe("running");
+			expect(integrity.remainingObjects).toBeGreaterThan(0);
+			expect(integrity.remainingObjects).toBeLessThanOrEqual(64);
+		} finally {
+			await owner.close();
+		}
 		const activeFile = join(root, "vacuum-active");
 		const port = await freePort();
 		const daemon = startDaemon({

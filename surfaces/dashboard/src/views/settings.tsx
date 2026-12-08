@@ -7,21 +7,46 @@ import { SecretsSection } from "@/components/settings/secrets";
 import { AdvancedSection } from "@/components/settings/advanced";
 import { InferenceSection } from "@/components/settings/inference";
 import { NetworkSection } from "@/components/settings/network";
+import {
+	ORGANIZATION_CONVERT_AVAILABLE,
+	OrganizationConvertSlot,
+} from "@/components/settings/organization-convert-slot";
 import { WorkspaceSettingsSection } from "@/components/workspace/workspace-settings-section";
 import type { SettingsSection } from "@/lib/settings-sections";
-import { useCan } from "@/lib/session";
+import {
+	type SettingsNavUser,
+	type SettingsScope,
+	firstOrganizationSection,
+	organizationSettingsNavigation,
+	visibleOrganizationSettings,
+} from "@/lib/settings-navigation";
+import { type Whoami, useCan, useWhoami } from "@/lib/session";
 import { useView } from "@/lib/view-context";
+import { OrganizationSettingsPage } from "@/views/organization-settings";
 import { SearchField } from "@/components/ui/field";
 import {
+	ApiKey,
+	Bot,
+	Building,
+	Department,
 	FolderOpen,
+	Heartbeat,
+	History,
+	Laptop,
 	Link2,
 	Globe,
+	Lock,
+	Mail,
 	Sun,
 	KeyRound,
 	SquareTerminal,
 	Settings,
 	FileText,
 	ShieldCheck,
+	Tag,
+	UserRound,
+	UserSecurity,
+	Users,
 } from "@/components/mingcute-icons";
 import { useEffect, useState } from "react";
 
@@ -80,6 +105,18 @@ const NAV: {
 		keywords: "api keys team access teammates tokens revoke connectors",
 		adminOnly: true,
 	},
+	...(ORGANIZATION_CONVERT_AVAILABLE
+		? [
+				{
+					id: "organization" as const,
+					label: "Organization",
+					icon: Users,
+					group: "Workspace" as const,
+					keywords: "organization team convert share remote devices",
+					adminOnly: true,
+				},
+			]
+		: []),
 	{
 		id: "logs",
 		label: "Logs",
@@ -105,13 +142,42 @@ const NAV: {
 	},
 ];
 
+const ORGANIZATION_ICONS: Partial<Record<SettingsSection, typeof FolderOpen>> = {
+	profile: UserRound,
+	devices: Laptop,
+	"api-keys": ApiKey,
+	"my-agents": Bot,
+	workspace: FolderOpen,
+	inference: Sun,
+	secrets: KeyRound,
+	network: Globe,
+	general: Building,
+	people: Users,
+	teams: Department,
+	"org-agents": Bot,
+	security: Lock,
+	email: Mail,
+	classifications: Tag,
+	access: UserSecurity,
+	audit: History,
+	health: Heartbeat,
+	logs: SquareTerminal,
+	advanced: Settings,
+	licenses: FileText,
+};
+
 export function SettingsView() {
+	const whoami = useWhoami();
+	return whoami ? <OrganizationSettingsView whoami={whoami} /> : <LocalSettingsView />;
+}
+
+function LocalSettingsView() {
 	const { settingsSection: section, openSettings } = useView();
 	const isAdmin = useCan("admin");
 	const current = NAV.find((n) => n.id === section);
 	const [query, setQuery] = useState("");
 	const search = query.trim().toLowerCase();
-	const visible = NAV.filter((item) => `${item.label} ${item.keywords}`.toLowerCase().includes(search));
+	const visible = NAV.filter((item) => `${item.label} ${item.keywords} `.toLowerCase().includes(search));
 	return (
 		<section className="settings-page" aria-label="Settings">
 			<div className="settings-workspace">
@@ -172,12 +238,112 @@ export function SettingsView() {
 									{section === "inference" && <InferenceSection />}
 									{section === "secrets" && <SecretsSection />}
 									{section === "api-keys" && <ApiKeysSection />}
+									{section === "organization" && <OrganizationConvertSlot />}
 									{section === "logs" && <LogsSection />}
 									{section === "advanced" && <AdvancedSection />}
 									{section === "licenses" && <LicensesSection />}
 								</>
 							)}
 						</div>
+					</div>
+				</div>
+			</div>
+		</section>
+	);
+}
+
+function navUser(whoami: Whoami, admin: boolean): SettingsNavUser {
+	return {
+		admin: admin && whoami.user.role === "admin",
+		compliance: whoami.user.compliance,
+	};
+}
+
+function OrganizationSettingsView({ whoami }: { readonly whoami: Whoami }) {
+	const { settingsSection: section, openSettings } = useView();
+	const admin = useCan("admin");
+	const [query, setQuery] = useState("");
+	const [scope, setScope] = useState<SettingsScope | undefined>();
+	const user = navUser(whoami, admin);
+	const allowed = visibleOrganizationSettings(user);
+	const entry = allowed.find((item) => item.id === section);
+	useEffect(() => {
+		if (entry) return;
+		openSettings(section === "connectors" ? "devices" : firstOrganizationSection(user));
+	});
+	const navigation = organizationSettingsNavigation({
+		user,
+		section,
+		search: query,
+		scope: scope && entry?.scope !== scope ? scope : undefined,
+	});
+	const scopeLabel = (value: SettingsScope) => (value === "personal" ? "Personal" : whoami.organization.name);
+	return (
+		<section className="settings-page" aria-label="Settings">
+			<div className="settings-workspace">
+				<nav aria-label="Settings sections" className="settings-section-nav">
+					{navigation.scopes.length > 1 && (
+						<fieldset className="settings-scope" aria-label="Settings scope">
+							{navigation.scopes.map((value) => (
+								<button
+									key={value}
+									type="button"
+									aria-pressed={navigation.scope === value}
+									title={scopeLabel(value)}
+									onClick={() => {
+										setScope(value);
+										if (entry?.scope !== value) openSettings(firstOrganizationSection(user, value));
+									}}
+								>
+									{scopeLabel(value)}
+								</button>
+							))}
+						</fieldset>
+					)}
+					<SearchField
+						className="settings-nav-search"
+						placeholder="Search"
+						aria-label="Search settings"
+						value={query}
+						onChange={(event) => setQuery(event.target.value)}
+					/>
+					<div className="settings-nav-groups">
+						{navigation.groups.map((group) => (
+							<section className="settings-nav-group" key={group.label} aria-label={group.label}>
+								<h3 className="settings-nav-group-label">{group.label}</h3>
+								<div className="settings-group-items">
+									{group.items.map((item) => {
+										const Icon = ORGANIZATION_ICONS[item.id] ?? Settings;
+										return (
+											<button
+												key={item.id}
+												type="button"
+												onClick={() => {
+													setScope(undefined);
+													openSettings(item.id);
+												}}
+												aria-current={section === item.id ? "page" : undefined}
+												className="settings-section-link"
+											>
+												<Icon className="size-[18px] shrink-0" aria-hidden="true" />
+												{item.id === "teams" && !user.admin ? "My teams" : item.label}
+											</button>
+										);
+									})}
+								</div>
+							</section>
+						))}
+						{!navigation.groups.length && (
+							<p className="px-3 text-small text-muted-foreground" role="status">
+								No settings found.
+							</p>
+						)}
+					</div>
+				</nav>
+
+				<div className="flex min-h-0 min-w-0 flex-1 flex-col">
+					<div className="settings-scroll">
+						<div className="settings-content">{entry && <OrganizationSettingsPage key={entry.id} entry={entry} />}</div>
 					</div>
 				</div>
 			</div>

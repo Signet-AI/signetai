@@ -1,10 +1,19 @@
-import { Activity, useEffect, useRef } from "react";
+import { Activity, type ReactNode, useEffect, useRef, useState } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SidebarNav, useSidebarOpen } from "@/components/shell/navigation";
 import { SessionExpiryToast, SignInDialog, SignInScreen } from "@/components/shell/sign-in";
+import {
+	ClaimPage,
+	InvitationPage,
+	DeviceApprovalPage,
+	DashboardHandoffPage,
+	authEntryKind,
+	ResetPasswordPage,
+} from "@/components/shell/auth-entry";
+import { useAgentContext } from "@/lib/agent-context";
 import { Topbar } from "@/components/shell/topbar";
-import { useSession } from "@/lib/session";
+import { useSession, useWhoami, useDashboardHandoff } from "@/lib/session";
 import { type ViewId, useView } from "@/lib/view-context";
 import { SettingsView, useSettingsHotkey } from "@/views/settings";
 import { HomeView } from "@/views/home";
@@ -14,17 +23,45 @@ import { BoardView } from "@/views/board";
 import { GraphView } from "@/views/graph";
 
 import { TelemetryConsentDialog } from "@/components/telemetry-consent";
+import { OperatorOnboardingGate, OperatorSetup } from "@/components/onboarding/operator";
 import { OnboardingPage } from "@/components/onboarding/page";
+import { OnboardingEntry } from "@/components/onboarding/entry";
+import { MemberSetup, OrganizationOnboardingGate } from "@/components/onboarding/member";
+import { useCurrentOrganizationSetupChecklist } from "@/components/onboarding/first-run-home";
+import { provideSetupChecklist } from "@/lib/setup-checklist";
+
+provideSetupChecklist(useCurrentOrganizationSetupChecklist);
 
 export function App() {
 	const session = useSession();
+	const handoff = useDashboardHandoff();
+	const whoami = useWhoami();
+	const entry = authEntryKind(location.pathname, "mode" in session ? session.mode : whoami ? "team" : "");
 	return (
 		<TooltipProvider delayDuration={200}>
-			{session.kind === "checking" ? null : session.kind === "signed-out" && !session.expired ? (
+			{handoff ? (
+				<DashboardHandoffPage handoff={handoff} />
+			) : session.kind === "checking" ? null : entry === "claim" ? (
+				<ClaimPage />
+			) : entry === "invite" ? (
+				<InvitationPage providers={session.kind === "signed-out" ? session.providers : []} />
+			) : entry === "reset" ? (
+				<ResetPasswordPage />
+			) : session.kind === "signed-out" && !session.expired ? (
 				<SignInScreen session={session} />
 			) : (
 				<>
-					<Shell />
+					{entry === "device" ? (
+						<DeviceApprovalPage />
+					) : (
+						<OperatorOnboardingGate whoami={whoami}>
+							{(operatorStep) => (
+								<OrganizationOnboardingGate whoami={whoami}>
+									{(memberStep) => <Shell key={whoami?.user.id} takeover={operatorStep ?? memberStep} />}
+								</OrganizationOnboardingGate>
+							)}
+						</OperatorOnboardingGate>
+					)}
 					{session.kind === "signed-out" && <SignInDialog session={session} />}
 					<SessionExpiryToast session={session} />
 				</>
@@ -34,16 +71,22 @@ export function App() {
 	);
 }
 
-function Shell() {
+function Shell({ takeover }: { readonly takeover: ReactNode | null }) {
+	const whoami = useWhoami();
 	useSettingsHotkey();
+	useAgentContext();
 	const { view, setView, setSetupComplete } = useView();
 	const contentRef = useRef<HTMLDivElement>(null);
+	const [personalSetup, setPersonalSetup] = useState(() => location.hash !== "#setup");
 	const [sidebarOpen, toggleSidebar] = useSidebarOpen();
 	useEffect(() => {
 		contentRef.current?.scrollTo({ top: 0 });
 	}, [view]);
 	return (
-		<div className="flex h-full min-h-0 flex-col bg-background text-foreground">
+		<div
+			key={personalSetup ? "personal" : "entry"}
+			className="flex h-full min-h-0 flex-col bg-background text-foreground"
+		>
 			<main
 				data-view={view}
 				data-sidebar={sidebarOpen ? "open" : "closed"}
@@ -54,10 +97,35 @@ function Shell() {
 					<SidebarNav open={sidebarOpen} />
 					<div
 						ref={contentRef}
-						className={`sig-content flex min-h-0 min-w-0 flex-1 flex-col ${view === "home" || view === "dreaming" || view === "board" || view === "settings" || view === "setup" ? "overflow-hidden" : "overflow-auto p-6"}`}
+						className={`sig-content flex min-h-0 min-w-0 flex-1 flex-col ${takeover || view === "home" || view === "dreaming" || view === "board" || view === "settings" || view === "setup" ? "overflow-hidden" : "overflow-auto p-6"}`}
 					>
-						{view === "setup" ? (
-							<OnboardingPage onClose={() => setView("home")} onCompleteChange={setSetupComplete} />
+						{takeover ? (
+							takeover
+						) : view === "setup" ? (
+							whoami?.user.role === "admin" ? (
+								<OperatorSetup
+									organizationName={whoami.organization.name}
+									onComplete={() => {
+										setSetupComplete(true);
+										setView("home");
+									}}
+								/>
+							) : whoami ? (
+								<MemberSetup
+									whoami={whoami}
+									onComplete={() => {
+										setSetupComplete(true);
+										setView("home");
+									}}
+								/>
+							) : personalSetup ? (
+								<OnboardingPage onClose={() => setView("home")} onCompleteChange={setSetupComplete} />
+							) : (
+								<OnboardingEntry
+									onPersonal={() => setPersonalSetup(true)}
+									personal={<OnboardingPage onClose={() => setView("home")} onCompleteChange={setSetupComplete} />}
+								/>
+							)
 						) : (
 							<>
 								<Activity mode={view === "home" ? "visible" : "hidden"}>
@@ -69,7 +137,7 @@ function Shell() {
 					</div>
 				</div>
 			</main>
-			{view !== "setup" && <TelemetryConsentDialog />}
+			{view !== "setup" && !takeover && <TelemetryConsentDialog />}
 		</div>
 	);
 }

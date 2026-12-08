@@ -13,7 +13,10 @@ beforeAll(() => {
 	domWindow = new Window({ url: "http://localhost/" });
 	restoreDomGlobals = installDashboardDomGlobals(domWindow);
 	Object.defineProperty(domWindow, "signetDesktop", { configurable: true, value: undefined });
-	globalThis.fetch = (async () => new Response("not found", { status: 404 })) as typeof fetch;
+	globalThis.fetch = (async (input: RequestInfo | URL) =>
+		String(input).endsWith("/api/auth/whoami")
+			? Response.json({ mode: "local", effectiveAccess: true })
+			: new Response("not found", { status: 404 })) as typeof fetch;
 });
 
 afterAll(() => {

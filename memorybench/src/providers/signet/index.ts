@@ -353,6 +353,11 @@ async function parseJson<T>(response: Response): Promise<T> {
     throw new Error(`Invalid JSON response (${response.status}): ${text.slice(0, 500)}`)
   }
 }
+interface RetryTiming {
+  now(): number
+  sleep(ms: number): Promise<void>
+}
+
 export class SignetProvider implements Provider {
   name = "signet"
   prompts = SIGNET_PROMPTS
@@ -371,7 +376,13 @@ export class SignetProvider implements Provider {
   private profile: SignetBenchmarkProfile
   private readonly dreamingAgentIds = new Set<string>()
 
-  constructor(profile: SignetBenchmarkProfile = "structured") {
+  constructor(
+    profile: SignetBenchmarkProfile = "structured",
+    private readonly retryTiming: RetryTiming = {
+      now: () => performance.now(),
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    }
+  ) {
     this.profile = profile
     if (profile === "dreaming") {
       this.name = "signet-dreaming"
@@ -938,29 +949,36 @@ export class SignetProvider implements Provider {
   }
 
   protected async request<T>(path: string, init: RequestInit): Promise<T> {
-    const pressureDeadline = Date.now() + this.pressureRetryMs
+    const pressureDeadline = this.retryTiming.now() + this.pressureRetryMs
     let droppedConnections = 0
     let pressureRetries = 0
+    let finalAttempt = false
+    let previousError: unknown
     for (;;) {
+      if (previousError !== undefined && this.retryTiming.now() > pressureDeadline) throw previousError
       try {
         return await this.requestOnce<T>(
           path,
           droppedConnections > 0 ? { ...init, keepalive: false } : init
         )
       } catch (error) {
+        if (finalAttempt) throw error
+        previousError = error
         if (isDroppedConnection(error)) {
           droppedConnections++
           if (droppedConnections <= MAX_DROPPED_CONNECTION_RETRIES) {
-            await new Promise((resolve) =>
-              setTimeout(resolve, Math.min(250 * droppedConnections, 2_000))
-            )
+            const remainingMs = pressureDeadline - this.retryTiming.now()
+            if (remainingMs <= 0) throw error
+            const delayMs = Math.min(250 * droppedConnections, 2_000, remainingMs)
+            finalAttempt = delayMs >= remainingMs
+            await this.retryTiming.sleep(delayMs)
             continue
           }
           throw new Error(
             `${init.method ?? "GET"} ${path}: connection dropped ${droppedConnections} times: ${(error as Error).message}`
           )
         }
-        const remainingMs = pressureDeadline - Date.now()
+        const remainingMs = pressureDeadline - this.retryTiming.now()
         if (!(error instanceof RetryableSignetError) || remainingMs <= 0) throw error
         pressureRetries++
         const delayMs = Math.min(
@@ -968,7 +986,8 @@ export class SignetProvider implements Provider {
           MAX_PRESSURE_WAIT_MS,
           remainingMs
         )
-        await new Promise((resolve) => setTimeout(resolve, delayMs))
+        finalAttempt = delayMs >= remainingMs
+        await this.retryTiming.sleep(delayMs)
       }
     }
   }
@@ -1035,8 +1054,8 @@ export class SignetSupermemoryParityProvider extends SignetProvider {
   }
 }
 export class SignetDreamingProvider extends SignetProvider {
-  constructor() {
-    super("dreaming")
+  constructor(timing?: RetryTiming) {
+    super("dreaming", timing)
   }
 }
 
