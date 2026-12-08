@@ -291,4 +291,55 @@ describe("registerRouteCommands", () => {
 			process.exitCode = previousExitCode ?? 0;
 		}
 	});
+
+	test("route doctor exits 1 for a broken route target in both text and --json output", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-route-command-"));
+		tempDirs.push(dir);
+		const previousExitCode = process.exitCode;
+		const program = () => {
+			const p = new Command();
+			registerRouteCommands(p, {
+				AGENTS_DIR: dir,
+				fetchFromDaemon: async () => ({
+					enabled: true,
+					source: "explicit",
+					defaultAgentId: "default",
+					policies: [],
+					taskClasses: [],
+					targetRefs: ["broken/default"],
+					workloadBindings: {},
+					accounts: {},
+					targets: {},
+					agents: ["default"],
+					runtimeSnapshot: {
+						targets: {
+							"broken/default": {
+								available: false,
+								health: "unavailable",
+								accountState: "ready",
+								unavailableReason: "executor missing",
+							},
+						},
+					},
+				}),
+				secretApiCall: async () => ({ ok: false, data: null }),
+			});
+			return p;
+		};
+
+		try {
+			for (const args of [["doctor"], ["doctor", "--json"]]) {
+				const lines: string[] = [];
+				console.log = (line?: unknown) => {
+					lines.push(String(line ?? ""));
+				};
+				process.exitCode = 0;
+				await program().parseAsync(["node", "test", "route", ...args]);
+				expect(lines.join("\n")).toContain("broken/default: executor missing");
+				expect(process.exitCode).toBe(1);
+			}
+		} finally {
+			process.exitCode = previousExitCode ?? 0;
+		}
+	});
 });
