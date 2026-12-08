@@ -3,228 +3,436 @@ title: "Inference and routing"
 description: "Configure inference accounts, targets, policies, workloads, and agent routes."
 ---
 
-## Inference
+Signet sends every text-generation model call through one router, configured under the top-level
+`inference` key in `agent.yaml`. Embeddings do not use the router; they follow the `embedding`
+settings. The config has four layers:
 
-Signet's shared inference control plane is configured under the top-level
-`inference` key in `agent.yaml`.
+- **Accounts** hold credentials: an API key name or an OAuth subscription.
+- **Targets** say how to run a model: a provider API, a local server, or a harness through ACPX. Each
+  target lists one or more named **models**. A route ref is `target/model`, for example
+  `local/qwen`.
+- **Policies** and **task classes** list route refs and set their order.
+- **Workloads** bind Signet's own jobs (chat, Dreaming, recall aggregation) to a policy or a route
+  ref. **Agents** add per-agent rosters and pins.
 
-Background workloads resolve only through this control plane. Configure the
-`memoryExtraction` workload binding explicitly (the Dashboard writes it with
-the selected model). The internal `session_synthesis` operation inherits the
-same route. Signet no longer
-compiles `memory.pipelineV2.extraction` or `memory.pipelineV2.synthesis` into
-an implicit provider, and a missing or invalid binding is reported as a
-routing error rather than silently falling back to `llama-cpp`.
+The daemon watches `agent.yaml` and reloads the routing config when the file changes. No restart is
+needed.
 
-Use the same `inference` control plane to choose models across harnesses,
-accounts, APIs, and local runtimes per turn or per subtask.
+## Minimal example
 
-Example:
+One local model is enough. With targets, no policies, and no `defaultPolicy`, the router creates a `default` policy over
+all route refs, so every workload has a route. Streaming requests, such as `/api/inference/stream`,
+only use models that declare `streaming: true`.
 
 ```yaml
 inference:
-  enabled: true
-  defaultPolicy: auto
-
-  accounts:
-    claude-dot:
-      kind: subscription_session
-      providerFamily: anthropic
-      label: Dot Claude Connected
-      sessionRef: CLAUDE_DOT_SESSION
-    openrouter-main:
-      kind: api
-      providerFamily: openrouter
-      credentialRef: OPENROUTER_API_KEY
-    codex-subscription:
-      kind: subscription_session
-      providerFamily: openai-codex
-
   targets:
-    opus:
-      executor: acpx
-      agent: claude
-      models:
-        opus46:
-          model: opus-4.6
-          reasoning: high
-          toolUse: true
-          streaming: true
-    sonnet:
-      executor: openrouter
-      account: openrouter-main
-      privacy: remote_ok
-      endpoint: https://openrouter.ai/api/v1
-      models:
-        default:
-          model: anthropic/claude-sonnet-4-6
-          reasoning: medium
-          toolUse: true
-          streaming: true
-          costTier: medium
     local:
       executor: ollama
       endpoint: http://127.0.0.1:11434
-      privacy: local_only
       models:
-        gemma4:
-          model: gemma4
-          reasoning: medium
+        qwen:
+          model: qwen3:4b
           streaming: true
-          costTier: low
-    codex-direct:
-      executor: openai-codex
-      account: codex-subscription
+```
+
+A setup that uses an API model for chat and keeps background work on the local model:
+
+```yaml
+inference:
+  defaultPolicy: main
+
+  accounts:
+    anthropic-api:
+      kind: api
+      providerFamily: anthropic
+      credentialRef: ANTHROPIC_API_KEY
+
+  targets:
+    sonnet:
+      executor: anthropic
+      account: anthropic-api
       models:
         default:
-          model: gpt-5.4
-          reasoning: high
+          model: claude-sonnet-5-5
+          reasoning: medium
+          toolUse: true
+          streaming: true
+    local:
+      executor: ollama
+      endpoint: http://127.0.0.1:11434
+      models:
+        qwen:
+          model: qwen3:4b
 
   policies:
-    auto:
+    main:
       mode: automatic
       defaultTargets:
-        - opus/opus46
         - sonnet/default
-        - local/gemma4
-
-  taskClasses:
-    casual_chat:
-      reasoning: medium
-      preferredTargets:
-        - sonnet/default
-    hard_coding:
-      reasoning: high
-      toolsRequired: true
-      preferredTargets:
-        - opus/opus46
-    hipaa_sensitive:
-      privacy: local_only
-      preferredTargets:
-        - local/gemma4
+        - local/qwen
 
   workloads:
     interactive:
-      policy: auto
-      taskClass: casual_chat
+      target: sonnet/default
     memoryExtraction:
-      policy: auto
-      taskClass: casual_chat
-
-  agents:
-    rose:
-      defaultPolicy: auto
-      roster:
-        - opus/opus46
-        - sonnet/default
-        - local/gemma4
-      pinnedTargets:
-        hard_coding: opus/opus46
+      target: local/qwen
+    default:
+      target: local/qwen
 ```
+
+Check the result with `signet route doctor` and `signet route explain "hello"`. See
+[Inspect routes](#inspect-routes).
+
+## How a route is chosen
+
+For each request the router:
+
+1. Finds the workload binding for the operation (see [inference.workloads](#inferenceworkloads)).
+2. Picks the policy: the request's explicit policy, then the workload's `policy`, then the agent's
+   `defaultPolicy`, then `inference.defaultPolicy`, then the first policy in the file.
+3. Picks the task class: the request's task class, then the workload's `taskClass` (each only if it
+   is defined under `taskClasses`), then the first task class whose `keywords` match the prompt, then
+   `hard_coding` for code-like prompts, `local_sensitive` for `local_only` requests, and finally
+   `memory_extraction`, `session_synthesis`, or `interactive` by operation.
+4. Builds the candidate list in this order: explicit request targets, the agent's pin for the task
+   class (or its `default` pin), the agent's `preferredTargets` for the task class, then either the
+   workload's `target` or the task class `preferredTargets` + policy `taskTargets` + policy
+   `defaultTargets`. When the workload has no `target`, the rest of the roster follows. Then come
+   the policy's `fallbackTargets` that are not already in the list. A ref that appears more than
+   once keeps its earliest position.
+5. Blocks candidates that fail a hard gate: privacy, `local_only` on a target whose kind is not
+   `local`, tool use, streaming, multimodal input, context window, cost ceiling, latency (an estimate
+   above twice the budget), an unavailable executor, or a missing, expired, or rate-limited account.
+6. Selects a candidate. `strict` takes the first candidate in order that passes the gates.
+   `automatic` and `hybrid` take the highest score; the score favors earlier preference order, a
+   reasoning depth that fits the task, local executors, healthy runtime state, and fits within
+   latency and cost limits. `hybrid` currently behaves the same as `automatic`.
+
+If the selected route fails when it runs, the router tries the remaining candidates in order.
+Cancellation stops the retries, and so do Pi provider and Pi agent-session deadlines. An ACPX
+timeout moves on to the next candidate. A streaming request that has already opened its stream
+returns the error instead of switching routes.
+
+## Reference
+
+Most keys also accept a snake_case spelling, for example `default_policy`, `task_classes`,
+`credential_ref`, and `allowed_tools`.
+
+### inference
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `true` when at least one valid target exists, otherwise `false` | Turns routing on or off. With routing off, every routed call fails. |
+| `defaultPolicy` | First policy in `policies` | Policy used when nothing more specific applies. If it names a policy that does not exist while other policies are defined, the whole routing config is invalid. |
+| `accounts` | none | [Accounts](#inferenceaccounts). |
+| `targets` | none | [Targets](#inferencetargets). |
+| `policies` | synthesized `default` | [Policies](#inferencepolicies). |
+| `taskClasses` | none | [Task classes](#inferencetaskclasses). |
+| `workloads` | none | [Workload bindings](#inferenceworkloads). |
+| `agents` | none | [Per-agent routing](#inferenceagents). |
+
+When `targets` has entries and neither `policies` nor `defaultPolicy` is set, the router
+synthesizes a `default` policy with `mode: automatic` and every route ref in both `defaultTargets`
+and `fallbackTargets`. `signet route list` shows it like any other policy, and `signet route doctor`
+warns that routing relies on it.
+
+A config error makes every routed call return `invalid-config` until it is fixed. Errors are a
+`defaultPolicy` that names a missing policy and an invalid `openrouter` block. Missing references
+elsewhere (a workload, policy, agent, or task class that names a route ref, policy, account, or task
+class that does not exist) are logged as warnings.
+
+A target that does not parse (for example `executor: acpx` without `agent`, or no model with a
+`model` value) is dropped without a warning; it does not appear in `signet route list`
+([#2377](https://github.com/Signet-AI/signetai/issues/2377)).
 
 ### inference.accounts
 
-Named account or credential identities used by targets.
+Named credentials that targets reference with `account`.
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `kind` | string | `subscription_session` or `api` |
-| `providerFamily` | string | pi-ai provider id, for example `anthropic`, `openai-codex`, `github-copilot`, or `openrouter` |
-| `label` | string | Human-readable account label |
-| `credentialRef` | string | Secret name or env var name for API-backed targets |
-| `sessionRef` | string | Session identifier for subscription-backed targets |
-| `usageTier` | string | Optional account tier label |
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `kind` | yes | `api` or `subscription_session`. |
+| `providerFamily` | yes | pi-ai provider id, for example `anthropic`, `openrouter`, `openai-codex`, or `github-copilot`. |
+| `credentialRef` | no | Name of the API key. Signet reads the environment variable with this name first, then the encrypted secret with this name. With `kind: subscription_session` and an OAuth `providerFamily`, a signed-in OAuth credential is used first, and `credentialRef` applies only when none is available. |
+| `label` | no | Display name. |
+| `sessionRef` | no | Parsed; not used by routing. |
+| `usageTier` | no | Parsed; not used by routing. |
 
-For an OAuth subscription, set `kind: subscription_session`, use the pi-ai
-OAuth provider id as `providerFamily`, and omit `credentialRef`. Connect the
-account through `/api/inference/oauth/login/:id`. Signet stores the resulting
-OAuth credential in its encrypted secret store and asks pi-ai to refresh it at
-request time. For a conventional API-key account, use `kind: api` and set
-`credentialRef`; environment variables continue to take precedence over the
-encrypted secret with the same name.
+An account without `kind` or `providerFamily` is ignored.
+
+For an OAuth subscription, set `kind: subscription_session`, use the OAuth provider id as
+`providerFamily`, and omit `credentialRef`. List the OAuth providers with
+`GET /api/inference/oauth/providers` and connect one with `POST /api/inference/oauth/login/:id`.
+Signet stores the OAuth credential in its encrypted secret store and refreshes it through pi-ai at
+request time. An account whose `providerFamily` is an OAuth provider also uses OAuth when it has no
+`credentialRef`, whatever its `kind`.
+
+`anthropic`, `openrouter`, remote `openai-compatible`, and OAuth-backed targets need a credential.
+Without one the target is blocked with `missing credential`.
 
 ### inference.targets
 
-Executable route targets. A target can be a local runtime, API backend,
-subscription-backed CLI session, or gateway.
+| Field | Required | Default | Meaning |
+|-------|----------|---------|---------|
+| `executor` | yes | | How the target runs. See [Executors](#executors). Lowercase letters, digits, `.`, `_`, `-`. |
+| `models` | yes | | Map of model id to [model entry](#model-entries). At least one entry must have `model`. |
+| `account` | no | | Account id from `inference.accounts`. |
+| `endpoint` | no | provider default | Base URL. `baseUrl` is accepted too. |
+| `kind` | no | inferred | `local`, `gateway`, `api`, or `subscription_session`. Inferred as `local` for `ollama` and `llama-cpp`, `gateway` for `openai-compatible`, `subscription_session` for `acpx`, and `api` otherwise. |
+| `privacy` | no | inferred | `remote_ok`, `restricted_remote`, or `local_only`. Inferred as `local_only` for `ollama`, `llama-cpp`, and `openai-compatible` on a loopback or empty endpoint; `restricted_remote` for `acpx`; `remote_ok` otherwise. |
+| `thinking` | no | | Local chat-template thinking control. See [Local thinking](#local-thinking). |
+| `openrouter` | no | | OpenRouter options. See [OpenRouter](#openrouter). |
+| ACPX fields | for `acpx` | | See [ACPX targets](#acpx-targets). |
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `executor` | string | `acpx`, a local compatibility executor, or a provider id returned by `/api/inference/catalog` |
-| `kind` | string | Optional explicit target kind. Inferred when omitted |
-| `account` | string | Account id from `inference.accounts` |
-| `endpoint` | string | Optional base URL override |
-| `command` | object | Settings for the retired `command` executor, which the daemon rejects. Use `executor: acpx` for harness execution |
-| `agent` | string | For `executor: acpx`, the ACPX adapter command to run, for example `codex`, `claude` for Claude Code, `opencode`, or `kimi` for Kimi CLI. Signet normalizes legacy `claude-code` values to ACPX's `claude` command. |
-| `acpxVersion` / `version` | string | Optional ACPX package version. Defaults to Signet's pinned ACPX version |
-| `bin` | string | For ACPX, the launcher to run. Defaults to `npx`, which fetches the pinned ACPX package. Set it to an installed `acpx` binary to skip the fetch |
-| `mode` | string | Optional ACPX execution mode. Defaults to one-shot exec |
-| `cwd` | string | Optional working directory for harness execution |
-| `session` | string | Optional ACPX session identifier when a persistent session is desired |
-| `permissions` | string | Optional ACPX permission policy passed through to the harness |
-| `hooks` | string | Set to `disabled` for sterile/background execution (`SIGNET_NO_HOOKS=1` and `SIGNET_ENABLED=false`) |
-| `terminal` | boolean | For ACPX, set `false` to pass `--no-terminal` |
-| `allowedTools` | array | Optional ACPX allowed-tool list |
-| `format` / `outputFormat` | string | ACPX output format. `quiet` is the default; `json` parses ACPX JSON events and extracts the final response |
-| `captureEvents` | boolean | When true, defaults ACPX to JSON output and enables the provider event-capture path |
-| `maxCapturedEvents` | number | Maximum number of JSON events delivered to the provider-side event callback; defaults to 200 |
-| `emptyResponseRetries` | number | Fresh-session retries after an exit-0 empty response. Defaults to 1 and is capped at 3; retries run only for sterile deny-all targets with hooks and tools disabled |
-| `modelSelection` | string | `acp` passes the routed model through ACPX negotiation; `agent` lets the ACP agent's native configuration choose it. Defaults to `agent` for OpenCode and `acp` for other agents |
-| `timeoutMs` | number | Per-call ACPX subprocess deadline |
-| `extraArgs` | array | Additional ACPX CLI args appended after Signet-managed args |
-| `privacy` | string | `remote_ok`, `restricted_remote`, or `local_only` |
-| `openrouter` | object | For `executor: openrouter`. `reasoning` takes `{ enabled, maxTokens }`. `provider` carries OpenRouter provider routing: `order`, `only`, `ignore`, `allowFallbacks`, `requireParameters`, `dataCollection`, `quantizations`, `sort`, and `maxPrice` with `prompt` and `completion`. Snake_case names such as `allow_fallbacks` and `max_price` are accepted too. `order`, `only`, and `ignore` must be non-empty arrays of non-empty strings; `allowFallbacks` and `requireParameters` must be JSON booleans, so `"false"` is invalid; `dataCollection` must be `allow` or `deny`; `quantizations` must be a non-empty array of `fp32`, `fp16`, `bf16`, `fp8`, `fp6`, `int8`, `int4`, or `fp4`; `sort` is a non-empty string or an object with `by` (a non-empty string), `partition` (a non-empty string or `null`), or both; `maxPrice` prices are non-negative numbers or numeric strings. A `provider` value that breaks any of these invalidates the whole routing configuration; every routed call returns `invalid-config` until it is fixed |
-| `thinking` | object | For local executors (`openai-compatible`, `ollama`, `llama-cpp`). Chat-template thinking control |
-| `models` | map | Named model entries for this target |
+A `local_only` task only runs on a target whose `kind` is `local`. A local `openai-compatible`
+server is inferred as `gateway`, so set `kind: local` on it to serve `local_only` tasks
+([#2380](https://github.com/Signet-AI/signetai/issues/2380)).
 
-Example ACPX background target:
+#### Executors
+
+| Executor | Runs through |
+|----------|--------------|
+| `anthropic` | Anthropic API (pi-ai). |
+| `openrouter` | OpenRouter API (pi-ai). |
+| `ollama` | Ollama server. |
+| `llama-cpp` | llama.cpp server. |
+| `openai-compatible` | Any OpenAI-compatible endpoint. |
+| `acpx` | A harness CLI through ACPX. See [ACPX targets](#acpx-targets). |
+| any other pi-ai provider id | That pi-ai provider. `GET /api/inference/catalog` lists the ids under `providers` and their models under `models`. |
+
+For a pi-ai provider id outside the first five, the `model` must exist in the pi-ai catalog for that
+provider; otherwise the target fails with `Unknown pi-ai model`. The provider family is the
+account's `providerFamily` when the target has an account, otherwise the executor.
+
+The `claude-code`, `codex`, `opencode`, `kimi`, and `command` executors are retired. See
+[Retired executors](#retired-executors).
+
+#### Model entries
+
+| Field | Required | Default | Meaning |
+|-------|----------|---------|---------|
+| `model` | yes | | Provider-native model id. Entries without it are ignored. |
+| `label` | no | | Display label. |
+| `reasoning` | no | `medium` | `low`, `medium`, or `high`. Other values become `medium`. |
+| `contextWindow` | no | | Maximum prompt tokens. A task class `expectedInputTokens` above it blocks the model. |
+| `toolUse` | no | undeclared | `false` blocks the model for tool-required requests. Omitted does not block. |
+| `streaming` | no | undeclared | Only `true` passes a streaming requirement. |
+| `multimodal` | no | undeclared | Only `true` passes a multimodal requirement. |
+| `costTier` | no | | `low`, `medium`, or `high`. Compared with cost ceilings. |
+| `averageLatencyMs` | no | by kind | Latency estimate for routing. Without it: `local` 50, `gateway` 250, `api` 350, `subscription_session` 900. |
+
+#### OpenRouter
+
+For `executor: openrouter`, an `openrouter` block sets reasoning and OpenRouter provider routing.
+
+| Field | Meaning |
+|-------|---------|
+| `reasoning.enabled` | `true` requests `medium` reasoning, whatever the model's `reasoning` value. |
+| `reasoning.maxTokens` | Parsed but not sent ([#2379](https://github.com/Signet-AI/signetai/issues/2379)). |
+| `provider.order`, `provider.only`, `provider.ignore` | Non-empty arrays of non-empty strings. |
+| `provider.allowFallbacks`, `provider.requireParameters` | JSON booleans. `"false"` is invalid. |
+| `provider.dataCollection` | `allow` or `deny`. |
+| `provider.quantizations` | Non-empty array of `fp32`, `fp16`, `bf16`, `fp8`, `fp6`, `int8`, `int4`, `fp4`. |
+| `provider.sort` | A non-empty string, or an object with `by` (non-empty string), `partition` (non-empty string or `null`), or both. |
+| `provider.maxPrice.prompt`, `provider.maxPrice.completion` | Non-negative numbers or numeric strings. |
+
+`allow_fallbacks`, `require_parameters`, `data_collection`, and `max_price` are accepted too. A
+`provider` value that breaks any rule invalidates the whole routing config: every routed call returns
+`invalid-config` until it is fixed.
+
+#### Local thinking
+
+For `ollama`, `llama-cpp`, and `openai-compatible`, `thinking` controls chat-template thinking.
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `format` | yes | `qwen-chat-template`, `chat-template`, or `qwen`. Without a valid `format` the block is ignored. |
+| `budgetTokens` | no | Thinking token budget sent with each request. |
+| `budgetField` | no | Request field for the budget: `thinking_token_budget` (default), `thinking_budget`, or `thinking_budget_tokens`. |
+| `chatTemplateKwargs` | no | For `chat-template`, the template kwargs. Default: `enable_thinking` set from the thinking state. |
+
+With `thinking` set, the model's `reasoning` picks the thinking level (`low`, `medium`, or `high`).
+
+### inference.policies
+
+All fields are optional. An empty policy is valid.
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `mode` | `automatic` | `strict`, `automatic`, or `hybrid`. See [How a route is chosen](#how-a-route-is-chosen). |
+| `allow` | all | Route refs listed as allowed. |
+| `deny` | none | Route refs listed as denied. |
+| `defaultTargets` | none | Preferred route refs, in order. |
+| `taskTargets` | none | Map of task class to preferred route refs. |
+| `fallbackTargets` | none | Route refs tried after the preferred ones. |
+| `maxLatencyMs` | none | Latency budget when the task class sets none. |
+| `costCeiling` | none | `low`, `medium`, or `high`. Used when the task class sets none. |
+
+### inference.taskClasses
+
+All fields are optional. A task class tells the router what a kind of request needs.
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `reasoning` | `medium` | Required reasoning depth. Affects the score, not a gate. |
+| `toolsRequired` | | `true` blocks models with `toolUse: false`. |
+| `streamingPreferred` | | `true` blocks models without `streaming: true`. It is a requirement, not a preference ([#2381](https://github.com/Signet-AI/signetai/issues/2381)). |
+| `multimodalRequired` | | `true` blocks models without `multimodal: true`. |
+| `privacy` | `remote_ok` | Minimum target privacy. `local_only` also requires a target with kind `local`. |
+| `maxLatencyMs` | | Latency budget. Overrides the policy's. |
+| `costCeiling` | | `low`, `medium`, or `high`. Overrides the policy's. |
+| `expectedInputTokens` | | Blocks models whose `contextWindow` is smaller. |
+| `expectedOutputTokens` | | Parsed; not used by routing. |
+| `preferredTargets` | | Preferred route refs for this class. |
+| `keywords` | | Case-insensitive substrings that select this class from the prompt. |
+
+The router also knows these task class names without a definition: `interactive`,
+`memory_extraction`, `session_synthesis`, `hard_coding`, and `local_sensitive`. Define them to give
+them requirements.
+
+### inference.workloads
+
+A workload binding connects one of Signet's jobs to the router. Each binding has these optional
+fields; a binding with none of them is ignored.
+
+| Field | Meaning |
+|-------|---------|
+| `policy` | Policy id for this workload. |
+| `taskClass` | Task class for this workload's requests. |
+| `target` | Route ref (`target/model`) to prefer. Setting `target` replaces the roster and the task class and policy preferences in the candidate list. Explicit request targets, agent pins, and agent `preferredTargets` still come before it, and the policy's `fallbackTargets` still follow. |
+
+| Workload key | Used by | Falls back to |
+|--------------|---------|---------------|
+| `interactive` | Dashboard chat and interactive API requests | `default`, then `memoryExtraction` |
+| `memoryExtraction` | Dreaming passes and session synthesis | `default` |
+| `aggregateRecall` | Aggregate recall answers | `memoryExtraction`, then `default` |
+| `repair` | Repair work | `memoryExtraction`, then `default` |
+| `default` | Requests with no more specific workload, such as reflections | none |
+
+`memory_extraction` and `aggregate_recall` are accepted as spellings of `memoryExtraction` and
+`aggregateRecall`. When no binding applies, the router uses the policy chain from
+[How a route is chosen](#how-a-route-is-chosen). There is no built-in fallback model: with no
+targets, routing is off and background model work has no provider.
+
+`aggregateRecall` cannot use an `acpx` target. ACPX candidates are removed for it.
+
+A `target` that names a missing route ref is a warning, not an error. The router then uses the
+policy's `fallbackTargets`; with the synthesized `default` policy that is every target
+([#2378](https://github.com/Signet-AI/signetai/issues/2378)).
+
+The Dashboard inference settings write targets named `background` and `aggregation`, bind
+`memoryExtraction` and `aggregateRecall` to them, and add a `default` policy when none exists.
+
+### inference.agents
+
+Per-agent routing, keyed by Signet agent id. All fields are optional.
+
+| Field | Meaning |
+|-------|---------|
+| `defaultPolicy` | Policy for this agent when the workload sets none. |
+| `roster` | Route refs listed for this agent. Empty means all. |
+| `preferredTargets` | Map of task class to preferred route refs. |
+| `pinnedTargets` | Map of task class (or `default`) to one route ref. Placed ahead of all preferences. Usually managed with `signet route pin`. |
+
+### Dashboard chat
+
+Dashboard chat runs as the `interactive` workload with tools required. Without an `interactive`
+binding it uses `default`, then `memoryExtraction`. The selected route must be a Pi provider target
+(not `acpx`) whose model does not set `toolUse: false`. An ACPX route fails with
+`ACPX agent target requires the scoped Signet MCP binding`.
+
+## ACPX targets
+
+`executor: acpx` runs a harness CLI (Claude Code, Codex, OpenCode, and others) through
+[ACPX](https://www.npmjs.com/package/acpx). Signet runs one command per call and sends the prompt on
+stdin:
+
+```text
+npx -y acpx@0.12.0 --format quiet --timeout <s> [flags] <agent> exec --file -
+```
+
+Set the ACPX fields on the target directly, or inside an `acpx:` block. Use one form per target.
+The automatic migration of retired executors writes the block form. Each example below goes under
+`inference.targets`.
+
+Flat form:
+
+```yaml
+codex-cli:
+  executor: acpx
+  agent: codex
+  hooks: disabled
+  models:
+    default:
+      model: gpt-5.4-mini
+```
+
+Block form:
+
+```yaml
+codex-cli:
+  executor: acpx
+  acpx:
+    agent: codex
+    hooks: disabled
+  models:
+    default:
+      model: gpt-5.4-mini
+```
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `agent` | required | ACPX agent name, for example `claude`, `codex`, `opencode`, `gemini`, `pi`, `openclaw`, or `kimi`. `claude-code` is sent as `claude`. |
+| `version` | `0.12.0` | ACPX package version. `acpxVersion` is accepted too. Used only when `bin` is unset. |
+| `bin` | `npx` | Launcher. Set it to an installed `acpx` binary to skip the package fetch. |
+| `package` | `acpx@<version>` | Package ref passed to the launcher. |
+| `mode` | `exec` | `exec` or `session`. With `session` and a `session` name, Signet passes `-s <session>`. |
+| `session` | | ACPX session name for `mode: session`. |
+| `cwd` | | Working directory. With `hooks: disabled` and no `cwd`, Signet uses an `acpx-background` directory in the workspace runtime directory. |
+| `permissions` | not passed | `inherit`, `deny-all`, `approve-reads`, or `approve-all`. The last three pass `--deny-all`, `--approve-reads`, or `--approve-all`. |
+| `hooks` | `inherit` | `disabled` sets `SIGNET_NO_HOOKS=1` and `SIGNET_ENABLED=false` for the harness and defaults `allowedTools` to an empty list. `enabled` clears `SIGNET_NO_HOOKS`. |
+| `terminal` | `inherit` | `false` or `disabled` passes `--no-terminal`. Also accepts `true`, `enabled`, `inherit`. |
+| `allowedTools` | | Passed as `--allowed-tools` (comma-joined). |
+| `format` | `quiet`, or `json` for sterile OpenCode targets and when `captureEvents` is `true` | `quiet` or `json`. `json` parses ACPX JSON events and extracts the final reply. `outputFormat` is accepted too. |
+| `captureEvents` | `false` | `true` makes `json` the default format. Routed callers, including Dreaming, do not receive the captured events. |
+| `maxCapturedEvents` | `200` | Maximum events captured per call. Like `captureEvents`, it has no effect on what routed callers receive. |
+| `emptyResponseRetries` | `1` | Fresh-session retries after an exit-0 empty reply. Capped at 3. Applies only to sterile targets: `hooks: disabled`, `permissions: deny-all`, and no allowed tools. |
+| `modelSelection` | `agent` for OpenCode, `acp` otherwise | `acp` passes the route's model as `--model`. `agent` leaves model choice to the harness's own config, except that sterile OpenCode targets still receive the route's model through an injected OpenCode config; `signet route doctor` warns about these targets. |
+| `timeoutMs` | `60000` | Deadline per call when the caller sets none. A caller deadline, such as the Dreaming pass timeout, takes precedence. |
+| `extraArgs` | | Extra ACPX arguments, placed after Signet's flags and before the agent name. |
+
+An ACPX target is available only when its launcher (`npx` or `bin`) is on the daemon's `PATH`.
+
+### Sterile ACPX target
+
+A sterile target runs the harness with Signet hooks off, all permissions denied, and no tools. It
+suits plain completions. Dreaming needs tools, so use the [Dreaming target](#acpx-target-for-dreaming)
+for the `memoryExtraction` workload instead.
 
 ```yaml
 inference:
   targets:
-    background-codex:
+    sterile-codex:
       executor: acpx
       agent: codex
+      permissions: deny-all
       hooks: disabled
       terminal: false
       format: json
-      captureEvents: true
-      timeoutMs: 120000
       models:
         mini:
           model: gpt-5.4-mini
-          reasoning: medium
-          toolUse: true
 ```
 
-The `codex`, `claude-code`, `opencode`, `kimi`, and `command` executors are retired. The daemon rejects
-a target that names one of them, and the error gives the ACPX form to use instead.
+An empty reply from a sterile target is retried in a fresh session (`emptyResponseRetries`, default
+1).
 
-A Codex target in the ACPX form:
+### ACPX target for Dreaming
 
-```yaml
-inference:
-  targets:
-    codex-cli:
-      executor: acpx
-      agent: codex
-      models:
-        default:
-          model: gpt-5.4-mini
-          reasoning: medium
-  workloads:
-    memoryExtraction:
-      target: codex-cli/default
-      taskClass: memory_extraction
-```
-
-An ACPX target is available only when its launcher is on the daemon's `PATH`. The launcher is `npx`
-unless the target sets `bin`.
-
-#### ACPX target for Dreaming
-
-A Dreaming pass reaches an ACPX agent's tools through an MCP server named `signet_dreaming`. The
-daemon attaches it for the length of the pass. The target must let the agent call those tools.
+A Dreaming pass gives an ACPX agent its tools through an MCP server named `signet_dreaming`. For each
+attempt the daemon writes a temporary MCP config, passes it with `--mcp-config`, and removes it
+afterward. The target must let the agent call those tools.
 
 ```yaml
 inference:
@@ -251,102 +459,41 @@ inference:
       policy: dreaming
 ```
 
-- `hooks: disabled` gives the agent an empty tool list unless `allowedTools` is set. With an empty
-  list the agent cannot call the Dreaming tools, and the pass completes without reading any evidence.
-- `mcp__signet_dreaming` is Claude Code's name for every tool of the `signet_dreaming` server.
-- With the tools allowed, Claude Code does not ask for permission to call them. The pass works with
-  `permissions: deny-all`, so `approve-all` is not needed.
+- `hooks: disabled` without `allowedTools` passes an empty tool list. The agent then cannot call the
+  Dreaming tools.
+- Signet passes `allowedTools` to ACPX as given. In Claude Code permission rules,
+  `mcp__signet_dreaming` matches every tool of the `signet_dreaming` server.
+- `permissions` is passed to ACPX as given.
 
-This target was checked with Claude Code through ACPX 0.12.0. Other agents name MCP tools
-differently, and their `allowedTools` entry has not been checked.
+Other agents name MCP tools differently. Check the agent's own naming before you set `allowedTools`.
 
-Model fields:
+## Retired executors
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `model` | string | Provider-native model identifier |
-| `label` | string | Optional display label |
-| `reasoning` | string | `low`, `medium`, or `high` |
-| `contextWindow` | number | Maximum prompt tokens the model can accept |
-| `toolUse` | boolean (optional) | Whether tool use is supported. For tool-required tasks, explicit `false` blocks routing; omission means the capability is undeclared and does not block routing. |
-| `streaming` | boolean | Whether streaming is supported |
-| `multimodal` | boolean | Whether multimodal input is supported |
-| `costTier` | string | `low`, `medium`, or `high` |
-| `averageLatencyMs` | number | Optional routing latency hint |
+The `claude-code`, `codex`, `opencode`, `kimi`, and `command` executors are retired. A target that
+names one still loads, but it is unavailable and `signet route doctor` shows the error. Replace it
+with `executor: acpx` and an `agent` (`claude`, `codex`, `opencode`, or `kimi`). `command` has no
+automatic replacement.
 
-### inference.policies
+On startup the daemon runs one-time config migrations. One of them rewrites
+`inference.targets.*.executor` values `claude-code`, `codex`, `opencode`, and `kimi` to `acpx` with
+an `acpx: { agent: ... }` block. It runs only once per workspace: after the first start
+`configVersion` is past it, so a retired executor added later is not migrated on restart, even
+though the error message says a restart re-runs it ([#2376](https://github.com/Signet-AI/signetai/issues/2376)). Edit such targets by hand. See
+[Upgrading](/upgrading/).
 
-Named routing policies that agents and workloads reference.
+## Inspect routes
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `mode` | string | `strict`, `automatic`, or `hybrid` |
-| `allow` | array | Route refs allowed by the policy |
-| `deny` | array | Route refs denied by the policy |
-| `defaultTargets` | array | Ordered preferred target refs |
-| `taskTargets` | map | Task-class specific preferred target refs |
-| `fallbackTargets` | array | Explicit fallback refs |
-| `maxLatencyMs` | number | Hard latency ceiling used by routing |
-| `costCeiling` | string | Hard cost ceiling used by routing |
+`signet route` (alias `signet inference`) talks to the running daemon.
 
-Policies are optional: when targets exist but no `policies` (and no
-`defaultPolicy`) are configured, the router synthesizes an implicit
-`default` policy (`mode: automatic`, `defaultTargets`/`fallbackTargets` over
-all configured target refs) so every generation path keeps working. `signet
-route list` shows it like any other policy. Add an explicit policy to pin
-routing deterministically; `signet route doctor` warns when agent.yaml relies
-on the synthesized policy.
+| Command | Does |
+|---------|------|
+| `signet route list` | Shows policies, task classes, workload bindings, targets, and runtime health. `--json` for raw output. |
+| `signet route status` | Same output as `list`. |
+| `signet route doctor` | Lists unavailable route refs with the reason, ACPX targets with agent-managed model selection, and a warning when routing relies on the synthesized `default` policy. Exits 1 in text mode when a route ref is unavailable. With `--json` it reports the same issues but exits 0 ([#2384](https://github.com/Signet-AI/signetai/issues/2384)). |
+| `signet route explain <prompt>` | Dry-runs a decision and shows each candidate's reasons and blocks. Options: `--agent`, `--task-class`, `--operation` (default `interactive`), `--privacy`, `--policy`, `--target`, `--refresh`, `--debug`, `--json`. |
+| `signet route test <prompt>` | Runs a real routed prompt. Same options as `explain`, plus `--max-tokens` and `--timeout <ms>` (up to 600000). |
+| `signet route pin <targetRef>` | Writes `inference.agents.<agent>.pinnedTargets.<taskClass>`. `--agent` and `--task-class` default to `default`. |
+| `signet route unpin` | Removes that pin. |
 
-### inference.taskClasses
-
-Task-family hints for automatic routing.
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `reasoning` | string | Required reasoning depth |
-| `toolsRequired` | boolean | Require tool use support |
-| `streamingPreferred` | boolean | Prefer or require streaming support |
-| `multimodalRequired` | boolean | Require multimodal support |
-| `privacy` | string | Hard privacy tier, including `local_only` |
-| `maxLatencyMs` | number | Task latency budget |
-| `costCeiling` | string | Task cost ceiling |
-| `expectedInputTokens` | number | Prompt-size hint |
-| `expectedOutputTokens` | number | Output-size hint |
-| `preferredTargets` | array | Preferred target refs |
-| `keywords` | array | Lightweight classifier keywords |
-
-### inference.workloads
-
-Binds Signet-owned workloads to router policies or explicit targets.
-
-Supported workload keys:
-
-- `interactive`
-- `memoryExtraction`
-
-Each workload can define:
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `policy` | string | Named policy id |
-| `taskClass` | string | Default task class for this workload |
-| `target` | string | Explicit `target/model` pin |
-
-### inference.agents
-
-Per-agent routing overrides.
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `defaultPolicy` | string | Default policy for that agent |
-| `roster` | array | Allowed target refs for that agent |
-| `preferredTargets` | map | Task-class target preferences |
-| `pinnedTargets` | map | Hard pins, usually managed by `signet route pin` |
-
-### Dashboard chat assignment
-
-Dashboard chat uses the `interactive` workload. When that binding is absent,
-it inherits `memoryExtraction`, which is the backend assignment exposed in
-Dashboard inference settings. An explicit interactive binding takes precedence;
-an invalid explicit binding fails rather than silently inheriting another model.
-The selected route must support Pi tool execution.
+`pin` and `unpin` rewrite `agent.yaml` and may change comments and formatting. If the file exists,
+they refuse unless you pass `--rewrite-agent-yaml`.

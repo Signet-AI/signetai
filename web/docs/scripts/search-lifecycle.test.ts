@@ -224,15 +224,19 @@ async function pressEscape(): Promise<void> {
 	});
 }
 
-async function clickFirstResult(): Promise<void> {
+async function clickOtherPageResult(): Promise<string> {
 	const value = await evaluate(`(() => {
-		const link = document.querySelector("dialog .pagefind-ui__result-link");
+		const link = [...document.querySelectorAll("dialog .pagefind-ui__result-link")].find(
+			(candidate) => new URL(candidate.href).pathname !== location.pathname,
+		);
 		if (!link) return null;
+		link.scrollIntoView({ block: "center" });
 		const rect = link.getBoundingClientRect();
-		return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+		return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, path: new URL(link.href).pathname };
 	})()`);
 	const box = record(value);
 	if (typeof box.x !== "number" || typeof box.y !== "number") throw new Error("Search result has no clickable bounds");
+	if (typeof box.path !== "string") throw new Error("Search result has no link target");
 	if (!client) throw new Error("Chrome DevTools client is not connected");
 	await client.call("Input.dispatchMouseEvent", {
 		type: "mousePressed",
@@ -248,6 +252,7 @@ async function clickFirstResult(): Promise<void> {
 		button: "left",
 		clickCount: 1,
 	});
+	return box.path;
 }
 
 afterEach(() => {
@@ -343,8 +348,8 @@ describe("docs search lifecycle", () => {
 			"document.querySelector('dialog')?.open === true && document.activeElement?.matches('dialog input') === true",
 			"rapid reopening before the queued close notification",
 		);
-		await clickFirstResult();
-		await waitForTrue("location.pathname === '/cli/profiling/'", "result navigation");
+		const target = await clickOtherPageResult();
+		await waitForTrue(`location.pathname === ${JSON.stringify(target)}`, "result navigation");
 		await waitForTrue("document.querySelector('dialog')?.open !== true", "result modal teardown");
 		expect(await evaluate("document.querySelector('dialog')?.open !== true")).toBe(true);
 		await pressShortcut("Control");

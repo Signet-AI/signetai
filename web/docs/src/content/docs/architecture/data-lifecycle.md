@@ -19,4 +19,4 @@ FTS rows, embeddings, vectors, hints, caches, and projections are derived from c
 
 A workspace contains user-facing identity files, skills, configuration, source artifacts, and a SQLite memory database. By default it is local. The daemon is the supported writer; direct database edits are unsupported.
 
-For exact configuration and deployment boundaries, see [Workspace and identity](/configuration/workspace-identity/) and [Security and lifecycle](/configuration/security-lifecycle/).
+For exact configuration and deployment boundaries, see [Workspace and identity](/configuration/workspace-identity/), [Authentication](/auth/), and [Retention](/pipeline/workers-maintenance/#retention).

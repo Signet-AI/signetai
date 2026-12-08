@@ -1,63 +1,38 @@
 ---
-title: "CLI environment and exit codes"
-description: "Environment variables, workspace resolution, and automation boundaries."
+title: "Exit codes and automation"
+description: "CLI exit codes and notes for running signet in scripts and CI."
 ---
 
-## Workspace resolution
-
-The CLI, connector base, and desktop shell use this resolution order:
-
-1. `SIGNET_PATH`
-2. `SIGNET_WORKSPACE`
-3. Persisted `$XDG_CONFIG_HOME/signet/workspace.json` with a `workspace` field
-4. `~/.agents`
-
-Use `signet workspace status` to see the effective path, state, and source. `signet workspace set <path>` writes the persisted selection. `SIGNET_PATH` takes precedence over both the persisted setting and `SIGNET_WORKSPACE`.
-
-The daemon and client surfaces use this same resolution order. Once a workspace is configured, daemon startup fails closed if the selected directory, workspace configuration, or memory database is missing. Restore the configured path or use an explicit setup or replacement action; Signet does not silently bootstrap a replacement at the old path.
-
-Workspace status is `fresh` for an unconfigured default, `ready` when the configuration and database are present, `missing` when a configured directory is absent, and `incomplete` when an established workspace is missing required state. Legacy installations without a dedicated workspace identity marker remain supported through the persisted workspace selection and existing configuration/database files.
-
-## Daemon and client variables
-
-| Variable | Used by | Meaning |
-|---|---|---|
-| `SIGNET_PATH` | CLI, connector/desktop resolver, daemon | Highest-precedence workspace path. |
-| `SIGNET_WORKSPACE` | CLI, connector/desktop resolver, daemon | Lower-precedence workspace alias. |
-| `SIGNET_PORT` | daemon and local clients | HTTP port. Default: `3850`. |
-| `SIGNET_HOST` | daemon and local clients | Explicit daemon host override. Without it, the daemon derives its host from `agent.yaml` network configuration. |
-| `SIGNET_BIND` | daemon | Explicit listen-address override. Without it, `network.mode: localhost` binds `127.0.0.1`; `network.mode: tailscale` binds loopback plus tailnet addresses in team mode. Outside team mode any non-loopback bind is refused and the daemon listens on `127.0.0.1`. |
-| `SIGNET_DAEMON_URL` | CLI and connector clients | Remote daemon origin. It takes precedence over the local host/port client URL. |
-| `SIGNET_API_KEY` | CLI and connector clients | Bearer credential for protected daemon calls. |
-| `SIGNET_API_KEY_FILE` | SDK-backed CLI clients | Private credential-file override. Connectors normally use their registry entry. |
-| `SIGNET_LOG_FILE` | daemon | Explicit log file path. |
-| `SIGNET_LOG_DIR` | daemon | Daemon log-directory override. |
-| `SIGNET_BYPASS` | harness hooks | Skip hook processing for that process. |
-
-Harness integrations resolve their target and key through the Signet registry.
-Do not write `SIGNET_API_KEY`, `SIGNET_TOKEN`, or bearer headers into installed
-hooks, MCP configs, or process arguments. Hermes snapshots the active profile
-from `HERMES_HOME`; it does not use process-global URL/key variables as its
-connection authority.
-
-
-`SIGNET_ADMIN_PASSWORD`, `SIGNET_ADMIN_PASSWORD_HASH`, and `SIGNET_ADMIN_USERNAME` configure the optional dashboard password login. They are credential inputs, not general shell configuration; use a secret manager or service-environment mechanism and do not commit them. See [Authentication](/auth/).
-
-## Hook timeout variables
-
-| Variable | Default | Meaning |
-|---|---:|---|
-| `SIGNET_SESSION_START_TIMEOUT` | `15000` ms | Session-start daemon wait budget for Signet-managed clients. |
-| `SIGNET_FETCH_TIMEOUT` | `15000` ms | Legacy session-start fallback when `SIGNET_SESSION_START_TIMEOUT` is unset or blank. |
-| `SIGNET_PROMPT_SUBMIT_TIMEOUT` | `5000` ms | Prompt-submit daemon wait budget. Harness-specific generated configs add their documented grace time when they are written; rerun `signet setup` after changing it. |
+This page covers how `signet` reports success and failure to scripts. Environment variables are listed in [Environment variables](/configuration/environment/). How the CLI picks a workspace is described in [Workspace selection](/configuration/workspace-identity/#workspace-selection).
 
 ## Exit codes
 
 | Code | Meaning |
 |---:|---|
-| `0` | Command completed successfully. |
-| `1` | General command, validation, daemon, or request error. |
+| `0` | The command completed. See the exceptions below. |
+| `1` | A command, validation, request, or daemon error. Also used for unknown commands and invalid options. |
+| `2` | `signet doctor` found a degraded installation. `signet hook wake` delivered a wake message. |
 | `3` | Authentication required or expired (`401`); `--json` includes the reason. |
 | `4` | Permission denied (`403`); `--json` includes the reason. |
 
-Scripts should inspect both the exit code and structured `--json` output when a command supports it. Do not treat a successful process launch as proof that a remote daemon accepted an authenticated request.
+Commands with their own exit codes:
+
+| Command | Exit codes |
+|---|---|
+| `signet doctor` | `0` healthy, `2` degraded, `1` unavailable (daemon not running or unhealthy, or workspace files or database missing) |
+| `signet secret has <name>` | `0` if the secret exists, `1` if not |
+| `signet secret exec` | The exit code of the command it ran. `0` if the job was only queued. `1` if the request failed |
+| `signet secret exec-status <id>` | The job's exit code once it has a result, otherwise `0`. `1` if the request failed |
+| `signet hook <name>` (except `wake`) | `0` when the daemon is offline, times out, or returns an HTTP error; the hook is skipped and a reason goes to stderr. `0` when `SIGNET_BYPASS=1` or `SIGNET_NO_HOOKS=1`. `1` when the daemon answers with an `error` field or the hook options are invalid |
+| `signet hook wake` | `2` with the message on stderr when a wake message arrives, with or without `--no-wait`. `0` otherwise, and always `0` with `--hook-json`. With a session key on stdin, it does not skip when the daemon is offline: it retries every 15 seconds until `--max-wait-seconds` (default `3300`) runs out. That limit is checked between requests, so the command can run up to about 35 seconds past it. With `--no-wait` it tries once |
+
+`signet hook` exits 0 on daemon failures so a harness keeps running without Signet. `signet hook session-start` prints the identity files from disk when the daemon is offline or times out.
+
+Commands that need the daemon, such as `signet remember`, `signet recall`, and the `knowledge` and `ontology` commands, print "Daemon is not running" and exit `0` when the daemon is down ([#2372](https://github.com/Signet-AI/signetai/issues/2372)). Check `signet status --json` before you rely on them in a script.
+
+## Automation notes
+
+- Use `--json` where a command supports it, and check both the exit code and the JSON. A zero exit does not prove that a remote daemon accepted an authenticated request.
+- Set `SIGNET_DAEMON_URL` and `SIGNET_API_KEY` to point the CLI at a remote daemon. See [Remote harness connectors](/remote-connectors/).
+- Set `SIGNET_PATH` to give a script its own workspace without touching your persisted selection. It does not switch a daemon that is already running. Commands that go through the daemon, such as `signet remember`, use whatever workspace that daemon serves. Check that it is the one you expect before a script writes to it.
+- Set `SIGNET_TELEMETRY_OPTOUT=1` in CI. See [Telemetry](/analytics/).

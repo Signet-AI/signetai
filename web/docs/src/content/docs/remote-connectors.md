@@ -3,6 +3,8 @@ title: "Remote Harness Connectors"
 description: "Sign in once and connect each harness without putting credentials in its configuration."
 ---
 
+This guide connects an agent harness on one machine, such as a laptop, VM, or server, to a Signet daemon that runs on another. The daemon keeps the memory, sessions, identity, and auth. To share one daemon between several people, set it up with [Teams](/teams/) first.
+
 A harness connects to one Signet daemon. Its target and credential live in the
 Signet connector registry, not in hook commands, MCP configuration, or harness
 environment assignments. A remote connection never silently switches to the
@@ -13,6 +15,20 @@ At harness runtime, the registry target takes precedence over
 An explicit CLI URL flag remains a manual override. Credentials associated with
 one origin are not borrowed for an override to another origin. Hermes freezes
 these inputs when its client starts; later environment changes do not retarget it.
+
+## Prepare the daemon machine
+
+By default the daemon listens only on `127.0.0.1`. The recommended way to reach it from your other devices is `signet remote enable`, which keeps the daemon on loopback and puts `tailscale serve` HTTPS in front of it; see [Tailscale serve and network binding](/auth/#tailscale-serve-and-network-binding). For a direct tailnet bind instead, set the network mode and turn on `team` auth in the workspace `agent.yaml`, then restart the daemon:
+
+```yaml
+network:
+  mode: tailscale
+
+auth:
+  mode: team
+```
+
+In `team` mode, `network.mode: tailscale` binds loopback plus the machine's tailnet addresses, not every interface. If the machine has no tailnet address, the daemon stays on loopback. Outside `team` mode, a non-loopback bind is refused. [Network binding](/daemon/#network-binding) covers the `SIGNET_BIND` override. Use `team`, not `hybrid`: `hybrid` skips the credential check for anything that reaches the daemon over loopback without forwarding headers, such as an SSH tunnel or port forward. See [Modes](/auth/#modes).
 
 ## Sign in and connect
 
@@ -28,7 +44,7 @@ An environment key never follows an explicit `--url` override to another origin
 unless `SIGNET_DAEMON_URL` names that origin. Requests refuse implicit redirects
 and never forward Authorization across origins.
 
-Install the Signet CLI and your harness on the client machine, then run:
+Install the Signet CLI and your harness on the client machine. The connector npm packages (`npx -y @signetai/connector-<harness> install --url <url>`) hand a remote install to `signet connect`, so they need the CLI too. Then run:
 
 ```bash
 signet login --url https://signet.example.com
@@ -185,58 +201,11 @@ can be completed from an authenticated client.
 - **Exposed key:** have it revoked, reconnect, and run doctor. Removing a string
   from a local file does not revoke the server credential.
 
-## Dashboard connector status and recovery
+## Related
 
-The local dashboard reads the normalized `connectors` array from:
-
-```text
-GET /api/harnesses
-```
-
-The daemon derives this array from its registered harness connector loaders.
-Each entry reports its `id`, display name, `detected`, `installed`,
-`configured`, and `relevant` state, plus the last health result and supported
-recovery capabilities. `icon` is the connector-provided filename for a
-bundled local brand asset under the dashboard's `/logos/` directory; clients
-fall back to a generic mark when it is absent or unavailable. The dashboard only shows entries marked `relevant`,
-so merely supporting a harness does not add an unused row to the home page.
-The legacy `harnesses` and `configuredHarnesses` fields remain available to
-setup flows.
-
-Installation markers alone do not prove runtime health: the shared default
-inspection reports Not verified with an explicit unverified-health diagnostic. A
-connector-specific probe may report Healthy, Degraded, or Needs auth when it can
-validate the corresponding runtime condition; registry-derived states such as a
-detected but unconfigured harness remain Degraded. Inspection runs outside
-the HTTP process in a child process, with a five-second deadline per connector. A timed
-out or failed inspection stays visible without suppressing other connectors.
-Requests cancel their child processes on disconnect; daemon shutdown waits for cleanup.
-The child also enforces its own lifetime if the daemon exits abruptly.
-Only one inspection per connector can run at a time; overlapping checks report
-that the connector is busy and can be retried.
-
-Refresh one connector without reloading the dashboard:
-
-```text
-GET /api/harnesses/<id>/health
-```
-
-Recovery actions are worker-isolated and require the `admin` permission:
-
-```text
-POST /api/harnesses/<id>/repair
-POST /api/harnesses/<id>/reinitialize
-```
-
-When the connector advertises that reinitialization can change its owned
-configuration, the request must include `{ "confirm": true }`. Reinitialize
-then runs the connector's canonical initialization path; both actions return
-their result or the actionable failure message, and clients should run the
-health endpoint immediately afterward.
-
-## Related docs
-
-- [Authentication](/auth/)
-- [Harnesses](/harnesses/)
-- [CLI integrations and security](/cli/integrations-security/)
-- [Self-Hosting](/self-hosting/)
+- [Authentication](/auth/): modes, roles, scopes, and rotation.
+- [Teams](/teams/): running one daemon for several people.
+- [Harnesses](/harnesses/): harness-specific files and behavior.
+- [CLI integrations and security](/cli/integrations-security/): login, sessions, and connector commands.
+- [Self-hosting](/self-hosting/): Docker deployment with a TLS proxy.
+- [Environment variables](/configuration/environment/): `SIGNET_DAEMON_URL`, `SIGNET_API_KEY`, and `SIGNET_BIND`.

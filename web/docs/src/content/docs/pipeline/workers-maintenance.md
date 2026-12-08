@@ -46,7 +46,7 @@ The 500 limit counts memories, not rows, so the linked mention and embedding row
 
 After that transaction, five cleanup steps run as separate yielding transactions, each limited to 500 rows: old `memory_history` rows, completed and dead `memory_jobs`, and completed and dead `transcript_capture_jobs`. Dead memory jobs age from `failed_at`; dead transcript capture jobs age from `updated_at`. Rows beyond any limit are picked up by later sweeps.
 
-Retention windows and limits are compiled in. See [Retention config](/configuration/security-lifecycle/#retention-config) for the defaults.
+The windows are compiled in and cannot be configured: soft-deleted memories are kept 30 days, `memory_history` rows 180 days, completed jobs 14 days, and dead jobs 30 days.
 
 ## Maintenance
 
@@ -63,7 +63,7 @@ Each cycle builds a diagnostics report covering queue health, full-text index co
 | `triggerRetentionSweep` | Tombstones exceed 30% of memories |
 | `deduplicateMemories` | The duplicate ratio exceeds 5% |
 
-With `autonomous.maintenanceMode: observe`, the cycle logs the recommendations and stops. With `execute` (the default), it runs each one through its repair action, subject to that action's cooldown and hourly budget, then re-reads diagnostics. An action that fails to raise the score three runs in a row is halted until a cycle produces no recommendations.
+With `autonomous.maintenanceMode: observe`, the cycle logs the recommendations and stops. With `execute` (the default), it runs each one through its repair action, then re-reads diagnostics. Repairs the daemon starts itself skip the `repair` cooldowns and hourly budgets, which apply only to agent-triggered repairs; see [Maintenance](/configuration/pipeline/#maintenance). An action that fails to raise the score three runs in a row is halted until a cycle produces no recommendations.
 
 The cycle also does housekeeping. When the graph and feedback are enabled, it propagates memory status into graph attributes and, if decay is enabled, decays aspect weights. In `execute` mode, after it runs repairs, it also logs a warning when more than 100 low-value memories look dead and reclaims incremental-vacuum space when at least 20% of database pages are free. A cycle with no recommendations, or in `observe` mode, skips these two checks.
 
@@ -79,11 +79,7 @@ The embedding tracker keeps memory embeddings current in small batches. Each cyc
 
 After a cycle whose candidate list filled the batch, included at least one never-embedded memory, and saved its results, the next cycle starts immediately, so a backlog from a Dreaming run drains at provider speed. Other cycles wait `pollMs`. `getStats()` returns `running`, `processed`, `failed`, `skippedCycles`, `lastCycleAt`, and `queueDepth`.
 
-| Field | Default | Range | Description |
-|-------|---------|-------|-------------|
-| `embeddingTracker.enabled` | `true` | | Master switch |
-| `embeddingTracker.pollMs` | `5000` | 1000–60000 ms | Delay between cycles unless the last cycle qualified for an immediate next cycle (see above) |
-| `embeddingTracker.batchSize` | `8` | 1–20 | Maximum embeddings per cycle |
+The `embeddingTracker` keys are in [Pipeline configuration](/configuration/pipeline/#embedding-tracker).
 
 At startup, if `vec_embeddings` was created with different dimensions than the configured model, the daemon recreates it at the configured size and backfills stored embeddings that match.
 

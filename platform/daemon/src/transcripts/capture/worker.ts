@@ -811,6 +811,7 @@ async function runTranscriptCaptureOnceInternal(
 			return false;
 		}
 		if (error instanceof TranscriptLockTimeoutError) return await contended();
+		await markFailed(dbAccessor, job, error);
 		throw error;
 	}
 }

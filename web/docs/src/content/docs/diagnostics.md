@@ -1,116 +1,186 @@
 ---
 title: "Diagnostics"
-description: "Inspect daemon health and run bounded repair actions with evidence."
+description: "Find out why a Signet daemon is down, not ready, or misbehaving, and run the narrowest repair that fixes it."
 ---
 
-Diagnostics are the operator surface for queue, storage, index, provider, mutation, connector, and update health. Treat them as evidence, not a license to reset state.
+Use this page when the daemon will not start, is not ready, or behaves wrongly. Start from the symptom, collect the evidence it names, then take the narrowest action. Request and response shapes are in [Health and status API](/api/health-status/) and [Operations API](/api/operations/).
 
-## Start with status and readiness
+Never delete the database, the auth secret, or the workspace to make a check pass. Back up the workspace before a broad repair, and restore from a verified backup if integrity is lost.
+
+## Collect evidence
 
 ```bash
+signet doctor
 signet daemon status --json
-curl -fsS http://127.0.0.1:3850/health/live
+signet daemon logs -n 200
 curl -fsS http://127.0.0.1:3850/health/ready
-curl -fsS http://127.0.0.1:3850/api/diagnostics
+curl -fsS -H "Authorization: Bearer $SIGNET_API_KEY" http://127.0.0.1:3850/api/diagnostics
 ```
 
-`/health/live` answers whether the process is up. `/health/ready` includes readiness gates. `/api/diagnostics` returns the detailed report. `signet daemon start` waits for liveness, not full readiness; if the process exits early or the 60-second startup deadline expires, its error includes the current lifecycle record plus available stderr or systemd journal output. Use `signet daemon status --json` and `/health/ready` to distinguish a live but not-yet-ready daemon. Its `workloads` block is scoped to the requested agent and includes active inference/Pi and MCP requests, provider semaphore running and pending counts, oldest ages, and Dreaming pass and attention backlog counts and ages. The focused `/api/diagnostics/workloads` endpoint returns the same bounded workload snapshot. In authenticated deployments, diagnostics require the appropriate operator or admin permission.
+| Source                                    | What it tells you                                                                                                       | Credential                         |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| `signet doctor [--json]`                  | Local checks with a suggested fix for each finding. Exit code `0` healthy, `2` degraded, `1` unavailable.               | -                                  |
+| `signet status [--json]`                  | Agent and daemon status, including memory queue counts.                                                                  | -                                  |
+| `signet daemon status --json`             | Process, probe, and last-exit state.                                                                                     | -                                  |
+| `signet daemon logs`                      | Recent daemon log lines. `-n` (default 50), `-f`, `-l <level>`, `-c <category>`.                                         | -                                  |
+| `/health/live`                            | The process answers.                                                                                                     | None                               |
+| `/health`                                 | Always HTTP 200. `status` is `healthy`, `degraded`, or `shutting_down`, with database, workspace, and integrity details. | None                               |
+| `/health/ready`                           | HTTP 200 `ready`, or HTTP 503 `not_ready` with a `reasons` list.                                                         | None                               |
+| `/api/status`                             | Daemon, workspace, pipeline, and update state, plus the composite health score.                                          | Any valid credential in `team` mode |
+| `/api/diagnostics`                        | Composite score and per-domain health, plus `sse` and `workloads` blocks.                                                | `diagnostics` permission           |
+| `/api/diagnostics/<domain>`               | One domain from the report.                                                                                              | `diagnostics` permission           |
+| `/api/diagnostics/workloads`              | The `workloads` block alone.                                                                                             | `diagnostics` permission           |
+| `/api/diagnostics/transcripts`            | Transcript health for one agent.                                                                                         | `diagnostics` permission           |
+| `/api/diagnostics/queue`                  | Bounded memory job queue counts.                                                                                         | `admin` permission                 |
 
-Use the report to identify the failing domain before taking action. Do not treat a low composite score as a diagnosis by itself.
+`signet doctor` exits `1` when the daemon is not running or unreachable, or when `agent.yaml`, identity files, or the database are missing. It exits `2` when the daemon is reachable but `/health/ready` fails or a finding is an error. Run `signet doctor hermes` to check the Hermes integration.
 
-## Useful investigations
+`/api/diagnostics` domains are `composite`, `queue`, `storage`, `index`, `provider`, `mutation`, `duplicate`, `connector`, `update`, `graph`, and `openclaw`. The report is cached for 2 seconds. A low composite score is a pointer to a domain, not a diagnosis.
 
-| Symptom                            | First evidence                                                                |
-| ---------------------------------- | ----------------------------------------------------------------------------- |
-| Daemon unreachable                 | `signet daemon status --json`, `/health/live`, bind address and service logs. |
-| Daemon up but not usable           | `/health/ready`, `/api/status`, and the exact readiness reasons.              |
-| Work backlog or repeated failures  | `/api/diagnostics`, then the queue and pipeline status.                       |
-| Search looks incomplete            | diagnostics plus the embedding/index status before changing models.           |
-| Recent deployment changed behavior | `/api/status`, update status, and daemon logs.                                |
-| Provider trouble                   | provider diagnostics, configured routing target, and provider reachability.   |
+The `workloads` block is scoped to one agent (`agentId` query parameter or `x-signet-agent-id` header; the daemon's default agent otherwise). It contains:
 
-## Repair actions
+- `inference`: active background inference requests, agent sessions, oldest ages, and counts by operation.
+- `pi`: active Pi agent sessions and the oldest session age.
+- `mcp`: in-flight MCP requests, the oldest age, and the in-flight limit.
+- `providerSemaphore`: LLM provider concurrency, running and pending.
+- `dreaming`: active Dreaming passes and pending attention items, with the oldest age of each.
 
-Repair endpoints are privileged. They are for a diagnosed condition, not first-line recovery. Back up private workspace state before a destructive or broad action.
+Permissions: in `local` mode nothing needs a credential. In `hybrid` mode, loopback requests without a credential pass permission checks. In `team` mode, the `diagnostics` permission belongs to the `operator` and `admin` roles; `admin` alone has `admin`. See [Authentication](/auth/#roles-and-scopes).
 
-Current repair routes include:
+## The daemon does not start
 
-```text
-GET  /api/repair/integrity-check
-POST /api/repair/requeue-dead
-POST /api/repair/release-leases
-POST /api/repair/check-fts
-POST /api/repair/retention-sweep
-POST /api/repair/resync-vec
-POST /api/repair/clean-orphans
-```
+`signet daemon start` waits up to 60 seconds for `/health/live`. If the process exits first or the deadline passes, the command fails and prints:
 
-Vector repair is scoped to one resolved agent. `resync-vec` fills canonical
-embeddings missing from the derived index and retains derived rows with no
-provable owner. Its `remaining` field is a bounded 0/1 presence marker; resume
-while `status` is `running`. On startup the daemon also backfills embeddings
-missing from the active vector projection (the staging table after a model
-migration), so vectors an older daemon wrote to the inactive table become
-searchable again after a restart.
+- whether the process exited or the 60-second deadline passed;
+- the exit code or signal, when known;
+- the lifecycle record for this start attempt;
+- the last 20 lines of startup stderr, or on Linux, if stderr is empty, the last 20 lines of `journalctl --user` for the transient unit.
 
-The daemon's full-database integrity scan runs in a single-flight worker after
-HTTP readiness, with a 30-second wall-clock budget and periodic progress logs.
-It transactionally rebuilds disposable telemetry indexes when only
-`telemetry_events` is corrupt. A confirmed failure is reported by `/health` and
-`/health/ready`, with actionable offline repair guidance. If the audit store
-prevents committing a verified repair, the default remains fail-closed.
+Startup stderr is in `runtime/logs/startup.log` in the workspace, or `~/Library/Logs/Signet/ai.signet.daemon.<hash>.startup.log` on macOS.
 
-The incremental integrity check also runs in bounded slices. It continues past
-FTS5 virtual tables and reports those objects as `unverifiable` without marking
-the rest of the database unhealthy. A schema change resets its saved position
-so new objects are not skipped. FTS startup recovery and legacy `VACUUM` conversion
-start only after the sweep completes without integrity failures and no migration
-backup is pending. Unavailable verification or retained corruption keeps those
-writes deferred, as does a shutdown already in progress.
+The CLI refuses to start a daemon for a workspace that is `missing` or `incomplete`. Run `signet workspace status`, restore the configured path, or run an explicit setup.
 
-Examples:
+Action: fix the error the output names (invalid config, port in use, missing workspace), then start again. `signet daemon start` returns as soon as the daemon is live, not ready; check readiness next.
+
+## The daemon is up but not ready
+
+Evidence: `reasons` from `/health/ready`, or the `daemon_readiness_degraded` finding from `signet doctor`.
+
+| Reason                                              | Action                                                                                                      |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Workspace `missing` or `incomplete`                 | Run `signet workspace status` and restore the workspace.                                                    |
+| `database unavailable` or owner maintenance closing | Read the daemon log for the database error. Restart only after the cause is fixed.                          |
+| `pending migrations`                                | Read the daemon log for the migration error. Do not delete the database.                                    |
+| Database integrity `corrupt` or `unavailable`       | Follow the guidance in the reason: stop the daemon, back up the database, and repair or restore it offline. |
+| `queue backlog depth N exceeds 50`                  | See [Work piles up](#work-piles-up-or-jobs-die).                                                            |
+| `queue dead-letter rate R exceeds 0.01`             | See [Work piles up](#work-piles-up-or-jobs-die).                                                            |
+| `queue oldest pending job age Ns exceeds 300s`      | See [Work piles up](#work-piles-up-or-jobs-die).                                                            |
+| `embedding provider ... unavailable`                | Check the embedding provider and its credentials. See [Workspace and identity](/configuration/workspace-identity/). |
+| `inference route blocked`                           | Run `signet route doctor`. See [Inference routing](/configuration/inference-routing/).                      |
+| `shutting_down`                                     | Wait for the shutdown to finish, then start the daemon.                                                     |
+
+### Database integrity checks
+
+The daemon checks the database in the background; it does not block readiness while it runs.
+
+- About 30 seconds after startup, the daemon starts an incremental sweep of the database schema objects. Each slice checks up to 8 objects within a 5-second budget. Slices repeat every second until the sweep completes, and back off up to 30 seconds after a timeout.
+- The sweep saves its position. A schema change restarts it from the beginning.
+- FTS5 virtual tables cannot be checked this way. They are reported as `unverifiable` and do not mark the database unhealthy.
+- If the `telemetry_events` table fails its check, the daemon rebuilds that table's indexes and checks it again.
+- Pipeline workers wait for the first slice. FTS startup recovery waits until a full sweep finishes without failures and no migration backup is pending.
+
+The result is the `databaseIntegrity` object in `/health` and `/health/ready`. `/health` reports `degraded` while integrity is `corrupt`, `unavailable`, or `degraded`.
+
+## Work piles up or jobs die
+
+Evidence: the queue rows in `signet status`, the `queue` domain of `/api/diagnostics`, and `/api/diagnostics/queue`. `signet doctor` reports dead jobs and Dreaming deferred by queue pressure.
+
+Action: find out why the jobs died first (the `lastError` in `signet status`, or the daemon log). Then use the queue repair commands. Each one previews by default and changes nothing until you pass `--apply`:
 
 ```bash
-# Read-only integrity evidence
-curl -fsS http://127.0.0.1:3850/api/repair/integrity-check
-
-# Requeue dead work only after identifying why it died
-curl -fsS -X POST http://127.0.0.1:3850/api/repair/requeue-dead
-
-# Release stale leases only after checking the worker is not still active
-curl -fsS -X POST http://127.0.0.1:3850/api/repair/release-leases
+signet repair queue requeue                 # preview dead jobs that would go back to pending
+signet repair queue requeue --apply --error-pattern timeout
+signet repair queue cancel --apply          # retire obsolete dead or completed jobs
+signet repair queue prune --apply           # delete old cancelled, dead, or completed jobs
 ```
 
-Rate limits and maintenance policy protect repairs from repeated automated retries. A rejected repair is a signal to inspect the root cause, not a reason to loop the request.
+| Flag                         | Applies to                 | Meaning                                                                    |
+| ---------------------------- | -------------------------- | -------------------------------------------------------------------------- |
+| `--ids <list>`               | requeue, cancel, prune     | Comma-separated job IDs.                                                   |
+| `--older-than <duration>`    | requeue, cancel, prune     | For example `7d`, `12h`, `30m`. Default `30d` for cancel, `90d` for prune. |
+| `--error-pattern <pattern>`  | requeue, cancel            | Matches the job error with SQL `LIKE %pattern%`.                           |
+| `--max-batch <n>`            | requeue, prune             | Row cap. Default 50 for requeue, 1000 (hard cap) for prune.                |
+| `--apply`                    | all                        | Make the change.                                                           |
 
-The retired transcript backfill route is not a recovery path. Current transcript delivery goes directly to Dreaming; do not build automation around an older backfill endpoint.
+If a worker died while holding jobs, `POST /api/repair/release-leases` returns jobs whose lease is older than `memory.pipelineV2.worker.leaseTimeoutMs` to pending and dead-letters jobs that have used all attempts. To stop extraction while you investigate, run `signet daemon pause`; resume with `signet daemon resume`.
 
-## Maintenance configuration
+## Search misses memories
 
-Autonomous maintenance is configured under `memory.pipelineV2.autonomous`:
+Evidence: `GET /api/repair/embedding-gaps` (per agent) and the `index` domain of `/api/diagnostics`.
 
-```yaml
-memory:
-  pipelineV2:
-    autonomous:
-      enabled: true
-      frozen: false
-      maintenanceIntervalMs: 1800000
-      maintenanceMode: observe
-```
+Action, in order:
 
-Use `observe` when introducing a deployment or investigating an incident. Set `frozen: true` to stop autonomous writes while preserving the configuration. The `repair` subobject sets cooldowns and hourly budgets for re-embed, requeue, and deduplication work.
+1. Fill missing embeddings with `POST /api/repair/re-embed`. Body fields: `batchSize` (default 20), `dryRun`, `fullSweep`, `agentId`.
+2. Fill the vector index from canonical embeddings with `POST /api/repair/resync-vec`.
+3. Check full-text search with `POST /api/repair/check-fts`; send `{"repair": true}` to rebuild it.
 
-Restart after changing these values because pipeline workers are long-running.
+`resync-vec` and `clean-orphans` work on one agent: `agentId` in the body, query, or `x-signet-agent-id` header, or the daemon's default agent. A request with `"allAgents": true` or `"scope": "all"` is rejected with 403.
+
+- `resync-vec` adds vector-index rows for canonical embeddings that are missing from the index. It does not delete vector rows.
+- `clean-orphans` deletes canonical memory embeddings whose memory is deleted or missing, unless a live memory of the same agent has the same content hash.
+- Each call does bounded work: up to `maxBatches` batches (default and maximum 20) of up to 50 rows and 256 KiB each, within `runBudgetMs` (default 10 seconds, maximum 15 seconds).
+- The response `status` is `running`, `complete`, or `failed`. `remaining` is a presence marker, `0` or `1`, not a count; `remainingStatus` is `none` or `some`. Call again while `status` is `running`.
+
+At startup, the daemon also backfills vectors missing from the active vector table in bounded background batches.
+
+## Repair routes
+
+All `/api/repair/*` routes need the `admin` permission. Use them for a diagnosed condition, not as first-line recovery. Full request and response fields are in [Operations API](/api/operations/#repair).
+
+| Route                                    | Effect                                                                                     |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `GET /api/repair/integrity-check`        | Meant to return `PRAGMA quick_check` and `integrity_check` results; currently returns `{}`. ([#1782](https://github.com/Signet-AI/signetai/issues/1782)) Read `databaseIntegrity` in `/health` instead. |
+| `POST /api/repair/rebuild-indexes`       | Integrity check, FTS repair, and one re-embed batch of up to 200 memories across all agents. |
+| `POST /api/repair/requeue-dead`          | Dead memory jobs back to pending (up to 50).                                               |
+| `POST /api/repair/release-leases`        | Stale leases back to pending.                                                              |
+| `POST /api/repair/check-fts`             | FTS consistency check; `{"repair": true}` rebuilds.                                        |
+| `POST /api/repair/retention-sweep`       | One retention pass now. See [Retention](/pipeline/workers-maintenance/#retention).         |
+| `GET /api/repair/embedding-gaps`         | Embedding coverage for one agent.                                                          |
+| `POST /api/repair/re-embed`              | Embed memories missing an embedding.                                                       |
+| `POST /api/repair/re-embed-migration`    | Re-embed for an embedding model change.                                                    |
+| `POST /api/repair/resync-vec`            | Fill the vector index from canonical embeddings.                                           |
+| `POST /api/repair/clean-orphans`         | Delete embeddings of deleted or missing memories.                                          |
+| `GET /api/repair/dedup-stats`            | Exact-duplicate counts.                                                                    |
+| `POST /api/repair/deduplicate`           | Merge duplicate memories.                                                                  |
+| `POST /api/repair/relink-entities`       | Link unlinked memories to graph entities (up to 500 per call).                             |
+| `POST /api/repair/cluster-entities`      | Recompute entity communities for one agent.                                                |
+| `POST /api/repair/prune-chunk-groups`    | Remove chunk-group entities.                                                               |
+| `POST /api/repair/prune-singleton-entities` | Remove extracted entities with one mention.                                             |
+| `POST /api/repair/prune-generic-entities` | Remove generic entities. Dry run unless `"dryRun": false`.                                |
+| `POST /api/repair/backfill-hints`        | Queue hint jobs for unscoped memories. Fails with 400 when hints are disabled.             |
+| `GET /api/repair/cold-stats`             | Cold-tier archive counts.                                                                  |
+| `GET /api/repair/dead-memories`          | Memories with importance 0.8 or less that have low confidence, or have not been accessed recently (or, if never accessed, are old). |
+| `POST /api/repair/dead-memories/forget`  | Soft-delete the given IDs (up to 500). The response count is currently empty. ([#1781](https://github.com/Signet-AI/signetai/issues/1781)) |
+| `POST /api/repair/backfill-skipped`      | Retired. Returns 410; transcripts go straight to Dreaming.                                 |
+
+`GET /api/troubleshoot/commands` and `POST /api/troubleshoot/exec` (also `admin`) run a fixed list of `signet` CLI commands for the dashboard.
+
+### Repair gate and audit
+
+Most repair actions, including the `signet repair queue` actions, pass a gate before they run. `retention-sweep`, `relink-entities`, `cluster-entities`, `backfill-hints`, the dead-memory routes, and the re-embed step of `rebuild-indexes` do not.
+
+- `memory.pipelineV2.autonomous.frozen: true` refuses gated repairs for every caller.
+- Callers are operators by default. A request with `x-signet-actor-type: agent` is refused when `memory.pipelineV2.autonomous.enabled` is false, and otherwise is limited by the cooldowns and hourly budgets under `memory.pipelineV2.repair`. Operator and daemon requests have no cooldown or budget.
+- `x-signet-reason`, `x-signet-actor`, `x-signet-actor-type`, and `x-signet-request-id` are recorded in the repair audit history.
+
+A refused or busy repair returns HTTP 429 with the reason in `message`. `requeue-dead`, `release-leases`, and `check-fts` return 429 for any failure. Treat a 429 as a reason to look at the cause, not to retry in a loop. The keys are described in [Pipeline configuration](/configuration/pipeline/#maintenance).
 
 ## Escalation order
 
-1. Capture status, readiness, diagnostics, and relevant daemon logs.
-2. Correct an unavailable provider, invalid config, network bind, or permission issue.
-3. Restart only when the evidence supports it.
-4. Use one narrow repair action if its precondition is satisfied.
-5. Re-run the same health checks and record the result.
+1. Capture `signet doctor`, `/health/ready`, `/api/diagnostics`, and the daemon log.
+2. Fix an unavailable provider, invalid config, network bind, or permission problem.
+3. Restart only when the evidence points to a stuck process.
+4. Run one narrow repair whose precondition holds.
+5. Run the same checks again and record the result.
 
-Never delete the database, auth secret, or workspace to make a health check go green. Preserve evidence and restore from a verified backup when integrity is actually compromised.
-
-Related: [Daemon](/daemon/), [Analytics](/analytics/), [Self-Hosting](/self-hosting/).
+Related: [Daemon](/daemon/), [Self-Hosting](/self-hosting/), [Telemetry](/analytics/), [Analytics and logs API](/api/telemetry-logs/).

@@ -407,19 +407,7 @@ still apply to administrators; an admin role never bypasses classification
 audiences. Unscoped credentials retain only their role permissions and audience
 access.
 
-Rate limits apply in `team` and `hybrid` modes:
-
-| Operation      | Limit       |
-|----------------|-------------|
-| forget         | 30 / min    |
-| modify         | 60 / min    |
-| batchForget    | 5 / min     |
-| admin actions  | 10 / min    |
-| login attempts | 5 / min     |
-| inferenceExplain | 120 / min |
-| inferenceExecute | 20 / min  |
-| inferenceGateway | 30 / min  |
-| recallLlm      | 60 / min    |
+Rate limits and their defaults are listed in [Authentication](/auth/#rate-limits).
 
 Errors follow a consistent shape:
 
