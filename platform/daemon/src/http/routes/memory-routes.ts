@@ -1,3 +1,4 @@
+import { compartmentForWrite } from "@signet/core-binding";
 import { auditOrgExport } from "../../auth/organization-admin";
 import { encodeExportRecord } from "../../embeddings/vectors/projection-worker-client";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
@@ -9,7 +10,6 @@ import { join } from "node:path";
 import {
 	type AgentRosterReadPolicy,
 	applyRecallScoreThreshold,
-	compartmentForWrite,
 	redactCredentials,
 	vectorSearchWithMetadata,
 } from "@signet/core";
