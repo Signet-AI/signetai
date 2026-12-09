@@ -29,14 +29,15 @@ jobs:
         env:
           RUSTFLAGS: -Zsanitizer=address
           CFLAGS: -fsanitize=address -fno-omit-frame-pointer
-        run: cargo +nightly-2026-02-01 build --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p signet-core-napi
+        run: cargo +nightly-2026-02-01 build --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p signet-core-napi -p signet-core-ffi
       - name: Run binding and owner suites with ASan
         shell: bash
         run: |
           cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/libsignet_core_napi.so" "$RUNNER_TEMP/signet-core-instrumented.node"
           export SIGNET_CORE_NATIVE_MODULE_PATH="$RUNNER_TEMP/signet-core-instrumented.node"
+          export SIGNET_CORE_FFI_PATH="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/libsignet_core_ffi.so"
           export LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
-          bun scripts/run-hermetic-tests.ts scripts/core-asan-smoke.test.ts platform/core/binding/test platform/daemon/src/db/owner
+          bun scripts/run-hermetic-tests.ts scripts/core-asan-smoke.test.ts platform/core/binding/connection.test.ts platform/core/binding/test platform/daemon/src/db/owner
       - name: Reject reports from every process
         if: always()
         run: bun scripts/check-asan-reports.ts "$RUNNER_TEMP"

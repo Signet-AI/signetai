@@ -53,6 +53,9 @@ export function auditCoreCi(sources: Readonly<Record<string, string>>): readonly
 			"core-asan": [
 				"-Zbuild-std",
 				"-p signet-core-napi",
+				"-p signet-core-ffi",
+				"SIGNET_CORE_FFI_PATH",
+				"platform/core/binding/connection.test.ts",
 				"LD_PRELOAD",
 				"platform/core/binding/test",
 				"platform/daemon/src/db/owner",
