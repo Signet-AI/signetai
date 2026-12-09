@@ -50,7 +50,7 @@ fn ensure_meta(db: &mut dyn Connection) -> Result<()> {
  id INTEGER PRIMARY KEY AUTOINCREMENT, version INTEGER NOT NULL, applied_at TEXT NOT NULL, duration_ms INTEGER, checksum TEXT
  );")
 }
-fn current_version(db: &mut dyn Connection) -> Result<u32> {
+pub fn current_version(db: &mut dyn Connection) -> Result<u32> {
     Ok(db
         .query(
             "SELECT MAX(version) as version FROM schema_migrations",

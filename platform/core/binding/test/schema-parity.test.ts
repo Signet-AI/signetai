@@ -101,23 +101,38 @@ describe(`frozen schema parity: ${driver.name}`, () => {
 			assert.deepEqual(result.data?.words?.rows, [[{ type: "text", value: "evidence" }]]);
 			assert.deepEqual(result.data?.words_state?.rows, [[{ type: "integer", value: "1" }]]);
 			assert.equal(Reflect.has(result.data, "words_data"), false);
-			assert.notEqual(result.schema.find((object) => object.name === "words_data"), undefined);
+			assert.notEqual(
+				result.schema.find((object) => object.name === "words_data"),
+				undefined,
+			);
 			const table = result.schema.find((object) => object.name === "sample");
 			assert.equal(table?.sql, "CREATE TABLE sample(i INTEGER,r REAL,t TEXT,b BLOB,n TEXT,clock TEXT)");
 			assert.equal(Reflect.has(table, "rootpage"), false);
 			db.exec("UPDATE sample SET i=i-1");
-			assert.throws(() => assertCatalog(snapshot(db, true, { sample: ["clock"] }), result, "typed mutation"), /typed mutation: data sample/);
+			assert.throws(
+				() => assertCatalog(snapshot(db, true, { sample: ["clock"] }), result, "typed mutation"),
+				/typed mutation: data sample/,
+			);
 			db.exec("UPDATE sample SET i=9007199254740993,clock=NULL");
-			assert.throws(() => assertCatalog(snapshot(db, true, { sample: ["clock"] }), result, "volatile null mutation"), /volatile null mutation: data sample/);
+			assert.throws(
+				() => assertCatalog(snapshot(db, true, { sample: ["clock"] }), result, "volatile null mutation"),
+				/volatile null mutation: data sample/,
+			);
 			db.exec("UPDATE sample SET clock='another clock',r=1.0");
-			assert.throws(() => assertCatalog(snapshot(db, true, { sample: ["clock"] }), result, "real mutation"), /real mutation: data sample/);
+			assert.throws(
+				() => assertCatalog(snapshot(db, true, { sample: ["clock"] }), result, "real mutation"),
+				/real mutation: data sample/,
+			);
 			db.exec(
 				"CREATE TABLE fts_shard_repairs(source_root INTEGER); INSERT INTO fts_shard_repairs SELECT rootpage FROM sqlite_schema WHERE name='sample'",
 			);
 			const rootIdentity = snapshot(db, true);
 			assert.deepEqual(rootIdentity.data?.fts_shard_repairs?.rows, [[{ type: "integer", value: "<rootpage:sample>" }]]);
 			db.exec("UPDATE fts_shard_repairs SET source_root=(SELECT rootpage FROM sqlite_schema WHERE name='words_state')");
-			assert.throws(() => assertCatalog(snapshot(db, true), rootIdentity, "root identity mutation"), /root identity mutation: data fts_shard_repairs/);
+			assert.throws(
+				() => assertCatalog(snapshot(db, true), rootIdentity, "root identity mutation"),
+				/root identity mutation: data fts_shard_repairs/,
+			);
 		} finally {
 			db.close();
 		}

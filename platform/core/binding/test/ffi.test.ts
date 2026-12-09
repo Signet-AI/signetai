@@ -7,12 +7,17 @@ import { test } from "node:test";
 import { pack, unpack } from "msgpackr";
 
 test("C handle close is idempotent and concurrent calls never use freed memory", () => {
-    const library = process.env.SIGNET_CORE_FFI_PATH;
-    assert.ok(library, "Build signet-core-ffi and set SIGNET_CORE_FFI_PATH");
-    const directory = mkdtempSync(join(tmpdir(),"core-ffi-"));
-    const request = Buffer.from(pack({path:join(directory,"signet.db"), options:{networkFilesystem:false,now:"2026-12-09T00:00:00.000Z"}})).toString("base64");
-    const status = Buffer.from(pack({op:"status",payload:{}})).toString("base64");
-    const script = `import ctypes,base64,json,sys,concurrent.futures
+	const library = process.env.SIGNET_CORE_FFI_PATH;
+	assert.ok(library, "Build signet-core-ffi and set SIGNET_CORE_FFI_PATH");
+	const directory = mkdtempSync(join(tmpdir(), "core-ffi-"));
+	const request = Buffer.from(
+		pack({
+			path: join(directory, "signet.db"),
+			options: { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" },
+		}),
+	).toString("base64");
+	const status = Buffer.from(pack({ op: "status", payload: {} })).toString("base64");
+	const script = `import ctypes,base64,json,sys,concurrent.futures
 lib=ctypes.CDLL(sys.argv[1])
 class Buffer(ctypes.Structure):
  _fields_=[("data",ctypes.c_void_p),("len",ctypes.c_size_t)]
@@ -38,13 +43,29 @@ closed=call(0)
 with concurrent.futures.ThreadPoolExecutor(4) as pool: after=list(pool.map(call,range(16)))
 print(json.dumps({"opened":opened,"live":live,"closed":closed,"after":after}))
 `;
-    try {
-        const result = spawnSync("python",["-c",script,library,request,status],{encoding:"utf8",timeout:30000});
-        assert.equal(result.status,0,result.stderr);
-        const parsed: unknown=JSON.parse(result.stdout);
-        assert.ok(typeof parsed==="object" && parsed!==null && "live" in parsed && "closed" in parsed && "after" in parsed);
-        assert.ok(Array.isArray(parsed.live)); assert.ok(Array.isArray(parsed.after)); assert.ok(Array.isArray(parsed.closed));
-        for (const response of parsed.live) { assert.ok(Array.isArray(response)); assert.equal(response[0],0); const decoded:unknown=unpack(Buffer.from(String(response[1]),"base64")); assert.ok(typeof decoded==="object" && decoded!==null && "ok" in decoded); }
-        for (const response of [parsed.closed,...parsed.after]) { assert.ok(Array.isArray(response)); assert.equal(response[0],-1); const decoded:unknown=unpack(Buffer.from(String(response[1]),"base64")); assert.ok(typeof decoded==="object" && decoded!==null && "error" in decoded); }
-    } finally { rmSync(directory,{recursive:true,force:true}); }
+	try {
+		const result = spawnSync("python", ["-c", script, library, request, status], { encoding: "utf8", timeout: 30000 });
+		assert.equal(result.status, 0, result.stderr);
+		const parsed: unknown = JSON.parse(result.stdout);
+		assert.ok(
+			typeof parsed === "object" && parsed !== null && "live" in parsed && "closed" in parsed && "after" in parsed,
+		);
+		assert.ok(Array.isArray(parsed.live));
+		assert.ok(Array.isArray(parsed.after));
+		assert.ok(Array.isArray(parsed.closed));
+		for (const response of parsed.live) {
+			assert.ok(Array.isArray(response));
+			assert.equal(response[0], 0);
+			const decoded: unknown = unpack(Buffer.from(String(response[1]), "base64"));
+			assert.ok(typeof decoded === "object" && decoded !== null && "ok" in decoded);
+		}
+		for (const response of [parsed.closed, ...parsed.after]) {
+			assert.ok(Array.isArray(response));
+			assert.equal(response[0], -1);
+			const decoded: unknown = unpack(Buffer.from(String(response[1]), "base64"));
+			assert.ok(typeof decoded === "object" && decoded !== null && "error" in decoded);
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
 });

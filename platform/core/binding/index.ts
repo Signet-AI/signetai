@@ -72,19 +72,15 @@ export function migrate(path: string, options: OpenOptions): MigrateResult {
 
 function openRequest(path: string, options: OpenOptions): Uint8Array {
 	const { strict: _strict, safeIntegers: _safeIntegers, ...storage } = options;
-	const normalized = Object.fromEntries(
-		Object.entries(storage).filter(
-			([, value]) => value !== undefined,
-		),
-	);
+	const normalized = Object.fromEntries(Object.entries(storage).filter(([, value]) => value !== undefined));
 	return pack({ path, options: normalized });
 }
 
 type Row = Record<string, null | number | bigint | string | Uint8Array>;
 function bytes(value: unknown): unknown {
-    if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-    if (value instanceof ArrayBuffer) return new Uint8Array(value);
-    return value;
+	if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+	if (value instanceof ArrayBuffer) return new Uint8Array(value);
+	return value;
 }
 function isValue(value: unknown): value is InputValue {
 	return (
@@ -123,7 +119,13 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 		const first = args[0];
 		let values: readonly unknown[] = args;
 		if (args.length === 1 && Array.isArray(first)) values = first;
-		else if (args.length === 1 && typeof first === "object" && first !== null && !ArrayBuffer.isView(first) && !(first instanceof ArrayBuffer)) {
+		else if (
+			args.length === 1 &&
+			typeof first === "object" &&
+			first !== null &&
+			!ArrayBuffer.isView(first) &&
+			!(first instanceof ArrayBuffer)
+		) {
 			values = this.parameters.map((parameter) => {
 				if (parameter === null) return null;
 				const key = this.strict ? parameter.slice(1) : parameter;
@@ -134,8 +136,9 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 				return bytes(Reflect.get(first, key));
 			});
 		}
-        values = values.map(bytes);
-        if (values.length > this.paramsCount) throw new Error(`SQLite query expected ${this.paramsCount} values, received ${values.length}`);
+		values = values.map(bytes);
+		if (values.length > this.paramsCount)
+			throw new Error(`SQLite query expected ${this.paramsCount} values, received ${values.length}`);
 		if (values.length !== this.paramsCount) throw new Error("Not enough parameter values were provided");
 		if (values.every(isValue)) {
 			this.bound = values;
