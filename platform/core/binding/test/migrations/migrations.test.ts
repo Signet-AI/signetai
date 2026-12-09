@@ -16,7 +16,6 @@ const retireSummaryWorker = migrationAt(117);
 const telemetryVersionObservation = migrationAt(119);
 const dreamingEvidenceRetry = migrationAt(122);
 const dreamingSurprisalAttention = migrationAt(126);
-const sourceTranscriptImport = migrationAt(146);
 const sourceImportReplayFileSlots = migrationAt(147);
 const memoryHeadFreshness = migrationAt(150);
 const transcriptCaptureSourceIdentity = migrationAt(154);
@@ -1925,7 +1924,7 @@ describe("migration framework", () => {
 
 	test("migration 083 preserves existing document scope when one column is missing", () => {
 		db = createFreshDb();
-		runMigrations(db);
+		db.migrate({ targetVersion: 82, now: new Date().toISOString() });
 		db.query(
 			`INSERT INTO documents (id, source_type, metadata_json, agent_id, project, created_at, updated_at)
 			 VALUES ('doc-partial', 'obsidian', '{"signet":{"agentId":"metadata-agent","project":"/metadata"}}', 'corrected-agent', '/corrected', '2026-07-01T00:00:00.000Z', '2026-07-01T00:00:00.000Z')`,

@@ -282,7 +282,7 @@ describe("embedding index state", () => {
 		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(
-			`CREATE TABLE embeddings (id TEXT PRIMARY KEY); CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY);
+			`DROP TABLE IF EXISTS embeddings; DROP TABLE IF EXISTS embeddings_staging; CREATE TABLE embeddings (id TEXT PRIMARY KEY); CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY);
 			 ALTER TABLE embedding_index_state ADD COLUMN migration_phase TEXT;
 			 ALTER TABLE embedding_index_state ADD COLUMN progress_staged INTEGER NOT NULL DEFAULT 0;
 			 ALTER TABLE embedding_index_state ADD COLUMN progress_total INTEGER NOT NULL DEFAULT 0;
@@ -328,7 +328,7 @@ describe("embedding index state", () => {
 	it("keeps an endpoint-only change ready and normalizes the legacy fingerprint", () => {
 		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
-		raw.exec("CREATE TABLE embeddings (id TEXT PRIMARY KEY); CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY);");
+		raw.exec("DROP TABLE IF EXISTS embeddings; DROP TABLE IF EXISTS embeddings_staging; CREATE TABLE embeddings (id TEXT PRIMARY KEY); CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY);");
 		const db = raw as unknown as WriteDb;
 		const oldConfig: EmbeddingConfig = {
 			provider: "ollama",
@@ -373,10 +373,15 @@ describe("embedding index state", () => {
 		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
+			DROP TABLE IF EXISTS memories;
 			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
+			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT PRIMARY KEY);
+			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY);
+			DROP TABLE IF EXISTS vec_embeddings;
 			CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY);
+			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE TABLE vec_embeddings_staging (id TEXT PRIMARY KEY);
 		`);
 		const db = raw as unknown as WriteDb;

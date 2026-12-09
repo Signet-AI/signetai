@@ -12,6 +12,8 @@ areas:
     packages:
       - path: platform/core
         name: "@signet/core"
+      - path: platform/core/binding
+        name: "@signet/core-binding"
       - path: platform/daemon
         name: "@signet/daemon"
       - path: platform/native

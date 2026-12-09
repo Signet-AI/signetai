@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ensureCompartmentShards } from "@signet/core";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -7,7 +8,7 @@ import { Hono } from "hono";
 import { bindPrincipalAccess } from "../../auth/agent-access";
 import { readOrganization } from "../../auth/organization-store";
 import { localPrincipal, type Principal } from "../../auth/principal";
-import { closeDbAccessor, getDbAccessor, getDbAccessorPath, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, getDbAccessorPath } from "../../db/owner/accessor";
 import { ownerReadAll } from "../../db/owner/sql";
 import { getDbOwner } from "../../db/owner/runtime";
 import { repairFtsAdmissionThroughOwner } from "../../embeddings/vectors/projection";
@@ -185,7 +186,7 @@ describe("knowledge and ontology organization reads", () => {
 	let dir = "";
 	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-knowledge-read-scope-"));
-		initDbAccessor(join(dir, "signet.db"));
+		await initTestDbAccessor(join(dir, "signet.db"));
 		getDbAccessor().withWriteTx((db) => {
 			for (const user of ["reader", "audience", "group-reader"])
 				db.prepare(

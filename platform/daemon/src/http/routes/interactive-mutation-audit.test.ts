@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import {
 	applyOntologyOperation,
 	listOntologyProposals,
@@ -29,10 +30,10 @@ async function proposalsFor(agentId: string, operation: string): Promise<readonl
 describe("interactive semantic mutation cutover", () => {
 	let dir = "";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-mutation-audit-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		getDbAccessor().withWriteTx((db) => {
 			const now = "2026-06-10T00:00:00.000Z";
 			db.prepare(

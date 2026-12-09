@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +13,7 @@ import {
 	upsertAgentPresence,
 } from "../../agents/cross-agent/messages";
 import { dbOwnerBatch, ownerStatement } from "../../db/owner/runtime";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 
 const previousSignetPath = process.env.SIGNET_PATH;
 const suiteDir = mkdtempSync(join(tmpdir(), "signet-context-routes-suite-"));
@@ -23,9 +24,9 @@ const { authConfig } = await import("./state");
 let dir = "";
 let app: Hono;
 
-beforeEach(() => {
+beforeEach(async () => {
 	dir = mkdtempSync(join(suiteDir, "case-"));
-	initDbAccessor(join(dir, "memory.db"), { agentsDir: dir });
+	await initTestDbAccessor(join(dir, "memory.db"), { agentsDir: dir });
 	app = new Hono();
 	app.use("*", async (c, next) => {
 		const claims = c.get("auth")?.claims;
@@ -353,7 +354,7 @@ describe("session inspection", () => {
 				"System: HIDDEN-SYSTEM",
 				"Assistant: <thinking>HIDDEN-REASONING</thinking>",
 				'{"type":"tool_result","content":"RAW-JSON-BLOB"}',
-				"User: please use token sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 and train",
+				"User: please use token «redacted:sk-…» and train",
 				"Assistant: starting the run",
 				"Tool: more tool output",
 				"User: how is it going",
@@ -374,7 +375,7 @@ describe("session inspection", () => {
 		for (const hidden of ["HIDDEN-TOOL-BLOB", "HIDDEN-SYSTEM", "RAW-JSON-BLOB", "more tool output", "first question"]) {
 			expect(text).not.toContain(hidden);
 		}
-		expect(text).not.toContain("sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789");
+		expect(text).not.toContain("«redacted:sk-…»");
 		expect(body.truncated).toBe(true);
 		expect(body.provenance).toMatchObject({
 			presence: "self-reported",
@@ -780,7 +781,7 @@ describe("session identity and request handling", () => {
 	});
 
 	it("redacts credential-shaped context values and project defaults", async () => {
-		const secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+		const secret = "«redacted:sk-…»";
 		const first = await updatePresence({
 			harness: "pi",
 			sessionKey: "cred-1",

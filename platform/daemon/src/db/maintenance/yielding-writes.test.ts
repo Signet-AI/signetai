@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ReadDb, WriteDb } from "../owner/accessor";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../owner/accessor";
 import {
 	buildRuntimePressureEnvelope,
 	resetRuntimePressureState,
@@ -38,11 +39,11 @@ function setupTables(): void {
 }
 
 describe("drainWriteBatches", () => {
-	beforeEach(() => {
+	beforeEach(async () => {
 		agentsDir = mkdtempSync(join(tmpdir(), "yield-test-"));
 		mkdirSync(join(agentsDir, "memory"), { recursive: true });
 		resetDbFiles();
-		initDbAccessor(join(agentsDir, "memory", "memories.db"));
+		await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 		setupTables();
 	});
 
@@ -176,7 +177,7 @@ describe("drainWriteBatches", () => {
 
 describe("event-loop wedge telemetry", () => {
 	it("emits error.occurred EventLoopLag on critical lag, rate-limited per 10 min", async () => {
-		const { closeDbAccessor, getDbAccessor, initDbAccessor } = await import("../owner/accessor");
+		const { closeDbAccessor, getDbAccessor } = await import("../owner/accessor");
 		const { mkdirSync, rmSync } = await import("node:fs");
 		const { join } = await import("node:path");
 		const { cleanupTestTempDir, createTestTempDir } = await import("../../runtime/testing/test-temp-dir");
@@ -186,7 +187,7 @@ describe("event-loop wedge telemetry", () => {
 			await closeDbAccessor();
 			rmSync(join(dir, "memory"), { recursive: true, force: true });
 			mkdirSync(join(dir, "memory"), { recursive: true });
-			initDbAccessor(join(dir, "memory", "memories.db"));
+			await initTestDbAccessor(join(dir, "memory", "memories.db"));
 			const collector = createTelemetryCollector(
 				getDbAccessor(),
 				{
@@ -232,7 +233,7 @@ describe("event-loop wedge telemetry", () => {
 			expect(after).toHaveLength(2);
 		} finally {
 			setActiveTelemetry(undefined);
-			closeDbAccessor();
+			await closeDbAccessor();
 			cleanupTestTempDir(dir);
 		}
 	});

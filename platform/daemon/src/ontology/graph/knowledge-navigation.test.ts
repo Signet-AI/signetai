@@ -1,10 +1,11 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { getDbOwner } from "../../db/owner/runtime";
 import { afterEach, describe, expect, test, spyOn } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import {
 	getEntityAspectsByName,
 	getEntityKnowledgeTree,
@@ -98,7 +99,7 @@ describe("knowledge graph navigation", () => {
 
 	test("walks entity -> aspect -> group -> claim -> attributes", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity();
 		seedAttribute({
 			id: "attr-fav-old",
@@ -181,7 +182,7 @@ describe("knowledge graph navigation", () => {
 
 	test("holds one read connection while resolving entity aspects by name", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity();
 		seedAttribute({
 			id: "attr-favorite",
@@ -199,7 +200,7 @@ describe("knowledge graph navigation", () => {
 
 	test("filters claim attributes without broadening to all kinds", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity();
 		seedAttribute({
 			id: "attr-claim",
@@ -229,7 +230,7 @@ describe("knowledge graph navigation", () => {
 
 	test("returns a compact tree for agent-visible graph browsing", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity();
 		seedAttribute({
 			id: "attr-fav-new",
@@ -268,7 +269,7 @@ describe("knowledge graph navigation", () => {
 
 	test("merges null and explicit general-group claim previews in tree and paged lists", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity();
 		seedAttribute({
 			id: "attr-general-null",
@@ -315,7 +316,7 @@ describe("knowledge graph navigation", () => {
 
 	test("loads aspects, groups, and claims in a fixed number of read statements", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity();
 		seedAttribute({ id: "attr-food-a", groupKey: "restaurants", claimKey: "favorite", content: "A" });
 		seedAttribute({ id: "attr-food-b", groupKey: "dietary", claimKey: "allergy", content: "B" });
@@ -360,7 +361,7 @@ describe("knowledge graph navigation", () => {
 
 	test("keeps branches represented under the total claims budget and exposes claim pages", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity();
 		seedAttribute({ id: "attr-rest-a", groupKey: "restaurants", claimKey: "favorite", content: "A" });
 		seedAttribute({ id: "attr-rest-b", groupKey: "restaurants", claimKey: "visited", content: "B" });
@@ -392,7 +393,7 @@ describe("knowledge graph navigation", () => {
 
 	test("clamps claim page bounds before issuing the owner query", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity();
 		seedAttribute({ id: "attr-claim-a", groupKey: "restaurants", claimKey: "favorite", content: "A" });
 		seedAttribute({ id: "attr-claim-b", groupKey: "restaurants", claimKey: "visited", content: "B" });
@@ -424,7 +425,7 @@ describe("knowledge graph navigation", () => {
 
 	test("tree depth can stop before claims", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity();
 		seedAttribute({
 			id: "attr-fav-new",

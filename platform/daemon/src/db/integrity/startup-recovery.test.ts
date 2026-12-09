@@ -1,11 +1,12 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DreamingConfig } from "@signet/core";
 import type { WriteDb } from "../owner/accessor";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../owner/accessor";
-import { createDbOwnerClient } from "../owner/client";
+import { closeDbAccessor, getDbAccessor } from "../owner/accessor";
+import { getDbOwnerForAccessor } from "../owner/runtime";
 import { startDreamingWorker } from "../../dreaming/passes/worker";
 import { getStartupRecoveryCompletion, runStartupRecovery, runStartupRecoveryAsync } from "./startup-recovery";
 import { DEFAULT_DREAMING_POLICIES } from "../../dreaming/passes/policies";
@@ -89,11 +90,11 @@ function countRows(table: string): number {
 }
 
 describe("runStartupRecovery", () => {
-	beforeEach(() => {
+	beforeEach(async () => {
 		agentsDir = mkdtempSync(join(tmpdir(), "recovery-test-"));
 		mkdirSync(join(agentsDir, "memory"), { recursive: true });
 		resetDbFiles();
-		initDbAccessor(join(agentsDir, "memory", "memories.db"));
+		await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 		getDbAccessor().withWriteTx(seedTables);
 	});
 
@@ -122,7 +123,7 @@ describe("runStartupRecovery", () => {
 	it("routes startup cleanup through the DB owner without blocking the caller", async () => {
 		const old = new Date(Date.now() - 10 * 86_400_000).toISOString();
 		getDbAccessor().withWriteTx((db) => insertJob(db, "owner-dead-old", "dead", old));
-		const owner = createDbOwnerClient({ dbPath: join(agentsDir, "memory", "memories.db") });
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
 		try {
 			const report = await runStartupRecoveryAsync(getDbAccessor(), { owner });
 			expect(report.deadJobsPurged).toBe(1);
@@ -157,7 +158,7 @@ describe("runStartupRecovery", () => {
 			).run("owner-prospective-pending", now, "prospective-token", now, now);
 		});
 
-		const owner = createDbOwnerClient({ dbPath: join(agentsDir, "memory", "memories.db") });
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
 		try {
 			const report = await runStartupRecoveryAsync(getDbAccessor(), { owner });
 			expect(report.documentLeasesRecovered).toBe(2);

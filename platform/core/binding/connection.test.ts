@@ -325,18 +325,40 @@ describe("core workspace lifecycle", () => {
 			assert.deepEqual(writer.pragma("synchronous"), [{ synchronous: 2 }]);
 			assert.deepEqual(writer.query("PRAGMA busy_timeout").get(), { timeout: 5000 });
 			assert.deepEqual(writer.query("PRAGMA temp_store").get(), { temp_store: 2 });
-			writer.exec("CREATE TABLE t(x)");
+			writer.exec(
+				"CREATE TABLE t(x); CREATE TABLE snapshot_evidence(v); INSERT INTO snapshot_evidence VALUES('preserved')",
+			);
 			writer.close();
-			const reader = openConnection(path, {
-				networkFilesystem: false,
-				now: "2026-12-09T00:00:00.000Z",
-				readonly: true,
-			});
-			try {
-				assert.throws(() => reader.query("INSERT INTO t VALUES(1)").run(), /readonly/);
-				assert.deepEqual(reader.query("SELECT count(*) n FROM t").get(), { n: 0 });
-			} finally {
-				reader.close();
+			for (const repair of [false, true]) {
+				const reader = openConnection(path, {
+					networkFilesystem: false,
+					now: "2026-12-09T00:00:00.000Z",
+					readonly: true,
+					repair,
+				});
+				const copyPath = `${path}.${repair ? "repair" : "normal"}.snapshot`;
+				try {
+					reader.prepare("VACUUM INTO ?").run(copyPath);
+					assert.deepEqual(reader.query("PRAGMA query_only").get(), { query_only: 1 });
+					assert.throws(() => reader.prepare("VACUUM INTO ?").run(copyPath), /exists/);
+					assert.deepEqual(reader.query("PRAGMA query_only").get(), { query_only: 1 });
+					assert.throws(() => reader.exec("CREATE TEMP TABLE forbidden_snapshot_write(x)"), /readonly/);
+					assert.throws(() => reader.query("INSERT INTO t VALUES(1)").run(), /readonly/);
+					assert.deepEqual(reader.query("SELECT count(*) n FROM t").get(), { n: 0 });
+				} finally {
+					reader.close();
+				}
+				const snapshot = openConnection(copyPath, {
+					networkFilesystem: false,
+					now: "2026-12-09T00:00:00.000Z",
+					readonly: true,
+				});
+				try {
+					assert.deepEqual(snapshot.query("SELECT count(*) n FROM t").get(), { n: 0 });
+					assert.deepEqual(snapshot.query("SELECT v FROM snapshot_evidence").all(), [{ v: "preserved" }]);
+				} finally {
+					snapshot.close();
+				}
 			}
 		}));
 	it("installs authority epoch triggers and excludes observational updates", () =>

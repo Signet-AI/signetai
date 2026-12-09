@@ -1,4 +1,5 @@
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+import { openConnection } from "@signet/core-binding";
 import { FTS_BASES, hasPendingFtsAdmissionRepair, localAllReadScope, type MigrationDb } from "@signet/core";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -142,7 +143,14 @@ describe("memory head owner runtime", () => {
 		const dbPath = join(root, "memory", "memories.db");
 		const jobs = await observeHeadRequests();
 		await settleOwnerMaintenance(dbPath);
-		const writer = createMigrationDb(dbPath);
+		const epoch = client.health().coreEpoch;
+		if (epoch === undefined) throw new Error("Fixture owner epoch required");
+		const writer = openConnection(dbPath, {
+			networkFilesystem: false,
+			lock: "external",
+			joinEpoch: epoch,
+			now: new Date().toISOString(),
+		});
 		const version = writer.query("PRAGMA data_version").get();
 		writer.exec("BEGIN IMMEDIATE");
 		let reading: Promise<unknown> | undefined;
@@ -189,7 +197,7 @@ describe("memory head owner runtime", () => {
 		expect(await commit("pending-read")).toMatchObject({ code: "PUBLICATION_PENDING" });
 		rmSync(target, { recursive: true });
 		await settleOwnerMaintenance(join(root, "memory", "memories.db"));
-		const db = createMigrationDb(join(root, "memory", "memories.db"));
+		const db = createMigrationDb(join(root, "memory", "memories.db"), { readonly: true });
 		const version = db.query("PRAGMA data_version").get();
 		try {
 			const result = await client.submit(

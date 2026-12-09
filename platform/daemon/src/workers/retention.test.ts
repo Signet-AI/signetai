@@ -370,7 +370,9 @@ describe("retention worker", () => {
 
 	it("keeps tombstones and canonical embeddings when vec deletion fails, then retries atomically", async () => {
 		const now = new Date().toISOString();
-		db.exec("CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL)");
+		db.exec(
+			"DROP TABLE IF EXISTS vec_embeddings; CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL)",
+		);
 		db.prepare(
 			`INSERT INTO memories
 				(id, content, content_hash, type, agent_id, is_deleted, deleted_at, created_at, updated_at, updated_by)

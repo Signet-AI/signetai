@@ -208,8 +208,8 @@ describe("daemon workspace startup preflight", () => {
 		mkdirSync(join(workspace, "memory"), { recursive: true });
 		const dbPath = join(workspace, "memory", "memories.db");
 		const seededDb = createMigrationDb(dbPath);
-		seededDb.exec("PRAGMA auto_vacuum = NONE;");
 		runMigrations(seededDb as never);
+		seededDb.exec("PRAGMA auto_vacuum = NONE; VACUUM;");
 		seededDb.close();
 		const config = [
 			"version: 1",
@@ -233,7 +233,13 @@ describe("daemon workspace startup preflight", () => {
 			await owner.initialize(workspace);
 			await repairVectorAdmissionThroughOwner(owner);
 			let integrity = await runIncrementalDatabaseIntegrityCheck({ owner, tablesPerRun: 64, maxWorkUnits: 64 });
-			for (let batch = 1; batch < 16 && integrity.phase === "running" && integrity.remainingObjects > 64; batch += 1) {
+			for (
+				let batch = 1;
+				batch < 16 &&
+				(integrity.phase === "running" || integrity.phase === "timed_out") &&
+				integrity.remainingObjects > 64;
+				batch += 1
+			) {
 				integrity = await runIncrementalDatabaseIntegrityCheck({ owner, tablesPerRun: 64, maxWorkUnits: 64 });
 			}
 			expect(integrity.phase).toBe("running");

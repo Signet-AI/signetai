@@ -1,10 +1,11 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import type { Principal } from "../../auth/principal";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { ownerReadAll } from "../../db/owner/sql";
 import { getDreamingEvidenceExclusions, requestDreamingEvidenceRequeue } from "../../dreaming/passes/dreaming";
@@ -12,9 +13,9 @@ import { bindDreamingPassTools } from "../../dreaming/tools/pass-tools";
 import { registerPipelineRoutes } from "./pipeline-routes";
 
 let directory = "";
-beforeEach(() => {
+beforeEach(async () => {
 	directory = mkdtempSync(join(tmpdir(), "signet-status-scope-"));
-	initDbAccessor(join(directory, "data", "signet.db"), { agentsDir: directory });
+	await initTestDbAccessor(join(directory, "data", "signet.db"), { agentsDir: directory });
 	getDbAccessor().withWriteTx((db) => {
 		db.exec(
 			"INSERT INTO classifications(id,name) VALUES('cls_secret','Secret'); INSERT INTO compartments(id,key) VALUES(1,'cls_secret'); INSERT INTO compartment_members VALUES(1,'cls_secret')",

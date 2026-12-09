@@ -126,20 +126,13 @@ Session bypass through the API is described in [Bypass](/hooks/#bypass).
 |---|---|---|
 | `SIGNET_LOG_FILE` | unset | Write daemon logs to this file. Takes precedence over `SIGNET_LOG_DIR` |
 | `SIGNET_LOG_DIR` | `logs` in the workspace runtime directory | Directory for daemon log files |
-| `SIGNET_SQLITE_PATH` | unset | macOS only. Path to a `libsqlite3.dylib` that supports extensions |
-| `SIGNET_VEC_PATH` | unset | Path to the sqlite-vec extension (`vec0.dylib`, `.so`, or `.dll`). Ignored if the file does not exist |
 | `SIGNET_DB_OWNER_START_TIMEOUT_MS` | `15000` | How long the daemon waits for the database owner process to start, in ms |
 | `SIGNET_DAEMON_RUNTIME` | `compiled` | Daemon runtime for `signet daemon start`: `compiled` or `bun-js`. Any other value is an error |
 | `SIGNET_DAEMON_JS_PATH` | unset | `daemon.js` bundle to run with `bun-js`. The `--daemon-js-path` flag overrides it |
 | `SIGNET_DOWNLOAD_BASE` | GitHub release URL | Base URL for native update downloads |
 | `SIGNET_SOURCE_DIR` | unset | Source checkout used by `signet desktop` commands when `--repo` is not given |
 
-`SIGNET_SQLITE_PATH` on macOS: Apple's system SQLite can block `loadExtension()`, which turns off vector search. Signet looks for a replacement SQLite in this order:
-
-1. `SIGNET_SQLITE_PATH`. If it is set but the file is missing, Signet logs a warning and does not try the other locations.
-2. `libsqlite3.dylib` in the workspace directory.
-3. Homebrew: `/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib`, then `/usr/local/opt/sqlite/lib/libsqlite3.dylib`.
-4. Apple's system SQLite.
+Core bundles SQLite and sqlite-vec; `SIGNET_SQLITE_PATH` and `SIGNET_VEC_PATH` do not select libraries for workspace database connections.
 
 `SIGNET_DB_OWNER_START_TIMEOUT_MS` covers only the owner process's startup handshake. The owner sends it before it opens SQLite, runs migrations, or loads extensions. Those steps run inside the owner and have their own deadlines. A value that is not a positive integer stops the database owner from starting.
 

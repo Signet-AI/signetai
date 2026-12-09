@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,7 +6,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import type { TokenClaims } from "../../auth/types";
 import { legacyPrincipal, localPrincipal } from "../../auth/principal";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerAdmissionError, DbOwnerDeadlineError } from "../../db/owner/client";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { setDreamingWorker } from "../../workers";
@@ -59,10 +60,10 @@ function createPipelineApp(local = false): Hono {
 describe("Dreaming live routes", () => {
 	let agentsDir = "";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		agentsDir = mkdtempSync(join(tmpdir(), "signet-dreaming-live-route-"));
 		mkdirSync(join(agentsDir, "memory"), { recursive: true });
-		initDbAccessor(join(agentsDir, "memory", "memories.db"), { agentsDir });
+		await initTestDbAccessor(join(agentsDir, "memory", "memories.db"), { agentsDir });
 		process.env.SIGNET_AGENT_ID = "agent-a";
 		getDbAccessor().withWriteTx((db) => {
 			for (const [id, agentId, mode] of [

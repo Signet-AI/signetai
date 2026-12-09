@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
@@ -8,7 +9,7 @@ const TEST_DIR = join(tmpdir(), `signet-structural-features-${Date.now()}`);
 const previousPath = process.env.SIGNET_PATH;
 process.env.SIGNET_PATH = TEST_DIR;
 
-const { closeDbAccessor, getDbAccessor, initDbAccessor } = await import("../../db/owner/accessor");
+const { closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor");
 const { buildCandidateFeatures, getStructuralFeatures } = await import("./structural-features");
 
 function ensureDir(path: string): void {
@@ -22,7 +23,7 @@ async function setupDb(): Promise<Database> {
 		if (file.startsWith("memories.db")) rmSync(join(join(TEST_DIR, "memory"), file), { force: true });
 	}
 
-	initDbAccessor(dbPath, { agentsDir: TEST_DIR });
+	await initTestDbAccessor(dbPath, { agentsDir: TEST_DIR });
 	const db = new Database(dbPath);
 
 	const now = new Date().toISOString();

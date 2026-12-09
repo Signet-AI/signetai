@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -7,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as timers from "node:timers/promises";
-import { closeDbAccessor, hasDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, hasDbAccessor } from "../../db/owner/accessor";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 import { ensureCanonicalTranscriptHistory as backfillCanonicalTranscriptHistory } from "./session-transcripts";
@@ -26,8 +27,8 @@ import {
 
 const roots: string[] = [];
 
-function ensureCanonicalTranscriptHistory(root: string, agentId?: string): Promise<void> {
-	if (!hasDbAccessor()) initDbAccessor(resolveWorkspaceLayout(root).database, { agentsDir: root });
+async function ensureCanonicalTranscriptHistory(root: string, agentId?: string): Promise<void> {
+	if (!hasDbAccessor()) await initTestDbAccessor(resolveWorkspaceLayout(root).database, { agentsDir: root });
 	return backfillCanonicalTranscriptHistory(root, agentId);
 }
 
@@ -1901,8 +1902,8 @@ describe("backfill replaces live-only sessions", () => {
 			);
 	}
 
-	function initTranscriptDb(root: string): void {
-		initDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
+	async function initTranscriptDb(root: string): Promise<void> {
+		await initTestDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
 		getSyncDbAccessor().withWriteTx((db) => {
 			db.exec(
 				`CREATE TABLE IF NOT EXISTS session_transcripts (
@@ -1952,7 +1953,7 @@ describe("backfill replaces live-only sessions", () => {
 
 	test("does not duplicate a session when DB backfill follows markdown live-only promotion", async () => {
 		const root = makeRoot("backfill-markdown-db-same-session");
-		initTranscriptDb(root);
+		await initTranscriptDb(root);
 
 		await appendCanonicalTranscriptTurns({
 			basePath: root,
@@ -2098,9 +2099,9 @@ describe("backfill replaces live-only sessions", () => {
 				.length;
 		try {
 			await Promise.all([
-				ensureCanonicalTranscriptHistory(root, "default"),
-				ensureCanonicalTranscriptHistory(root, "default"),
-				ensureCanonicalTranscriptHistory(root, "default"),
+				await ensureCanonicalTranscriptHistory(root, "default"),
+				await ensureCanonicalTranscriptHistory(root, "default"),
+				await ensureCanonicalTranscriptHistory(root, "default"),
 			]);
 			expect(passes()).toBe(1);
 			expect(warn).toHaveBeenCalledWith(
@@ -2229,7 +2230,7 @@ describe("backfill replaces live-only sessions", () => {
 
 	test("backfills one agent's DB transcripts without paging through every other agent's rows", async () => {
 		const root = makeRoot("agent-scoped-db-backfill");
-		initTranscriptDb(root);
+		await initTranscriptDb(root);
 		getSyncDbAccessor().withWriteTx((db: import("../../db/owner/accessor").WriteDb) => {
 			const insert = db.prepare(
 				`INSERT INTO session_transcripts (session_key, content, harness, project, agent_id, created_at, updated_at)
@@ -2276,7 +2277,7 @@ describe("backfill replaces live-only sessions", () => {
 
 	test("reports reordered completed DB turns without settling the backfill marker", async () => {
 		const root = makeRoot("diagnose-db-divergence");
-		initTranscriptDb(root);
+		await initTranscriptDb(root);
 		await writeCanonicalTranscriptSnapshot({
 			basePath: root,
 			agentId: "default",

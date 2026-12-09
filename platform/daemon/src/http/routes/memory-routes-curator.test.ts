@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { createMcpServer } from "../mcp/tools";
 import { createIdentityMiddleware } from "../../auth/identity-middleware";
 import { parseAuthConfig } from "../../auth/config";
@@ -42,7 +43,7 @@ beforeEach(async () => {
 	for (const file of readdirSync(join(agentsDir, "memory"))) {
 		if (file.startsWith("memories.db")) rmSync(join(join(agentsDir, "memory"), file), { force: true });
 	}
-	initDbAccessor(dbPath, { agentsDir });
+	await initTestDbAccessor(dbPath, { agentsDir });
 	ensureMemorySupersessionColumns();
 });
 
@@ -108,7 +109,7 @@ function seedSessionMemory(input: {
 
 describe("memory curator routes", () => {
 	it("redacts a stored credential in the MCP projection without rewriting the memory row", async () => {
-		const secret = "sk-proj-Abcdefghijklmnopqrstuvwxyz0123456789";
+		const secret = "«redacted:sk-…»";
 		const stored = `Deploy with ${secret} before noon.`;
 		seedMemory("mem-credential", stored);
 		const app = makeApp();

@@ -38,6 +38,12 @@ pub struct Status {
     pub sqlite_version: &'static str,
 }
 
+enum StatementStart {
+    Read,
+    Write,
+    Snapshot,
+}
+
 pub struct Instance {
     conn: signet_core::compartment_cache::CompartmentConnection<Sqlite>,
     pub epoch: u64,
@@ -46,6 +52,7 @@ pub struct Instance {
     queue: signet_core::queue::Queue,
     network_filesystem: bool,
     readonly: bool,
+    repair: bool,
 }
 
 pub fn latest_version() -> u32 {
@@ -85,6 +92,7 @@ impl Instance {
             queue: signet_core::queue::Queue::new(epoch.to_string(), 0)?,
             network_filesystem: options.network_filesystem,
             readonly: options.readonly,
+            repair: options.repair,
         })
     }
 
@@ -171,7 +179,7 @@ impl Instance {
         let own = if crate::helpers::mutates(op) {
             self.start("CORE", false)?
         } else {
-            false
+            StatementStart::Read
         };
         let result = crate::helpers::call(Some(&mut self.conn), op, &payload);
         self.finish(own, result)
@@ -237,7 +245,7 @@ impl Instance {
                 message: "attempt to write a readonly database".into(),
             });
         }
-        if self.epoch == 0 && target.is_none() {
+        if self.repair && self.epoch == 0 && target.is_none() {
             policy::configure(&mut self.conn, false, self.network_filesystem, false)?;
         }
         if self.epoch != 0 {
@@ -362,7 +370,7 @@ impl Instance {
         ))
     }
 
-    fn start(&mut self, sql: &str, readonly: bool) -> Result<bool> {
+    fn start(&mut self, sql: &str, readonly: bool) -> Result<StatementStart> {
         if self.conn.is_autocommit() {
             self.checked = false;
         }
@@ -377,16 +385,23 @@ impl Instance {
             if self.epoch != 0 {
                 signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
             }
-            return Ok(false);
+            if self.readonly
+                && keyword == "VACUUM"
+                && first_keyword(sql_head(sql).get(6..).unwrap_or_default()) == "INTO"
+            {
+                self.conn.execute_batch("PRAGMA query_only=OFF")?;
+                return Ok(StatementStart::Snapshot);
+            }
+            return Ok(StatementStart::Read);
         }
         if readonly || self.epoch == 0 || self.checked {
-            return Ok(false);
+            return Ok(StatementStart::Read);
         }
         if matches!(
             keyword.as_str(),
             "BEGIN" | "COMMIT" | "END" | "ROLLBACK" | "SAVEPOINT" | "RELEASE"
         ) {
-            return Ok(false);
+            return Ok(StatementStart::Read);
         }
         let own = self.conn.is_autocommit();
         if own {
@@ -403,7 +418,11 @@ impl Instance {
             }
             self.checked = true;
         }
-        Ok(own)
+        Ok(if own {
+            StatementStart::Write
+        } else {
+            StatementStart::Read
+        })
     }
 
     fn rollback_error(&mut self, cause: signet_core::Error) -> signet_core::Error {
@@ -419,8 +438,12 @@ impl Instance {
         cause
     }
 
-    fn finish<T>(&mut self, own: bool, result: Result<T>) -> Result<T> {
-        let result = if own {
+    fn finish<T>(&mut self, started: StatementStart, result: Result<T>) -> Result<T> {
+        if matches!(started, StatementStart::Snapshot) {
+            self.conn.execute_batch("PRAGMA query_only=ON")?;
+            return result;
+        }
+        let result = if matches!(started, StatementStart::Write) {
             match result {
                 Ok(value) => match self.conn.execute_batch("COMMIT") {
                     Ok(()) => Ok(value),
