@@ -36,6 +36,36 @@ test("evidence deletion closes citations and deletes only unsupported derivative
 	db.close();
 });
 
+test("evidence purge isolates composite keys containing commas and quotes", () => {
+	const db = currentClassificationFixture();
+	try {
+		const keys = [
+			{ revision: 'a,"b', entry: 'c,"d' },
+			{ revision: 'a,"b,c', entry: '"d,e' },
+		] as const;
+		const insertEntry = db.prepare(
+			"INSERT INTO memory_head_revision_entries(agent_id,revision,entry_id,ordinal,operation,provenance_json,revision_id) VALUES('default',?,?,?,'add','[]',?)",
+		);
+		const insertCitation = db.prepare("INSERT INTO evidence_citations VALUES('head_revision',?,'default','memory',?)");
+		db.exec(
+			"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('other','other','default','now','now')",
+		);
+		for (const [index, key] of keys.entries()) {
+			insertEntry.run(index + 1, key.entry, index, key.revision);
+			insertCitation.run(JSON.stringify([key.revision, key.entry]), index === 0 ? "m" : "other");
+		}
+		db.prepare("DELETE FROM memories WHERE id=? AND agent_id=?").run("m", "default");
+		expect(db.prepare("SELECT revision_id,entry_id FROM memory_head_revision_entries ORDER BY revision").all()).toEqual(
+			[{ revision_id: keys[1]?.revision, entry_id: keys[1]?.entry }],
+		);
+		expect(
+			db.prepare("SELECT derived_id,evidence_id FROM evidence_citations WHERE derived_kind='head_revision'").all(),
+		).toEqual([{ derived_id: JSON.stringify([keys[1]?.revision, keys[1]?.entry]), evidence_id: "other" }]);
+	} finally {
+		db.close();
+	}
+});
+
 test("purging evidence removes a transitive memory copy chain on reopened owner connections", async () => {
 	const { mkdtempSync, rmSync } = await import("node:fs");
 	const { tmpdir } = await import("node:os");
