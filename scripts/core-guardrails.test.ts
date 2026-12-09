@@ -29,3 +29,9 @@ test("exception ledgers allow removal but reject new exemptions", () => {
 	expect(checkLedger({ "old.ts": "2.1" }, frozen)).toEqual([]);
 	expect(checkLedger({ "new.ts": "2.1" }, frozen)).toEqual(["Exception ledger grew: new.ts"]);
 });
+
+test("core language guard rejects new TS and JS outside the binding", async () => {
+	const { auditCoreLanguages } = await import("./audit-core-languages.ts");
+	expect(auditCoreLanguages(["platform/core/binding/index.ts", "platform/core/src/old.ts"], { "platform/core/src/old.ts": "2.2" })).toEqual([]);
+	expect(auditCoreLanguages(["platform/core/new.js"], {})).toEqual(["Non-Rust core file: platform/core/new.js"]);
+});
