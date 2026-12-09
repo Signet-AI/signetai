@@ -1,1 +1,17 @@
-export * from "@signet/core-binding";
+export {
+	MEMORIES_FTS_TOKENIZER,
+	createMemoriesFts,
+	recreateMemoriesFtsSchema,
+	recreateMemoriesFts,
+	refreshMemoriesFtsState,
+	readMemoriesFtsIntegrity,
+	memoriesFtsIntegrityIsComplete,
+	readMemoriesFtsState,
+	readMemoriesFtsSql,
+	readMemoriesFtsIndexRowCount,
+	memoriesFtsNeedsTokenizerRepair,
+	readMemoriesFtsCanonicalRowCount,
+	type FtsSchemaExecDb,
+	type FtsSchemaQueryDb,
+	type MemoriesFtsIntegrity,
+} from "@signet/core-binding";
