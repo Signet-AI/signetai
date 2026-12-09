@@ -79,7 +79,7 @@ Authorized maintenance can move material into an audience the caller is not part
 
 A memory can be superseded only by one that all of its readers can read. Superseding public material with HR material is refused with `supersede_narrows_audience`.
 
-If you classify a memory that already supersedes another, and the classification narrows who can read the newer memory, Signet detaches the link. The older memory becomes current again for everyone. The classified memory's history keeps a `supersede_detached` record that only its audience can read.
+If you classify a memory that already supersedes another, and some readers of the older memory could no longer read its replacement, Signet detaches the link. The older memory becomes current again for everyone. The classified memory's history keeps a `supersede_detached` record that only its audience can read.
 
 Removing the classification can restore the link. It does so only when both memories still exist, the older memory has no other replacement, and the newer memory's readers again include everyone who can read the older one.
 
