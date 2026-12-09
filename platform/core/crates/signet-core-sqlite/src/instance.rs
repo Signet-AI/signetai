@@ -15,6 +15,8 @@ pub struct OpenOptions {
     pub now: String,
     pub create: Option<bool>,
     pub lock: Option<Lock>,
+    #[serde(default)]
+    pub maintenance: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -37,6 +39,7 @@ pub struct Instance {
     conn: Sqlite,
     pub epoch: u64,
     checked: bool,
+    maintenance_allowed: bool,
 }
 
 pub fn latest_version() -> u32 {
@@ -60,6 +63,7 @@ impl Instance {
             conn,
             epoch,
             checked: false,
+            maintenance_allowed: options.lock != Some(Lock::External) || options.maintenance,
         })
     }
 
@@ -202,18 +206,26 @@ impl Instance {
         if self.conn.is_autocommit() {
             self.checked = false;
         }
+        let keyword = first_keyword(sql);
+        if keyword == "VACUUM" || (keyword == "PRAGMA" && nontransactional_pragma(sql)) {
+            if !self.maintenance_allowed {
+                return Err(signet_core::Error::Invalid(
+                    "Maintenance requires the file lock or explicit maintenance authorization"
+                        .into(),
+                ));
+            }
+            if self.epoch != 0 {
+                signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
+            }
+            return Ok(false);
+        }
         if readonly || self.epoch == 0 || self.checked {
             return Ok(false);
         }
-        let keyword = first_keyword(sql);
         if matches!(
             keyword.as_str(),
             "BEGIN" | "COMMIT" | "END" | "ROLLBACK" | "SAVEPOINT" | "RELEASE"
         ) {
-            return Ok(false);
-        }
-        if keyword == "VACUUM" || (keyword == "PRAGMA" && nontransactional_pragma(sql)) {
-            signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
             return Ok(false);
         }
         let own = self.conn.is_autocommit();
@@ -339,6 +351,16 @@ fn nontransactional_pragma(sql: &str) -> bool {
     let remaining = sql_head(sql).get(6..).unwrap_or("");
     fn word(sql: &str) -> (&str, &str) {
         let sql = sql_head(sql);
+        if let Some(quote) = sql
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '\'' | '"' | '`' | '['))
+        {
+            let close = if quote == '[' { ']' } else { quote };
+            if let Some(end) = sql[1..].find(close) {
+                return (&sql[1..end + 1], &sql[end + 2..]);
+            }
+        }
         let length = sql
             .bytes()
             .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
