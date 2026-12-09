@@ -41,7 +41,7 @@ Revoking a device, session, or key stops it on the next request. Deactivating a 
 
 ## Teams
 
-A team is a group of people that shares team agents. An administrator creates a team. Its owners manage its members and its agents. A team always keeps at least one owner. An identity provider can manage team membership through [SSO](/organization/people/#single-sign-on).
+A team is a group of people that shares team agents. An administrator creates a team. Its owners manage its members and its agents. Administrators assign team owners. Once a team has an owner, its last owner cannot be removed or demoted until another owner is assigned. An identity provider can manage team membership through [SSO](/organization/people/#single-sign-on).
 
 **Everyone** is a built-in team that always contains every active person. Nobody can rename it, delete it, or change its members by hand.
 

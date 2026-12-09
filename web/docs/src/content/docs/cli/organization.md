@@ -335,7 +335,7 @@ An audience entry is `user:<id>` or `group:<id>`.
 Applies a classification to one item.
 
 ```bash
-signet classify memory:mem_123 --as "Legal"
+signet classify memory:mem_123 --agent agent-123 --as "Legal"
 signet classify session:abc --as cls_legal --agent agent-123 --wait
 ```
 
@@ -343,10 +343,10 @@ signet classify session:abc --as cls_legal --agent agent-123 --wait
 |---|---|
 | `<target>` | `memory:<id>`, `session:<key>`, `source:<id>`, or `agent:<id>`. |
 | `--as <classification>` | Classification name or ID. Required. |
-| `--agent <id>` | Agent that owns the target. |
+| `--agent <id>` | Agent that owns the target. The server refuses the request without it, including for `agent:<id>` targets. |
 | `--wait` | Wait for the job to finish. |
 
-The command prints the impact preview, then applies the classification. It does not ask for confirmation.
+The command prints the impact preview, then submits the classification right away. It does not ask for confirmation.
 
 ## `signet agent`
 
@@ -416,7 +416,9 @@ printf '%s' "$SECRET" | signet auth sso set --issuer https://id.example.com --cl
 | `--client-secret-ref <name>` | Name of the secret in Signet Secrets that holds the client secret. Default `SIGNET_OIDC_CLIENT_SECRET`. |
 | `--client-secret-stdin` | Read the client secret from stdin instead. Cannot be combined with `--client-secret-ref`. |
 
-The client secret never goes on the command line. See [People and access](/organization/people/) for the full SSO setup.
+The client secret never goes on the command line. `--client-secret-ref` and `--client-secret-stdin` are mutually exclusive.
+
+The command has no option for allowed email domains and saves none. Until you add domains in **Settings → Security** in the dashboard, every SSO sign-in is refused ([#2401](https://github.com/Signet-AI/signetai/issues/2401)). See [People and access](/organization/people/) for the full SSO setup.
 
 ## Organization behavior of other commands
 
@@ -425,7 +427,7 @@ Some commands change behavior against a remote organization. Each is documented 
 | Command | Organization behavior | Page |
 |---|---|---|
 | `signet doctor` | Runs organization checks. Exits `2` when it finds problems. | [Runtime operations](/cli/operations/#signet-doctor) |
-| `signet logs`, `signet daemon logs` | Reads organization logs. `--json` prints NDJSON. | [Runtime operations](/cli/operations/#signet-daemon-logs) |
+| `signet logs`, `signet daemon logs` | Reads organization logs. `--json` prints one JSON snapshot; with `--follow`, it prints NDJSON. | [Runtime operations](/cli/operations/#signet-daemon-logs) |
 | `signet restart`, `signet daemon restart` | Asks a supervised daemon to restart. `--wait` waits for it. | [Runtime operations](/cli/operations/#signet-daemon-restart) |
 | `signet pause`, `signet resume` | Pauses or resumes the instance's extraction workers. | [Runtime operations](/cli/operations/#signet-daemon-pause-and-resume) |
 | `signet repair queue ...` | Runs as a tracked job. `--wait` waits for it. | [Runtime operations](/cli/operations/#signet-repair-queue) |

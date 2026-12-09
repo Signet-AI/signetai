@@ -96,8 +96,8 @@ signet disconnect codex
 |---|---|
 | `signet connect <harness>` | Get a key for a harness, store it in a private key file, and install the harness integration. |
 | `signet connector install <harness>` | Same as `connect`. |
-| `signet connector rotate <harness>` | Replace the harness key. The old key is revoked. |
-| `signet disconnect <harness>` | Revoke the key, then remove the integration and its stored credential. |
+| `signet connector rotate <harness>` | Replace the harness key, then request revocation of the old key. |
+| `signet disconnect <harness>` | Remove the integration and its stored credential, then request revocation of the key. |
 | `signet connector list [--json]` | List connected harnesses with key validity, expiry, and last use. |
 | `signet connector doctor [--json]` | Check keys, key file permissions, keys pasted inline into harness config, and pending or quarantined session uploads. |
 | `signet connector mcp <harness>` | Run the MCP server for a harness using its stored key. Harness configs call this. |
@@ -116,7 +116,7 @@ Options for `connect`, `install`, `rotate`, and `disconnect`:
 
 Against an organization, `connect` needs your signed-in session; it then issues a connector key bound to one agent. `--agent` takes an agent ID or the name of an agent you can use. If several agents share the name, the command lists their IDs and changes nothing.
 
-If the server cannot be reached during `disconnect`, local state stays so you can retry. If a rotated key could not be installed, run `signet connect` again. Never put a key on the command line or in harness settings.
+The output of `connect`, `rotate`, and `disconnect` includes a `revocation` field: `revoked`, `pending` (the revocation request did not succeed yet), or `none`. `signet connector doctor` retries pending revocations and lists any that remain. If a rotated key could not be installed, run `signet connect` again. Never put a key on the command line or in harness settings.
 
 See [Remote connectors](/remote-connectors/) for supported harnesses and recovery.
 
@@ -157,7 +157,7 @@ Behavior:
 
 - Hooks read the harness payload from stdin. They prefer `session_key` or `sessionKey` over the older `session_id`.
 - `session-end` sends both the transcript path and inline transcript content.
-- `stop` writes nothing to stdout, because Claude Code reads Stop hook output as a decision. It skips the call when the payload has no session or no reply, waits at most 10 seconds, and retries an HTTP 503 up to 3 times.
+- `stop` writes nothing to stdout, because Claude Code reads Stop hook output as a decision. On the usual path it skips the call when the payload has no session or no reply, waits at most 10 seconds, and retries an HTTP 503 up to 3 times. Against a remote instance, a payload that carries a transcript is sent as a session end instead, with a 60-second limit.
 - `compaction-complete` uses the payload's `cwd` as the project when none is known yet.
 - When the daemon is down or slow, most hooks exit `0` so the harness keeps working. `hook remember` and `hook recall` exit `1`. See [Exit codes](/cli/environment/#exit-codes).
 - A `0` exit does not prove the server stored anything. Session-end evidence stays in a local outbox until it can be delivered.
@@ -239,7 +239,7 @@ Manages agent [skills](/skills/). Skills are installed in `$SIGNET_WORKSPACE/ski
 
 ## `signet git`
 
-Syncs the workspace with a Git remote. Pushing needs a `GITHUB_TOKEN` secret.
+Syncs the workspace with a Git remote. To push, Signet uses SSH for `git@` remotes. For HTTPS remotes it uses your Git credential helper. For GitHub it can also use a `GITHUB_TOKEN` secret (`signet secret put GITHUB_TOKEN`) or your `gh auth login` token.
 
 | Command | What it does |
 |---|---|
@@ -269,6 +269,8 @@ All three accept `--json`.
 | `--agent-id <id>` | | Limit the key to one agent. |
 | `--expires-at <iso>` | none | Expiry time. |
 
+Against an unclaimed `team` daemon with an admin credential in `SIGNET_API_KEY`, `create` ignores `--role` and `--connector`, sets a 30-day expiry, and does not limit the key to `--agent-id`. The key it prints is rejected with `401 empty_scope` ([#2399](https://github.com/Signet-AI/signetai/issues/2399)). Use the dashboard there instead. See [Teams](/teams/).
+
 `create` against a signed-in organization:
 
 | Option | Default | Meaning |
@@ -287,8 +289,8 @@ Adds read-only knowledge sources that recall can search. See [Sources](/sources/
 |---|---|
 | `signet sources list [--json]` | List sources. |
 | `signet sources add obsidian <path>` | Index an Obsidian vault. |
-| `signet sources add github` | Index GitHub issues, pull requests, discussions, and docs. |
-| `signet sources add notion` | Index Notion pages shared with an integration. |
+| `signet sources add github --repo <owner/repo>` | Index GitHub issues, pull requests, discussions, and docs. `--repo` is required. |
+| `signet sources add notion --token-ref <secret>` | Index Notion pages shared with an integration. `--token-ref` is required. |
 | `signet sources add discord` | Index Discord servers, or the local Discord Desktop cache. |
 | `signet sources remove <sourceId>` | Disconnect a source and delete its data. `disconnect` is an alias. |
 | `signet sources snapshot export <sourceId> [--out <path>]` | Export a source's data as JSON. |
@@ -302,7 +304,7 @@ Adds read-only knowledge sources that recall can search. See [Sources](/sources/
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--repo <owner/repo>` | | Repository, or `owner/*`. Repeatable. |
+| `--repo <owner/repo>` | | Required. Repository, or `owner/*`. Repeatable. |
 | `--token-ref <secret>` | | Secret that holds a GitHub token. |
 | `--resource-type <type>` | | `issues`, `pulls`, `discussions`, or `docs`. Repeatable. |
 | `--state <state>` | `all` | `open`, `closed`, or `all`. |
@@ -312,7 +314,7 @@ Adds read-only knowledge sources that recall can search. See [Sources](/sources/
 | `--max-items <count>` | | Most items per repository and resource type. |
 | `--name <name>` | | Display name. |
 
-`add notion` options: `--token-ref <secret>`, `--max-pages <count>` (most recently edited first), and `--name <name>`.
+`add notion` options: `--token-ref <secret>` (required), `--max-pages <count>` (most recently edited first), and `--name <name>`.
 
 `add discord` options:
 

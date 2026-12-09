@@ -21,8 +21,6 @@ permissions, and rate limits, see [Authentication](/auth/).
   permission can add `required`. A `401` includes `WWW-Authenticate: Bearer`.
 - Browser sessions use cookies. Cookie-authenticated `POST`, `PUT`, `PATCH`, and
   `DELETE` requests need the `x-signet-csrf` header. Bearer requests do not.
-- Hidden and unknown records return the same `404`. You cannot tell whether a
-  record you may not read exists.
 - "Admin" below means the `admin` role plus the `admin` permission on the
   credential. "Unrestricted" means the credential has no agent or project
   restriction. "User session" means a signed-in browser, CLI, or desktop
@@ -134,11 +132,11 @@ behave as described here.
 | GET | `/api/auth/sso/callback` | Open | Completes OIDC sign-in and redirects to `/`. |
 | POST | `/api/auth/logout` | User | `{ all?: boolean }`. Revokes this session, or all of your sessions. Connector keys stay. |
 | GET | `/api/auth/sessions` | User | Your sessions. |
-| DELETE | `/api/auth/sessions/:id` | User | Revoke your session. An admin can revoke anyone's. |
+| DELETE | `/api/auth/sessions/:id` | User session, or admin | Revoke your session. An admin can revoke anyone's. API keys and sessions made from one need the `admin` permission. |
 | POST | `/api/auth/session` | Personal API key | Empty body. Exchanges a personal API key sent as a bearer token for a browser session with the key's limits. Shared, connector, and legacy keys are refused. |
 | POST | `/api/auth/handoff` | User session | Issues a one-use code valid for 60 seconds. |
 | POST | `/api/auth/handoff/redeem` | Open | `{ code }` returns `{ confirmationRequired: true, user, organization }`. `{ code, confirm: true }` sets session cookies and returns `{ user, expiresAt, csrf }`. |
-| POST | `/api/auth/refresh` | Open | `{ refreshToken }`. Returns a new access and refresh token pair. Reusing an old refresh token revokes the session (`refresh_reuse`). |
+| POST | `/api/auth/refresh` | Open | `{ refreshToken }`. Returns a new access and refresh token pair. |
 | POST | `/api/auth/token` | | Always `403 org_policy` after claim. |
 
 ### Password, profile, and preferences
@@ -174,11 +172,11 @@ The CLI and desktop app sign in with a device code.
 | POST | `/api/auth/device/approve` | User session | `{ userCode, decision: "approve" \| "deny" }`. `409 already_decided`. |
 | POST | `/api/auth/device/token` | Open | `{ deviceCode }`. Returns tokens, or `428 authorization_pending`, `429 slow_down`, `403 denied`, `410 expired`. |
 | GET | `/api/auth/devices` | User | Your devices and their keys. |
-| PATCH | `/api/auth/devices/:id` | User | `{ name }`. |
-| DELETE | `/api/auth/devices/:id` | User | Revokes the device, its sessions, and its keys. |
+| PATCH | `/api/auth/devices/:id` | User session, or admin | `{ name }`. |
+| DELETE | `/api/auth/devices/:id` | User session, or admin | Revokes the device, its sessions, and its keys. |
 | POST | `/api/auth/connector-keys` | User session | `{ harness, deviceId, agentId? }`. Returns `201 { key, secret }`. The secret is shown once. |
 | GET | `/api/auth/connector-keys` | User | `{ keys }`. |
-| DELETE | `/api/auth/connector-keys/:id` | User | Revoke your key. |
+| DELETE | `/api/auth/connector-keys/:id` | User session, or admin | Revoke your key. |
 | GET | `/api/auth/connector-keys/:id/errors` | Owning user session | Up to 10 failures from the past seven days, each `{ at, status, reason }`. |
 
 A connector key gets the `recall`, `remember`, `documents`, and `modify`
@@ -191,7 +189,7 @@ lifetime.
 |---|---|---|---|
 | POST | `/api/auth/api-keys` | User | `{ name?, agentId?, permissions, expiresAt, kind?: "personal" \| "shared", allowedProjects? }`. Returns `201`. `permissions` and `expiresAt` are required (`400 permissions_required`, `400 expiry_required`). Personal keys expire within 365 days. |
 | GET | `/api/auth/api-keys` | User | `{ apiKeys }`, your keys. `?all=1` lists every key and needs admin. |
-| DELETE | `/api/auth/api-keys/:id` | User | Revoke your key. An admin can revoke any key. |
+| DELETE | `/api/auth/api-keys/:id` | User session, or admin | Revoke your key. An admin can revoke any key. |
 
 A shared key needs `agentId` (`400 agent_required`) and either admin or
 ownership of the agent's team. Sessions made from an API key cannot create
@@ -265,8 +263,8 @@ In an organization, these routes replace the local
 |---|---|---|---|
 | GET | `/api/agents` | Member | Agents you can see, with kind, owner, archive state, and `canActAs`. |
 | GET | `/api/agents/:id` | Member | One visible agent. |
-| POST | `/api/agents` | Member | `{ name, kind: "personal" \| "team", ownerGroupId?, newTeam?: { name, description? } }`. Returns `201`. See below. |
-| PATCH | `/api/agents/:id` | Admin, or the owner for some fields | `{ name?, ownerUserId?, ownerGroupId?, archived? }`. Only the owner can rename a personal agent. |
+| POST | `/api/agents` | Admin, or member with `modify` | `{ name, kind: "personal" \| "team", ownerGroupId?, newTeam?: { name, description? } }`. Returns `201`. The credential must be unrestricted. See below. |
+| PATCH | `/api/agents/:id` | Admin, or the owner for some fields | `{ name?, ownerUserId?, ownerGroupId?, archived? }`. A non-admin with `modify` can only rename their own personal agent, and only while it is not archived. |
 | DELETE | `/api/agents/:id` | | Always `409 org_policy`. Archive with `PATCH`, then purge. |
 | POST | `/api/org/agents/:id/purge` | Unrestricted admin session | Empty body. The agent must be archived and not the organization agent. Returns `202 { jobId }`. |
 | GET | `/api/org/agents/legacy` | Admin | Agents from before the claim that have no owner yet. |
@@ -277,7 +275,8 @@ Creating an agent:
 - A personal agent needs self-service personal agents turned on
   (`403 org_policy` otherwise).
 - A team agent needs `ownerGroupId` or `newTeam` (`400 team_required`), not
-  both. You must own that team or be an admin.
+  both. You must own that team or be an admin. A team owner who is not an admin
+  must use a user session, not an API key.
 - `newTeam` is admin-only. It creates the team and the agent together.
 
 ### Who can use an agent
@@ -327,10 +326,10 @@ Definitions are visible to their audience. Compliance officers with the
 | PATCH | `/api/classifications/:id` | `classify` | `{ name?, color?, description?, archived? }`. |
 | PUT | `/api/classifications/:id/audience` | `classify` | Array of `{ kind, id }`. Replaces the audience. |
 | PUT | `/api/classifications/:id/appliers` | `classify` | Array of `{ kind, id }`. Replaces the appliers. |
-| POST | `/api/classifications/:id/preview` | Target owner | `{ target }`. Returns `{ evidence, derived }` counts you can read. |
+| POST | `/api/classifications/:id/preview` | Anyone who can act as the target agent | `{ target }`. Returns `{ evidence, derived }` counts you can read. |
 | POST | `/api/classifications/:id/apply` | Target owner or `classify` | `{ target }`. Returns `202 { jobId }`. |
 | POST | `/api/classifications/:id/remove` | `classify` | `{ target }`. Returns `202 { jobId }`. |
-| POST | `/api/classifications/jobs/:jobId/cancel` | `classify` | Returns `202 { jobId, status }`, or `200` with `?wait=1`. |
+| POST | `/api/classifications/jobs/:jobId/cancel` | `classify`, with no project restriction | Agent-bound credentials can cancel only jobs for their agent. Returns `202 { jobId, status }`, or `200` with `?wait=1`. |
 | GET | `/api/classifications/:id/items` | Member | `{ items, nextCursor }`, up to 100 assignments you can read. |
 | POST | `/api/classifications/:id/purge-author` | Compliance with `classify`, in the audience | `{ userId, dryRun? }` for a deactivated author. Previews counts by default. Running it returns `202 { jobId }`. |
 
@@ -525,7 +524,13 @@ changes.
 | GET | `/api/org/audit` | `audit` | Actor, action, target, and time filters, plus `cursor` and `limit`. Returns `{ events, nextCursor }`. |
 | GET | `/api/org/audit/export` | `audit` | NDJSON. A range that is too large returns `400 export_limit`; narrow it. |
 | GET | `/api/org/jobs` | Admin | Optional `kind`. |
-| GET | `/api/org/jobs/:id` | Job creator or admin | Progress and final status. Classification and repair jobs report only `{ "done": boolean }`. |
+| GET | `/api/org/jobs/:id` | Job creator or admin, with exceptions below | Progress and final status. For classification jobs, `progress_json` holds only `{ "done": boolean }`. |
+
+Job read exceptions. Each returns `404`:
+
+- Offboarding and classification-author-purge jobs are visible only to the person who started them, not to other admins.
+- Upgrade jobs need an unrestricted admin.
+- Restart and agent-purge jobs need a credential with no agent or project restriction.
 
 ## Operator
 

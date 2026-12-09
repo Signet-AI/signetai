@@ -78,7 +78,7 @@ These commands apply a change right away. Each accepts the shared options below.
 | `signet ontology aspect create <entity> <name>` | Create an aspect. |
 | `signet ontology aspect rename <entity> <selector> <new-name>` | Rename an aspect. |
 | `signet ontology aspect archive <entity> <selector>` | Archive an aspect. |
-| `signet ontology aspect merge <entity> <target> <source...> [--new-name <name>]` | Move source aspects' values into the target and archive the sources. |
+| `signet ontology aspect merge <entity> <target> <source...>` | Move source aspects' values into the target and archive the sources. The `--new-name <name>` option is accepted but currently ignored ([#2412](https://github.com/Signet-AI/signetai/issues/2412)); rename the target afterward with `aspect rename`. |
 | `signet ontology claim set <entity> <aspect> <group> <claim> --value <text> [--kind <k>]` | Set a claim's current value. |
 | `signet ontology claim archive --attribute-id <id>` | Archive a claim value. |
 | `signet ontology claim restore --attribute-id <id>` | Restore a claim version. |
@@ -142,7 +142,7 @@ Assertions record who said or believed what, with a source.
 | `signet ontology assertion create` | Create one. Needs `--entity` or `--entity-id`, `--predicate`, and `--content`. |
 | `signet ontology assertion link-claim <id> --attribute-id <id>` | Link it to an applied claim value. |
 | `signet ontology assertion archive <id> [--reason <text>]` | Archive it. |
-| `signet ontology assertion supersede <id>` | Replace it with a newer assertion. |
+| `signet ontology assertion supersede <id> --content <text>` | Replace it with a newer assertion. `--content` is required. |
 | `signet ontology assertion import --file <path>` | Import from a JSON array or `{ "assertions": [...] }`. |
 
 `--predicate` is one of `claims`, `believes`, `observed`, `decided`, `prefers`, `denies`, `questions`. `--observer` must equal `--agent` for now.

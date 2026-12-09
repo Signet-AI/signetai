@@ -55,7 +55,7 @@ From the CLI:
 signet classify memory:<id> --agent <agent-id> --as HR --wait
 signet classify session:<key> --agent <agent-id> --as HR
 signet classify source:<id> --agent <agent-id> --as Legal
-signet classify agent:<agent-id> --as HR
+signet classify agent:<agent-id> --agent <agent-id> --as HR
 ```
 
 `--as` takes a classification name or ID. The command prints the readable impact, then submits the job right away; it does not ask for confirmation. `--json` returns the preview, the job ID, and, with `--wait`, the finished job.
@@ -79,7 +79,9 @@ Authorized maintenance can move material into an audience the caller is not part
 
 A memory can be superseded only by one that all of its readers can read. Superseding public material with HR material is refused with `supersede_narrows_audience`.
 
-If you classify a memory that already supersedes another, Signet detaches the link. The older memory becomes current again for everyone. The classified memory's history keeps a `supersede_detached` record that only its audience can read. Removing the classification restores the link.
+If you classify a memory that already supersedes another, and the classification narrows who can read the newer memory, Signet detaches the link. The older memory becomes current again for everyone. The classified memory's history keeps a `supersede_detached` record that only its audience can read.
+
+Removing the classification can restore the link. It does so only when both memories still exist, the older memory has no other replacement, and the newer memory's readers again include everyone who can read the older one.
 
 ## Import classified material
 
@@ -109,5 +111,5 @@ A compliance officer in a classification's audience can permanently remove mater
 
 ## Reference
 
-- [Organization API](/api/organization/) for classification routes, request bodies, and errors.
+- [Organization API](/api/organization/#classifications) for classification routes, request bodies, and errors.
 - [Organization CLI](/cli/organization/) for `signet classification` and `signet classify` options.
