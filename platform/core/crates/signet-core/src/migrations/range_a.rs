@@ -388,4 +388,241 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: None,
         foreign_keys_off: false,
     },
+    Migration {
+        version: 31,
+        name: "dependency-reason",
+        up: super::v031_dependency_reason::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "entity_dependencies",
+                    column: "reason",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entities",
+                    column: "last_synthesized_at",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 32,
+        name: "embeddings-vector-column",
+        up: super::v032_embeddings_vector_column::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "embeddings",
+                column: "vector",
+                optional: true,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 33,
+        name: "scope",
+        up: super::v033_scope::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "memories",
+                column: "scope",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 34,
+        name: "scope-aware-dedup",
+        up: super::v034_scope_aware_dedup::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 35,
+        name: "entity-fts",
+        up: super::v035_entity_fts::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 36,
+        name: "dependency-confidence",
+        up: super::v036_dependency_confidence::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "entity_dependencies",
+                column: "confidence",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 37,
+        name: "entity-communities",
+        up: super::v037_entity_communities::up,
+        artifacts: Some(Artifacts {
+            tables: &["entity_communities"],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "entities",
+                column: "community_id",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 38,
+        name: "memory-hints",
+        up: super::v038_memory_hints::up,
+        artifacts: Some(Artifacts {
+            tables: &["memory_hints"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 39,
+        name: "dedup-entity-dependencies",
+        up: super::v039_dedup_entity_dependencies::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 40,
+        name: "session-transcripts",
+        up: super::v040_session_transcripts::up,
+        artifacts: Some(Artifacts {
+            tables: &["session_transcripts"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 41,
+        name: "path-feedback",
+        up: super::v041_path_feedback::up,
+        artifacts: Some(Artifacts {
+            tables: &[
+                "path_feedback_events",
+                "path_feedback_stats",
+                "entity_retrieval_stats",
+                "entity_cooccurrence",
+                "path_feedback_sessions",
+            ],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "session_memories",
+                column: "path_json",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 42,
+        name: "session-memories-agent-id",
+        up: super::v042_session_memories_agent_id::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "session_memories",
+                column: "agent_id",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 43,
+        name: "agents-table",
+        up: super::v043_agents_table::up,
+        artifacts: Some(Artifacts {
+            tables: &["agents"],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "memories",
+                    column: "agent_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memories",
+                    column: "visibility",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 44,
+        name: "memory-md-temporal-head",
+        up: super::v044_memory_md_temporal_head::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "session_summaries",
+                    column: "source_type",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_summaries",
+                    column: "source_ref",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_summaries",
+                    column: "meta_json",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 45,
+        name: "lossless-working-memory-hardening",
+        up: super::v045_lossless_working_memory_hardening::up,
+        artifacts: Some(Artifacts {
+            tables: &["session_transcripts_fts", "memory_md_heads"],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "session_transcripts",
+                    column: "updated_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "summary_jobs",
+                    column: "agent_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_scores",
+                    column: "agent_id",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
 ];

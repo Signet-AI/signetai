@@ -1,0 +1,12 @@
+use crate::{Connection, Result};
+pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
+    let cols = super::helpers::columns(db, "embeddings")?;
+    if cols.is_empty() {
+        return Ok(());
+    }
+    if !cols.contains("vector") {
+        db.execute_batch("ALTER TABLE embeddings ADD COLUMN vector BLOB")?;
+    }
+
+    Ok(())
+}
