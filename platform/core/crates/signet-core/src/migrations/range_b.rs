@@ -264,6 +264,24 @@ mod v169_dreaming_evidence_review_cursor;
 #[path = "v170_dependency_history_compaction_state.rs"]
 mod v170_dependency_history_compaction_state;
 
+#[path = "v171_agent_wake_and_message_board.rs"]
+mod v171_agent_wake_and_message_board;
+
+#[path = "v172_dreaming_pass_policy.rs"]
+mod v172_dreaming_pass_policy;
+
+#[path = "v173_memory_artifact_native_path_index.rs"]
+mod v173_memory_artifact_native_path_index;
+
+#[path = "v174_session_transcript_deletions.rs"]
+mod v174_session_transcript_deletions;
+
+#[path = "v175_memory_artifact_manifest_path_repair.rs"]
+mod v175_memory_artifact_manifest_path_repair;
+
+#[path = "v176_organization_identity.rs"]
+mod v176_organization_identity;
+
 pub(super) static MIGRATIONS: &[Migration] = &[
     Migration {
         version: 96,
@@ -1508,6 +1526,282 @@ pub(super) static MIGRATIONS: &[Migration] = &[
             tables: &["dependency_history_compaction_state"],
             indexes: &[],
             columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 171,
+        name: "agent-wake-and-message-board",
+        up: v171_agent_wake_and_message_board::up,
+        artifacts: Some(Artifacts {
+            tables: &[
+                "cross_agent_message_wakes",
+                "board_topics",
+                "board_threads",
+                "board_thread_tags",
+                "board_posts",
+                "board_reads",
+                "board_notices",
+            ],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "cross_agent_message_wakes",
+                    column: "session_key",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "board_threads",
+                    column: "last_post_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "board_posts",
+                    column: "projected_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "board_posts",
+                    column: "seq",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "board_reads",
+                    column: "last_read_post_seq",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "board_notices",
+                    column: "notified_post_seq",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 172,
+        name: "dreaming-pass-policy",
+        up: v172_dreaming_pass_policy::up,
+        artifacts: Some(Artifacts {
+            tables: &["dreaming_policies"],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "dreaming_passes",
+                    column: "policy_hash",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "dreaming_passes",
+                    column: "policy_source",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 173,
+        name: "memory-artifact-native-path-index",
+        up: v173_memory_artifact_native_path_index::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &["idx_memory_artifacts_native_paths"],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 174,
+        name: "session-transcript-deletions",
+        up: v174_session_transcript_deletions::up,
+        artifacts: Some(Artifacts {
+            tables: &[
+                "session_transcript_deletions",
+                "session_transcript_deleted_prefixes",
+                "session_transcript_deleted_positions",
+                "session_transcript_deleted_sources",
+                "session_transcript_delete_files",
+            ],
+            indexes: &[
+                "idx_session_delete_files_pending",
+                "idx_session_delete_source_lookup",
+                "idx_memories_session_delete_source",
+                "idx_capture_jobs_session_delete",
+                "idx_import_records_session_delete",
+            ],
+            columns: &[
+                ColumnArtifact {
+                    table: "source_import_records",
+                    column: "redacted_bytes",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_transcript_deletions",
+                    column: "pending_start",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_transcript_deletions",
+                    column: "lifecycle_intent_seq",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_transcript_deleted_prefixes",
+                    column: "origin",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 175,
+        name: "memory-artifact-manifest-path-repair",
+        up: v175_memory_artifact_manifest_path_repair::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 176,
+        name: "organization-identity",
+        up: v176_organization_identity::up,
+        artifacts: Some(Artifacts {
+            tables: &[
+                "organization",
+                "users",
+                "groups",
+                "group_members",
+                "devices",
+                "auth_sessions",
+                "device_authorizations",
+                "user_invites",
+                "audit_events",
+                "org_jobs",
+            ],
+            indexes: &[
+                "idx_memories_author_user_id",
+                "idx_documents_author_user_id",
+                "idx_memory_artifacts_author_user_id",
+                "idx_session_summaries_author_user_id",
+                "idx_session_transcripts_speaker_user_id",
+                "idx_agents_kind_user",
+                "idx_agents_kind_group",
+                "idx_device_authorizations_status_expiry",
+                "idx_entities_person_user",
+                "idx_audit_at",
+                "idx_audit_actor",
+                "idx_audit_action",
+                "idx_audit_target",
+            ],
+            columns: &[
+                ColumnArtifact {
+                    table: "agents",
+                    column: "kind",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "agents",
+                    column: "owner_user_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "agents",
+                    column: "owner_group_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "agents",
+                    column: "archived_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "api_keys",
+                    column: "user_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "api_keys",
+                    column: "device_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "api_keys",
+                    column: "session_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "api_keys",
+                    column: "kind",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "api_keys",
+                    column: "legacy",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "auth_sessions",
+                    column: "refresh_retry_json",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memories",
+                    column: "author_user_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_transcripts",
+                    column: "speaker_user_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memory_artifacts",
+                    column: "author_user_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "documents",
+                    column: "author_user_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_jobs",
+                    column: "author_user_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_jobs",
+                    column: "author_credential",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "board_posts",
+                    column: "author_user_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "board_posts",
+                    column: "author_credential",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_summaries",
+                    column: "author_user_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "ontology_proposals",
+                    column: "author_user_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entities",
+                    column: "person_user_id",
+                    optional: false,
+                },
+            ],
         }),
         foreign_keys_off: false,
     },
