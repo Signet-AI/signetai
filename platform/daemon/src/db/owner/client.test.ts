@@ -2520,6 +2520,8 @@ process.stdin.on("data", (chunk) => {
 		blocker.prepare("SELECT id FROM memories").all();
 		const commitStarted = join(database.directory, "await-commit-started");
 		const previousCommitMarker = process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED;
+		const previousCommitPause = process.env.SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS;
+		process.env.SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS = "200";
 		process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = commitStarted;
 		let blockerReleased = false;
 		try {
@@ -2560,6 +2562,9 @@ process.stdin.on("data", (chunk) => {
 			if (previousCommitMarker === undefined)
 				Reflect.deleteProperty(process.env, "SIGNET_DB_OWNER_TEST_COMMIT_STARTED");
 			else process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = previousCommitMarker;
+			if (previousCommitPause === undefined)
+				Reflect.deleteProperty(process.env, "SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS");
+			else process.env.SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS = previousCommitPause;
 		}
 	});
 
@@ -2572,6 +2577,8 @@ process.stdin.on("data", (chunk) => {
 		blocker.prepare("SELECT id FROM memories").all();
 		const commitStarted = join(database.directory, "retry-commit-started");
 		const previousCommitMarker = process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED;
+		const previousCommitPause = process.env.SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS;
+		process.env.SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS = "1500";
 		process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = commitStarted;
 		let blockerReleased = false;
 		try {
@@ -2627,6 +2634,9 @@ process.stdin.on("data", (chunk) => {
 			if (previousCommitMarker === undefined)
 				Reflect.deleteProperty(process.env, "SIGNET_DB_OWNER_TEST_COMMIT_STARTED");
 			else process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = previousCommitMarker;
+			if (previousCommitPause === undefined)
+				Reflect.deleteProperty(process.env, "SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS");
+			else process.env.SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS = previousCommitPause;
 		}
 	});
 
