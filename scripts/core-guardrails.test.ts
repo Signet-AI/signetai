@@ -44,3 +44,11 @@ test("network guard rejects HTTP, TLS, sockets and enabled Tokio networking", as
 	expect(auditCoreNetwork(cargoFixture("signet-core-sqlite", "tokio", ["net"]))).toEqual(["signet-core-sqlite depends on network crate tokio"]);
 	expect(auditCoreNetwork(cargoFixture("signet-core", "tokio", ["sync"]))).toEqual([]);
 });
+
+test("Rust test guard rejects attributes and test modules without matching strings", async () => {
+	const { auditRustTests } = await import("./audit-rust-tests.ts");
+	for (const source of ["#[test] fn sample() {}", "#[cfg(test)] mod sample {}", "mod tests {}", "# [ cfg ( test ) ] mod sample {}"])
+		expect(auditRustTests("platform/core/src/lib.rs", source)).toEqual(["platform/core/src/lib.rs: 1 Rust test markers exceed 0"]);
+	expect(auditRustTests("platform/core/src/lib.rs", "pub fn production() {}" )).toEqual([]);
+	expect(auditRustTests("platform/native/src/old.rs", "#[test] fn a() {} #[test] fn b() {}", 1)).toEqual(["platform/native/src/old.rs: 2 Rust test markers exceed 1"]);
+});
