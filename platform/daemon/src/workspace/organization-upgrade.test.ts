@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { closeDbAccessor, initDbAccessor, getDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
 import { closeDbOwner } from "../db/owner/runtime";
 import { registerOrganizationRoutes } from "../http/routes/organization-routes";
 import { parseAuthConfig } from "../auth/config";
@@ -29,7 +30,7 @@ async function call(path: string, method = "GET", body?: unknown, credential = t
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "organization-upgrade-"));
 	process.env.SIGNET_PATH = dir;
-	initDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
+	await initTestDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
 	const accessor = getDbAccessor();
 	legacyKeys = [0, 1, 2].map((index) =>
 		createApiKey(accessor, {

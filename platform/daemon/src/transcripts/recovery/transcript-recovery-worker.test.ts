@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -16,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerDiedError } from "../../db/owner/client";
 import { deriveSessionEndFallbackId } from "./session-end";
 import { logger } from "../../runtime/logging/logger";
@@ -79,14 +80,14 @@ describe("transcript recovery worker", () => {
 		);
 	});
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		previousSignetPath = process.env.SIGNET_PATH;
 		previousRecoveryHoldFile = process.env.SIGNET_TRANSCRIPT_RECOVERY_TEST_HOLD_FILE;
 		dir = realpathSync(mkdtempSync(join(tmpdir(), "signet-transcript-recovery-")));
 		claudeRoot = join(dir, "native", "claude", "projects");
 		codexRoot = join(dir, "native", "codex", "sessions");
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {

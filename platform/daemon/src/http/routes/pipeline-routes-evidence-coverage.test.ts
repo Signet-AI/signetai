@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +7,7 @@ import { Hono } from "hono";
 import type { TokenClaims, TokenRole } from "../../auth/types";
 import { legacyPrincipal, localPrincipal } from "../../auth/principal";
 import { DbOwnerDiedError } from "../../db/owner/client";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { authConfig } from "./state";
 import { registerPipelineRoutes } from "./pipeline-routes";
 
@@ -42,10 +43,10 @@ function registerAgent(db: { prepare(sql: string): { run(...args: unknown[]): un
 describe("GET /api/dream/evidence/coverage", () => {
 	let agentsDir = "";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		agentsDir = mkdtempSync(join(tmpdir(), "signet-evidence-coverage-route-"));
 		mkdirSync(join(agentsDir, "memory"), { recursive: true });
-		initDbAccessor(join(agentsDir, "memory", "memories.db"), { agentsDir });
+		await initTestDbAccessor(join(agentsDir, "memory", "memories.db"), { agentsDir });
 		process.env.SIGNET_AGENT_ID = "agent-a";
 		getDbAccessor().withWriteTx((db) => {
 			registerAgent(db, "agent-a");

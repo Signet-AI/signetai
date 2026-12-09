@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +8,7 @@ import { bindPrincipalAccess } from "../../auth/agent-access";
 import { readOrganization } from "../../auth/organization-store";
 import { localPrincipal } from "../../auth/principal";
 import { createAuthMiddleware, createToken, parseAuthConfig, requirePermission } from "../../auth";
-import { closeDbAccessor, initDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getOrCreateInferenceRouter, resetInferenceRouterForTests } from "../../inference/router/router";
 import { mountInferenceRoutes } from "./inference";
 import { activePiAgentWorkers, stopPiAgentWorkers } from "../../inference/providers/pi-agent-client";
@@ -59,7 +60,7 @@ async function fixture(
 		`name: test-agent\ninference:\n${connected ? "  accounts:\n    test-account:\n      kind: api\n      providerFamily: openrouter\n      credentialRef: SIGNET_CHAT_MODEL_TEST_KEY\n" : ""}  targets:\n    backend:\n      executor: openai-compatible\n${connected ? "      account: test-account\n" : ""}      endpoint: ${endpoint}\n      models:\n        default:\n          model: test-model\n          toolUse: true\n          streaming: true\n${extraTargets}  workloads:\n    memoryExtraction:\n      target: backend/default\n${agentConfig}`,
 	);
 	const database = join(root, "memory", "memories.db");
-	initDbAccessor(database, { agentsDir: root });
+	await initTestDbAccessor(database, { agentsDir: root });
 	const owner = await startDbOwner(database);
 	await owner.initialize(root);
 	registerDbOwnerMaintenance(createDbOwnerMaintenance({ owner, dbPath: database }));

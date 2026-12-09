@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import {
 	chmodSync,
@@ -11,7 +12,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { parseRoutingConfig } from "@signet/core";
-import { type DbAccessor, type WriteDb, closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { type DbAccessor, type WriteDb, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwner } from "../../db/owner/runtime";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { createRoutingProvider } from "../../inference/router/provider-factory";
@@ -83,7 +84,7 @@ async function resetWorkspace(): Promise<void> {
 	rmSync(join(dir, "memory"), { recursive: true, force: true });
 	rmSync(join(dir, ".daemon"), { recursive: true, force: true });
 	mkdirSync(join(dir, "memory"), { recursive: true });
-	initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+	await initTestDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 }
 
 function makeCollector(configSnapshot?: TelemetryConfigSnapshot): TelemetryCollector {
@@ -200,7 +201,7 @@ describe("telemetry collector", () => {
 		const dirB = createTestTempDir("signet-telemetry-b-");
 		try {
 			await closeDbAccessor();
-			initDbAccessor(join(dirB, "memory", "memories.db"), { agentsDir: dirB });
+			await initTestDbAccessor(join(dirB, "memory", "memories.db"), { agentsDir: dirB });
 			const collectorB = makeCollector();
 			collectorB.record("daemon.heartbeat", { uptimeMs: 1 });
 			await collectorB.flush();
@@ -373,7 +374,7 @@ describe("telemetry collector", () => {
 		const dir = createTestTempDir("signet-anon-");
 		try {
 			await closeDbAccessor();
-			initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+			await initTestDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 			const collector = createTelemetryCollector(
 				getDbAccessor(),
 				{
@@ -404,7 +405,7 @@ describe("telemetry collector", () => {
 		const dirB = createTestTempDir("signet-anon-b-");
 		try {
 			await closeDbAccessor();
-			initDbAccessor(join(dirA, "memory", "memories.db"), { agentsDir: dirA });
+			await initTestDbAccessor(join(dirA, "memory", "memories.db"), { agentsDir: dirA });
 			const ca = createTelemetryCollector(
 				getDbAccessor(),
 				{
@@ -419,7 +420,7 @@ describe("telemetry collector", () => {
 			);
 			const ha = ca.anonymizeAgentId("default");
 			await closeDbAccessor();
-			initDbAccessor(join(dirB, "memory", "memories.db"), { agentsDir: dirB });
+			await initTestDbAccessor(join(dirB, "memory", "memories.db"), { agentsDir: dirB });
 			const cb = createTelemetryCollector(
 				getDbAccessor(),
 				{
@@ -504,7 +505,7 @@ describe("telemetry collector", () => {
 			{ event: "first.remember", sent_to_posthog: 0 },
 		]);
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+		await initTestDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 		const restarted = makeCollector();
 		restarted.recordFirstUse("remember");
 		restarted.recordFirstUse("recall");

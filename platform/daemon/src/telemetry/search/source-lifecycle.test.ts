@@ -3,8 +3,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SignetSourceEntry } from "@signet/core";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
-import { createDbOwnerClient } from "../../db/owner/client";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import type { DbOwnerClient } from "../../db/owner/client";
+import { getDbOwner } from "../../db/owner/runtime";
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import {
 	closeRegisteredDbOwnerMaintenance,
 	createDbOwnerMaintenance,
@@ -26,7 +28,7 @@ import {
 
 describe("source lifecycle telemetry contract", () => {
 	let directory: string | null = null;
-	let owner: ReturnType<typeof createDbOwnerClient> | null = null;
+	let owner: DbOwnerClient | null = null;
 
 	afterEach(async () => {
 		setActiveTelemetry(undefined);
@@ -102,9 +104,8 @@ describe("source lifecycle telemetry contract", () => {
 	it("serializes lifecycle claims so concurrent index and freshness recorders do not duplicate milestones", async () => {
 		directory = mkdtempSync(join(tmpdir(), "signet-source-lifecycle-"));
 		const dbPath = join(directory, "memories.db");
-		initDbAccessor(dbPath);
-		owner = createDbOwnerClient({ dbPath });
-		await owner.start();
+		await initTestDbAccessor(dbPath);
+		owner = await getDbOwner(dbPath);
 		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath, owner }));
 		const events: Array<{ readonly event: string; readonly properties: Readonly<Record<string, unknown>> }> = [];
 		const collector = {

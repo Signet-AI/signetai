@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +10,7 @@ import { closeCrossAgentFixture, createAgentMessage } from "../../agents/cross-a
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id";
 import type { TokenClaims } from "../../auth";
 import { resetCrossAgentStateForTest, upsertAgentPresence } from "../../agents/cross-agent/messages";
-import { getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { getDbAccessor } from "../../db/owner/accessor";
 import { dbOwnerBatch, ownerStatement } from "../../db/owner/runtime";
 import { getSynthesisWorker } from "../hooks/hooks";
 
@@ -22,9 +23,9 @@ const { authConfig } = await import("./state");
 let dir = "";
 let app: Hono;
 
-beforeEach(() => {
+beforeEach(async () => {
 	dir = mkdtempSync(join(suiteDir, "case-"));
-	initDbAccessor(join(dir, "memory.db"), { agentsDir: dir });
+	await initTestDbAccessor(join(dir, "memory.db"), { agentsDir: dir });
 	app = new Hono();
 	app.use("*", async (c, next) => {
 		const claims = c.get("auth")?.claims;

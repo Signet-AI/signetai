@@ -1,11 +1,12 @@
-import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+import { openConnection } from "@signet/core-binding";
 
 import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { tmpdir } from "node:os";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { recordSkillInvocation } from "./skill-invocations";
 
 function seedSkill(db: Database, input: { id: string; name: string; agentId: string }): void {
@@ -26,11 +27,10 @@ describe("recordSkillInvocation", () => {
 	let db: Database;
 	let path: string;
 
-	beforeEach(() => {
-		path = join("/tmp", `signet-skill-invocations-${crypto.randomUUID()}.db`);
-		initDbAccessor(path);
-		db = createMigrationDb(path);
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+	beforeEach(async () => {
+		path = join(tmpdir(), `signet-skill-invocations-${crypto.randomUUID()}.db`);
+		const epoch = await initTestDbAccessor(path);
+		db = openConnection(path, { networkFilesystem: false, lock: "external", joinEpoch: epoch, now: new Date().toISOString() });
 	});
 
 	afterEach(async () => {

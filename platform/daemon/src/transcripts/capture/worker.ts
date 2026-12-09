@@ -1095,11 +1095,12 @@ export async function countQuarantinedTranscriptCaptures(
 	agentId?: string | null,
 	readScope?: ReadScope,
 	author?: CaptureAuthor,
+	deadlineMs = 2_000,
 ): Promise<number> {
 	return await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
 		{ action: "quarantined", agentId: agentId ?? null, readScope, author },
-		{ operation: "transcript-capture.quarantined", deadlineMs: 2_000 },
+		{ operation: "transcript-capture.quarantined", deadlineMs },
 	);
 }
 export async function countStuckLiveTurnSessions(
@@ -1107,11 +1108,12 @@ export async function countStuckLiveTurnSessions(
 	agentId?: string | null,
 	readScope?: ReadScope,
 	author?: CaptureAuthor,
+	deadlineMs = 2_000,
 ): Promise<number> {
 	return await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
 		{ action: "stuck-sessions", agentId: agentId ?? null, readScope, author },
-		{ operation: "transcript-capture.stuck-sessions", deadlineMs: 2_000 },
+		{ operation: "transcript-capture.stuck-sessions", deadlineMs },
 	);
 }
 export const CAPTURE_WAITING_AFTER_MS = 120_000;
@@ -1120,6 +1122,7 @@ export async function countWaitingTranscriptCaptures(
 	agentId?: string | null,
 	readScope?: ReadScope,
 	author?: CaptureAuthor,
+	deadlineMs = 2_000,
 ): Promise<number> {
 	return await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
@@ -1130,7 +1133,7 @@ export async function countWaitingTranscriptCaptures(
 			readScope,
 			author,
 		},
-		{ operation: "transcript-capture.waiting", deadlineMs: 2_000 },
+		{ operation: "transcript-capture.waiting", deadlineMs },
 	);
 }
 export async function countDroppedTranscriptCaptures(
@@ -1138,11 +1141,12 @@ export async function countDroppedTranscriptCaptures(
 	agentId?: string | null,
 	readScope?: ReadScope,
 	author?: CaptureAuthor,
+	deadlineMs = 2_000,
 ): Promise<number> {
 	return await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
 		{ action: "dropped", agentId: agentId ?? null, readScope, author },
-		{ operation: "transcript-capture.dropped", deadlineMs: 2_000 },
+		{ operation: "transcript-capture.dropped", deadlineMs },
 	);
 }
 export interface TranscriptCaptureHealth {
@@ -1156,12 +1160,20 @@ export async function getTranscriptCaptureHealth(
 	agentId?: string | null,
 	readScope?: ReadScope,
 	author?: CaptureAuthor,
+	options?: { readonly deadlineMs: number },
 ): Promise<TranscriptCaptureHealth> {
+	const deadlineAt = options === undefined ? undefined : performance.now() + options.deadlineMs;
+	const remaining = (): number => {
+		if (deadlineAt === undefined) return 2_000;
+		const budget = Math.ceil(deadlineAt - performance.now());
+		if (budget <= 0) throw new Error("Transcript capture health deadline exceeded");
+		return budget;
+	};
 	return {
-		quarantined: await countQuarantinedTranscriptCaptures(dbAccessor, agentId, readScope, author),
-		stuckSessions: await countStuckLiveTurnSessions(dbAccessor, agentId, readScope, author),
-		waiting: await countWaitingTranscriptCaptures(dbAccessor, agentId, readScope, author),
-		dropped: await countDroppedTranscriptCaptures(dbAccessor, agentId, readScope, author),
+		quarantined: await countQuarantinedTranscriptCaptures(dbAccessor, agentId, readScope, author, remaining()),
+		stuckSessions: await countStuckLiveTurnSessions(dbAccessor, agentId, readScope, author, remaining()),
+		waiting: await countWaitingTranscriptCaptures(dbAccessor, agentId, readScope, author, remaining()),
+		dropped: await countDroppedTranscriptCaptures(dbAccessor, agentId, readScope, author, remaining()),
 	};
 }
 export async function getTranscriptCaptureJobStatus(

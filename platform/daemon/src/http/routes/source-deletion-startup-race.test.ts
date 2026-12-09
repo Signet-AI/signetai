@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +7,7 @@ import { addObsidianSource, loadSourcesConfig } from "@signet/core";
 import { Hono } from "hono";
 import { createIdentityMiddleware } from "../../auth/identity-middleware";
 import { parseAuthConfig } from "../../auth/config";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import {
 	clearSourceIndexInFlight,
 	clearSourceIndexProgressForTests,
@@ -45,7 +46,7 @@ describe("startup source-index deletion race", () => {
 		Reflect.deleteProperty(process.env, "SIGNET_AGENT_ID");
 		mkdirSync(join(agentsDir, "memory"), { recursive: true });
 		await closeDbAccessor();
-		initDbAccessor(join(agentsDir, "memory", "memories.db"));
+		await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {

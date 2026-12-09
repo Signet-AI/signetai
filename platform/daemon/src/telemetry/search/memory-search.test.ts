@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { compartmentForWrite } from "../../../../core/src/compartment-shards";
 import { Database } from "bun:sqlite";
 import type { ReadScope } from "../../recall/scope/read-scope";
@@ -8,7 +9,7 @@ import { join } from "node:path";
 import { compartmentFor, repairVectorAdmissionStepInTx } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { executeClassification } from "../../memory/classifications/owner";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import type { RecallResponse } from "../../recall/search/memory-search";
 import { listMemorySearchTelemetry, recordMemorySearchTelemetry } from "./memory-search";
 import { resolveMemorySearchTelemetryProject } from "./memory-search-project";
@@ -32,7 +33,7 @@ describe("memory search telemetry", () => {
 		);
 		prevSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		await getDbAccessor().withWriteTxAsync((db) =>
 			db.exec(
 				"INSERT INTO agents(id,name,created_at,updated_at) VALUES('ant','Ant','now','now'); INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('mem-1','Recall QA should preserve enough context for manual review.','ant','now','now'); INSERT INTO compartments(id,key) VALUES(1,'telemetry-fixture')",
@@ -389,7 +390,7 @@ describe("memory search telemetry", () => {
 				expect(db.prepare("SELECT compartment_id FROM memory_search_telemetry").get()).toEqual(memory);
 			} finally {
 				db.close();
-				initDbAccessor(path);
+				await initTestDbAccessor(path);
 			}
 		});
 

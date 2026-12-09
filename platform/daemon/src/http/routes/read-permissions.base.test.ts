@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -8,7 +9,7 @@ import { z } from "zod";
 import { PERMISSIONS, type Permission } from "../../auth/types";
 import { localPrincipal } from "../../auth/principal";
 import { readOrganization } from "../../auth/organization-store";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { registerKnowledgeRoutes } from "./knowledge-routes";
 import { registerOntologyRoutes } from "./ontology-routes";
 import { registerPipelineRoutes } from "./pipeline-routes";
@@ -18,10 +19,10 @@ import { registerMiscRoutes } from "./misc-routes";
 
 const previousPath = process.env.SIGNET_PATH;
 let dir = "";
-beforeAll(() => {
+beforeAll(async () => {
 	dir = mkdtempSync(join(tmpdir(), "signet-route-permissions-"));
 	process.env.SIGNET_PATH = dir;
-	initDbAccessor(join(dir, "test.db"));
+	await initTestDbAccessor(join(dir, "test.db"));
 });
 afterAll(async () => {
 	await closeDbAccessor();

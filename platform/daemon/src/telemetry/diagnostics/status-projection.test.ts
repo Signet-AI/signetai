@@ -1,8 +1,9 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { createProviderTracker, getDiagnostics, getDuplicateHealth } from "./diagnostics";
 import {
 	enqueueTranscriptCaptureJob,
@@ -140,11 +141,11 @@ function enqueue(
 	});
 }
 
-beforeEach(() => {
+beforeEach(async () => {
 	prevSignetPath = process.env.SIGNET_PATH;
 	dir = mkdtempSync(join(tmpdir(), "signet-status-projection-"));
 	process.env.SIGNET_PATH = dir;
-	initDbAccessor(join(dir, "memory", "memories.db"));
+	await initTestDbAccessor(join(dir, "memory", "memories.db"));
 });
 
 afterEach(async () => {
