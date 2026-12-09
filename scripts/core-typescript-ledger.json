@@ -58,8 +58,6 @@
 	"platform/core/src/memory-context.ts": "2.3",
 	"platform/core/src/memory-provenance.ts": "2.3",
 	"platform/core/src/memory.ts": "2.3",
-	"platform/core/src/migration.test.ts": "2.1",
-	"platform/core/src/migration.ts": "2.1",
 	"platform/core/src/migrations/001-baseline.ts": "2.1",
 	"platform/core/src/migrations/002-pipeline-v2.ts": "2.1",
 	"platform/core/src/migrations/003-unique-content-hash.ts": "2.1",

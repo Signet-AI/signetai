@@ -1,5 +1,10 @@
 [
 	{
+		"path": "platform/core/src/migration.ts",
+		"reason": "Legacy schema detection and conversion run through core binding schema operations; do not restore a TypeScript migration runner.",
+		"retiredIn": "2026-12-09"
+	},
+	{
 		"path": "platform/core/src/database.ts",
 		"reason": "The SQLite adapter and dynamic extension search are replaced by core binding connections; remaining domain methods live in memory-store.ts.",
 		"retiredIn": "2026-12-09"
