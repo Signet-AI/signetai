@@ -1925,7 +1925,7 @@ describe("migration framework", () => {
 
 	test("migration 083 preserves existing document scope when one column is missing", () => {
 		db = createFreshDb();
-		runMigrations(db);
+		db.migrate({ targetVersion: 82, now: new Date().toISOString() });
 		db.query(
 			`INSERT INTO documents (id, source_type, metadata_json, agent_id, project, created_at, updated_at)
 			 VALUES ('doc-partial', 'obsidian', '{"signet":{"agentId":"metadata-agent","project":"/metadata"}}', 'corrected-agent', '/corrected', '2026-07-01T00:00:00.000Z', '2026-07-01T00:00:00.000Z')`,
