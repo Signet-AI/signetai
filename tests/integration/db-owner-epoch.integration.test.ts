@@ -133,7 +133,7 @@ test("real daemon permanently retires stale writes while reads remain available"
 		const health = healthSchema.parse(await (await fetch(`${endpoint}/health`)).json());
 		expect(health.dbOwner?.pid).toBe(ownerPid);
 		expect(health.dbOwner?.staleEpoch).toBe(true);
-		expect(health.status).not.toBe("healthy");
+		expect(health.status).toBe("degraded");
 		const rows = next.connection().query("SELECT content FROM memories ORDER BY rowid").all();
 		expect(rows).toEqual([{ content: "epoch handoff keeps durable evidence" }]);
 		kill("SIGTERM");
