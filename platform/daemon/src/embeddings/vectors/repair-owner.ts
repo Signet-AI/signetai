@@ -12,7 +12,7 @@ import { boundedBatchSize, boundedVectorBytes, normalizeAgentId } from "./repair
 
 interface SqliteStatement {
 	all(...params: readonly unknown[]): Record<string, unknown>[];
-	get(...params: readonly unknown[]): Record<string, unknown> | undefined;
+	get(...params: readonly unknown[]): Record<string, unknown> | null | undefined;
 	run(...params: readonly unknown[]): { readonly changes?: number };
 }
 

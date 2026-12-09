@@ -3,7 +3,6 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
-import { findSqliteVecExtension } from "../platform/core/binding/test/sqlite-vec";
 import { join, resolve } from "node:path";
 import { nativeWorkerBootstrap } from "./lib/native-worker-bootstrap";
 
@@ -26,13 +25,12 @@ const result=addon.scanAdmittedVectors(new Float32Array([1,0,0]),[{vectors:Buffe
 ${
 	mode === "inline"
 		? `
-const {Database}=await import("bun:sqlite");
+const {openConnection}=await import(${JSON.stringify(join(root, "platform/core/binding/index.ts"))});
 const core=await import(${JSON.stringify(join(root, "platform/core/src/index.ts"))});
 const workspace=${JSON.stringify(directory)};
 process.env.SIGNET_PATH=workspace;process.env.SIGNET_WORKSPACE=workspace;
 process.env.SIGNET_DB_OWNER_WORKER="1";
-const dbPath=workspace+"/signet.db", db=new Database(dbPath);
-db.loadExtension(core.findSqliteVecExtension());db.exec("PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL");core.runMigrations(db);
+const dbPath=workspace+"/signet.db", db=openConnection(dbPath,{networkFilesystem:false,now:new Date().toISOString()});
 db.exec("DROP TABLE vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[768] distance_metric=cosine)");
 const vector=new Float32Array(768);vector[0]=1;
 db.exec("INSERT INTO memories(id,content,created_at,updated_at,agent_id) VALUES('inline-memory','fixture','2020','2020','default')");
@@ -57,6 +55,12 @@ console.log(JSON.stringify(result));process.exit(0);`,
 			bootstrap,
 			nativeWorkerBootstrap(entry, registry, [
 				{ name: "signet-native", contentBase64: readFileSync(addon).toString("base64") },
+				{
+					name: "signet-core",
+					contentBase64: readFileSync(join(root, "platform/core/binding", `signet-core.${suffix}.node`)).toString(
+						"base64",
+					),
+				},
 			]),
 		);
 		const bundle = join(directory, "worker.mjs");
@@ -85,7 +89,6 @@ console.log(JSON.stringify(result));process.exit(0);`,
 			env: {
 				...process.env,
 				TMPDIR: directory,
-				SIGNET_VEC_PATH: findSqliteVecExtension() ?? undefined,
 				SIGNET_TIKTOKEN_WASM_PATH: createRequire(join(root, "platform/daemon/package.json")).resolve(
 					"tiktoken/tiktoken_bg.wasm",
 				),
