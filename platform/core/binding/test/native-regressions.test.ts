@@ -55,13 +55,13 @@ test("typed failures survive dispatch and auto-rollback preserves the SQLite cau
     assert.throws(() => migrate(invalid, OPTIONS), { code: "MIGRATION_FAILED" });
 });
 
-test("extended SQLite codes include ROWID, NOTNULL, CHECK, FULL and RANGE", () => {
+test("extended SQLite codes include ROWID, NOTNULL, CHECK and FULL", () => {
     const handle = owner(path()); const db = handle.connection();
     db.exec("CREATE TABLE codes(value TEXT NOT NULL CHECK(length(value)>0)); INSERT INTO codes(rowid,value) VALUES(1,'value')");
     assert.throws(() => db.query("INSERT INTO codes(rowid,value) VALUES(1,'again')").run(), { code: "SQLITE_CONSTRAINT_ROWID", errno: 2579 });
     assert.throws(() => db.query("INSERT INTO codes VALUES(NULL)").run(), { code: "SQLITE_CONSTRAINT_NOTNULL", errno: 1299 });
     assert.throws(() => db.query("INSERT INTO codes VALUES('')").run(), { code: "SQLITE_CONSTRAINT_CHECK", errno: 275 });
-    assert.throws(() => db.query("SELECT ?").get(1,2), { code: "SQLITE_RANGE", errno: 25 });
+    assert.throws(() => db.query("SELECT ?").get(1,2), (error: unknown) => error instanceof Error && error.message === "SQLite query expected 1 values, received 2" && !("code" in error));
     db.pragma("max_page_count=1");
     assert.throws(() => db.exec("INSERT INTO codes VALUES(zeroblob(16000000))"), { code: "SQLITE_FULL", errno: 13 });
 });

@@ -135,7 +135,7 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 			});
 		}
         values = values.map(bytes);
-        if (values.length > this.paramsCount) throw Object.assign(new Error(`SQLite query expected ${this.paramsCount} values, received ${values.length}`), { code: "SQLITE_RANGE", errno: 25 });
+        if (values.length > this.paramsCount) throw new Error(`SQLite query expected ${this.paramsCount} values, received ${values.length}`);
 		if (values.length !== this.paramsCount) throw new Error("Not enough parameter values were provided");
 		if (values.every(isValue)) {
 			this.bound = values;
