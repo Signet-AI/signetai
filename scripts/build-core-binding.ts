@@ -32,6 +32,7 @@ const binding = spawnSync(
 	process.execPath,
 	[
 		"build",
+		"--metafile=.bundle-inputs/bundle.json",
 		join(core, "binding/index.ts"),
 		"--target=node",
 		"--format=esm",
@@ -40,7 +41,7 @@ const binding = spawnSync(
 		"--outdir",
 		join(core, "binding/dist"),
 	],
-	{ cwd: root, stdio: "inherit" },
+	{ cwd: join(core, "binding"), stdio: "inherit" },
 );
 if (binding.status !== 0) process.exit(binding.status ?? 1);
 const declarations = spawnSync(
