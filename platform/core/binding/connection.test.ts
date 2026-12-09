@@ -119,6 +119,17 @@ for (const factory of factories) {
 				db.close();
 			}
 		});
+		it("keeps sibling CTE references separate from nesting depth", () => {
+			const db = factory.create({});
+			try {
+				const columns = Array.from({ length: 1100 }, (_, i) => `(SELECT value FROM reference) AS c${i}`);
+				assert.deepEqual(db.prepare(`WITH reference AS (SELECT 7 value) SELECT ${columns.join(",")}`).values(), [
+					Array.from({ length: 1100 }, () => 7),
+				]);
+			} finally {
+				db.close();
+			}
+		});
 		it("streams reads and releases a cursor on early return or error", () => {
 			const db = factory.create({});
 			try {

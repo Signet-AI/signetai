@@ -328,7 +328,11 @@ impl Instance {
             (1..=statement.parameter_count())
                 .map(|i| statement.parameter_name(i).map(str::to_owned))
                 .collect(),
-            statement.column_names().map(str::to_owned).collect(),
+            statement
+                .column_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
         ))
     }
 
