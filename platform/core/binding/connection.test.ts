@@ -53,7 +53,11 @@ interface Options {
 	readonly safeIntegers?: boolean;
 }
 const factories: { readonly name: string; readonly create: (options: Options) => DatabaseLike }[] = [
-	{ name: "core", create: (options) => openConnection(":memory:", { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", ...options }) },
+	{
+		name: "core",
+		create: (options) =>
+			openConnection(":memory:", { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", ...options }),
+	},
 ];
 if (typeof Bun !== "undefined") {
 	const { Database } = await import("bun:sqlite");
@@ -211,7 +215,10 @@ describe("core workspace lifecycle", () => {
 			const owner = open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
 			const statement = owner.connection().prepare("SELECT 1");
 			try {
-				assert.throws(() => open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" }), /WORKSPACE_LOCK/);
+				assert.throws(
+					() => open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" }),
+					/WORKSPACE_LOCK/,
+				);
 				const child = spawnSync(
 					process.execPath,
 					[
@@ -261,7 +268,10 @@ describe("core workspace lifecycle", () => {
 			assert.throws(() => open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" }));
 			const repair = open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", repair: true });
 			try {
-				assert.throws(() => open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", repair: true }), /WORKSPACE_LOCK/);
+				assert.throws(
+					() => open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", repair: true }),
+					/WORKSPACE_LOCK/,
+				);
 				assert.throws(() => repair.connection().query("SELECT * FROM sqlite_schema").all());
 			} finally {
 				repair.close();
@@ -297,7 +307,11 @@ describe("core workspace lifecycle", () => {
 			assert.deepEqual(writer.query("PRAGMA busy_timeout").get(), { timeout: 5000 });
 			writer.exec("CREATE TABLE t(x)");
 			writer.close();
-			const reader = openConnection(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", readonly: true });
+			const reader = openConnection(path, {
+				networkFilesystem: false,
+				now: "2026-12-09T00:00:00.000Z",
+				readonly: true,
+			});
 			try {
 				assert.throws(() => reader.query("INSERT INTO t VALUES(1)").run(), /readonly/);
 				assert.deepEqual(reader.query("SELECT count(*) n FROM t").get(), { n: 0 });

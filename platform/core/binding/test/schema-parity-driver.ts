@@ -61,7 +61,8 @@ export async function loadDriver(): Promise<ParityDriver> {
 		migrate: (path) => {
 			binding.migrate(path, OPTIONS);
 		},
-		openRaw: (path) => binding.openConnection(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", repair: true }),
+		openRaw: (path) =>
+			binding.openConnection(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", repair: true }),
 		workload: (path, steps) => {
 			const handle = binding.open(path, OPTIONS);
 			try {

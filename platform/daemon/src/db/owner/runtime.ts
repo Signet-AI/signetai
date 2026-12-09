@@ -493,6 +493,13 @@ async function dbIdentity(dbPath: string): Promise<string> {
 	}
 }
 
+export async function registerDbOwnerClient(dbPath: string, owner: DbOwnerClient): Promise<void> {
+	const current = clients.get(dbPath);
+	if (current !== undefined && current.owner !== owner)
+		throw new Error("A different DB owner is already registered for this workspace");
+	clients.set(dbPath, { owner, identity: await dbIdentity(dbPath), startPromise: null });
+}
+
 export async function startDbOwnerWithRole(
 	dbPath: string,
 	workerRole: "generic" | "recall",

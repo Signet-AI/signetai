@@ -1,5 +1,5 @@
 import { MemoryStore } from "./memory-store";
-import { Agent, AgentConfig, AgentManifest } from "./types";
+import type { Agent, AgentConfig, AgentManifest } from "./types";
 import { parseManifest, generateManifest } from "./manifest";
 import { parseSoul, generateSoul } from "./soul";
 import { parseMemory, generateMemory } from "./memory";

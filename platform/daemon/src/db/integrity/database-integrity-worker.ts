@@ -11,7 +11,12 @@ type WorkerMessage = {
 };
 
 function quickCheck(dbPath: string): IntegrityCheckStatus {
-	const db = openConnection(dbPath, { readonly: true, repair: true, networkFilesystem: false, now: new Date().toISOString() });
+	const db = openConnection(dbPath, {
+		readonly: true,
+		repair: true,
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+	});
 	try {
 		const rows = db.prepare("PRAGMA quick_check").all() as Array<{ quick_check?: unknown }>;
 		const messages = rows.map((row) => String(row.quick_check ?? ""));

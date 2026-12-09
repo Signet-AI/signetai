@@ -1530,13 +1530,14 @@ export function initDbAccessorLite(dbPathParam: string, vecExtensionPath: string
 
 	const writeConn = ownSqliteStatements(
 		openConnection(dbPathParam, {
-			networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPathParam) }).networkFilesystem,
+			networkFilesystem: false,
+			readonly: true,
 			now: new Date().toISOString(),
 		}),
 	);
 	loadVecExtension(writeConn);
 
-	accessor = createAccessor(writeConn);
+	accessor = createAccessor(writeConn, true);
 }
 export function initDbAccessorReadOnly(
 	dbPathParam: string,
@@ -1556,7 +1557,7 @@ export function initDbAccessorReadOnly(
 		}),
 	);
 	loadVecExtension(readConn);
-	accessor = createAccessor(readConn);
+	accessor = createAccessor(readConn, true);
 }
 export function ensureFtsTable(db: SqliteDatabase, options: { readonly deferBackfill?: boolean } = {}): void {
 	const sql = readMemoriesFtsSql(db);
@@ -1916,9 +1917,9 @@ function yieldToEventLoop(): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function createAccessor(rawWriteConn: SqliteDatabase): RuntimeDbAccessor {
+function createAccessor(rawWriteConn: SqliteDatabase, readonly = false): RuntimeDbAccessor {
 	const owner = statementOwner(rawWriteConn);
-	const writeConn = withFtsAdmissionWrites(rawWriteConn, owner);
+	const writeConn = readonly ? rawWriteConn : withFtsAdmissionWrites(rawWriteConn, owner);
 	connectionStatementOwners.set(writeConn, owner);
 	let closed = false;
 	let writeDraining = false;

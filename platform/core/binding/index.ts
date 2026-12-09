@@ -50,7 +50,7 @@ export interface Migration {
 	};
 }
 export function detectSchemaType(columns: readonly string[]): import("./schema.js").SchemaType {
-    return decode(native.detectSchemaType(columns));
+	return decode(native.detectSchemaType(columns));
 }
 export const LATEST_SCHEMA_VERSION = native.latestSchemaVersion();
 export const MIGRATIONS: readonly Migration[] = decode(native.migrationCatalog());
@@ -187,7 +187,7 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 		}
 		this.bound = Array.from({ length: this.paramsCount }, (_, index) => {
 			const raw = values[index] ?? null;
-            const value = ArrayBuffer.isView(raw) ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) : raw;
+			const value = ArrayBuffer.isView(raw) ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) : raw;
 			if (!isValue(value))
 				throw new TypeError("SQLite parameter must be a number, string, bigint, boolean, null, or Uint8Array");
 			return value;
@@ -294,7 +294,9 @@ export class Connection {
 		if (args.length > 0) statement.bind(...args);
 		return statement;
 	}
-	query<ResultRow = Row, P extends readonly unknown[] = readonly unknown[]>(sql: string): Statement<NoInfer<ResultRow>, P> {
+	query<ResultRow = Row, P extends readonly unknown[] = readonly unknown[]>(
+		sql: string,
+	): Statement<NoInfer<ResultRow>, P> {
 		const existing = this.cache.get(sql);
 		if (existing !== undefined && !existing.isFinalized) return existing;
 		const statement = this.prepare(sql);

@@ -9,7 +9,7 @@ export interface FtsSchemaExecDb {
 }
 export interface FtsSchemaQueryDb {
 	prepare(sql: string): {
-		get(...args: unknown[]): Record<string, unknown> | undefined;
+		get(...args: unknown[]): Record<string, unknown> | null | undefined;
 	};
 }
 export const MEMORIES_FTS_TOKENIZER = "porter unicode61";

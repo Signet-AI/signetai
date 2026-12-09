@@ -50,8 +50,11 @@ function makeDb(): { readonly directory: string; readonly path: string } {
 	const directory = mkdtempSync(join(tmpdir(), "signet-db-owner-"));
 	const path = join(directory, "memory.db");
 	migrate(path, { networkFilesystem: false, now: new Date().toISOString() });
-    const db = new Database(path);
-    db.prepare("INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')").run("m1", "owner-routed recall");
+	const db = new Database(path);
+	db.prepare("INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')").run(
+		"m1",
+		"owner-routed recall",
+	);
 	db.close(true);
 	return { directory, path };
 }

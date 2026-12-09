@@ -94,21 +94,34 @@ impl Instance {
     pub fn legacy_schema(&mut self, operation: &str, now: &str) -> Result<Vec<u8>> {
         use signet_core::migrations::legacy;
         if operation == "detect" {
-            return Ok(crate::dispatch::encode(Ok(legacy::detect_schema(&mut self.conn))));
+            return Ok(crate::dispatch::encode(Ok(legacy::detect_schema(
+                &mut self.conn,
+            ))));
         }
         if self.epoch != 0 {
-            return Err(signet_core::Error::Invalid("Schema migration requires a repair-open connection".into()));
+            return Err(signet_core::Error::Invalid(
+                "Schema migration requires a repair-open connection".into(),
+            ));
         }
         match operation {
-            "ensure" => Ok(crate::dispatch::encode(Ok(legacy::ensure_unified_schema(&mut self.conn, now)))),
+            "ensure" => Ok(crate::dispatch::encode(Ok(legacy::ensure_unified_schema(
+                &mut self.conn,
+                now,
+            )))),
             "initialize" => {
                 let start = Instant::now();
-                let result = legacy::initialize_database_schema(&mut self.conn, None, &mut |_| (), &|| signet_core::migrations::runner::Instant {
-                    timestamp: now.to_owned(), monotonic_ms: start.elapsed().as_millis() as i64,
-                });
+                let result =
+                    legacy::initialize_database_schema(&mut self.conn, None, &mut |_| (), &|| {
+                        signet_core::migrations::runner::Instant {
+                            timestamp: now.to_owned(),
+                            monotonic_ms: start.elapsed().as_millis() as i64,
+                        }
+                    });
                 Ok(crate::dispatch::encode(result))
             }
-            _ => Err(signet_core::Error::Invalid("Unknown legacy schema operation".into())),
+            _ => Err(signet_core::Error::Invalid(
+                "Unknown legacy schema operation".into(),
+            )),
         }
     }
 
@@ -126,15 +139,13 @@ impl Instance {
             signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
         }
         let start = Instant::now();
-        let outcome = signet_core::migrations::runner::run(
-            &mut self.conn,
-            target,
-            progress,
-            &|| signet_core::migrations::runner::Instant {
-                timestamp: now.to_owned(),
-                monotonic_ms: start.elapsed().as_millis() as i64,
-            },
-        )?;
+        let outcome =
+            signet_core::migrations::runner::run(&mut self.conn, target, progress, &|| {
+                signet_core::migrations::runner::Instant {
+                    timestamp: now.to_owned(),
+                    monotonic_ms: start.elapsed().as_millis() as i64,
+                }
+            })?;
         if target.is_none() && self.epoch == 0 {
             policy::install_authority_epoch(&mut self.conn)?;
             self.epoch = signet_core::ordering::acquire_epoch(&mut self.conn, "native", now)?;
@@ -223,7 +234,12 @@ impl Instance {
     }
 
     pub fn metadata(&mut self, sql: &str) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
-        let statement = self.conn.inner_mut().db.prepare_cached(sql).map_err(sqlite_error)?;
+        let statement = self
+            .conn
+            .inner_mut()
+            .db
+            .prepare_cached(sql)
+            .map_err(sqlite_error)?;
         Ok((
             statement.readonly(),
             (1..=statement.parameter_count())

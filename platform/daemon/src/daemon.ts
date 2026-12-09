@@ -115,6 +115,7 @@ import {
 	dbOwnerQuery,
 	dbOwnerTransaction,
 	getDbOwnerForAccessor,
+	registerDbOwnerClient,
 	ownerStatement,
 } from "./db/owner/runtime";
 import { ownerReadOne } from "./db/owner/sql";
@@ -2570,6 +2571,7 @@ async function main() {
 	const startupMemoryConfig = loadMemoryConfig(AGENTS_DIR);
 	reloadAuthState(AGENTS_DIR);
 	dbOwnerClient = recallOwner;
+	await registerDbOwnerClient(MEMORY_DB, dbOwnerClient);
 	await dbOwnerClient.start();
 	const owner = dbOwnerClient;
 	const { createServer: nodeCreateServer } = await import("node:http");

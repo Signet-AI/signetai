@@ -390,7 +390,7 @@ export {
 	usesAdmissionShards,
 } from "./read-scope";
 export type { ReadScope, AgentReach } from "./read-scope";
-export { SUPERSEDE_DETACHED_PREDECESSOR_SQL } from "./classification-schema";
+export { SUPERSEDE_DETACHED_PREDECESSOR_SQL } from "./migrations/192-supersede-audience-records";
 export {
 	PROMPT_CONTEXT_CLOSE,
 	PROMPT_CONTEXT_OPEN,
@@ -534,8 +534,8 @@ export type {
 	ExportImportResult,
 } from "./export";
 export { runMigrations, hasPendingMigrations, MIGRATIONS, LATEST_SCHEMA_VERSION } from "@signet/core-binding";
-export { EVERYONE_GROUP_ID } from "./classification-schema";
-export type { MigrationDb } from "./sqlite-types";
+export { EVERYONE_GROUP_ID } from "./migrations/194-everyone-team";
+export type { MigrationDb } from "./migrations/contract";
 export type { Migration, MigrationProgress } from "@signet/core-binding";
 export {
 	IDENTITY_FILES,
@@ -807,7 +807,7 @@ export {
 	recordClassifiedDestination,
 	type WritePrincipal,
 } from "./write-principal";
-import { HISTORICAL_COMPARTMENT_TABLES } from "./classification-schema";
+import { COMPARTMENT_TABLES as HISTORICAL_COMPARTMENT_TABLES } from "./migrations/177-classifications";
 export { backfillEvidenceCitations, configureEvidencePurgeConnection } from "@signet/core-binding";
 export const COMPARTMENT_TABLES = [
 	...HISTORICAL_COMPARTMENT_TABLES,
