@@ -1,10 +1,10 @@
-import { Database } from "bun:sqlite";
+import { openConnection } from "@signet/core-binding";
 import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compartmentFor, repairVectorAdmissionStepInTx } from "@signet/core";
-import { findSqliteVecExtension } from "../../../../core/src/__tests__/sqlite-vec";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import type { ReadScope } from "../scope/read-scope";
 import type { RecallDedupeItem } from "./session-recall-dedupe";
 import { executeClassification } from "../../memory/classifications/owner";
@@ -509,11 +509,11 @@ describe("session recall ledger compartments", () => {
 		});
 		const path = join(dir, "memory", "memories.db");
 		await dbAccessor.closeDbAccessor();
-		const db = new Database(path);
+		const db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
 		try {
 			const extension = findSqliteVecExtension();
 			if (!extension) throw new Error("sqlite-vec required for classification fixture");
-			db.loadExtension(extension);
+			db.prepare("SELECT vec_version()").get();
 			for (const [projection, store] of [
 				["vec_embeddings", "embeddings"],
 				["vec_embeddings_staging", "embeddings_staging"],
