@@ -1,5 +1,4 @@
 import { openConnection, type Connection as Database } from "@signet/core-binding";
-import type { SQLQueryBindings } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

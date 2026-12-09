@@ -1,8 +1,13 @@
-import { Database } from "bun:sqlite";
+import { openConnection } from "@signet/core-binding";
 import { MIGRATIONS } from "../../../../../core/src/migrations";
 import { up } from "../../../../../core/src/migrations/177-classifications";
 export function classificationFixture(path = ":memory:") {
-	const db = new Database(path);
+	const db = openConnection(path, {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	if (path !== ":memory:") db.exec("PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL");
 	for (const m of MIGRATIONS) if (m.version < 177) m.up(db);
 	db.exec(
