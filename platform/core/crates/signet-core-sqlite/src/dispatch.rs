@@ -115,6 +115,10 @@ pub const OPERATIONS: &[Operation] = &[
         mutating: true,
     },
     Operation {
+        name: "queue.set_deadlines",
+        mutating: true,
+    },
+    Operation {
         name: "queue.cancel",
         mutating: true,
     },
@@ -132,10 +136,6 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "queue.set_write_blocked",
-        mutating: true,
-    },
-    Operation {
-        name: "queue.set_deadlines",
         mutating: true,
     },
     Operation {

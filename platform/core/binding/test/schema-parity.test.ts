@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { assertCatalog, catalogSchema, snapshot, type Catalog } from "./schema-catalog";
-import { referenceCatalog, loadDriver } from "./schema-parity-driver";
-import { workloadStep } from "./reference-workload";
+import { assertCatalog, catalogSchema, snapshot, type Catalog } from "./schema-catalog.ts";
+import { referenceCatalog, loadDriver } from "./schema-parity-driver.ts";
+import { workloadStep } from "./reference-workload.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../schema/reference");
 const reference = resolve(process.env.SIGNET_SCHEMA_PARITY_REFERENCE ?? root);

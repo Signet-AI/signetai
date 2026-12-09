@@ -217,3 +217,43 @@ describe("workspace ordering through the native binding", () => {
 			}), /not active/);
 	});
 });
+
+test("dispatcher mutations replay once and bind receipts to payload identity", () => {
+    const handle = owner(workspace());
+    const db = handle.connection();
+    db.exec("INSERT INTO classifications(id,name,created_at,updated_at) VALUES('test','Test','fixed','fixed'); INSERT INTO compartments(id,key,created_at) VALUES(1,'test','fixed'); INSERT INTO compartment_members VALUES(1,'test'); DROP TABLE IF EXISTS vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine)");
+    const operations = handle.call<readonly { readonly name: string; readonly mutating: boolean }[]>("operations", {});
+    const fixtures: Readonly<Record<string, () => Readonly<Record<string, unknown>>>> = {
+        "queue.admit": () => ({ generation: String(handle.epoch), now: 1000, job: job("replay-admit") }),
+        "queue.start": () => ({ now: 1000, jobId: "replay-admit" }),
+        "queue.cancel": () => ({ now: 1001, jobId: "replay-admit" }),
+        "queue.complete": () => ({ now: 1002, jobId: "replay-admit", completion: { committed: true, failed: false, cancelled: false } }),
+        "queue.expire": () => ({ now: 1003 }),
+        "queue.owner_died": () => ({ now: 1003 }),
+        "queue.set_write_blocked": () => ({ now: 1003, blocked: true }),
+        "queue.set_deadlines": () => ({ now: 1000, jobId: "replay-admit", deadlines: { softDeadlineAt: 61000, hardDeadlineAt: 62000 } }),
+        "queue.begin_drain": () => ({ now: 1003 }),
+        "compartments.ensure_compartment_shards": () => ({ compartment: 1, dimensions: 3 }),
+        "compartments.prepare_vector_admission_writer": () => ({ projection: "vec_embeddings", store: "embeddings" }),
+        "compartments.prepare_fts_admission_writer": () => ({}),
+        "compartments.repair_fts_admission_step_in_tx": () => ({ base: "memories_fts" }),
+    };
+    const mutations = operations.filter((operation) => operation.mutating);
+    assert.ok(mutations.length > 0);
+    for (const [index, operation] of mutations.entries()) {
+        const fixture = fixtures[operation.name];
+        assert.equal(typeof fixture, "function", `A replay fixture is required for ${operation.name}`);
+        if (fixture === undefined) throw new Error(operation.name);
+        const requestId = `enumerated-${index}`;
+        const payload = operation.name.startsWith("queue.")
+            ? { op: operation.name, requestId, ...fixture() }
+            : { requestId, now: "2026-12-09T00:00:00.000Z", ...fixture() };
+        const first = handle.call(operation.name, payload, requestId);
+        const changes = db.query("SELECT total_changes() n").get();
+        assert.deepEqual(handle.call(operation.name, payload, requestId), first);
+        assert.deepEqual(db.query("SELECT total_changes() n").get(), changes);
+        assert.deepEqual(db.query("SELECT count(*) n FROM core_request_results WHERE request_id=? AND committed_at IS NOT NULL AND length(fingerprint)=64").get(requestId), { n: 1 });
+        assert.throws(() => handle.call(operation.name, { ...payload, now: operation.name.startsWith("queue.") ? 2000 : "2026-12-09T00:00:01.000Z" }, requestId), { code: "REQUEST_ID_CONFLICT" });
+        assert.deepEqual(db.query("SELECT total_changes() n").get(), changes);
+    }
+});
