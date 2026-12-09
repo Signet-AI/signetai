@@ -20,11 +20,12 @@ export class MemoryStore<
 		if (this.db === null) throw new Error("Database not initialized — call init() first");
 		const value: unknown = JSON.parse(JSON.stringify(input));
 		const request: OfflineStoreRequest = {
+			requestId: crypto.randomUUID(),
 			id: crypto.randomUUID(),
 			now: new Date().toISOString(),
 			input: value,
 		};
-		return this.db.call<T>(`offline_store.${operation}`, request, request.id);
+		return this.db.call<T>(`offline_store.${operation}`, request, request.requestId);
 	}
 	addMemory(
 		memory: Omit<Memory, "id" | "createdAt" | "updatedAt" | "version">,

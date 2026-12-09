@@ -61,13 +61,36 @@ export async function loadDriver() {
 						handle.connection().exec(step.sql);
 						continue;
 					}
+					if (step.op === "compartments.ensureShards") {
+						handle
+							.connection()
+							.core("compartments.ensure_compartment_shards", {
+								c: step.compartment,
+								dims: step.dimensions,
+								now: OPTIONS.now,
+							});
+						continue;
+					}
+					if (step.op === "compartments.prepareVectorAdmissionWriter") {
+						handle
+							.connection()
+							.core("compartments.prepare_vector_admission_writer", {
+								base: step.projection,
+								store: step.store,
+								initialize: true,
+								now: OPTIONS.now,
+							});
+						continue;
+					}
 					if (step.op === "compartments.repairVectorAdmission") {
-						const requestId = `schema-vector-repair-${index}`;
-						handle.call(
-							"compartments.prepare_vector_admission_writer",
-							{ projection: step.projection, store: step.store, now: OPTIONS.now, requestId },
-							requestId,
-						);
+						handle
+							.connection()
+							.core("compartments.prepare_vector_admission_writer", {
+								base: step.projection,
+								store: step.store,
+								initialize: true,
+								now: OPTIONS.now,
+							});
 						const result = handle.call<{ readonly phase: string }>("compartments.vector_admission_state", {
 							projection: step.projection,
 						});
@@ -75,8 +98,6 @@ export async function loadDriver() {
 						continue;
 					}
 					const op = {
-						"compartments.ensureShards": "compartments.ensure_compartment_shards",
-						"compartments.prepareVectorAdmissionWriter": "compartments.prepare_vector_admission_writer",
 						"compartments.prepareFtsAdmissionWriter": "compartments.prepare_fts_admission_writer",
 						"compartments.repairFtsAdmission": "compartments.repair_fts_admission_step_in_tx",
 					}[step.op];

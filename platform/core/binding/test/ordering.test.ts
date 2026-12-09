@@ -265,6 +265,7 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 		"offline_store.addMemory",
 		{
 			id: offlineMemory,
+            requestId: offlineMemory,
 			now: seedTime,
 			input: {
 				memory: {
@@ -290,6 +291,7 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			"offline_store.enqueueJob",
 			{
 				id,
+                requestId: id,
 				now: seedTime,
 				input: { memoryId: offlineMemory, jobType, status, maxAttempts: 1 },
 			},
@@ -339,8 +341,6 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			deadlines: { softDeadlineAt: 61000, hardDeadlineAt: 62000 },
 		}),
 		"queue.begin_drain": () => ({ now: 1003 }),
-		"compartments.ensure_compartment_shards": () => ({ compartment: 1, dimensions: 3 }),
-		"compartments.prepare_vector_admission_writer": () => ({ projection: "vec_embeddings", store: "embeddings" }),
 		"compartments.prepare_fts_admission_writer": () => ({}),
 		"compartments.repair_fts_admission_step_in_tx": () => ({ base: "memories_fts" }),
 	};
@@ -354,8 +354,12 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 		const payload = operation.name.startsWith("queue.")
 			? { op: operation.name, requestId, ...fixture() }
 			: operation.name.startsWith("offline_store.")
-				? { id: requestId, now: "2026-12-09T00:00:00.000Z", ...fixture() }
+				? { id: requestId, requestId, now: "2026-12-09T00:00:00.000Z", ...fixture() }
 				: { requestId, now: "2026-12-09T00:00:00.000Z", ...fixture() };
+        const before = db.query("SELECT total_changes() n").get();
+        const withoutRequestId = Object.fromEntries(Object.entries(payload).filter(([name]) => name !== "requestId"));
+        assert.throws(() => handle.call(operation.name, withoutRequestId, requestId));
+        assert.deepEqual(db.query("SELECT total_changes() n").get(), before);
 		const first = handle.call(operation.name, payload, requestId);
 		const changes = db.query("SELECT total_changes() n").get();
 		assert.deepEqual(handle.call(operation.name, payload, requestId), first);

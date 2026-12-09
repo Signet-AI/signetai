@@ -58,18 +58,6 @@ impl Tx<'_> {
         fts_writer::repair(self, base)
     }
 
-    pub(crate) fn ensure_compartment_shards(
-        &mut self,
-        compartment: i64,
-        dimensions: i64,
-    ) -> Result<()> {
-        crate::compartments::ensure_compartment_shards(self.conn, compartment, dimensions)
-    }
-
-    pub(crate) fn prepare_vector_writer(&mut self, projection: &str, store: &str) -> Result<bool> {
-        crate::compartments::prepare_vector_admission_writer(self.conn, projection, store, true)
-    }
-
     pub fn execute(&mut self, sql: &str, params: Params<'_>) -> Result<Changes> {
         operation_sql(sql)?;
         self.conn.execute(sql, params)

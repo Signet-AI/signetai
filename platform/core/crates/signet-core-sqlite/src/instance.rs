@@ -154,7 +154,7 @@ impl Instance {
             signet_core::executor::run_write(
                 &mut self.conn,
                 self.epoch,
-                Some(&request.id),
+                Some(&request.request_id),
                 &format!("offline_store.{operation}"),
                 fingerprint,
                 &request.now,

@@ -370,9 +370,13 @@
         "input": true,
         "now": {
           "type": "string"
+        },
+        "requestId": {
+          "type": "string"
         }
       },
       "required": [
+        "requestId",
         "id",
         "now",
         "input"
@@ -743,37 +747,11 @@
             "null"
           ]
         },
-        "compartment": {
-          "format": "int64",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "dimensions": {
-          "format": "int64",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "now": {
           "type": "string"
         },
-        "projection": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "requestId": {
           "type": "string"
-        },
-        "store": {
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "required": [

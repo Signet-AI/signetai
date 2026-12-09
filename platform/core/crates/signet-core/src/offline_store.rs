@@ -4,8 +4,9 @@ use serde_json::{Value as Json, json};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OfflineStoreRequest {
+    pub request_id: String,
     pub id: String,
     pub now: String,
     #[cfg_attr(feature = "typegen", ts(type = "unknown"))]

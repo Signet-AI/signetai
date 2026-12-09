@@ -9,8 +9,6 @@ pub struct Step {
 }
 
 pub const MUTATING: &[&str] = &[
-    "compartments.ensure_compartment_shards",
-    "compartments.prepare_vector_admission_writer",
     "compartments.prepare_fts_admission_writer",
     "compartments.repair_fts_admission_step_in_tx",
 ];
@@ -21,10 +19,6 @@ pub const MUTATING: &[&str] = &[
 pub struct Request {
     pub request_id: String,
     pub now: String,
-    pub compartment: Option<i64>,
-    pub dimensions: Option<i64>,
-    pub projection: Option<String>,
-    pub store: Option<String>,
     pub base: Option<String>,
 }
 
@@ -35,20 +29,6 @@ pub(crate) fn apply(tx: &mut Tx<'_>, op: &str, request: &Request) -> Result<serd
             .ok_or_else(|| Error::Invalid("Shard argument required".into()))
     };
     match op {
-        "compartments.ensure_compartment_shards" => {
-            tx.ensure_compartment_shards(
-                request
-                    .compartment
-                    .ok_or_else(|| Error::Invalid("Compartment required".into()))?,
-                request
-                    .dimensions
-                    .ok_or_else(|| Error::Invalid("Dimensions required".into()))?,
-            )?;
-            Ok(serde_json::Value::Null)
-        }
-        "compartments.prepare_vector_admission_writer" => Ok(serde_json::Value::Bool(
-            tx.prepare_vector_writer(&required(&request.projection)?, &required(&request.store)?)?,
-        )),
         "compartments.prepare_fts_admission_writer" => {
             tx.prepare_fts_writer()?;
             Ok(serde_json::Value::Null)

@@ -220,7 +220,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                 let fingerprint = format!("{:x}", hash.finalize());
                 let request: signet_core::offline_store::OfflineStoreRequest =
                     serde_json::from_value(payload).map_err(|e| Error::Invalid(e.to_string()))?;
-                if Some(request.id.as_str()) != envelope.request_id.as_deref() {
+                if Some(request.request_id.as_str()) != envelope.request_id.as_deref() {
                     return Err(Error::Invalid("Request id disagrees with payload".into()));
                 }
                 instance.offline_store(&op["offline_store.".len()..], &request, &fingerprint)
