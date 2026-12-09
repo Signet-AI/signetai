@@ -32,7 +32,7 @@ The other organization and account commands on this page currently run only on t
 
 On Linux and macOS the daemon listens on a private Unix socket for its own workspace. For a local target the CLI uses that socket when it exists. It does not need a login or API key. A remote target never uses the socket.
 
-- The socket is `$XDG_RUNTIME_DIR/signet/<hash>.sock`, or `$TMPDIR/signet-<uid>/<hash>.sock` when `XDG_RUNTIME_DIR` is unset. `<hash>` is derived from the workspace path.
+- The socket lives in `$XDG_RUNTIME_DIR/signet/`, or in `$TMPDIR/signet-<uid>/` when `XDG_RUNTIME_DIR` is unset or the path would be too long for a Unix socket. Its file name is derived from the workspace path.
 - The CLI uses the socket only if you own it, its mode is `0600`, and its directory is a real directory with mode `0700`. Otherwise the command fails with `local_socket_unsafe`.
 - `--socket <path>` selects a socket. If that socket is missing or unsafe, the command fails. It does not fall back to TCP.
 - `--no-socket` forces TCP.
@@ -42,13 +42,7 @@ On Linux and macOS the daemon listens on a private Unix socket for its own works
 ```bash
 signet --local daemon status --json
 signet --local org remote-features list
-
-# Pick a socket explicitly (Linux, default workspace at ~/.agents).
-# The file name is the first 24 hex characters of the SHA-256 of the workspace path.
-HASH=$(printf '%s' "$HOME/.agents" | sha256sum | cut -c1-24)
-SOCK="$XDG_RUNTIME_DIR/signet/$HASH.sock"
-if [ -z "$XDG_RUNTIME_DIR" ] || [ "$(printf '%s' "$SOCK" | wc -c)" -ge 108 ]; then SOCK="${TMPDIR:-/tmp}/signet-$(id -u)/$HASH.sock"; fi
-signet --local --socket "$SOCK" git status
+signet --local --no-socket daemon status --json
 ```
 
 `org password reset` and changing remote features need the socket. Over TCP the daemon refuses them with `host_operation_local_only`.
