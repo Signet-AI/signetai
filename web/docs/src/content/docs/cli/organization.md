@@ -47,7 +47,7 @@ signet --local org remote-features list
 # The file name is the first 24 hex characters of the SHA-256 of the workspace path.
 HASH=$(printf '%s' "$HOME/.agents" | sha256sum | cut -c1-24)
 SOCK="$XDG_RUNTIME_DIR/signet/$HASH.sock"
-if [ -z "$XDG_RUNTIME_DIR" ] || [ ${#SOCK} -ge 108 ]; then SOCK="${TMPDIR:-/tmp}/signet-$(id -u)/$HASH.sock"; fi
+if [ -z "$XDG_RUNTIME_DIR" ] || [ "$(printf '%s' "$SOCK" | wc -c)" -ge 108 ]; then SOCK="${TMPDIR:-/tmp}/signet-$(id -u)/$HASH.sock"; fi
 signet --local --socket "$SOCK" git status
 ```
 
