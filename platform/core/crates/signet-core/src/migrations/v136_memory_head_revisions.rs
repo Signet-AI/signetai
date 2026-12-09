@@ -2,7 +2,7 @@ use super::add_column;
 use crate::error::Result;
 use crate::storage::Connection;
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     add_column(conn, "memory_head_revisions", "entry_id", r###"TEXT"###)?;
     add_column(conn, "memory_head_revisions", "entry_text", r###"TEXT"###)?;
     add_column(conn, "memory_head_revisions", "operation", r###"TEXT"###)?;

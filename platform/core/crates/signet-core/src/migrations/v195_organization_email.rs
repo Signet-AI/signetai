@@ -11,7 +11,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     columns: &[],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     conn.execute_batch(
         r###"
 		CREATE TABLE IF NOT EXISTS email_settings (

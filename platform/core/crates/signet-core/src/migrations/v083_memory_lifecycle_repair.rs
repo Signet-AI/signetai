@@ -1,10 +1,10 @@
 use crate::{Connection, Result};
-pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
-    super::v079_transcript_capture_jobs::up(db)?;
+pub(super) fn up(db: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
+    super::v079_transcript_capture_jobs::up(db, _ctx)?;
     if super::helpers::has_table(db, "documents")? {
-        preserve_document_scope(db)?;
+        preserve_document_scope(db, _ctx)?;
     }
-    super::v081_aggregate_evidence_sources::up(db)?;
+    super::v081_aggregate_evidence_sources::up(db, _ctx)?;
 
     super::helpers::add_column(db, "memories", "superseded_by", "TEXT")?;
     super::helpers::add_column(db, "memories", "superseded_at", "TEXT")?;
@@ -99,7 +99,10 @@ pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
 
     Ok(())
 }
-fn preserve_document_scope(db: &mut dyn Connection) -> Result<()> {
+fn preserve_document_scope(
+    db: &mut dyn Connection,
+    _ctx: &crate::migrations::Context,
+) -> Result<()> {
     let agent = super::helpers::has_column(db, "documents", "agent_id")?;
     let project = super::helpers::has_column(db, "documents", "project")?;
     if agent {
@@ -122,7 +125,7 @@ fn preserve_document_scope(db: &mut dyn Connection) -> Result<()> {
         )?;
     }
     let result = (|| -> Result<()> {
-        super::v080_document_scope_columns::up(db)?;
+        super::v080_document_scope_columns::up(db, _ctx)?;
         if agent {
             db.execute_batch(r###"
 				UPDATE documents

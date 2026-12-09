@@ -256,7 +256,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     ],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     let recall_missing = !exists(conn, "vector_shard_recall_rows")?;
     conn.execute_batch(
         r###"CREATE TABLE IF NOT EXISTS vector_shard_keys (

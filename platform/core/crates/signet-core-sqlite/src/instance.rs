@@ -12,7 +12,7 @@ pub struct OpenOptions {
     #[serde(default)]
     pub repair: bool,
     pub target_version: Option<u32>,
-    pub now: Option<String>,
+    pub now: String,
     pub create: Option<bool>,
     pub lock: Option<Lock>,
 }
@@ -303,10 +303,7 @@ fn prepare(
         options.repair,
     )?;
     let start = Instant::now();
-    let current = time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
-    let now = options.now.as_deref().unwrap_or(&current);
+    let now = options.now.as_str();
     time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339)
         .map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
     let migration = if options.repair || options.readonly {

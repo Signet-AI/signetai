@@ -53,7 +53,7 @@ interface Options {
 	readonly safeIntegers?: boolean;
 }
 const factories: { readonly name: string; readonly create: (options: Options) => DatabaseLike }[] = [
-	{ name: "core", create: (options) => openConnection(":memory:", { networkFilesystem: false, ...options }) },
+	{ name: "core", create: (options) => openConnection(":memory:", { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", ...options }) },
 ];
 if (typeof Bun !== "undefined") {
 	const { Database } = await import("bun:sqlite");
@@ -208,10 +208,10 @@ function fixture(run: (path: string) => void): void {
 describe("core workspace lifecycle", () => {
 	it("locks across processes and releases on close including surviving statements", () =>
 		fixture((path) => {
-			const owner = open(path, { networkFilesystem: false });
+			const owner = open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
 			const statement = owner.connection().prepare("SELECT 1");
 			try {
-				assert.throws(() => open(path, { networkFilesystem: false }), /WORKSPACE_LOCK/);
+				assert.throws(() => open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" }), /WORKSPACE_LOCK/);
 				const child = spawnSync(
 					process.execPath,
 					[
@@ -225,15 +225,15 @@ describe("core workspace lifecycle", () => {
 				owner.close();
 			}
 			assert.throws(() => statement.get(), /closed/);
-			const successor = open(path, { networkFilesystem: false });
+			const successor = open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
 			successor.close();
 		}));
 	it("fences stale autocommit and explicit transaction writes but still serves reads", () =>
 		fixture((path) => {
-			const first = open(path, { networkFilesystem: false, lock: "external" });
+			const first = open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", lock: "external" });
 			const db = first.connection();
 			db.exec("CREATE TABLE t(x)");
-			const next = open(path, { networkFilesystem: false, lock: "external" });
+			const next = open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", lock: "external" });
 			try {
 				assert.equal(next.epoch, first.epoch + 1);
 				for (const write of [
@@ -258,10 +258,10 @@ describe("core workspace lifecycle", () => {
 	it("opens damaged storage for repair without migrations and still holds the lock", () =>
 		fixture((path) => {
 			writeFileSync(path, Buffer.alloc(8192, 17));
-			assert.throws(() => open(path, { networkFilesystem: false }));
-			const repair = open(path, { networkFilesystem: false, repair: true });
+			assert.throws(() => open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" }));
+			const repair = open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", repair: true });
 			try {
-				assert.throws(() => open(path, { networkFilesystem: false, repair: true }), /WORKSPACE_LOCK/);
+				assert.throws(() => open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", repair: true }), /WORKSPACE_LOCK/);
 				assert.throws(() => repair.connection().query("SELECT * FROM sqlite_schema").all());
 			} finally {
 				repair.close();
@@ -269,15 +269,15 @@ describe("core workspace lifecycle", () => {
 		}));
 	it("runs migration entrypoints, reports status, and fails closed on unknown operations", () =>
 		fixture((path) => {
-			const result = migrate(path, { networkFilesystem: false, targetVersion: 0 });
+			const result = migrate(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", targetVersion: 0 });
 			assert.deepEqual(result, { fromVersion: 0, toVersion: 0, applied: [] });
-			const probe = openConnection(path, { networkFilesystem: false, readonly: true });
+			const probe = openConnection(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", readonly: true });
 			try {
 				assert.equal(probe.query("SELECT name FROM sqlite_schema WHERE name='core_owner'").get(), null);
 			} finally {
 				probe.close();
 			}
-			const owner = open(path, { networkFilesystem: false });
+			const owner = open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
 			try {
 				const status = owner.call<Status>("status", {});
 				assert.equal(status.latestVersion, LATEST_SCHEMA_VERSION);
@@ -290,14 +290,14 @@ describe("core workspace lifecycle", () => {
 		}));
 	it("keeps read-only handles read-only and applies filesystem policy", () =>
 		fixture((path) => {
-			const writer = openConnection(path, { networkFilesystem: true });
+			const writer = openConnection(path, { networkFilesystem: true, now: "2026-12-09T00:00:00.000Z" });
 			assert.deepEqual(writer.query("PRAGMA journal_mode").get(), { journal_mode: "delete" });
 			assert.deepEqual(writer.query("PRAGMA recursive_triggers").get(), { recursive_triggers: 1 });
 			assert.deepEqual(writer.pragma("synchronous"), [{ synchronous: 2 }]);
 			assert.deepEqual(writer.query("PRAGMA busy_timeout").get(), { timeout: 5000 });
 			writer.exec("CREATE TABLE t(x)");
 			writer.close();
-			const reader = openConnection(path, { networkFilesystem: false, readonly: true });
+			const reader = openConnection(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", readonly: true });
 			try {
 				assert.throws(() => reader.query("INSERT INTO t VALUES(1)").run(), /readonly/);
 				assert.deepEqual(reader.query("SELECT count(*) n FROM t").get(), { n: 0 });
@@ -307,10 +307,10 @@ describe("core workspace lifecycle", () => {
 		}));
 	it("installs authority epoch triggers and excludes observational updates", () =>
 		fixture((path) => {
-			const seed = openConnection(path, { networkFilesystem: false });
+			const seed = openConnection(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
 			seed.exec("CREATE TABLE users(id TEXT PRIMARY KEY,name TEXT,last_used_at TEXT,updated_at TEXT)");
 			seed.close();
-			const db = openConnection(path, { networkFilesystem: false });
+			const db = openConnection(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
 			try {
 				const epoch = () => db.query("SELECT epoch FROM temp.signet_authority_epoch").get();
 				assert.deepEqual(epoch(), { epoch: 0 });
@@ -329,13 +329,13 @@ describe("core workspace lifecycle", () => {
 	it("enforces create:false without creating a database", () =>
 		fixture((path) => {
 			assert.throws(
-				() => openConnection(path, { networkFilesystem: false, create: false }),
+				() => openConnection(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", create: false }),
 				(error: unknown) => error instanceof Error && "code" in error && error.code === "SQLITE_CANTOPEN",
 			);
 			assert.equal(existsSync(path), false);
 		}));
 	it("statically registers vec0 and FTS5, JSON, math and required compiled features", () => {
-		const db = openConnection(":memory:", { networkFilesystem: false });
+		const db = openConnection(":memory:", { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
 		try {
 			db.exec(
 				"CREATE VIRTUAL TABLE v USING vec0(embedding float[2]); CREATE VIRTUAL TABLE f USING fts5(content, tokenize='porter unicode61')",

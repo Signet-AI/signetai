@@ -158,7 +158,7 @@ fn number_or(rows: &Rows, row: usize, name: &str, fallback: Value) -> Value {
         _ => fallback,
     }
 }
-fn migrate_python(db: &mut dyn Connection, clock: &Clock<'_>) -> Result<usize> {
+fn migrate_python(db: &mut dyn Connection, now: &str) -> Result<usize> {
     let rows = db.query(PYTHON_SELECT, Params::None)?;
     db.execute_batch("DROP TABLE IF EXISTS memories")?;
     db.execute_batch("DROP TABLE IF EXISTS memories_fts")?;
@@ -166,7 +166,7 @@ fn migrate_python(db: &mut dyn Connection, clock: &Clock<'_>) -> Result<usize> {
     for i in 0..rows.len() {
         let id = format!("migrated_{}", js_string(row_value(&rows, i, "id")));
         let source = nullable_text(&rows, i, "session_id");
-        let created = text_or(&rows, i, "created_at", &clock().timestamp);
+        let created = text_or(&rows, i, "created_at", now);
         let accessed = row_value(&rows, i, "last_accessed");
         let old_created = row_value(&rows, i, "created_at");
         let updated = if truthy(accessed) {
@@ -174,7 +174,7 @@ fn migrate_python(db: &mut dyn Connection, clock: &Clock<'_>) -> Result<usize> {
         } else if truthy(old_created) {
             old_created.clone()
         } else {
-            clock().timestamp.into()
+            now.into()
         };
         let mut tags = match row_value(&rows, i, "tags") {
             Value::Text(s) if !s.is_empty() => s
@@ -221,13 +221,13 @@ fn migrate_python(db: &mut dyn Connection, clock: &Clock<'_>) -> Result<usize> {
     }
     Ok(rows.len())
 }
-fn migrate_cli_v1(db: &mut dyn Connection, clock: &Clock<'_>) -> Result<usize> {
+fn migrate_cli_v1(db: &mut dyn Connection, now: &str) -> Result<usize> {
     let rows = db.query(CLI_SELECT, Params::None)?;
     db.execute_batch("DROP TABLE IF EXISTS memories")?;
     db.execute_batch(MEMORIES_SQL)?;
     for i in 0..rows.len() {
         let source = nullable_text(&rows, i, "source");
-        let created = text_or(&rows, i, "created_at", &clock().timestamp);
+        let created = text_or(&rows, i, "created_at", now);
         let updated = text_or(&rows, i, "updated_at", &js_string(&created));
         db.execute(
             CLI_INSERT,
@@ -261,7 +261,7 @@ fn migrate_cli_v1(db: &mut dyn Connection, clock: &Clock<'_>) -> Result<usize> {
     }
     Ok(rows.len())
 }
-pub fn ensure_unified_schema(db: &mut dyn Connection, clock: &Clock<'_>) -> MigrationResult {
+pub fn ensure_unified_schema(db: &mut dyn Connection, now: &str) -> MigrationResult {
     let mut result = MigrationResult {
         migrated: false,
         from_schema: SchemaType::Unknown,
@@ -279,9 +279,9 @@ pub fn ensure_unified_schema(db: &mut dyn Connection, clock: &Clock<'_>) -> Migr
         }
         if matches!(schema.schema_type, SchemaType::Python | SchemaType::CliV1) {
             result.memories_migrated = if schema.schema_type == SchemaType::Python {
-                migrate_python(db, clock)?
+                migrate_python(db, now)?
             } else {
-                migrate_cli_v1(db, clock)?
+                migrate_cli_v1(db, now)?
             };
             result.migrated = true;
             db.execute_batch(LEGACY_SUPPORT_SQL)?;
@@ -315,7 +315,7 @@ pub fn initialize_database_schema(
     } else {
         "SAVEPOINT signet_legacy_schema"
     })?;
-    let result = ensure_unified_schema(db, clock);
+    let result = ensure_unified_schema(db, &clock().timestamp);
     if !result.errors.is_empty() {
         db.execute_batch(if outer {
             "ROLLBACK"

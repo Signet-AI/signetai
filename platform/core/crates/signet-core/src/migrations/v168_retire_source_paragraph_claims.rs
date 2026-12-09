@@ -3,7 +3,7 @@ use crate::error::Result;
 use crate::storage::Connection;
 use crate::storage::Params;
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     if !has_table(conn, "entity_attributes")?
         || !has_table(conn, "entity_aspects")?
         || !has_table(conn, "entities")?

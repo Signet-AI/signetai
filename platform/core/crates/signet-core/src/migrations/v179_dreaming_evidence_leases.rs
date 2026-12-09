@@ -195,7 +195,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     ],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     let triggers = query(
         conn,
         "SELECT name FROM sqlite_master WHERE type='trigger' AND (name GLOB '*_evidence_purge' OR name GLOB '*_citation_purge')",
@@ -384,7 +384,7 @@ pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
 	"###)?;
     }
     partition_evidence_progress(conn)?;
-    upgrade_dreaming_children(conn)?;
+    upgrade_dreaming_children(conn, &_ctx.now)?;
     if !columns(conn, "entity_aliases")?.contains("compartment_id") {
         conn.execute_batch(r###"ALTER TABLE entity_aliases ADD COLUMN compartment_id INTEGER REFERENCES compartments(id)"###)?;
     }
@@ -820,8 +820,8 @@ fn install_person_identity_owner(conn: &mut dyn Connection) -> Result<()> {
     Ok(())
 }
 
-fn upgrade_dreaming_children(conn: &mut dyn Connection) -> Result<()> {
-    let now = Value::Text(crate::migrations::migration_now()?);
+fn upgrade_dreaming_children(conn: &mut dyn Connection, now: &str) -> Result<()> {
+    let now = Value::Text(now.to_owned());
     let regex = regex::Regex::new(r"child\.(\w+)").map_err(|e| Error::Invalid(e.to_string()))?;
     for (table, parents) in [
         (

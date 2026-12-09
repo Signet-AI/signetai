@@ -1,16 +1,17 @@
 use crate::error::Result;
 use crate::storage::Connection;
 
-mod clock;
-pub use clock::{migration_now, with_migration_now};
-
 mod range_a;
 mod range_b;
 mod range_c;
 mod range_d;
 mod v197_workspace_ordering;
 
-pub type Up = fn(&mut dyn Connection) -> Result<()>;
+pub struct Context {
+    pub now: String,
+}
+
+pub type Up = fn(&mut dyn Connection, &Context) -> Result<()>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ColumnArtifact {

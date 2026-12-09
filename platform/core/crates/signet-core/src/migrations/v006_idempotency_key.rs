@@ -1,5 +1,5 @@
 use crate::{Connection, Result};
-pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(db: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     if !super::helpers::has_column(db, "memories", "idempotency_key")? {
         db.execute_batch("ALTER TABLE memories ADD COLUMN idempotency_key TEXT")?;
     }

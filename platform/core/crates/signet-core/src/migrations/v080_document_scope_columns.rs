@@ -1,5 +1,5 @@
 use crate::{Connection, Result};
-pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(db: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     if !super::helpers::has_column(db, "documents", "agent_id")? {
         db.execute_batch(
             "ALTER TABLE documents ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'default'",

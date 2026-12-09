@@ -2,7 +2,7 @@ use super::{add_column, has_table};
 use crate::error::Result;
 use crate::storage::Connection;
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     conn.execute_batch(
         r###"
 		CREATE TABLE IF NOT EXISTS derived_memory_sources (

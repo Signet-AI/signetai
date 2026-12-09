@@ -36,7 +36,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     ],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     for table in [
         "embeddings",
         "embeddings_staging",
@@ -191,7 +191,7 @@ pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
     }
     super::v177_classifications::install_write_guards(conn)?;
     if exists(conn, "cross_agent_messages")? {
-        let now = Value::Text(crate::migrations::migration_now()?);
+        let now = Value::Text(_ctx.now.clone());
         let mut cursor = String::new();
         loop {
             let rows = query(

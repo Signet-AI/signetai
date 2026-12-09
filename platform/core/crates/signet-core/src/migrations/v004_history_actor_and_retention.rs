@@ -1,5 +1,5 @@
 use crate::{Connection, Result};
-pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(db: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     super::helpers::add_column(db, "memory_history", "actor_type", "TEXT")?;
     super::helpers::add_column(db, "memory_history", "session_id", "TEXT")?;
     super::helpers::add_column(db, "memory_history", "request_id", "TEXT")?;

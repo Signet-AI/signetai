@@ -1,5 +1,5 @@
 use crate::{Connection, Result};
-pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(db: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     let columns = super::helpers::columns(db, "session_checkpoints")?;
 
     if !columns.contains("focal_entity_ids") {
