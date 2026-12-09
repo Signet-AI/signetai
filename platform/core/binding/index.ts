@@ -1,4 +1,4 @@
-import { ClassifiedDestinationError } from "./write-principal.ts";
+import { ClassifiedDestinationError } from "./write-principal";
 import { pack, unpack } from "msgpackr";
 import { invoke, native, type InputValue, type NativeHandle, type NativeStatement, type RunResult } from "./native.js";
 export { detectSchema, ensureUnifiedSchema, initializeDatabaseSchema } from "./schema.js";
@@ -7,6 +7,8 @@ export { SQLiteError } from "./native.js";
 export type { RunResult } from "./native.js";
 export * from "./compartments.js";
 export * from "./write-principal.js";
+export * from "./read-scope.js";
+export * from "./fts.js";
 
 export interface OpenOptions {
 	readonly networkFilesystem: boolean;

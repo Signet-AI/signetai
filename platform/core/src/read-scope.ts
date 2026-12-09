@@ -1,3 +1,17 @@
+import {
+	identifier,
+	missingClassificationAudienceSql,
+	inFlightClassificationLabelsSql,
+	classificationLabelsForJobsSql,
+} from "@signet/core-binding";
+export {
+	classificationJobTargetIndexSql,
+	inFlightClassificationSql,
+	inFlightClassificationLabelsSql,
+	inFlightClassificationJobsSql,
+	classificationLabelsForJobsSql,
+	readAdmissionKeySql,
+} from "@signet/core-binding";
 export type AgentReach =
 	| { readonly kind: "all" }
 	| { readonly kind: "own"; readonly agentId: string }
@@ -54,117 +68,9 @@ export function localAllReadScope(reach: AgentReach): ReadScope {
 	if (!validReach(reach)) throw new Error("read scope required");
 	return { reach, compartments: "all", projects: null };
 }
-function identifier(value: string): string {
-	if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(value)) throw new Error("Invalid SQL identifier");
-	return value;
-}
-function jobValue(alias: string, key: string): string {
-	const params = alias ? `${alias}.params_json` : "params_json";
-	return `json_extract(CASE WHEN json_valid(${params}) THEN ${params} ELSE '{}' END,'$.${key}')`;
-}
-function jobText(alias: string, key: string): string {
-	return `CAST(${jobValue(alias, key)} AS TEXT)`;
-}
+
 export const CLASSIFICATION_JOB_TARGET_INDEX = "idx_org_jobs_classification_target";
-export function classificationJobTargetIndexSql(): string {
-	return `CREATE INDEX IF NOT EXISTS ${CLASSIFICATION_JOB_TARGET_INDEX} ON org_jobs(kind,${jobText("", "target.kind")},${jobText("", "target.agentId")},${jobText("", "target.id")})`;
-}
-function activeClassificationSql(j: string): string {
-	return `${j}.kind='classify' AND ${j}.status IN ('pending','running','failed') AND (${j}.status!='failed' OR EXISTS(SELECT 1 FROM classification_assignments a WHERE a.agent_id=${jobValue(j, "target.agentId")} AND a.target_kind=${jobValue(j, "target.kind")} AND a.target_id=${jobValue(j, "target.id")} AND a.classification_id=${jobValue(j, "id")}))`;
-}
-function missingClassificationAudienceSql(classification: string): string {
-	return `NOT EXISTS(SELECT 1 FROM classification_audience audience WHERE audience.classification_id=${classification} AND ((audience.principal_kind='user' AND audience.principal_id=?) OR (audience.principal_kind='group' AND audience.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?))))`;
-}
-export function inFlightClassificationSql(alias: string): string {
-	const j = identifier(alias);
-	return `${activeClassificationSql(j)} AND ${missingClassificationAudienceSql(jobValue(j, "id"))}`;
-}
-interface ClassificationColumns {
-	agent?: string;
-	checkpoint?: boolean;
-	memory?: string | null;
-	session?: string | null;
-	source?: string | null;
-}
-function classificationJobKinds(preparingJob?: string): string {
-	return preparingJob ? "('classify','classify-preparing')" : "('classify')";
-}
-function classificationJobsExistSql(preparingJob?: string): string {
-	return `EXISTS(SELECT 1 FROM org_jobs WHERE kind IN ${classificationJobKinds(preparingJob)})`;
-}
-function matchingClassificationJobsSql(
-	alias: string,
-	cols?: ClassificationColumns,
-	preparingJob?: string,
-	cacheFailed = false,
-): string {
-	if (preparingJob !== undefined && !/^[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*$/.test(preparingJob))
-		throw new Error("Invalid preparation column");
-	const prefix = alias ? `${identifier(alias)}.` : "";
-	const col = (name: string) => `${prefix}${identifier(name)}`;
-	const agent = col(cols?.agent ?? "agent_id");
-	const j = alias === "_signet_classification_job" ? "__signet_classification_job" : "_signet_classification_job";
-	const c = `${j}_target`;
-	const kind = jobText(c, "target.kind"),
-		jobAgent = jobText(c, "target.agentId"),
-		target = jobText(c, "target.id"),
-		rawTarget = jobValue(c, "target.id");
-	const own = (column: string | null) => (column === null ? "NULL" : col(column));
-	const memory = own(cols?.memory === undefined ? (cols?.checkpoint ? null : "id") : cols.memory);
-	const session = own(cols?.session === undefined ? (cols?.checkpoint ? "session_key" : "source_id") : cols.session);
-	const source = own(cols?.source === undefined ? (cols?.checkpoint ? null : "source_id") : cols.source);
-	const matchesAgent = cols?.checkpoint
-		? `${jobAgent} IN (SELECT ${agent} WHERE ${agent} IS NOT NULL UNION SELECT agent_id FROM session_transcripts WHERE ${agent} IS NULL AND session_key=${col("session_key")} UNION SELECT agent_id FROM session_claims WHERE ${agent} IS NULL AND session_key=${col("session_key")})`
-		: `${jobAgent}=${agent}`;
-	const applicable = cacheFailed
-		? `${j}.kind='classify' AND ${j}.status IN ('pending','running','failed')`
-		: activeClassificationSql(j);
-	const active = preparingJob
-		? `(${applicable} OR (${j}.id=${preparingJob} AND ${j}.kind='classify-preparing'))`
-		: applicable;
-	const kinds = classificationJobKinds(preparingJob);
-	const targets: readonly (readonly [string, string, string])[] = [
-		["agent", "", agent],
-		["memory", ` AND ${target}=${memory}`, memory],
-		[
-			"session",
-			` AND ${target} IN (${session},'session:'||${session},CASE WHEN substr(${session},1,8)='session:' THEN substr(${session},9) END)`,
-			session,
-		],
-		["source", ` AND (${rawTarget}=${source} OR substr(${source},1,length(${rawTarget})+1)=${rawTarget}||':')`, source],
-	];
-	const candidates = targets
-		.filter(([, , column]) => column !== "NULL")
-		.map(
-			([targetKind, match]) =>
-				`SELECT ${c}.id FROM org_jobs ${c} WHERE ${c}.kind IN ${kinds} AND ${kind}='${targetKind}' AND ${matchesAgent}${match}`,
-		)
-		.join(" UNION ALL ");
-	return `SELECT ${j}.id job_id,${jobValue(j, "id")} classification_id FROM (SELECT id FROM (${candidates}) LIMIT -1) ${c}_id CROSS JOIN org_jobs ${j} ON ${j}.id=${c}_id.id WHERE ${active} ORDER BY job_id`;
-}
-export function inFlightClassificationLabelsSql(
-	alias: string,
-	cols?: ClassificationColumns,
-	preparingJob?: string,
-): string {
-	return `(CASE WHEN ${classificationJobsExistSql(preparingJob)} THEN (SELECT json_group_array(classification_id) FROM (SELECT DISTINCT classification_id FROM (${matchingClassificationJobsSql(alias, cols, preparingJob)}) ORDER BY classification_id)) ELSE '[]' END)`;
-}
-export function inFlightClassificationJobsSql(
-	alias: string,
-	cols?: ClassificationColumns,
-	preparingJob?: string,
-): string {
-	return `(CASE WHEN ${classificationJobsExistSql(preparingJob)} THEN (SELECT json_group_array(job_id) FROM (${matchingClassificationJobsSql(alias, cols, preparingJob, true)})) ELSE '[]' END)`;
-}
-export function classificationLabelsForJobsSql(alias: string, field: string): string {
-	const jobs = `${identifier(alias)}.${identifier(field)}`;
-	const j = "_vector_classification_job";
-	return `(CASE WHEN ${jobs}='[]' THEN '[]' ELSE (SELECT json_group_array(classification_id) FROM (SELECT DISTINCT ${jobValue(j, "id")} classification_id FROM org_jobs ${j} WHERE ${activeClassificationSql(j)} AND ${j}.id IN (SELECT value FROM json_each(${jobs})) ORDER BY classification_id)) END)`;
-}
-export function readAdmissionKeySql(alias: string): string {
-	const row = identifier(alias);
-	return `json_array(${row}.agent_id,${row}.visibility,${row}.project,${row}.compartment_id,${row}.embedding_compartment_id,json(${classificationLabelsForJobsSql(row, "in_flight_jobs")}))`;
-}
+
 function readLabelsSql(alias: string): string {
 	const row = identifier(alias);
 	return `SELECT classification_id AS label FROM compartment_members WHERE compartment_id=${row}.compartment_id UNION SELECT value FROM json_each(${inFlightClassificationLabelsSql(row)})`;

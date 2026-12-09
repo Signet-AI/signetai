@@ -5,4 +5,4 @@ export {
 	recordClassifiedDestination,
 	withWritePrincipal,
 	type WritePrincipal,
-} from "../binding/write-principal";
+} from "@signet/core-binding";
