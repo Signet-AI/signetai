@@ -60,15 +60,16 @@ export function registerApiKeyCommands(program: Command, deps: ApiKeyDeps): void
 			if (remote) {
 				const identity = await remote.get<{ organization?: unknown; permissions: string[] }>("/api/auth/whoami");
 				const isUnclaimedTeam = identity.organization === null;
+				const unclaimedAgent = options.agent ?? options.agentId;
 				const result = isUnclaimedTeam
 					? await remote.post("/api/auth/api-keys", {
 							name: options.name,
 							connector: options.connector,
 							harness: options.connector,
 							role: options.role,
-							agentId: options.agentId,
+							agentId: unclaimedAgent,
 							...(options.permission ? { permissions: options.permission } : {}),
-							scope: options.agentId ? { agent: options.agentId } : {},
+							scope: unclaimedAgent ? { agent: unclaimedAgent } : {},
 							expiresAt: options.expiresAt,
 						})
 					: await remote.post("/api/auth/api-keys", {
