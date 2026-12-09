@@ -328,7 +328,9 @@ describe("embedding index state", () => {
 	it("keeps an endpoint-only change ready and normalizes the legacy fingerprint", () => {
 		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
-		raw.exec("DROP TABLE IF EXISTS embeddings; DROP TABLE IF EXISTS embeddings_staging; CREATE TABLE embeddings (id TEXT PRIMARY KEY); CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY);");
+		raw.exec(
+			"DROP TABLE IF EXISTS embeddings; DROP TABLE IF EXISTS embeddings_staging; CREATE TABLE embeddings (id TEXT PRIMARY KEY); CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY);",
+		);
 		const db = raw as unknown as WriteDb;
 		const oldConfig: EmbeddingConfig = {
 			provider: "ollama",

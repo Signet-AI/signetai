@@ -49,7 +49,12 @@ describe("recordSkillsFromTranscript", () => {
 	beforeEach(async () => {
 		dbPath = join(tmpdir(), `signet-transcript-scan-${crypto.randomUUID()}.db`);
 		const epoch = await initTestDbAccessor(dbPath);
-		db = openConnection(dbPath, { networkFilesystem: false, lock: "external", joinEpoch: epoch, now: new Date().toISOString() });
+		db = openConnection(dbPath, {
+			networkFilesystem: false,
+			lock: "external",
+			joinEpoch: epoch,
+			now: new Date().toISOString(),
+		});
 
 		fixturePath = join(tmpdir(), `transcript-fixture-${crypto.randomUUID()}.jsonl`);
 		writeFileSync(fixturePath, FIXTURE_JSONL);

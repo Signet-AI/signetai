@@ -39,7 +39,12 @@ beforeEach(async () => {
 });
 
 function initFixtureDbAccessorLite(): void {
-	initDbAccessorLite(DB_PATH, "builtin:sqlite-vec", () => owner.health(), () => owner.retireWrites());
+	initDbAccessorLite(
+		DB_PATH,
+		"builtin:sqlite-vec",
+		() => owner.health(),
+		() => owner.retireWrites(),
+	);
 }
 
 beforeAll(async () => {
