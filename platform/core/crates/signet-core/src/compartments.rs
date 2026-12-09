@@ -1042,12 +1042,40 @@ pub fn sync_embedding_compartment(
     sync_vector_admission(conn, base, store, id, input.vector)?;
     Ok(result.changes)
 }
+fn vector_builder_base(base: &str) -> Result<()> {
+    match base {
+        "vec_embeddings" | "vec_embeddings_staging" => Ok(()),
+        _ => Err(Error::Invalid("Invalid vector base".into())),
+    }
+}
+fn vector_builder_store(store: &str) -> Result<()> {
+    match store {
+        "embeddings" | "embeddings_staging" => Ok(()),
+        _ => Err(Error::Invalid("Invalid embedding store".into())),
+    }
+}
+fn vector_builder_identifier(name: &str) -> Result<()> {
+    let mut chars = name.chars();
+    if chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        Ok(())
+    } else {
+        Err(Error::Invalid("invalid_table".into()))
+    }
+}
 pub fn vector_admission_rows_sql(
     store: &str,
     wanted: &str,
     preparing_base: Option<&str>,
 ) -> Result<String> {
     use crate::read_scope::{ClassificationColumns, in_flight_classification_jobs_sql};
+    vector_builder_store(store)?;
+    if let Some(base) = preparing_base {
+        vector_builder_base(base)?;
+    }
     let job = preparing_base.map(|_| "_vector_build.job_id");
     let memory_labels =
         in_flight_classification_jobs_sql("m", &ClassificationColumns::default(), job)?;
@@ -1069,19 +1097,24 @@ pub fn vector_admission_rows_sql(
     ))
 }
 
-pub fn vector_recall_rows_sql(base: &str, store: &str, condition: &str) -> String {
+pub fn vector_recall_rows_sql(base: &str, store: &str, condition: &str) -> Result<String> {
+    vector_builder_base(base)?;
+    vector_builder_store(store)?;
     let members = format!(
         r###"SELECT s.partition_id,e.id FROM {store} e CROSS JOIN vector_shard_members s ON s.projection='{base}' AND s.embedding_id=e.id WHERE {condition}"###
     );
-    format!(
+    Ok(format!(
         r###"DELETE FROM vector_shard_recall_rows WHERE (partition_id,embedding_id) IN ({members});
 	INSERT INTO vector_shard_recall_rows(partition_id,embedding_id,memory_id,memory_scope,is_current,is_aggregate) SELECT s.partition_id,e.id,m.id,m.scope,CASE WHEN m.id IS NOT NULL AND m.is_deleted=0 AND m.superseded_by IS NULL AND m.stale_at IS NULL THEN 1 ELSE 0 END,CASE WHEN m.source_type='aggregate-recall' THEN 1 ELSE 0 END FROM {store} e CROSS JOIN vector_shard_members s ON s.projection='{base}' AND s.embedding_id=e.id LEFT JOIN memories m ON e.source_type='memory' AND m.id=e.source_id AND m.agent_id=e.agent_id WHERE {condition};"###
-    )
+    ))
 }
 
-pub fn vector_admission_remove_sql(base: &str, ids: &str) -> String {
+pub fn vector_admission_remove_sql(base: &str, ids: &str) -> Result<String> {
+    vector_builder_base(base)?;
     let queue = format!("_vector_admission_remove_{base}");
-    format!("DELETE FROM {queue};INSERT INTO {queue}(id) {ids};DELETE FROM {queue};")
+    Ok(format!(
+        "DELETE FROM {queue};INSERT INTO {queue}(id) {ids};DELETE FROM {queue};"
+    ))
 }
 
 pub struct VectorAdmissionMove<'a> {
@@ -1106,6 +1139,9 @@ pub fn vector_admission_move_sql(input: &VectorAdmissionMove<'_>) -> Result<Stri
         fallback_table,
         vector_bytes,
     } = input;
+    vector_builder_base(base)?;
+    vector_builder_identifier(table)?;
+    vector_builder_identifier(fallback_table)?;
     let rows =
         vector_admission_rows_sql(store, wanted, if *preparing { Some(base) } else { None })?;
     let fingerprint = admission_fingerprint("r");
@@ -1127,13 +1163,13 @@ pub fn vector_admission_move_sql(input: &VectorAdmissionMove<'_>) -> Result<Stri
             vector_admission_remove_sql(
                 base,
                 &format!("SELECT json_array({wanted},generation) FROM ({live})")
-            )
+            )?
         )
     };
     let bytes_filter = vector_bytes.map_or_else(String::new, |bytes| {
         format!(" AND length(t.vector)={bytes}")
     });
-    let recall = vector_recall_rows_sql(base, store, &format!("e.id={wanted}"));
+    let recall = vector_recall_rows_sql(base, store, &format!("e.id={wanted}"))?;
     Ok(format!(
         r###"
 	DELETE FROM _vector_admission_transfer;
@@ -1367,7 +1403,7 @@ pub fn prepare_vector_admission_writer(
                 &format!(
                     "SELECT json_array(embedding_id,generation) FROM vector_shard_members WHERE projection='{base}' AND embedding_id=old.id"
                 )
-            )
+            )?
         )
     } else {
         String::new()
@@ -1378,7 +1414,7 @@ pub fn prepare_vector_admission_writer(
     conn.execute_batch(&format!("CREATE TEMP TRIGGER {base}_admission_au AFTER UPDATE OF id,vector,agent_id,compartment_id,source_id,source_type,dimensions ON {store} BEGIN {old_journal} {movement} {new_journal} END"))?;
     conn.execute_batch(&format!("CREATE TEMP TRIGGER {base}_admission_ad AFTER DELETE ON {store} BEGIN {old_journal} {removal} END"))?;
     let recall =
-        vector_recall_rows_sql(base, store, "e.source_type='memory' AND e.source_id=new.id");
+        vector_recall_rows_sql(base, store, "e.source_type='memory' AND e.source_id=new.id")?;
     conn.execute_batch(&format!("CREATE TEMP TRIGGER {base}_admission_recall_au AFTER UPDATE OF is_deleted,superseded_by,stale_at,scope,source_type ON memories BEGIN {recall} END"))?;
     for (event, suffix) in [
         (

@@ -470,6 +470,51 @@ it("core helpers preserve safe integers across MessagePack numeric encodings", (
 	}
 });
 
+it("core vector SQL builders reject untrusted identifiers", () => {
+	const db = openConnection(":memory:", { repair: true, networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
+	try {
+		const requests = [
+			{
+				op: "compartments.vector_admission_rows_sql",
+				payload: { store: "embeddings", wanted: "?", preparingBase: "vec_embeddings" },
+				fields: ["store", "preparingBase"],
+			},
+			{
+				op: "compartments.vector_recall_rows_sql",
+				payload: { base: "vec_embeddings", store: "embeddings", condition: "e.id=?" },
+				fields: ["base", "store"],
+			},
+			{
+				op: "compartments.vector_admission_remove_sql",
+				payload: { base: "vec_embeddings", ids: "SELECT ?" },
+				fields: ["base"],
+			},
+			{
+				op: "compartments.vector_admission_move_sql",
+				payload: {
+					base: "vec_embeddings",
+					store: "embeddings",
+					table: "vec_embeddings__admission0",
+					wanted: "?",
+					generation: 1,
+					fallbackTable: "vec_embeddings",
+				},
+				fields: ["base", "store", "table", "fallbackTable"],
+			},
+		];
+		for (const { op, payload, fields } of requests) {
+			assert.equal(typeof db.core(op, payload), "string");
+			for (const field of fields) {
+				for (const value of ["x;DROP TABLE memories", "1invalid", "a.b", "é", ""]) {
+					assert.throws(() => db.core(op, { ...payload, [field]: value }));
+				}
+			}
+		}
+	} finally {
+		db.close();
+	}
+});
+
 it("core helpers share SQL transactions and nested rollback", () => {
 	const db = openConnection(":memory:", { networkFilesystem: false, repair: true, now: new Date().toISOString() });
 	try {

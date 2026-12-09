@@ -228,11 +228,11 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             text(p, "base")?,
             text(p, "store")?,
             text(p, "condition")?,
-        )),
+        )?),
         "compartments.vector_admission_remove_sql" => value(c::vector_admission_remove_sql(
             text(p, "base")?,
             text(p, "ids")?,
-        )),
+        )?),
         "compartments.vector_admission_move_sql" => {
             value(c::vector_admission_move_sql(&c::VectorAdmissionMove {
                 base: text(p, "base")?,
