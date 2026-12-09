@@ -277,7 +277,7 @@ export function ExportGroup() {
 		<SettingsGroup title="Export">
 			<SettingRow
 				title="Export the organization's evidence"
-				desc="Every memory, transcript and artifact as newline-delimited JSON, the same stream signet org export writes."
+				desc="Every memory, transcript and artifact as newline-delimited JSON, the same stream signet export --org --all writes."
 			>
 				<Button asChild size="compact" variant="outline">
 					<a href="/api/org/export?all=1" download="signet-organization-export.ndjson">
