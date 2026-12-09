@@ -1,8 +1,9 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DbAccessor, closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { type DbAccessor, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { createDreamingAgentTools } from "./agent-tools";
 import { runDreamingAgentPass, getDreamingToolCalls } from "../passes/dreaming";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
@@ -15,13 +16,13 @@ describe("dreaming-agent-tools", () => {
 	let dir = "";
 	let previousSignetPath: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-dreaming-agent-tools-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		writeFileSync(join(dir, "agent.yaml"), "name: DreamingAgentToolsTest\n");
 		previousSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+		await initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 	});
 
 	afterEach(async () => {

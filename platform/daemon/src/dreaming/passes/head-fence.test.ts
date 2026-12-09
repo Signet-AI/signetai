@@ -1,8 +1,9 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import type { DbOwnerDreamingPassFinalize } from "../../db/owner/protocol";
 import { commitCuratedMemoryHeadInDb, executeMemoryHead } from "../head/owner";
 import { MEMORY_HEAD_MAX_TOKENS, type MemoryHeadCommitInput, type MemoryHeadCommitter } from "../head/head";
@@ -15,10 +16,10 @@ const quote = "Acme moved to edge runtime in Q2.";
 describe("content pass memory-head fence", () => {
 	let dir = "";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-head-fence-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare(
 				`INSERT INTO entities

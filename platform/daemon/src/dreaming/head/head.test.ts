@@ -4,9 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { up as migrateDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { createDbOwnerClient, type DbOwnerClient, type DbOwnerSubmitOptions } from "../../db/owner/client";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import {
 	closeRegisteredDbOwnerMaintenance,
 	createDbOwnerMaintenance,
@@ -99,14 +98,6 @@ describe("memory head owner runtime", () => {
 		mkdirSync(join(root, "memory"));
 		client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
 		await client.initialize(root);
-		await client.close();
-		const db = new Database(join(root, "memory", "memories.db"));
-		try {
-			migrateDreamingPartitions(db);
-		} finally {
-			db.close();
-		}
-		client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
 		await memory("meeting", "Meeting is Tuesday.");
 	});
 	afterEach(async () => {
@@ -118,7 +109,12 @@ describe("memory head owner runtime", () => {
 
 	const observeHeadRequests = () => {
 		const dbPath = join(root, "memory", "memories.db");
-		initDbAccessor(dbPath);
+		initDbAccessorLite(
+			dbPath,
+			"builtin:sqlite-vec",
+			() => client.health(),
+			() => client.retireWrites(),
+		);
 		const owner = client;
 		const jobs: DbOwnerJob[] = [];
 		registerDbOwnerMaintenance(

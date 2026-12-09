@@ -1,4 +1,6 @@
-import { Database } from "bun:sqlite";
+import { closeDbOwner } from "../../db/owner/runtime";
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
+import { openConnection, runMigrations, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
 	existsSync,
@@ -13,9 +15,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { DreamingConfig } from "@signet/core";
-import { MIGRATIONS, runMigrations } from "../../../../core/src/migrations";
 import { configureLlmConcurrency, getLlmConcurrencyLimit } from "../../inference/router/provider";
-import { closeDbAccessor, getDbAccessor, initDbAccessor, type DbAccessor, type WriteDb } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, type DbAccessor, type WriteDb } from "../../db/owner/accessor";
 import {
 	createDbOwnerClient,
 	DbOwnerDeadlineError,
@@ -285,11 +286,10 @@ async function createRealOwnerTriggerFixture(
 		await closeDbAccessor();
 		process.env.SIGNET_PATH = agentsDir;
 		mkdirSync(join(agentsDir, "memory"), { recursive: true });
-		initDbAccessor(dbPath, { agentsDir });
+		await initDbAccessor(dbPath, { agentsDir });
 		const accessor = getDbAccessor();
 		const now = new Date().toISOString();
 		await accessor.withWriteTxAsync((db) => {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version > 177)) migration.up(db);
 			db.prepare(
 				`INSERT INTO memories (id, content, type, agent_id, created_at, updated_at, updated_by)
 				 VALUES ('owner-recall-fixture', 'isolated recall control row', 'fact', 'default', ?, ?, 'fixture')`,
@@ -297,6 +297,7 @@ async function createRealOwnerTriggerFixture(
 			options.seed?.(db);
 		});
 		accessor.close();
+		await closeDbOwner();
 
 		process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = ownerCommitMarker;
 		if (options.commitPauseMs !== undefined) {
@@ -401,14 +402,14 @@ describe("dreaming worker agent scope", () => {
 	let accessor: DbAccessor;
 	let agentsDir: string;
 
-	beforeEach(() => {
-		db = new Database(":memory:");
+	beforeEach(async () => {
+		db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		runMigrations(db);
 		accessor = wrapDb(db);
 		agentsDir = mkdtempSync(join(tmpdir(), "dreaming-worker-"));
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
 		resetPressureState();
 		rmSync(agentsDir, { recursive: true, force: true });
 		db.close();
@@ -418,7 +419,7 @@ describe("dreaming worker agent scope", () => {
 		async function starts(secret: boolean): Promise<string[]> {
 			if (secret) {
 				db.close();
-				db = new Database(":memory:");
+				db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 				runMigrations(db);
 				accessor = wrapDb(db);
 			}
@@ -475,7 +476,7 @@ describe("dreaming worker agent scope", () => {
 		expect(withSecret).toContain("aaa:1");
 		async function publicStartAfterProgress(secret: boolean): Promise<number> {
 			db.close();
-			db = new Database(":memory:");
+			db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 			runMigrations(db);
 			accessor = wrapDb(db);
 			db.exec(

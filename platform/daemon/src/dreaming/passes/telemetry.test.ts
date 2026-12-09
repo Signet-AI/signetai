@@ -1,7 +1,8 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { type TelemetryCollector, createTelemetryCollector, setActiveTelemetry } from "../../telemetry/usage/telemetry";
 import { cleanupTestTempDir, createTestTempDir } from "../../runtime/testing/test-temp-dir";
 import { recordDreamingPassTelemetry } from "./dreaming";
@@ -23,12 +24,12 @@ describe("dreaming telemetry", () => {
 		await closeDbAccessor();
 		rmSync(join(dir, "memory"), { recursive: true, force: true });
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
-	afterAll(() => {
+	afterAll(async () => {
 		setActiveTelemetry(undefined);
-		closeDbAccessor();
+		await closeDbAccessor();
 		cleanupTestTempDir(dir);
 	});
 

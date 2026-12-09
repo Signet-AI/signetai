@@ -1,3 +1,4 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { up as up178 } from "../../../../core/src/migrations/178-write-inheritance";
 import { expect, test } from "bun:test";
 import {
@@ -37,14 +38,14 @@ test("purging evidence removes a transitive memory copy chain on reopened owner 
 	const { mkdtempSync, rmSync } = await import("node:fs");
 	const { tmpdir } = await import("node:os");
 	const { join } = await import("node:path");
-	const { initDbAccessor, closeDbAccessor } = await import("../../db/owner/accessor");
+	const { closeDbAccessor } = await import("../../db/owner/accessor");
 	const { closeDbOwner } = await import("../../db/owner/runtime");
 	const { organizationWrite, organizationQuery, statement } = await import("../../auth/organization-store");
 	const root = mkdtempSync(join(tmpdir(), "evidence-purge-owner-"));
 	try {
-		initDbAccessor(join(root, "signet.db"), { agentsDir: root });
+		await initDbAccessor(join(root, "signet.db"), { agentsDir: root });
 		await closeDbAccessor();
-		initDbAccessor(join(root, "signet.db"), { agentsDir: root });
+		await initDbAccessor(join(root, "signet.db"), { agentsDir: root });
 		await organizationWrite([
 			statement(
 				"INSERT INTO memories(id,content,agent_id,author_user_id,created_at,updated_at) VALUES('original','Original','default',NULL,'now','now'),('copy-a','Copy A','default',NULL,'now','now'),('copy-b','Copy B','default',NULL,'now','now')",
