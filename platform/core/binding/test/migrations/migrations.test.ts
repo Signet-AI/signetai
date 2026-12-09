@@ -16,7 +16,6 @@ const retireSummaryWorker = migrationAt(117);
 const telemetryVersionObservation = migrationAt(119);
 const dreamingEvidenceRetry = migrationAt(122);
 const dreamingSurprisalAttention = migrationAt(126);
-const sourceTranscriptImport = migrationAt(146);
 const sourceImportReplayFileSlots = migrationAt(147);
 const memoryHeadFreshness = migrationAt(150);
 const transcriptCaptureSourceIdentity = migrationAt(154);

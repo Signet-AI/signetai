@@ -142,7 +142,9 @@ test("phantom membership repair precedes legacy child scope repair", () => {
 			compartment_id: null,
 		});
 		expect(
-			db.query("SELECT examined,repaired,unresolved FROM legacy_child_scope_repairs WHERE table_name='memory_history'").get(),
+			db
+				.query("SELECT examined,repaired,unresolved FROM legacy_child_scope_repairs WHERE table_name='memory_history'")
+				.get(),
 		).toEqual({ examined: 1, repaired: 1, unresolved: 0 });
 	} finally {
 		db.close();
