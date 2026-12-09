@@ -67,6 +67,7 @@ export function registerApiKeyCommands(program: Command, deps: ApiKeyDeps): void
 							harness: options.connector,
 							role: options.role,
 							agentId: options.agentId,
+							permissions: options.permission,
 							scope: options.agentId ? { agent: options.agentId } : {},
 							expiresAt: options.expiresAt,
 						})
