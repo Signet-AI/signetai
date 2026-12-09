@@ -324,20 +324,24 @@ pub fn initialize_database_schema(
         "SAVEPOINT signet_legacy_schema"
     })?;
     let result = ensure_unified_schema(db, &clock().timestamp);
-    if !result.errors.is_empty() {
+    let error = if result.errors.is_empty() {
+        runner::run(db, target, progress, clock).err()
+    } else {
+        Some(Error::Invalid(result.errors.join("; ")))
+    };
+    if let Some(error) = error {
         db.execute_batch(if outer {
             "ROLLBACK"
         } else {
             "ROLLBACK TO signet_legacy_schema; RELEASE signet_legacy_schema"
         })?;
-        return Err(Error::Invalid(result.errors.join("; ")));
+        return Err(error);
     }
     db.execute_batch(if outer {
         "COMMIT"
     } else {
         "RELEASE signet_legacy_schema"
     })?;
-    runner::run(db, target, progress, clock)?;
     Ok(result)
 }
 const META_SQL: &str = r###"
