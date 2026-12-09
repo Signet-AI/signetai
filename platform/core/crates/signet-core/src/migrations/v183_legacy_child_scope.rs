@@ -232,11 +232,13 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -
         }) {
             continue;
         }
+        let parent_columns = parents
+            .iter()
+            .map(|parent| columns(conn, parent.table))
+            .collect::<Result<Vec<_>>>()?;
         let mut ready = true;
-        for p in *parents {
-            if !fields.contains(p.reference)
-                || (!p.alternative && !columns(conn, p.table)?.contains(p.key))
-            {
+        for (p, parent_fields) in parents.iter().zip(&parent_columns) {
+            if !fields.contains(p.reference) || (!p.alternative && !parent_fields.contains(p.key)) {
                 ready = false;
                 break;
             }
@@ -274,8 +276,7 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -
                     .ok_or_else(|| Error::Invalid("legacy_scope_cursor_invalid".into()))?;
                 examined += 1;
                 let mut inherited = Vec::new();
-                for p in *parents {
-                    let parent_fields = columns(conn, p.table)?;
+                for (p, parent_fields) in parents.iter().zip(&parent_columns) {
                     if p.alternative && !parent_fields.contains(p.key) {
                         continue;
                     }
