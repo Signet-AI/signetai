@@ -4,17 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classificationFixture as legacyClassificationFixture } from "./test-support/classification-fixture.test";
-import {
-	compartmentFor,
-	findSqliteVecExtension,
-	syncEmbeddingCompartment,
-	repairVectorAdmissionStepInTx,
-	resetVectorAdmissionProjection,
-	vectorSearchWithMetadata,
-	FTS_BASES,
-	repairFtsAdmissionStepInTx,
-	withFtsAdmissionWrites,
-} from "@signet/core";
+import { compartmentFor, syncEmbeddingCompartment, repairVectorAdmissionStepInTx, resetVectorAdmissionProjection, vectorSearchWithMetadata, FTS_BASES, repairFtsAdmissionStepInTx, withFtsAdmissionWrites } from "@signet/core";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { executeClassificationJob, resumeClassificationJobs } from "./classifications";
 import { currentClassificationFixture as classificationFixture } from "./test-support/classification-fixture.test";
 import { expect, test, describe, beforeAll, afterAll } from "bun:test";

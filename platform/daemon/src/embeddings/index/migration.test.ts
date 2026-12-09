@@ -1,7 +1,8 @@
 import { up as classificationSchema } from "../../../../core/src/migrations/177-classifications";
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
-import { findSqliteVecExtension, localAllReadScope } from "@signet/core";
+import { localAllReadScope } from "@signet/core";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { vectorSearchWithMetadata } from "../../../../core/src/search";
 import { syncVecInsert } from "../../db/owner/helpers";
 import { up as embeddingIndexGenerations } from "../../../../core/src/migrations/091-embedding-index-generations";

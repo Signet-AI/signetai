@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { syncEmbeddingCompartment, vectorSearchWithMetadata } from "@signet/core";
-import { findSqliteVecExtension } from "../../../../core/src/__tests__/sqlite-vec";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { currentClassificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 import { executeEmbeddingProjection } from "./projection-owner";
 import { embeddingProfileFingerprint } from "../index/profile";
