@@ -834,7 +834,7 @@
       "path": "db/owner/accessor.ts",
       "line": 916,
       "api": "existsSync",
-      "source": "if (!existsSync(dbPath) || !hasPendingMigrations(db as never)) return false;",
+      "source": "if (!existsSync(dbPath) || !hasPendingMigrations(db)) return false;",
       "category": "hot-path"
     },
     {
@@ -995,14 +995,14 @@
       "path": "db/owner/accessor.ts",
       "line": 1690,
       "api": "existsSync",
-      "source": "if (existsSync(path) && hasPendingMigrations(toMigrationDb(writeConn))) {",
+      "source": "if (existsSync(path) && hasPendingMigrations(writeConn)) {",
       "category": "hot-path"
     },
     {
       "path": "db/owner/accessor.ts",
       "line": 1702,
       "api": "existsSync",
-      "source": "if (existsSync(path) && hasPendingMigrations(toMigrationDb(writeConn))) {",
+      "source": "if (existsSync(path) && hasPendingMigrations(writeConn)) {",
       "category": "hot-path"
     },
     {
@@ -1080,13 +1080,6 @@
       "line": 265,
       "api": "existsSync",
       "source": "while (!existsSync(startupRelease)) Atomics.wait(signal, 0, 0, 5);",
-      "category": "hot-path"
-    },
-    {
-      "path": "db/owner/db-owner-worker.ts",
-      "line": 270,
-      "api": "existsSync",
-      "source": "if (sqlitePath !== undefined && existsSync(sqlitePath) && typeof Database.setCustomSQLite === \"function\") {",
       "category": "hot-path"
     },
     {
