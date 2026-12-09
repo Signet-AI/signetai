@@ -1,10 +1,12 @@
-import { ClassifiedDestinationError } from "./write-principal.ts";
+import { ClassifiedDestinationError } from "./write-principal";
 import { pack, unpack } from "msgpackr";
-import { invoke, native, type InputValue, type NativeHandle, type NativeStatement, type RunResult } from "./native.ts";
-export * from "./compartments.ts";
-export * from "./write-principal.ts";
-export { SQLiteError } from "./native.ts";
-export type { RunResult } from "./native.ts";
+import { invoke, native, type InputValue, type NativeHandle, type NativeStatement, type RunResult } from "./native";
+export * from "./compartments";
+export * from "./read-scope";
+export * from "./fts";
+export * from "./write-principal";
+export { SQLiteError } from "./native";
+export type { RunResult } from "./native";
 
 export interface OpenOptions {
 	readonly networkFilesystem: boolean;
