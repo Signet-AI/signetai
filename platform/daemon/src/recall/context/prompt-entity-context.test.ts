@@ -1,10 +1,11 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { resolveReadScope } from "../scope/read-scope";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { type ReadScope, compartmentFor } from "@signet/core";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor, initDbAccessorAsync } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, initDbAccessorAsync } from "../../db/owner/accessor";
 import type { DbOwnerJobHandle, DbOwnerRequest, DbOwnerSubmitOptions } from "../../db/owner/client";
 import { getDbOwner } from "../../db/owner/runtime";
 import { matchPromptEntities, promptPhraseSpan } from "./prompt-entity-context";
@@ -76,7 +77,7 @@ describe("matchPromptEntities", () => {
 		for (const file of readdirSync(join(dir, "memory"))) {
 			if (file.startsWith("memories.db")) rmSync(join(dir, "memory", file), { force: true });
 		}
-		initDbAccessor(DB_PATH(), { agentsDir: dir });
+		await initDbAccessor(DB_PATH(), { agentsDir: dir });
 		seedEntities();
 	});
 
@@ -639,20 +640,20 @@ describe("matchPromptEntities", () => {
 	describe("promptPhraseSpan matches precomputed prompt terms", () => {
 		const promptTerms = ["tell", "me", "about", "nicholai", "and", "the", "signet", "project"];
 
-		it("locates an exact entity phrase", () => {
+		it("locates an exact entity phrase", async () => {
 			expect(promptPhraseSpan(promptTerms, "Nicholai")).toEqual({ start: 3, end: 4 });
 			expect(promptPhraseSpan(promptTerms, "Signet")).toEqual({ start: 6, end: 7 });
 		});
 
-		it("normalizes possessive forms before matching", () => {
+		it("normalizes possessive forms before matching", async () => {
 			expect(promptPhraseSpan(promptTerms, "Nicholai's")).toEqual({ start: 3, end: 4 });
 		});
 
-		it("matches a pluralized prompt term for a singular phrase", () => {
+		it("matches a pluralized prompt term for a singular phrase", async () => {
 			expect(promptPhraseSpan(["i", "love", "signets"], "signet")).toEqual({ start: 2, end: 3 });
 		});
 
-		it("rejects absent, too-short, and over-long phrases", () => {
+		it("rejects absent, too-short, and over-long phrases", async () => {
 			expect(promptPhraseSpan(promptTerms, "zebra")).toBeNull();
 			expect(promptPhraseSpan(promptTerms, "ok")).toBeNull();
 			expect(promptPhraseSpan(promptTerms, "nicholai and the signet project plus extra")).toBeNull();

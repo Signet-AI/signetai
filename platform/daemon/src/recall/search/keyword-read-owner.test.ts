@@ -1,3 +1,4 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { Database } from "bun:sqlite";
 import { test, expect } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FTS_BASES, hasPendingFtsAdmissionRepair, type ReadScope } from "@signet/core";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
-import { initDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { getDbOwner } from "../../db/owner/runtime";
 import { repairFtsAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 
@@ -16,7 +17,7 @@ test("one bounded owner request merges admitted keyword shards without hidden BM
 	try {
 		mkdirSync(join(ws, "memory"));
 		writeFileSync(join(ws, "agent.yaml"), "name: KeywordOwner\nembedding:\n  provider: none\n");
-		initDbAccessor(join(ws, "memory/memories.db"));
+		await initDbAccessor(join(ws, "memory/memories.db"));
 		getSyncDbAccessor().withWriteTx((db) => {
 			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES('bob','Bob','2020','2020')").run();
 			db.prepare(
@@ -123,7 +124,7 @@ test("one bounded owner request merges admitted keyword shards without hidden BM
 		} finally {
 			offline.close();
 		}
-		initDbAccessor(join(ws, "memory/memories.db"));
+		await initDbAccessor(join(ws, "memory/memories.db"));
 		owner = await getDbOwner();
 		await repairFtsAdmissionThroughOwner(owner);
 		expect(await read(20)).toEqual(before);
@@ -145,7 +146,7 @@ for (const restart of [false, true])
 			mkdirSync(join(ws, "memory"));
 			writeFileSync(join(ws, "agent.yaml"), "name: RepairOwner\nembedding:\n  provider: none\n");
 			const path = join(ws, "memory/memories.db");
-			initDbAccessor(path);
+			await initDbAccessor(path);
 			const owner = await getDbOwner();
 			await repairFtsAdmissionThroughOwner(owner);
 			await owner.submit(
@@ -175,7 +176,7 @@ for (const restart of [false, true])
 			expect(external.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 1 });
 			if (restart) {
 				await closeDbAccessor();
-				initDbAccessor(path);
+				await initDbAccessor(path);
 				await getDbOwner();
 			}
 			external.exec("DROP TRIGGER block_partition_repair");
@@ -206,7 +207,7 @@ test("rows written without the daemon read as pending until the owner indexes th
 		mkdirSync(join(ws, "memory"));
 		writeFileSync(join(ws, "agent.yaml"), "name: OfflineWriter\nembedding:\n  provider: none\n");
 		const path = join(ws, "memory/memories.db");
-		initDbAccessor(path);
+		await initDbAccessor(path);
 		await repairFtsAdmissionThroughOwner(await getDbOwner());
 		getSyncDbAccessor().withWriteTx((db) => {
 			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES('bob','Bob','2020','2020')").run();
@@ -231,7 +232,7 @@ test("rows written without the daemon read as pending until the owner indexes th
 			.run("offline-2", "alpha offline repair");
 		external.close();
 		external = undefined;
-		initDbAccessor(path);
+		await initDbAccessor(path);
 		const owner = await getDbOwner();
 		const read = (agentId: string) =>
 			owner.submit<readonly { id: string }[]>(
@@ -281,7 +282,7 @@ test("a restarted owner does not rescan a completed duplicate scan and writes re
 	try {
 		mkdirSync(join(ws, "memory"));
 		writeFileSync(join(ws, "agent.yaml"), "name: ScanRestart\nembedding:\n  provider: none\n");
-		initDbAccessor(path);
+		await initDbAccessor(path);
 		getSyncDbAccessor().withWriteTx((db) =>
 			db
 				.prepare(
@@ -310,7 +311,7 @@ test("a restarted owner does not rescan a completed duplicate scan and writes re
 		} finally {
 			offline.close();
 		}
-		initDbAccessor(path);
+		await initDbAccessor(path);
 		await repairFtsAdmissionThroughOwner(await getDbOwner());
 		const external = new Database(path);
 		try {

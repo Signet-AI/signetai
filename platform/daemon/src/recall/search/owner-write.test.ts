@@ -1,9 +1,10 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { hybridRecall as scopedHybridRecall } from "./memory-search";
 import { type LocalScopeHint, withLocalReadScope } from "../scope/test-support/local-read-scope";
@@ -24,7 +25,7 @@ test("recall delivery still dedupes when parent synchronous writes are unavailab
 	try {
 		mkdirSync(join(directory, "memory"));
 		writeFileSync(join(directory, "agent.yaml"), "embedding:\n  provider: none\nsearch:\n  min_score: 0\n");
-		initDbAccessor(join(directory, "memory", "memories.db"));
+		await initDbAccessor(join(directory, "memory", "memories.db"));
 		getSyncDbAccessor().withWriteTx((db) =>
 			db
 				.prepare(

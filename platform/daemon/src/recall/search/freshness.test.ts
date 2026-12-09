@@ -1,8 +1,9 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
 import { hybridRecall as scopedHybridRecall } from "./memory-search";
 import { hasFreshnessIntent } from "../temporal/recall";
@@ -23,21 +24,21 @@ const OLDER_CREATED = new Date(TEST_NOW_MS - 130 * DAY_MS).toISOString();
 const RECENT_CREATED = new Date(TEST_NOW_MS - 8 * DAY_MS).toISOString();
 
 describe("hasFreshnessIntent", () => {
-	it("detects explicit freshness terms", () => {
+	it("detects explicit freshness terms", async () => {
 		expect(hasFreshnessIntent("current status of heron")).toBe(true);
 		expect(hasFreshnessIntent("what is the latest on heron")).toBe(true);
 		expect(hasFreshnessIntent("heron news today")).toBe(true);
 		expect(hasFreshnessIntent("recently updated architecture")).toBe(true);
 	});
 
-	it("does not treat dates, month ranges, or bare now as freshness intent", () => {
+	it("does not treat dates, month ranges, or bare now as freshness intent", async () => {
 		expect(hasFreshnessIntent("What did we plan in March?")).toBe(false);
 		expect(hasFreshnessIntent("March 2026 retrospective")).toBe(false);
 		expect(hasFreshnessIntent("what happened on March 15, 2026")).toBe(false);
 		expect(hasFreshnessIntent("how does the embedding pipeline work now")).toBe(false);
 	});
 
-	it("does not fire for observed timeless production queries", () => {
+	it("does not fire for observed timeless production queries", async () => {
 		expect(hasFreshnessIntent("how does the embedding pipeline work")).toBe(false);
 		expect(hasFreshnessIntent("what is Signet architecture")).toBe(false);
 		expect(hasFreshnessIntent("GitHub bot configuration")).toBe(false);
@@ -48,13 +49,13 @@ describe("hybridRecall freshness-aware rehearsal", () => {
 	let dir = "";
 	let prevSignetPath: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-freshness-rehearsal-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		writeFileSync(join(dir, "agent.yaml"), "name: TemporalPriorTest\n");
 		prevSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
@@ -160,7 +161,7 @@ describe("hybridRecall freshness-aware rehearsal", () => {
 			);
 			expect(result.results[0]?.id).toBe("older-fact");
 
-			closeDbAccessor();
+			await closeDbAccessor();
 			await Bun.sleep(50);
 			expect(unhandled).toEqual([]);
 		} finally {

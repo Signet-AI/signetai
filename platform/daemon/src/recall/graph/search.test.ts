@@ -1,7 +1,7 @@
 import { migrationFixtureDb } from "../../db/owner/test-support/migration-fixture-db";
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "@signet/core-binding";
 import { ensureCompartmentShards } from "../../../../core/src/compartment-shards";
 import type { ReadDb } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
@@ -19,8 +19,8 @@ describe("graph-search", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
-		runMigrations(migrationFixtureDb(db));
+		db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		runMigrations(db);
 	});
 
 	afterEach(() => {
@@ -125,8 +125,8 @@ describe("graph-search read scope", () => {
 	const now = "2026-11-25T00:00:00.000Z";
 
 	beforeEach(() => {
-		db = new Database(":memory:");
-		runMigrations(migrationFixtureDb(db));
+		db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		runMigrations(db);
 		for (const id of ["alice", "bob"]) {
 			db.prepare("INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)").run(
 				id,
@@ -218,8 +218,8 @@ describe("graph-search mention ranking under read scope", () => {
 	const audience: ReadScope = { ...outsider, compartments: [1] };
 
 	beforeEach(() => {
-		db = new Database(":memory:");
-		runMigrations(migrationFixtureDb(db));
+		db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		runMigrations(db);
 		db.prepare("INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES ('alice', 'alice', ?, ?)").run(
 			now,
 			now,
@@ -306,9 +306,9 @@ describe("graph-search mention ranking under read scope", () => {
 
 describe("graph-search without an entity FTS index", () => {
 	it("falls back to scoped LIKE matching on both paths", async () => {
-		const db = new Database(":memory:");
+		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		try {
-			runMigrations(migrationFixtureDb(db));
+			runMigrations(db);
 			db.exec(
 				"DROP TRIGGER IF EXISTS entities_fts_ai; DROP TRIGGER IF EXISTS entities_fts_ad; DROP TRIGGER IF EXISTS entities_fts_au; DROP TABLE entities_fts",
 			);

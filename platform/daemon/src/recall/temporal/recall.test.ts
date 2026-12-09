@@ -1,9 +1,10 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureCompartmentShards } from "../../../../core/src/compartment-shards";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import type { ReadScope } from "../scope/read-scope";
 import { parseTemporalRecallIntent, resolveTemporalRecall as scopedResolveTemporalRecall } from "./recall";
 import { type LocalScopeHint, withLocalReadScope } from "../scope/test-support/local-read-scope";
@@ -19,7 +20,7 @@ function resolveTemporalRecall(
 }
 
 describe("temporal recall parser", () => {
-	it("parses abbreviated numeric ranges without leaving the end day in the content query", () => {
+	it("parses abbreviated numeric ranges without leaving the end day in the content query", async () => {
 		const parsed = parseTemporalRecallIntent({ query: "what happened on 2026-07-25/26?" });
 		expect(parsed).toMatchObject({
 			source: "query",
@@ -30,7 +31,7 @@ describe("temporal recall parser", () => {
 		});
 	});
 
-	it("consumes expanded and named date ranges as complete temporal expressions", () => {
+	it("consumes expanded and named date ranges as complete temporal expressions", async () => {
 		const expanded = parseTemporalRecallIntent({ query: "2026-07-25/2026-07-26" });
 		const named = parseTemporalRecallIntent({ query: "what happened on July 25/26 2026?" });
 
@@ -48,11 +49,11 @@ describe("temporal recall parser", () => {
 		});
 	});
 
-	it("does not treat a reversed abbreviated range as a valid temporal query", () => {
+	it("does not treat a reversed abbreviated range as a valid temporal query", async () => {
 		expect(parseTemporalRecallIntent({ query: "what happened on 2026-07-25/01?" })).toBeNull();
 	});
 
-	it("does not partially parse an unsupported numeric range suffix", () => {
+	it("does not partially parse an unsupported numeric range suffix", async () => {
 		expect(parseTemporalRecallIntent({ query: "report 2026-07-25/26th" })).toBeNull();
 	});
 });
@@ -60,10 +61,10 @@ describe("temporal recall parser", () => {
 describe("temporal recall", () => {
 	let dir = "";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-temporal-recall-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+		await initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 	});
 
 	afterEach(async () => {
@@ -71,7 +72,7 @@ describe("temporal recall", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it("scopes non-memory temporal edges by the requesting agent policy", () => {
+	it("scopes non-memory temporal edges by the requesting agent policy", async () => {
 		const createdAt = "2026-05-24T18:00:00.000Z";
 		getDbAccessor().withWriteTx((db) => {
 			const agent = db.prepare(
@@ -135,7 +136,7 @@ describe("temporal recall", () => {
 		expect(isolated.response?.results.map((row) => row.subject_id)).toEqual(["owner-doc"]);
 	});
 
-	it("leaves raw transcript artifacts out when transcript evidence is disabled", () => {
+	it("leaves raw transcript artifacts out when transcript evidence is disabled", async () => {
 		getDbAccessor().withWriteTx((db) => {
 			const artifact = db.prepare(
 				`INSERT INTO memory_artifacts
@@ -176,7 +177,7 @@ describe("temporal recall", () => {
 		expect(kinds(false)).toEqual(["source_obsidian_markdown"]);
 	});
 
-	it("widens an empty day filter, then falls back to unfiltered ranking instead of returning nothing", () => {
+	it("widens an empty day filter, then falls back to unfiltered ranking instead of returning nothing", async () => {
 		const createdAt = new Date(2026, 2, 19, 15, 0, 0).toISOString();
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare(
@@ -257,7 +258,7 @@ describe("temporal recall", () => {
 			).map((row) => `${row.subject_type}:${row.subject_id}:${row.temporal_facet}`);
 		}
 
-		it("returns identical timelines whether hidden temporal rows exist", () => {
+		it("returns identical timelines whether hidden temporal rows exist", async () => {
 			seed("visible", "alice", null, null);
 			const before = observe(org);
 			expect(before).toContain("session_summary:s-visible:session");
@@ -267,14 +268,14 @@ describe("temporal recall", () => {
 			expect(observe(org)).toEqual(before);
 		});
 
-		it("lets organization reach read every active agent without agent equality", () => {
+		it("lets organization reach read every active agent without agent equality", async () => {
 			seed("visible", "bob", null, null);
 			const observed = observe(org);
 			expect(observed).toContain("session_summary:s-visible:session");
 			expect(observed).toContain("source_document:doc-visible:occurred");
 		});
 
-		it("fails closed for project-restricted reads of project-less temporal edges", () => {
+		it("fails closed for project-restricted reads of project-less temporal edges", async () => {
 			seed("visible", "alice", null, "atlas");
 			seed("other", "alice", null, null);
 			const observed = observe({ ...org, projects: ["atlas"] });

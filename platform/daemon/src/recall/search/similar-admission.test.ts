@@ -1,17 +1,18 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { expect, test } from "bun:test";
 import { repairVectorAdmissionStepInTx } from "@signet/core";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { executeContentRead } from "../scope/content-read-owner";
 
 test("similar reads the admission projection even when the legacy projection is empty", async () => {
 	const root = mkdtempSync(join(tmpdir(), "similar-admission-"));
 	try {
 		mkdirSync(join(root, "memory"));
-		initDbAccessor(join(root, "memory", "memories.db"));
+		await initDbAccessor(join(root, "memory", "memories.db"));
 		getSyncDbAccessor().withWriteTx((db) => {
 			db.exec(
 				"DELETE FROM embedding_index_state;DROP TABLE vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",

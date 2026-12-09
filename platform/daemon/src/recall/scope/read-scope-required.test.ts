@@ -1,9 +1,10 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readScopeSql, localAllReadScope } from "@signet/core";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { setFtsIndexIncomplete } from "../../db/integrity/fts-index-state";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { hybridRecall, readOwnerVectorsBySource } from "../search/memory-search";
@@ -22,13 +23,13 @@ describe("read scope is required at runtime", () => {
 	let dir = "";
 	let prevSignetPath: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-read-scope-required-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		writeFileSync(join(dir, "agent.yaml"), "name: ScopeRequired\n");
 		prevSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 		setFtsIndexIncomplete(false);
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare(
@@ -45,7 +46,7 @@ describe("read scope is required at runtime", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it("readScopeSql rejects a missing scope instead of dereferencing it", () => {
+	it("readScopeSql rejects a missing scope instead of dereferencing it", async () => {
 		expect(() => invoke(readScopeSql, ["m", undefined])).toThrow("read scope required");
 		expect(() => invoke(readScopeSql, ["m", { compartments: "all", projects: null }])).toThrow("read scope required");
 		expect(() =>
@@ -53,7 +54,7 @@ describe("read scope is required at runtime", () => {
 		).toThrow("read scope required");
 	});
 
-	it("memory search filters fail closed when the read scope is omitted", () => {
+	it("memory search filters fail closed when the read scope is omitted", async () => {
 		expect(() => invoke(buildMemorySearchFilterClause, [{ scope: null }])).toThrow("read scope required");
 		expect(() => invoke(buildMemorySearchFilterClause, [{ scope: null, agentId: "default" }])).toThrow(
 			"read scope required",
@@ -97,7 +98,7 @@ describe("read scope is required at runtime", () => {
 		).rejects.toThrow("read scope required");
 	});
 
-	it("temporal recall without a read scope is rejected instead of defaulting to the default agent", () => {
+	it("temporal recall without a read scope is rejected instead of defaulting to the default agent", async () => {
 		expect(() =>
 			invoke(resolveTemporalRecall, [{ query: "what happened yesterday", limit: 5, agentId: "foreign", scope: null }]),
 		).toThrow("read scope required");

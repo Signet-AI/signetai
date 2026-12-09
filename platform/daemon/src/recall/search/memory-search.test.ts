@@ -1,3 +1,4 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { localAllReadScope, syncEmbeddingCompartment } from "@signet/core";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
@@ -5,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { normalizeAndHashContent } from "../text/content-normalization";
-import { closeDbAccessor, getDbAccessor, getDbAccessorPath, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, getDbAccessorPath } from "../../db/owner/accessor";
 import {
 	type DbOwnerJobHandle,
 	type DbOwnerRequest,
@@ -49,13 +50,13 @@ describe("hybridRecall", () => {
 	let dir = "";
 	let prevSignetPath: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-memory-search-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		writeFileSync(join(dir, "agent.yaml"), "name: SearchTest\n");
 		prevSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
@@ -198,18 +199,18 @@ describe("hybridRecall", () => {
 		).toBe(stored);
 	});
 
-	it("classifies graph result sources as graph telemetry", () => {
+	it("classifies graph result sources as graph telemetry", async () => {
 		expect(classifyRecallTelemetry(telemetryResponse("graph"))).toBe("graph");
 		expect(classifyRecallTelemetry(telemetryResponse("ka_traversal"))).toBe("graph");
 	});
 
-	it("keeps both recall traversal branches on the owner boundary", () => {
+	it("keeps both recall traversal branches on the owner boundary", async () => {
 		const source = readFileSync(join(import.meta.dir, "memory-search.ts"), "utf-8");
 		expect(source).not.toMatch(/\btraverseKnowledgeGraph\b/);
 		expect(source.match(/traverseKnowledgeGraphViaOwner\(/g) ?? []).toHaveLength(2);
 	});
 
-	it("does not classify post-traversal parent reads as graph failures", () => {
+	it("does not classify post-traversal parent reads as graph failures", async () => {
 		const source = readFileSync(join(import.meta.dir, "memory-search.ts"), "utf-8");
 		const embeddingStart = source.indexOf("let embRows:");
 		const embeddingEnd = source.indexOf("const cosineWeight = 0.7", embeddingStart);
@@ -710,7 +711,7 @@ describe("hybridRecall", () => {
 		expect(result.results.map((row) => row.id)).not.toContain("old-fallback-target");
 	});
 
-	it("reads FTS completeness from cached state without per-recall count queries", () => {
+	it("reads FTS completeness from cached state without per-recall count queries", async () => {
 		setFtsIndexIncomplete(true);
 		for (let index = 0; index < 100; index++) {
 			expect(isFtsIndexIncomplete()).toBe(true);
@@ -1338,7 +1339,7 @@ describe("hybridRecall", () => {
 		expect(vectors.every((row) => row.vector.length === 768)).toBe(true);
 	});
 
-	it("decodes DB owner hex and rejects malformed hex", () => {
+	it("decodes DB owner hex and rejects malformed hex", async () => {
 		const bytes = Uint8Array.from([0, 1, 127, 128, 255]);
 		expect(ownerBytesFromHex(Buffer.from(bytes).toString("hex").toUpperCase())).toEqual(bytes);
 		expect(ownerBytesFromHex("")).toEqual(new Uint8Array(0));
@@ -3878,7 +3879,7 @@ assistant: John Mulaney's Kid Gorgeous is an excellent example. Hasan Minhaj: Ho
 });
 
 describe("transcriptExcerpt", () => {
-	it("chooses the densest query window instead of the first weak term match", () => {
+	it("chooses the densest query window instead of the first weak term match", async () => {
 		const transcript = [
 			"assistant: Worsted weight yarn works for many amigurumi projects if you adjust hook size.",
 			"assistant: Here is a long filler answer about gauge, density, fabric, toys, and hooks.".repeat(8),
@@ -3891,7 +3892,7 @@ describe("transcriptExcerpt", () => {
 		expect(excerpt).toContain("stash");
 	});
 
-	it("uses meeting and temporal variants when choosing an excerpt", () => {
+	it("uses meeting and temporal variants when choosing an excerpt", async () => {
 		const transcript = [
 			"assistant: Questions to ask Mark and Sarah about the local history include festivals and museums.",
 			"assistant: Here is filler about travel, hometowns, and restaurant planning.".repeat(8),
@@ -3913,7 +3914,7 @@ describe("local agent fallback scope regression tests", () => {
 			readScope: localTestReadScope("agent-x", readPolicy, policyGroup),
 		});
 
-	it("falls back to isolated scope when policy is 'group' but policyGroup is null", () => {
+	it("falls back to isolated scope when policy is 'group' but policyGroup is null", async () => {
 		const result = localScope("group", null);
 		expect(result.sql).toBe(
 			" AND m.scope IS NULL AND m.agent_id = ? AND COALESCE(m.visibility,'global') != 'archived' AND (m.superseded_by IS NULL OR NOT EXISTS(SELECT 1 FROM memories _readable_superseder WHERE _readable_superseder.id=m.superseded_by AND _readable_superseder.agent_id = ? AND COALESCE(_readable_superseder.visibility,'global') != 'archived'))",
@@ -3921,13 +3922,13 @@ describe("local agent fallback scope regression tests", () => {
 		expect(result.args).toEqual(["agent-x", "agent-x"]);
 	});
 
-	it("uses group scope when both readPolicy and policyGroup are provided", () => {
+	it("uses group scope when both readPolicy and policyGroup are provided", async () => {
 		const result = localScope("group", "team-a");
 		expect(result.sql).toContain("policy_group = ?");
 		expect(result.args).toEqual(["team-a", "agent-x", "team-a", "agent-x"]);
 	});
 
-	it("uses shared scope for readPolicy 'shared'", () => {
+	it("uses shared scope for readPolicy 'shared'", async () => {
 		const result = localScope("shared", null);
 		expect(result.sql).toContain("m.visibility = 'global'");
 		expect(result.args).toEqual(["agent-x", "agent-x"]);

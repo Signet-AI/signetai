@@ -1,3 +1,4 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compartmentFor, ensureCompartmentShards, repairVectorAdmissionStepInTx, type ReadScope } from "@signet/core";
 import { normalizeAndHashContent } from "../text/content-normalization";
-import { closeDbAccessor, getDbAccessor, initDbAccessor, type WriteDb } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, type WriteDb } from "../../db/owner/accessor";
 import { repairFtsAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { getDbOwner } from "../../db/owner/runtime";
 import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
@@ -47,13 +48,13 @@ describe("hybridRecall read scope", () => {
 	let dir = "";
 	let prevSignetPath: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-recall-scope-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		writeFileSync(join(dir, "agent.yaml"), "name: ScopeTest\n");
 		prevSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 		setFtsIndexIncomplete(false);
 	});
 
@@ -311,7 +312,7 @@ describe("hybridRecall read scope", () => {
 			);
 			process.env.SIGNET_PATH = dir;
 			try {
-				initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+				await initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 				const base = cfg(true);
 				config = { ...base, embedding: { ...base.embedding, dimensions: 3 } };
 				const prepared = config;
@@ -363,14 +364,14 @@ describe("hybridRecall read scope", () => {
 				else process.env.SIGNET_PATH = previous;
 			}
 		});
-		afterAll(() => rmSync(template, { recursive: true, force: true }));
+		afterAll(async () => rmSync(template, { recursive: true, force: true }));
 		it("retains keyword and graph evidence with explicit vector degradation", async () => {
 			const active = config;
 			if (!active) throw Error("fixture_config_missing");
 			await closeDbAccessor();
 			copyFileSync(join(template, "memory", "memories.db"), join(dir, "memory", "memories.db"));
 			copyFileSync(join(template, "agent.yaml"), join(dir, "agent.yaml"));
-			initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+			await initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 			const perform = (scope: ReadScope) =>
 				hybridRecall(
 					{
@@ -544,7 +545,7 @@ describe("hybridRecall read scope", () => {
 		expect(normalized(await recall(outsider(), true))).toEqual(baseline);
 	});
 
-	it("builds the memory filter from a provided read scope instead of the local agent policy", () => {
+	it("builds the memory filter from a provided read scope instead of the local agent policy", async () => {
 		const scoped = buildMemorySearchFilterClause({ agentId: "default", readPolicy: "shared", readScope: outsider() });
 		expect(scoped.sql).toContain("m.compartment_id IS NULL");
 		expect(scoped.sql).toContain("SELECT id FROM agents WHERE archived_at IS NULL");
