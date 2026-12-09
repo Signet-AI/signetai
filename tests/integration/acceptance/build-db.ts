@@ -1,7 +1,8 @@
+import { createMigrationDb } from "../../../platform/core/binding/test/migrations/fixture.ts";
+
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { Database } from "bun:sqlite";
-import { runMigrations } from "../../../platform/core/src/migrations/index";
+import { runMigrations } from "../../../platform/core/binding/test/migrations/fixture.ts";
 function mulberry32(seed: number): () => number {
 	let a = seed >>> 0;
 	return () => {
@@ -105,7 +106,7 @@ export function buildProductionDb(dbPath: string, options: ProductionDbOptions =
 
 	const startedAt = Date.now();
 	mkdirSync(dirname(dbPath), { recursive: true });
-	const db = new Database(dbPath);
+	const db = createMigrationDb(dbPath);
 	db.exec("PRAGMA journal_mode = WAL");
 	db.exec("PRAGMA synchronous = NORMAL");
 

@@ -1,11 +1,12 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../platform/core/binding/test/migrations/fixture.ts";
+
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type Server, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { MIGRATIONS } from "../platform/core/src/migrations";
+import { MIGRATIONS } from "../platform/core/binding/test/migrations/fixture.ts";
 
 const root = join(import.meta.dir, "..");
 const enabled = process.env.SIGNET_NATIVE_EMBEDDING_SMOKE === "1";
@@ -370,7 +371,7 @@ describe("compiled native embedding runtime", () => {
 			}
 			const directory = tempDir();
 			const dbPath = join(directory, "memory.db");
-			const database = new Database(dbPath);
+			const database = createMigrationDb(dbPath);
 			database.close();
 			const child = spawn(binary, [], {
 				env: { ...process.env, SIGNET_DB_OWNER_DB_PATH: dbPath, SIGNET_TELEMETRY_OPTOUT: "1" },
@@ -432,7 +433,7 @@ describe("compiled native embedding runtime", () => {
 			}
 			const directory = tempDir();
 			const dbPath = join(directory, "memory.db");
-			const database = new Database(dbPath);
+			const database = createMigrationDb(dbPath);
 			database.close();
 			const child = spawn(binary, [], {
 				env: {
@@ -513,7 +514,7 @@ describe("compiled native embedding runtime", () => {
 				expect(dashboardHtml.toLowerCase()).toContain("<!doctype html>");
 				expect(dashboardHtml).toContain("/assets/");
 
-				const db = new Database(join(workspace, "memory", "memories.db"), { readonly: true });
+				const db = createMigrationDb(join(workspace, "memory", "memories.db"), { readonly: true });
 				const applied = db.query("SELECT version FROM schema_migrations ORDER BY version").all() as Array<{
 					version: number;
 				}>;
@@ -589,7 +590,7 @@ describe("compiled native embedding runtime", () => {
 				expect(remember.embedded).toBe(true);
 				expect(typeof remember.id).toBe("string");
 
-				const db = new Database(join(workspace, "memory", "memories.db"), { readonly: true });
+				const db = createMigrationDb(join(workspace, "memory", "memories.db"), { readonly: true });
 				const row = db
 					.query("SELECT dimensions, vector FROM embeddings WHERE source_type = 'memory' AND source_id = ?")
 					.get(String(remember.id)) as { dimensions?: unknown; vector?: unknown } | null;

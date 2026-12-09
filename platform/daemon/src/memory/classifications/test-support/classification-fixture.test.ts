@@ -16,7 +16,7 @@ export function classificationFixture(path = ":memory:") {
 	db.migrate({ now: new Date().toISOString(), targetVersion: 177 });
 	db.exec("DROP TABLE IF EXISTS vec_embeddings");
 	db.exec(
-		`INSERT INTO memories(id,content,agent_id,author_user_id,created_at,updated_at) VALUES('m','private secret','default','alice','now','now'); INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,created_at,updated_at) VALUES('e','E','e','concept','default','now','now'); INSERT INTO evidence_citations VALUES('entity','e','default','memory','m');`,
+		`INSERT INTO memories(id,type,content,agent_id,author_user_id,created_at,updated_at) VALUES('m','fact','private secret','default','alice','now','now'); INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,created_at,updated_at) VALUES('e','E','e','concept','default','now','now'); INSERT INTO evidence_citations VALUES('entity','e','default','memory','m');`,
 	);
 	return db;
 }

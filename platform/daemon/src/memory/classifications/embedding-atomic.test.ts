@@ -1,4 +1,6 @@
-import { up as writeMigration } from "../../../../core/src/migrations/178-write-inheritance";
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const writeMigration = migrationAt(178);
+
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";

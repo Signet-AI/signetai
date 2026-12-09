@@ -1,4 +1,6 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const upgradeDreamingPartitions = migrationAt(179);
+
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

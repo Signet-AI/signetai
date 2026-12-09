@@ -1,7 +1,9 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
 import { compartmentFor, findSqliteVecExtension } from "@signet/core";
-import { runMigrations } from "../../../core/src/migrations";
+import { runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
 import { ensureEmbeddingIndexState } from "../embeddings/index/state";
 import { createConcurrencyAdmission } from "../runtime/concurrency/admission";
 import type { DbAccessor, ReadDb, WriteDb } from "../db/owner/accessor";
@@ -10,7 +12,7 @@ import { DEFAULT_PIPELINE_V2 } from "../config/memory-config";
 import { startDocumentWorker } from "./document";
 
 function freshDb(): Database {
-	const db = new Database(":memory:");
+	const db = createMigrationDb(":memory:");
 	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	return db;
 }

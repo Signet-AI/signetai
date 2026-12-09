@@ -1,9 +1,11 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import {
 	closeRegisteredDbOwnerMaintenance,
 	createDbOwnerMaintenance,
@@ -30,7 +32,7 @@ import { getDbOwner } from "../owner/runtime";
 function makeDatabase(memoryCount = 7): { readonly directory: string; readonly path: string } {
 	const directory = mkdtempSync(join(tmpdir(), "signet-fts-owner-"));
 	const path = join(directory, "memory.db");
-	const db = new Database(path);
+	const db = createMigrationDb(path);
 	db.exec(`
 		CREATE TABLE memories (content TEXT NOT NULL);
 		CREATE TABLE memory_jobs (status TEXT NOT NULL, job_type TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -59,7 +61,7 @@ function makeDatabase(memoryCount = 7): { readonly directory: string; readonly p
 }
 
 function countFts(path: string): number {
-	const db = new Database(path, { readonly: true });
+	const db = createMigrationDb(path, { readonly: true });
 	const row = db.prepare("SELECT COUNT(*) AS count FROM memories_fts WHERE memories_fts MATCH 'memory'").get() as {
 		count: number;
 	};
@@ -72,7 +74,7 @@ function readFtsState(path: string): {
 	readonly indexedCount: number;
 	readonly physicalCount: number;
 } {
-	const db = new Database(path, { readonly: true });
+	const db = createMigrationDb(path, { readonly: true });
 	const state = db
 		.prepare("SELECT memory_count AS memoryCount, indexed_count AS indexedCount FROM memories_fts_state")
 		.get() as {
@@ -85,7 +87,7 @@ function readFtsState(path: string): {
 }
 
 function countFtsMatches(path: string, query: string): number {
-	const db = new Database(path, { readonly: true });
+	const db = createMigrationDb(path, { readonly: true });
 	const row = db.prepare("SELECT COUNT(*) AS count FROM memories_fts WHERE memories_fts MATCH ?").get(query) as {
 		count: number;
 	};
@@ -106,7 +108,7 @@ describe("DB owner FTS maintenance", () => {
 
 	async function writeWithOwnerStopped(path: string, work: (db: Database) => void): Promise<void> {
 		await maintenance?.close();
-		const db = new Database(path);
+		const db = createMigrationDb(path);
 		try {
 			work(db);
 		} finally {
@@ -450,7 +452,7 @@ describe("DB owner FTS maintenance", () => {
 		const database = makeDatabase();
 		directory = database.directory;
 		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
-		const db = new Database(database.path);
+		const db = createMigrationDb(database.path);
 		const old = new Date(Date.now() - 301_000).toISOString();
 		db.prepare("INSERT INTO memory_jobs (status, job_type, created_at, updated_at) VALUES (?, ?, ?, ?)").run(
 			"pending",
@@ -515,7 +517,7 @@ describe("DB owner FTS maintenance", () => {
 		expect(result.status).toBe("complete");
 		expect(result.processed).toBe(7);
 		expect(countFts(database.path)).toBe(7);
-		const db = new Database(database.path, { readonly: true });
+		const db = createMigrationDb(database.path, { readonly: true });
 		const audit = db.prepare("SELECT changed_by, reason, actor_type, request_id FROM memory_history").get() as {
 			changed_by: string;
 			reason: string;
@@ -736,7 +738,7 @@ describe("registered DB owner maintenance", () => {
 function makeVectorRepairDatabase(rowCount: number): { readonly directory: string; readonly path: string } {
 	const directory = mkdtempSync(join(tmpdir(), "signet-vector-repair-owner-"));
 	const path = join(directory, "memory.db");
-	const db = new Database(path);
+	const db = createMigrationDb(path);
 	db.exec("PRAGMA journal_mode = WAL");
 	runMigrations(db as never);
 	db.exec("DROP TABLE IF EXISTS vec_embeddings");
@@ -832,7 +834,7 @@ describe("DB owner vector repair", () => {
 		expect(result.affected).toBe(250);
 		expect(batches).toBeGreaterThan(3);
 		expect(latencies.reduce((maximum, latency) => Math.max(maximum, latency), 0)).toBeLessThan(500);
-		const finalDb = new Database(database.path, { readonly: true });
+		const finalDb = createMigrationDb(database.path, { readonly: true });
 		expect(finalDb.prepare("SELECT COUNT(*) AS n FROM vec_embeddings").get()).toEqual({ n: 251 });
 		expect(finalDb.prepare("SELECT id FROM vec_embeddings WHERE id = 'owner-vector-orphan'").get()).toEqual({
 			id: "owner-vector-orphan",

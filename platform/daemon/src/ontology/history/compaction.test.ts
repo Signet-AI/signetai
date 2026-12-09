@@ -1,9 +1,10 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { createDbOwnerClient, type DbOwnerClient } from "../../db/owner/client";
 import { compactDependencyHistoryBatch, startDependencyHistoryCompaction } from "./compaction";
 
@@ -26,7 +27,7 @@ describe("dependency history compaction", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "signet-dependency-history-"));
 		path = join(dir, "memories.db");
-		const db = new Database(path);
+		const db = createMigrationDb(path);
 		runMigrations(db as never);
 		db.close();
 	});
@@ -38,7 +39,7 @@ describe("dependency history compaction", () => {
 	});
 
 	function append(events: readonly HistoryEvent[]): void {
-		const db = new Database(path);
+		const db = createMigrationDb(path);
 		try {
 			const insert = db.prepare(
 				`INSERT INTO entity_dependency_history
@@ -65,7 +66,7 @@ describe("dependency history compaction", () => {
 	}
 
 	function remaining(): string[] {
-		const db = new Database(path, { readonly: true });
+		const db = createMigrationDb(path, { readonly: true });
 		try {
 			return (
 				db
@@ -78,7 +79,7 @@ describe("dependency history compaction", () => {
 	}
 
 	function state(): { cursor_rowid: number; pruned_rows: number } {
-		const db = new Database(path, { readonly: true });
+		const db = createMigrationDb(path, { readonly: true });
 		try {
 			return db
 				.prepare("SELECT cursor_rowid, pruned_rows FROM dependency_history_compaction_state WHERE id = 1")

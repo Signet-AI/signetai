@@ -1,7 +1,8 @@
 import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+import type { Connection as Database } from "@signet/core-binding";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -26,7 +27,7 @@ async function setupDb(): Promise<Database> {
 		operation: "test.feedback.ready",
 		lane: "read",
 	});
-	return new Database(dbPath);
+	return createMigrationDb(dbPath);
 }
 
 function seedGraph(db: WriteDb): void {

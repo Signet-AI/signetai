@@ -1,9 +1,10 @@
+import { createMigrationDb, migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const admissionMigration = migrationAt(160);
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { up as admissionMigration } from "../../../../core/src/migrations/160-import-admission-ledger";
+
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
 import { createDbOwnerClient, type DbOwnerClient } from "../../db/owner/client";
 import {
@@ -20,7 +21,7 @@ let owner: DbOwnerClient;
 beforeEach(async () => {
 	root = mkdtempSync(join(tmpdir(), "import-admission-ledger-"));
 	const path = join(root, "test.db");
-	const db = new Database(path);
+	const db = createMigrationDb(path);
 	admissionMigration({
 		exec: (sql) => db.exec(sql),
 		prepare: (sql) => db.query(sql),
@@ -88,7 +89,7 @@ test("keys are isolated by agent and workspace, while conflicts stay scoped", as
 });
 
 test("migration 158 upgrades the prior global-key fixture without losing rows or events", async () => {
-	const db = new Database(join(root, "legacy.db"));
+	const db = createMigrationDb(join(root, "legacy.db"));
 	db.exec(
 		`CREATE TABLE import_admission_ledger (key TEXT PRIMARY KEY, file_name TEXT NOT NULL, status TEXT NOT NULL, original_path TEXT NOT NULL, sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE import_admission_events (id INTEGER PRIMARY KEY AUTOINCREMENT, admission_key TEXT NOT NULL, event TEXT NOT NULL, created_at TEXT NOT NULL);`,
 	);

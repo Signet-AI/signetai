@@ -1,4 +1,5 @@
 import "../../../../../tests/support/connector-safety.js";
+import { migrate } from "@signet/core-binding";
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -132,11 +133,7 @@ describe("telemetry database integrity recovery (#1360)", () => {
 	it("runs quick_check and telemetry verification through the DB owner", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "integrity-owner-"));
 		const dbPath = join(dir, "memory.db");
-		const database = new Database(dbPath);
-		database.exec(
-			"CREATE TABLE telemetry_events (event TEXT, queue TEXT, timestamp TEXT, unsent INTEGER); CREATE INDEX idx_telemetry_events_event ON telemetry_events(event)",
-		);
-		database.close();
+		migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
 		const owner = createDbOwnerClient({ dbPath });
 		try {
 			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
@@ -395,10 +392,9 @@ describe("deferred database integrity recovery (#1513)", () => {
 	it("routes owner checks through the DB owner without launching the direct-DB child", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "integrity-owner-deferred-"));
 		const dbPath = join(dir, "memory.db");
+		migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
 		const database = new Database(dbPath);
-		database.exec(
-			"CREATE TABLE check_me (value TEXT); CREATE TABLE telemetry_events (event TEXT); CREATE INDEX telemetry_event_idx ON telemetry_events(event)",
-		);
+		database.exec("CREATE TABLE check_me (value TEXT)");
 		database.close();
 		const owner = createDbOwnerClient({ dbPath });
 		let childStarted = false;

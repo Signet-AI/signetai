@@ -1,9 +1,11 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
 import { MAX_TRANSCRIPT_SCAN_BYTES, recordSkillsFromTranscript } from "./skill-transcript-scan";
 const FIXTURE_JSONL = [
@@ -47,7 +49,7 @@ describe("recordSkillsFromTranscript", () => {
 	beforeEach(() => {
 		dbPath = join(tmpdir(), `signet-transcript-scan-${crypto.randomUUID()}.db`);
 		initDbAccessor(dbPath);
-		db = new Database(dbPath);
+		db = createMigrationDb(dbPath);
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 
 		fixturePath = join(tmpdir(), `transcript-fixture-${crypto.randomUUID()}.jsonl`);

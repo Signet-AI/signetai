@@ -1,9 +1,11 @@
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const up = migrationAt(177);
 import { expect, test } from "bun:test";
 import { classificationFixture, currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { executeClassification } from "./owner";
 import { executeClassificationJob } from "./classifications";
 import { readScopeSql } from "../../recall/scope/read-scope";
-import { up } from "../../../../core/src/migrations/177-classifications";
+
 const actor = {
 	userId: "carol",
 	groupIds: [],
@@ -92,7 +94,7 @@ test("ambiguous checkpoints retain the union of owners and require all reach", a
 			projects: null,
 		};
 		const sql = readScopeSql("r", scope, { visibility: null, checkpoint: true });
-		expect(db.prepare("SELECT count(*) n FROM session_checkpoints r WHERE 1=1 " + sql.sql).get(...sql.args)).toEqual({
+		expect(db.prepare(`SELECT count(*) n FROM session_checkpoints r WHERE 1=1 ${sql.sql}`).get(...sql.args)).toEqual({
 			n: expected,
 		});
 	}

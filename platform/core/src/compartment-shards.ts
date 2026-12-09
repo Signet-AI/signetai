@@ -36,7 +36,7 @@ export {
 	installFtsAdmissionTriggers,
 } from "@signet/core-binding";
 import { attempt } from "./attempt";
-import type { MigrationDb } from "./migrations/contract";
+import type { MigrationDb } from "@signet/core-binding";
 import { readAdmissionKeySql, usesAdmissionShards, readScopeSql, type ReadScope } from "./read-scope";
 
 const SOURCES: Record<FtsBase, { table: string; columns: readonly string[] }> = pure("compartments.fts_sources", {});

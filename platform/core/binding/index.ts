@@ -11,6 +11,17 @@ import {
 	type RunResult,
 	SQLiteError,
 } from "./native.ts";
+export { MemoryStore } from "./offline-store.ts";
+export * from "./constants.ts";
+export interface MigrationDb {
+	exec(sql: string): void;
+	prepare(sql: string): {
+		run(...args: unknown[]): void;
+		get(...args: unknown[]): Record<string, unknown> | null | undefined;
+		all(...args: unknown[]): Record<string, unknown>[];
+		finalize?: () => void;
+	};
+}
 export * from "./compartments.ts";
 export * from "./read-scope.ts";
 export * from "./fts.ts";

@@ -1,4 +1,4 @@
-import { spawnHidden as spawn, type ChildProcess } from "@signet/core";
+import { spawnHidden as spawn, type ChildProcess, resolveSqliteJournalConfig } from "@signet/core";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -518,19 +518,16 @@ const REPAIR_BUSY_RETRIES = 3;
 const REPAIR_BUSY_BACKOFF_MS = 50;
 
 const REPAIR_WORKER_SOURCE = `
-import { createRequire } from "node:module";
-const load = createRequire(process.env.SIGNET_DATABASE_INTEGRITY_REQUIRE_BASE || process.cwd() + "/package.json");
-const Database = (() => {
-  if (typeof Bun !== "undefined") return load("bun:sqlite").Database;
-  try { return load("node:sqlite").DatabaseSync; } catch { return load("better-sqlite3"); }
-})();
+const { openConnection } = await import(process.env.SIGNET_DATABASE_INTEGRITY_BINDING_URL);
 const dbPath = process.env.SIGNET_DATABASE_INTEGRITY_DB_PATH;
 const indexes = JSON.parse(process.env.SIGNET_DATABASE_INTEGRITY_INDEXES || "[]");
 if (typeof dbPath !== "string" || !Array.isArray(indexes)) throw new Error("invalid integrity repair arguments");
 const escaped = (name) => '"' + String(name).replaceAll('"', '""') + '"';
-const database = typeof Bun === "undefined"
-  ? new Database(dbPath, { timeout: ${REPAIR_BUSY_TIMEOUT_MS} })
-  : new Database(dbPath);
+const database = openConnection(dbPath, {
+  networkFilesystem: process.env.SIGNET_DATABASE_INTEGRITY_NETWORK_FILESYSTEM === "1",
+  repair: true,
+  now: process.env.SIGNET_DATABASE_INTEGRITY_NOW,
+});
 database.exec("PRAGMA recursive_triggers=ON");
 database.exec("PRAGMA busy_timeout = ${REPAIR_BUSY_TIMEOUT_MS}");
 const isBusyError = (error) => {
@@ -591,7 +588,6 @@ async function runKillableTelemetryRepair(
 	timeoutMs: number,
 	workerPath?: string,
 	runtimePath?: string,
-	requireBase?: string,
 ): Promise<void> {
 	return await withIntegrityChildSlot(async () => {
 		const dir = workerPath === undefined ? await mkdtemp(join(tmpdir(), "signet-integrity-repair-")) : null;
@@ -603,8 +599,13 @@ async function runKillableTelemetryRepair(
 				args: [scriptPath],
 				env: integrityChildEnv({
 					SIGNET_DATABASE_INTEGRITY_DB_PATH: dbPath,
+					SIGNET_DATABASE_INTEGRITY_NOW: new Date().toISOString(),
+					SIGNET_DATABASE_INTEGRITY_NETWORK_FILESYSTEM: resolveSqliteJournalConfig({ directory: dirname(dbPath) })
+						.networkFilesystem
+						? "1"
+						: "0",
 					SIGNET_DATABASE_INTEGRITY_INDEXES: JSON.stringify(indexes),
-					SIGNET_DATABASE_INTEGRITY_REQUIRE_BASE: requireBase ?? fileURLToPath(import.meta.url),
+					SIGNET_DATABASE_INTEGRITY_BINDING_URL: import.meta.resolve("@signet/core-binding"),
 				}),
 				timeoutMs,
 				timeoutError: () => new IntegrityRepairTimeoutError(timeoutMs),
@@ -748,7 +749,6 @@ export interface IntegrityRepairOptions {
 	readonly repairTimeoutMs?: number;
 	readonly repairWorkerPath?: string;
 	readonly repairRuntimePath?: string;
-	readonly repairRequireBase?: string;
 	readonly owner?: DbOwnerClient;
 	readonly ownerAudit?: (
 		indexes: readonly string[],
@@ -869,7 +869,6 @@ export async function repairTelemetryIndexes(
 					options.repairTimeoutMs ?? DEFAULT_INTEGRITY_TIMEOUT_MS,
 					options.repairWorkerPath,
 					options.repairRuntimePath,
-					options.repairRequireBase,
 				);
 			} else {
 				await writeAsync(accessor, (db) => {

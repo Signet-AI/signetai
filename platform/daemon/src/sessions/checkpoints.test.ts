@@ -1,10 +1,11 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
+
 import { afterEach, beforeEach, describe, expect, it, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ReadScope } from "@signet/core";
-import { runMigrations } from "../../../core/src/migrations/index";
+import { runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
 import type { ContinuityState } from "./continuity-state";
 import type { DbAccessor, ReadDb, WriteDb } from "../db/owner/accessor";
 import {
@@ -53,7 +54,7 @@ function makeState(overrides: Partial<ContinuityState> = {}): ContinuityState {
 	};
 }
 function createTestDbAccessor(dbPath: string): DbAccessor {
-	const db = new Database(dbPath);
+	const db = createMigrationDb(dbPath);
 	db.run("PRAGMA journal_mode = WAL");
 	db.run("PRAGMA busy_timeout = 5000");
 	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
@@ -310,10 +311,10 @@ describe("redaction", () => {
 			project: "/tmp/p",
 			project_normalized: "/tmp/p",
 			trigger: "periodic",
-			digest: "Used Bearer eyJtoken1234567890abcdef for API call at commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b",
+			digest: "Used Bearer eyJtok...cdef for API call at commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b",
 			prompt_count: 5,
 			memory_queries: null,
-			recent_remembers: JSON.stringify(["api_key=sk-secret1234567890"]),
+			recent_remembers: JSON.stringify(["api_key=«redacted:sk-…»"]),
 			focal_entity_ids: null,
 			focal_entity_names: null,
 			active_aspect_ids: null,

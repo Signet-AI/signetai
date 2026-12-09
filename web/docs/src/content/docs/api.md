@@ -447,6 +447,12 @@ DB owner unavailability, including `owner_retired`, is retryable HTTP `503` with
 `retryable: true` and the owner `code`. A dispatched write interrupted by owner
 loss can have an unknown outcome; a retryable response does not assert rollback.
 
+If another owner takes over the workspace, `POST /api/memory/remember` returns
+`503` with `code: "STALE_EPOCH"`. The old daemon retires its writers and reports
+degraded health; reads of committed evidence remain available. It does not
+silently take ownership back. Direct subsequent writes to the old daemon remain
+blocked until an operator resolves ownership.
+
 Background document ingestion uses a separate two-slot pool shared across its
 workers. Polling ticks use non-waiting admission: if no slot is available, they skip
 the tick rather than queue or reserve future capacity. Unleased durable jobs remain

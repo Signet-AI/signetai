@@ -41,7 +41,10 @@ export {
 	spawnSyncHidden,
 } from "./child-process";
 export type { ChildProcess, ChildProcessWithoutNullStreams, SpawnSyncReturns } from "./child-process";
-export { MemoryStore } from "./memory-store";
+import { MemoryStore as CoreMemoryStore } from "@signet/core-binding";
+import type { Memory, MemoryHistory, MemoryJob } from "./types";
+export const MemoryStore = CoreMemoryStore<Memory, MemoryHistory, MemoryJob>;
+export type MemoryStore = CoreMemoryStore<Memory, MemoryHistory, MemoryJob>;
 export {
 	__setSecretStoreLockHookForTests,
 	__setSecretStoreWriteHookForTests,
@@ -390,7 +393,7 @@ export {
 	usesAdmissionShards,
 } from "./read-scope";
 export type { ReadScope, AgentReach } from "./read-scope";
-export { SUPERSEDE_DETACHED_PREDECESSOR_SQL } from "./migrations/192-supersede-audience-records";
+export { SUPERSEDE_DETACHED_PREDECESSOR_SQL } from "@signet/core-binding";
 export {
 	PROMPT_CONTEXT_CLOSE,
 	PROMPT_CONTEXT_OPEN,
@@ -534,8 +537,8 @@ export type {
 	ExportImportResult,
 } from "./export";
 export { runMigrations, hasPendingMigrations, MIGRATIONS, LATEST_SCHEMA_VERSION } from "@signet/core-binding";
-export { EVERYONE_GROUP_ID } from "./migrations/194-everyone-team";
-export type { MigrationDb } from "./migrations/contract";
+export { EVERYONE_GROUP_ID } from "@signet/core-binding";
+export type { MigrationDb } from "@signet/core-binding";
 export type { Migration, MigrationProgress } from "@signet/core-binding";
 export {
 	IDENTITY_FILES,
@@ -807,15 +810,4 @@ export {
 	recordClassifiedDestination,
 	type WritePrincipal,
 } from "./write-principal";
-import { COMPARTMENT_TABLES as HISTORICAL_COMPARTMENT_TABLES } from "./migrations/177-classifications";
-export { backfillEvidenceCitations, configureEvidencePurgeConnection } from "@signet/core-binding";
-export const COMPARTMENT_TABLES = [
-	...HISTORICAL_COMPARTMENT_TABLES,
-	"import_content_registry",
-	"memories_cold",
-	"entity_aliases",
-	"memory_entity_mentions",
-	"derived_memory_sources",
-	"memory_history",
-	"relations",
-] as const;
+export { COMPARTMENT_TABLES, backfillEvidenceCitations, configureEvidencePurgeConnection } from "@signet/core-binding";

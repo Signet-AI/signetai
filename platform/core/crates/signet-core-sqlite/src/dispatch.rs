@@ -166,6 +166,10 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
         if !OPERATIONS.iter().any(|op| op.name == envelope.op)
             && !signet_core::shard_ops::MUTATING.contains(&envelope.op.as_str())
             && envelope.op != "compartments.vector_admission_state"
+            && envelope
+                .op
+                .strip_prefix("offline_store.")
+                .is_none_or(|op| signet_core::offline_store::mutates(op).is_none())
         {
             return instance.core(&envelope.op, envelope.payload);
         }
@@ -187,6 +191,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                         .map(|name| serde_json::json!({"name":name,"mutating":true})),
                 );
                 operations.push(serde_json::json!({"name":"compartments.vector_admission_state","mutating":false}));
+                operations.extend(signet_core::offline_store::OPERATIONS.iter().map(|(name,mutating)| serde_json::json!({"name":format!("offline_store.{name}"),"mutating":mutating})));
                 Ok(serde_json::Value::Array(operations))
             }
             "schema.migration_artifacts" => {
@@ -206,6 +211,20 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                     .and_then(serde_json::Value::as_str)
                     .ok_or_else(|| Error::Invalid("Projection required".into()))?,
             ),
+            op if op.starts_with("offline_store.") => {
+                let encoded =
+                    rmp_serde::to_vec_named(&payload).map_err(|e| Error::Invalid(e.to_string()))?;
+                let mut hash = Sha256::new();
+                hash.update(op.as_bytes());
+                hash.update(encoded);
+                let fingerprint = format!("{:x}", hash.finalize());
+                let request: signet_core::offline_store::OfflineStoreRequest =
+                    serde_json::from_value(payload).map_err(|e| Error::Invalid(e.to_string()))?;
+                if Some(request.id.as_str()) != envelope.request_id.as_deref() {
+                    return Err(Error::Invalid("Request id disagrees with payload".into()));
+                }
+                instance.offline_store(&op["offline_store.".len()..], &request, &fingerprint)
+            }
             op if signet_core::shard_ops::MUTATING.contains(&op) => {
                 let encoded =
                     rmp_serde::to_vec_named(&payload).map_err(|e| Error::Invalid(e.to_string()))?;

@@ -1,5 +1,5 @@
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
 import { FTS_BASES, hasPendingFtsAdmissionRepair, localAllReadScope, type MigrationDb } from "@signet/core";
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +17,7 @@ import { withContentPassWrites } from "./owner";
 import { readCuratedMemoryHead, requestMemoryHead, writeMemoryHead, type MemoryHeadRequest } from "./head";
 
 async function settleOwnerMaintenance(path: string): Promise<void> {
-	const db = new Database(path, { readonly: true });
+	const db = createMigrationDb(path, { readonly: true });
 	const reader: MigrationDb = {
 		exec(sql: string) {
 			db.exec(sql);
@@ -142,7 +142,7 @@ describe("memory head owner runtime", () => {
 		const dbPath = join(root, "memory", "memories.db");
 		const jobs = await observeHeadRequests();
 		await settleOwnerMaintenance(dbPath);
-		const writer = new Database(dbPath);
+		const writer = createMigrationDb(dbPath);
 		const version = writer.query("PRAGMA data_version").get();
 		writer.exec("BEGIN IMMEDIATE");
 		let reading: Promise<unknown> | undefined;
@@ -189,7 +189,7 @@ describe("memory head owner runtime", () => {
 		expect(await commit("pending-read")).toMatchObject({ code: "PUBLICATION_PENDING" });
 		rmSync(target, { recursive: true });
 		await settleOwnerMaintenance(join(root, "memory", "memories.db"));
-		const db = new Database(join(root, "memory", "memories.db"));
+		const db = createMigrationDb(join(root, "memory", "memories.db"));
 		const version = db.query("PRAGMA data_version").get();
 		try {
 			const result = await client.submit(
@@ -600,7 +600,7 @@ describe("memory head owner runtime", () => {
 		await pass("peer", "default", 1);
 		await pass("public");
 		await client.close();
-		const db = new Database(join(root, "memory", "memories.db"));
+		const db = createMigrationDb(join(root, "memory", "memories.db"));
 		try {
 			withContentPassWrites(db, "writer", () =>
 				db.prepare("UPDATE memories SET content='Changed evidence' WHERE id='scoped'").run(),

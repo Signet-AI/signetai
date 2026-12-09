@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { open } from "@signet/core-binding";
+import { migrate, open } from "@signet/core-binding";
 
 const directories: string[] = [];
 const handles: ReturnType<typeof open>[] = [];
@@ -259,8 +259,69 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 	db.exec(
 		"INSERT INTO classifications(id,name,created_at,updated_at) VALUES('test','Test','fixed','fixed'); INSERT INTO compartments(id,key,created_at) VALUES(1,'test','fixed'); INSERT INTO compartment_members VALUES(1,'test'); DROP TABLE IF EXISTS vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine)",
 	);
+	const offlineMemory = "replay-memory-seed";
+	const seedTime = "2026-12-09T00:00:00.000Z";
+	handle.call(
+		"offline_store.addMemory",
+		{
+			id: offlineMemory,
+			now: seedTime,
+			input: {
+				memory: {
+					type: "fact",
+					content: "replay fixture",
+					confidence: 1,
+					updatedBy: "fixture",
+					tags: [],
+					vectorClock: {},
+					manualOverride: false,
+				},
+				identity: { agentId: "fixture", authorUserId: null },
+			},
+		},
+		offlineMemory,
+	);
+	for (const [id, jobType, status] of [
+		["replay-job-seed", "complete-fixture", "pending"],
+		["replay-lease-seed", "lease-fixture", "pending"],
+		["replay-dead-seed", "dead-fixture", "dead"],
+	]) {
+		handle.call(
+			"offline_store.enqueueJob",
+			{
+				id,
+				now: seedTime,
+				input: { memoryId: offlineMemory, jobType, status, maxAttempts: 1 },
+			},
+			id,
+		);
+	}
 	const operations = handle.call<readonly { readonly name: string; readonly mutating: boolean }[]>("operations", {});
 	const fixtures: Readonly<Record<string, () => Readonly<Record<string, unknown>>>> = {
+		"offline_store.addMemory": () => ({
+			input: {
+				memory: {
+					type: "fact",
+					content: "durable replay",
+					confidence: 1,
+					updatedBy: "fixture",
+					tags: [],
+					vectorClock: {},
+					manualOverride: false,
+				},
+				identity: { agentId: "fixture", authorUserId: null },
+			},
+		}),
+		"offline_store.addHistoryEvent": () => ({
+			input: { memoryId: offlineMemory, event: "created", changedBy: "fixture" },
+		}),
+		"offline_store.enqueueJob": () => ({
+			input: { memoryId: offlineMemory, jobType: "fixture", status: "pending", maxAttempts: 1 },
+		}),
+		"offline_store.leaseJob": () => ({ input: { jobType: "lease-fixture" } }),
+		"offline_store.completeJob": () => ({ input: { id: "replay-job-seed", result: "done" } }),
+		"offline_store.failJob": () => ({ input: { id: "replay-job-seed", error: "failed" } }),
+		"offline_store.requeueDead": () => ({ input: {} }),
 		"queue.admit": () => ({ generation: String(handle.epoch), now: 1000, job: job("replay-admit") }),
 		"queue.start": () => ({ now: 1000, jobId: "replay-admit" }),
 		"queue.cancel": () => ({ now: 1001, jobId: "replay-admit" }),
@@ -292,7 +353,9 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 		const requestId = `enumerated-${index}`;
 		const payload = operation.name.startsWith("queue.")
 			? { op: operation.name, requestId, ...fixture() }
-			: { requestId, now: "2026-12-09T00:00:00.000Z", ...fixture() };
+			: operation.name.startsWith("offline_store.")
+				? { id: requestId, now: "2026-12-09T00:00:00.000Z", ...fixture() }
+				: { requestId, now: "2026-12-09T00:00:00.000Z", ...fixture() };
 		const first = handle.call(operation.name, payload, requestId);
 		const changes = db.query("SELECT total_changes() n").get();
 		assert.deepEqual(handle.call(operation.name, payload, requestId), first);

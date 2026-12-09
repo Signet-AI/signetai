@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { MemoryStore } from "./memory-store";
+import type { MemoryStore } from "./index";
 export interface ChunkResult {
 	text: string;
 	tokenCount: number;

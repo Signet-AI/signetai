@@ -361,6 +361,25 @@
       "title": "MigrationResult",
       "type": "object"
     },
+    "OfflineStoreRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "input": true,
+        "now": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "now",
+        "input"
+      ],
+      "title": "OfflineStoreRequest",
+      "type": "object"
+    },
     "Outcome": {
       "enum": [
         "completed",
@@ -762,6 +781,36 @@
         "now"
       ],
       "title": "Request",
+      "type": "object"
+    },
+    "SchemaConstants": {
+      "properties": {
+        "compartmentTables": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "everyoneGroupId": {
+          "type": "string"
+        },
+        "historicalCompartmentTables": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "supersedeDetachedPredecessorSql": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "historicalCompartmentTables",
+        "compartmentTables",
+        "everyoneGroupId",
+        "supersedeDetachedPredecessorSql"
+      ],
+      "title": "SchemaConstants",
       "type": "object"
     },
     "SchemaInfo": {

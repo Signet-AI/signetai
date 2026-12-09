@@ -1,11 +1,13 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
 import type { Dirent } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { extname, join, relative } from "node:path";
 import { Glob } from "bun";
 import ts from "typescript";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 
 const routesRoot = import.meta.dir;
 const repoRoot = join(import.meta.dir, "../../../../..");
@@ -33,19 +35,12 @@ const memoryInsertSites: Readonly<Record<string, { readonly count: number; reado
 		count: 1,
 		reason: "commitCompactionSummaryInTx revalidates the WriteProject message the owner receives",
 	},
-	"platform/core/src/memory-store.ts": {
-		count: 1,
-		reason: "offline MemoryStore.addMemory for signet import without a daemon; writes no project",
-	},
+
 	"platform/core/src/export.ts": {
 		count: 1,
 		reason: "offline importBundle, refused while a daemon runs; restores bundle rows as exported",
 	},
-	"platform/core/src/migration.ts": { count: 2, reason: "legacy schema migrations; write no project" },
-	"platform/core/src/migrations/102-attribute-semantic-memories.ts": {
-		count: 1,
-		reason: "numbered migration projecting attribute rows with a NULL project",
-	},
+
 	"platform/core/src/compartment-shards.ts": {
 		count: 4,
 		reason: "dynamic FTS and vector shard targets and a trigger-matching RegExp; never the memories table",
@@ -68,7 +63,7 @@ const sqliteAcceptedSpellings = [
 	"INSERT INTO `memories` (id) VALUES (?)",
 	"REPLACE INTO memories (id) VALUES (?)",
 	"INSERT /* c */ INTO memories (id) VALUES (?)",
-	"insert or ignore into\n\tMemories (id) values (?)",
+	"insert or ignore into\n	Memories (id) values (?)",
 	"WITH s(id) AS (SELECT ?) INSERT INTO memories (id) SELECT id FROM s",
 	"INSERT INTO memories (id) VALUES (?) ON CONFLICT(id) DO UPDATE SET content=excluded.content",
 ] as const;
@@ -229,7 +224,7 @@ function createsMemory(schema: Database, text: SqlText): boolean {
 }
 
 function migratedSchema(): Database {
-	const db = new Database(":memory:");
+	const db = createMigrationDb(":memory:");
 	runMigrations(db);
 	return db;
 }

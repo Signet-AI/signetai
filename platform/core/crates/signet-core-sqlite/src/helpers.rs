@@ -107,6 +107,7 @@ pub fn mutates(op: &str) -> bool {
 pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Value> {
     match op {
         "core.mutates" => value(mutates(text(p, "op")?)),
+        "schema.constants" => value(signet_core::migrations::schema_constants()),
         "compartments.compartment_for" => {
             let ids = field(p, "ids")
                 .and_then(Value::as_array)

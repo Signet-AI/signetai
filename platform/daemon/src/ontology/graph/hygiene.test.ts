@@ -1,9 +1,10 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
 import {
 	ZERO_ACTIVE_ATTRIBUTE_ENTITIES_SQL,
@@ -223,7 +224,7 @@ describe("knowledge graph hygiene report", () => {
 
 describe("Dreaming hygiene exact compartments", () => {
 	test("preserves structural people while ordinary external people remain hygiene candidates", () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		try {
 			runMigrations(db);
 			db.exec(
@@ -238,7 +239,7 @@ describe("Dreaming hygiene exact compartments", () => {
 	});
 
 	test("hidden rows cannot change candidates, caps, duplicate membership or bounded selection", () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		try {
 			runMigrations(db);
 			db.exec(

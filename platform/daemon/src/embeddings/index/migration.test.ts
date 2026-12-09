@@ -1,11 +1,14 @@
-import { up as classificationSchema } from "../../../../core/src/migrations/177-classifications";
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const classificationSchema = migrationAt(177);
+const embeddingIndexGenerations = migrationAt(91);
+
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
 import { localAllReadScope } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { vectorSearchWithMetadata } from "../../../../core/src/search";
 import { syncVecInsert } from "../../db/owner/helpers";
-import { up as embeddingIndexGenerations } from "../../../../core/src/migrations/091-embedding-index-generations";
+
 import type { DbAccessor, ReadDb, SqliteStatement, WriteDb } from "../../db/owner/accessor";
 import { backfillVecEmbeddings } from "../../db/owner/accessor";
 import { promoteStagingIndex, stageEmbeddingBatch, stagingCoverage, startEmbeddingIndexMigration } from "./migration";

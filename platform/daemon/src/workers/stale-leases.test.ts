@@ -1,6 +1,8 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../core/src/migrations";
+import { runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
 import type { WriteDb } from "../db/owner/accessor";
 import { recoverStaleLeases } from "./stale-leases";
 
@@ -18,7 +20,7 @@ describe("recoverStaleLeases", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		db.exec("PRAGMA foreign_keys = ON");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	});
