@@ -37,6 +37,7 @@ pub fn registry() -> impl Iterator<Item = &'static Migration> {
         .chain(range_c::MIGRATIONS)
 }
 mod helpers;
+pub mod legacy;
 pub mod runner;
 mod v001_baseline;
 mod v002_pipeline_v2;
