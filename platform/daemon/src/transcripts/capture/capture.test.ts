@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { up as createHookUploads } from "../../../../core/src/migrations/180-hook-transcript-uploads";
+import { runMigrations as createHookUploads } from "../../../../core/src/migrations";
 import { formatLivePromptTranscript } from "./capture";
 import { type CaptureEnqueueInput, enqueueTranscriptCaptureInTx } from "./owner";
 

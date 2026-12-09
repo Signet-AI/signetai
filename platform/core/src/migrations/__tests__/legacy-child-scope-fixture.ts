@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
-import { up } from "../183-legacy-child-scope";
+import { repairLegacyChildScope as up } from "../organization-child-scope";
 export function repairFixture(size: number): Database {
 	const db = new Database(":memory:");
 	db.exec(`CREATE TABLE embeddings(id TEXT PRIMARY KEY,source_id TEXT,source_type TEXT,agent_id TEXT,compartment_id INTEGER);

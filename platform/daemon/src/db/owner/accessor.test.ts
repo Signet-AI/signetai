@@ -586,7 +586,7 @@ describe("DbAccessor", () => {
 		const downgrade = new FixtureDatabase(dbPath);
 		try {
 			downgrade.exec(
-				"DROP TRIGGER hook_head_finalized_insert;DROP TRIGGER hook_head_finalized_update;ALTER TABLE hook_transcript_heads DROP COLUMN ever_finalized;DELETE FROM schema_migrations WHERE version = 191",
+				"DROP TRIGGER hook_head_finalized_insert;DROP TRIGGER hook_head_finalized_update;ALTER TABLE hook_transcript_heads DROP COLUMN ever_finalized;DELETE FROM schema_migrations WHERE version = 176",
 			);
 		} finally {
 			downgrade.close(true);
@@ -598,7 +598,7 @@ describe("DbAccessor", () => {
 		try {
 			const owner = withFtsAdmissionWrites(ownerConnection);
 			initDbAccessor(dbPath);
-			expect(migrator.prepare("SELECT 1 AS present FROM schema_migrations WHERE version = 191").get()).toEqual({
+			expect(migrator.prepare("SELECT 1 AS present FROM schema_migrations WHERE version = 176").get()).toEqual({
 				present: 1,
 			});
 			owner.prepare("DELETE FROM session_transcripts WHERE session_key = 'missing'").run();

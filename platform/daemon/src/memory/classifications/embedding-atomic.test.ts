@@ -1,4 +1,3 @@
-import { up as writeMigration } from "../../../../core/src/migrations/178-write-inheritance";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -110,7 +109,6 @@ test("the staging producer inherits and publishes classified rows in its owner b
 	db.prepare(
 		"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id) VALUES('old','hash',?,3,'memory','m','secret','now','default',?)",
 	).run(new Float32Array([1, 0, 0]), c);
-	writeMigration(db);
 	db.exec(
 		"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('public-parent','public','default','now','now')",
 	);

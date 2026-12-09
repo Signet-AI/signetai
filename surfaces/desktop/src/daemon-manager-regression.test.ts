@@ -154,7 +154,7 @@ describe("DaemonManager dual-mode regressions (#606 / PR #615)", () => {
 			pid: 42,
 			agentsDir: "/tmp/signet-workspace",
 			db: false,
-			dbOwner: { migration: { version: 191, name: "hook-finalization", completedOperations: 0 } },
+			dbOwner: { migration: { version: 176, name: "organization", completedOperations: 0 } },
 		};
 		let readinessChecks = 0;
 		globalThis.fetch = async (input: RequestInfo | URL): Promise<Response> => {

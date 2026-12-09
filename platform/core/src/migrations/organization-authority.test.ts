@@ -1,12 +1,12 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { MIGRATIONS, runMigrations } from "./index";
-import { up } from "./184-credential-authority";
+import { backfillCredentialAuthority as up } from "./organization-backfill";
 
-test("184 backfills audited key parents and bounds existing descendants", () => {
+test("176 backfills audited key parents and bounds existing descendants", () => {
 	const db = new Database(":memory:");
 	try {
-		for (const migration of MIGRATIONS.filter((m) => m.version < 184)) migration.up(db);
+		for (const migration of MIGRATIONS.filter((m) => m.version <= 176)) migration.up(db);
 		db.exec(`INSERT INTO users(id,username,display_name,role) VALUES('u','u','User','member');
 		INSERT INTO api_keys(id,prefix,name,key_hash,role,scope_json,permissions_json,created_at,expires_at,user_id,kind) VALUES
 		('parent','parent','Parent','hash','member','{}','["recall"]','now','2090-01-01','u','personal'),
@@ -26,10 +26,10 @@ test("184 backfills audited key parents and bounds existing descendants", () => 
 	}
 });
 
-test("184 upgrades existing sessions without changing their authority and is idempotent", () => {
+test("176 upgrades existing sessions without changing their authority and is idempotent", () => {
 	const db = new Database(":memory:");
 	try {
-		for (const migration of MIGRATIONS.filter((m) => m.version < 184)) migration.up(db);
+		for (const migration of MIGRATIONS.filter((m) => m.version <= 176)) migration.up(db);
 		db.exec(
 			"INSERT INTO users(id,username,display_name,role) VALUES('u','u','User','member'); INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('s','u','browser','hash','2099-01-01')",
 		);
@@ -44,12 +44,12 @@ test("184 upgrades existing sessions without changing their authority and is ide
 		db.close();
 	}
 });
-test("184 is included in fresh and repeated schema initialization", () => {
+test("176 is included in fresh and repeated schema initialization", () => {
 	const db = new Database(":memory:");
 	try {
 		runMigrations(db);
 		runMigrations(db);
-		expect(db.query("SELECT version FROM schema_migrations WHERE version=184").get()).toEqual({ version: 184 });
+		expect(db.query("SELECT version FROM schema_migrations WHERE version=176").get()).toEqual({ version: 176 });
 	} finally {
 		db.close();
 	}

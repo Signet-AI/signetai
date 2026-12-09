@@ -1,4 +1,3 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +14,6 @@ describe("dreaming operations", () => {
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		initDbAccessor(join(dir, "memory", "memories.db"));
 		getDbAccessor().withWriteTx((db) => {
-			upgradeDreamingPartitions(db);
 			for (const id of ["pass-1", "pass-2", "pass-3", "pass-4", "pass-merge"])
 				db.prepare("INSERT INTO dreaming_passes (id, agent_id, scope_key) VALUES (?, 'agent-a', 'agent-a')").run(id);
 		});

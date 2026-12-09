@@ -1,0 +1,951 @@
+{
+	"agents": [
+		{
+			"id": "alice",
+			"name": "Alice",
+			"read_policy": "isolated",
+			"policy_group": null,
+			"created_at": "then",
+			"updated_at": "then",
+			"kind": "legacy",
+			"owner_user_id": null,
+			"owner_group_id": null,
+			"archived_at": null
+		},
+		{
+			"id": "bob",
+			"name": "Bob",
+			"read_policy": "isolated",
+			"policy_group": null,
+			"created_at": "then",
+			"updated_at": "then",
+			"kind": "legacy",
+			"owner_user_id": null,
+			"owner_group_id": null,
+			"archived_at": null
+		},
+		{
+			"id": "default",
+			"name": "default",
+			"read_policy": "shared",
+			"policy_group": null,
+			"created_at": "clock",
+			"updated_at": "clock",
+			"kind": "legacy",
+			"owner_user_id": null,
+			"owner_group_id": null,
+			"archived_at": null
+		}
+	],
+	"api_keys": [
+		{
+			"id": "legacy-key",
+			"prefix": "prefix",
+			"name": "Legacy",
+			"key_hash": "hash",
+			"role": "admin",
+			"scope_json": "{}",
+			"permissions_json": "[]",
+			"connector": null,
+			"harness": null,
+			"agent_id": null,
+			"allowed_projects_json": null,
+			"created_at": "then",
+			"last_used_at": null,
+			"revoked_at": null,
+			"expires_at": null,
+			"user_id": null,
+			"device_id": null,
+			"session_id": null,
+			"kind": "legacy",
+			"legacy": 1,
+			"parent_key_id": null
+		}
+	],
+	"classification_access_version": [
+		{
+			"id": 1,
+			"version": 1
+		}
+	],
+	"dependency_history_compaction_state": [
+		{
+			"id": 1,
+			"cursor_rowid": 0,
+			"pruned_rows": 0,
+			"updated_at": "clock"
+		}
+	],
+	"embeddings": [
+		{
+			"id": "vector-a",
+			"content_hash": "hash-a",
+			"vector": [1, 2, 3, 4],
+			"dimensions": 1,
+			"source_type": "memory",
+			"source_id": "memory-a",
+			"chunk_text": "alpha",
+			"created_at": "then",
+			"agent_id": "alice",
+			"compartment_id": null,
+			"projection_compartment_id": null
+		}
+	],
+	"entities": [
+		{
+			"id": "entity-a",
+			"name": "Alpha",
+			"entity_type": "project",
+			"description": null,
+			"created_at": "then",
+			"updated_at": "then",
+			"canonical_name": null,
+			"mentions": 0,
+			"embedding": null,
+			"agent_id": "alice",
+			"pinned": 0,
+			"pinned_at": null,
+			"last_synthesized_at": null,
+			"community_id": null,
+			"source_id": null,
+			"source_kind": null,
+			"source_path": null,
+			"source_root": null,
+			"status": "active",
+			"archived_at": null,
+			"archived_by": null,
+			"archive_reason": null,
+			"proposal_id": null,
+			"proposal_evidence": "[\"memory:memory-a\",\"transcript:one\"]",
+			"person_user_id": null,
+			"compartment_id": null,
+			"dreaming_pass_id": null
+		}
+	],
+	"evidence_citations": [
+		{
+			"derived_kind": "entity",
+			"derived_id": "entity-a",
+			"agent_id": "alice",
+			"evidence_kind": "memory",
+			"evidence_id": "memory-a"
+		},
+		{
+			"derived_kind": "entity",
+			"derived_id": "entity-a",
+			"agent_id": "alice",
+			"evidence_kind": "transcript",
+			"evidence_id": "one"
+		}
+	],
+	"fts_shard_dirty": [
+		{
+			"base": "entities_fts",
+			"rowid": 1
+		},
+		{
+			"base": "memories_fts",
+			"rowid": 1
+		},
+		{
+			"base": "memories_fts",
+			"rowid": 2
+		},
+		{
+			"base": "memory_artifacts_fts",
+			"rowid": 1
+		},
+		{
+			"base": "session_transcripts_fts",
+			"rowid": 1
+		},
+		{
+			"base": "session_transcripts_fts",
+			"rowid": 2
+		},
+		{
+			"base": "session_transcripts_fts",
+			"rowid": 3
+		}
+	],
+	"fts_shard_pending": [
+		{
+			"base": "entities_fts",
+			"fingerprint": "[\"alice\",\"global\",null,null,null,[],0]",
+			"agent_id": "alice",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]",
+			"dirty_count": 1
+		},
+		{
+			"base": "memories_fts",
+			"fingerprint": "[\"alice\",\"global\",null,null,null,[],0]",
+			"agent_id": "alice",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]",
+			"dirty_count": 1
+		},
+		{
+			"base": "memories_fts",
+			"fingerprint": "[\"bob\",\"global\",null,null,null,[],0]",
+			"agent_id": "bob",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]",
+			"dirty_count": 1
+		},
+		{
+			"base": "memory_artifacts_fts",
+			"fingerprint": "[\"alice\",\"global\",null,null,null,[],0]",
+			"agent_id": "alice",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]",
+			"dirty_count": 1
+		},
+		{
+			"base": "session_transcripts_fts",
+			"fingerprint": "[\"alice\",\"global\",null,null,null,[],0]",
+			"agent_id": "alice",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]",
+			"dirty_count": 2
+		},
+		{
+			"base": "session_transcripts_fts",
+			"fingerprint": "[\"bob\",\"global\",null,null,null,[],0]",
+			"agent_id": "bob",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]",
+			"dirty_count": 1
+		}
+	],
+	"fts_shard_pending_rows": [
+		{
+			"base": "entities_fts",
+			"rowid": 1,
+			"fingerprint": "[\"alice\",\"global\",null,null,null,[],0]",
+			"agent_id": "alice",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]"
+		},
+		{
+			"base": "memories_fts",
+			"rowid": 1,
+			"fingerprint": "[\"alice\",\"global\",null,null,null,[],0]",
+			"agent_id": "alice",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]"
+		},
+		{
+			"base": "memories_fts",
+			"rowid": 2,
+			"fingerprint": "[\"bob\",\"global\",null,null,null,[],0]",
+			"agent_id": "bob",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]"
+		},
+		{
+			"base": "memory_artifacts_fts",
+			"rowid": 1,
+			"fingerprint": "[\"alice\",\"global\",null,null,null,[],0]",
+			"agent_id": "alice",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]"
+		},
+		{
+			"base": "session_transcripts_fts",
+			"rowid": 1,
+			"fingerprint": "[\"alice\",\"global\",null,null,null,[],0]",
+			"agent_id": "alice",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]"
+		},
+		{
+			"base": "session_transcripts_fts",
+			"rowid": 2,
+			"fingerprint": "[\"alice\",\"global\",null,null,null,[],0]",
+			"agent_id": "alice",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]"
+		},
+		{
+			"base": "session_transcripts_fts",
+			"rowid": 3,
+			"fingerprint": "[\"bob\",\"global\",null,null,null,[],0]",
+			"agent_id": "bob",
+			"visibility": "global",
+			"project": null,
+			"compartment_id": null,
+			"embedding_compartment_id": null,
+			"in_flight_jobs": "[]"
+		}
+	],
+	"fts_shard_repairs": [
+		{
+			"base": "entities_fts",
+			"phase": "ready",
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": 0,
+			"partition_cursor": 0,
+			"job_id": null,
+			"source_root": "entities"
+		},
+		{
+			"base": "memories_fts",
+			"phase": "ready",
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": 0,
+			"partition_cursor": 0,
+			"job_id": null,
+			"source_root": "memories"
+		},
+		{
+			"base": "memory_artifacts_fts",
+			"phase": "ready",
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": 0,
+			"partition_cursor": 0,
+			"job_id": null,
+			"source_root": "memory_artifacts"
+		},
+		{
+			"base": "memory_hints_fts",
+			"phase": "ready",
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": 0,
+			"partition_cursor": 0,
+			"job_id": null,
+			"source_root": "memory_hints"
+		},
+		{
+			"base": "session_transcripts_fts",
+			"phase": "ready",
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": 0,
+			"partition_cursor": 0,
+			"job_id": null,
+			"source_root": "session_transcripts"
+		}
+	],
+	"generic_entity_prune_scan_state": [
+		{
+			"id": 1,
+			"generation": 1
+		}
+	],
+	"groups": [
+		{
+			"id": "everyone",
+			"name": "Everyone",
+			"description": null,
+			"managed_by": "signet",
+			"idp_group": null,
+			"created_at": "clock",
+			"updated_at": "clock"
+		}
+	],
+	"import_content_registry": [
+		{
+			"agent_id": "alice",
+			"source_id": "imported-source",
+			"content_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"compartment_id": null,
+			"author_user_id": null,
+			"author_credential": "system",
+			"created_at": "then"
+		},
+		{
+			"agent_id": "alice",
+			"source_id": "source-a",
+			"content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"compartment_id": null,
+			"author_user_id": null,
+			"author_credential": "system",
+			"created_at": "then"
+		}
+	],
+	"legacy_child_scope_repairs": [
+		{
+			"table_name": "derived_memory_sources",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "dreaming_history_nodes",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "dreaming_tool_calls",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "embeddings_staging",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "embeddings",
+			"examined": 1,
+			"repaired": 1,
+			"unresolved": 0
+		},
+		{
+			"table_name": "memory_entity_mentions",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "memory_hints",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "memory_history",
+			"examined": 1,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "relations",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "session_checkpoints",
+			"examined": 2,
+			"repaired": 0,
+			"unresolved": 1
+		}
+	],
+	"memories": [
+		{
+			"id": "memory-a",
+			"type": "fact",
+			"category": null,
+			"content": "alpha",
+			"confidence": 1,
+			"importance": 0.5,
+			"source_id": null,
+			"source_type": null,
+			"tags": null,
+			"who": null,
+			"why": null,
+			"project": null,
+			"created_at": "then",
+			"updated_at": "then",
+			"updated_by": "system",
+			"last_accessed": null,
+			"access_count": 0,
+			"vector_clock": "{}",
+			"version": 1,
+			"manual_override": 0,
+			"pinned": 0,
+			"content_hash": "hash-a",
+			"normalized_content": null,
+			"is_deleted": 0,
+			"deleted_at": null,
+			"extraction_status": "none",
+			"embedding_model": null,
+			"extraction_model": null,
+			"update_count": 0,
+			"idempotency_key": null,
+			"runtime_path": null,
+			"source_path": null,
+			"source_section": null,
+			"scope": null,
+			"agent_id": "alice",
+			"visibility": "global",
+			"superseded_by": null,
+			"superseded_at": null,
+			"superseded_reason": null,
+			"memory_kind": null,
+			"evidence_meta": null,
+			"stale_at": null,
+			"review_after": null,
+			"author_user_id": null,
+			"compartment_id": null
+		},
+		{
+			"id": "memory-b",
+			"type": "fact",
+			"category": null,
+			"content": "beta",
+			"confidence": 1,
+			"importance": 0.5,
+			"source_id": null,
+			"source_type": null,
+			"tags": null,
+			"who": null,
+			"why": null,
+			"project": null,
+			"created_at": "then",
+			"updated_at": "then",
+			"updated_by": "system",
+			"last_accessed": null,
+			"access_count": 0,
+			"vector_clock": "{}",
+			"version": 1,
+			"manual_override": 0,
+			"pinned": 0,
+			"content_hash": "hash-b",
+			"normalized_content": null,
+			"is_deleted": 0,
+			"deleted_at": null,
+			"extraction_status": "none",
+			"embedding_model": null,
+			"extraction_model": null,
+			"update_count": 0,
+			"idempotency_key": null,
+			"runtime_path": null,
+			"source_path": null,
+			"source_section": null,
+			"scope": null,
+			"agent_id": "bob",
+			"visibility": "global",
+			"superseded_by": null,
+			"superseded_at": null,
+			"superseded_reason": null,
+			"memory_kind": null,
+			"evidence_meta": null,
+			"stale_at": null,
+			"review_after": null,
+			"author_user_id": null,
+			"compartment_id": null
+		}
+	],
+	"memories_cold": [
+		{
+			"archive_id": "cold-a",
+			"memory_id": "memory-a",
+			"type": "fact",
+			"category": null,
+			"content": "alpha",
+			"confidence": 1,
+			"importance": 0.5,
+			"source_id": null,
+			"source_type": null,
+			"tags": null,
+			"who": null,
+			"why": null,
+			"project": null,
+			"content_hash": null,
+			"normalized_content": null,
+			"extraction_status": null,
+			"embedding_model": null,
+			"extraction_model": null,
+			"update_count": 0,
+			"original_created_at": "then",
+			"archived_at": "then",
+			"archived_reason": null,
+			"cold_source_id": null,
+			"agent_id": "alice",
+			"original_row_json": "{\"agent_id\":\"alice\",\"compartment_id\":null}",
+			"compartment_id": null,
+			"author_user_id": null,
+			"provenance_resolved": 1
+		}
+	],
+	"memories_diagnostics_state": [
+		{
+			"id": 1,
+			"total_active": 2,
+			"exact_duplicates": 0,
+			"exact_clusters": 0
+		}
+	],
+	"memories_duplicate_hash_counts": [
+		{
+			"content_hash": "hash-a",
+			"dup_count": 1
+		},
+		{
+			"content_hash": "hash-b",
+			"dup_count": 1
+		}
+	],
+	"memory_artifacts": [
+		{
+			"agent_id": "alice",
+			"source_path": "source.md",
+			"source_sha256": "hash-source",
+			"source_kind": "source_import_test",
+			"session_id": "one",
+			"session_key": null,
+			"session_token": "token",
+			"project": null,
+			"harness": null,
+			"captured_at": "then",
+			"started_at": null,
+			"ended_at": null,
+			"manifest_path": null,
+			"source_node_id": null,
+			"memory_sentence": null,
+			"memory_sentence_quality": null,
+			"content": "",
+			"updated_at": "then",
+			"source_mtime_ms": null,
+			"is_deleted": 0,
+			"deleted_at": null,
+			"source_id": "source-a",
+			"source_root": null,
+			"source_external_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"source_parent_path": null,
+			"source_meta_json": null,
+			"author_user_id": null,
+			"compartment_id": null
+		}
+	],
+	"memory_head_entries": [
+		{
+			"id": "head:alice:meeting",
+			"entry_id": "meeting",
+			"agent_id": "alice",
+			"canonical_text": "Meeting",
+			"entry_hash": "hash",
+			"status": "active",
+			"first_revision": 1,
+			"last_revision": 1,
+			"created_at": "then",
+			"updated_at": "then",
+			"compartment_id": null,
+			"pass_id": null
+		}
+	],
+	"memory_head_revision_entries": [
+		{
+			"agent_id": "alice",
+			"revision": 1,
+			"entry_id": "meeting",
+			"ordinal": 0,
+			"operation": "add",
+			"provenance_json": "[]",
+			"compartment_id": null,
+			"pass_id": "pass",
+			"revision_id": "head"
+		}
+	],
+	"memory_head_revisions": [
+		{
+			"id": "head",
+			"agent_id": "alice",
+			"revision": 1,
+			"content": "Meeting",
+			"content_hash": "hash",
+			"rendered_token_count": 1,
+			"pass_id": "pass",
+			"base_revision": 0,
+			"base_hash": "",
+			"created_at": "then",
+			"entry_id": null,
+			"entry_text": null,
+			"operation": null,
+			"source_refs_json": null,
+			"supporting_quotes_json": null,
+			"compartment_id": null,
+			"is_current": 1
+		}
+	],
+	"memory_history": [
+		{
+			"id": "history-a",
+			"memory_id": "memory-a",
+			"event": "created",
+			"old_content": null,
+			"new_content": null,
+			"changed_by": "alice",
+			"reason": null,
+			"metadata": null,
+			"created_at": "then",
+			"actor_type": null,
+			"session_id": null,
+			"request_id": null,
+			"compartment_id": null,
+			"agent_id": "alice",
+			"dreaming_pass_id": null
+		}
+	],
+	"organization": [
+		{
+			"id": 1,
+			"name": null,
+			"claimed_at": null,
+			"claimed_by": null,
+			"setup_token_hash": null,
+			"agent_model": "personal",
+			"personal_agents_self_service": 1,
+			"password_login": 1,
+			"require_sso": 0,
+			"session_ttl_seconds": 604800,
+			"refresh_ttl_seconds": 2592000,
+			"access_ttl_seconds": 3600,
+			"connector_key_ttl_seconds": 2592000,
+			"legacy_key_deadline": null,
+			"oidc_json": null,
+			"audit_retention_days": 365,
+			"public_url": null,
+			"updated_at": null,
+			"organization_agent_id": "default",
+			"conversion_job_id": null
+		}
+	],
+	"session_checkpoints": [
+		{
+			"id": "a",
+			"session_key": "one",
+			"harness": "test",
+			"project": null,
+			"project_normalized": null,
+			"trigger": "test",
+			"digest": "x",
+			"prompt_count": 1,
+			"memory_queries": null,
+			"recent_remembers": null,
+			"created_at": "then",
+			"focal_entity_ids": null,
+			"focal_entity_names": null,
+			"active_aspect_ids": null,
+			"surfaced_constraint_count": null,
+			"traversal_memory_count": null,
+			"agent_id": "alice",
+			"compartment_id": null,
+			"author_user_id": null
+		},
+		{
+			"id": "b",
+			"session_key": "shared",
+			"harness": "test",
+			"project": null,
+			"project_normalized": null,
+			"trigger": "test",
+			"digest": "y",
+			"prompt_count": 1,
+			"memory_queries": null,
+			"recent_remembers": null,
+			"created_at": "then",
+			"focal_entity_ids": null,
+			"focal_entity_names": null,
+			"active_aspect_ids": null,
+			"surfaced_constraint_count": null,
+			"traversal_memory_count": null,
+			"agent_id": null,
+			"compartment_id": null,
+			"author_user_id": null
+		}
+	],
+	"session_transcripts": [
+		{
+			"session_key": "one",
+			"content": "x",
+			"harness": null,
+			"project": null,
+			"agent_id": "alice",
+			"created_at": "then",
+			"updated_at": null,
+			"completed_at": null,
+			"content_hash": null,
+			"source_id": null,
+			"source_record_id": null,
+			"source_meta_json": null,
+			"speaker_user_id": null,
+			"compartment_id": null
+		},
+		{
+			"session_key": "shared",
+			"content": "x",
+			"harness": null,
+			"project": null,
+			"agent_id": "alice",
+			"created_at": "then",
+			"updated_at": null,
+			"completed_at": null,
+			"content_hash": null,
+			"source_id": null,
+			"source_record_id": null,
+			"source_meta_json": null,
+			"speaker_user_id": null,
+			"compartment_id": null
+		},
+		{
+			"session_key": "shared",
+			"content": "y",
+			"harness": null,
+			"project": null,
+			"agent_id": "bob",
+			"created_at": "then",
+			"updated_at": null,
+			"completed_at": null,
+			"content_hash": null,
+			"source_id": null,
+			"source_record_id": null,
+			"source_meta_json": null,
+			"speaker_user_id": null,
+			"compartment_id": null
+		}
+	],
+	"source_import_capacity": [
+		{
+			"id": 1,
+			"reserved_bytes": 0
+		}
+	],
+	"source_import_files": [
+		{
+			"id": "file",
+			"job_id": "import",
+			"source_id": "imported-source",
+			"agent_id": "alice",
+			"ordinal": 0,
+			"name": "fixture.json",
+			"managed_path": "fixture.json",
+			"size_bytes": 0,
+			"content_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"state": "completed",
+			"record_count": 0,
+			"blank_count": 0,
+			"malformed_count": 0,
+			"inventory_version": 1,
+			"checkpoint_ordinal": 0,
+			"checkpoint_byte_offset": 0,
+			"created_at": "then",
+			"updated_at": "then",
+			"error": null,
+			"upload_generation": 0,
+			"upload_offset": 0,
+			"upload_size": null,
+			"upload_digest": "",
+			"checkpoint_line_number": 0,
+			"reserved_bytes": 0,
+			"original_path": null,
+			"storage_state": "legacy"
+		}
+	],
+	"source_import_jobs": [
+		{
+			"id": "import",
+			"kind": "import",
+			"agent_id": "alice",
+			"schema_id": "test",
+			"adapter_version": 1,
+			"state": "completed",
+			"control_request": null,
+			"generation": 0,
+			"total": 0,
+			"imported": 0,
+			"duplicate": 0,
+			"rejected": 0,
+			"pending": 0,
+			"lease_token": null,
+			"lease_expires_at": null,
+			"error": null,
+			"created_at": "then",
+			"updated_at": "then",
+			"started_at": null,
+			"completed_at": null,
+			"reconciled_at": null,
+			"duplicate_mode": "skip",
+			"next_attempt_at": null,
+			"retry_count": 0,
+			"cleanup_state": "idle",
+			"retry_cursor": "",
+			"retry_requested": 0,
+			"author_user_id": null,
+			"author_credential": "system",
+			"labels_json": null
+		}
+	],
+	"telemetry_delivery_state": [
+		{
+			"id": 1,
+			"window_started_at": "clock",
+			"success_count": 0,
+			"failure_count": 0,
+			"consecutive_failures": 0,
+			"last_attempt_at": null,
+			"last_success_at": null,
+			"last_failure_code": null,
+			"dropped_event_count": 0
+		}
+	],
+	"vector_shard_repairs": [
+		{
+			"projection": "vec_embeddings_staging",
+			"store": "embeddings_staging",
+			"phase": "ready",
+			"active_slot": 0,
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": "",
+			"job_id": null,
+			"source_root": "embeddings_staging",
+			"projection_root": null
+		},
+		{
+			"projection": "vec_embeddings",
+			"store": "embeddings",
+			"phase": "pending",
+			"active_slot": 0,
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": "",
+			"job_id": null,
+			"source_root": "embeddings",
+			"projection_root": null
+		}
+	]
+}

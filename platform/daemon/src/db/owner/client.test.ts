@@ -1,4 +1,3 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test, setSystemTime, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -171,7 +170,6 @@ describe("DB owner client", () => {
 	test("routes imported-source attention through the explicit agent and effective source label", async () => {
 		const fixture = await makeMigratedDb();
 		const setup = new Database(fixture.path);
-		upgradeDreamingPartitions(setup);
 		setup.exec(
 			"INSERT INTO agents(id,name,kind,created_at,updated_at) VALUES('attention-agent','Attention agent','legacy','now','now'); INSERT INTO classifications(id,name) VALUES('cls_import_secret','Import secret'); INSERT INTO compartments(id,key) VALUES(17,'cls_import_secret'); INSERT INTO compartment_members(compartment_id,classification_id) VALUES(17,'cls_import_secret'); INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('source','source-note','attention-agent','cls_import_secret'); INSERT INTO session_transcripts(agent_id,session_key,source_id,content,compartment_id,created_at,completed_at) VALUES('attention-agent','imported-session','source-note','Imported evidence',17,'now','now')",
 		);
@@ -372,7 +370,6 @@ describe("DB owner client", () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
 		const db = new Database(database.path);
-		upgradeDreamingPartitions(db);
 		db.exec(
 			"INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status) VALUES('prepare-pass','default','default','incremental-content','running')",
 		);
@@ -438,7 +435,6 @@ describe("DB owner client", () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
 		const db = new Database(database.path);
-		upgradeDreamingPartitions(db);
 		db.exec(
 			"INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status) VALUES('capability-pass','default','default','incremental-hygiene','running')",
 		);
@@ -549,7 +545,6 @@ describe("DB owner client", () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
 		const db = new Database(database.path);
-		upgradeDreamingPartitions(db);
 		db.exec("INSERT INTO classifications(id,name) VALUES('secret-read','Secret')");
 		db.exec("INSERT INTO compartments(id,key) VALUES(92,'secret-read')");
 		db.exec("INSERT INTO compartment_members(compartment_id,classification_id) VALUES(92,'secret-read')");
@@ -635,7 +630,6 @@ describe("DB owner client", () => {
 		const path = join(directory, "data", "signet.db");
 		const db = new Database(path);
 		runMigrations(db);
-		upgradeDreamingPartitions(db);
 		db.exec("INSERT OR IGNORE INTO agents(id,name) VALUES('ant','Ant')");
 		db.exec("INSERT INTO classifications(id,name) VALUES('private','Private')");
 		db.exec("INSERT INTO compartments(id,key) VALUES(9,'private')");

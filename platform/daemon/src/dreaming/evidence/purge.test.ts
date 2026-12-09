@@ -1,4 +1,3 @@
-import { up as up178 } from "../../../../core/src/migrations/178-write-inheritance";
 import { expect, test } from "bun:test";
 import {
 	classificationFixture,
@@ -8,7 +7,6 @@ import { writeCommunityProjectionInTx } from "../../db/owner/helpers";
 
 test("missing community evidence fails only its item and removes stale citations", () => {
 	const db = classificationFixture();
-	up178(db);
 	db.exec("INSERT INTO evidence_citations VALUES('entity','e','default','memory','missing')");
 	expect(
 		writeCommunityProjectionInTx(db, { id: "broken", agentId: "default", name: null, cohesion: 0, memberIds: ["e"] }),

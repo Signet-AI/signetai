@@ -305,9 +305,18 @@ implementation.
 Signet uses SQLite in WAL mode. Migrations are numbered sequentially under
 `platform/core/src/migrations/`, run in order, and recorded in
 `schema_migrations` with checksum and timing data in
-`schema_migrations_audit`. The latest migration is `196-invite-mail-token.ts`.
-It indexes supersede detach history by predecessor and by time so restore and cancel windows never scan all history. Migration 191 retains the durable finalized-history guard across resumed hook sessions. Migration 190 installs schema triggers that journal keyword-source writes from any connection, including offline CLI writers, and indexes the in-flight classification lookup. Migration 189 converts legacy keyword repair markers to admission-partition journals. Index repair runs in bounded owner batches after migration and after each daemon start.
-Migration 187 backfills cold-memory ownership and classification provenance and partitions transcript import identity by compartment.
+`schema_migrations_audit`. The latest migration is `176-organization.ts`.
+The unreleased organization migrations 176–196 were consolidated into 176.
+Development databases with the complete old history and its exact final core
+schema are adopted transactionally without replaying the migration. Runtime-owned
+search projections are preserved. Partial histories or schema mismatches are
+refused: restore a backup from migration 175 or recreate the disposable development
+database. Do not edit migration records by hand.
+Organization storage includes indexed supersede-detach history, a durable
+finalized-session guard, schema-level keyword-write journals, admission-partition
+repair markers, cold-memory provenance, and compartment-scoped transcript import
+identity. Index repair runs in bounded owner batches after migration and after
+each daemon start.
 
 New evidence inherits its agent, session, and source classifications before
 indexing. A principal must be able to read the destination compartment to write

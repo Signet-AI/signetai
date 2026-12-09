@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { repairFixture } from "./__tests__/legacy-child-scope-fixture";
 import { expect, test } from "bun:test";
-import { artifacts, up } from "./183-legacy-child-scope";
+import { artifacts, repairLegacyChildScope as up } from "./organization-child-scope";
 import { MIGRATIONS, runMigrations } from "./index";
 import type { MigrationDb } from "./contract";
 
@@ -68,8 +68,8 @@ test("legacy vectors retain all parent-owned recall candidates after upgrade", (
 				.get(),
 		).toEqual({ n: 6020 });
 		expect(db.query("SELECT agent_id FROM embeddings WHERE id='orphan'").get()).toEqual({ agent_id: null });
-		const migration = MIGRATIONS.find((entry) => entry.version === 183);
-		if (!migration) throw new Error("Migration 183 missing");
+		const migration = MIGRATIONS.find((entry) => entry.version === 176);
+		if (!migration) throw new Error("Organization migration missing");
 		migration.up(db);
 		expect(db.query("SELECT unresolved FROM legacy_child_scope_repairs WHERE table_name='embeddings'").get()).toEqual({
 			unresolved: 1,

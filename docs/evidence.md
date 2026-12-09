@@ -86,7 +86,7 @@ again; reviving an older successor would leave the newer one stranded with two
 heads in the chain. Record ids are random like other history ids: a
 per-predecessor sequence collided after a purge and told one successor's readers
 how many other successors had been detached. "Newest" is insertion order
-(`rowid`), which no read route returns; migration 192 indexes the predecessor
+(`rowid`), which no read route returns; migration 176 indexes the predecessor
 and the time window. In-flight classification labels also detach links. Every
 transition that stops a job's labels from applying without publishing them
 (cancel, reversal admission, failed admission) re-evaluates the detach records

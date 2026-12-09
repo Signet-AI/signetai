@@ -56,5 +56,11 @@
 	"platform/daemon/src/transcripts/capture/owner.ts",
 	"platform/daemon/src/dreaming/evidence/leases.ts",
 	"platform/daemon/src/dreaming/passes/history.ts",
-	"platform/daemon/src/ontology/proposals/proposals.ts"
+	"platform/daemon/src/ontology/proposals/proposals.ts",
+	"platform/core/src/organization-guards.ts",
+	"platform/core/src/migrations/organization-backfill.ts",
+	"platform/core/src/migrations/organization-child-scope.ts",
+	"platform/core/src/migrations/organization-identity.ts",
+	"platform/core/src/migrations/organization-compatibility.ts",
+	"platform/core/src/migrations/organization-schema.ts"
 ]

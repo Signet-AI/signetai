@@ -20,7 +20,6 @@ import { currentClassificationFixture as classificationFixture } from "./test-su
 import { expect, test, describe, beforeAll, afterAll } from "bun:test";
 import { purgeMemoryInTx } from "../../sources/lifecycle/purge-tx";
 import { executeClassification } from "./owner";
-import { up as dreamingPartitionMigration } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import type { ClassificationActor } from "./classifications";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
 
@@ -49,7 +48,6 @@ test("classification and rebuild never relabel structural person identities", ()
 	const db = classificationFixture();
 	try {
 		db.exec("UPDATE agents SET kind='organization' WHERE id='default'; UPDATE organization SET agent_model='single'");
-		dreamingPartitionMigration(db);
 		const before = db.prepare("SELECT * FROM entities WHERE person_user_id IS NOT NULL ORDER BY id").all();
 		expect(before).toHaveLength(3);
 		const created = executeClassification(db, {
@@ -85,7 +83,6 @@ const target = { kind: "memory", id: "m", agentId: "default" } as const;
 test("rebuild preserves the pass label when an entity cites only public evidence", () => {
 	const db = classificationFixture();
 	try {
-		dreamingPartitionMigration(db);
 		db.exec(`INSERT INTO classifications(id,name) VALUES('cls_secret','Secret');
 			INSERT INTO compartments(id,key) VALUES(4,'cls_secret');
 			INSERT INTO compartment_members VALUES(4,'cls_secret');
@@ -102,7 +99,6 @@ test("rebuild preserves the pass label when an entity cites only public evidence
 
 test("owners apply, only compliance removes, hidden definitions are absent and fanout is atomic", () => {
 	const db = classificationFixture();
-	dreamingPartitionMigration(db);
 	const attentionId = enqueueDreamingAttentionInTx(db, {
 		agentId: "default",
 		kind: "evidence_requeue",

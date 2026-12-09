@@ -1,4 +1,3 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,7 +31,6 @@ describe("persisted ontology contradictions", () => {
 		process.env.SIGNET_PATH = dir;
 		closeDbAccessor();
 		initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
-		getDbAccessor().withWriteTx((db) => upgradeDreamingPartitions(db));
 	});
 
 	afterEach(async () => {

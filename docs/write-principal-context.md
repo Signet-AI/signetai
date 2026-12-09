@@ -10,6 +10,6 @@ transitions drop that context. A legacy organization principal with no user is
 not an internal producer and cannot write to classified destinations.
 
 Evidence deletion triggers need recursive execution on every writable connection,
-not only the connection that ran migration 178. Otherwise a purged memory's
+not only the connection that ran migration 176. Otherwise a purged memory's
 copies can leave further copies and citations behind after reopening the database.
 `configureEvidencePurgeConnection` owns that connection policy.

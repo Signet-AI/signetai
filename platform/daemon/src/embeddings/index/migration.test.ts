@@ -1,4 +1,4 @@
-import { up as classificationSchema } from "../../../../core/src/migrations/177-classifications";
+import { classificationSchema } from "../../../../core/src/migrations/__tests__/classification-fixture";
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
 import { findSqliteVecExtension, localAllReadScope } from "@signet/core";

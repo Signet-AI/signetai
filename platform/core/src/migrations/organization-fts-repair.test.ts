@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { up as admission } from "./188-fts-admission-shards";
-import { up } from "./189-fts-partition-repair";
+import { ftsFixture as admission } from "./__tests__/fts-fixture";
+import { ftsPartitionFixture as up } from "./__tests__/fts-fixture";
 import {
 	hasPendingFtsAdmissionRepair,
 	repairFtsAdmissionStepInTx,

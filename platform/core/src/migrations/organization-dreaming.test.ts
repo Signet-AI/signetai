@@ -1,3 +1,8 @@
+import {
+	backfillDreamingAliases,
+	backfillDreamingChildren,
+	migrateMemoryHeadCitationKeys,
+} from "./organization-backfill";
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
 import { MIGRATIONS, runMigrations } from "./index";
@@ -9,7 +14,7 @@ function upgraded(): Database {
 }
 
 describe("Dreaming lease migration", () => {
-	for (const version of [177, 178, 179]) {
+	for (const version of [176]) {
 		it(`repairing migration ${version} preserves the fresh schema and alias purge`, () => {
 			const db = upgraded();
 			const schema = () =>
@@ -35,7 +40,7 @@ describe("Dreaming lease migration", () => {
 	it("backfills legacy alias labels and only same-agent creating evidence", () => {
 		const db = new Database(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version < 179)) migration.up(db);
+			for (const migration of MIGRATIONS.filter((migration) => migration.version <= 176)) migration.up(db);
 			db.exec(`INSERT INTO classifications(id,name) VALUES('cls_alias','Alias');
 				INSERT INTO compartments(id,key) VALUES(17,'cls_alias');
 				INSERT INTO compartment_members VALUES(17,'cls_alias');
@@ -46,10 +51,10 @@ describe("Dreaming lease migration", () => {
 				VALUES('creator','default','create_entity_alias','{}','[{"source_ref":"memory:own-source","quote":"Private alias"},{"source_ref":"memory:foreign-source","quote":"Foreign alias"}]','applied','{"aliasId":"private-alias"}','dreaming','now','now',17);
 				INSERT INTO entity_aliases(id,entity_id,alias,canonical_alias,agent_id,created_at,updated_at)
 				VALUES('private-alias','parent','Compensation Review','compensation review','default','now','now');`);
-			const migration = MIGRATIONS.find((migration) => migration.version === 179);
+			const migration = MIGRATIONS.find((migration) => migration.version === 176);
 			if (!migration) throw new Error("migration missing");
-			migration.up(db);
-			migration.up(db);
+			backfillDreamingAliases(db);
+			backfillDreamingAliases(db);
 			expect(db.query("SELECT compartment_id FROM entity_aliases WHERE id='private-alias'").get()).toEqual({
 				compartment_id: 17,
 			});
@@ -81,7 +86,7 @@ describe("Dreaming lease migration", () => {
 	it("backfills every pass-writable child from its owned parents without losing rows", () => {
 		const db = new Database(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version < 179)) migration.up(db);
+			for (const migration of MIGRATIONS.filter((migration) => migration.version <= 176)) migration.up(db);
 			db.exec(`INSERT INTO classifications(id,name) VALUES('cls_child','Child');
 				INSERT INTO compartments(id,key) VALUES(19,'cls_child'); INSERT INTO compartment_members VALUES(19,'cls_child');
 				INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,compartment_id,created_at,updated_at)
@@ -91,10 +96,10 @@ describe("Dreaming lease migration", () => {
 				INSERT INTO derived_memory_sources(derived_memory_id,agent_id,source_kind,source_id,created_at) VALUES('child-memory','default','memory','child-memory','now');
 				INSERT INTO memory_history(id,memory_id,event,old_content,new_content,changed_by,reason,created_at) VALUES('child-history','child-memory','created',NULL,'Private claim','dreaming','Fixture','now');
 				INSERT INTO relations(id,source_entity_id,target_entity_id,relation_type,created_at) VALUES('child-relation','child-parent','other-parent','related_to','now');`);
-			const migration = MIGRATIONS.find((migration) => migration.version === 179);
+			const migration = MIGRATIONS.find((migration) => migration.version === 176);
 			if (!migration) throw new Error("migration missing");
-			migration.up(db);
-			migration.up(db);
+			backfillDreamingChildren(db);
+			backfillDreamingChildren(db);
 			for (const table of ["memory_entity_mentions", "derived_memory_sources", "memory_history", "relations"] as const)
 				expect(db.query(`SELECT agent_id,compartment_id,dreaming_pass_id FROM ${table}`).all()).toEqual([
 					{ agent_id: "default", compartment_id: 19, dreaming_pass_id: null },
@@ -105,10 +110,10 @@ describe("Dreaming lease migration", () => {
 		}
 	});
 
-	it("preserves community evidence citations introduced by migration 178", () => {
+	it("preserves community evidence citations introduced by organization storage", () => {
 		const db = new Database(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version < 179)) migration.up(db);
+			for (const migration of MIGRATIONS.filter((migration) => migration.version <= 176)) migration.up(db);
 			db.exec(
 				"INSERT INTO entity_communities(id,agent_id,name) VALUES('community-before','default','Community before upgrade')",
 			);
@@ -118,7 +123,7 @@ describe("Dreaming lease migration", () => {
 			db.exec(
 				"INSERT INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES('community','community-before','default','memory','source-before')",
 			);
-			const migration = MIGRATIONS.find((migration) => migration.version === 179);
+			const migration = MIGRATIONS.find((migration) => migration.version === 176);
 			if (!migration) throw new Error("migration missing");
 			migration.up(db);
 			migration.up(db);
@@ -153,8 +158,8 @@ describe("Dreaming lease migration", () => {
 				{ pass_id: "before", valid: 1 },
 			]);
 			db.exec("INSERT INTO dreaming_passes(id,agent_id,mode,status) VALUES('after','alice','incremental','running')");
-			const migration = MIGRATIONS.find((item) => item.version === 179);
-			if (!migration) throw new Error("migration 179 missing");
+			const migration = MIGRATIONS.find((item) => item.version === 176);
+			if (!migration) throw new Error("organization migration missing");
 			migration.up(db);
 			expect(
 				db.query("SELECT pass_id,agent_id,epoch FROM dreaming_pass_classification_epochs ORDER BY pass_id").all(),
@@ -194,7 +199,7 @@ describe("Dreaming lease migration", () => {
 	it("O4 preserves every legacy history level and its compartment with stable indexes", () => {
 		const db = new Database(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version < 179)) migration.up(db);
+			for (const migration of MIGRATIONS.filter((migration) => migration.version <= 176)) migration.up(db);
 			db.exec(`INSERT INTO dreaming_passes (id,agent_id,scope_key,mode,status,compartment_id)
 			VALUES ('public','alice','alice','incremental','completed',NULL),('secret','alice','alice','incremental','completed',1),('other','bob','bob','incremental','completed',NULL)`);
 			db.exec(`INSERT INTO dreaming_history_nodes (agent_id,scope_key,level,idx,pass_id,text,compartment_id)
@@ -206,7 +211,7 @@ describe("Dreaming lease migration", () => {
 					"SELECT agent_id,scope_key,level,idx,pass_id,text,tokens_input,tokens_output,tokens_cache_read,created_at,compartment_id FROM dreaming_history_nodes ORDER BY agent_id,scope_key,level,idx",
 				)
 				.all();
-			const migration = MIGRATIONS.find((migration) => migration.version === 179);
+			const migration = MIGRATIONS.find((migration) => migration.version === 176);
 			if (!migration) throw new Error("migration missing");
 			migration.up(db);
 			migration.up(db);
@@ -222,19 +227,19 @@ describe("Dreaming lease migration", () => {
 	it("preserves legacy head provenance under stable entry and revision identities", () => {
 		const db = new Database(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version < 179)) migration.up(db);
-			db.exec(`INSERT INTO memory_head_entries(entry_id,agent_id,canonical_text,entry_hash,status,first_revision,last_revision,created_at,updated_at)
-				VALUES('meeting','default','Legacy meeting','hash','active',1,1,'then','now');
+			for (const migration of MIGRATIONS.filter((migration) => migration.version <= 176)) migration.up(db);
+			db.exec(`INSERT INTO memory_head_entries(id,entry_id,agent_id,canonical_text,entry_hash,status,first_revision,last_revision,created_at,updated_at)
+				VALUES('legacy-entry','meeting','default','Legacy meeting','hash','active',1,1,'then','now');
 				INSERT INTO memory_head_revisions(id,agent_id,revision,content,content_hash,rendered_token_count,pass_id,base_revision,base_hash,created_at)
 				VALUES('legacy-revision','default',1,'Legacy meeting','hash',1,'legacy-pass',0,'','then');
-				INSERT INTO memory_head_revision_entries(agent_id,revision,entry_id,ordinal,operation,provenance_json)
-				VALUES('default',1,'meeting',0,'add','[]');
+				INSERT INTO memory_head_revision_entries(agent_id,revision,entry_id,ordinal,operation,provenance_json,pass_id,revision_id)
+				VALUES('default',1,'meeting',0,'add','[]','legacy-pass','legacy-revision');
 				INSERT INTO evidence_citations VALUES('head_entry','meeting','default','memory','source'),
 				('head_revision','[1,"meeting"]','default','memory','source'),('head_revision','[1,"meeting"]','default','attribute','meeting');`);
-			const migration = MIGRATIONS.find((migration) => migration.version === 179);
+			const migration = MIGRATIONS.find((migration) => migration.version === 176);
 			if (!migration) throw new Error("migration missing");
-			migration.up(db);
-			migration.up(db);
+			migrateMemoryHeadCitationKeys(db);
+			migrateMemoryHeadCitationKeys(db);
 			expect(
 				db
 					.query("SELECT canonical_text,first_revision,last_revision,created_at,updated_at FROM memory_head_entries")
@@ -273,12 +278,12 @@ describe("Dreaming lease migration", () => {
 	it("marks only the latest legacy head revision current", () => {
 		const db = new Database(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version < 179)) migration.up(db);
+			for (const migration of MIGRATIONS.filter((migration) => migration.version < 176)) migration.up(db);
 			for (const revision of [1, 2, 3])
 				db.prepare(`INSERT INTO memory_head_revisions
 				(id,agent_id,revision,content,content_hash,rendered_token_count,pass_id,base_revision,base_hash,created_at)
 				VALUES (?,'default',?,'legacy','hash',1,'legacy',0,'','now')`).run(`legacy-${revision}`, revision);
-			const migration = MIGRATIONS.find((migration) => migration.version === 179);
+			const migration = MIGRATIONS.find((migration) => migration.version === 176);
 			if (!migration) throw new Error("migration missing");
 			migration.up(db);
 			migration.up(db);

@@ -34,7 +34,7 @@ test("tracked test descriptions do not contain lane labels", () => {
 });
 test("purge composite keys are built without string replacement", () => {
 	const replacements: string[] = [];
-	visit(source("platform/core/src/migrations/177-classifications.ts"), (node) => {
+	visit(source("platform/core/src/organization-guards.ts"), (node) => {
 		if (!ts.isFunctionDeclaration(node) || node.name?.text !== "installEvidencePurgeLifecycle") return;
 		visit(node, (child) => {
 			if (

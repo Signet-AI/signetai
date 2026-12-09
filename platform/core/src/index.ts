@@ -403,7 +403,7 @@ export {
 	usesAdmissionShards,
 } from "./read-scope";
 export type { ReadScope, AgentReach } from "./read-scope";
-export { SUPERSEDE_DETACHED_PREDECESSOR_SQL } from "./migrations/192-supersede-audience-records";
+export { SUPERSEDE_DETACHED_PREDECESSOR_SQL } from "./organization-guards";
 export {
 	PROMPT_CONTEXT_CLOSE,
 	PROMPT_CONTEXT_OPEN,
@@ -547,7 +547,7 @@ export type {
 	ExportImportResult,
 } from "./export";
 export { runMigrations, hasPendingMigrations, MIGRATIONS, LATEST_SCHEMA_VERSION } from "./migrations/index";
-export { EVERYONE_GROUP_ID } from "./migrations/194-everyone-team";
+export { EVERYONE_GROUP_ID } from "./organization-guards";
 export type { MigrationDb, Migration, MigrationProgress } from "./migrations/index";
 export {
 	IDENTITY_FILES,
@@ -819,8 +819,8 @@ export {
 	recordClassifiedDestination,
 	type WritePrincipal,
 } from "./write-principal";
-import { COMPARTMENT_TABLES as HISTORICAL_COMPARTMENT_TABLES } from "./migrations/177-classifications";
-export { backfillEvidenceCitations, configureEvidencePurgeConnection } from "./migrations/177-classifications";
+import { COMPARTMENT_TABLES as HISTORICAL_COMPARTMENT_TABLES } from "./organization-guards";
+export { backfillEvidenceCitations, configureEvidencePurgeConnection } from "./organization-guards";
 export const COMPARTMENT_TABLES = [
 	...HISTORICAL_COMPARTMENT_TABLES,
 	"import_content_registry",

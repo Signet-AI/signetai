@@ -1,16 +1,16 @@
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
 import { MIGRATIONS, runMigrations } from "./index";
-import { up } from "./180-hook-transcript-uploads";
+import { up } from "./176-organization";
 
 test("hook upload migration is self-contained, repeatable and preserves scoped chunks", () => {
-	const migration = MIGRATIONS.find((entry) => entry.version === 180);
+	const migration = MIGRATIONS.find((entry) => entry.version === 176);
 	expect(migration).toBeDefined();
 	if (!migration) throw new Error("Hook upload migration is not registered");
 	const db = new Database(":memory:");
 	try {
 		db.exec("PRAGMA foreign_keys = ON; CREATE TABLE preserved (value TEXT); INSERT INTO preserved VALUES ('evidence')");
-		migration.up(db);
+		runMigrations(db);
 		db.exec("UPDATE source_import_capacity SET reserved_bytes = 99 WHERE id = 1");
 		const insert = db.prepare(
 			"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256) VALUES (?,?,?,'api_key',?,'codex','session',?)",
@@ -22,7 +22,7 @@ test("hook upload migration is self-contained, repeatable and preserves scoped c
 		db.prepare(
 			"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES ('agent-a','first',0,0,?,?)",
 		).run(sha256, new Uint8Array([1, 2, 3]));
-		migration.up(db);
+		runMigrations(db);
 		expect(db.prepare("SELECT reserved_bytes FROM source_import_capacity WHERE id = 1").get()).toEqual({
 			reserved_bytes: 99,
 		});
@@ -48,16 +48,18 @@ test("hook upload migration is self-contained, repeatable and preserves scoped c
 test("hook uploads upgrade a legacy workspace without changing its evidence", () => {
 	const db = new Database(":memory:");
 	try {
-		for (const migration of MIGRATIONS.filter((entry) => entry.version <= 179)) migration.up(db);
+		for (const migration of MIGRATIONS.filter((entry) => entry.version <= 175)) migration.up(db);
 		db.exec(
 			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,created_at) VALUES('legacy','session','legacy evidence','codex','2026')",
 		);
-		const before = db.prepare("SELECT * FROM session_transcripts").all();
-		const migration = MIGRATIONS.find((entry) => entry.version === 180);
-		if (!migration) throw new Error("Migration 180 missing");
-		migration.up(db);
-		migration.up(db);
-		expect(db.prepare("SELECT * FROM session_transcripts").all()).toEqual(before);
+		const before = db.prepare("SELECT agent_id,session_key,content,harness,created_at FROM session_transcripts").all();
+		const migration = MIGRATIONS.find((entry) => entry.version === 176);
+		if (!migration) throw new Error("Organization migration missing");
+		runMigrations(db);
+		runMigrations(db);
+		expect(db.prepare("SELECT agent_id,session_key,content,harness,created_at FROM session_transcripts").all()).toEqual(
+			before,
+		);
 		expect(db.prepare("SELECT COUNT(*) AS n FROM hook_transcript_uploads").get()).toEqual({ n: 0 });
 	} finally {
 		db.close();
@@ -102,5 +104,50 @@ test("A21 snapshot schema is identical on a fresh install, a v175 upgrade, and r
 	} finally {
 		fresh.close();
 		upgrade.close();
+	}
+});
+test("finalized hook history survives reopen and repeated organization migration", () => {
+	const db = new Database(":memory:");
+	try {
+		runMigrations(db);
+		db.prepare(
+			"INSERT INTO hook_transcript_uploads(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256) VALUES('upload','a','u','api_key','key','test','session',?)",
+		).run("a".repeat(64));
+		db.prepare(
+			"INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,closed) VALUES('a','session','u','test','upload',1,?,1)",
+		).run("a".repeat(64));
+		db.exec("UPDATE hook_transcript_heads SET closed=0,ever_finalized=0");
+		up(db);
+		up(db);
+		expect(db.query("SELECT closed,ever_finalized FROM hook_transcript_heads").get()).toEqual({
+			closed: 0,
+			ever_finalized: 1,
+		});
+	} finally {
+		db.close();
+	}
+});
+test("phantom finalization repair preserves WITHOUT ROWID capture heads", () => {
+	const db = new Database(":memory:");
+	try {
+		runMigrations(db);
+		db.prepare(
+			"INSERT INTO hook_transcript_uploads(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256) VALUES('upload','a','u','api_key','key','test','session',?)",
+		).run("a".repeat(64));
+		db.prepare(
+			"INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,closed) VALUES('a','session','u','test','upload',1,?,1)",
+		).run("a".repeat(64));
+		db.exec(
+			"DROP TRIGGER hook_head_finalized_insert;DROP TRIGGER hook_head_finalized_update;ALTER TABLE hook_transcript_heads DROP COLUMN ever_finalized;DELETE FROM schema_migrations WHERE version=176",
+		);
+		runMigrations(db);
+		expect(db.query("SELECT agent_id,session_key,closed,ever_finalized FROM hook_transcript_heads").get()).toEqual({
+			agent_id: "a",
+			session_key: "session",
+			closed: 1,
+			ever_finalized: 1,
+		});
+	} finally {
+		db.close();
 	}
 });

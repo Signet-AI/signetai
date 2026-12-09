@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { detectSchemaType, initializeDatabaseSchema } from "./migration";
 import { MIGRATIONS } from "./migrations/index";
 
-it("initializes with foreign keys enabled without enclosing migration 179 in a transaction", () => {
+it("initializes with foreign keys enabled without enclosing migration 176 in a transaction", () => {
 	const db = new Database(":memory:");
 	try {
 		db.exec("PRAGMA foreign_keys=ON");
