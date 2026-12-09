@@ -56,8 +56,8 @@ impl FromNapiValue for Input {
                 let value = unsafe { f64::from_napi_value(env, raw)? };
                 if value.is_finite()
                     && value.fract() == 0.0
-                    && value >= i64::MIN as f64
-                    && value < -(i64::MIN as f64)
+                    && value.abs() < 2_f64.powi(51)
+                    && !(value == 0.0 && value.is_sign_negative())
                 {
                     Value::Integer(value as i64)
                 } else {
