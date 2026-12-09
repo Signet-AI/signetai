@@ -15,7 +15,6 @@ async function promotion(virtual: boolean, fault = false): Promise<void> {
 		db = currentClassificationFixture();
 	const extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
-	db.loadExtension(extension);
 	db.exec("INSERT INTO classifications(id,name) VALUES('cls_hr','HR')");
 	const c = compartmentFor(db, ["cls_hr"]);
 	db.prepare("UPDATE memories SET compartment_id=? WHERE id='m'").run(c);

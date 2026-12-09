@@ -15,7 +15,6 @@ function vectorFixture() {
 	const db = classificationFixture(),
 		extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
-	db.loadExtension(extension);
 	db.exec(
 		"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 	);

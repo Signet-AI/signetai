@@ -1,4 +1,5 @@
-import { configureEvidencePurgeConnection } from "@signet/core";
+import { configureEvidencePurgeConnection } from "@signet/core-binding";
+
 import { createRequire } from "node:module";
 
 const isBun = typeof (globalThis as Record<string, unknown>).Bun !== "undefined";

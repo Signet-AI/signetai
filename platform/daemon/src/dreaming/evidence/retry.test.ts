@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import { runMigrations } from "../../../../core/src/migrations";
 import {
@@ -10,7 +10,12 @@ import {
 
 let db: Database;
 beforeEach(() => {
-	db = new Database(":memory:");
+	db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	runMigrations(db);
 	db.exec(
 		"INSERT INTO classifications(id,name) VALUES('secret','Secret'); INSERT INTO compartments(id,key) VALUES(1,'secret'); INSERT INTO compartment_members VALUES(1,'secret')",

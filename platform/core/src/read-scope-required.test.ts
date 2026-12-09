@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { openConnection } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
 import { isReadScope, localAllReadScope, readScopeSql, requireReadScope } from "./read-scope";
 
@@ -45,7 +45,12 @@ describe("read scope constructors", () => {
 	});
 
 	it("shared reach does not share another agent's legacy NULL visibility", () => {
-		const db = new Database(":memory:");
+		const db = openConnection(":memory:", {
+			networkFilesystem: false,
+			repair: true,
+			lock: "external",
+			now: new Date().toISOString(),
+		});
 		try {
 			db.exec(`CREATE TABLE memories(id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, visibility TEXT DEFAULT 'global');
 				INSERT INTO memories VALUES ('own-null','a',NULL),('foreign-null','b',NULL),

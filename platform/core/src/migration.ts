@@ -1,4 +1,5 @@
-import { createMemoriesFts } from "./fts-schema";
+import { createMemoriesFts } from "@signet/core-binding";
+
 import { runMigrations, type MigrationDb } from "./migrations/index";
 
 export type SchemaType = "python" | "cli-v1" | "core" | "unknown";

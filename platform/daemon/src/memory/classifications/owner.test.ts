@@ -1,5 +1,5 @@
 import { classificationLabelsForJobsSql } from "../../../../core/src/read-scope";
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +24,7 @@ import { up as dreamingPartitionMigration } from "../../../../core/src/migration
 import type { ClassificationActor } from "./classifications";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
 
-const CLASSIFICATION_CRASH_CHILD = `import{Database}from'bun:sqlite';const e=process.env;const{bindVectorAdmissionWriters}=await import(e.CRASH_CORE);const{executeClassification}=await import(e.CRASH_OWNER);const statement=e.CRASH_STATEMENT;const raw=new Database(e.CRASH_DB);raw.loadExtension(e.CRASH_EXTENSION);raw.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(raw);const db={exec:s=>raw.exec(s),prepare:s=>{const q=raw.prepare(s);return{run:(...a)=>{if(statement&&s.startsWith(statement))process.kill(process.pid,'SIGKILL');return q.run(...a)},get:(...a)=>q.get(...a),all:(...a)=>q.all(...a)}}};executeClassification(db,{op:'execute',jobId:e.CRASH_JOB});if(statement)throw Error('crash_boundary_not_reached');process.kill(process.pid,'SIGKILL');`;
+const CLASSIFICATION_CRASH_CHILD = `import{openConnection}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};const e=process.env;const{bindVectorAdmissionWriters}=await import(e.CRASH_CORE);const{executeClassification}=await import(e.CRASH_OWNER);const statement=e.CRASH_STATEMENT;const raw=openConnection(e.CRASH_DB,{networkFilesystem:false,repair:true,lock:"external",now:new Date().toISOString()});raw.prepare("SELECT vec_version()").get();raw.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(raw);const db={core:(...a)=>raw.core(...a),exec:s=>raw.exec(s),prepare:s=>{const q=raw.prepare(s);return{run:(...a)=>{if(statement&&s.startsWith(statement))process.kill(process.pid,'SIGKILL');return q.run(...a)},get:(...a)=>q.get(...a),all:(...a)=>q.all(...a)}}};executeClassification(db,{op:'execute',jobId:e.CRASH_JOB});if(statement)throw Error('crash_boundary_not_reached');process.kill(process.pid,'SIGKILL');`;
 
 const compliance: ClassificationActor = {
 	userId: "carol",
@@ -494,7 +494,7 @@ test("hidden-agent vectors cannot delay another agent's classification publicati
 		try {
 			const extension = findSqliteVecExtension();
 			if (!extension) throw new Error("sqlite-vec required");
-			db.loadExtension(extension);
+			db.prepare("SELECT vec_version()").get();
 			db.exec(
 				"CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);INSERT INTO agents(id,name,kind,owner_user_id,created_at,updated_at) VALUES('hidden','Hidden','personal','bob','now','now')",
 			);
@@ -550,7 +550,7 @@ test("a hidden agent's keyword backlog cannot delay another agent's classificati
 		try {
 			const extension = findSqliteVecExtension();
 			if (!extension) throw new Error("sqlite-vec required");
-			raw.loadExtension(extension);
+			raw.prepare("SELECT vec_version()").get();
 			raw.exec(
 				"CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 			);
@@ -619,7 +619,12 @@ describe("classification cancellation durability", () => {
 		const { directory, path } = prepared;
 		const extension = findSqliteVecExtension();
 		if (!extension) throw Error("sqlite_vec_required");
-		const initial = new Database(path);
+		const initial = openConnection(path, {
+			networkFilesystem: false,
+			repair: true,
+			lock: "external",
+			now: new Date().toISOString(),
+		});
 		let initialClosed = false;
 		initial.exec("PRAGMA synchronous=FULL");
 		const scope = {
@@ -639,8 +644,21 @@ describe("classification cancellation durability", () => {
 				)
 				.all();
 		const open = (readonly = false) => {
-			const db = readonly ? new Database(path, { readonly: true }) : new Database(path);
-			db.loadExtension(extension);
+			const db = readonly
+				? openConnection(path, {
+						networkFilesystem: false,
+						repair: true,
+						lock: "external",
+						now: new Date().toISOString(),
+						...{ readonly: true },
+					})
+				: openConnection(path, {
+						networkFilesystem: false,
+						repair: true,
+						lock: "external",
+						now: new Date().toISOString(),
+					});
+			db.prepare("SELECT vec_version()").get();
 			return db;
 		};
 		const crash = async (jobId: string, statement = "") => {
@@ -674,7 +692,7 @@ describe("classification cancellation durability", () => {
 			throw Error("job_did_not_settle");
 		};
 		try {
-			initial.loadExtension(extension);
+			initial.prepare("SELECT vec_version()").get();
 			initial.exec(
 				"UPDATE agents SET kind='organization' WHERE id='default';DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 			);
@@ -816,7 +834,7 @@ test("classification owner prepares vector membership before publishing its read
 	try {
 		const extension = findSqliteVecExtension();
 		if (!extension) throw new Error("sqlite-vec required");
-		db.loadExtension(extension);
+		db.prepare("SELECT vec_version()").get();
 		db.exec(
 			"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 		);
@@ -874,7 +892,7 @@ test("a second vector-staged classification waits for the projection instead of 
 	try {
 		const extension = findSqliteVecExtension();
 		if (!extension) throw new Error("sqlite-vec required");
-		db.loadExtension(extension);
+		db.prepare("SELECT vec_version()").get();
 		db.exec(
 			"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 		);
@@ -932,7 +950,7 @@ function vectorStagedFixture() {
 	const db = classificationFixture();
 	const extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
-	db.loadExtension(extension);
+	db.prepare("SELECT vec_version()").get();
 	db.exec(
 		"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 	);

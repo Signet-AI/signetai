@@ -1,4 +1,16 @@
 import {
+	configureEvidencePurgeConnection,
+	createMemoriesFts,
+	memoriesFtsIntegrityIsComplete,
+	memoriesFtsNeedsTokenizerRepair,
+	readMemoriesFtsIntegrity,
+	readMemoriesFtsSql,
+	recreateMemoriesFts,
+	recreateMemoriesFtsSchema,
+	refreshMemoriesFtsState,
+	syncEmbeddingCompartment,
+} from "@signet/core-binding";
+import {
 	copyFileSync,
 	existsSync,
 	lstatSync,
@@ -24,22 +36,12 @@ import { basename, dirname, join } from "node:path";
 import {
 	activeVectorProjectionTable,
 	withFtsAdmissionWrites,
-	configureEvidencePurgeConnection,
-	createMemoriesFts,
 	findSqliteVecExtension,
 	hasPendingMigrations,
 	LATEST_SCHEMA_VERSION,
 	MIGRATIONS,
-	memoriesFtsIntegrityIsComplete,
-	memoriesFtsNeedsTokenizerRepair,
-	readMemoriesFtsIntegrity,
-	readMemoriesFtsSql,
-	recreateMemoriesFts,
-	recreateMemoriesFtsSchema,
-	refreshMemoriesFtsState,
 	resolveSqliteJournalConfig,
 	resolveWorkspacePath,
-	syncEmbeddingCompartment,
 	missingCompartmentVectorSql,
 	runMigrations,
 } from "@signet/core";
@@ -1728,7 +1730,7 @@ function finishDbAccessorInit(
 	deadlineAt?: number,
 	skipMigrations = false,
 ): DbAccessorInitializationResult {
-	configureEvidencePurgeConnection(toMigrationDb(writeConn));
+	configureEvidencePurgeConnection(writeConn);
 	const auditHighWaterMark = migrationAuditHighWaterMark(writeConn);
 	if (!skipMigrations) {
 		assertMigrationStartupBudget(deadlineAt, "migrations");

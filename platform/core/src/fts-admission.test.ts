@@ -1,4 +1,4 @@
-import { Database, type SQLQueryBindings } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +25,12 @@ import type { ReadScope } from "./read-scope";
 import { keywordSearch } from "./search";
 
 function fixture(path = ":memory:", drain = true) {
-	const raw = new Database(path);
+	const raw = openConnection(path, {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	raw.exec(
 		"CREATE TABLE memories(id TEXT PRIMARY KEY,content TEXT,agent_id TEXT,visibility TEXT,project TEXT,compartment_id INTEGER,source_id TEXT);CREATE VIRTUAL TABLE memories_fts USING fts5(content,content='memories',content_rowid='rowid',tokenize='porter unicode61');CREATE TABLE agents(id TEXT PRIMARY KEY,archived_at TEXT,policy_group TEXT);INSERT INTO agents(id) VALUES('alice'),('bob');CREATE TABLE org_jobs(id TEXT PRIMARY KEY,kind TEXT,status TEXT,params_json TEXT);CREATE TABLE classification_assignments(target_kind TEXT,target_id TEXT,agent_id TEXT,classification_id TEXT);CREATE TABLE classification_audience(classification_id TEXT,principal_kind TEXT,principal_id TEXT);CREATE TABLE group_members(group_id TEXT,user_id TEXT)",
 	);
@@ -186,8 +191,11 @@ test("another agent's writes during a prepared fence retain unique keyword resul
 test("startup duplicate scanning does not schedule work while a fence owns the base", () => {
 	const { raw } = fixture();
 	raw.exec("DELETE FROM fts_shard_repairs WHERE base='memories_fts:duplicate_scan'");
-	const restarted = Database.deserialize(raw.serialize());
+	const directory = mkdtempSync(join(tmpdir(), "native-fts-restart-"));
+	const path = join(directory, "restart.db");
+	raw.prepare("VACUUM INTO ?").run(path);
 	raw.close();
+	const restarted = openConnection(path, { networkFilesystem: false, repair: true, now: new Date().toISOString() });
 	try {
 		const db = withFtsAdmissionWrites(restarted);
 		prepareAgentFence(db, "bob-job", "bob");
@@ -198,6 +206,7 @@ test("startup duplicate scanning does not schedule work while a fence owns the b
 		expect(hasPendingFtsAdmissionRepair(db, "memories_fts")).toBe(false);
 	} finally {
 		restarted.close();
+		rmSync(directory, { recursive: true, force: true });
 	}
 });
 
@@ -223,7 +232,12 @@ test("opening a writer repairs duplicate live partitions persisted by an earlier
 		);
 		expect(keywordSearch(raw, "alpha", 20, scope)).toHaveLength(2);
 		raw.close();
-		const reopened = new Database(path);
+		const reopened = openConnection(path, {
+			networkFilesystem: false,
+			repair: true,
+			lock: "external",
+			now: new Date().toISOString(),
+		});
 		try {
 			const owner = withFtsAdmissionWrites(reopened);
 			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
@@ -509,7 +523,12 @@ test("deferred identity FTS survives rollback and restart", () => {
 		const progress = raw.query("SELECT * FROM fts_shard_repairs WHERE base='entities_fts'").get();
 		raw.close();
 		initialOpen = false;
-		reopened = new Database(path);
+		reopened = openConnection(path, {
+			networkFilesystem: false,
+			repair: true,
+			lock: "external",
+			now: new Date().toISOString(),
+		});
 		const resumed = withFtsAdmissionWrites(reopened);
 		expect(reopened.query("SELECT * FROM fts_shard_repairs WHERE base='entities_fts'").get()).toEqual(progress);
 		resumed.prepare("UPDATE entities SET name='beta revised',canonical_name='beta revised' WHERE id='claim1'").run();
@@ -767,7 +786,12 @@ test("a keyword fence leaves another agent's deferred backlog to the repair work
 test("rows written on an unwrapped connection stay pending for their partition until repair", () => {
 	const dir = mkdtempSync(join(tmpdir(), "fts-offline-"));
 	const { raw, db } = fixture(join(dir, "index.db"));
-	const offline = new Database(join(dir, "index.db"));
+	const offline = openConnection(join(dir, "index.db"), {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	try {
 		db.prepare(
 			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('B1','alpha bob','bob','private'),('V1','beta alice','alice','global')",
@@ -807,8 +831,18 @@ test("a writer compiles keyword triggers after another connection adds a column"
 		"CREATE TABLE transcript_owners(session_key TEXT PRIMARY KEY);CREATE TABLE entity_deletions(n INTEGER);INSERT INTO entity_deletions VALUES(0);CREATE TRIGGER entities_deletion_count AFTER DELETE ON entities BEGIN UPDATE entity_deletions SET n=n+1; END;CREATE VIRTUAL TABLE deleted_entity_names USING fts5(name);CREATE TRIGGER entities_keyword_delete AFTER DELETE ON entities BEGIN INSERT INTO deleted_entity_names(name) VALUES(old.name); END;CREATE TRIGGER transcript_owner_purge AFTER DELETE ON transcript_owners BEGIN DELETE FROM entities WHERE agent_id=old.session_key; END",
 	);
 	raw.close();
-	const writer = new Database(path);
-	const migrator = new Database(path);
+	const writer = openConnection(path, {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
+	const migrator = openConnection(path, {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	try {
 		const db = withFtsAdmissionWrites(writer);
 		db.prepare("INSERT INTO transcript_owners VALUES('alice')").run();
@@ -855,8 +889,18 @@ for (const [entryPoint, write] of Object.entries(writeEntryPoints))
 			"CREATE TABLE transcript_owners(session_key TEXT PRIMARY KEY);CREATE TABLE entity_deletions(n INTEGER);INSERT INTO entity_deletions VALUES(0);CREATE TRIGGER entities_deletion_count AFTER DELETE ON entities BEGIN UPDATE entity_deletions SET n=n+1; END;CREATE VIRTUAL TABLE deleted_entity_names USING fts5(name);CREATE TRIGGER entities_keyword_delete AFTER DELETE ON entities BEGIN INSERT INTO deleted_entity_names(name) VALUES(old.name); END;CREATE TRIGGER transcript_owner_purge AFTER DELETE ON transcript_owners BEGIN DELETE FROM entities WHERE agent_id=old.session_key; END",
 		);
 		raw.close();
-		const writer = new Database(path);
-		const migrator = new Database(path);
+		const writer = openConnection(path, {
+			networkFilesystem: false,
+			repair: true,
+			lock: "external",
+			now: new Date().toISOString(),
+		});
+		const migrator = openConnection(path, {
+			networkFilesystem: false,
+			repair: true,
+			lock: "external",
+			now: new Date().toISOString(),
+		});
 		try {
 			const db = withFtsAdmissionWrites(writer);
 			db.prepare("INSERT INTO transcript_owners VALUES('alice')").run();
@@ -882,18 +926,31 @@ for (const [entryPoint, write] of Object.entries(writeEntryPoints))
 		}
 	});
 
-class CountingDatabase extends Database {
-	readonly compiled: string[] = [];
-	override prepare<Row, Params extends SQLQueryBindings | SQLQueryBindings[]>(sql: string, params?: Params) {
-		this.compiled.push(sql);
-		return super.prepare<Row, Params>(sql, params);
-	}
+function countingDatabase(path: string) {
+	const raw = openConnection(path, {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
+	const compiled: string[] = [];
+	return new Proxy(Object.assign(raw, { compiled }), {
+		get(target, key) {
+			if (key === "prepare")
+				return (...args: Parameters<Database["prepare"]>) => {
+					compiled.push(args[0]);
+					return target.prepare(...args);
+				};
+			const value = Reflect.get(target, key);
+			return typeof value === "function" ? value.bind(target) : value;
+		},
+	});
 }
 function countingWriter(prefix: string) {
 	const dir = mkdtempSync(join(tmpdir(), prefix));
 	const path = join(dir, "index.db");
 	fixture(path).raw.close();
-	const writer = new CountingDatabase(path);
+	const writer = countingDatabase(path);
 	return { dir, path, writer, db: withFtsAdmissionWrites(writer) };
 }
 test("a repeated keyword write compiles once per connection and admits every row", () => {
@@ -916,12 +973,22 @@ test("a repeated keyword write compiles once per connection and admits every row
 });
 test("a reused keyword write runs against the schema another connection changed", () => {
 	const { dir, path, writer, db } = countingWriter("fts-write-cache-schema-");
-	const setup = new Database(path);
+	const setup = openConnection(path, {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	setup.exec(
 		"CREATE TABLE transcript_owners(session_key TEXT PRIMARY KEY);CREATE TABLE entity_deletions(n INTEGER);INSERT INTO entity_deletions VALUES(0);CREATE TRIGGER entities_deletion_count AFTER DELETE ON entities BEGIN UPDATE entity_deletions SET n=n+1; END;CREATE VIRTUAL TABLE deleted_entity_names USING fts5(name);CREATE TRIGGER entities_keyword_delete AFTER DELETE ON entities BEGIN INSERT INTO deleted_entity_names(name) VALUES(old.name); END;CREATE TRIGGER transcript_owner_purge AFTER DELETE ON transcript_owners BEGIN DELETE FROM entities WHERE agent_id=old.session_key; END",
 	);
 	setup.close();
-	const migrator = new Database(path);
+	const migrator = openConnection(path, {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	const purge = "DELETE FROM transcript_owners WHERE session_key=?";
 	const insert = "INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,'alpha cached','alice','global')";
 	try {
@@ -1016,7 +1083,12 @@ test("an interrupted duplicate scan resumes from its persisted cursor after a re
 		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty").get()).toEqual({ n: 0 });
 		expect(scanTurn(raw, "memories_fts")).toEqual({ phase: "copying", updated: 100 });
 		raw.close();
-		const reopened = new Database(path);
+		const reopened = openConnection(path, {
+			networkFilesystem: false,
+			repair: true,
+			lock: "external",
+			now: new Date().toISOString(),
+		});
 		try {
 			const owner = withFtsAdmissionWrites(reopened);
 			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
@@ -1057,7 +1129,12 @@ test("a completed duplicate scan does not rerun when the owner restarts", () => 
 		expect(scanned).toBe(150);
 		raw.close();
 		for (let restart = 0; restart < 2; restart++) {
-			const reopened = new Database(path);
+			const reopened = openConnection(path, {
+				networkFilesystem: false,
+				repair: true,
+				lock: "external",
+				now: new Date().toISOString(),
+			});
 			try {
 				const owner = withFtsAdmissionWrites(reopened);
 				expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(owner, base))).toEqual([]);
@@ -1114,3 +1191,21 @@ for (const [conflict, sql] of [
 		db.run("INSERT INTO memories(id,content,agent_id,visibility) VALUES('third','gamma','alice','global')");
 		expect(raw.query("SELECT rowid FROM memories_fts WHERE memories_fts MATCH 'gamma'").all()).toHaveLength(1);
 	});
+test("core helper writes publish FTS admission within their savepoint and roll back with the caller", () => {
+	const { raw, db } = fixture();
+	try {
+		raw.exec("BEGIN IMMEDIATE");
+		raw
+			.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES('native','alpha native','alice','global')")
+			.run();
+		expect(raw.prepare("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()).not.toBeNull();
+		db.core("compartments.compartment_for", { ids: [], now: "2026-12-09T00:00:00.000Z" });
+		expect(raw.prepare("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()).toBeNull();
+		expect(keywordSearch(raw, "alpha", 20, scope).map((row) => row.id)).toEqual(["native"]);
+		raw.exec("ROLLBACK");
+		expect(keywordSearch(raw, "alpha", 20, scope)).toEqual([]);
+		expect(raw.prepare("SELECT 1 FROM memories WHERE id='native'").get()).toBeNull();
+	} finally {
+		raw.close();
+	}
+});

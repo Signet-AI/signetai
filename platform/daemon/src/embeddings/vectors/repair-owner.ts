@@ -1,5 +1,6 @@
+import { syncEmbeddingCompartment } from "@signet/core-binding";
 import { randomUUID } from "node:crypto";
-import { missingCompartmentVectorSql, syncEmbeddingCompartment, activeVectorProjectionTable } from "@signet/core";
+import { missingCompartmentVectorSql, activeVectorProjectionTable } from "@signet/core";
 import type {
 	DbOwnerVectorRepairInput,
 	DbOwnerVectorRepairOperation,

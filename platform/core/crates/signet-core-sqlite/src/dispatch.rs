@@ -14,18 +14,24 @@ pub struct OpenRequest {
 struct Envelope {
     op: String,
     request_id: Option<String>,
-    #[serde(default)]
-    payload: serde_json::Value,
+    payload: rmpv::Value,
 }
 
 #[derive(Serialize)]
 pub struct WireError {
     pub code: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub errno: Option<i32>,
 }
 
 impl From<Error> for WireError {
     fn from(error: Error) -> Self {
+        let errno = if let Error::Sqlite { code, .. } = &error {
+            Some(*code)
+        } else {
+            None
+        };
         let code = match &error {
             Error::Sqlite { code, .. } => crate::sqlite_codes::name(*code),
             Error::Migration { .. } => "MIGRATION_FAILED",
@@ -41,7 +47,11 @@ impl From<Error> for WireError {
             Error::Sqlite { message, .. } => message,
             error => error.to_string(),
         };
-        Self { code, message }
+        Self {
+            code,
+            message,
+            errno,
+        }
     }
 }
 
@@ -145,7 +155,7 @@ pub const OPERATIONS: &[Operation] = &[
 ];
 
 pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
-    let result = (|| -> Result<serde_json::Value> {
+    let result = (|| -> Result<rmpv::Value> {
         use sha2::{Digest, Sha256};
         if request.len() > 16 * 1024 * 1024 {
             return Err(Error::Invalid("Core request exceeds byte limit".into()));
@@ -156,13 +166,12 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
             && !signet_core::shard_ops::MUTATING.contains(&envelope.op.as_str())
             && envelope.op != "compartments.vector_admission_state"
         {
-            return Err(Error::Invalid(format!(
-                "Unknown core operation: {}",
-                envelope.op
-            )));
+            return instance.core(&envelope.op, envelope.payload);
         }
 
-        match envelope.op.as_str() {
+        let payload = rmpv::ext::from_value::<serde_json::Value>(envelope.payload)
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        let result = match envelope.op.as_str() {
             "status" => {
                 serde_json::to_value(instance.status()?).map_err(|e| Error::Invalid(e.to_string()))
             }
@@ -180,8 +189,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                 Ok(serde_json::Value::Array(operations))
             }
             "schema.migration_artifacts" => {
-                let version = envelope
-                    .payload
+                let version = payload
                     .get("version")
                     .and_then(serde_json::Value::as_u64)
                     .ok_or_else(|| Error::Invalid("Migration version required".into()))?;
@@ -192,22 +200,20 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                 Ok(serde_json::json!({"tables": artifacts.tables, "indexes": artifacts.indexes}))
             }
             "compartments.vector_admission_state" => instance.vector_state(
-                envelope
-                    .payload
+                payload
                     .get("projection")
                     .and_then(serde_json::Value::as_str)
                     .ok_or_else(|| Error::Invalid("Projection required".into()))?,
             ),
             op if signet_core::shard_ops::MUTATING.contains(&op) => {
-                let encoded = rmp_serde::to_vec_named(&envelope.payload)
-                    .map_err(|e| Error::Invalid(e.to_string()))?;
+                let encoded =
+                    rmp_serde::to_vec_named(&payload).map_err(|e| Error::Invalid(e.to_string()))?;
                 let mut hash = Sha256::new();
                 hash.update(op.as_bytes());
                 hash.update(encoded);
                 let fingerprint = format!("{:x}", hash.finalize());
                 let request: signet_core::shard_ops::Request =
-                    serde_json::from_value(envelope.payload)
-                        .map_err(|e| Error::Invalid(e.to_string()))?;
+                    serde_json::from_value(payload).map_err(|e| Error::Invalid(e.to_string()))?;
                 if Some(request.request_id.as_str()) != envelope.request_id.as_deref() {
                     return Err(Error::Invalid("Request id disagrees with payload".into()));
                 }
@@ -215,27 +221,22 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
             }
             op => {
                 let request: signet_core::queue::QueueRequest =
-                    serde_json::from_value(envelope.payload.clone())
+                    serde_json::from_value(payload.clone())
                         .map_err(|e| Error::Invalid(e.to_string()))?;
-                if envelope
-                    .payload
-                    .get("op")
-                    .and_then(serde_json::Value::as_str)
-                    != Some(op)
+                if payload.get("op").and_then(serde_json::Value::as_str) != Some(op)
                     || request.request_id() != envelope.request_id.as_deref()
                 {
                     return Err(Error::Invalid(
                         "Operation or request id disagrees with payload".into(),
                     ));
                 }
-                let encoded = rmp_serde::to_vec_named(&envelope.payload)
-                    .map_err(|e| Error::Invalid(e.to_string()))?;
+                let encoded =
+                    rmp_serde::to_vec_named(&payload).map_err(|e| Error::Invalid(e.to_string()))?;
                 let mut hash = Sha256::new();
                 hash.update(op.as_bytes());
                 hash.update(encoded);
                 let fingerprint = format!("{:x}", hash.finalize());
-                let milliseconds = envelope
-                    .payload
+                let milliseconds = payload
                     .get("now")
                     .and_then(serde_json::Value::as_i64)
                     .ok_or_else(|| Error::Invalid("Queue time required".into()))?;
@@ -248,7 +249,29 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                 serde_json::to_value(instance.queue_call(request, op, &fingerprint, &now)?)
                     .map_err(|e| Error::Invalid(e.to_string()))
             }
-        }
+        };
+        crate::helpers::value(result?)
     })();
     encode(result)
+}
+pub fn pure(request: &[u8]) -> Vec<u8> {
+    encode((|| {
+        if request.len() > 16 * 1024 * 1024 {
+            return Err(Error::Invalid("Core request exceeds byte limit".into()));
+        }
+        let envelope: Envelope =
+            rmp_serde::from_slice(request).map_err(|e| Error::Invalid(e.to_string()))?;
+        crate::helpers::call(None, &envelope.op, &envelope.payload)
+    })())
+}
+
+pub fn core(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
+    encode((|| {
+        if request.len() > 16 * 1024 * 1024 {
+            return Err(Error::Invalid("Core request exceeds byte limit".into()));
+        }
+        let envelope: Envelope =
+            rmp_serde::from_slice(request).map_err(|e| Error::Invalid(e.to_string()))?;
+        instance.core(&envelope.op, envelope.payload)
+    })())
 }

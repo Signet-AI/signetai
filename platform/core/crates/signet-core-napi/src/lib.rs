@@ -131,6 +131,15 @@ impl NativeHandle {
     }
 
     #[napi]
+    pub fn core(&self, request: Uint8Array) -> napi::Result<Uint8Array> {
+        let mut guard = lock(&self.shared)?;
+        Ok(Uint8Array::new(dispatch::core(
+            live(&mut guard)?,
+            &request,
+        )))
+    }
+
+    #[napi]
     pub fn prepare(&self, sql: String) -> napi::Result<NativeStatement> {
         let mut guard = lock(&self.shared)?;
         let instance = live(&mut guard)?;
@@ -475,6 +484,11 @@ impl Drop for NativeCursor {
         self.close();
     }
 }
+#[napi]
+pub fn pure(request: Uint8Array) -> Uint8Array {
+    Uint8Array::new(dispatch::pure(&request))
+}
+
 #[napi]
 pub fn migrate(request: Uint8Array) -> Uint8Array {
     Uint8Array::new(dispatch::migrate(&request))

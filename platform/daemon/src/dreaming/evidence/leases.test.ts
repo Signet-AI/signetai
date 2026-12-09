@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
 import { DEFAULT_DREAMING } from "../../config/memory-config";
@@ -85,7 +85,12 @@ async function readAndReview(tools: readonly PiAgentTool[], input: Record<string
 
 describe("Dreaming evidence lease ownership", () => {
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = openConnection(":memory:", {
+			networkFilesystem: false,
+			repair: true,
+			lock: "external",
+			now: new Date().toISOString(),
+		});
 		runMigrations(db);
 		db.exec("INSERT INTO classifications (id,name) VALUES ('cls_secret','Secret')");
 		db.exec("INSERT INTO compartments (id,key) VALUES (1,'cls_secret')");
@@ -320,7 +325,12 @@ function refs(output: Record<string, unknown>): string[] {
 
 describe("Dreaming leased queue delivery", () => {
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = openConnection(":memory:", {
+			networkFilesystem: false,
+			repair: true,
+			lock: "external",
+			now: new Date().toISOString(),
+		});
 		runMigrations(db);
 	});
 	afterEach(() => db.close());

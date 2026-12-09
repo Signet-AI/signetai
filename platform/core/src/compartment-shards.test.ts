@@ -1,4 +1,5 @@
-import { Database } from "bun:sqlite";
+import { withWritePrincipal, classifiedDestinationDenied, ClassifiedDestinationError } from "@signet/core";
+import { openConnection } from "@signet/core-binding";
 import { expect, test } from "bun:test";
 import { findSqliteVecExtension } from "./database";
 import { up as writeMigration } from "./migrations/178-write-inheritance";
@@ -15,7 +16,12 @@ import {
 } from "./compartment-shards";
 
 test("write classification lookups search equality indexes for assignments and pending jobs", () => {
-	const db = new Database(":memory:");
+	const db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	db.exec(
 		"CREATE TABLE classification_assignments(target_kind TEXT,target_id TEXT,agent_id TEXT,classification_id TEXT,PRIMARY KEY(target_kind,target_id,agent_id,classification_id)); CREATE TABLE org_jobs(id TEXT PRIMARY KEY,kind TEXT,status TEXT,params_json TEXT)",
 	);
@@ -54,10 +60,15 @@ test("write classification lookups search equality indexes for assignments and p
 });
 
 test("warm vector writes touch only the previous shard without catalog work", () => {
-	const db = new Database(":memory:");
+	const db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	const extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
-	db.loadExtension(extension);
+	db.prepare("SELECT vec_version()").get();
 	db.exec(
 		"CREATE TABLE embeddings(id TEXT PRIMARY KEY,vector BLOB,dimensions INTEGER,compartment_id INTEGER,projection_compartment_id INTEGER);CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 	);
@@ -96,7 +107,12 @@ test("warm vector writes touch only the previous shard without catalog work", ()
 });
 
 test("shard admission intersects physical tables with the readable compartments", () => {
-	const db = new Database(":memory:");
+	const db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	db.exec(
 		"CREATE TABLE memories_fts(content TEXT);CREATE TABLE memories_fts__c1(content TEXT);CREATE TABLE memories_fts__c2(content TEXT);CREATE TABLE vec_embeddings(id TEXT);CREATE TABLE vec_embeddings__c1(id TEXT);CREATE TABLE vec_embeddings__c2(id TEXT)",
 	);
@@ -109,11 +125,16 @@ test("shard admission intersects physical tables with the readable compartments"
 });
 
 test("hidden FTS and vec rows cannot change base scores, order, counts or top-k and moves roll back atomically", () => {
-	const db = new Database(":memory:");
+	const db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	const extension = findSqliteVecExtension();
 	expect(extension).not.toBeNull();
 	if (!extension) throw new Error("sqlite-vec required");
-	db.loadExtension(extension);
+	db.prepare("SELECT vec_version()").get();
 	db.exec(
 		`CREATE TABLE memories(id TEXT PRIMARY KEY,content TEXT,compartment_id INTEGER); CREATE VIRTUAL TABLE memories_fts USING fts5(content,content='memories',content_rowid='rowid',tokenize='porter unicode61'); CREATE TABLE embeddings(id TEXT PRIMARY KEY,vector BLOB,dimensions INTEGER,compartment_id INTEGER,projection_compartment_id INTEGER); CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine); CREATE TABLE compartments(id INTEGER PRIMARY KEY AUTOINCREMENT,key TEXT UNIQUE,created_at TEXT);CREATE TABLE compartment_members(compartment_id INTEGER,classification_id TEXT,PRIMARY KEY(compartment_id,classification_id));`,
 	);
@@ -218,4 +239,25 @@ test("hidden FTS and vec rows cannot change base scores, order, counts or top-k 
 	expect(db.prepare(`SELECT count(*) n FROM memories_fts__c${c}_docsize`).get()).toEqual({ n: 0 });
 	expect(db.prepare(`SELECT count(*) n FROM vec_embeddings__c${c}`).get()).toEqual({ n: 0 });
 	db.close();
+});
+test("native classification lookups preserve absent, anonymous and authenticated principals across packages", () => {
+	const db = openConnection(":memory:", { networkFilesystem: false, repair: true, now: new Date().toISOString() });
+	try {
+		db.exec(
+			"CREATE TABLE classification_assignments(target_kind TEXT,target_id TEXT,agent_id TEXT,classification_id TEXT); CREATE TABLE classification_audience(classification_id TEXT,principal_kind TEXT,principal_id TEXT); CREATE TABLE group_members(group_id TEXT,user_id TEXT); INSERT INTO classification_assignments VALUES('agent','alice','alice','cls_secret'); INSERT INTO classification_audience VALUES('cls_secret','user','alice')",
+		);
+		const lookup = () => classificationsForWrite(db, { agentId: "alice", sourceId: undefined, memoryId: undefined });
+		expect(withWritePrincipal(undefined, lookup)).toEqual(["cls_secret"]);
+		for (const userId of [null, "bob"])
+			withWritePrincipal({ userId }, () => {
+				expect(lookup).toThrow(ClassifiedDestinationError);
+				expect(classifiedDestinationDenied()).toBe(true);
+			});
+		withWritePrincipal({ userId: "alice" }, () => {
+			expect(lookup()).toEqual(["cls_secret"]);
+			expect(classifiedDestinationDenied()).toBe(false);
+		});
+	} finally {
+		db.close();
+	}
 });

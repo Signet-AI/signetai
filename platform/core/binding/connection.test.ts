@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
-import { open, openConnection, migrate, LATEST_SCHEMA_VERSION, type Status } from "./index.ts";
+import { open, openConnection, migrate, LATEST_SCHEMA_VERSION, type Status, SQLiteError } from "./index.ts";
 
 interface StatementLike {
 	run(...args: readonly unknown[]): { readonly changes: number; readonly lastInsertRowid: number | bigint };
@@ -379,4 +379,46 @@ describe("core workspace lifecycle", () => {
 			db.close();
 		}
 	});
+});
+it("core helpers share SQL transactions and nested rollback", () => {
+	const db = openConnection(":memory:", { networkFilesystem: false, repair: true });
+	try {
+		assert.deepEqual(db.prepare("PRAGMA foreign_keys").get(), { foreign_keys: 0 });
+		db.exec(
+			"CREATE TABLE compartments(id INTEGER PRIMARY KEY,key TEXT UNIQUE,created_at TEXT); CREATE TABLE compartment_members(compartment_id INTEGER,classification_id TEXT)",
+		);
+		db.exec("BEGIN IMMEDIATE");
+		const payload = { ids: ["cls_a"], now: "2026-12-09T00:00:00.000Z" };
+		const first = db.core<number>("compartments.compartment_for", payload);
+		assert.deepEqual(db.prepare("SELECT key,created_at FROM compartments WHERE id=?").get(first), {
+			key: "cls_a",
+			created_at: payload.now,
+		});
+		db.exec("SAVEPOINT nested");
+		db.core("compartments.compartment_for", { ...payload, ids: ["cls_b"] });
+		db.exec("ROLLBACK TO nested; RELEASE nested");
+		assert.deepEqual(db.prepare("SELECT key FROM compartments").all(), [{ key: "cls_a" }]);
+		db.exec("ROLLBACK");
+		assert.deepEqual(db.prepare("SELECT * FROM compartments").all(), []);
+		db.exec("BEGIN IMMEDIATE");
+		db.core("compartments.compartment_for", payload);
+		db.exec("COMMIT");
+		assert.deepEqual(db.prepare("SELECT key FROM compartments").all(), [{ key: "cls_a" }]);
+		db.exec("CREATE TABLE columns_probe(a)");
+		assert.deepEqual(db.core("compartments.columns", { table: "columns_probe" }), ["a"]);
+		db.exec("SAVEPOINT schema_change; ALTER TABLE columns_probe ADD COLUMN b");
+		assert.deepEqual(db.core("compartments.columns", { table: "columns_probe" }), ["a", "b"]);
+		db.exec("ROLLBACK TO schema_change; RELEASE schema_change");
+		assert.deepEqual(db.core("compartments.columns", { table: "columns_probe" }), ["a"]);
+		assert.throws(
+			() => db.core("compartments.classifications_for_write", { input: { agentId: "alice" } }),
+			(error: unknown) =>
+				error instanceof SQLiteError &&
+				error.code === "SQLITE_ERROR" &&
+				error.errno === 1 &&
+				error.message.includes("classification_assignments"),
+		);
+	} finally {
+		db.close();
+	}
 });

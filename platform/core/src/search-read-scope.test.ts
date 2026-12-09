@@ -1,11 +1,16 @@
-import { Database } from "bun:sqlite";
+import { openConnection } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
 import { ensureCompartmentShards, rebuildBaseCompartmentFts } from "./compartment-shards";
 import { findSqliteVecExtension } from "./database";
 import { keywordSearch, vectorSearchWithMetadata } from "./search";
 
 function fixture() {
-	const db = new Database(":memory:");
+	const db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	db.exec(`CREATE TABLE agents(id TEXT PRIMARY KEY, archived_at TEXT);
 		INSERT INTO agents VALUES ('alice',NULL),('bob',NULL),('old','2026-01-01');
 		CREATE TABLE memories(id TEXT PRIMARY KEY, content TEXT, agent_id TEXT, compartment_id INTEGER, project TEXT, visibility TEXT DEFAULT 'global', type TEXT, source_type TEXT);
@@ -70,7 +75,7 @@ describe("scoped search noninterference", () => {
 		if (!extension) throw new Error("sqlite-vec required");
 		const db = fixture();
 		try {
-			db.loadExtension(extension);
+			db.prepare("SELECT vec_version()").get();
 			db.exec(
 				"CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 			);
@@ -95,7 +100,7 @@ describe("scoped search noninterference", () => {
 		if (!extension) throw new Error("sqlite-vec required");
 		const db = fixture();
 		try {
-			db.loadExtension(extension);
+			db.prepare("SELECT vec_version()").get();
 			db.exec(
 				"CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 			);

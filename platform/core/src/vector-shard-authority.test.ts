@@ -1,8 +1,9 @@
-import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { expect, test, spyOn, beforeAll } from "bun:test";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
+import type { SQLQueryBindings } from "bun:sqlite";
+import { expect, test, spyOn, beforeAll, afterAll } from "bun:test";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -22,31 +23,45 @@ import { runMigrations } from "./migrations";
 import { readScopeSql, type ReadScope } from "./read-scope";
 import { vectorSearchWithMetadata, keywordSearch } from "./search";
 
+const fixtureDirectory = mkdtempSync(join(tmpdir(), "native-vector-fixtures-"));
+let fixtureSequence = 0;
+afterAll(() => rmSync(fixtureDirectory, { recursive: true, force: true }));
 let fixtureImage: Uint8Array | undefined;
 beforeAll(() => {
-	const db = migratedFixture();
-	try {
-		fixtureImage = db.serialize();
-	} finally {
-		db.close();
-	}
+	const path = join(fixtureDirectory, "schema.db");
+	const db = migratedFixture(path);
+	db.close();
+	fixtureImage = readFileSync(path);
 });
 function fixture(path = ":memory:"): Database {
 	if (!fixtureImage) throw new Error("fixture schema was not initialized");
-	if (path !== ":memory:") writeFileSync(path, fixtureImage);
-	const db = path === ":memory:" ? Database.deserialize(fixtureImage) : new Database(path);
+	const target = path === ":memory:" ? join(fixtureDirectory, `fixture-${fixtureSequence++}.db`) : path;
+	writeFileSync(target, fixtureImage);
+	const db = openConnection(target, {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	const extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
-	db.loadExtension(extension);
+	db.prepare("SELECT vec_version()").get();
 	if (path !== ":memory:") db.exec("PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL");
+	else db.exec("PRAGMA journal_mode=MEMORY;PRAGMA synchronous=OFF");
 	repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
 	return db;
 }
-function migratedFixture(): Database {
-	const db = new Database(":memory:");
+function migratedFixture(path: string): Database {
+	const db = openConnection(path, {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	const extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
-	db.loadExtension(extension);
+	db.prepare("SELECT vec_version()").get();
+	db.exec("PRAGMA journal_mode=MEMORY;PRAGMA synchronous=OFF");
 	runMigrations(db);
 	db.exec(`DELETE FROM embedding_index_state;
 		DROP TABLE IF EXISTS vec_embeddings;
@@ -90,6 +105,7 @@ function bindings(values: readonly unknown[]): SQLQueryBindings[] {
 }
 function observed(db: Database, windows: unknown[], plans?: string[]) {
 	return {
+		core: (op: string, payload: unknown) => db.core(op, payload),
 		exec: (sql: string) => db.exec(sql),
 		prepare: (sql: string) => {
 			const q = db.prepare<Record<string, unknown>, SQLQueryBindings[]>(sql);
@@ -228,7 +244,7 @@ test("singleton distances match native payload overrides through mutation and pu
 		add(db, "a", "default", 0.6);
 		add(db, "b", "default", 0.2);
 		db.exec("UPDATE memories SET project=id WHERE id IN ('a','b')");
-		syncEmbeddingCompartment(db, "embeddings", "a", undefined, new Float32Array([1, 0.05, 0]));
+		syncEmbeddingCompartment(db, "embeddings", "a", undefined, new Float32Array([9, 1, 0.05, 0, 8]).subarray(1, 4));
 		expect(db.query("SELECT COUNT(*) n FROM vector_shard_singletons").get()).toEqual({ n: 2 });
 		expect(recall(db).response.results.map((r) => r.id)).toEqual(["a", "b"]);
 		expect(recall(db)).toEqual(uncachedRecall(db));
@@ -932,7 +948,7 @@ test("restarted connections preserve admission across preparation and publicatio
 		db.exec("COMMIT");
 		db.close();
 		const crash = (action: string, commit = true) => {
-			const script = `import{Database}from'bun:sqlite';import{bindVectorAdmissionWriters,beginVectorAdmissionRepairInTx,stepVectorAdmissionRepairInTx,publishVectorAdmissionRepairInTx}from${JSON.stringify(import.meta.resolve("./compartment-shards"))};const db=new Database(${JSON.stringify(path)});db.loadExtension(${JSON.stringify(extension)});db.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(db);db.exec('BEGIN IMMEDIATE');${action};${commit ? "db.exec('COMMIT');" : ""}process.kill(process.pid,'SIGKILL');`;
+			const script = `import{openConnection}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};import{bindVectorAdmissionWriters,beginVectorAdmissionRepairInTx,stepVectorAdmissionRepairInTx,publishVectorAdmissionRepairInTx}from${JSON.stringify(import.meta.resolve("./compartment-shards"))};const db=openConnection(${JSON.stringify(path)},{networkFilesystem:false,repair:true,lock:"external",now:new Date().toISOString()});db.prepare("SELECT vec_version()").get();db.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(db);db.exec('BEGIN IMMEDIATE');${action};${commit ? "db.exec('COMMIT');" : ""}process.kill(process.pid,'SIGKILL');`;
 			const result = Bun.spawnSync([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
 			expect({ signal: result.signalCode, error: new TextDecoder().decode(result.stderr) }).toEqual({
 				signal: "SIGKILL",
@@ -940,8 +956,14 @@ test("restarted connections preserve admission across preparation and publicatio
 			});
 		};
 		const inspect = (expected: readonly string[]) => {
-			const reader = new Database(path, { readonly: true });
-			reader.loadExtension(extension);
+			const reader = openConnection(path, {
+				networkFilesystem: false,
+				repair: true,
+				lock: "external",
+				now: new Date().toISOString(),
+				...{ readonly: true },
+			});
+			reader.prepare("SELECT vec_version()").get();
 			try {
 				expect(recall(reader, { ...own, projects: ["alpha"] }).response.results.map((r) => r.id)).toEqual([
 					...expected,

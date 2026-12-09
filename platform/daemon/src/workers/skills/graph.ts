@@ -1,4 +1,5 @@
-import { compartmentForWrite } from "@signet/core";
+import { compartmentForWrite } from "@signet/core-binding";
+
 import { createHash } from "node:crypto";
 import type { DbAccessor } from "../../db/owner/accessor";
 import { syncVecDeleteByEmbeddingIds, syncVecInsert, vectorToBlob } from "../../db/owner/helpers";

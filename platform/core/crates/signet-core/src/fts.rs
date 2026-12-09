@@ -93,12 +93,14 @@ pub fn refresh_memories_fts_state(db: &mut dyn Connection) -> Result<()> {
 	"###
     ))
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MemoriesFtsState {
     pub memory_count: f64,
     pub indexed_count: f64,
 }
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MemoriesFtsIntegrity {
     pub memory_count: f64,
     pub indexed_count: f64,

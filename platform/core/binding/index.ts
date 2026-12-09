@@ -1,9 +1,23 @@
 import type { MigrateResult } from "./generated/index.ts";
 export type * from "./generated/index.ts";
+import { ClassifiedDestinationError } from "./write-principal";
 import { pack, unpack } from "msgpackr";
-import { invoke, native, type InputValue, type NativeHandle, type NativeStatement, type RunResult } from "./native.ts";
-export { SQLiteError } from "./native.ts";
-export type { RunResult } from "./native.ts";
+import {
+	invoke,
+	native,
+	type InputValue,
+	type NativeHandle,
+	type NativeStatement,
+	type RunResult,
+	SQLiteError,
+} from "./native";
+export * from "./compartments";
+export * from "./read-scope";
+export * from "./fts";
+export * from "./evidence";
+export * from "./write-principal";
+export { SQLiteError } from "./native";
+export type { RunResult } from "./native";
 
 export interface OpenOptions {
 	readonly networkFilesystem: boolean;
@@ -25,11 +39,47 @@ export interface Status {
 }
 export const LATEST_SCHEMA_VERSION = native.latestSchemaVersion();
 
+function wirePayload(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(wirePayload);
+	if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
+		return value;
+	return Object.fromEntries(
+		Object.entries(value)
+			.filter(([, value]) => value !== undefined)
+			.map(([key, value]) => [key, wirePayload(value)]),
+	);
+}
+
+export function pure<T>(op: string, payload: unknown): T {
+	return decode(invoke(() => native.pure(pack({ op, payload: wirePayload(payload) }))));
+}
+
+export function coreOperationMutates(op: string): boolean {
+	return pure("core.mutates", { op });
+}
+
+export interface CoreConnection {
+	core<T>(op: string, payload: unknown): T;
+}
+function isCoreConnection(db: object): db is CoreConnection {
+	return "core" in db && typeof db.core === "function";
+}
+export function coreCall<T>(db: object, op: string, payload: unknown): T {
+	if (!isCoreConnection(db)) throw new Error("Core connection required");
+	return db.core<T>(op, payload);
+}
+
 function decode<T>(bytes: Uint8Array): T {
-	const response: { readonly ok: T; readonly error?: { readonly code: string; readonly message: string } } =
-		unpack(bytes);
-	if (response.error !== undefined)
+	const response: {
+		readonly ok: T;
+		readonly error?: { readonly code: string; readonly message: string; readonly errno?: number };
+	} = unpack(bytes);
+	if (response.error !== undefined) {
+		if (response.error.code === "classified_destination") throw new ClassifiedDestinationError();
+		if (response.error.errno !== undefined)
+			throw new SQLiteError(response.error.message, response.error.code, response.error.errno);
 		throw Object.assign(new Error(response.error.message), { code: response.error.code });
+	}
 	return response.ok;
 }
 
@@ -49,7 +99,11 @@ export class CoreHandle {
 	}
 	call<T>(op: string, payload: unknown, requestId?: string): T {
 		return decode(
-			invoke(() => this.native.call(pack({ op, payload, ...(requestId === undefined ? {} : { requestId }) }))),
+			invoke(() =>
+				this.native.call(
+					pack({ op, payload: wirePayload(payload), ...(requestId === undefined ? {} : { requestId }) }),
+				),
+			),
 		);
 	}
 	close(): void {
@@ -99,6 +153,7 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 	private readonly strict: boolean;
 	private bound: readonly InputValue[];
 	private safe: boolean;
+	private rowConstructor: (new () => object) | undefined;
 	isFinalized = false;
 	constructor(statement: NativeStatement, strict: boolean, safe: boolean) {
 		this.native = statement;
@@ -137,6 +192,13 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 		if (values.length > this.paramsCount)
 			throw new Error(`SQLite query expected ${this.paramsCount} values, received ${values.length}`);
 		if (values.length !== this.paramsCount) throw new Error("Not enough parameter values were provided");
+		values = values.map((value) =>
+			ArrayBuffer.isView(value)
+				? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+				: value instanceof ArrayBuffer
+					? new Uint8Array(value)
+					: value,
+		);
 		if (values.every(isValue)) {
 			this.bound = values;
 			return values;
@@ -148,6 +210,15 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 			return value;
 		});
 		return this.bound;
+	}
+	private row<T>(value: T): T {
+		if (this.rowConstructor !== undefined && typeof value === "object" && value !== null)
+			Object.setPrototypeOf(value, this.rowConstructor.prototype);
+		return value;
+	}
+	as(rowType: new () => object): this {
+		this.rowConstructor = rowType;
+		return this;
 	}
 	bind(...args: BoundParams): this {
 		this.args(args);
@@ -161,10 +232,10 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 		return invoke(() => this.native.run(this.args(args), this.safe));
 	}
 	all<T = ResultRow>(...args: readonly unknown[]): T[] {
-		return invoke(() => this.native.rows<T>(this.args(args), this.safe, false, false));
+		return invoke(() => this.native.rows<T>(this.args(args), this.safe, false, false)).map((row) => this.row(row));
 	}
-	get<T = ResultRow>(...args: readonly unknown[]): T | null {
-		return invoke(() => this.native.get<T>(this.args(args), this.safe));
+	get<T = ResultRow>(...args: readonly unknown[]): NoInfer<T> | null {
+		return this.row(invoke(() => this.native.get<T>(this.args(args), this.safe)));
 	}
 	values<T = Row[keyof Row][]>(...args: readonly unknown[]): T[] {
 		return invoke(() => this.native.rows<T>(this.args(args), this.safe, false, true));
@@ -179,7 +250,7 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 			while (true) {
 				const row = invoke(() => cursor.next<T>());
 				if (row === null) break;
-				yield row;
+				yield this.row(row);
 			}
 		} finally {
 			invoke(() => cursor.close());
@@ -210,19 +281,31 @@ export class Connection {
 		this.strict = strict;
 		this.safe = safe;
 	}
+	core<T>(op: string, payload: unknown): T {
+		return decode(invoke(() => this.native.core(pack({ op, payload: wirePayload(payload) }))));
+	}
 	get inTransaction(): boolean {
 		return invoke(() => this.native.inTransaction);
 	}
-	exec(sql: string): void {
-		invoke(() => this.native.exec(sql));
+	exec(sql: string, ...args: readonly unknown[]): void {
+		if (args.length === 0) {
+			invoke(() => this.native.exec(sql));
+			return;
+		}
+		const statement = this.prepare(sql);
+		try {
+			statement.run(...args);
+		} finally {
+			statement.finalize();
+		}
 	}
 	run(sql: string, ...args: readonly unknown[]): RunResult {
 		return this.query(sql).run(...args);
 	}
 	prepare<ResultRow = Row, P extends readonly unknown[] = readonly unknown[]>(
 		sql: string,
-		...args: P
-	): Statement<ResultRow> {
+		...args: readonly unknown[]
+	): Statement<ResultRow, P> {
 		const statement = new Statement(
 			invoke(() => this.native.prepare(sql)),
 			this.strict,

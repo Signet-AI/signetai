@@ -39,7 +39,7 @@ pub(crate) fn exists(conn: &mut dyn Connection, name: &str) -> Result<bool> {
     .is_empty())
 }
 
-pub(crate) fn columns(conn: &mut dyn Connection, name: &str) -> Result<BTreeSet<String>> {
+pub fn columns(conn: &mut dyn Connection, name: &str) -> Result<BTreeSet<String>> {
     if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || name.is_empty() {
         return Err(Error::Invalid("invalid_table".into()));
     }

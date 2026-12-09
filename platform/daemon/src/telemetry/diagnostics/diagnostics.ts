@@ -1,3 +1,4 @@
+import { readMemoriesFtsIndexRowCount } from "@signet/core-binding";
 import { knowledgeTargetSql } from "../../ontology/graph/hygiene";
 import { isPublicReadField } from "../../recall/scope/public-response";
 import { z } from "zod";
@@ -6,7 +7,7 @@ import type { DbAccessor } from "../../db/owner/accessor";
 import { dbOwnerDiagnosticSchema, dbOwnerDiagnosticSample, dbOwnerSearchTelemetry } from "../../db/owner/runtime";
 import { dbOwnerQuery, DB_OWNER_READ_DEADLINE_MS } from "../../db/owner/runtime";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
-import { readMemoriesFtsIndexRowCount } from "@signet/core";
+
 import type { ReadDb } from "../../db/owner/accessor";
 import {
 	DEFAULT_QUEUE_THRESHOLDS,

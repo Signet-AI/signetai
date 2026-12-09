@@ -382,6 +382,7 @@
       "version": "1.0.1",
       "dependencies": {
         "@napi-rs/keyring": "2.1.0",
+        "@signet/core-binding": "workspace:*",
         "libsodium-wrappers": "^0.8.2",
         "sqlite-vec": "^0.1.7-alpha.2",
         "yaml": "^2.6.0",
@@ -443,6 +444,7 @@
         "@signet/connector-opencode": "workspace:*",
         "@signet/connector-pi": "workspace:*",
         "@signet/core": "workspace:*",
+        "@signet/core-binding": "workspace:*",
         "@signet/lifecycle-proof": "workspace:*",
         "acpx": "0.13.0",
         "better-sqlite3": "^11.0.0",
@@ -503,6 +505,7 @@
         "@signet/connector-opencode": "workspace:*",
         "@signet/connector-pi": "workspace:*",
         "@signet/core": "workspace:*",
+        "@signet/core-binding": "workspace:*",
         "chalk": "^5.3.0",
         "commander": "^12.0.0",
         "open": "^10.0.0",

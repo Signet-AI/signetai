@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { type AgentReach, type ReadScope, readAudienceCoversSql, readScopeSql } from "./read-scope";
 
@@ -7,7 +7,12 @@ const labels = ["l1", "l2", "l3"] as const;
 const compartments: Readonly<Record<number, readonly string[]>> = { 1: ["l1"], 2: ["l2"], 3: ["l1", "l2"] };
 
 beforeAll(() => {
-	db = new Database(":memory:");
+	db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	db.exec(`
 		CREATE TABLE agents(id TEXT PRIMARY KEY,archived_at TEXT,policy_group TEXT);
 		CREATE TABLE memories(id TEXT PRIMARY KEY,agent_id TEXT,visibility TEXT,project TEXT,compartment_id INTEGER,source_id TEXT,superseded_by TEXT);
