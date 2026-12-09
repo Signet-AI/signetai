@@ -204,8 +204,14 @@ impl Instance {
         }
         if !self.checked {
             if let Err(error) = signet_core::ordering::check_epoch(&mut self.conn, self.epoch) {
-                if own {
-                    self.conn.execute_batch("ROLLBACK")?;
+                self.checked = false;
+                if own && !self.conn.is_autocommit() {
+                    if let Err(rollback) = self.conn.execute_batch("ROLLBACK") {
+                        return Err(signet_core::Error::Rollback {
+                            cause: Box::new(error),
+                            rollback: Box::new(rollback),
+                        });
+                    }
                 }
                 return Err(error);
             }
@@ -224,8 +230,15 @@ impl Instance {
                     self.checked = false;
                     return Err(error);
                 }
-            } else {
-                self.conn.execute_batch("ROLLBACK")?;
+            } else if !self.conn.is_autocommit() {
+                let rollback = self.conn.execute_batch("ROLLBACK");
+                self.checked = false;
+                if let Err(rollback) = rollback {
+                    return Err(signet_core::Error::Rollback {
+                        cause: Box::new(result.err().expect("failed operation")),
+                        rollback: Box::new(rollback),
+                    });
+                }
             }
         }
         if self.conn.is_autocommit() {
