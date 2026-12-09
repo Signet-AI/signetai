@@ -3,6 +3,15 @@ use crate::error::Result;
 use crate::storage::Connection;
 use crate::storage::{Params, Value};
 
+fn sequence(value: &Value) -> Option<f64> {
+    let number = match value {
+        Value::Integer(value) => *value as f64,
+        Value::Real(value) => *value,
+        _ => return None,
+    };
+    (number.is_finite() && number.fract() == 0.0 && number > 0.0).then_some(number)
+}
+
 pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
     conn.execute_batch(
         r###"
@@ -75,30 +84,23 @@ pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
         "SELECT rowid AS rid, seq FROM board_posts ORDER BY rowid ASC",
         Params::None,
     )?;
-    let mut max = 0;
+    let mut max = 0.0_f64;
     let mut used = std::collections::HashSet::new();
     for i in 0..rows.len() {
-        if let Some(seq) = rows
-            .value(i, "seq")
-            .and_then(Value::as_i64)
-            .filter(|s| *s > 0)
-        {
+        if let Some(seq) = rows.value(i, "seq").and_then(sequence) {
             max = max.max(seq);
         }
     }
     for i in 0..rows.len() {
-        let seq = rows
-            .value(i, "seq")
-            .and_then(Value::as_i64)
-            .filter(|s| *s > 0);
-        if seq.is_some_and(|s| used.insert(s)) {
+        let seq = rows.value(i, "seq").and_then(sequence);
+        if seq.is_some_and(|s| used.insert(s.to_bits())) {
             continue;
         }
-        max += 1;
+        max += 1.0;
         if let Some(rid) = rows.value(i, "rid") {
             conn.execute(
                 "UPDATE board_posts SET seq = ? WHERE rowid = ?",
-                Params::Positional(&[Value::Integer(max), rid.clone()]),
+                Params::Positional(&[Value::Real(max), rid.clone()]),
             )?;
         }
     }

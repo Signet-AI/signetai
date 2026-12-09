@@ -36,6 +36,9 @@ struct Candidate {
     created_at: String,
     completed_at: Option<String>,
 }
+fn nonblank(value: &str) -> bool {
+    !value.trim_matches(|c| matches!(c, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')).is_empty()
+}
 fn hash(content: &str) -> String {
     format!("{:x}", Sha256::digest(content.as_bytes()))
 }
@@ -136,7 +139,7 @@ fn backfill_jobs(conn: &mut dyn Connection) -> Result<()> {
         let mut job = Job(rows.columns.iter().cloned().zip(row).collect());
         let Some(content) = job
             .text("transcript")
-            .filter(|v| !v.trim().is_empty())
+            .filter(|v| nonblank(v))
             .map(str::to_owned)
         else {
             continue;
@@ -148,7 +151,7 @@ fn backfill_jobs(conn: &mut dyn Connection) -> Result<()> {
             .to_owned();
         let key = job
             .text("session_key")
-            .filter(|v| !v.trim().is_empty())
+            .filter(|v| nonblank(v))
             .map(str::to_owned)
             .unwrap_or_else(|| {
                 format!(
