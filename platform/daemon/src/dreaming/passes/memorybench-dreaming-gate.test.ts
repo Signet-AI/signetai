@@ -1,4 +1,6 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +8,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { DreamingConfig } from "@signet/core";
-import { MIGRATIONS } from "../../../../core/src/migrations";
+import { MIGRATIONS } from "../../../../core/binding/test/migrations/fixture.ts";
 import {
 	type DbAccessor,
 	prepareTypedStatement,
@@ -229,7 +231,7 @@ describe("MemoryBench Dreaming gate", () => {
 	let accessor: DbAccessor;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		for (const migration of MIGRATIONS) migration.up(db);
 		accessor = wrapDb(db);
 	});

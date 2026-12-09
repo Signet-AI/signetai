@@ -1,6 +1,8 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { ensureCompartmentShards } from "../../../../core/src/compartment-shards";
 import type { ReadDb } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
@@ -37,7 +39,7 @@ describe("structured path evidence", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	});
 
@@ -281,7 +283,7 @@ describe("structured path evidence read scope", () => {
 	const query = "alpha beta gamma";
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		for (const id of ["alice", "bob"]) {
 			db.prepare("INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)").run(

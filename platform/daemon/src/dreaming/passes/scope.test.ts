@@ -1,6 +1,8 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { readScopeSql } from "../../recall/scope/read-scope";
 import {
 	dreamingPassPartitionInDb,
@@ -14,7 +16,7 @@ afterEach(() => {
 });
 
 function fixture() {
-	const db = new Database(":memory:");
+	const db = createMigrationDb(":memory:");
 	databases.push(db);
 	runMigrations(db);
 	db.exec(`

@@ -7,6 +7,98 @@ mod range_c;
 mod range_d;
 mod v197_workspace_ordering;
 
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaConstants {
+    pub historical_compartment_tables: Vec<String>,
+    pub compartment_tables: Vec<String>,
+    pub everyone_group_id: String,
+    pub supersede_detached_predecessor_sql: String,
+}
+
+pub fn schema_constants() -> SchemaConstants {
+    SchemaConstants {
+        historical_compartment_tables: [
+            "memories",
+            "embeddings",
+            "embeddings_staging",
+            "memory_hints",
+            "memory_artifacts",
+            "session_transcripts",
+            "session_summaries",
+            "session_checkpoints",
+            "documents",
+            "entities",
+            "entity_aspects",
+            "entity_attributes",
+            "entity_dependencies",
+            "epistemic_assertions",
+            "ontology_proposals",
+            "ontology_contradictions",
+            "entity_communities",
+            "temporal_edges",
+            "daily_reflections",
+            "dreaming_passes",
+            "dreaming_tool_calls",
+            "dreaming_history_nodes",
+            "dreaming_attention",
+            "memory_head_entries",
+            "memory_head_revision_entries",
+            "memory_search_telemetry",
+            "session_recall_events",
+            "cross_agent_messages",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect(),
+        compartment_tables: [
+            "memories",
+            "embeddings",
+            "embeddings_staging",
+            "memory_hints",
+            "memory_artifacts",
+            "session_transcripts",
+            "session_summaries",
+            "session_checkpoints",
+            "documents",
+            "entities",
+            "entity_aspects",
+            "entity_attributes",
+            "entity_dependencies",
+            "epistemic_assertions",
+            "ontology_proposals",
+            "ontology_contradictions",
+            "entity_communities",
+            "temporal_edges",
+            "daily_reflections",
+            "dreaming_passes",
+            "dreaming_tool_calls",
+            "dreaming_history_nodes",
+            "dreaming_attention",
+            "memory_head_entries",
+            "memory_head_revision_entries",
+            "memory_search_telemetry",
+            "session_recall_events",
+            "cross_agent_messages",
+            "import_content_registry",
+            "memories_cold",
+            "entity_aliases",
+            "memory_entity_mentions",
+            "derived_memory_sources",
+            "memory_history",
+            "relations",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect(),
+        everyone_group_id: "everyone".to_owned(),
+        supersede_detached_predecessor_sql:
+            "CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.supersedes') END"
+                .to_owned(),
+    }
+}
+
 pub struct Context {
     pub now: String,
 }

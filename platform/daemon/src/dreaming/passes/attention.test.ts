@@ -1,9 +1,11 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
+import { createMigrationDb, migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const upgradeDreamingPartitions = migrationAt(179);
+
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
-import { Database } from "bun:sqlite";
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, describe, expect, it } from "bun:test";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import {
@@ -23,7 +25,7 @@ afterEach(() => {
 });
 const scope: ReadScope = { reach: { kind: "own", agentId: "a" }, compartments: [], projects: null };
 function fixture() {
-	const db = new Database(":memory:");
+	const db = createMigrationDb(":memory:");
 	databases.push(db);
 	db.exec(`CREATE TABLE dreaming_attention(id TEXT, agent_id TEXT, compartment_id INTEGER, kind TEXT, subject_ref TEXT, details_json TEXT, priority INTEGER, created_at TEXT, generation INTEGER, resolved_at TEXT);
 		INSERT INTO dreaming_attention VALUES('public','a',NULL,'hygiene','public','{}',1,'2026-11-25',1,NULL),('secret','a',1,'review_due','secret','{}',100,'2026-11-24',1,NULL),('other','b',NULL,'review_due','other','{}',100,'2026-11-24',1,NULL);`);

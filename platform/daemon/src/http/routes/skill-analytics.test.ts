@@ -1,6 +1,8 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { querySkillAnalytics } from "./skill-analytics.js";
 
 function seedSkills(db: Database, rows: ReadonlyArray<{ id: string; name: string; agentId?: string }>): void {
@@ -58,7 +60,7 @@ describe("skill analytics", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	});
 

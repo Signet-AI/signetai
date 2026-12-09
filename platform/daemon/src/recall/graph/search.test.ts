@@ -1,7 +1,9 @@
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
 import { migrationFixtureDb } from "../../db/owner/test-support/migration-fixture-db";
-import { Database } from "bun:sqlite";
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { ensureCompartmentShards } from "../../../../core/src/compartment-shards";
 import type { ReadDb } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
@@ -19,7 +21,7 @@ describe("graph-search", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(migrationFixtureDb(db));
 	});
 
@@ -125,7 +127,7 @@ describe("graph-search read scope", () => {
 	const now = "2026-11-25T00:00:00.000Z";
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(migrationFixtureDb(db));
 		for (const id of ["alice", "bob"]) {
 			db.prepare("INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)").run(
@@ -218,7 +220,7 @@ describe("graph-search mention ranking under read scope", () => {
 	const audience: ReadScope = { ...outsider, compartments: [1] };
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(migrationFixtureDb(db));
 		db.prepare("INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES ('alice', 'alice', ?, ?)").run(
 			now,
@@ -306,7 +308,7 @@ describe("graph-search mention ranking under read scope", () => {
 
 describe("graph-search without an entity FTS index", () => {
 	it("falls back to scoped LIKE matching on both paths", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		try {
 			runMigrations(migrationFixtureDb(db));
 			db.exec(

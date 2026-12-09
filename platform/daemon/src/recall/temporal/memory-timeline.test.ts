@@ -1,6 +1,8 @@
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
 import { describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
-import { runMigrations } from "../../../../core/src/migrations";
+import type { Connection as Database } from "@signet/core-binding";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import type { ReadDb } from "../../db/owner/accessor";
 import { buildAgentScopeClause } from "../search/memory-access-scope";
 import { buildMemoryTimeline } from "./memory-timeline";
@@ -8,7 +10,7 @@ import { buildMemoryTimeline } from "./memory-timeline";
 const defaultScope = buildAgentScopeClause("default", "shared", null);
 
 function makeDb(): Database {
-	const db = new Database(":memory:");
+	const db = createMigrationDb(":memory:");
 	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	return db;
 }

@@ -14,4 +14,5 @@ pub mod storage;
 
 pub use error::{Error, Result};
 pub use storage::{Changes, Connection, Params, Rows, Value};
+pub mod offline_store;
 pub mod shard_ops;

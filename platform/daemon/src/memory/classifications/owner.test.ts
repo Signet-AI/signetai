@@ -1,3 +1,5 @@
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const dreamingPartitionMigration = migrationAt(179);
 import { classificationLabelsForJobsSql } from "../../../../core/src/read-scope";
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -20,7 +22,7 @@ import { currentClassificationFixture as classificationFixture } from "./test-su
 import { expect, test, describe, beforeAll, afterAll } from "bun:test";
 import { purgeMemoryInTx } from "../../sources/lifecycle/purge-tx";
 import { executeClassification } from "./owner";
-import { up as dreamingPartitionMigration } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
+
 import type { ClassificationActor } from "./classifications";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
 

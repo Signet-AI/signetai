@@ -1,8 +1,10 @@
+import { migrationAt } from "../../../core/binding/test/migrations/fixture.ts";
+const upgradeDreamingPartitions = migrationAt(179);
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { up as upgradeDreamingPartitions } from "../../../core/src/migrations/179-dreaming-evidence-leases";
+
 import { executeClassification } from "../memory/classifications/owner";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
 import { consolidateOntologyProposals } from "./proposals/consolidation";

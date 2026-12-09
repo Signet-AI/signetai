@@ -1,8 +1,10 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
 import { recordSkillInvocation } from "./skill-invocations";
 
@@ -27,7 +29,7 @@ describe("recordSkillInvocation", () => {
 	beforeEach(() => {
 		path = join("/tmp", `signet-skill-invocations-${crypto.randomUUID()}.db`);
 		initDbAccessor(path);
-		db = new Database(path);
+		db = createMigrationDb(path);
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	});
 

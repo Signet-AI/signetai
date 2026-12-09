@@ -1,6 +1,8 @@
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
 import { describe, it, expect, beforeEach } from "bun:test";
-import { Database } from "bun:sqlite";
-import { runMigrations } from "../../../../core/src/migrations";
+import type { Connection as Database } from "@signet/core-binding";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { createAnalyticsCollector, type AnalyticsCollector, type ErrorEntry } from "./analytics";
 import { buildTimeline, type TimelineSources } from "../../recall/temporal/timeline";
 import type { ReadDb } from "../../db/owner/accessor";
@@ -48,7 +50,7 @@ describe("AnalyticsCollector", () => {
 			collector.recordProvider("ollama", 500, false);
 
 			const usage = collector.getUsage();
-			const p = usage.providers["ollama"];
+			const p = usage.providers.ollama;
 			expect(p.calls).toBe(3);
 			expect(p.failures).toBe(1);
 			expect(p.totalLatencyMs).toBe(800);
@@ -156,8 +158,8 @@ describe("AnalyticsCollector", () => {
 			});
 
 			const summary = collector.getErrorSummary();
-			expect(summary["EXTRACTION_TIMEOUT"]).toBe(2);
-			expect(summary["MUTATION_CONFLICT"]).toBe(1);
+			expect(summary.EXTRACTION_TIMEOUT).toBe(2);
+			expect(summary.MUTATION_CONFLICT).toBe(1);
 		});
 	});
 
@@ -224,7 +226,7 @@ describe("buildTimeline", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	});
 

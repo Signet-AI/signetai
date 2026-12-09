@@ -1,6 +1,8 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import type { DbOwnerVectorRepairInput, DbOwnerVectorRepairResult } from "../../db/owner/protocol";
 import { applyVectorRepairBatch } from "./repair-owner";
 
@@ -61,7 +63,7 @@ function insertEmbedding(id: string, memoryId: string, agentId: string, vector: 
 }
 
 beforeEach(() => {
-	db = new Database(":memory:");
+	db = createMigrationDb(":memory:");
 	runMigrations(db as never);
 	db.exec("DROP TABLE IF EXISTS vec_embeddings");
 	db.exec("CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL)");

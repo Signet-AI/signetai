@@ -1,6 +1,8 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { listStaleEmbeddingRows } from "./coverage";
 import {
@@ -47,7 +49,7 @@ function asAccessor(db: Database): DbAccessor {
 
 describe("embedding repair state", () => {
 	it("holds a durable lease before work and charges its slot only after an eligible completion", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const now = Date.parse("2026-08-11T12:00:00.000Z");
@@ -89,7 +91,7 @@ describe("embedding repair state", () => {
 	});
 
 	it("does not charge durable budget when pressure aborts a batch before any embedding persists", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const now = Date.parse("2026-08-11T12:00:00.000Z");
@@ -119,7 +121,7 @@ describe("embedding repair state", () => {
 	});
 
 	it("releases its lease when finish accounting fails", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const now = Date.parse("2026-08-11T12:00:00.000Z");
@@ -161,7 +163,7 @@ describe("embedding repair state", () => {
 	});
 
 	it("removes backoff rows after a memory is deleted or receives a new content hash", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const now = Date.parse("2026-08-11T12:00:00.000Z");
@@ -201,7 +203,7 @@ describe("embedding repair state", () => {
 	});
 
 	it("resets a corrupted future budget window instead of extending its quota", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const now = Date.parse("2026-08-11T12:00:00.000Z");
@@ -246,7 +248,7 @@ describe("embedding repair state", () => {
 	});
 
 	it("persists provider failure backoff across a restart and clears it only after a committed success", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const now = Date.parse("2026-08-11T12:00:00.000Z");
@@ -279,7 +281,7 @@ describe("embedding repair state", () => {
 	});
 
 	it("does not let ten superseded-profile batches consume the promoted profile's ten-slot budget", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const now = Date.parse("2026-08-11T12:00:00.000Z");
@@ -350,7 +352,7 @@ describe("embedding repair state", () => {
 	});
 
 	it("skips a persisted-backoff row so it cannot starve newer eligible repair work", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const now = Date.parse("2026-08-11T12:00:00.000Z");
@@ -388,7 +390,7 @@ describe("embedding repair state", () => {
 	});
 
 	it("keeps completion diagnostics scoped to the repaired agent", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const now = Date.parse("2026-08-11T12:00:00.000Z");

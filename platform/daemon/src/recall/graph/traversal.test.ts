@@ -1,8 +1,9 @@
-import { migrationFixtureDb } from "../../db/owner/test-support/migration-fixture-db";
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ensureCompartmentShards } from "../../../../core/src/compartment-shards";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import type { ReadDb } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
 import type { DbOwnerRequest } from "../../db/owner/protocol";
@@ -91,7 +92,7 @@ describe("traverseKnowledgeGraph event-loop yields (#1118)", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		seedGraph(db);
 		invalidateTraversalCache();
 	});
@@ -294,7 +295,7 @@ describe("graph traversal read scope", () => {
 	const org: ReadScope = { reach: { kind: "all" }, compartments: [], projects: null };
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		for (const id of ["alice", "bob"]) {
 			db.prepare("INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)").run(

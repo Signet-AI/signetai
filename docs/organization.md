@@ -42,7 +42,7 @@ An organization shares any number of agents with every active person by giving t
 
 Why not make the organization agent "the first Everyone agent": it is not a shared agent with its own memories. Reads through it use `{kind:"all"}` reach, in the `personal` model writes addressed to it are filed to the writer's personal agent, and Dreaming skips it. Turning it into a team agent would silently narrow every member's default read scope and start storing and dreaming over writes it never held, so it keeps its own kind and semantics, and Everyone agents are ordinary team agents.
 
-Owner: `platform/core/src/migrations/194-everyone-team.ts` (membership and guards); `platform/daemon/src/auth/organization-admin.ts` (refusals with `everyone_team` / `everyone_has_access`).
+Owner: `platform/core/crates/signet-core/src/migrations/v194_everyone_team.rs` (membership and guards); `platform/daemon/src/auth/organization-admin.ts` (refusals with `everyone_team` / `everyone_has_access`).
 
 ## Email is SMTP only, sent from a daemon outbox
 

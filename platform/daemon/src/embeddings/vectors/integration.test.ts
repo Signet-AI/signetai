@@ -1,7 +1,9 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cosineSimilarity } from "@signet/core";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { vectorToBlob } from "../../db/owner/helpers";
 
 function insertMemory(db: Database, id: string, content: string): void {
@@ -23,7 +25,7 @@ function insertEmbedding(db: Database, id: string, sourceId: string, vector: rea
 let db: Database;
 
 beforeEach(() => {
-	db = new Database(":memory:");
+	db = createMigrationDb(":memory:");
 	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 });
 

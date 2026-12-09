@@ -1,10 +1,13 @@
-import { up as classificationSchema } from "../../../../core/src/migrations/177-classifications";
-import { Database } from "bun:sqlite";
+import { createMigrationDb, migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const classificationSchema = migrationAt(177);
+const embeddingIndexGenerations = migrationAt(91);
+
+import type { Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
 import { findSqliteVecExtension, localAllReadScope } from "@signet/core";
 import { vectorSearchWithMetadata } from "../../../../core/src/search";
 import { syncVecInsert } from "../../db/owner/helpers";
-import { up as embeddingIndexGenerations } from "../../../../core/src/migrations/091-embedding-index-generations";
+
 import type { DbAccessor, ReadDb, SqliteStatement, WriteDb } from "../../db/owner/accessor";
 import { backfillVecEmbeddings } from "../../db/owner/accessor";
 import { promoteStagingIndex, stageEmbeddingBatch, stagingCoverage, startEmbeddingIndexMigration } from "./migration";
@@ -111,7 +114,7 @@ function testTransaction<T>(raw: Database, db: WriteDb, fn: (writeDb: WriteDb) =
 
 describe("staging embedding coverage", () => {
 	it("requires every active row, including source chunks, at the staged dimensions", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		raw.exec(`
 			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, dimensions INTEGER, created_at TEXT);
@@ -153,7 +156,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("does not promote an empty replacement when every active row is quarantined", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		raw.exec(`
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, dimensions INTEGER);
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT, dimensions INTEGER);
@@ -181,7 +184,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("prunes obsolete staged rows while active writes and purges continue", async () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 			CREATE TABLE embeddings (
@@ -242,7 +245,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("fails closed when the target provider returns the wrong vector dimension", async () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 			CREATE TABLE embeddings (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT);
@@ -273,7 +276,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("quarantines a context-limit row and continues staging later rows", async () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 			CREATE TABLE embeddings (
@@ -369,7 +372,7 @@ describe("staging embedding coverage", () => {
 
 describe("staging promotion", () => {
 	it("swaps full index slots while retaining the previous active slot", async () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 				CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
@@ -405,7 +408,7 @@ describe("staging promotion", () => {
 
 	it("keeps the promoted sqlite-vec virtual table queryable", async () => {
 		if (!VEC_EXTENSION) return;
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		raw.loadExtension(VEC_EXTENSION);
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
@@ -454,7 +457,7 @@ describe("staging promotion", () => {
 
 	it("finds a memory embedded after the projection moved to the staging slot", async () => {
 		if (!VEC_EXTENSION) return;
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		raw.loadExtension(VEC_EXTENSION);
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
@@ -512,7 +515,7 @@ describe("staging promotion", () => {
 
 	it("heals a vector stranded in the inactive slot on the startup backfill", async () => {
 		if (!VEC_EXTENSION) return;
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		raw.loadExtension(VEC_EXTENSION);
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
@@ -578,7 +581,7 @@ describe("staging promotion", () => {
 
 	it("rolls back vec rebuild when index state commit fails after vector insertion", async () => {
 		if (!VEC_EXTENSION) return;
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		raw.loadExtension(VEC_EXTENSION);
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`

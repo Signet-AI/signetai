@@ -1,6 +1,8 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +27,7 @@ async function setupDb(): Promise<Database> {
 		if (file.startsWith("memories.db")) rmSync(join(join(TEST_DIR, "memory"), file), { force: true });
 	}
 
-	const db = new Database(dbPath);
+	const db = createMigrationDb(dbPath);
 	db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000");
 	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 
@@ -47,7 +49,7 @@ async function setupDb(): Promise<Database> {
 }
 
 function openTestDb(): Database {
-	return new Database(join(TEST_DIR, "memory", "memories.db"));
+	return createMigrationDb(join(TEST_DIR, "memory", "memories.db"));
 }
 
 function getSessionMemoryRows(

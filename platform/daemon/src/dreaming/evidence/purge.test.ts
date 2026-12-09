@@ -1,4 +1,6 @@
-import { up as up178 } from "../../../../core/src/migrations/178-write-inheritance";
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const up178 = migrationAt(178);
+
 import { expect, test } from "bun:test";
 import {
 	classificationFixture,

@@ -11,6 +11,34 @@ pub struct Tx<'c> {
 }
 
 impl Tx<'_> {
+    pub fn offline_store(
+        &mut self,
+        op: &str,
+        request: &crate::offline_store::OfflineStoreRequest,
+    ) -> Result<serde_json::Value> {
+        crate::offline_store::apply(self, op, request)
+    }
+
+    pub(crate) fn offline_compartment(
+        &mut self,
+        agent: &str,
+        memory: &str,
+        source: Option<&str>,
+        now: &str,
+    ) -> Result<Option<i64>> {
+        crate::compartments::compartment_for_write(
+            self.conn,
+            &crate::compartments::CompartmentWriteScope {
+                agent_id: agent,
+                memory_id: Some(memory),
+                source_id: source,
+                session_key: None,
+                parent_compartment: None,
+                principal_user_id: None,
+            },
+            now,
+        )
+    }
     pub fn shard(
         &mut self,
         op: &str,

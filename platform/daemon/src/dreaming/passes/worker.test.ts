@@ -1,4 +1,6 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
 	existsSync,
@@ -13,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { DreamingConfig } from "@signet/core";
-import { MIGRATIONS, runMigrations } from "../../../../core/src/migrations";
+import { MIGRATIONS, runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { configureLlmConcurrency, getLlmConcurrencyLimit } from "../../inference/router/provider";
 import { closeDbAccessor, getDbAccessor, initDbAccessor, type DbAccessor, type WriteDb } from "../../db/owner/accessor";
 import {
@@ -402,7 +404,7 @@ describe("dreaming worker agent scope", () => {
 	let agentsDir: string;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db);
 		accessor = wrapDb(db);
 		agentsDir = mkdtempSync(join(tmpdir(), "dreaming-worker-"));
@@ -418,7 +420,7 @@ describe("dreaming worker agent scope", () => {
 		async function starts(secret: boolean): Promise<string[]> {
 			if (secret) {
 				db.close();
-				db = new Database(":memory:");
+				db = createMigrationDb(":memory:");
 				runMigrations(db);
 				accessor = wrapDb(db);
 			}
@@ -475,7 +477,7 @@ describe("dreaming worker agent scope", () => {
 		expect(withSecret).toContain("aaa:1");
 		async function publicStartAfterProgress(secret: boolean): Promise<number> {
 			db.close();
-			db = new Database(":memory:");
+			db = createMigrationDb(":memory:");
 			runMigrations(db);
 			accessor = wrapDb(db);
 			db.exec(

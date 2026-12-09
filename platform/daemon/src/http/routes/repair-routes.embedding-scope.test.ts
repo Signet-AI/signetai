@@ -1,7 +1,9 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Hono } from "hono";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { parseAuthConfig, type TokenClaims } from "../../auth";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { DEFAULT_PIPELINE_V2 } from "../../config/memory-config";
@@ -66,7 +68,7 @@ function seedSameHashMemories(db: Database): void {
 }
 
 function setup(): TestEnvironment {
-	const db = new Database(":memory:");
+	const db = createMigrationDb(":memory:");
 	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	seedSameHashMemories(db);
 	const accessor = makeAccessor(db);

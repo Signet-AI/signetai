@@ -141,6 +141,32 @@ impl Instance {
     pub fn vector_state(&mut self, projection: &str) -> Result<serde_json::Value> {
         signet_core::executor::run_read(&mut self.conn, |tx| tx.vector_state(projection))
     }
+    pub fn offline_store(
+        &mut self,
+        operation: &str,
+        request: &signet_core::offline_store::OfflineStoreRequest,
+        fingerprint: &str,
+    ) -> Result<serde_json::Value> {
+        let mutation = signet_core::offline_store::mutates(operation).ok_or_else(|| {
+            signet_core::Error::Invalid(format!("Unknown offline store operation: {operation}"))
+        })?;
+        if mutation {
+            signet_core::executor::run_write(
+                &mut self.conn,
+                self.epoch,
+                Some(&request.id),
+                &format!("offline_store.{operation}"),
+                fingerprint,
+                &request.now,
+                |tx| tx.offline_store(operation, request),
+            )
+        } else {
+            signet_core::executor::run_read(&mut self.conn, |tx| {
+                tx.offline_store(operation, request)
+            })
+        }
+    }
+
     pub fn core(&mut self, op: &str, payload: rmpv::Value) -> Result<rmpv::Value> {
         let own = if crate::helpers::mutates(op) {
             self.start("CORE", false)?

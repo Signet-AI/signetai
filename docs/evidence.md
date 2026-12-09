@@ -62,7 +62,7 @@ SQLite triggers on `entity_dependencies` (insert, update, delete) write the depe
 
 Why: only triggers see foreign-key cascades and direct SQL, so they are the only writer that can guarantee complete history.
 
-Owner: `platform/core/src/migrations/050-related-to-audit.ts`.
+Owner: `platform/core/crates/signet-core/src/migrations/v050_related_to_audit.rs`.
 
 ## Supersede links never narrow their audience
 

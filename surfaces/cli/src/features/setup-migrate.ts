@@ -4,6 +4,7 @@ import { dirname, join, relative } from "node:path";
 import { confirm } from "@inquirer/prompts";
 import {
 	MemoryStore as CoreDatabase,
+	resolveSqliteJournalConfig,
 	type IdentityMode,
 	type ImportResult,
 	type SkillsResult,
@@ -463,7 +464,9 @@ export async function runExistingSetupWizard(
 			spinner.text = `Importing ${detection.memoryLogCount} memory logs...`;
 			let coreDb: CoreDatabase | null = null;
 			try {
-				coreDb = new CoreDatabase(dbPath);
+				coreDb = new CoreDatabase(dbPath, {
+					networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,
+				});
 				await coreDb.init();
 				importResult = importMemoryLogs(basePath, coreDb, { agentId: "default", authorUserId: null });
 			} catch (err) {

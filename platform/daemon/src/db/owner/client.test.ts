@@ -295,7 +295,7 @@ describe("DB owner client", () => {
 		await query("PRAGMA case_sensitive_like = ON");
 		expect(await state()).toEqual(expectedState);
 		expect(await content()).toEqual([{ content: "owner-routed recall", insensitive: 1 }]);
-		await query("CREATE TEMP TABLE residue (value TEXT)");
+		await expect(query("CREATE TEMP TABLE residue (value TEXT)")).rejects.toThrow(/readonly/);
 		expect(await state()).toEqual(expectedState);
 		expect(await query("SELECT name FROM sqlite_temp_master WHERE name='residue'")).toEqual([]);
 		await query("ATTACH DATABASE ':memory:' AS residue");

@@ -1,4 +1,6 @@
-import { up as migrateDreaming } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const migrateDreaming = migrationAt(179);
+
 import { backfillEvidenceCitations } from "@signet/core";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
