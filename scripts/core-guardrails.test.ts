@@ -162,7 +162,11 @@ test("generated mutating requests require a nonoptional request id", async () =>
 		auditSchemaRequestIds({
 			schemas: {
 				WriteRequest: {
-					properties: { op: { const: "memory.write" }, requestId: { type: "string" } },
+					properties: {
+						op: { const: "memory.write" },
+						requestId: { type: "string" },
+						projection: { type: ["string", "null"] },
+					},
 					required: ["op", "requestId"],
 				},
 			},
@@ -172,7 +176,11 @@ test("generated mutating requests require a nonoptional request id", async () =>
 		auditSchemaRequestIds({
 			schemas: {
 				WriteRequest: {
-					properties: { op: { const: "memory.write" }, requestId: { type: "string" } },
+					properties: {
+						op: { const: "memory.write" },
+						requestId: { type: "string" },
+						projection: { type: ["string", "null"] },
+					},
 					required: ["op"],
 				},
 			},

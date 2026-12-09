@@ -38,7 +38,12 @@ export function auditSchemaRequestIds(value: unknown): readonly string[] {
 	const object = z
 		.object({
 			properties: z
-				.record(z.string(), z.object({ const: z.unknown().optional(), type: z.string().optional() }).passthrough())
+				.record(
+					z.string(),
+					z
+						.object({ const: z.unknown().optional(), type: z.union([z.string(), z.array(z.string())]).optional() })
+						.passthrough(),
+				)
 				.optional(),
 			required: z.array(z.string()).optional(),
 		})

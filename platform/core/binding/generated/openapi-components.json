@@ -242,6 +242,54 @@
       "title": "Lane",
       "type": "string"
     },
+    "MemoriesFtsIntegrity": {
+      "properties": {
+        "firstMemoryIndexed": {
+          "type": "boolean"
+        },
+        "hasIndexedRows": {
+          "type": "boolean"
+        },
+        "indexedCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "lastMemoryIndexed": {
+          "type": "boolean"
+        },
+        "memoryCount": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "memoryCount",
+        "indexedCount",
+        "hasIndexedRows",
+        "firstMemoryIndexed",
+        "lastMemoryIndexed"
+      ],
+      "title": "MemoriesFtsIntegrity",
+      "type": "object"
+    },
+    "MemoriesFtsState": {
+      "properties": {
+        "indexedCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "memoryCount": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "memoryCount",
+        "indexedCount"
+      ],
+      "title": "MemoriesFtsState",
+      "type": "object"
+    },
     "MigrateResult": {
       "properties": {
         "applied": {
@@ -278,6 +326,39 @@
         "repairedVersions"
       ],
       "title": "Outcome",
+      "type": "object"
+    },
+    "MigrationResult": {
+      "properties": {
+        "errors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fromSchema": {
+          "$ref": "#/components/schemas/SchemaType"
+        },
+        "memoriesMigrated": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "migrated": {
+          "type": "boolean"
+        },
+        "toSchema": {
+          "$ref": "#/components/schemas/SchemaType"
+        }
+      },
+      "required": [
+        "migrated",
+        "fromSchema",
+        "toSchema",
+        "memoriesMigrated",
+        "errors"
+      ],
+      "title": "MigrationResult",
       "type": "object"
     },
     "Outcome": {
@@ -633,6 +714,128 @@
       ],
       "title": "Rejection",
       "type": "string"
+    },
+    "Request": {
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compartment": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dimensions": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "now": {
+          "type": "string"
+        },
+        "projection": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "store": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "now"
+      ],
+      "title": "Request",
+      "type": "object"
+    },
+    "SchemaInfo": {
+      "properties": {
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hasConversations": {
+          "type": "boolean"
+        },
+        "hasEmbeddings": {
+          "type": "boolean"
+        },
+        "hasFts": {
+          "type": "boolean"
+        },
+        "hasMemories": {
+          "type": "boolean"
+        },
+        "memoryCount": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/components/schemas/SchemaType"
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "version",
+        "hasMemories",
+        "hasConversations",
+        "hasEmbeddings",
+        "hasFts",
+        "memoryCount",
+        "columns"
+      ],
+      "title": "SchemaInfo",
+      "type": "object"
+    },
+    "SchemaType": {
+      "enum": [
+        "python",
+        "cli-v1",
+        "core",
+        "unknown"
+      ],
+      "title": "SchemaType",
+      "type": "string"
+    },
+    "Step": {
+      "properties": {
+        "phase": {
+          "type": "string"
+        },
+        "updated": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "phase",
+        "updated"
+      ],
+      "title": "Step",
+      "type": "object"
     },
     "WorkloadClass": {
       "enum": [

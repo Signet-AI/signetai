@@ -168,6 +168,7 @@ fn move_member(
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 pub struct Step {
     pub phase: String,
     pub updated: usize,

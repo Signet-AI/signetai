@@ -5,6 +5,7 @@ use super::{
 use crate::{Connection, Error, Params, Result, Rows, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum SchemaType {
     Python,
@@ -14,6 +15,7 @@ pub enum SchemaType {
     Unknown,
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SchemaInfo {
     #[serde(rename = "type")]
@@ -27,6 +29,7 @@ pub struct SchemaInfo {
     pub columns: Vec<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct MigrationResult {
     pub migrated: bool,

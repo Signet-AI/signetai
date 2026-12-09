@@ -9,6 +9,7 @@ pub const MUTATING: &[&str] = &[
 ];
 
 #[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
     pub request_id: String,
