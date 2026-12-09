@@ -327,7 +327,7 @@ describe("core workspace lifecycle", () => {
 				assert.deepEqual(epoch(), { epoch: 0 });
 				db.exec("INSERT INTO api_keys(id,prefix,name,key_hash,created_at) VALUES('u','prefix','one','hash','fixed')");
 				assert.deepEqual(epoch(), { epoch: 1 });
-				db.exec("UPDATE api_keys SET last_used_at='observed'");
+				db.exec("UPDATE api_keys SET last_used_at='observed'; UPDATE agents SET updated_at='observed'");
 				assert.deepEqual(epoch(), { epoch: 1 });
 				db.exec("UPDATE api_keys SET name='two'");
 				assert.deepEqual(epoch(), { epoch: 2 });
