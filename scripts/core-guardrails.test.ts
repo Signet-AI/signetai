@@ -60,3 +60,12 @@ test("Rust bar rejects missing unsafe prohibition and local overrides", async ()
 	expect(auditRustBar("new-core", "#![forbid(unsafe_code)]", '[lints.rust]\nunsafe_code = "allow"')).toEqual(["new-core must inherit workspace lints without an unsafe override"]);
 	expect(auditRustBar("signet-core-ffi", "", "")).toEqual([]);
 });
+
+test("operations cannot expose a raw connection or alias it", async () => {
+	const { auditCoreTransactions } = await import("./audit-core-transactions.ts");
+	const path = "platform/core/crates/signet-core/src/operation.rs";
+	expect(auditCoreTransactions(path, "pub fn apply(tx: &mut Tx<'_>) -> Result<()> { Ok(()) }", {})).toEqual([]);
+	expect(auditCoreTransactions(path, "pub fn apply(conn: &mut dyn Connection) -> Result<()> { Ok(()) }", {})).toEqual([`${path}::apply exposes Connection instead of the executor Tx`]);
+	expect(auditCoreTransactions(path, "use crate::Connection as Db; pub fn apply(db: &mut dyn Db) {}", {})).toEqual([`${path}: Connection aliases bypass the Tx boundary`]);
+	expect(auditCoreTransactions(path, "type Db = Box<dyn Connection>;", {})).toEqual([`${path}: Connection aliases bypass the Tx boundary`]);
+});
