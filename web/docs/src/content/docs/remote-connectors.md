@@ -3,7 +3,7 @@ title: "Remote Harness Connectors"
 description: "Sign in once and connect each harness without putting credentials in its configuration."
 ---
 
-This guide connects an agent harness on one machine, such as a laptop, VM, or server, to a Signet daemon that runs on another. The daemon keeps the memory, sessions, identity, and auth. To share one daemon between several people, set it up with [Teams](/teams/) first.
+This guide connects an agent harness on one machine, such as a laptop, VM, or server, to a Signet daemon that runs on another. The daemon keeps the memory, sessions, identity, and auth. The remote daemon must be a claimed [organization](/organization/): `signet login` and `signet connect` use its device sign-in, which an unclaimed [Teams](/teams/) daemon does not offer. To set one up, see [Set up an organization](/organization/setup/).
 
 A harness connects to one Signet daemon. Its target and credential live in the
 Signet connector registry, not in hook commands, MCP configuration, or harness
@@ -16,9 +16,9 @@ An explicit CLI URL flag remains a manual override. Credentials associated with
 one origin are not borrowed for an override to another origin. Hermes freezes
 these inputs when its client starts; later environment changes do not retarget it.
 
-## Prepare the daemon machine
+## 1. Prepare the Signet daemon machine
 
-By default the daemon listens only on `127.0.0.1`. The recommended way to reach it from your other devices is `signet remote enable`, which keeps the daemon on loopback and puts `tailscale serve` HTTPS in front of it; see [Tailscale serve and network binding](/auth/#tailscale-serve-and-network-binding). For a direct tailnet bind instead, set the network mode and turn on `team` auth in the workspace `agent.yaml`, then restart the daemon:
+By default the daemon listens only on `127.0.0.1`. The recommended way to reach it from your other devices is `signet remote enable`, which keeps the daemon on loopback and puts `tailscale serve` HTTPS in front of it; see [A Signet for one person](/organization/setup/#a-signet-for-one-person). For a shared server, see [Host a new organization](/organization/setup/#host-a-new-organization). For a direct tailnet bind instead, set the network mode and turn on `team` auth in the workspace `agent.yaml`, then restart the daemon:
 
 ```yaml
 network:
@@ -30,10 +30,10 @@ auth:
 
 In `team` mode, `network.mode: tailscale` binds loopback plus the machine's tailnet addresses, not every interface. If the machine has no tailnet address, the daemon stays on loopback. Outside `team` mode, a non-loopback bind is refused. [Network binding](/daemon/#network-binding) covers the `SIGNET_BIND` override. Use `team`, not `hybrid`: `hybrid` skips the credential check for anything that reaches the daemon over loopback without forwarding headers, such as an SSH tunnel or port forward. See [Modes](/auth/#modes).
 
-## Sign in and connect
+## 2. Sign in and connect
 
-Your administrator supplies the URL of a reachable team daemon and authorizes
-your account. Explicit HTTP targets are allowed from a URL flag, connector
+Your administrator supplies the URL of the organization instance and invites
+you. Explicit HTTP targets are allowed from a URL flag, connector
 registry or configuration, or `SIGNET_DAEMON_URL`, including LAN and tailnet
 addresses. **HTTP sends API keys and session tokens in clear text.** Use HTTPS
 or an encrypted private tunnel whenever possible. A non-loopback HTTP target
@@ -61,7 +61,8 @@ codes outside the bounded uppercase-letter, digit, and hyphen format before
 printing them or opening a browser.
 
 `connect` uses your signed-in session to request a separate device-bound key for
-the harness. The key goes in an owner-only key file. The registry records its
+the harness. Without `--agent`, the key uses your default write agent, normally
+your personal agent; `signet agent list` shows the agents you can name. The key goes in an owner-only key file. The registry records its
 path, URL, agent, and key/device identifiers, never the key itself. Unix private
 directories use `0700` and credential files use `0600`; Windows uses private ACLs.
 Restart the harness to load its integration. No second daemon or local copy of
@@ -124,7 +125,7 @@ Hermes supplies the active profile's `HERMES_HOME` to its plugin. Each non-defau
 home has a separate registry partition, key file, and durable outbox. Switching
 profiles does not retarget an existing client. Profile entries appear as
 `hermes-agent.<profile-home-hash>` in listings. A profile name is not a substitute
-for the Signet agent authorized by the daemon.
+for the Signet agent authorized by the daemon. With `--profile`, the command ignores `--url`, `--api-key-stdin`, and `--agent-id`; sign in to the instance first and use `--agent` ([#2374](https://github.com/Signet-AI/signetai/issues/2374)).
 
 ## Inspect and recover
 
@@ -204,7 +205,7 @@ can be completed from an authenticated client.
 ## Related
 
 - [Authentication](/auth/): modes, roles, scopes, and rotation.
-- [Teams](/teams/): running one daemon for several people.
+- [Organizations](/organization/) and [Manage people](/organization/people/#connect-a-harness): accounts, agents, and which agent a harness uses.
 - [Harnesses](/harnesses/): harness-specific files and behavior.
 - [CLI integrations and security](/cli/integrations-security/): login, sessions, and connector commands.
 - [Self-hosting](/self-hosting/): Docker deployment with a TLS proxy.

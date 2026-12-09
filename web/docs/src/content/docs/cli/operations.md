@@ -1,411 +1,292 @@
 ---
 title: "Runtime operations"
-description: "Inspect status, open the dashboard, route inference, manage the daemon, update, and bypass hooks."
+description: "Check status, run doctor, open the dashboard, manage the daemon, route inference, repair the queue, update, and bypass hooks."
 ---
 
-## Private host socket
+These commands inspect and control a running Signet. Commands that need the daemon print "Daemon is not running" when it is down. Many of them still exit `0` ([#2372](https://github.com/Signet-AI/signetai/issues/2372)); see [Exit codes and automation](/cli/environment/).
 
-For a local workspace, the CLI automatically uses the running daemon's owned Unix socket when it exists. It does not need an organization bearer token. A remote target never selects that socket. Use `--local` to select the host workspace when your default target is remote, `--socket <path>` to override its path, and `--no-socket` to force TCP. An unsafe or explicitly selected unavailable socket fails without trying a different transport.
-
-```bash
-signet --local daemon status --json
-signet --local --socket /run/user/1000/signet/<workspace-hash>.sock git status
-signet --local org remote-features list
-signet --local org remote-features allow git.sync
-signet --local org remote-features deny git.sync
-```
-
-Organization host status reports `transport: "socket"` and the daemon's health projection, without opening the database for counts. Host feature changes require the socket, are audited with the OS uid and username, and survive restarts. Network administrators can inspect the policy but cannot change it. Allowing a feature does not grant missing credential permissions. See [Server tasks](/organization/#server-tasks) for feature groups and operations that can never be enabled remotely.
-
-Agent-targeted host requests need `--agent <id>`; the local identity never selects `default` implicitly and does not bypass classification. The socket is unavailable on Windows, so host tasks there require stopping the daemon. There is no privileged TCP fallback.
-
-`signet graphiq update` invokes the daemon's managed updater. On a running organization host, GraphIQ status, installation, removal, and indexing also use the daemon rather than editing its plugin configuration in the CLI. Index purging with `--purge-indexes` is not supported through the running organization daemon and fails explicitly. Existing personal-mode and offline GraphIQ workflows remain available.
-
-## `signet org convert`
-
-Turns the personal workspace on this machine into an organization in place, and back again while you are still its only user. It runs over the private socket (on Windows, over loopback with the one-time setup token and a per-conversion control token). **Settings → Organization** in a dashboard opened on this machine runs the same daemon operation.
-
-```bash
-signet org convert [--org-name <name>] [--username <name>] [--display-name <name>] [--email <email>]
-                   [--password-stdin] [--harness <name[=agent]>...] [--legacy-keys assign|revoke]
-                   [--host-feature <feature>...] [--backup-root <path>] [--no-wait] [--json]
-signet org convert --status [--json]
-signet org convert --revert [--json]
-```
-
-The daemon snapshots the workspace, the command commits the conversion and stores your login and one connector key per harness, then the daemon switches itself to team mode without a restart. Interactive runs ask for the organization name, a **Username** (what you type to sign in: lowercase letters, numbers, dots or dashes; your account name on this machine is suggested), a **Display name** and a password. The command then waits for private labeling and prints each agent's progress; `--no-wait` returns once the mode has switched, and `--status` only reports. Rerun it to continue an interrupted conversion. `--non-interactive` requires `--password-stdin`; there is no password argument. See [Convert a personal workspace](/organization/#convert-a-personal-workspace) for what changes and when revert is allowed.
-
-While private labeling is still running, rerunning `signet org convert` prints how many of your agents are labeled. If labeling failed, it shows the failure and retries the failed agents without restarting the daemon. `--json` returns the conversion status, including `labeling.pending`, `labeling.failed`, `labeling.complete`, and `labeling.errors`.
-
-`--harness name=agent` binds that harness's connector key to the agent. When a harness is bound to only one agent, its key is stored under the harness's own name, so the harness picks it up without `signet connect`. When one harness is bound to several agents, only the `default` agent's key uses the plain name; the others are stored as `name.agent`, and harnesses do not read those yet.
-
-## `signet remote`
-
-```bash
-signet remote enable [--public-url <https-origin>] [--yes] [--password-stdin] [--json]
-signet remote status [--json]
-signet remote disable [--json]
-```
-
-Run on the machine that hosts Signet. Each command asks the daemon over the private socket to change remote access, the same operation as **Settings → Devices → Remote access**. `enable` shares this Signet over your tailnet with `tailscale serve`, or uses the public URL of your own HTTPS proxy, and prints the `signet setup --join` command for your other devices. It refuses while Tailscale Funnel is on and never replaces another app's serve handler. On a personal workspace it offers to convert first (`--yes` converts without asking). Exit codes: 2 for a personal workspace or missing password input, 4 when the daemon refuses a caller that isn't the host, 1 for other failures.
-
-## `signet auth password`, `profile`, `approve`
-
-`signet auth password` changes your password (prompts, or `--password-stdin` with the current and new password on two lines) and signs out your other sessions on every device (browsers, CLI and desktop), keeping only the one that made the change. API keys keep working; use `signet api-key list` and `signet api-key revoke` to manage them. `signet auth profile [--display-name <name>]` shows or changes your display name. `signet auth approve <code> [--deny]` approves or denies a device sign-in code shown on another device.
-
-## `signet org settings`, `invites`, `keys`, `upgrade`
-
-```bash
-signet org settings show
-signet org settings set [--name <name>] [--audit-retention-days <n>] [--session-ttl <seconds>]
-                        [--connector-key-ttl <seconds>] [--password-login on|off] [--require-sso on|off]
-signet org invites list | revoke <id> | resend <id> | link <id>
-signet org keys list [--user <id>] [--kind <kind>] | revoke <id...> [--wait] | assign <id> <user>
-signet org upgrade status [job] | preview --plan <file> | revise <job> --revision <r> --plan <file>
-                   | confirm|cancel|resume <job> --revision <r>
-signet audit --export [--actor <id>] [--action <action>] [--since <iso>]
-```
-
-These call the same daemon routes as the dashboard's settings, invitations, key, upgrade and audit views. `audit --export` streams newline-delimited JSON to stdout.
-
-## `signet org email`
-
-```bash
-signet org email show
-signet org email set --preset resend|postmark|ses|mailgun|google|fastmail|other --from <address>
-                     [--from-name <name>] [--reply-to <address>] [--host <host>] [--port <n>]
-                     [--security tls|starttls|none] [--username <name> | --no-username]
-                     [--password-stdin | --change-password] [--password-reset on|off]
-signet org email test
-signet org email disable
-signet org invites resend <id>
-```
-
-`set` fills the host, port, security and username from the preset; any flag overrides it. It prompts for the password or API key with hidden input when none is stored yet, or reads it from `--password-stdin`; `--non-interactive` refuses to prompt. Later changes keep the stored password unless you pass `--change-password` or `--password-stdin`. The password is stored in Signet Secrets and never printed. `test` sends a test email to your own profile address and fails with the server's answer. `disable` cancels queued email and removes the stored password. `invites resend` emails a new link for a pending invitation and prints another to copy; earlier links stop working. It needs a public URL. `invites link` prints a new link to copy without emailing; the previous copied link stops working. See [Email](/organization/#email).
-
-## `signet org password reset`
-
-Resets your organization password from the machine Signet runs on, for when you are the organization's only user and have lost the password.
-
-```bash
-signet org password reset                   # prompts twice, input hidden
-printf '%s' "$PW" | signet org password reset --password-stdin --non-interactive
-```
-
-The request goes over the private local socket and is accepted only from your OS user. It is refused over TCP (`host_operation_local_only`) and once any second account exists (`password_reset_requires_single_user`); in that case another administrator resets it. A reset signs out every session of that user, browser, CLI and desktop alike, including refresh tokens. API and connector keys keep working; revoke them with `signet api-key revoke` if they may be compromised. The reset is recorded in the audit log as `user.password_reset`.
-
-## People, teams and agent access
-
-Against an organization, an administrator manages the same things as Settings → People, Teams, Agents and Access:
-
-```bash
-signet org teams create Platform --description "Core services"
-signet org agents create "Payments bot" --team grp_platform        # team agent for an existing team
-signet org agents create "Research assistant" --new-team Research  # creates the team too
-signet org agents create "My notes" --personal
-signet org agents create "Support bot" --everyone                  # every active person uses it
-signet org agents show agent-123            # who can use it, how, and why
-signet org access usr_bob                   # everything Bob can reach
-signet org access explain usr_bob agent-123 # why Bob can or cannot use one agent
-signet org access grant usr_bob agent-123   # adds Bob to the agent's team
-signet org access revoke usr_bob agent-123  # removes Bob from the agent's team
-```
-
-`grant` and `revoke` work only on team agents, because a team agent's access comes from its team; the reply names the team and the other team agents the change affects. The organization agent and agents for everyone are already shared with every active person (`409 everyone_has_access`), and a personal agent belongs to one person. All commands accept `--json` and `--url`. See [Who can use an agent](/organization/#who-can-use-an-agent).
+Against a signed-in organization, `doctor`, `logs`, `restart`, `pause`, `resume`, and `repair queue` act on the organization instead. Organization commands are in [Organization commands](/cli/organization/).
 
 ## `signet status`
 
-Show daemon liveness and readiness, Dreaming and extraction state, the memory-job
-queue, database schema state, and workspace memory/session and ontology counts.
-Queue counts appear as unavailable rather than zero when the daemon cannot verify
-them. Truncated queue counts are shown as lower bounds. With `--json`, queue
-counts with `completeness: "unknown"` are `null`; truncated counts retain their
-lower-bound values and completeness. Captured sessions are unavailable when the
-transcript table cannot be read. Workspace counts and schema diagnostics come
-from the daemon's DB owner.
-
 ```bash
 signet status
+signet status --json
 signet status --path /custom/path
 ```
 
-Options:
+| Option | Meaning |
+|---|---|
+| `-p, --path <path>` | Workspace to inspect. |
+| `--json` | Print the status as JSON. |
 
-| Option | Description |
-|--------|-------------|
-| `-p, --path <path>` | Custom base path |
-| `--json` | Emit status as JSON |
+Shows:
 
-Output:
+- Daemon state: PID, uptime, runtime, dashboard URL, and Dreaming state.
+- The memory job queue: waiting, in progress, completed, failed, and dead-lettered jobs.
+- Whether `AGENTS.md`, `agent.yaml`, and the database exist.
+- Memory, captured session, and ontology counts.
 
-```
-  ◈ signet v0.1.0
-  own your agent. bring it anywhere.
+When the daemon cannot count the queue, counts show as unavailable instead of zero, and are `null` in JSON. A truncated count is a lower bound. Without a daemon, `status` still checks the workspace files.
 
-  Status
+## `signet doctor`
 
-  ● Daemon running
-    PID: 12345
-    Uptime: 2h 15m
-    Runtime: compiled
-    Dashboard: http://localhost:3850
-    Dreaming: enabled (worker running)
-
-  Memory job queue
-    Memory processing: 0 waiting · 0 in progress · 42 completed
-      0 failed · 0 dead-lettered (retries exhausted)
-      Oldest waiting: — · oldest dead-lettered: —
-
-  ✓ AGENTS.md
-  ✓ agent.yaml
-  ✓ database
-
-  Memories: 42
-  Captured sessions: 7
-  Ontology: 14 entities · 22 aspects · 31 attributes · 8 claims · 5 constraints · 12 links
-  82.5% graph-linked coverage · 7 graph-linked memories unassigned
-
-  Path: /home/user/.agents
+```bash
+signet doctor
+signet doctor --json
+signet doctor hermes
 ```
 
----
+| Option | Meaning |
+|---|---|
+| `[target]` | Optional. `hermes` checks the Hermes Agent integration instead. |
+| `-p, --path <path>` | Workspace to check. |
+| `--json` | Print `ok`, `status`, `exitCode`, the report, detected installations, and findings as JSON. |
+
+Doctor checks the workspace, daemon, and installation, and prints a fix for each problem it finds. It also reports a second Signet installation that shadows the native one on `PATH`.
+
+| Exit code | Status |
+|---:|---|
+| `0` | Healthy. |
+| `2` | Degraded: the daemon runs but is not ready for all automatic work. |
+| `1` | Unavailable: daemon not running or unhealthy, or workspace files or database missing. Also an unknown target. |
+
+Against a signed-in organization, doctor checks your identity, clock skew, and each connector key on this device. It prints JSON and exits `2` when it finds problems.
 
 ## `signet dashboard`
 
-Open the Signet web dashboard in your default browser.
-
 ```bash
 signet dashboard
-signet ui          # Alias
+signet ui
 ```
 
-Options:
+Opens the dashboard in your browser. `signet ui` is an alias. On a local workspace it starts the daemon first if needed. `-p, --path <path>` selects the workspace. With `--non-interactive` the command refuses to open a browser.
 
-| Option | Description |
-|--------|-------------|
-| `-p, --path <path>` | Custom base path |
+## Daemon commands
 
-If the daemon is not running, it will be started automatically.
+`signet daemon <command>` manages the daemon. The top-level `signet start`, `stop`, `restart`, `pause`, `resume`, and `logs` are aliases with the same options.
 
----
+| Command | What it does |
+|---|---|
+| `signet daemon start` | Start the daemon if it is not running. |
+| `signet daemon stop` | Stop the daemon. |
+| `signet daemon restart` | Stop and start the daemon. |
+| `signet daemon status` | Same output as `signet status`. |
+| `signet daemon pause` | Pause extraction workers. |
+| `signet daemon resume` | Resume extraction workers. |
+| `signet daemon logs` | Show daemon logs. |
 
-## `signet route`
+All of them accept `-p, --path <path>` for the workspace.
 
-Inspect and control the shared inference router. Requires the daemon to be
-running for `list`, `status`, `doctor`, `explain`, and `test`.
-
-```bash
-signet route list
-signet route status
-signet route doctor
-signet route explain "fix this bun test" --agent rose --task-class hard_coding
-signet route test "summarize this transcript" --agent dot --task-class casual_chat --timeout 60000
-signet route pin opus/opus46 --agent rose --task-class hard_coding
-signet route unpin --agent rose --task-class hard_coding
-```
-
-Subcommands:
-
-| Command | Description |
-|---------|-------------|
-| `signet route list` | List router config plus runtime health |
-| `signet route status` | Show configured targets, policies, and workload bindings |
-| `signet route doctor` | Report broken or unavailable route targets |
-| `signet route explain <prompt>` | Dry-run a route decision and print the trace |
-| `signet route test <prompt>` | Execute a real prompt through the router |
-| `signet route pin <targetRef>` | Write a hard pin into `agent.yaml` |
-| `signet route unpin` | Remove a hard pin from `agent.yaml` |
-
-Common options:
-
-| Option | Description |
-|--------|-------------|
-| `--agent <agent>` | Agent id override |
-| `--task-class <taskClass>` | Task-class override |
-| `--operation <operation>` | Routing operation kind |
-| `--privacy <privacy>` | Privacy tier override |
-| `--policy <policy>` | Explicit policy override |
-| `--target <targetRef>` | Explicit target pin for the current request |
-| `--timeout <ms>` | Request timeout for `route test`, up to 600000 ms |
-| `--refresh` | Re-check target health before routing |
-| `--debug` | Print the full routing decision trace |
-| `--json` | Emit raw JSON |
-
-Pins are stored under `routing.agents.<agent>.pinnedTargets` in
-`$SIGNET_WORKSPACE/agent.yaml`.
-
----
-
-## Daemon Commands
-
-Daemon operations live under the `signet daemon` subcommand group. The
-top-level shortcuts still exist as backwards-compatible aliases, but the
-grouped form is the preferred surface.
+### `signet daemon start`
 
 ```bash
 signet daemon start
 signet daemon start --runtime bun-js
-signet daemon start --runtime compiled
-signet daemon stop
-signet daemon restart
-signet daemon status
-signet daemon logs
-
-# Backwards-compatible aliases
-signet start
-signet stop
-signet restart
-signet logs
 ```
 
-### `signet daemon start`
+| Option | Meaning |
+|---|---|
+| `--runtime <runtime>` | `compiled` (default) or `bun-js`. A different runtime than the running one stops the daemon first. `SIGNET_DAEMON_RUNTIME` sets the same value. |
+| `--daemon-js-path <path>` | Built `daemon.js` to run. Requires `bun-js`. See [Profile the daemon](/cli/profiling/). |
 
-Start the Signet daemon if not already running. The compiled runtime is the
-default. Use `--runtime bun-js` to launch the production Bun JavaScript bundle
-for profiling; changing the requested runtime stops a running daemon before
-starting the selected mode. `SIGNET_DAEMON_RUNTIME` provides the same selection
-for service-manager launches.
-
-```
-  ◈ signet v0.1.0
-  own your agent. bring it anywhere.
-
-✔ Daemon started
-  Dashboard: http://localhost:3850
-```
-
-Top-level alias: `signet start`
-
-### `signet daemon stop`
-
-Stop the running Signet daemon.
-
-Top-level alias: `signet stop`
+- The daemon always starts on port 3850, even when `SIGNET_PORT` is set ([#2370](https://github.com/Signet-AI/signetai/issues/2370)).
+- On Linux the CLI starts the daemon with `systemd-run --user`; on macOS it writes a launchd job. Only a fixed set of environment variables reaches the daemon ([#2371](https://github.com/Signet-AI/signetai/issues/2371)). The list is in [Environment variables](/configuration/environment/).
+- Start fails when the workspace is missing or incomplete. Run `signet setup` first.
 
 ### `signet daemon restart`
 
-Stop and start the daemon. Useful after installing an update or changing
-`--runtime` between `compiled` and `bun-js`.
+| Option | Meaning |
+|---|---|
+| `--runtime <runtime>`, `--daemon-js-path <path>` | Same as `start`. |
+| `--no-sync` | Skip the `signet sync` prompt. `--no-openclaw` is an old spelling. |
+| `--json` | Print the result as JSON. |
+| `--wait` | Wait for a supervised organization restart to finish. |
 
-Top-level alias: `signet restart`
+Restart after `signet update install` to run the new version.
 
-Use `--daemon-js-path <path>` with `bun-js` to select a local build. Available on
-start/restart and their aliases; see [Profile the daemon](/cli/profiling/) for
-build instructions and an example.
+Against a signed-in organization, restart asks the instance's supervisor to restart the daemon as a tracked job. If the instance has no verified supervisor, it fails with `supervisor_required`; restart it on the host.
+
+### `signet daemon pause` and `resume`
+
+`pause` stops extraction workers and frees local pipeline resources. `resume` starts them again.
+
+- With the daemon running, the change applies live. Pause also unloads the Ollama models configured for Signet.
+- With the daemon stopped, the command writes the pause setting to `agent.yaml`.
+- If the running daemon cannot apply it live, the command writes the setting and restarts the daemon.
+- If the pipeline is disabled in config, there is nothing to pause or resume.
+
+`--json` prints the result as JSON for organization targets.
 
 ### `signet daemon logs`
 
-View daemon logs.
-
 ```bash
 signet daemon logs
-signet daemon logs -n 100
-signet daemon logs --follow
-signet daemon logs --level warn
-signet daemon logs --category memory
+signet daemon logs -n 100 --level warn
+signet daemon logs --follow --category memory
 ```
 
-Top-level alias: `signet logs`
+| Option | Default | Meaning |
+|---|---|---|
+| `-n, --lines <n>` | `50` | Number of lines. |
+| `-f, --follow` | off | Keep printing new lines. |
+| `-l, --level <level>` | all | `debug`, `info`, `warn`, or `error`. |
+| `-c, --category <category>` | all | For example `daemon`, `api`, `memory`, `sync`, `git`, or `watcher`. |
+| `--json` | off | JSON output. Organization targets only; NDJSON with `--follow`. |
 
-Options:
+Against a signed-in organization, `--lines` must be 1 to 500. Locally, `--json` fails with "JSON log output requires an organization target".
 
-| Option | Description |
-|--------|-------------|
-| `-n, --lines <n>` | Number of lines to show (default: 50) |
-| `-f, --follow` | Follow log output in real-time |
-| `-l, --level <level>` | Filter by level: `debug`, `info`, `warn`, `error` |
-| `-c, --category <category>` | Filter by category: `daemon`, `api`, `memory`, `sync`, `git`, `watcher` |
+### Run the daemon as a service
 
-### Service Installation
-
-The daemon can be installed as a system service (systemd on Linux,
-launchd on macOS) using the daemon package's bun scripts:
+The daemon package has scripts that register it as a systemd or launchd service that starts at login. They are not `signet` commands. Run them from a source checkout:
 
 ```bash
 cd platform/daemon
-bun run install:service    # Install as systemd/launchd service
-bun run uninstall:service  # Remove the service
+bun run install:service
+bun run uninstall:service
 ```
 
-These are package-level scripts, not top-level `signet` CLI commands.
-They register a unit that starts the daemon automatically at login.
+## `signet route`
 
----
+Inspects and controls inference routing. `signet inference` is an alias. Every subcommand except `pin` and `unpin` needs the daemon.
+
+| Command | What it does |
+|---|---|
+| `signet route list` | Inference config and runtime state. |
+| `signet route status` | Target health and workload bindings. |
+| `signet route doctor` | Broken targets, unavailable bindings, and config warnings. |
+| `signet route explain <prompt>` | Dry-run a routing decision. |
+| `signet route test <prompt>` | Send a real prompt through the router. |
+| `signet route pin <targetRef>` | Pin an agent and task class to a target in `agent.yaml`. |
+| `signet route unpin` | Remove that pin. |
+
+`list`, `status`, and `doctor` accept `--json`.
+
+`explain` and `test` options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--agent <agent>` | | Agent ID. |
+| `--task-class <taskClass>` | | Task class. |
+| `--operation <operation>` | `interactive` | Operation kind. |
+| `--privacy <privacy>` | | Privacy tier. |
+| `--policy <policy>` | | Policy to use. |
+| `--target <targetRef>` | | Use this target. |
+| `--refresh` | off | Check target health first. |
+| `--debug` | off | Print the decision trace. |
+| `--json` | off | Print JSON. |
+| `--max-tokens <n>` | | `test` only. Max output tokens. |
+| `--timeout <ms>` | | `test` only. Up to 600000. |
+
+`pin` and `unpin` options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--agent <agent>` | `default` | Agent ID. |
+| `--task-class <taskClass>` | `default` | Task class key. |
+| `--rewrite-agent-yaml` | off | Required when `agent.yaml` exists. The rewrite can change comments and formatting. |
+
+Pins are stored under `inference.agents.<agent>.pinnedTargets` in the workspace `agent.yaml`.
+
+`route doctor` exits `1` when a target is broken, but with `--json` it exits `0` ([#2384](https://github.com/Signet-AI/signetai/issues/2384)). It exits `1` when it cannot reach the daemon.
+
+```bash
+signet route explain "fix this bun test" --agent rose --task-class hard_coding
+signet route pin opus/opus46 --agent rose --task-class hard_coding --rewrite-agent-yaml
+```
+
+## `signet repair queue`
+
+Repairs the memory job queue. Every subcommand only previews until you pass `--apply`.
+
+| Command | What it does |
+|---|---|
+| `signet repair queue requeue` | Reset dead jobs, or quarantined transcript captures, to pending. |
+| `signet repair queue cancel` | Cancel old dead or completed jobs. Rows stay for audit. |
+| `signet repair queue prune` | Delete old cancelled, dead, or completed jobs. Rows are archived first. |
+
+| Option | Applies to | Default | Meaning |
+|---|---|---|---|
+| `--apply` | all | off | Make the change. Without it, the command previews. |
+| `--ids <list>` | all | | Comma-separated job IDs. |
+| `--tables <list>` | all | `memory` for `requeue`; `memory,summary` otherwise | `memory`, or `capture` (`requeue` only) for quarantined captures. `summary` is retired ([#901](https://github.com/Signet-AI/signetai/issues/901)). |
+| `--older-than <duration>` | all | none for `requeue`, `30d` for `cancel`, `90d` for `prune` | Age, such as `7d`, `12h`, `30m`, or `60000ms`. |
+| `--error-pattern <pattern>` | `requeue`, `cancel` | | Match the error text. |
+| `--max-batch <n>` | `requeue`, `prune` | `50` for `requeue`, `1000` for `prune` | Most rows to change. |
+| `--wait` | all | off | Organization targets: wait for the job. |
+| `--json` | all | off | Organization targets: print the job as JSON. |
+
+```bash
+signet repair queue requeue --older-than 1d
+signet repair queue requeue --older-than 1d --apply
+signet repair queue requeue --tables capture --apply
+```
+
+See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use each.
 
 ## `signet update`
 
-Check for updates, install them manually, or configure unattended
-auto-installs. Use an explicit subcommand such as `signet update check`.
+| Command | What it does |
+|---|---|
+| `signet update check [-f, --force]` | Check for a newer version. `--force` skips the cached result. |
+| `signet update install` | Install the latest version through the daemon, then sync skills and hooks. |
+| `signet update status` | Show auto-update settings, the channel, and any version waiting for a restart. |
+| `signet update channel [stable\|nightly]` | Show or set the update channel. `latest` means `stable`, `next` means `nightly`. |
+| `signet update enable [-i, --interval <seconds>]` | Install updates in the background. The interval defaults to 21600 and must be 300 to 604800. |
+| `signet update disable` | Stop background installs. |
+
+After an install, run `signet daemon restart` to use the new version. The CLI prints this when a restart is needed.
+
+When a native install and an npm, Bun, pnpm, or Yarn wrapper are both present, the updater updates the native binary. If the native binary is on `PATH` as `signet`, the CLI prints a command that removes only the duplicate launcher; `signet doctor` reports the same conflict. Signet never removes it for you. Do not uninstall the whole package, because it may also provide `signet-mcp`.
+
+## `signet telemetry`
 
 ```bash
-signet update check         # check for updates
-signet update check --force
-signet update install
-signet update status
-signet update enable
-signet update enable --interval 3600
-signet update disable
+signet telemetry        # show the current choice
+signet telemetry off
+signet telemetry on
 ```
 
-Subcommands:
+Shows or sets anonymous usage data consent for the workspace. An unanswered choice counts as off. `SIGNET_TELEMETRY_OPTOUT` turns it off regardless. `-p, --path <path>` selects the workspace. See [Telemetry](/analytics/).
 
-| Command | Description |
-|---------|-------------|
-| `signet update check` | Check if a newer version is available |
-| `signet update install` | Download and install the latest version |
-| `signet update status` | Show auto-update settings and last result |
-| `signet update enable` | Enable unattended background installs |
-| `signet update disable` | Disable unattended background installs |
+## `signet desktop`
 
-`signet update check` options:
+| Command | What it does |
+|---|---|
+| `signet desktop build [--repo <path>]` | Build the Electron desktop app from a source checkout. |
+| `signet desktop install [--repo <path>] [--skip-build]` | Build and install it on macOS, Windows, or Linux. `--skip-build` installs the newest existing build. |
 
-| Option | Description |
-|--------|-------------|
-| `-f, --force` | Force a fresh check, ignoring cached result |
-
-`signet update enable` options:
-
-| Option | Description |
-|--------|-------------|
-| `-i, --interval <seconds>` | Check interval in seconds (default: 21600; range: 300-604800) |
-
-After `signet update install` completes, a daemon restart is required to
-run the new version: `signet daemon restart`. When a direct native install
-coexists with an npm/Bun/pnpm/Yarn wrapper, the updater uses the native binary
-instead of selecting a package manager from PATH. When the native executable is
-itself resolvable as `signet` on the current PATH, the CLI prints an exact
-command that removes only the duplicate launcher after the update; `signet
-doctor` reports the same conflict. If the native executable is not resolvable on
-PATH, the CLI tells you to expose it first and does not recommend removing the
-duplicate launcher. Do not uninstall the whole package, because it may also
-provide `signet-mcp`. Signet never removes the duplicate automatically.
-
----
+`--repo` defaults to `SIGNET_SOURCE_DIR`, then `<workspace>/signetai`, then the current directory. See [Desktop builds](/desktop-builds/).
 
 ## `signet bypass`
 
-Toggle per-session hook bypass. When bypass is enabled for a session, all
-Signet hooks return empty no-op responses — the daemon is still running,
-but it stays silent for that session. MCP tools (memory_search, memory_store,
-etc.) continue to work normally.
+Turns Signet hooks off for one session. Hooks for that session return empty responses. MCP tools keep working.
 
 ```bash
-signet bypass                   # List active sessions with bypass status
-signet bypass --list            # Same as above
-signet bypass <session-key>     # Enable bypass for a session
-signet bypass --off <session-key>  # Disable bypass for a session
+signet bypass                     # list active sessions and their bypass state
+signet bypass <session-key>       # bypass one session
+signet bypass --off <session-key> # turn hooks back on
 ```
 
-Subcommands:
+`--list` is the same as no argument. `--off` requires a session key. Both list and toggle exit `1` when the daemon is not running.
 
-| Command | Description |
-|---------|-------------|
-| `signet bypass` | List active sessions and their bypass status |
-| `signet bypass --list` | Same as `signet bypass` with no arguments |
-| `signet bypass <session-key>` | Enable bypass for the given session |
-| `signet bypass --off <session-key>` | Disable bypass for the given session |
+To skip hooks for a whole process, set `SIGNET_BYPASS=1`. See [Environment variables](/configuration/environment/).
 
-You can also bypass hooks entirely at the process level using the
-`SIGNET_BYPASS` environment variable (see below).
+## `signet browse`
 
----
+Connects to Chrome's DevTools port on this machine. It does not use the daemon.
+
+| Command | What it does |
+|---|---|
+| `signet browse navigate <url>` | Open a URL in the active tab. Requires `--active`. |
+| `signet browse extract <query>` | Print structured data from the active tab as a JSON event. |
+| `signet browse watch` | Stream page events as JSON lines. |
+| `signet browse <task>` | Print the active tab's URL, title, and a text excerpt, and emit it as a JSON event. It does not carry out the task ([#2406](https://github.com/Signet-AI/signetai/issues/2406)). |
+
+| Option | Default | Meaning |
+|---|---|---|
+| `-p, --port <port>` | `9222` | Chrome remote debugging port. |
+| `--passive` | on | Observe only. |
+| `--active` | off | Allow navigation. |
+
+Start Chrome with `--remote-debugging-port=9222` first.

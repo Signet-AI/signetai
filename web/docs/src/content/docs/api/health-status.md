@@ -37,6 +37,21 @@ Dreaming, including when automatic passes are disabled. It reports registration,
 not an active pass; paused pipelines can leave it `false`. After a restart,
 consumers that require Dreaming must observe this signal on the new daemon PID.
 
+`binding` reports the listeners: `{ addresses, status, reason }`, plus
+`unbound` when a planned address could not be bound. `status` is one of:
+
+| Status | Meaning |
+|---|---|
+| `loopback` | Bound to loopback only. |
+| `tailnet` | Team mode with `network.mode: tailscale`: loopback plus tailnet addresses. |
+| `unavailable` | Tailnet wanted but no tailnet address at startup; loopback only, `reason: "no_tailnet_address"`. |
+| `open` | An explicit team-mode bind address. |
+| `refused` | A non-loopback bind outside team mode. The daemon stays on `127.0.0.1`; `reason` names the auth mode, such as `auth_mode_local`. |
+
+`localEndpoint` is `{ status: "available", path }` for the private Unix socket,
+or `{ status: "unavailable", reason }`. Windows has no socket.
+`GET /api/status` reports the same `binding`.
+
 **Response**
 
 ```json
