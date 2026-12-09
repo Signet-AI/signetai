@@ -1,5 +1,5 @@
 use crate::{Connection, Result};
-pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(db: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     let cols = super::helpers::columns(db, "entity_attributes")?;
     if !cols.contains("group_key") {
         db.execute_batch("ALTER TABLE entity_attributes ADD COLUMN group_key TEXT")?;

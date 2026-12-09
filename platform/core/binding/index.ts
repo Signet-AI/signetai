@@ -8,7 +8,7 @@ export interface OpenOptions {
 	readonly readonly?: boolean;
 	readonly repair?: boolean;
 	readonly targetVersion?: number;
-	readonly now?: string;
+	readonly now: string;
 	readonly lock?: "file" | "external";
 	readonly strict?: boolean;
 	readonly safeIntegers?: boolean;
@@ -72,7 +72,7 @@ export function migrate(path: string, options: OpenOptions): MigrateResult {
 function openRequest(path: string, options: OpenOptions): Uint8Array {
 	const { strict: _strict, safeIntegers: _safeIntegers, ...storage } = options;
 	const normalized = Object.fromEntries(
-		Object.entries({ ...storage, now: storage.now ?? new Date().toISOString() }).filter(
+		Object.entries(storage).filter(
 			([, value]) => value !== undefined,
 		),
 	);

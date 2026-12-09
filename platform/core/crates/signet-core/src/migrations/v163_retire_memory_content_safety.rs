@@ -1,7 +1,7 @@
 use crate::error::Result;
 use crate::storage::Connection;
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     conn.execute_batch(
         r###"
 		DROP TRIGGER IF EXISTS memory_content_safety_head_freshness_ai;

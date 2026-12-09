@@ -19,7 +19,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     columns: &[],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     conn.execute_batch(r###"CREATE TABLE IF NOT EXISTS fts_shard_keys(id INTEGER PRIMARY KEY,base TEXT NOT NULL,generation INTEGER NOT NULL,fingerprint TEXT NOT NULL,agent_id TEXT NOT NULL,visibility TEXT NOT NULL,project TEXT,compartment_id INTEGER,embedding_compartment_id INTEGER,in_flight_jobs TEXT NOT NULL DEFAULT '[]',row_count INTEGER NOT NULL DEFAULT 0,retired_generation INTEGER,UNIQUE(base,generation,fingerprint))"###)?;
     conn.execute_batch(r###"CREATE TABLE IF NOT EXISTS fts_shard_members(base TEXT NOT NULL,generation INTEGER NOT NULL,rowid INTEGER NOT NULL,partition_id INTEGER NOT NULL REFERENCES fts_shard_keys(id),PRIMARY KEY(base,generation,rowid))"###)?;
     conn.execute_batch(r###"CREATE TABLE IF NOT EXISTS fts_shard_dirty(base TEXT NOT NULL,rowid INTEGER NOT NULL,PRIMARY KEY(base,rowid))"###)?;

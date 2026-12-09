@@ -17,7 +17,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     ],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     if !columns(conn, "auth_sessions")?.contains("permission_ceiling_json") {
         conn.execute_batch(r###"ALTER TABLE auth_sessions ADD COLUMN permission_ceiling_json TEXT CHECK (permission_ceiling_json IS NULL OR json_valid(permission_ceiling_json))"###)?;
     }

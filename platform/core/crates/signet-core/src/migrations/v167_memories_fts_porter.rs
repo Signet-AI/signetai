@@ -2,7 +2,7 @@ use super::has_column;
 use crate::error::Result;
 use crate::storage::{Connection, Params, Value};
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     let rows = conn.query(
         "SELECT sql FROM sqlite_master WHERE name = 'memories_fts' AND type = 'table'",
         Params::None,

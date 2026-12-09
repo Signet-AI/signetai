@@ -29,7 +29,7 @@ export interface ParityDriver {
 	workload(path: string, steps: readonly WorkloadStep[]): void;
 }
 
-const OPTIONS = { networkFilesystem: false, targetVersion: 196 } as const;
+const OPTIONS = { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", targetVersion: 196 } as const;
 
 export async function loadDriver(): Promise<ParityDriver> {
 	if (process.env.SIGNET_SCHEMA_PARITY_ADAPTER === "typescript") {
@@ -61,7 +61,7 @@ export async function loadDriver(): Promise<ParityDriver> {
 		migrate: (path) => {
 			binding.migrate(path, OPTIONS);
 		},
-		openRaw: (path) => binding.openConnection(path, { networkFilesystem: false, repair: true }),
+		openRaw: (path) => binding.openConnection(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", repair: true }),
 		workload: (path, steps) => {
 			const handle = binding.open(path, OPTIONS);
 			try {

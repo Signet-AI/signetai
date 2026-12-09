@@ -26,7 +26,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     ],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     let cold = columns(conn, "memories_cold")?;
     for (name, definition) in [
         ("compartment_id", "INTEGER REFERENCES compartments(id)"),
@@ -39,7 +39,7 @@ pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
             ))?;
         }
     }
-    let now = Value::Text(crate::migrations::migration_now()?);
+    let now = Value::Text(_ctx.now.clone());
     let mut cursor = 0;
     loop {
         let rows = query(

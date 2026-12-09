@@ -1,5 +1,5 @@
 use crate::{Connection, Result};
-pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(db: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     for table in ["entities", "entity_aspects", "entity_dependencies"] {
         super::helpers::add_column(db, table, "status", "TEXT NOT NULL DEFAULT 'active'")?;
         super::helpers::add_column(db, table, "archived_at", "TEXT")?;

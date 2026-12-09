@@ -17,7 +17,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     ],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     let fields = columns(conn, "auth_sessions")?;
     if !fields.contains("source_key_id") {
         conn.execute_batch(r###"ALTER TABLE auth_sessions ADD COLUMN source_key_id TEXT REFERENCES api_keys(id) ON DELETE CASCADE"###)?;

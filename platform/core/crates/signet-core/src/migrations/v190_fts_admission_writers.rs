@@ -9,7 +9,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     columns: &[],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     let fields = columns(conn, "org_jobs")?;
     if fields.contains("kind") && fields.contains("params_json") {
         conn.execute_batch(&crate::read_scope::classification_job_target_index_sql())?;

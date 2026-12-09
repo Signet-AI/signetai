@@ -14,7 +14,7 @@ function workspace(): string {
 }
 
 function owner(path: string): ReturnType<typeof open> {
-	const handle = open(path, { networkFilesystem: false, lock: "external" });
+	const handle = open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", lock: "external" });
 	handles.push(handle);
 	return handle;
 }

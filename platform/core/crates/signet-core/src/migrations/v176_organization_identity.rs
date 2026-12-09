@@ -2,7 +2,7 @@ use super::{add_column, has_column};
 use crate::error::Result;
 use crate::storage::Connection;
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     conn.execute_batch(r###"
 		CREATE TABLE IF NOT EXISTS organization (
 			id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT, claimed_at TEXT, claimed_by TEXT,

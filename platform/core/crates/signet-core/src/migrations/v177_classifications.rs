@@ -20,7 +20,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     }],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     let upgrade =
         definition(conn, "evidence_citations")?.is_some_and(|s| !s.contains("'contradiction'"));
     if upgrade {

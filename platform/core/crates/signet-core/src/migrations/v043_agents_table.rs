@@ -1,5 +1,5 @@
 use crate::{Connection, Result};
-pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(db: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     db.execute_batch(
         r###"
 		CREATE TABLE IF NOT EXISTS agents (
@@ -13,7 +13,7 @@ pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
 	"###,
     )?;
 
-    let now = super::runner::migration_timestamp(db)?;
+    let now = _ctx.now.clone();
     db.execute(
         "INSERT OR IGNORE INTO agents (id, name, read_policy, created_at, updated_at) VALUES ('default', 'default', 'shared', ?, ?)",
         crate::storage::Params::Positional(&[now.clone().into(), now.into()]),
