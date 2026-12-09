@@ -1922,7 +1922,7 @@ describe("migration framework", () => {
 		expect(placeholderDocument).toEqual({ agent_id: "metadata-agent", project: "/metadata" });
 	});
 
-	test("migration 083 preserves existing document scope when one column is missing", () => {
+	test("migration runner replays phantom document scope before migration 083", () => {
 		db = createFreshDb();
 		db.migrate({ targetVersion: 82, now: new Date().toISOString() });
 		db.query(
@@ -1933,13 +1933,13 @@ describe("migration framework", () => {
 		db.exec("DROP INDEX IF EXISTS idx_documents_source_scope");
 		db.exec("ALTER TABLE documents DROP COLUMN project");
 
-		memoryLifecycleRepair(db);
+		db.migrate({ targetVersion: 83, now: new Date().toISOString() });
 
 		const row = db.query("SELECT agent_id, project FROM documents WHERE id = 'doc-partial'").get() as {
 			agent_id: string;
 			project: string;
 		};
-		expect(row).toEqual({ agent_id: "corrected-agent", project: "/metadata" });
+		expect(row).toEqual({ agent_id: "metadata-agent", project: "/metadata" });
 	});
 
 	test("entities table has graph-extended columns after migration", () => {
