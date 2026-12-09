@@ -40,9 +40,12 @@ export function auditSchemaRequestIds(value: unknown): readonly string[] {
 			properties: z
 				.record(
 					z.string(),
-					z
-						.object({ const: z.unknown().optional(), type: z.union([z.string(), z.array(z.string())]).optional() })
-						.passthrough(),
+					z.union([
+						z
+							.object({ const: z.unknown().optional(), type: z.union([z.string(), z.array(z.string())]).optional() })
+							.passthrough(),
+						z.boolean(),
+					]),
 				)
 				.optional(),
 			required: z.array(z.string()).optional(),
@@ -57,10 +60,11 @@ export function auditSchemaRequestIds(value: unknown): readonly string[] {
 				.parse(schema);
 			return (union.oneOf ?? [schema]).flatMap((variant) => {
 				const parsed = object.parse(variant);
-				const op = parsed.properties?.op?.const;
-				const operation = typeof op === "string" ? op : name;
+				const op = parsed.properties?.op;
+				const operation = typeof op === "object" && typeof op.const === "string" ? op.const : name;
 				if (readOperations.has(operation)) return [];
-				return parsed.properties?.requestId?.type === "string" && parsed.required?.includes("requestId")
+				const requestId = parsed.properties?.requestId;
+				return typeof requestId === "object" && requestId.type === "string" && parsed.required?.includes("requestId")
 					? []
 					: [`${operation}: mutating schema requires requestId: string`];
 			});

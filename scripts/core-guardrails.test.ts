@@ -166,6 +166,8 @@ test("generated mutating requests require a nonoptional request id", async () =>
 						op: { const: "memory.write" },
 						requestId: { type: "string" },
 						projection: { type: ["string", "null"] },
+						input: true,
+						disabled: false,
 					},
 					required: ["op", "requestId"],
 				},
@@ -180,12 +182,25 @@ test("generated mutating requests require a nonoptional request id", async () =>
 						op: { const: "memory.write" },
 						requestId: { type: "string" },
 						projection: { type: ["string", "null"] },
+						input: true,
+						disabled: false,
 					},
 					required: ["op"],
 				},
 			},
 		}),
 	).toEqual(["memory.write: mutating schema requires requestId: string"]);
+	for (const requestId of [true, false])
+		expect(
+			auditSchemaRequestIds({
+				schemas: {
+					WriteRequest: {
+						properties: { op: { const: "memory.write" }, requestId, input: true },
+						required: ["op", "requestId"],
+					},
+				},
+			}),
+		).toEqual(["memory.write: mutating schema requires requestId: string"]);
 });
 
 test("required CI rejects a missing Rust gate and a skipped dependency", async () => {
