@@ -104,7 +104,33 @@ impl Sqlite {
         let path = if path == ":memory:" {
             path
         } else {
-            let source = Path::new(path);
+            let mut source = Path::new(path).to_path_buf();
+            for depth in 0..=40 {
+                match std::fs::read_link(&source) {
+                    Ok(target) => {
+                        if depth == 40 {
+                            return Err(Error::WorkspaceLock("symlink depth exceeded".into()));
+                        }
+                        source = if target.is_absolute() {
+                            target
+                        } else {
+                            source
+                                .parent()
+                                .unwrap_or_else(|| Path::new("."))
+                                .join(target)
+                        };
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotFound
+                        ) =>
+                    {
+                        break;
+                    }
+                    Err(error) => return Err(Error::WorkspaceLock(error.to_string())),
+                }
+            }
             let canonical = match source.canonicalize() {
                 Ok(path) => path,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
