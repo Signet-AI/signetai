@@ -2,7 +2,7 @@ use crate::{Error, Result};
 
 pub const CLASSIFICATION_JOB_TARGET_INDEX: &str = "idx_org_jobs_classification_target";
 
-fn identifier(value: &str) -> Result<&str> {
+pub fn identifier(value: &str) -> Result<&str> {
     let mut chars = value.chars();
     if !chars
         .next()

@@ -14,8 +14,7 @@ pub struct OpenRequest {
 struct Envelope {
     op: String,
     request_id: Option<String>,
-    #[serde(default)]
-    payload: serde::de::IgnoredAny,
+    payload: rmpv::Value,
 }
 
 #[derive(Serialize)]
@@ -39,6 +38,8 @@ impl From<Error> for WireError {
                 let message = error.to_string();
                 let code = if message.starts_with("STALE_EPOCH:") {
                     "STALE_EPOCH"
+                } else if message == "classified destination" {
+                    "classified_destination"
                 } else if message.starts_with("WORKSPACE_LOCK:") {
                     "WORKSPACE_LOCK"
                 } else {
@@ -98,9 +99,16 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
             rmp_serde::from_slice(request).map_err(|error| Error::Invalid(error.to_string()))?;
         let _ = (&envelope.payload, &envelope.request_id);
         match envelope.op.as_str() {
-            "status" => instance.status(),
-            op => Err(Error::Invalid(format!("Unknown core operation: {op}"))),
+            "status" => rmpv::ext::to_value(instance.status()?).map_err(|e| Error::Invalid(e.to_string())),
+            op => instance.core(op, envelope.payload),
         }
     })();
     encode(result)
+}
+pub fn pure(request: &[u8]) -> Vec<u8> {
+    encode((|| {
+        if request.len() > 16 * 1024 * 1024 { return Err(Error::Invalid("Core request exceeds byte limit".into())); }
+        let envelope: Envelope = rmp_serde::from_slice(request).map_err(|e| Error::Invalid(e.to_string()))?;
+        crate::helpers::call(None, &envelope.op, &envelope.payload)
+    })())
 }

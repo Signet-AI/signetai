@@ -20,6 +20,17 @@ impl<C: Connection> CompartmentConnection<C> {
         }
     }
 
+    pub fn inner(&self) -> &C {
+        &self.connection
+    }
+
+    pub fn inner_mut(&mut self) -> &mut C {
+        self.entries.clear();
+        self.tables = None;
+        self.version = None;
+        &mut self.connection
+    }
+
     pub fn into_inner(self) -> C {
         self.connection
     }

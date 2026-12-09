@@ -1,9 +1,12 @@
+import { ClassifiedDestinationError } from "./write-principal.ts";
 import { pack, unpack } from "msgpackr";
 import { invoke, native, type InputValue, type NativeHandle, type NativeStatement, type RunResult } from "./native.js";
 export { detectSchema, ensureUnifiedSchema, initializeDatabaseSchema } from "./schema.js";
 export type { SchemaInfo, SchemaType, MigrationResult } from "./schema.js";
 export { SQLiteError } from "./native.js";
 export type { RunResult } from "./native.js";
+export * from "./compartments.js";
+export * from "./write-principal.js";
 
 export interface OpenOptions {
 	readonly networkFilesystem: boolean;
@@ -52,11 +55,28 @@ export function hasPendingMigrations(connection: Connection): boolean {
 	return connection.hasPendingMigrations();
 }
 
+export function pure<T>(op: string, payload: unknown): T {
+	return decode(invoke(() => native.pure(pack({ op, payload }))));
+}
+
+export interface CoreConnection {
+	core<T>(op: string, payload: unknown): T;
+}
+function isCoreConnection(db: object): db is CoreConnection {
+	return "core" in db && typeof db.core === "function";
+}
+export function coreCall<T>(db: object, op: string, payload: unknown): T {
+	if (!isCoreConnection(db)) throw new Error("Core connection required");
+	return db.core<T>(op, payload);
+}
+
 function decode<T>(bytes: Uint8Array): T {
 	const response: { readonly ok: T; readonly error?: { readonly code: string; readonly message: string } } =
 		unpack(bytes);
-	if (response.error !== undefined)
+	if (response.error !== undefined) {
+		if (response.error.code === "classified_destination") throw new ClassifiedDestinationError();
 		throw Object.assign(new Error(response.error.message), { code: response.error.code });
+	}
 	return response.ok;
 }
 
@@ -238,6 +258,9 @@ export class Connection {
 		progress?: (event: MigrationProgress) => void,
 	): MigrateResult {
 		return decode(invoke(() => this.native.migrateConnection(options.now, options.targetVersion, progress)));
+	}
+	core<T>(op: string, payload: unknown): T {
+		return decode(invoke(() => this.native.core(pack({ op, payload }))));
 	}
 	get inTransaction(): boolean {
 		return invoke(() => this.native.inTransaction);
