@@ -1319,4 +1319,70 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         }),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 91,
+        name: "embedding-index-generations",
+        up: super::v091_embedding_index_generations::up,
+        artifacts: Some(Artifacts {
+            tables: &["embedding_index_state"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 92,
+        name: "embedding-staging-store",
+        up: super::v092_embedding_staging_store::up,
+        artifacts: Some(Artifacts {
+            tables: &["embeddings_staging"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 93,
+        name: "dreaming-evidence-cursor",
+        up: super::v093_dreaming_evidence_cursor::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "dreaming_state",
+                column: "evidence_cursor",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 94,
+        name: "memory-kind",
+        up: super::v094_memory_kind::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "memories",
+                    column: "memory_kind",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memories",
+                    column: "evidence_meta",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 95,
+        name: "compaction-recall-projections",
+        up: super::v095_compaction_recall_projections::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
 ];

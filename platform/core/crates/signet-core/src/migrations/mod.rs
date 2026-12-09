@@ -128,3 +128,8 @@ mod v087_summary_jobs_boundary_reason;
 mod v088_transcript_recovery_files;
 mod v089_job_cancellations;
 mod v090_job_archive;
+mod v091_embedding_index_generations;
+mod v092_embedding_staging_store;
+mod v093_dreaming_evidence_cursor;
+mod v094_memory_kind;
+mod v095_compaction_recall_projections;
