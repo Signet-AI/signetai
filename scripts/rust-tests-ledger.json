@@ -1,4 +1,4 @@
 {
-  "platform/native/src/normalization.rs": "2.4",
-  "platform/native/src/tokenizer.rs": "2.4"
+	"platform/native/src/normalization.rs": "2.4",
+	"platform/native/src/tokenizer.rs": "2.4"
 }

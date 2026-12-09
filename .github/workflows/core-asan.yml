@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 35
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/platform/core/target
-      ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+      ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:log_path=${{ runner.temp }}/signet-core-asan
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -33,7 +33,10 @@ jobs:
       - name: Run binding and owner suites with ASan
         shell: bash
         run: |
-          cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/libsignet_core_napi.so" "$RUNNER_TEMP/signet-core-asan.node"
-          export SIGNET_CORE_NATIVE_MODULE_PATH="$RUNNER_TEMP/signet-core-asan.node"
+          cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/libsignet_core_napi.so" "$RUNNER_TEMP/signet-core-instrumented.node"
+          export SIGNET_CORE_NATIVE_MODULE_PATH="$RUNNER_TEMP/signet-core-instrumented.node"
           export LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
           bun scripts/run-hermetic-tests.ts scripts/core-asan-smoke.test.ts platform/core/binding/test platform/daemon/src/db/owner
+      - name: Reject reports from every process
+        if: always()
+        run: bun scripts/check-asan-reports.ts "$RUNNER_TEMP"

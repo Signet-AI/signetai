@@ -759,6 +759,7 @@ name = "signet-core-types"
 version = "1.0.1"
 dependencies = [
  "schemars",
+ "serde",
  "serde_json",
  "signet-core",
  "syn 2.0.119",
