@@ -1,4 +1,4 @@
-import { columns, identifier, type CatalogDb } from "./schema-catalog";
+import { columns, identifier, type CatalogDb } from "./schema-catalog.ts";
 
 export const FIXTURE_VERSIONS = [1, 30, 60, 95, 120, 150, 176, 186, 195] as const;
 export const FIXED_TIME = "2026-01-02T03:04:05.000Z";
