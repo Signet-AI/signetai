@@ -13,6 +13,7 @@
 	"workspaces": [
 		"memorybench",
 		"platform/*",
+		"platform/core/binding",
 		"surfaces/*",
 		"integrations/*/*",
 		"libs/*",

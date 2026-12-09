@@ -1,0 +1,11 @@
+{
+  "name": "@signet/core-binding",
+  "version": "1.0.1",
+  "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "exports": { ".": "./index.ts" },
+  "files": ["*.ts", "*.node"],
+  "scripts": { "build": "bun ../../../scripts/build-core-binding.ts", "typecheck": "tsc --noEmit -p tsconfig.json" },
+  "dependencies": { "msgpackr": "1.11.8" }
+}
