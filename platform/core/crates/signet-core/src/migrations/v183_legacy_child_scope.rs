@@ -42,10 +42,7 @@ pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
     conn.execute_batch(r###"CREATE TABLE IF NOT EXISTS legacy_child_scope_repairs (
 		table_name TEXT PRIMARY KEY, examined INTEGER NOT NULL, repaired INTEGER NOT NULL, unresolved INTEGER NOT NULL
 	)"###)?;
-    let now = query(conn, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now') now", &[])?
-        .first("now")
-        .cloned()
-        .unwrap_or(Value::Null);
+    let now = Value::Text(crate::migrations::migration_now()?);
     let mut totals: BTreeMap<&str, (i64, i64, i64)> = BTreeMap::new();
     let children: &[(&str, Option<&str>, &[Parent])] = &[
         (

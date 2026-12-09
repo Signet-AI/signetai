@@ -45,10 +45,11 @@ pub struct ClassificationColumns<'a> {
     pub source: Option<Option<&'a str>>,
 }
 
-pub fn in_flight_classification_jobs_sql(
+fn matching_classification_jobs_sql(
     alias: &str,
     cols: &ClassificationColumns<'_>,
     preparing: Option<&str>,
+    cache_failed: bool,
 ) -> Result<String> {
     if let Some(p) = preparing {
         let Some((a, b)) = p.split_once('.') else {
@@ -103,8 +104,11 @@ pub fn in_flight_classification_jobs_sql(
     } else {
         format!("{job_agent}={agent}")
     };
-    let applicable =
-        format!("{j}.kind='classify' AND {j}.status IN ('pending','running','failed')");
+    let applicable = if cache_failed {
+        format!("{j}.kind='classify' AND {j}.status IN ('pending','running','failed')")
+    } else {
+        active_classification_sql(j)
+    };
     let active = preparing.map_or_else(
         || applicable.clone(),
         |p| format!("({applicable} OR ({j}.id={p} AND {j}.kind='classify-preparing'))"),
@@ -137,7 +141,79 @@ pub fn in_flight_classification_jobs_sql(
         "SELECT {j}.id job_id,{} classification_id FROM (SELECT id FROM ({candidates}) LIMIT -1) {c}_id CROSS JOIN org_jobs {j} ON {j}.id={c}_id.id WHERE {active} ORDER BY job_id",
         job_value(j, "id")
     );
+    Ok(matching)
+}
+
+fn active_classification_sql(j: &str) -> String {
+    format!(
+        "{j}.kind='classify' AND {j}.status IN ('pending','running','failed') AND ({j}.status!='failed' OR EXISTS(SELECT 1 FROM classification_assignments a WHERE a.agent_id={} AND a.target_kind={} AND a.target_id={} AND a.classification_id={}))",
+        job_value(j, "target.agentId"),
+        job_value(j, "target.kind"),
+        job_value(j, "target.id"),
+        job_value(j, "id")
+    )
+}
+
+fn classification_kinds(preparing: Option<&str>) -> &'static str {
+    if preparing.is_some_and(|s| !s.is_empty()) {
+        "('classify','classify-preparing')"
+    } else {
+        "('classify')"
+    }
+}
+
+pub fn in_flight_classification_jobs_sql(
+    alias: &str,
+    cols: &ClassificationColumns<'_>,
+    preparing: Option<&str>,
+) -> Result<String> {
+    let matching = matching_classification_jobs_sql(alias, cols, preparing, true)?;
+    let kinds = classification_kinds(preparing);
     Ok(format!(
         "(CASE WHEN EXISTS(SELECT 1 FROM org_jobs WHERE kind IN {kinds}) THEN (SELECT json_group_array(job_id) FROM ({matching})) ELSE '[]' END)"
+    ))
+}
+
+pub fn in_flight_classification_labels_sql(
+    alias: &str,
+    cols: &ClassificationColumns<'_>,
+    preparing: Option<&str>,
+) -> Result<String> {
+    let matching = matching_classification_jobs_sql(alias, cols, preparing, false)?;
+    let kinds = classification_kinds(preparing);
+    Ok(format!(
+        "(CASE WHEN EXISTS(SELECT 1 FROM org_jobs WHERE kind IN {kinds}) THEN (SELECT json_group_array(classification_id) FROM (SELECT DISTINCT classification_id FROM ({matching}) ORDER BY classification_id)) ELSE '[]' END)"
+    ))
+}
+
+pub fn classification_labels_for_jobs_sql(alias: &str, field: &str) -> Result<String> {
+    let jobs = format!("{}.{}", identifier(alias)?, identifier(field)?);
+    let j = "_vector_classification_job";
+    Ok(format!(
+        "(CASE WHEN {jobs}='[]' THEN '[]' ELSE (SELECT json_group_array(classification_id) FROM (SELECT DISTINCT {} classification_id FROM org_jobs {j} WHERE {} AND {j}.id IN (SELECT value FROM json_each({jobs})) ORDER BY classification_id)) END)",
+        job_value(j, "id"),
+        active_classification_sql(j)
+    ))
+}
+pub fn missing_classification_audience_sql(classification: &str) -> String {
+    format!(
+        "NOT EXISTS(SELECT 1 FROM classification_audience audience WHERE audience.classification_id={classification} AND ((audience.principal_kind='user' AND audience.principal_id=?) OR (audience.principal_kind='group' AND audience.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?))))"
+    )
+}
+
+pub fn in_flight_classification_sql(alias: &str) -> Result<String> {
+    let j = identifier(alias)?;
+    Ok(format!(
+        "{} AND {}",
+        active_classification_sql(j),
+        missing_classification_audience_sql(&job_value(j, "id"))
+    ))
+}
+
+pub fn read_admission_key_sql(alias: &str) -> Result<String> {
+    let row = identifier(alias)?;
+    Ok(format!(
+        "json_array({row}.agent_id,{row}.visibility,{row}.project,{row}.compartment_id,{row}.embedding_compartment_id,json({}))",
+        classification_labels_for_jobs_sql(row, "in_flight_jobs")?
     ))
 }

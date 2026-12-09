@@ -183,3 +183,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         foreign_keys_off: false,
     },
 ];
+pub use v177_classifications::{
+    backfill_evidence_citations, configure_evidence_purge_connection,
+    install_evidence_purge_lifecycle, install_write_guards,
+};

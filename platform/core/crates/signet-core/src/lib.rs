@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod compartment_cache;
 pub mod compartments;
 pub mod error;
 pub mod fts;

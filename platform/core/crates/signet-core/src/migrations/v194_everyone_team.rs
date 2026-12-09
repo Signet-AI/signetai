@@ -14,10 +14,7 @@ pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
             )));
         }
     }
-    let now = query(conn, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now') now", &[])?
-        .first("now")
-        .cloned()
-        .unwrap_or(crate::Value::Null);
+    let now = crate::Value::Text(crate::migrations::migration_now()?);
     let taken = query(
         conn,
         "SELECT id FROM groups WHERE name=? AND id<>?",

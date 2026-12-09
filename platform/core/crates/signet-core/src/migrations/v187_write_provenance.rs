@@ -39,10 +39,7 @@ pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
             ))?;
         }
     }
-    let now = query(conn, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now') now", &[])?
-        .first("now")
-        .cloned()
-        .unwrap_or(Value::Null);
+    let now = Value::Text(crate::migrations::migration_now()?);
     let mut cursor = 0;
     loop {
         let rows = query(

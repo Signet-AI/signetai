@@ -191,10 +191,7 @@ pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
     }
     super::v177_classifications::install_write_guards(conn)?;
     if exists(conn, "cross_agent_messages")? {
-        let now = query(conn, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now') now", &[])?
-            .first("now")
-            .cloned()
-            .unwrap_or(Value::Null);
+        let now = Value::Text(crate::migrations::migration_now()?);
         let mut cursor = String::new();
         loop {
             let rows = query(

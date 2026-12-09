@@ -26,10 +26,7 @@ pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
     conn.execute_batch(r###"CREATE TEMP TABLE _legacy_import_registry AS SELECT f.agent_id,f.source_id,f.content_hash,j.author_user_id,j.author_credential,j.created_at FROM source_import_files f JOIN source_import_jobs j ON j.id=f.job_id AND j.agent_id=f.agent_id WHERE f.source_id NOT LIKE 'reserved:%' AND length(f.content_hash)=64 AND f.content_hash NOT GLOB '*[^0-9a-f]*'
 		UNION ALL SELECT a.agent_id,a.source_id,a.source_external_id AS content_hash,a.author_user_id,COALESCE((SELECT j.author_credential FROM document_import_jobs j WHERE j.source_id=a.source_id AND j.agent_id=a.agent_id),'system') AS author_credential,a.captured_at AS created_at FROM memory_artifacts a WHERE a.source_kind LIKE 'source_import_%' AND a.source_id IS NOT NULL AND length(a.source_external_id)=64 AND a.source_external_id NOT GLOB '*[^0-9a-f]*' ORDER BY created_at ASC"###)?;
 
-    let now = query(conn, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now') now", &[])?
-        .first("now")
-        .cloned()
-        .unwrap_or(Value::Null);
+    let now = Value::Text(crate::migrations::migration_now()?);
     let result = (|| -> Result<()> {
         let mut cursor = 0;
         loop {

@@ -203,18 +203,14 @@ fn citation(
     row: &Rows,
     i: usize,
 ) -> Result<Option<(String, String)>> {
-    let field = |name: &str| {
-        row.value(i, name)
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-    };
+    let field = |name: &str| js_trim(row.value(i, name).and_then(Value::as_str).unwrap_or(""));
     let reference = field("ref");
     if let Some((kind, id)) = reference.split_once(':')
         && ["memory", "transcript", "artifact", "summary"].contains(&kind)
         && !id.is_empty()
-        && !id.contains('\n')
-        && !id.contains('\r')
+        && !id
+            .chars()
+            .any(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
     {
         return Ok(Some((kind.into(), id.into())));
     }
@@ -287,7 +283,7 @@ fn citation(
     Ok(None)
 }
 
-pub(super) fn backfill_evidence_citations(conn: &mut dyn Connection) -> Result<()> {
+pub fn backfill_evidence_citations(conn: &mut dyn Connection) -> Result<()> {
     let artifacts = exists(conn, "memory_artifacts")?;
     if artifacts {
         conn.execute_batch(r###"CREATE TEMP TABLE _legacy_artifact_lookup(agent_id TEXT,ref TEXT,source_path TEXT,captured_at TEXT)"###)?;
@@ -394,7 +390,7 @@ pub(super) fn backfill_evidence_citations(conn: &mut dyn Connection) -> Result<(
     }
     result
 }
-pub(super) fn install_write_guards(conn: &mut dyn Connection) -> Result<()> {
+pub fn install_write_guards(conn: &mut dyn Connection) -> Result<()> {
     for table in [
         "cross_agent_messages",
         "memories",
@@ -546,8 +542,8 @@ fn key_sql(columns: &[&str], qualifier: Option<&str>) -> String {
     }
 }
 
-pub(super) fn install_evidence_purge_lifecycle(conn: &mut dyn Connection) -> Result<()> {
-    conn.execute_batch("PRAGMA recursive_triggers=ON")?;
+pub fn install_evidence_purge_lifecycle(conn: &mut dyn Connection) -> Result<()> {
+    configure_evidence_purge_connection(conn)?;
     if exists(conn, "evidence_citations")? {
         conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_dreaming_citation_purge_lookup ON evidence_citations(agent_id,derived_kind,derived_id,evidence_kind,evidence_id)")?;
     }
@@ -643,4 +639,10 @@ pub(super) fn install_evidence_purge_lifecycle(conn: &mut dyn Connection) -> Res
         )?;
     }
     Ok(())
+}
+pub fn configure_evidence_purge_connection(conn: &mut dyn Connection) -> Result<()> {
+    conn.execute_batch("PRAGMA recursive_triggers=ON")
+}
+fn js_trim(value: &str) -> &str {
+    value.trim_matches(|c| matches!(c, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'))
 }

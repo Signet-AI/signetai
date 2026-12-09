@@ -10,7 +10,7 @@ pub const FTS_BASES: [&str; 5] = [
     "entities_fts",
 ];
 
-pub(crate) fn source(base: &str) -> Result<(&'static str, &'static [&'static str])> {
+pub fn fts_source(base: &str) -> Result<(&'static str, &'static [&'static str])> {
     match base {
         "memories_fts" => Ok(("memories", &["content"])),
         "memory_hints_fts" => Ok(("memory_hints", &["hint"])),
@@ -79,7 +79,7 @@ pub(crate) fn rename_virtual(sql: &str, prefix: &str, name: &str) -> Result<Stri
     )
 }
 
-fn compartment(c: i64) -> Result<i64> {
+pub fn validate_compartment(c: i64) -> Result<i64> {
     if !(1..=9_007_199_254_740_991).contains(&c) {
         return Err(Error::Invalid("Invalid compartment".into()));
     }
@@ -94,9 +94,9 @@ pub fn install_compartment_fts(
     let Some(schema) = definition(conn, base)? else {
         return Ok(());
     };
-    let (table, cols) = source(base)?;
+    let (table, cols) = fts_source(base)?;
     let name = match c {
-        Some(c) => format!("{base}__c{}", compartment(c)?),
+        Some(c) => format!("{base}__c{}", validate_compartment(c)?),
         None => base.into(),
     };
     if c.is_some() {
@@ -141,7 +141,7 @@ pub fn install_compartment_fts(
 
 pub fn rebuild_base_compartment_fts(conn: &mut dyn Connection) -> Result<()> {
     for base in FTS_BASES {
-        let (table, cols) = source(base)?;
+        let (table, cols) = fts_source(base)?;
         if !exists(conn, base)? {
             continue;
         }
@@ -176,7 +176,7 @@ pub fn rebuild_base_compartment_fts(conn: &mut dyn Connection) -> Result<()> {
 
 pub fn rebuild_compartment_fts_shards(conn: &mut dyn Connection) -> Result<()> {
     for base in FTS_BASES {
-        let (table, cols) = source(base)?;
+        let (table, cols) = fts_source(base)?;
         if !exists(conn, base)? || !columns(conn, table)?.contains("compartment_id") {
             continue;
         }
@@ -211,14 +211,14 @@ pub fn rebuild_compartment_fts_shards(conn: &mut dyn Connection) -> Result<()> {
             install_compartment_fts(conn, base, Some(c))?;
             let shard = format!("{base}__c{c}");
             let names = cols.join(",");
-            conn.execute_batch(&format!("INSERT INTO {shard}({shard}) VALUES('delete-all');INSERT INTO {shard}(rowid,{names}) SELECT rowid,{names} FROM {table} WHERE compartment_id={}", compartment(c)?))?;
+            conn.execute_batch(&format!("INSERT INTO {shard}({shard}) VALUES('delete-all');INSERT INTO {shard}(rowid,{names}) SELECT rowid,{names} FROM {table} WHERE compartment_id={}", validate_compartment(c)?))?;
         }
     }
     Ok(())
 }
 
 pub fn ensure_compartment_shards(conn: &mut dyn Connection, c: i64, dims: i64) -> Result<()> {
-    compartment(c)?;
+    validate_compartment(c)?;
     for base in FTS_BASES {
         install_compartment_fts(conn, base, Some(c))?;
     }
@@ -307,7 +307,7 @@ pub struct CompartmentWriteScope<'a> {
     pub source_id: Option<&'a str>,
     pub memory_id: Option<&'a str>,
     pub parent_compartment: Option<i64>,
-    pub principal_user_id: Option<&'a str>,
+    pub principal_user_id: Option<Option<&'a str>>,
 }
 
 fn add_labels(labels: &mut BTreeSet<String>, rows: &Rows) {
@@ -343,7 +343,11 @@ fn assignments(
             sources.push(s[..i].into());
         }
     }
-    let json = |values: &[String]| Value::Text(serde_json::to_string(values).unwrap_or_default());
+    let json = |values: &[String]| -> Result<Value> {
+        serde_json::to_string(values)
+            .map(Value::Text)
+            .map_err(|e| Error::Invalid(e.to_string()))
+    };
     add_labels(
         labels,
         &query(
@@ -351,9 +355,9 @@ fn assignments(
             "SELECT classification_id FROM classification_assignments WHERE target_kind='agent' AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='session' AND target_id IN (SELECT value FROM json_each(?)) AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='source' AND target_id IN (SELECT value FROM json_each(?)) AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='memory' AND target_id=? AND agent_id=?",
             &[
                 input.agent_id.into(),
-                json(&sessions),
+                json(&sessions)?,
                 input.agent_id.into(),
-                json(&sources),
+                json(&sources)?,
                 input.agent_id.into(),
                 memory.into(),
                 input.agent_id.into(),
@@ -375,7 +379,7 @@ fn assignments(
             arms.push(format!("SELECT json_extract(params_json,'$.id') AS classification_id FROM org_jobs WHERE json_valid(params_json) AND kind='classify' AND status IN ('pending','running') AND json_extract(params_json,'$.target.agentId')=? AND json_extract(params_json,'$.target.kind')=? {}", if kind == "agent" { "" } else { " AND json_extract(params_json,'$.target.id') IN (SELECT value FROM json_each(?))" }));
             args.extend([input.agent_id.into(), kind.into()]);
             if kind != "agent" {
-                args.push(json(&ids));
+                args.push(json(&ids)?);
             }
         }
         add_labels(labels, &query(conn, &arms.join(" UNION ALL "), &args)?);
@@ -475,8 +479,10 @@ pub fn classifications_for_write(
         }
     }
     if let Some(user) = input.principal_user_id
-        && !labels.is_empty() && !query(conn, "SELECT 1 FROM json_each(?) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?)))) LIMIT 1", &[serde_json::to_string(&labels).map_err(|e| Error::Invalid(e.to_string()))?.into(), user.into(), user.into()])?.is_empty() { return Err(Error::Invalid("classified_destination".into())); }
-    Ok(labels.into_iter().collect())
+        && !labels.is_empty() && !query(conn, "SELECT 1 FROM json_each(?) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?)))) LIMIT 1", &[serde_json::to_string(&labels).map_err(|e| Error::Invalid(e.to_string()))?.into(), user.into(), user.into()])?.is_empty() { return Err(Error::Invalid("classified destination".into())); }
+    let mut labels: Vec<String> = labels.into_iter().collect();
+    labels.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+    Ok(labels)
 }
 
 pub fn compartment_for_write(
@@ -487,8 +493,8 @@ pub fn compartment_for_write(
     let labels = classifications_for_write(conn, input)?;
     compartment_for(conn, &labels, now)
 }
-fn fts_source_ready(conn: &mut dyn Connection, base: &str) -> Result<bool> {
-    let (table, cols) = source(base)?;
+pub fn fts_source_ready(conn: &mut dyn Connection, base: &str) -> Result<bool> {
+    let (table, cols) = fts_source(base)?;
     let fields = columns(conn, table)?;
     if !cols
         .iter()
@@ -498,21 +504,24 @@ fn fts_source_ready(conn: &mut dyn Connection, base: &str) -> Result<bool> {
         return Ok(false);
     }
     if base == "memory_hints_fts" {
+        let parent = columns(conn, "memories")?;
         return Ok(fields.contains("memory_id")
             && ["id", "agent_id", "compartment_id"]
                 .iter()
-                .all(|c| columns(conn, "memories").is_ok_and(|fields| fields.contains(*c))));
+                .all(|c| parent.contains(*c)));
     }
     Ok(true)
 }
 
-fn fts_admission_rows_sql(
+pub fn fts_admission_rows_sql(
     conn: &mut dyn Connection,
     base: &str,
     condition: &str,
+    job: &str,
+    jobs_idle: bool,
 ) -> Result<String> {
     use crate::read_scope::{ClassificationColumns, in_flight_classification_jobs_sql};
-    let (table, cols) = source(base)?;
+    let (table, cols) = fts_source(base)?;
     let fields = columns(conn, table)?;
     let hints = base == "memory_hints_fts";
     let parent = if hints { "m" } else { "r" };
@@ -521,6 +530,7 @@ fn fts_admission_rows_sql(
     } else {
         fields.clone()
     };
+    let preparing_job = (job != "NULL").then_some(job);
     let own = in_flight_classification_jobs_sql(
         "r",
         &ClassificationColumns {
@@ -545,16 +555,21 @@ fn fts_admission_rows_sql(
             }),
             ..Default::default()
         },
-        None,
+        preparing_job,
     )?;
-    let jobs = if !columns(conn, "org_jobs")?.contains("params_json")
+    let jobs = if jobs_idle
+        || !columns(conn, "org_jobs")?.contains("params_json")
         || !columns(conn, "classification_assignments")?.contains("agent_id")
     {
         "'[]'".into()
     } else if hints {
         format!(
             "(SELECT json_group_array(value) FROM (SELECT value FROM json_each({own}) UNION SELECT value FROM json_each({}) ORDER BY value))",
-            in_flight_classification_jobs_sql("m", &ClassificationColumns::default(), None)?
+            in_flight_classification_jobs_sql(
+                "m",
+                &ClassificationColumns::default(),
+                preparing_job
+            )?
         )
     } else {
         own
@@ -581,18 +596,27 @@ fn fts_admission_rows_sql(
     } else {
         ""
     };
+    let preparation = if job == "NULL" {
+        String::new()
+    } else {
+        format!(" JOIN fts_shard_repairs _fts_build ON _fts_build.base='{base}'")
+    };
     Ok(format!(
-        "SELECT r.rowid,{names},r.agent_id,{visibility} visibility,{project} project,{parent}.compartment_id,r.compartment_id embedding_compartment_id,{jobs} in_flight_jobs,0 recall_kind FROM {table} r{join} WHERE r.agent_id IS NOT NULL AND length(r.agent_id)>0 AND ({condition})"
+        "SELECT r.rowid,{names},r.agent_id,{visibility} visibility,{project} project,{parent}.compartment_id,r.compartment_id embedding_compartment_id,{jobs} in_flight_jobs,0 recall_kind FROM {table} r{join}{preparation} WHERE r.agent_id IS NOT NULL AND length(r.agent_id)>0 AND ({condition})"
     ))
 }
 
-fn admission_fingerprint(alias: &str) -> String {
+pub fn admission_fingerprint(alias: &str) -> String {
     format!(
         "json_array({alias}.agent_id,{alias}.visibility,{alias}.project,{alias}.compartment_id,{alias}.embedding_compartment_id,json({alias}.in_flight_jobs),{alias}.recall_kind)"
     )
 }
 
-fn fts_pending_rows_sql(conn: &mut dyn Connection, base: &str, condition: &str) -> Result<String> {
+pub fn fts_pending_rows_sql(
+    conn: &mut dyn Connection,
+    base: &str,
+    condition: &str,
+) -> Result<String> {
     let fields = "fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs";
     let selected = fields
         .split(',')
@@ -602,7 +626,7 @@ fn fts_pending_rows_sql(conn: &mut dyn Connection, base: &str, condition: &str) 
     Ok(format!(
         "INSERT OR IGNORE INTO fts_shard_pending_rows(base,rowid,{fields}) SELECT '{base}',r.rowid,{},r.agent_id,r.visibility,r.project,r.compartment_id,r.embedding_compartment_id,r.in_flight_jobs FROM ({}) r WHERE 1 ON CONFLICT(base,rowid,fingerprint) DO NOTHING;INSERT OR IGNORE INTO fts_shard_pending_rows(base,rowid,{fields}) SELECT m.base,m.rowid,{selected} FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base='{base}' AND k.retired_generation IS NULL AND k.generation<=(SELECT active_generation FROM fts_shard_repairs WHERE base=m.base) AND m.rowid IN(SELECT r.rowid FROM fts_shard_dirty r WHERE r.base='{base}' AND ({condition})) ON CONFLICT(base,rowid,fingerprint) DO NOTHING;",
         admission_fingerprint("r"),
-        fts_admission_rows_sql(conn, base, condition)?
+        fts_admission_rows_sql(conn, base, condition, "NULL", false)?
     ))
 }
 
@@ -611,7 +635,7 @@ pub fn initialize_fts_partition_repairs(conn: &mut dyn Connection) -> Result<()>
         return Ok(());
     }
     for base in FTS_BASES {
-        let (table, _) = source(base)?;
+        let (table, _) = fts_source(base)?;
         let root = query(
             conn,
             "SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'",
@@ -667,7 +691,7 @@ pub fn install_fts_admission_triggers(conn: &mut dyn Connection) -> Result<()> {
         )
     };
     for base in FTS_BASES {
-        let (table, cols) = source(base)?;
+        let (table, cols) = fts_source(base)?;
         if !exists(conn, table)? || !exists(conn, base)? || !fts_source_ready(conn, base)? {
             continue;
         }
@@ -780,7 +804,7 @@ pub fn inherit_embedding_compartment(
     store: &str,
     id: &str,
     now: &str,
-    principal_user_id: Option<&str>,
+    principal_user_id: Option<Option<&str>>,
 ) -> Result<()> {
     if !["embeddings", "embeddings_staging"].contains(&store) {
         return Err(Error::Invalid("Invalid embedding store".into()));
@@ -879,7 +903,7 @@ pub struct EmbeddingProjection<'a> {
     pub vector: Option<&'a [u8]>,
     pub skip_stale_dimensions: bool,
     pub now: &'a str,
-    pub principal_user_id: Option<&'a str>,
+    pub principal_user_id: Option<Option<&'a str>>,
 }
 
 pub fn sync_embedding_compartment(
@@ -934,9 +958,9 @@ pub fn sync_embedding_compartment(
             &[],
         )?;
         if store == "embeddings_staging"
-            && state.first("dimensions").and_then(Value::as_i64).is_some()
+            && let Some(dimensions) = state.first("dimensions").and_then(javascript_number)
             && !row.is_empty()
-            && state.first("dimensions") != row.first("dimensions")
+            && row.first("dimensions").and_then(javascript_number) != Some(dimensions)
         {
             return Ok(0);
         }
@@ -955,7 +979,7 @@ pub fn sync_embedding_compartment(
     let c = row
         .first("compartment_id")
         .and_then(Value::as_i64)
-        .map(compartment)
+        .map(validate_compartment)
         .transpose()?;
     let previous = row
         .first(if fields.contains("projection_compartment_id") {
@@ -964,7 +988,7 @@ pub fn sync_embedding_compartment(
             "compartment_id"
         })
         .and_then(Value::as_i64)
-        .map(compartment)
+        .map(validate_compartment)
         .transpose()?;
     let old = previous.map_or_else(|| base.to_owned(), |c| format!("{base}__c{c}"));
     if exists(conn, &old)? {
@@ -992,7 +1016,9 @@ pub fn sync_embedding_compartment(
     }
     let target = c.map_or_else(|| base.to_owned(), |c| format!("{base}__c{c}"));
     if !exists(conn, &target)? {
-        let schema = if def.to_lowercase().contains("using vec0") {
+        let vec0 =
+            regex::Regex::new(r"(?i)USING\s+vec0").map_err(|e| Error::Invalid(e.to_string()))?;
+        let schema = if vec0.is_match(&def) {
             rename_virtual(&def, "", &target)?
         } else {
             format!("CREATE TABLE {target}(id TEXT PRIMARY KEY,embedding BLOB)")
@@ -1013,5 +1039,400 @@ pub fn sync_embedding_compartment(
             &[c.into(), id.into()],
         )?;
     }
+    sync_vector_admission(conn, base, store, id, input.vector)?;
     Ok(result.changes)
+}
+pub fn vector_admission_rows_sql(
+    store: &str,
+    wanted: &str,
+    preparing_base: Option<&str>,
+) -> Result<String> {
+    use crate::read_scope::{ClassificationColumns, in_flight_classification_jobs_sql};
+    let job = preparing_base.map(|_| "_vector_build.job_id");
+    let memory_labels =
+        in_flight_classification_jobs_sql("m", &ClassificationColumns::default(), job)?;
+    let embedding_labels = in_flight_classification_jobs_sql(
+        "e",
+        &ClassificationColumns {
+            memory: Some(Some("source_id")),
+            source: Some(Some("source_id")),
+            session: Some(None),
+            ..Default::default()
+        },
+        job,
+    )?;
+    let preparation = preparing_base.map_or_else(String::new, |base| {
+        format!(" JOIN vector_shard_repairs _vector_build ON _vector_build.projection='{base}'")
+    });
+    Ok(format!(
+        r###"SELECT e.id,e.agent_id,CASE WHEN e.source_type='memory' THEN 1 ELSE 0 END recall_kind,CASE WHEN m.id IS NULL OR m.visibility='global' THEN 'global' WHEN m.visibility='archived' THEN 'archived' ELSE 'private' END visibility,m.project,CASE WHEN m.id IS NOT NULL THEN m.compartment_id ELSE e.compartment_id END compartment_id,e.compartment_id embedding_compartment_id,(SELECT json_group_array(value) FROM (SELECT value FROM json_each({memory_labels}) UNION SELECT value FROM json_each({embedding_labels}) ORDER BY value)) in_flight_jobs FROM {store} e{preparation} LEFT JOIN memories m ON m.id=e.source_id AND e.source_type='memory' WHERE e.id={wanted} AND e.agent_id IS NOT NULL AND length(e.agent_id)>0 AND (e.source_type!='memory' OR (m.id IS NOT NULL AND m.agent_id=e.agent_id))"###
+    ))
+}
+
+pub fn vector_recall_rows_sql(base: &str, store: &str, condition: &str) -> String {
+    let members = format!(
+        r###"SELECT s.partition_id,e.id FROM {store} e CROSS JOIN vector_shard_members s ON s.projection='{base}' AND s.embedding_id=e.id WHERE {condition}"###
+    );
+    format!(
+        r###"DELETE FROM vector_shard_recall_rows WHERE (partition_id,embedding_id) IN ({members});
+	INSERT INTO vector_shard_recall_rows(partition_id,embedding_id,memory_id,memory_scope,is_current,is_aggregate) SELECT s.partition_id,e.id,m.id,m.scope,CASE WHEN m.id IS NOT NULL AND m.is_deleted=0 AND m.superseded_by IS NULL AND m.stale_at IS NULL THEN 1 ELSE 0 END,CASE WHEN m.source_type='aggregate-recall' THEN 1 ELSE 0 END FROM {store} e CROSS JOIN vector_shard_members s ON s.projection='{base}' AND s.embedding_id=e.id LEFT JOIN memories m ON e.source_type='memory' AND m.id=e.source_id AND m.agent_id=e.agent_id WHERE {condition};"###
+    )
+}
+
+pub fn vector_admission_remove_sql(base: &str, ids: &str) -> String {
+    let queue = format!("_vector_admission_remove_{base}");
+    format!("DELETE FROM {queue};INSERT INTO {queue}(id) {ids};DELETE FROM {queue};")
+}
+
+pub struct VectorAdmissionMove<'a> {
+    pub base: &'a str,
+    pub store: &'a str,
+    pub table: &'a str,
+    pub wanted: &'a str,
+    pub generation: i64,
+    pub preparing: bool,
+    pub fallback_table: &'a str,
+    pub vector_bytes: Option<i64>,
+}
+
+pub fn vector_admission_move_sql(input: &VectorAdmissionMove<'_>) -> Result<String> {
+    let VectorAdmissionMove {
+        base,
+        store,
+        table,
+        wanted,
+        generation,
+        preparing,
+        fallback_table,
+        vector_bytes,
+    } = input;
+    let rows =
+        vector_admission_rows_sql(store, wanted, if *preparing { Some(base) } else { None })?;
+    let fingerprint = admission_fingerprint("r");
+    let live = format!(
+        "SELECT m.generation FROM vector_shard_members m JOIN vector_shard_keys k ON k.id=m.partition_id WHERE m.projection='{base}' AND m.embedding_id={wanted} AND k.retired_generation IS NULL AND k.generation<=(SELECT active_generation FROM vector_shard_repairs WHERE projection='{base}')"
+    );
+    let fallback_id = if fallback_table == base {
+        "e.id".into()
+    } else {
+        format!("(SELECT json_array(e.id,generation) FROM ({live}) LIMIT 1)")
+    };
+    let removal = if *preparing {
+        format!(
+            "DELETE FROM {table} WHERE id=json_array({wanted},{generation}); DELETE FROM vector_shard_members WHERE projection='{base}' AND generation={generation} AND embedding_id={wanted};"
+        )
+    } else {
+        format!(
+            "{} DELETE FROM vector_shard_members WHERE projection='{base}' AND embedding_id={wanted} AND EXISTS(SELECT 1 FROM vector_shard_keys k WHERE k.id=vector_shard_members.partition_id AND k.projection='{base}' AND k.retired_generation IS NULL AND k.generation<={generation});",
+            vector_admission_remove_sql(
+                base,
+                &format!("SELECT json_array({wanted},generation) FROM ({live})")
+            )
+        )
+    };
+    let bytes_filter = vector_bytes.map_or_else(String::new, |bytes| {
+        format!(" AND length(t.vector)={bytes}")
+    });
+    let recall = vector_recall_rows_sql(base, store, &format!("e.id={wanted}"));
+    Ok(format!(
+        r###"
+	DELETE FROM _vector_admission_transfer;
+	INSERT INTO _vector_admission_transfer(id,vector) SELECT e.id,COALESCE((SELECT vector FROM _vector_admission_override WHERE id=e.id),e.vector,(SELECT embedding FROM {fallback_table} WHERE id={fallback_id}),(SELECT embedding FROM {base} WHERE id=e.id)) FROM {store} e WHERE e.id={wanted};
+	{removal}
+	INSERT OR IGNORE INTO vector_shard_keys(projection,generation,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,recall_kind) SELECT '{base}',{generation},{fingerprint},r.agent_id,r.visibility,r.project,r.compartment_id,r.embedding_compartment_id,r.in_flight_jobs,r.recall_kind FROM ({rows}) r;
+	INSERT INTO {table}(id,admission,embedding) SELECT json_array(r.id,{generation}),k.id,t.vector FROM ({rows}) r JOIN vector_shard_keys k ON k.projection='{base}' AND k.generation={generation} AND k.fingerprint={fingerprint} JOIN _vector_admission_transfer t ON t.id=r.id WHERE t.vector IS NOT NULL{bytes_filter};
+	INSERT INTO vector_shard_members(projection,generation,embedding_id,partition_id) SELECT '{base}',{generation},json_extract(v.id,'$[0]'),v.admission FROM {table} v WHERE v.id=json_array({wanted},{generation});
+	INSERT OR REPLACE INTO vector_shard_singletons(partition_id,vector) SELECT k.id,t.vector FROM vector_shard_members m CROSS JOIN vector_shard_keys k ON k.id=m.partition_id CROSS JOIN _vector_admission_transfer t ON t.id=m.embedding_id WHERE m.projection='{base}' AND m.generation={generation} AND m.embedding_id={wanted} AND k.row_count=1;
+	{recall}
+	DELETE FROM _vector_admission_transfer;"###
+    ))
+}
+
+pub fn reset_vector_admission_projection(conn: &mut dyn Connection, base: &str) -> Result<()> {
+    if !exists(conn, "vector_shard_repairs")? {
+        return Ok(());
+    }
+    let state = query(
+        conn,
+        "SELECT job_id FROM vector_shard_repairs WHERE projection=?",
+        &[base.into()],
+    )?;
+    if state.first("job_id").is_some_and(|v| v != &Value::Null) {
+        return Err(Error::Invalid("vector_projection_repair_busy".into()));
+    }
+    run(
+        conn,
+        "UPDATE vector_shard_repairs SET phase='pending',building_generation=NULL,cursor='',job_id=NULL WHERE projection=?",
+        &[base.into()],
+    )
+}
+fn vector_journal_sql(base: &str, store: &str, wanted: &str) -> Result<String> {
+    let rows = vector_admission_rows_sql(store, wanted, Some(base))?;
+    Ok(format!(
+        r###"INSERT OR IGNORE INTO vector_shard_repair_partitions SELECT b.projection,b.building_generation,m.partition_id FROM vector_shard_repairs b JOIN org_jobs j ON j.id=b.job_id JOIN {store} candidate ON candidate.id={wanted} AND candidate.agent_id=json_extract(j.params_json,'$.target.agentId') JOIN vector_shard_members m ON m.projection=b.projection AND m.embedding_id=candidate.id JOIN vector_shard_keys k ON k.id=m.partition_id AND k.retired_generation IS NULL AND k.generation<=b.active_generation WHERE b.projection='{base}' AND b.building_generation IS NOT NULL AND EXISTS(SELECT 1 FROM ({rows}) r,json_each(r.in_flight_jobs) labels WHERE labels.value=b.job_id);
+		UPDATE vector_shard_repairs SET phase=CASE WHEN phase='pending' THEN phase ELSE 'copying' END,cursor=CASE WHEN phase='pending' THEN cursor ELSE '' END WHERE projection='{base}' AND job_id IS NOT NULL AND changes()>0;
+		INSERT OR IGNORE INTO vector_shard_dirty(projection,generation,embedding_id) SELECT b.projection,b.building_generation,{wanted} FROM vector_shard_repairs b WHERE b.projection='{base}' AND b.building_generation IS NOT NULL AND (b.job_id IS NULL OR EXISTS(SELECT 1 FROM vector_shard_members m JOIN vector_shard_repair_partitions p ON p.partition_id=m.partition_id AND p.projection=b.projection AND p.generation=b.building_generation WHERE m.projection=b.projection AND m.embedding_id={wanted}));"###
+    ))
+}
+
+fn vector_state(conn: &mut dyn Connection, base: &str) -> Result<Rows> {
+    query(
+        conn,
+        "SELECT phase,store,source_root,job_id,active_slot,active_generation,building_generation FROM vector_shard_repairs WHERE projection=?",
+        &[base.into()],
+    )
+}
+
+fn vector_dimensions(definition: &str) -> Result<Option<String>> {
+    let regex = regex::Regex::new(r"(?i)embedding\s+FLOAT\[(\d+)\]")
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+    Ok(regex
+        .captures(definition)
+        .and_then(|m| m.get(1))
+        .map(|m| m.as_str().to_owned()))
+}
+
+fn vector_writer_version(conn: &mut dyn Connection, state: &Rows) -> Result<String> {
+    let schema = query(conn, "PRAGMA schema_version", &[])?
+        .first("schema_version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Error::Invalid("vector_schema_version_missing".into()))?;
+    let temporary = query(conn, "PRAGMA temp.schema_version", &[])?
+        .first("schema_version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Error::Invalid("vector_schema_version_missing".into()))?;
+    Ok(serde_json::json!([
+        schema,
+        temporary,
+        state.first("phase").and_then(Value::as_str),
+        state.first("active_slot").and_then(Value::as_i64),
+        state.first("active_generation").and_then(Value::as_i64),
+        state.first("building_generation").and_then(Value::as_i64)
+    ])
+    .to_string())
+}
+
+pub fn prepare_vector_admission_writer(
+    conn: &mut dyn Connection,
+    base: &str,
+    store: &str,
+    initialize: bool,
+) -> Result<bool> {
+    if !["vec_embeddings", "vec_embeddings_staging"].contains(&base)
+        || !["embeddings", "embeddings_staging"].contains(&store)
+    {
+        return Err(Error::Invalid("vector_projection_binding_invalid".into()));
+    }
+    if !exists(conn, "vector_shard_repairs")? {
+        return Ok(false);
+    }
+    let mut state = vector_state(conn, base)?;
+    if state
+        .first("active_generation")
+        .and_then(Value::as_i64)
+        .is_none()
+    {
+        return Ok(false);
+    }
+    let root = query(
+        conn,
+        "SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'",
+        &[store.into()],
+    )?
+    .first("rootpage")
+    .and_then(Value::as_i64);
+    let Some(root) = root else {
+        return Ok(false);
+    };
+    if state.first("store").and_then(Value::as_str) != Some(store)
+        || state.first("source_root").and_then(Value::as_i64) != Some(root)
+    {
+        if !initialize {
+            return Ok(false);
+        }
+        reset_vector_admission_projection(conn, base)?;
+        run(
+            conn,
+            "UPDATE vector_shard_repairs SET store=?,source_root=? WHERE projection=?",
+            &[store.into(), root.into(), base.into()],
+        )?;
+        state = vector_state(conn, base)?;
+        if state
+            .first("active_generation")
+            .and_then(Value::as_i64)
+            .is_none()
+        {
+            return Err(Error::Invalid("vector_repair_marker_missing".into()));
+        }
+    }
+    let Some(definition) = definition(conn, base)? else {
+        return Ok(false);
+    };
+    let Some(dimensions) = vector_dimensions(&definition)? else {
+        return Ok(false);
+    };
+    let slot = if state.first("active_slot").and_then(Value::as_i64) == Some(1) {
+        1
+    } else {
+        0
+    };
+    let table = format!("{base}__admission_{slot}");
+    let ready = state.first("phase").and_then(Value::as_str) == Some("ready");
+    if initialize
+        && ready
+        && !exists(conn, &table)?
+        && !query(conn, &format!("SELECT 1 FROM {store} LIMIT 1"), &[])?.is_empty()
+    {
+        reset_vector_admission_projection(conn, base)?;
+        return prepare_vector_admission_writer(conn, base, store, initialize);
+    }
+    if initialize && ready && !exists(conn, &table)? {
+        conn.execute_batch(&format!("CREATE VIRTUAL TABLE {table} USING vec0(id TEXT PRIMARY KEY,admission INTEGER partition key,embedding FLOAT[{dimensions}] distance_metric=cosine,chunk_size=64)"))?;
+    }
+    let mut native_dimensions = crate::compartments::definition(conn, &table)?
+        .map(|d| vector_dimensions(&d))
+        .transpose()?
+        .flatten();
+    if initialize
+        && state.first("phase").and_then(Value::as_str) == Some("copying")
+        && state.first("job_id") == Some(&Value::Null)
+        && native_dimensions.as_deref() != Some(&dimensions)
+    {
+        conn.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))?;
+        conn.execute_batch(&format!("CREATE VIRTUAL TABLE {table} USING vec0(id TEXT PRIMARY KEY,admission INTEGER partition key,embedding FLOAT[{dimensions}] distance_metric=cosine,chunk_size=64)"))?;
+        native_dimensions = Some(dimensions.clone());
+    }
+    let generation = state
+        .first("active_generation")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let available = native_dimensions.as_deref() == Some(&dimensions)
+        && generation > 0
+        && (state.first("phase").and_then(Value::as_str) != Some("pending")
+            || state.first("job_id") != Some(&Value::Null));
+    let version = vector_writer_version(conn, &state)?;
+    let marker = !query(conn,"SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='_signet_vector_admission_writers'", &[])?.is_empty();
+    if marker
+        && query(
+            conn,
+            "SELECT version FROM temp._signet_vector_admission_writers WHERE projection=?",
+            &[base.into()],
+        )?
+        .first("version")
+        .and_then(Value::as_str)
+            == Some(&version)
+    {
+        return Ok(available);
+    }
+    conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS _vector_admission_transfer(id TEXT PRIMARY KEY,vector BLOB);CREATE TEMP TABLE IF NOT EXISTS _vector_admission_override(id TEXT PRIMARY KEY,vector BLOB)")?;
+    for event in [
+        "ai",
+        "au",
+        "ad",
+        "parent_au",
+        "parent_ad",
+        "job_ai",
+        "recall_au",
+        "remove_ai",
+    ] {
+        conn.execute_batch(&format!(
+            "DROP TRIGGER IF EXISTS temp.{base}_admission_{event}"
+        ))?;
+    }
+    if available {
+        conn.execute_batch(&format!("CREATE TEMP TABLE IF NOT EXISTS _vector_admission_remove_{base}(id TEXT PRIMARY KEY);\n CREATE TEMP TRIGGER {base}_admission_remove_ai AFTER INSERT ON _vector_admission_remove_{base} BEGIN DELETE FROM {table} WHERE id=new.id; END"))?;
+    }
+    let dims = dimensions
+        .parse::<i64>()
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+    let movement = if available {
+        vector_admission_move_sql(&VectorAdmissionMove {
+            base,
+            store,
+            table: &table,
+            wanted: "new.id",
+            generation,
+            preparing: false,
+            fallback_table: &table,
+            vector_bytes: Some(dims * 4),
+        })?
+    } else {
+        String::new()
+    };
+    let removal = if available {
+        format!(
+            "{} DELETE FROM vector_shard_members WHERE projection='{base}' AND embedding_id=old.id;",
+            vector_admission_remove_sql(
+                base,
+                &format!(
+                    "SELECT json_array(embedding_id,generation) FROM vector_shard_members WHERE projection='{base}' AND embedding_id=old.id"
+                )
+            )
+        )
+    } else {
+        String::new()
+    };
+    let new_journal = vector_journal_sql(base, store, "new.id")?;
+    let old_journal = vector_journal_sql(base, store, "old.id")?;
+    conn.execute_batch(&format!("CREATE TEMP TRIGGER {base}_admission_ai AFTER INSERT ON {store} BEGIN {movement} {new_journal} END"))?;
+    conn.execute_batch(&format!("CREATE TEMP TRIGGER {base}_admission_au AFTER UPDATE OF id,vector,agent_id,compartment_id,source_id,source_type,dimensions ON {store} BEGIN {old_journal} {movement} {new_journal} END"))?;
+    conn.execute_batch(&format!("CREATE TEMP TRIGGER {base}_admission_ad AFTER DELETE ON {store} BEGIN {old_journal} {removal} END"))?;
+    let recall =
+        vector_recall_rows_sql(base, store, "e.source_type='memory' AND e.source_id=new.id");
+    conn.execute_batch(&format!("CREATE TEMP TRIGGER {base}_admission_recall_au AFTER UPDATE OF is_deleted,superseded_by,stale_at,scope,source_type ON memories BEGIN {recall} END"))?;
+    for (event, suffix) in [
+        (
+            "UPDATE OF id,agent_id,visibility,project,compartment_id,source_id",
+            "parent_au",
+        ),
+        ("DELETE", "parent_ad"),
+    ] {
+        conn.execute_batch(&format!("CREATE TEMP TRIGGER {base}_admission_{suffix} AFTER {event} ON memories BEGIN UPDATE {store} SET id=id WHERE source_type='memory' AND source_id=old.id; END"))?;
+    }
+    conn.execute_batch(&format!("CREATE TEMP TRIGGER {base}_admission_job_ai AFTER INSERT ON org_jobs WHEN new.kind='classify' AND new.status IN ('pending','running') AND json_extract(new.params_json,'$.target.kind')='memory' BEGIN UPDATE {store} SET id=id WHERE source_type='memory' AND source_id=json_extract(new.params_json,'$.target.id') AND agent_id=json_extract(new.params_json,'$.target.agentId'); END"))?;
+    conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS _signet_vector_admission_writers(projection TEXT PRIMARY KEY,version TEXT NOT NULL)")?;
+    let version = vector_writer_version(conn, &state)?;
+    run(
+        conn,
+        "INSERT OR REPLACE INTO temp._signet_vector_admission_writers(projection,version) VALUES(?,?)",
+        &[base.into(), version.into()],
+    )?;
+    Ok(available)
+}
+
+fn sync_vector_admission(
+    conn: &mut dyn Connection,
+    base: &str,
+    store: &str,
+    id: &str,
+    vector: Option<&[u8]>,
+) -> Result<()> {
+    if !prepare_vector_admission_writer(conn, base, store, true)? {
+        return Ok(());
+    }
+    if let Some(v) = vector {
+        run(
+            conn,
+            "INSERT OR REPLACE INTO _vector_admission_override VALUES(?,?)",
+            &[id.into(), v.to_vec().into()],
+        )?;
+    }
+    let result = run(
+        conn,
+        &format!("UPDATE {store} SET id=id WHERE id=?"),
+        &[id.into()],
+    );
+    run(
+        conn,
+        "DELETE FROM _vector_admission_override WHERE id=?",
+        &[id.into()],
+    )?;
+    result
+}
+fn javascript_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Integer(value) => Some(*value as f64),
+        Value::Real(value) => Some(*value),
+        _ => None,
+    }
 }

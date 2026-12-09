@@ -821,10 +821,7 @@ fn install_person_identity_owner(conn: &mut dyn Connection) -> Result<()> {
 }
 
 fn upgrade_dreaming_children(conn: &mut dyn Connection) -> Result<()> {
-    let now = query(conn, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now') now", &[])?
-        .first("now")
-        .cloned()
-        .unwrap_or(Value::Null);
+    let now = Value::Text(crate::migrations::migration_now()?);
     let regex = regex::Regex::new(r"child\.(\w+)").map_err(|e| Error::Invalid(e.to_string()))?;
     for (table, parents) in [
         (

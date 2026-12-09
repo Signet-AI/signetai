@@ -1,6 +1,9 @@
 use crate::error::Result;
 use crate::storage::Connection;
 
+mod clock;
+pub use clock::{migration_now, with_migration_now};
+
 mod range_a;
 mod range_b;
 mod range_c;
@@ -36,3 +39,7 @@ pub fn registry() -> impl Iterator<Item = &'static Migration> {
         .chain(range_b::MIGRATIONS)
         .chain(range_c::MIGRATIONS)
 }
+pub use range_c::{
+    backfill_evidence_citations, configure_evidence_purge_connection,
+    install_evidence_purge_lifecycle, install_write_guards,
+};
