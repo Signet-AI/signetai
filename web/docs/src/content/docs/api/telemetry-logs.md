@@ -7,13 +7,15 @@ Analytics, telemetry, log, and MCP endpoints.
 
 [Back to HTTP API overview](/api/).
 
-In organization mode, analytics endpoints (including `/api/analytics/logs`) and
+In organization mode, analytics endpoints (including `/api/analytics/logs`, but
+not the [continuity scores](#get-apianalyticscontinuity)) and
 general telemetry endpoints (including delivery health) return `403` with
 `reason: "org_policy"`. The `/api/logs` routes have their own rules; see
 [Logs](#logs). These collectors do
 not carry content classifications, so an administrator's analytics permission
-cannot authorize their contents. Memory-search telemetry and its NDJSON export
-remain available through the caller's agent, project, and classification scope.
+cannot authorize their contents. Memory-search telemetry, its NDJSON export,
+and the two continuity score routes remain available through the caller's
+agent, project, and classification scope.
 Rows without a compartment label are omitted before pagination, export, and
 database-inspection counts unless the reader has all-agent reach and access to
 every existing compartment. An administrator role alone does not bypass this

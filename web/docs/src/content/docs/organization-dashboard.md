@@ -68,7 +68,7 @@ Compliance adds classification and audit permissions. It does not bypass a class
 - **Transcript capture:** **Stuck sessions** (sessions with 32 or more live turns that were not captured) and **Quarantined captures**. New turns in a stuck session are still recorded. Administrators also see stuck sessions under **Needs attention** on Home.
 - **Server tasks:** which host features are allowed remotely, and the command to change that on the server.
 - **Diagnostics:** **Run check** (the instance-side part of `signet doctor --org`; use the CLI for credential-expiry, clock-skew, harness, and connector checks), **Maintenance job** (preview by default), and **Restart** when a verified service manager runs the daemon.
-- **Export:** **Download** the organization evidence you can read as NDJSON. Material outside your classification audiences is left out.
+- **Export:** **Download** the organization evidence you can read as NDJSON. Material outside your classification audiences is left out. The export stops after 120 seconds. When it fails, the file ends with a `"kind":"error"` line; when it runs out of time between batches, the file ends without one and looks complete ([#2420](https://github.com/Signet-AI/signetai/issues/2420)).
 
 See [Administer an organization](/organization/administration/) for what each of these does.
 

@@ -829,7 +829,7 @@ a job return when the job is accepted; poll `signet_org_job` for the result.
 | `signet_agent_purge` | Permanently purge an archived agent. Needs `confirm: true`. | Unrestricted admin |
 | `signet_classify` | Preview or apply a classification. | Target owner or `classify` |
 | `signet_classify_cancel` | Cancel a pending or running classification job. | `classify`, with no project restriction |
-| `signet_classification_purge_author` | Preview or purge a deactivated author's material in a classification. | Compliance with `classify`, in the audience |
+| `signet_classification_purge_author` | Preview or purge a deactivated author's material in a classification. Covers only material you can read; if other material remains, the job finishes `incomplete`. | Compliance with `classify`, in the audience |
 | `signet_operator_settings_get` | Read inference, embedding, source defaults, and instructions. | Unrestricted admin session |
 | `signet_operator_settings_set` | Change one operator settings section. | Unrestricted admin session |
 | `signet_operator_doctor` | Identity, server clock, and database availability. | `diagnostics` |

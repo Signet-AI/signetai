@@ -129,6 +129,7 @@ Revert refuses with:
 
 - `conversion_has_members`: someone else has joined. Export your material or transfer the administrator role instead.
 - `conversion_labeling`: private labeling has not finished yet. Wait, then try again.
+- `503 conversion_unlabeling`: removing the private labels did not finish. Run it again.
 - `503 revert_incomplete`: revert did not finish. The message gives the reason, for example `authority_busy` when a harness turn was still running after 30 seconds. Remote access and private labels may already be removed. Fix the cause and run it again.
 
 If revert stops partway, the daemon finishes it at the next start, or you can run `signet org convert --revert` again. `signet org convert --status` shows the reason for a stalled revert.
@@ -210,7 +211,7 @@ See [Use Signet from another device](/getting-started/setup/#use-signet-from-ano
 
 - Keep the instance in `team` mode. Do not put a `hybrid` daemon behind a proxy you do not control.
 - Serve it over HTTPS.
-- Set the public URL to the proxy's origin. Use `signet setup --host --public-url` when you create the instance. On an existing instance, use `signet remote enable --public-url` or **Remote access**. It must be an origin only: `https://` (or `http://` for a loopback host), with no path, query, user name, or password. Anything else is refused with `400 invalid_public_url`.
+- Set the public URL to the proxy's origin. Use `signet setup --host --public-url` when you create the instance. On an existing instance, use `signet remote enable --public-url` or **Remote access**. It must be an origin only: `https://` (or `http://` for a loopback host), with no path, query, user name, or password. Anything else is refused with `400 invalid_public_url`. `signet remote enable --public-url` and **Remote access** accept only `https://`; an `http://` URL, even on loopback, returns `400 public_url_not_https`.
 - List the proxy's addresses in `auth.trustedProxies` so rate limits and browser origins use the real client. See [Reverse proxies and browser origins](/auth/#reverse-proxies-and-browser-origins).
 - Never point a proxy at the private local socket.
 
