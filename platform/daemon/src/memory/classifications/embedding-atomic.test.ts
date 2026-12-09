@@ -135,8 +135,13 @@ test("the staging producer inherits and publishes classified rows in its owner b
 	try {
 		const extension = findSqliteVecExtension();
 		if (!extension) throw new Error("sqlite-vec required");
-		initDbAccessorLite(path, extension);
-		await owner.start();
+		await owner.initialize(directory);
+		initDbAccessorLite(
+			path,
+			extension,
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
 		const result = await stageEmbeddingBatch({
 			accessor: getDbAccessor(),
 			owner,

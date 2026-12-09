@@ -1,9 +1,10 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { vectorAdmissionProjectionReady } from "@signet/core";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { getDbOwner } from "../../db/owner/runtime";
 import { ensureEmbeddingIndexState } from "../index/state";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
@@ -17,7 +18,7 @@ async function withMissingProjection(run: (ready: () => boolean) => Promise<void
 	try {
 		mkdirSync(join(dir, "memory"));
 		writeFileSync(join(dir, "agent.yaml"), "name: Maintenance\nembedding:\n  provider: none\n");
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 		const config = loadMemoryConfig(dir);
 		const vector = new Float32Array(Array.from({ length: config.embedding.dimensions }, (_, i) => (i === 0 ? 1 : 0)));
 		getSyncDbAccessor().withWriteTx((db) => {
