@@ -23,6 +23,10 @@ pub enum Error {
         cause: Box<Error>,
         rollback: Box<Error>,
     },
+    #[error("workspace lock: {0}")]
+    WorkspaceLock(String),
+    #[error("targetVersion is supported only by migrate")]
+    TargetVersion,
     #[error("{0}")]
     Invalid(String),
 }

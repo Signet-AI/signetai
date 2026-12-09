@@ -114,14 +114,14 @@ impl Sqlite {
                         .unwrap_or_else(|| Path::new("."));
                     let parent = parent
                         .canonicalize()
-                        .map_err(|error| Error::Invalid(format!("WORKSPACE_LOCK: {error}")))?;
+                        .map_err(|error| Error::WorkspaceLock(error.to_string()))?;
                     parent.join(
                         source
                             .file_name()
                             .ok_or_else(|| Error::Invalid("Invalid database path".into()))?,
                     )
                 }
-                Err(error) => return Err(Error::Invalid(format!("WORKSPACE_LOCK: {error}"))),
+                Err(error) => return Err(Error::WorkspaceLock(error.to_string())),
             };
             resolved = canonical
                 .to_str()
@@ -140,9 +140,9 @@ impl Sqlite {
                 .create(true)
                 .truncate(false)
                 .open(lock_path)
-                .map_err(|error| Error::Invalid(format!("WORKSPACE_LOCK: {error}")))?;
+                .map_err(|error| Error::WorkspaceLock(error.to_string()))?;
             file.try_lock()
-                .map_err(|error| Error::Invalid(format!("WORKSPACE_LOCK: {error}")))?;
+                .map_err(|error| Error::WorkspaceLock(error.to_string()))?;
             Some(file)
         };
         let flags = if readonly {
