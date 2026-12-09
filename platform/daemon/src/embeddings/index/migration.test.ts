@@ -1,5 +1,5 @@
 import { up as classificationSchema } from "../../../../core/src/migrations/177-classifications";
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
 import { localAllReadScope } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
@@ -17,30 +17,33 @@ const VEC_EXTENSION = findSqliteVecExtension();
 
 function failIndexStateUpdateOnce(raw: Database): WriteDb {
 	let failed = false;
-	return {
-		exec(sql: string): void {
-			raw.exec(sql);
+	return Object.assign(
+		{ core: raw.core.bind(raw) },
+		{
+			exec(sql: string): void {
+				raw.exec(sql);
+			},
+			prepare(sql: string): SqliteStatement {
+				const statement = raw.prepare(sql) as unknown as SqliteStatement;
+				if (!sql.includes("UPDATE embedding_index_state")) return statement;
+				return {
+					run(...params: unknown[]) {
+						if (!failed) {
+							failed = true;
+							throw new Error("simulated index-state update failure");
+						}
+						return statement.run(...params);
+					},
+					get(...params: unknown[]) {
+						return statement.get(...params);
+					},
+					all<Row = unknown>(...params: unknown[]) {
+						return statement.all<Row>(...params);
+					},
+				};
+			},
 		},
-		prepare(sql: string): SqliteStatement {
-			const statement = raw.prepare(sql) as unknown as SqliteStatement;
-			if (!sql.includes("UPDATE embedding_index_state")) return statement;
-			return {
-				run(...params: unknown[]) {
-					if (!failed) {
-						failed = true;
-						throw new Error("simulated index-state update failure");
-					}
-					return statement.run(...params);
-				},
-				get(...params: unknown[]) {
-					return statement.get(...params);
-				},
-				all<Row = unknown>(...params: unknown[]) {
-					return statement.all<Row>(...params);
-				},
-			};
-		},
-	};
+	);
 }
 
 function addScopeColumns(raw: Database): void {
@@ -112,7 +115,7 @@ function testTransaction<T>(raw: Database, db: WriteDb, fn: (writeDb: WriteDb) =
 
 describe("staging embedding coverage", () => {
 	it("requires every active row, including source chunks, at the staged dimensions", () => {
-		const raw = new Database(":memory:");
+		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
 			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, dimensions INTEGER, created_at TEXT);
@@ -154,7 +157,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("does not promote an empty replacement when every active row is quarantined", () => {
-		const raw = new Database(":memory:");
+		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, dimensions INTEGER);
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT, dimensions INTEGER);
@@ -182,7 +185,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("prunes obsolete staged rows while active writes and purges continue", async () => {
-		const raw = new Database(":memory:");
+		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 			CREATE TABLE embeddings (
@@ -243,7 +246,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("fails closed when the target provider returns the wrong vector dimension", async () => {
-		const raw = new Database(":memory:");
+		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 			CREATE TABLE embeddings (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT);
@@ -274,7 +277,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("quarantines a context-limit row and continues staging later rows", async () => {
-		const raw = new Database(":memory:");
+		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 			CREATE TABLE embeddings (
@@ -370,7 +373,7 @@ describe("staging embedding coverage", () => {
 
 describe("staging promotion", () => {
 	it("swaps full index slots while retaining the previous active slot", async () => {
-		const raw = new Database(":memory:");
+		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 				CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
@@ -406,8 +409,8 @@ describe("staging promotion", () => {
 
 	it("keeps the promoted sqlite-vec virtual table queryable", async () => {
 		if (!VEC_EXTENSION) return;
-		const raw = new Database(":memory:");
-		raw.loadExtension(VEC_EXTENSION);
+		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
+		raw.prepare("SELECT vec_version()").get();
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
@@ -455,8 +458,8 @@ describe("staging promotion", () => {
 
 	it("finds a memory embedded after the projection moved to the staging slot", async () => {
 		if (!VEC_EXTENSION) return;
-		const raw = new Database(":memory:");
-		raw.loadExtension(VEC_EXTENSION);
+		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
+		raw.prepare("SELECT vec_version()").get();
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT, type TEXT, source_type TEXT, agent_id TEXT NOT NULL DEFAULT 'default', visibility TEXT NOT NULL DEFAULT 'global');
@@ -513,8 +516,8 @@ describe("staging promotion", () => {
 
 	it("heals a vector stranded in the inactive slot on the startup backfill", async () => {
 		if (!VEC_EXTENSION) return;
-		const raw = new Database(":memory:");
-		raw.loadExtension(VEC_EXTENSION);
+		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
+		raw.prepare("SELECT vec_version()").get();
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT, type TEXT, source_type TEXT, agent_id TEXT NOT NULL DEFAULT 'default', visibility TEXT NOT NULL DEFAULT 'global');
@@ -579,8 +582,8 @@ describe("staging promotion", () => {
 
 	it("rolls back vec rebuild when index state commit fails after vector insertion", async () => {
 		if (!VEC_EXTENSION) return;
-		const raw = new Database(":memory:");
-		raw.loadExtension(VEC_EXTENSION);
+		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
+		raw.prepare("SELECT vec_version()").get();
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
