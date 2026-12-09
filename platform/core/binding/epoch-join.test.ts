@@ -18,7 +18,7 @@ it("joins the owner's epoch without bumping it and fences both writers on takeov
 			{ lock: "external", readonly: true },
 			{ lock: "external", deferMigrations: true },
 		] satisfies readonly Partial<OpenOptions>[]) {
-			assert.throws(() => open(path, { ...options, ...invalid, joinEpoch: owner.epoch }), /Epoch join requires/);
+			assert.throws(() => open(path, { ...options, ...invalid, joinEpoch: owner.epoch }), { code: "INVALID_REQUEST" });
 		}
 		assert.throws(() => open(path, { ...options, lock: "external", joinEpoch: owner.epoch + 1 }), {
 			code: "STALE_EPOCH",
