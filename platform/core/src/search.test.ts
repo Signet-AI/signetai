@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findSqliteVecExtension } from "./__tests__/sqlite-vec";
+import { getLoadablePath as findSqliteVecExtension } from "sqlite-vec";
 import { vectorSearch, vectorSearchWithMetadata } from "./search";
 import { localAllReadScope } from "./read-scope";
 

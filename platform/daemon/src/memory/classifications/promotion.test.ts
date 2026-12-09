@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { compartmentFor } from "@signet/core";
-import { findSqliteVecExtension } from "../../../../core/src/__tests__/sqlite-vec";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { createDbOwnerClient } from "../../db/owner/client";
 import { initDbAccessorLite, getDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
