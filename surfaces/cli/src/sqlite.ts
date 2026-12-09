@@ -1,4 +1,5 @@
-import { configureEvidencePurgeConnection, configureSqliteJournalConnection } from "@signet/core";
+import { configureEvidencePurgeConnection } from "@signet/core-binding";
+import { configureSqliteJournalConnection } from "@signet/core";
 import { dirname } from "node:path";
 
 interface SQLiteDatabase {
