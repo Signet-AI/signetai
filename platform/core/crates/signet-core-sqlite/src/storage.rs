@@ -1,0 +1,424 @@
+use rusqlite::types::{ToSqlOutput, ValueRef};
+use rusqlite::{OpenFlags, Statement, ToSql};
+use signet_core::storage::RowVisitor;
+use signet_core::{Changes, Connection, Error, Params, Result, Rows, Value};
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::path::Path;
+use std::sync::OnceLock;
+
+pub fn sqlite_error(error: rusqlite::Error) -> Error {
+    let code = error.sqlite_error().map_or(1, |error| error.extended_code);
+    let message = match error {
+        rusqlite::Error::SqliteFailure(_, Some(message)) => message,
+        error => error.to_string(),
+    };
+    Error::Sqlite { code, message }
+}
+
+struct Parameter<'a>(&'a Value);
+
+impl ToSql for Parameter<'_> {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::Borrowed(match self.0 {
+            Value::Null => ValueRef::Null,
+            Value::Integer(value) => ValueRef::Integer(*value),
+            Value::Real(value) => ValueRef::Real(*value),
+            Value::Text(value) => ValueRef::Text(value.as_bytes()),
+            Value::Blob(value) => ValueRef::Blob(value),
+        }))
+    }
+}
+
+pub fn bind(statement: &mut Statement<'_>, params: Params<'_>) -> Result<()> {
+    statement.clear_bindings();
+    match params {
+        Params::None => (),
+        Params::Positional(values) => {
+            if values.len() > statement.parameter_count() {
+                return Err(Error::Invalid(
+                    "Too many parameter values were provided".into(),
+                ));
+            }
+            for (i, value) in values.iter().enumerate() {
+                statement
+                    .raw_bind_parameter(i + 1, Parameter(value))
+                    .map_err(sqlite_error)?;
+            }
+        }
+        Params::Named(values) => {
+            for (name, value) in values {
+                let index = statement
+                    .parameter_index(name)
+                    .map_err(sqlite_error)?
+                    .ok_or_else(|| Error::Invalid(format!("Unknown named parameter {name}")))?;
+                statement
+                    .raw_bind_parameter(index, Parameter(value))
+                    .map_err(sqlite_error)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn value(value: ValueRef<'_>) -> Result<Value> {
+    Ok(match value {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(value) => Value::Integer(value),
+        ValueRef::Real(value) => Value::Real(value),
+        ValueRef::Text(value) => Value::Text(String::from_utf8_lossy(value).into_owned()),
+        ValueRef::Blob(value) => Value::Blob(value.to_vec()),
+    })
+}
+
+pub struct Sqlite {
+    cursors: HashMap<u32, Cursor>,
+    retained: HashMap<u32, Statement<'static>>,
+    next_statement: u32,
+    pub(crate) db: Box<rusqlite::Connection>,
+    _lock: Option<File>,
+}
+
+unsafe impl Send for Sqlite {}
+
+impl Sqlite {
+    pub fn open(path: &str, readonly: bool, external_lock: bool, create: bool) -> Result<Self> {
+        static VEC: OnceLock<i32> = OnceLock::new();
+        let rc = *VEC.get_or_init(|| unsafe {
+            rusqlite::ffi::sqlite3_auto_extension(Some(std::mem::transmute::<
+                unsafe extern "C" fn(),
+                unsafe extern "C" fn(
+                    *mut rusqlite::ffi::sqlite3,
+                    *mut *mut std::ffi::c_char,
+                    *const rusqlite::ffi::sqlite3_api_routines,
+                ) -> i32,
+            >(sqlite_vec::sqlite3_vec_init)))
+        });
+        if rc != 0 {
+            return Err(Error::Sqlite {
+                code: rc,
+                message: "sqlite-vec registration failed".into(),
+            });
+        }
+        let resolved;
+        let path = if path == ":memory:" {
+            path
+        } else {
+            let source = Path::new(path);
+            let canonical = match source.canonicalize() {
+                Ok(path) => path,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let parent = source
+                        .parent()
+                        .filter(|path| !path.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."));
+                    let parent = parent
+                        .canonicalize()
+                        .map_err(|error| Error::Invalid(format!("WORKSPACE_LOCK: {error}")))?;
+                    parent.join(
+                        source
+                            .file_name()
+                            .ok_or_else(|| Error::Invalid("Invalid database path".into()))?,
+                    )
+                }
+                Err(error) => return Err(Error::Invalid(format!("WORKSPACE_LOCK: {error}"))),
+            };
+            resolved = canonical
+                .to_str()
+                .ok_or_else(|| Error::Invalid("Database path must be UTF-8".into()))?
+                .to_owned();
+            &resolved
+        };
+        let lock = if external_lock || path == ":memory:" {
+            None
+        } else {
+            let mut lock_path = Path::new(path).as_os_str().to_os_string();
+            lock_path.push(".core.lock");
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(lock_path)
+                .map_err(|error| Error::Invalid(format!("WORKSPACE_LOCK: {error}")))?;
+            file.try_lock()
+                .map_err(|error| Error::Invalid(format!("WORKSPACE_LOCK: {error}")))?;
+            Some(file)
+        };
+        let flags = if readonly {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | if create {
+                    OpenFlags::SQLITE_OPEN_CREATE
+                } else {
+                    OpenFlags::empty()
+                }
+        } | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = rusqlite::Connection::open_with_flags(path, flags).map_err(sqlite_error)?;
+        db.set_prepared_statement_cache_capacity(256);
+        Ok(Self {
+            cursors: HashMap::new(),
+            retained: HashMap::new(),
+            next_statement: 0,
+            db: Box::new(db),
+            _lock: lock,
+        })
+    }
+
+    pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u32> {
+        let statement = self.db.prepare(sql).map_err(sqlite_error)?;
+        if !statement.readonly() {
+            return Err(Error::Invalid(
+                "Streaming cursors require a read-only statement".into(),
+            ));
+        }
+        let statement =
+            unsafe { std::mem::transmute::<Statement<'_>, Statement<'static>>(statement) };
+        let mut statement = Box::new(statement);
+        bind(&mut statement, params)?;
+        let rows = statement.raw_query();
+        let rows =
+            unsafe { std::mem::transmute::<rusqlite::Rows<'_>, rusqlite::Rows<'static>>(rows) };
+        self.next_statement = self
+            .next_statement
+            .checked_add(1)
+            .ok_or_else(|| Error::Invalid("Statement limit exceeded".into()))?;
+        self.cursors.insert(
+            self.next_statement,
+            Cursor {
+                rows,
+                _statement: statement,
+            },
+        );
+        Ok(self.next_statement)
+    }
+
+    pub fn cursor_next<R>(
+        &mut self,
+        id: u32,
+        visit: impl FnOnce(Option<RowView<'_>>) -> Result<R>,
+    ) -> Result<R> {
+        let cursor = self
+            .cursors
+            .get_mut(&id)
+            .ok_or_else(|| Error::Invalid("Cursor has closed".into()))?;
+        let row = cursor
+            .rows
+            .next()
+            .map_err(sqlite_error)?
+            .map(|row| RowView { row });
+        visit(row)
+    }
+    pub fn cursor_close(&mut self, id: u32) {
+        self.cursors.remove(&id);
+    }
+
+    pub fn retain(&mut self, sql: &str) -> Result<u32> {
+        let statement = self.db.prepare(sql).map_err(sqlite_error)?;
+        let statement =
+            unsafe { std::mem::transmute::<Statement<'_>, Statement<'static>>(statement) };
+        self.next_statement = self
+            .next_statement
+            .checked_add(1)
+            .ok_or_else(|| Error::Invalid("Statement limit exceeded".into()))?;
+        self.retained.insert(self.next_statement, statement);
+        Ok(self.next_statement)
+    }
+
+    pub fn retained_metadata(&self, id: u32) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
+        let statement = self
+            .retained
+            .get(&id)
+            .ok_or_else(|| Error::Invalid("Statement has finalized".into()))?;
+        Ok((
+            statement.readonly(),
+            (1..=statement.parameter_count())
+                .map(|i| statement.parameter_name(i).map(str::to_owned))
+                .collect(),
+            statement.column_names().map(str::to_owned).collect(),
+        ))
+    }
+
+    pub fn finalize(&mut self, id: u32) {
+        self.retained.remove(&id);
+    }
+
+    pub fn retained_execute(&mut self, id: u32, params: Params<'_>) -> Result<Changes> {
+        let statement = self
+            .retained
+            .get_mut(&id)
+            .ok_or_else(|| Error::Invalid("Statement has finalized".into()))?;
+        bind(statement, params)?;
+        let before = self.db.total_changes();
+        let mut rows = statement.raw_query();
+        while rows.next().map_err(sqlite_error)?.is_some() {}
+        Ok(Changes {
+            changes: if self.db.total_changes() == before {
+                0
+            } else {
+                self.db.changes()
+            },
+            last_insert_rowid: self.db.last_insert_rowid(),
+        })
+    }
+
+    pub fn retained_each(
+        &mut self,
+        id: u32,
+        params: Params<'_>,
+        mut visit: impl FnMut(RowView<'_>) -> Result<bool>,
+    ) -> Result<()> {
+        let statement = self
+            .retained
+            .get_mut(&id)
+            .ok_or_else(|| Error::Invalid("Statement has finalized".into()))?;
+        bind(statement, params)?;
+        let mut rows = statement.raw_query();
+        while let Some(row) = rows.next().map_err(sqlite_error)? {
+            if !visit(RowView { row })? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn statement_prefix(&mut self, sql: &str) -> Result<usize> {
+        let source =
+            std::ffi::CString::new(sql).map_err(|error| Error::Invalid(error.to_string()))?;
+        let mut statement = std::ptr::null_mut();
+        let mut tail = std::ptr::null();
+        let code = unsafe {
+            rusqlite::ffi::sqlite3_prepare_v3(
+                self.db.handle(),
+                source.as_ptr(),
+                -1,
+                0,
+                &mut statement,
+                &mut tail,
+            )
+        };
+        let length = if tail.is_null() {
+            0
+        } else {
+            (unsafe { tail.offset_from(source.as_ptr()) }) as usize
+        };
+        if !statement.is_null() {
+            unsafe { rusqlite::ffi::sqlite3_finalize(statement) };
+        }
+        if code != rusqlite::ffi::SQLITE_OK {
+            return Err(sqlite_error(unsafe {
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(code),
+                    Some(
+                        std::ffi::CStr::from_ptr(rusqlite::ffi::sqlite3_errmsg(self.db.handle()))
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                )
+            }));
+        }
+        Ok(if statement.is_null() { 0 } else { length })
+    }
+
+    pub fn sqlite_version() -> &'static str {
+        rusqlite::version()
+    }
+}
+
+impl Connection for Sqlite {
+    fn execute_batch(&mut self, sql: &str) -> Result<()> {
+        self.db.execute_batch(sql).map_err(sqlite_error)
+    }
+
+    fn execute(&mut self, sql: &str, params: Params<'_>) -> Result<Changes> {
+        let mut statement = self.db.prepare_cached(sql).map_err(sqlite_error)?;
+        bind(&mut statement, params)?;
+        let before = self.db.total_changes();
+        let mut rows = statement.raw_query();
+        while rows.next().map_err(sqlite_error)?.is_some() {}
+        Ok(Changes {
+            changes: if self.db.total_changes() == before {
+                0
+            } else {
+                self.db.changes()
+            },
+            last_insert_rowid: self.db.last_insert_rowid(),
+        })
+    }
+
+    fn query(&mut self, sql: &str, params: Params<'_>) -> Result<Rows> {
+        let mut result = Rows::default();
+        self.query_each(sql, params, &mut |columns, row| {
+            if result.columns.is_empty() {
+                result.columns = columns.to_vec();
+            }
+            result.rows.push(row.to_vec());
+            Ok(true)
+        })?;
+        if result.columns.is_empty() {
+            result.columns = self
+                .db
+                .prepare_cached(sql)
+                .map_err(sqlite_error)?
+                .column_names()
+                .map(str::to_owned)
+                .collect();
+        }
+        Ok(result)
+    }
+
+    fn query_each(
+        &mut self,
+        sql: &str,
+        params: Params<'_>,
+        visit: &mut RowVisitor<'_>,
+    ) -> Result<()> {
+        let mut statement = self.db.prepare_cached(sql).map_err(sqlite_error)?;
+        bind(&mut statement, params)?;
+        let columns: Vec<String> = statement.column_names().map(str::to_owned).collect();
+        let mut rows = statement.raw_query();
+        while let Some(row) = rows.next().map_err(sqlite_error)? {
+            let values = (0..columns.len())
+                .map(|i| value(row.get_ref(i).map_err(sqlite_error)?))
+                .collect::<Result<Vec<_>>>()?;
+            if !visit(&columns, &values)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_autocommit(&self) -> bool {
+        self.db.is_autocommit()
+    }
+}
+pub enum Cell<'a> {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(std::borrow::Cow<'a, str>),
+    Blob(&'a [u8]),
+}
+
+pub struct RowView<'a> {
+    row: &'a rusqlite::Row<'a>,
+}
+impl RowView<'_> {
+    pub fn column_count(&self) -> usize {
+        self.row.as_ref().column_count()
+    }
+    pub fn get(&self, column: usize) -> Result<Cell<'_>> {
+        Ok(match self.row.get_ref(column).map_err(sqlite_error)? {
+            ValueRef::Null => Cell::Null,
+            ValueRef::Integer(value) => Cell::Integer(value),
+            ValueRef::Real(value) => Cell::Real(value),
+            ValueRef::Text(value) => Cell::Text(String::from_utf8_lossy(value)),
+            ValueRef::Blob(value) => Cell::Blob(value),
+        })
+    }
+}
+struct Cursor {
+    rows: rusqlite::Rows<'static>,
+    _statement: Box<Statement<'static>>,
+}

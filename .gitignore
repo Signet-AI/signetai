@@ -39,6 +39,8 @@ dist/shipped-packages/
 dist/signetai/sbom.cdx.json
 /email*
 node_modules/
+platform/core/binding/*.node
+platform/core/binding/dist/
 npm-debug.log*
 package-lock.json
 pnpm-lock.yaml

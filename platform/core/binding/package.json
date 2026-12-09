@@ -1,0 +1,30 @@
+{
+	"name": "@signet/core-binding",
+	"version": "1.0.1",
+	"type": "module",
+	"license": "Apache-2.0",
+	"publishConfig": {
+		"access": "public"
+	},
+	"main": "./dist/index.js",
+	"types": "./index.ts",
+	"exports": {
+		".": {
+			"types": "./index.ts",
+			"import": "./dist/index.js"
+		}
+	},
+	"files": [
+		"index.ts",
+		"native.ts",
+		"*.node",
+		"dist"
+	],
+	"scripts": {
+		"build": "bun ../../../scripts/build-core-binding.ts",
+		"typecheck": "tsc --noEmit -p tsconfig.json"
+	},
+	"dependencies": {
+		"msgpackr": "1.11.8"
+	}
+}

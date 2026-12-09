@@ -22,7 +22,8 @@ pub struct Progress {
     pub completed_operations: usize,
     pub phase: Phase,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Outcome {
     pub from_version: u32,
     pub to_version: u32,

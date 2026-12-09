@@ -1,0 +1,20 @@
+[package]
+name = "signet-core-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+signet-core = { path = "../signet-core" }
+signet-core-sqlite = { path = "../signet-core-sqlite" }
+
+[dev-dependencies]
+cbindgen = "=0.29.4"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+missing_safety_doc = "allow"
