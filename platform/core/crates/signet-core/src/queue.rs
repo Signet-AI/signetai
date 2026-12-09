@@ -118,6 +118,7 @@ struct Entry {
     job: Job,
     cancellation: Cancellation,
     caller_settled: bool,
+    deadlines: DeadlineUpdate,
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +160,10 @@ impl Queue {
             return Admission::Rejected { reason };
         }
         self.queued.push_back(Entry {
+            deadlines: DeadlineUpdate {
+                soft_deadline_at: Some(job.deadline_at),
+                hard_deadline_at: None,
+            },
             job,
             cancellation: Cancellation::Pending,
             caller_settled: false,
@@ -311,6 +316,8 @@ impl Queue {
             });
             self.close_if_drained();
         } else {
+            entry.deadlines.hard_deadline_at =
+                Some(entry.job.deadline_at.saturating_add(HARD_DEADLINE_GRACE_MS));
             self.active = Some(entry);
         }
         Ok(effects)
@@ -361,23 +368,39 @@ impl Queue {
         } else {
             Outcome::Completed
         };
+        let caller_timed_out = outcome == Outcome::Completed
+            && entry.job.lane == Lane::Read
+            && now >= entry.job.deadline_at
+            && !entry.caller_settled;
         let entry = self
             .active
             .take()
             .ok_or_else(|| Error::Invalid("job is not active".into()))?;
         self.finish_time(&entry.job, now);
         self.close_if_drained();
-        Ok(vec![Effect::Finished {
+        let mut effects = Vec::new();
+        if caller_timed_out {
+            effects.push(Effect::CallerTimedOut {
+                job_id: job_id.into(),
+            });
+        }
+        effects.push(Effect::Finished {
             job_id: job_id.into(),
             outcome,
             committed: Some(completion.committed),
-        }])
+        });
+        Ok(effects)
     }
 
     pub fn expire(&mut self, now: u64) -> Vec<Effect> {
         let mut effects = Vec::new();
         for entry in self.queued.iter_mut().chain(self.active.iter_mut()) {
-            if now >= entry.job.deadline_at && !entry.caller_settled {
+            if entry
+                .deadlines
+                .soft_deadline_at
+                .is_some_and(|deadline| now >= deadline)
+                && !entry.caller_settled
+            {
                 entry.caller_settled = true;
                 entry.cancellation = Cancellation::Requested;
                 effects.push(Effect::CallerTimedOut {
@@ -385,11 +408,12 @@ impl Queue {
                 });
             }
         }
-        if let Some(entry) = self
-            .active
-            .as_ref()
-            .filter(|entry| now >= entry.job.deadline_at.saturating_add(HARD_DEADLINE_GRACE_MS))
-        {
+        if let Some(entry) = self.active.as_ref().filter(|entry| {
+            entry
+                .deadlines
+                .hard_deadline_at
+                .is_some_and(|deadline| now >= deadline)
+        }) {
             effects.push(Effect::RetireOwner {
                 job_id: entry.job.id.clone(),
             });
@@ -398,8 +422,44 @@ impl Queue {
         effects
     }
 
+    pub fn set_deadlines(
+        &mut self,
+        job_id: &str,
+        deadlines: DeadlineUpdate,
+        now: u64,
+    ) -> Result<()> {
+        if let (Some(soft), Some(hard)) = (deadlines.soft_deadline_at, deadlines.hard_deadline_at)
+            && hard < soft
+        {
+            return Err(Error::Invalid(
+                "hard deadline precedes soft deadline".into(),
+            ));
+        }
+        let entry = self
+            .queued
+            .iter_mut()
+            .chain(self.active.iter_mut())
+            .find(|entry| entry.job.id == job_id && !entry.caller_settled)
+            .ok_or_else(|| Error::Invalid("job is not pending".into()))?;
+        let limit = match entry.job.lane {
+            Lane::Maintenance | Lane::Verify => MAX_MAINTENANCE_DEADLINE_MS,
+            _ => MAX_DEADLINE_MS,
+        }
+        .saturating_add(HARD_DEADLINE_GRACE_MS);
+        if [deadlines.soft_deadline_at, deadlines.hard_deadline_at]
+            .into_iter()
+            .flatten()
+            .any(|deadline| deadline.saturating_sub(now) > limit)
+        {
+            return Err(Error::Invalid("deadline rearm exceeds lane budget".into()));
+        }
+        entry.deadlines = deadlines;
+        Ok(())
+    }
+
     pub fn owner_died(&mut self, now: u64) -> Vec<Effect> {
         self.alive = false;
+        let active_id = self.active.as_ref().map(|entry| entry.job.id.clone());
         let entries: Vec<_> = self
             .active
             .take()
@@ -410,10 +470,15 @@ impl Queue {
             .into_iter()
             .map(|entry| {
                 self.finish_time(&entry.job, now);
+                let committed = if active_id.as_deref() == Some(entry.job.id.as_str()) {
+                    None
+                } else {
+                    Some(false)
+                };
                 Effect::Finished {
                     job_id: entry.job.id,
                     outcome: Outcome::OwnerDied,
-                    committed: None,
+                    committed,
                 }
             })
             .collect();
@@ -461,6 +526,9 @@ impl Queue {
     }
 
     pub fn apply(&mut self, request: QueueRequest) -> Result<QueueResponse> {
+        if request.request_id().is_some_and(str::is_empty) {
+            return Err(Error::Invalid("request id must not be empty".into()));
+        }
         match request {
             QueueRequest::Admit {
                 job,
@@ -490,12 +558,28 @@ impl Queue {
             QueueRequest::SetWriteBlocked { blocked, now, .. } => {
                 Ok(QueueResponse::Effects(self.set_write_blocked(blocked, now)))
             }
+            QueueRequest::SetDeadlines {
+                job_id,
+                deadlines,
+                now,
+                ..
+            } => {
+                self.set_deadlines(&job_id, deadlines, now)?;
+                Ok(QueueResponse::Effects(Vec::new()))
+            }
             QueueRequest::BeginDrain { now, .. } => {
                 self.begin_drain(now);
                 Ok(QueueResponse::Effects(Vec::new()))
             }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeadlineUpdate {
+    pub soft_deadline_at: Option<u64>,
+    pub hard_deadline_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -547,8 +631,32 @@ pub enum QueueRequest {
         now: u64,
         blocked: bool,
     },
+    #[serde(rename = "queue.set_deadlines")]
+    SetDeadlines {
+        request_id: String,
+        now: u64,
+        job_id: String,
+        deadlines: DeadlineUpdate,
+    },
     #[serde(rename = "queue.begin_drain")]
     BeginDrain { request_id: String, now: u64 },
+}
+
+impl QueueRequest {
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            Self::NextRunnable { .. } => None,
+            Self::Admit { request_id, .. }
+            | Self::Start { request_id, .. }
+            | Self::Cancel { request_id, .. }
+            | Self::Complete { request_id, .. }
+            | Self::Expire { request_id, .. }
+            | Self::OwnerDied { request_id, .. }
+            | Self::SetWriteBlocked { request_id, .. }
+            | Self::SetDeadlines { request_id, .. }
+            | Self::BeginDrain { request_id, .. } => Some(request_id),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
