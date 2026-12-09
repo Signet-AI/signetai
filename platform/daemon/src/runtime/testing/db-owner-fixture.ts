@@ -1,12 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { migrate } from "@signet/core-binding";
 import { dirname } from "node:path";
-import { initDbAccessorLite } from "../../db/owner/accessor";
-import { getDbOwner } from "../../db/owner/runtime";
+import { closeDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
+import { closeDbOwner, startDbOwner } from "../../db/owner/runtime";
 
 let migratedSchema: Buffer | undefined;
 
 export async function initTestDbAccessor(path: string, opts?: { readonly agentsDir?: string }): Promise<number> {
+	await closeDbAccessor();
+	await closeDbOwner();
 	mkdirSync(dirname(path), { recursive: true });
 	if (!existsSync(path)) {
 		if (migratedSchema === undefined) {
@@ -16,7 +18,7 @@ export async function initTestDbAccessor(path: string, opts?: { readonly agentsD
 			writeFileSync(path, migratedSchema, { flag: "wx" });
 		}
 	}
-	const owner = await getDbOwner(path);
+	const owner = await startDbOwner(path);
 	const initialized = await owner.initialize(opts?.agentsDir);
 	initDbAccessorLite(
 		path,
