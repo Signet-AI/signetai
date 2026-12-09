@@ -1394,7 +1394,7 @@ export function runDbOwnerWorker(): void {
 	async function execute(job: DbOwnerJob, context: JobExecutionContext): Promise<unknown> {
 		if (staleEpoch && job.lane !== "read" && job.lane !== "verify")
 			throw Object.assign(new Error("DB owner has retired after an epoch takeover"), { code: "STALE_EPOCH" });
-		if (job.request.kind !== "initialize" && coreConnection.epoch === 0) {
+		if (job.request.kind !== "initialize" && job.lane !== "verify" && coreConnection.epoch === 0) {
 			coreConnection.migrate({ now: new Date().toISOString() });
 			db = withFtsAdmissionWrites(coreConnection);
 			installAuthorityEpoch();

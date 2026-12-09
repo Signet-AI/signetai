@@ -52,6 +52,7 @@ pub struct Instance {
     queue: signet_core::queue::Queue,
     network_filesystem: bool,
     readonly: bool,
+    repair: bool,
 }
 
 pub fn latest_version() -> u32 {
@@ -91,6 +92,7 @@ impl Instance {
             queue: signet_core::queue::Queue::new(epoch.to_string(), 0)?,
             network_filesystem: options.network_filesystem,
             readonly: options.readonly,
+            repair: options.repair,
         })
     }
 
@@ -243,7 +245,7 @@ impl Instance {
                 message: "attempt to write a readonly database".into(),
             });
         }
-        if self.epoch == 0 && target.is_none() {
+        if self.repair && self.epoch == 0 && target.is_none() {
             policy::configure(&mut self.conn, false, self.network_filesystem, false)?;
         }
         if self.epoch != 0 {
@@ -525,6 +527,9 @@ fn prepare(
         options.network_filesystem,
         options.repair,
     )?;
+    if options.join_epoch.is_some() && !options.network_filesystem {
+        conn.execute_batch("PRAGMA synchronous=NORMAL")?;
+    }
     let start = Instant::now();
     let now = options.now.as_str();
     time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339)

@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as nodeCrypto from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
 import * as ownerRuntime from "../db/owner/runtime";
 import { dbOwnerBatch, dbOwnerQuery, ownerStatement } from "../db/owner/runtime";
 import { createApiKey, listApiKeys, revokeApiKey, verifyApiKey } from "./api-keys";
@@ -13,9 +14,9 @@ import * as observations from "./observations";
 
 let tempDir = "";
 
-beforeEach(() => {
+beforeEach(async () => {
 	tempDir = mkdtempSync(join(tmpdir(), "signet-api-keys-"));
-	initDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
+	await initTestDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
 });
 
 afterEach(async () => {
@@ -172,7 +173,7 @@ describe("api keys", () => {
 		await observations.stopAuthObservations();
 		await expect(observations.recordAuthObservation("api_key", created.id, at)).rejects.toThrow("closing");
 		await closeDbAccessor();
-		initDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
+		await initTestDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
 		expect(await lastUsedAt(created.id)).toBe(at);
 		expect((await verifyApiKey(created.key)).authenticated).toBe(true);
 	});

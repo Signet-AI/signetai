@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +11,7 @@ import { LOCAL_AUTHOR } from "../../auth/audit-owner";
 import { resetBoardStateForTest } from "../../agents/board/board";
 import { resetCrossAgentStateForTest, upsertAgentPresence } from "../../agents/cross-agent/messages";
 import { consumeSessionEndWake, resetDirectMessageWakeStateForTest } from "../../agents/cross-agent/wake";
-import { initDbAccessor } from "../../db/owner/accessor";
+
 import { getEndedSession, markSessionEnded } from "../../sessions/tracker";
 
 const previousSignetPath = process.env.SIGNET_PATH;
@@ -23,9 +24,9 @@ const { authConfig } = await import("./state");
 let dir = "";
 let app: Hono;
 
-beforeEach(() => {
+beforeEach(async () => {
 	dir = mkdtempSync(join(suiteDir, "case-"));
-	initDbAccessor(join(dir, "memory.db"), { agentsDir: dir });
+	await initTestDbAccessor(join(dir, "memory.db"), { agentsDir: dir });
 	app = new Hono();
 	app.use("*", async (c, next) => {
 		c.set("author", LOCAL_AUTHOR);

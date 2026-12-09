@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ const previousSignetPath = process.env.SIGNET_PATH;
 let agentsDir: string;
 let appFactory: typeof import("hono").Hono;
 let registerMemoryRoutes: typeof import("./memory-routes").registerMemoryRoutes;
-let initDbAccessor: typeof import("../../db/owner/accessor").initDbAccessor;
+
 let closeDbAccessor: typeof import("../../db/owner/accessor").closeDbAccessor;
 let getDbAccessor: typeof import("../../db/owner/accessor").getDbAccessor;
 let createToken: typeof import("../../auth").createToken;
@@ -156,13 +157,13 @@ beforeAll(async () => {
 
 	const hono = await import("hono");
 	appFactory = hono.Hono;
-	({ initDbAccessor, closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor"));
+	({ closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor"));
 	({ registerMemoryRoutes } = await import("./memory-routes"));
 	({ createToken } = await import("../../auth"));
 	({ loadMemoryConfig } = await import("../../config/memory-config"));
 	({ startDocumentWorker } = await import("../../workers/document"));
 	state = await import("./state.js");
-	initDbAccessor(join(agentsDir, "memory", "memories.db"));
+	await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 });
 
 beforeEach(() => {
@@ -384,7 +385,7 @@ describe("document routes", () => {
 		});
 		const app = await makeApp("team");
 		const headers = {
-			authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}`,
+			authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}`,
 			"content-type": "application/json",
 		};
 
@@ -403,7 +404,7 @@ describe("document routes", () => {
 	it("deduplicates URL documents within the same scoped agent and project", async () => {
 		const app = await makeApp("team");
 		const headers = {
-			authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}`,
+			authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}`,
 			"content-type": "application/json",
 		};
 		const first = await app.request("/api/documents", {
@@ -427,7 +428,7 @@ describe("document routes", () => {
 	it("lets scoped callers delete their own queued document before chunks exist", async () => {
 		const app = await makeApp("team");
 		const headers = {
-			authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}`,
+			authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}`,
 			"content-type": "application/json",
 		};
 		const create = await app.request("/api/documents", {
@@ -461,7 +462,7 @@ describe("document routes", () => {
 
 	it("does not resurrect documents deleted while the worker is in flight", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}` };
+		const headers = { authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}` };
 		const create = await app.request("/api/documents", {
 			method: "POST",
 			headers: { ...headers, "content-type": "application/json" },
@@ -512,7 +513,7 @@ describe("document routes", () => {
 			).run(now, now);
 		});
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}` };
+		const headers = { authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}` };
 
 		const chunks = await app.request("/api/documents/doc-shared/chunks", { headers });
 		expect(chunks.status).toBe(200);
@@ -529,7 +530,7 @@ describe("document routes", () => {
 
 	it("links duplicate chunks within the same agent and project instead of failing ingest", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}` };
+		const headers = { authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}` };
 		const documentIds: string[] = [];
 		for (const title of ["first", "second"]) {
 			const create = await app.request("/api/documents", {
@@ -573,7 +574,7 @@ describe("document routes", () => {
 			project: "/repo/b",
 		});
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}` };
+		const headers = { authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}` };
 		const create = await app.request("/api/documents", {
 			method: "POST",
 			headers: { ...headers, "content-type": "application/json" },

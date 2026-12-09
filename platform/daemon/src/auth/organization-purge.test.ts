@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
-import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor } from "../db/owner/accessor";
 import { closeDbOwner } from "../db/owner/runtime";
 import { logger } from "../runtime/logging/logger";
 import { settleOffboardPurge } from "./organization-admin";
@@ -14,7 +15,7 @@ beforeEach(async () => {
 	await closeDbOwner();
 	await closeDbAccessor();
 	dir = mkdtempSync(join(tmpdir(), "org-purge-failure-"));
-	initDbAccessor(resolveWorkspaceLayout(dir).database);
+	await initTestDbAccessor(resolveWorkspaceLayout(dir).database);
 });
 afterEach(async () => {
 	await closeDbOwner();

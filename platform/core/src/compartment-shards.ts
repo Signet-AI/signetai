@@ -39,7 +39,12 @@ import { attempt } from "./attempt";
 import type { MigrationDb } from "@signet/core-binding";
 import { readAdmissionKeySql, usesAdmissionShards, readScopeSql, type ReadScope } from "./read-scope";
 
-const SOURCES: Record<FtsBase, { table: string; columns: readonly string[] }> = pure("compartments.fts_sources", {});
+type FtsSources = Readonly<Record<FtsBase, { readonly table: string; readonly columns: readonly string[] }>>;
+let cachedFtsSources: FtsSources | undefined;
+function ftsSources(): FtsSources {
+	cachedFtsSources ??= pure("compartments.fts_sources", {});
+	return cachedFtsSources;
+}
 
 export function selectShardTables(names: readonly string[], readable: readonly number[] | "all"): string[] {
 	const allowed = readable === "all" ? null : new Set(readable.map(compartment));
@@ -945,7 +950,7 @@ function moveFtsMember(db: MigrationDb, base: FtsBase, generation: number, rowid
 		);
 	}
 	if (typeof key.id !== "number") throw new Error("invalid_fts_admission_key");
-	const columns = SOURCES[base].columns;
+	const columns = ftsSources()[base].columns;
 	ftsStatement(
 		db,
 		`INSERT INTO ${ftsPartitionTable(base, key.id)}(rowid,${columns.join(",")}) VALUES(?,${columns.map(() => "?").join(",")})`,
@@ -1169,7 +1174,7 @@ function ftsRepairPage(
 	if (state.job_id === null)
 		return {
 			rows: db
-				.prepare(`SELECT rowid FROM ${SOURCES[base].table} WHERE rowid>? ORDER BY rowid LIMIT ?`)
+				.prepare(`SELECT rowid FROM ${ftsSources()[base].table} WHERE rowid>? ORDER BY rowid LIMIT ?`)
 				.all(state.cursor, limit),
 			partition: null,
 		};
@@ -1279,7 +1284,7 @@ export function stepFtsAdmissionRepairInTx(
 			)
 				throw new Error("fts_repair_verification_failed");
 			if (expected && typeof actual?.id === "number") {
-				const columns = SOURCES[base].columns;
+				const columns = ftsSources()[base].columns;
 				const indexed = cachedStatement(
 					db,
 					`SELECT ${columns.join(",")} FROM ${ftsPartitionTable(base, actual.id)} WHERE rowid=?`,
