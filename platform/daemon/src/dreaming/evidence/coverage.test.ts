@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { runMigrations } from "../../../../core/src/migrations";
 import type { ReadDb } from "../../db/owner/accessor";
@@ -118,7 +118,12 @@ describe("dreaming evidence coverage", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = openConnection(":memory:", {
+			networkFilesystem: false,
+			repair: true,
+			lock: "external",
+			now: new Date().toISOString(),
+		});
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	});
 

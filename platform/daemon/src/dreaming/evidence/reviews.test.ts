@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import { runMigrations } from "../../../../core/src/migrations";
 import type { DbAccessor } from "../../db/owner/accessor";
@@ -13,7 +13,12 @@ import {
 let db: Database;
 let accessor: DbAccessor;
 beforeEach(() => {
-	db = new Database(":memory:");
+	db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	runMigrations(db);
 	accessor = {
 		withReadDbAsync: async (fn) => fn(db),
