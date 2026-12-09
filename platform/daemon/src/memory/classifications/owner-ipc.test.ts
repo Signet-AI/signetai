@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { createDbOwnerClient } from "../../db/owner/client";
-import type { ClassificationRequest, ClassificationActor } from "./classifications";
+import { executeClassificationJob, type ClassificationRequest, type ClassificationActor } from "./classifications";
 
 test("real DB owner commits classifications and exposes terminal durable job state through IPC", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "signet-classification-owner-"));
@@ -73,7 +73,7 @@ test("real DB owner commits classifications and exposes terminal durable job sta
 			}),
 			"jobId",
 		);
-		await request({ op: "execute", jobId });
+		await executeClassificationJob(jobId, request);
 		const state = await owner.submit(
 			{
 				kind: "query",

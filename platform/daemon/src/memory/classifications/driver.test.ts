@@ -3,6 +3,7 @@ import { readScopeSql, readVisibilitySchema } from "../../recall/scope/read-scop
 import { expect, test, spyOn } from "bun:test";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { executeClassification } from "./owner";
+import { publishClassificationFence } from "./test-support/classification-fence";
 import { resumeClassificationJobs, executeClassificationJob } from "./classifications";
 import type { ClassificationActor, ClassificationRequest } from "./classifications";
 const actor: ClassificationActor = {
@@ -32,6 +33,7 @@ test("five consecutive batch failures are terminal, audited, and release the age
 		"INSERT INTO classifications(id,name) VALUES('cls_hr','HR');WITH RECURSIVE n(x) AS(SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<2011) INSERT INTO memories(id,content,agent_id,created_at,updated_at) SELECT 'batch-'||printf('%06d',x),'secret','default','now','now' FROM n",
 	);
 	const first = job(db, "agent");
+	publishClassificationFence(db, first);
 	executeClassification(db, { op: "execute", jobId: first });
 	const next = job(db, "memory");
 	db.exec(

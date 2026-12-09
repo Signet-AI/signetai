@@ -9,6 +9,7 @@ import { createDbOwnerClient } from "../../db/owner/client";
 import { executeClassificationJob, type ClassificationRequest } from "./classifications";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { executeClassification } from "./owner";
+import { publishClassificationFence } from "./test-support/classification-fence";
 import { readScopeSql } from "../../recall/scope/read-scope";
 
 test("classification yields after its time budget before starting another closure", () => {
@@ -29,6 +30,7 @@ test("classification yields after its time budget before starting another closur
 		});
 		if (typeof value !== "object" || value === null || !("jobId" in value) || typeof value.jobId !== "string")
 			throw new Error("missing job");
+		publishClassificationFence(db, value.jobId);
 		executeClassification(db, { op: "execute", jobId: value.jobId });
 		expect(db.prepare("SELECT count(*) n FROM memories WHERE compartment_id IS NOT NULL").get()).toEqual({ n: 1 });
 		expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(value.jobId)).toEqual({ status: "running" });
@@ -133,6 +135,7 @@ test("classification bounds expanded rows per owner turn and keeps readers fence
 			projects: null,
 			inFlightUserId: "bob",
 		});
+		publishClassificationFence(db, queued.jobId);
 		let previous = 0;
 		let turns = 0;
 		for (; turns < 20000; turns++) {
@@ -240,6 +243,7 @@ test("a polling reader never observes unlabelled classified content between owne
 	});
 	if (typeof value !== "object" || value === null || !("jobId" in value) || typeof value.jobId !== "string")
 		throw new Error("missing job");
+	publishClassificationFence(db, value.jobId);
 	db.prepare("VACUUM INTO ?").run(path);
 	db.close();
 	const owner = createDbOwnerClient({ dbPath: path });
@@ -308,13 +312,19 @@ test("agent-level label removal moves rows per owner turn as fast as applying it
 			});
 			if (typeof queued !== "object" || queued === null || !("jobId" in queued) || typeof queued.jobId !== "string")
 				throw new Error("missing job");
-			let turns = 0;
-			while (db.prepare("SELECT status FROM org_jobs WHERE id=?").get(queued.jobId)?.status !== "complete") {
-				executeClassification(db, { op: "execute", jobId: queued.jobId });
-				turns++;
-				if (turns > 400) break;
+			const clock = spyOn(performance, "now").mockReturnValue(0);
+			try {
+				publishClassificationFence(db, queued.jobId);
+				let turns = 0;
+				while (db.prepare("SELECT status FROM org_jobs WHERE id=?").get(queued.jobId)?.status !== "complete") {
+					executeClassification(db, { op: "execute", jobId: queued.jobId });
+					turns++;
+					if (turns > 400) break;
+				}
+				return turns;
+			} finally {
+				clock.mockRestore();
 			}
-			return turns;
 		};
 		const labeled = () =>
 			db

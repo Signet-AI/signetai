@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { executeClassification } from "./owner";
+import { publishClassificationFence } from "./test-support/classification-fence";
 import { readScopeSql, readVisibilitySchema, resolveReadScope, type ReadScope } from "../../recall/scope/read-scope";
 import type { ClassificationTarget } from "./classifications";
 
@@ -37,6 +38,7 @@ for (const kind of ["agent", "memory", "session", "source"] as const) {
 		if (typeof value !== "object" || value === null || !("jobId" in value) || typeof value.jobId !== "string")
 			throw new Error("missing job");
 		const jobId = value.jobId;
+		publishClassificationFence(db, jobId);
 		const query = (userId: string) => {
 			const scope: ReadScope = {
 				reach: { kind: "all" },
