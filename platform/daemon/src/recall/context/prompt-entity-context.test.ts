@@ -2,7 +2,7 @@ import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-supp
 import { resolveReadScope } from "../scope/read-scope";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { type ReadScope, compartmentFor } from "@signet/core";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessorAsync } from "../../db/owner/accessor";
@@ -70,6 +70,8 @@ describe("matchPromptEntities", () => {
 		writeFileSync(join(dir, "agent.yaml"), "memory:\n  pipelineV2:\n    enabled: false\n");
 		process.env.SIGNET_PATH = dir;
 		await initDbAccessorAsync(DB_PATH(), { agentsDir: dir });
+		await closeDbAccessor();
+		copyFileSync(DB_PATH(), join(dir, "template.db"));
 	});
 
 	beforeEach(async () => {
@@ -77,6 +79,7 @@ describe("matchPromptEntities", () => {
 		for (const file of readdirSync(join(dir, "memory"))) {
 			if (file.startsWith("memories.db")) rmSync(join(dir, "memory", file), { force: true });
 		}
+		copyFileSync(join(dir, "template.db"), DB_PATH());
 		await initDbAccessor(DB_PATH(), { agentsDir: dir });
 		seedEntities();
 	});
