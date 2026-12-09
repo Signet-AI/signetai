@@ -11,7 +11,10 @@ import {
 	writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { dlopen, ptr } from "bun:ffi";
+import { createRequire } from "node:module";
+import type { ptr } from "bun:ffi";
+
+const requireFfi: (id: string) => typeof import("bun:ffi") = createRequire(import.meta.url);
 
 const LOCK_EX = 2;
 const LOCK_NB = 4;
@@ -73,7 +76,7 @@ function loadPosixApi(): PosixApi | null {
 	const libraries = process.platform === "darwin" ? ["/usr/lib/libSystem.B.dylib"] : ["libc.so.6", "libc.so"];
 	for (const library of libraries) {
 		try {
-			posixApi = dlopen(library, {
+			posixApi = requireFfi("bun:ffi").dlopen(library, {
 				flock: { args: ["i32", "i32"], returns: "i32" },
 			}) as unknown as PosixApi;
 			return posixApi;
@@ -89,7 +92,7 @@ function loadWindowsApi(): WindowsApi | null {
 	if (windowsApi !== undefined) return windowsApi;
 
 	try {
-		windowsApi = dlopen("kernel32.dll", {
+		windowsApi = requireFfi("bun:ffi").dlopen("kernel32.dll", {
 			CreateMutexA: { args: ["ptr", "bool", "ptr"], returns: "ptr" },
 			WaitForSingleObject: { args: ["ptr", "u32"], returns: "u32" },
 			ReleaseMutex: { args: ["ptr"], returns: "i32" },
@@ -103,7 +106,7 @@ function loadWindowsApi(): WindowsApi | null {
 
 function mutexName(key: string): NativePointer {
 	const name = `Global\\SignetDaemon-${createHash("sha256").update(key).digest("hex")}`;
-	return ptr(Buffer.from(`${name}\0`));
+	return requireFfi("bun:ffi").ptr(Buffer.from(`${name}\0`));
 }
 
 function closeWindowsHandles(api: WindowsApi, handles: readonly NativePointer[], release: boolean): void {
