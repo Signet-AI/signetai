@@ -8,7 +8,7 @@ import {
 	resolveWorkspaceLayout,
 	type MigrationDb,
 } from "@signet/core";
-import { runMigrations } from "@signet/core-binding";
+import { type Connection, runMigrations } from "@signet/core-binding";
 import chalk from "chalk";
 import type { Command } from "commander";
 import { createCoreDatabase as Database } from "../sqlite.js";
@@ -28,7 +28,7 @@ function inspect(db: MigrationDb): { partitioned: boolean; count: number } {
 	return { partitioned, count };
 }
 
-async function migrateOffline(db: MigrationDb): Promise<void> {
+async function migrateOffline(db: Connection): Promise<void> {
 	runMigrations(db);
 	const active = activeVectorSearchTables(db);
 	const dimensions = db.prepare(`SELECT dimensions FROM ${active.embeddings} LIMIT 1`).get()?.dimensions;

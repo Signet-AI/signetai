@@ -111,7 +111,7 @@ impl Instance {
         }
         if self.epoch != 0 {
             return Err(signet_core::Error::Invalid(
-                "Schema migration requires a repair-open connection".into(),
+                "Schema migration requires a staged or repair-open connection".into(),
             ));
         }
         match operation {
