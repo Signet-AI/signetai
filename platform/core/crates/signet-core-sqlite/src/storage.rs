@@ -129,7 +129,7 @@ impl Sqlite {
                 .to_owned();
             &resolved
         };
-        let lock = if external_lock || path == ":memory:" {
+        let lock = if readonly || external_lock || path == ":memory:" {
             None
         } else {
             let mut lock_path = Path::new(path).as_os_str().to_os_string();
