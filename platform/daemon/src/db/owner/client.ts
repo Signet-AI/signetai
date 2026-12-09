@@ -1317,6 +1317,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		initialize,
 		submit,
 		retireWrites() {
+			if (staleEpoch) return;
 			staleEpoch = true;
 			lastError = "DB owner has retired after an epoch takeover";
 			if (child !== null) {
