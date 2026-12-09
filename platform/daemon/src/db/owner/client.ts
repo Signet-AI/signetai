@@ -84,6 +84,7 @@ export interface DbOwnerHealth {
 	readonly initialization: DbOwnerInitializationState;
 	readonly databaseReady: boolean;
 	readonly staleEpoch?: boolean;
+	readonly coreEpoch?: number;
 	readonly pid: number | null;
 	readonly generation: number;
 	readonly queuedJobs: number;
@@ -126,6 +127,7 @@ export interface DbOwnerInitializationResult {
 export interface DbOwnerClient {
 	start(): Promise<void>;
 	initialize(agentsDir?: string): Promise<DbOwnerInitializationResult>;
+	retireWrites(): void;
 	submit<Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions): DbOwnerJobHandle<Result>;
 	setWriteBlocked(blocked: boolean): void;
 	awaitResult<Result>(handle: DbOwnerJobHandle<Result>, timeoutMs?: number): Promise<Result>;
@@ -344,6 +346,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	let stderr = "";
 	let writeBlocked = false;
 	let staleEpoch = false;
+	let coreEpoch: number | undefined;
 	const migrationControl =
 		options.migrationControl ?? new MigrationControlBoundary(`db-owner:${options.dbPath}:${process.pid}`);
 	sweepStaleCancellationRegistries(dirname(options.dbPath));
@@ -392,6 +395,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			lastMeasuredAtMs,
 			databaseReady: initialization === "ready" && !staleEpoch,
 			staleEpoch,
+			coreEpoch: state === "ready" ? coreEpoch : undefined,
 			pid,
 			generation,
 			queuedJobs: jobs.length,
@@ -665,6 +669,12 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 
 	function handleEvent(owner: ChildProcess, event: DbOwnerEvent): void {
 		if (child !== owner) return;
+		if (event.type === "result") {
+			coreEpoch =
+				Number.isSafeInteger(event.coreEpoch) && typeof event.coreEpoch === "number" && event.coreEpoch > 0
+					? event.coreEpoch
+					: undefined;
+		}
 		authorityVersion =
 			typeof event.authorityVersion === "string" && /^[a-f0-9-]{36}:[0-9]{1,40}$/.test(event.authorityVersion)
 				? event.authorityVersion
@@ -879,6 +889,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		}
 		const timeoutMs = resolveStartupTimeoutMs(options);
 		state = "starting";
+		coreEpoch = undefined;
 		lastError = null;
 		stderr = "";
 		generation++;
@@ -1305,6 +1316,17 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		start,
 		initialize,
 		submit,
+		retireWrites() {
+			staleEpoch = true;
+			lastError = "DB owner has retired after an epoch takeover";
+			if (child !== null) {
+				const owner = child;
+				void write(owner, { type: "retire_writes" }).catch((error: unknown) => {
+					if (child === owner)
+						retireOwner(error instanceof Error ? error : new Error(String(error)), owner, "dead", true);
+				});
+			}
+		},
 		setWriteBlocked,
 		awaitResult,
 		cancel,

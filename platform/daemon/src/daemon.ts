@@ -2718,7 +2718,12 @@ async function main() {
 			"Prior-generation migration verification is still running; serving reads with writes blocked until restart",
 		);
 	} else {
-		initDbAccessorLite(MEMORY_DB, initExtensionPath ?? "");
+		initDbAccessorLite(
+			MEMORY_DB,
+			initExtensionPath ?? "",
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
 		releaseMigrationIntegrityWriteBlock();
 		if (retainedMigrationStatus === MIGRATION_VERIFY_PARKED_STATUS || retainedMigrationReadFailed) {
 			publishDatabaseIntegrityStatus(

@@ -1,0 +1,46 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { migrate } from "@signet/core-binding";
+import { createDbOwnerClient } from "./client";
+import { closeDbAccessor, getDbAccessor, initDbAccessorLite, runWriteTxAsync } from "./accessor";
+
+test("joined HTTP writer fails during owner loss and rejoins the replacement before writes resume", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "joined-owner-"));
+	const path = join(directory, "signet.db");
+	migrate(path, { networkFilesystem: false, now: new Date().toISOString() });
+	const owner = createDbOwnerClient({ dbPath: path });
+	try {
+		await owner.initialize(directory);
+		initDbAccessorLite(
+			path,
+			"builtin:sqlite-vec",
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
+		const accessor = getDbAccessor();
+		await runWriteTxAsync(accessor, (db) =>
+			db.exec("CREATE TABLE joined_restart(value TEXT); INSERT INTO joined_restart VALUES('before')"),
+		);
+		const first = owner.health();
+		if (first.pid === null) throw new Error("Owner did not start");
+		process.kill(first.pid, "SIGKILL");
+		const deadline = Date.now() + 5000;
+		while (owner.health().state === "ready" && Date.now() < deadline) await Bun.sleep(10);
+		expect(owner.health().state).not.toBe("ready");
+		await expect(
+			runWriteTxAsync(accessor, (db) => db.exec("INSERT INTO joined_restart VALUES('gap')")),
+		).rejects.toThrow("DB owner is unavailable");
+		await owner.initialize(directory);
+		expect(owner.health().coreEpoch).toBeGreaterThan(first.coreEpoch ?? 0);
+		await runWriteTxAsync(accessor, (db) => db.exec("INSERT INTO joined_restart VALUES('after')"));
+		expect(
+			await accessor.withReadDbAsync((db) => db.prepare("SELECT value FROM joined_restart ORDER BY rowid").all()),
+		).toEqual([{ value: "before" }, { value: "after" }]);
+	} finally {
+		await closeDbAccessor();
+		await owner.close();
+		rmSync(directory, { recursive: true, force: true });
+	}
+}, 20000);
