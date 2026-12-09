@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,7 +40,7 @@ function replay(
 	payload: Readonly<Record<string, unknown>>,
 ) {
 	const first = mutate(handle, op, requestId, payload);
-	expect(mutate(handle, op, requestId, payload)).toEqual(first);
+	assert.deepEqual(mutate(handle, op, requestId, payload), first);
 	return first;
 }
 
@@ -58,28 +59,24 @@ describe("workspace ordering through the native binding", () => {
 		const first = owner(path);
 		replay(first, "queue.admit", "before-handoff", { generation: String(first.epoch), now: 1000, job: job("before") });
 		const second = owner(path);
-		expect(second.epoch).toBeGreaterThan(first.epoch);
-		expect(() =>
-			mutate(first, "queue.admit", "old-write", { generation: String(first.epoch), now: 1000, job: job("old") }),
-		).toThrow(/stale.*epoch/i);
-		expect(() =>
+		assert.ok((second.epoch) > (first.epoch));
+		assert.throws(() =>
+			mutate(first, "queue.admit", "old-write", { generation: String(first.epoch), now: 1000, job: job("old") }), /stale.*epoch/i);
+		assert.throws(() =>
 			mutate(first, "queue.admit", "before-handoff", {
 				generation: String(first.epoch),
 				now: 1000,
 				job: job("before"),
-			}),
-		).toThrow(/stale.*epoch/i);
-		expect(first.connection().prepare("SELECT epoch FROM core_owner WHERE id=1").get()).toEqual({
+			}), /stale.*epoch/i);
+		assert.deepEqual(first.connection().prepare("SELECT epoch FROM core_owner WHERE id=1").get(), {
 			epoch: second.epoch,
 		});
 	});
 
 	test("every queue mutation replays its durable result once", () => {
 		const handle = owner(workspace());
-		expect(
-			replay(handle, "queue.admit", "admit", { generation: String(handle.epoch), now: 1000, job: job("write") }),
-		).toEqual({ type: "admission", value: { status: "admitted" } });
-		expect(replay(handle, "queue.start", "start", { now: 1000, jobId: "write" })).toEqual({
+		assert.deepEqual(replay(handle, "queue.admit", "admit", { generation: String(handle.epoch), now: 1000, job: job("write") }), { type: "admission", value: { status: "admitted" } });
+		assert.deepEqual(replay(handle, "queue.start", "start", { now: 1000, jobId: "write" }), {
 			type: "effects",
 			value: [{ type: "started", jobId: "write" }],
 		});
@@ -89,13 +86,11 @@ describe("workspace ordering through the native binding", () => {
 			deadlines: { softDeadlineAt: 61_000, hardDeadlineAt: 62_000 },
 		});
 		replay(handle, "queue.cancel", "cancel", { now: 1001, jobId: "write" });
-		expect(
-			replay(handle, "queue.complete", "complete", {
+		assert.deepEqual(replay(handle, "queue.complete", "complete", {
 				now: 1002,
 				jobId: "write",
 				completion: { committed: true, failed: false, cancelled: false },
-			}),
-		).toEqual({
+			}), {
 			type: "effects",
 			value: [{ type: "finished", jobId: "write", outcome: "completed", committed: true }],
 		});
@@ -103,11 +98,9 @@ describe("workspace ordering through the native binding", () => {
 		replay(handle, "queue.set_write_blocked", "block", { now: 1003, blocked: true });
 		replay(handle, "queue.begin_drain", "drain", { now: 1003 });
 		replay(handle, "queue.owner_died", "death", { now: 1003 });
-		expect(handle.connection().prepare("SELECT count(*) AS n FROM core_request_results").get()).toEqual({ n: 9 });
-		expect(() => mutate(handle, "queue.cancel", "admit", { now: 1003, jobId: "write" })).toThrow(
-			/request id.*operation/i,
-		);
-		expect(handle.connection().prepare("SELECT count(*) AS n FROM core_request_results").get()).toEqual({ n: 9 });
+		assert.deepEqual(handle.connection().prepare("SELECT count(*) AS n FROM core_request_results").get(), { n: 9 });
+		assert.throws(() => mutate(handle, "queue.cancel", "admit", { now: 1003, jobId: "write" }), /request id.*operation/i);
+		assert.deepEqual(handle.connection().prepare("SELECT count(*) AS n FROM core_request_results").get(), { n: 9 });
 	});
 
 	test("metadata priority is bounded and maintenance gets a turn", () => {
@@ -131,7 +124,7 @@ describe("workspace ordering through the native binding", () => {
 		}
 		for (let index = 0; index < 32; index++) {
 			const id = index === 8 ? "corpus" : `metadata-${index < 8 ? index : index - 1}`;
-			expect(next(handle, 1000)).toEqual({
+			assert.deepEqual(next(handle, 1000), {
 				type: "runnable",
 				value: job(id, "read", "foreground", 60_000, id !== "corpus"),
 			});
@@ -142,7 +135,7 @@ describe("workspace ordering through the native binding", () => {
 				completion: { committed: false, failed: false, cancelled: false },
 			});
 		}
-		expect(next(handle, 1000)).toEqual({
+		assert.deepEqual(next(handle, 1000), {
 			type: "runnable",
 			value: job("maintenance", "verify", "maintenance", 900_000),
 		});
@@ -161,13 +154,11 @@ describe("workspace ordering through the native binding", () => {
 				job: job("late", scenario.lane, "foreground", 2000),
 			});
 			mutate(handle, "queue.start", "start", { now: 1000, jobId: "late" });
-			expect(
-				mutate(handle, "queue.complete", "complete", {
+			assert.deepEqual(mutate(handle, "queue.complete", "complete", {
 					now: 2000,
 					jobId: "late",
 					completion: { committed: scenario.committed, failed: false, cancelled: false },
-				}),
-			).toEqual({
+				}), {
 				type: "effects",
 				value: [
 					...(scenario.callerTimeout ? [{ type: "caller_timed_out", jobId: "late" }] : []),
@@ -182,24 +173,23 @@ describe("workspace ordering through the native binding", () => {
 			job: job("hard", "write", "foreground", 2000),
 		});
 		mutate(handle, "queue.start", "start", { now: 1000, jobId: "hard" });
-		expect(mutate(handle, "queue.expire", "soft", { now: 2000 })).toEqual({
+		assert.deepEqual(mutate(handle, "queue.expire", "soft", { now: 2000 }), {
 			type: "effects",
 			value: [{ type: "caller_timed_out", jobId: "hard" }],
 		});
-		expect(mutate(handle, "queue.expire", "hard", { now: 3000 })).toEqual({
+		assert.deepEqual(mutate(handle, "queue.expire", "hard", { now: 3000 }), {
 			type: "effects",
 			value: [
 				{ type: "retire_owner", jobId: "hard" },
 				{ type: "finished", jobId: "hard", outcome: "owner_died", committed: null },
 			],
 		});
-		expect(() =>
+		assert.throws(() =>
 			mutate(handle, "queue.complete", "late", {
 				now: 3001,
 				jobId: "hard",
 				completion: { committed: false, failed: false, cancelled: false },
-			}),
-		).toThrow(/not active/);
+			}), /not active/);
 	});
 
 	test("queued cancellation retains admission until cleanup and ends once", () => {
@@ -211,22 +201,19 @@ describe("workspace ordering through the native binding", () => {
 				job: job(`job-${index}`),
 			});
 		mutate(handle, "queue.cancel", "cancel", { now: 1001, jobId: "job-0" });
-		expect(
-			mutate(handle, "queue.admit", "full", { generation: String(handle.epoch), now: 1001, job: job("overflow") }),
-		).toEqual({ type: "admission", value: { status: "rejected", reason: "queue_full" } });
-		expect(mutate(handle, "queue.start", "cancelled-start", { now: 1002, jobId: "job-0" })).toEqual({
+		assert.deepEqual(mutate(handle, "queue.admit", "full", { generation: String(handle.epoch), now: 1001, job: job("overflow") }), { type: "admission", value: { status: "rejected", reason: "queue_full" } });
+		assert.deepEqual(mutate(handle, "queue.start", "cancelled-start", { now: 1002, jobId: "job-0" }), {
 			type: "effects",
 			value: [
 				{ type: "started", jobId: "job-0" },
 				{ type: "finished", jobId: "job-0", outcome: "cancelled", committed: false },
 			],
 		});
-		expect(() =>
+		assert.throws(() =>
 			mutate(handle, "queue.complete", "late-complete", {
 				now: 1003,
 				jobId: "job-0",
 				completion: { committed: false, failed: false, cancelled: false },
-			}),
-		).toThrow(/not active/);
+			}), /not active/);
 	});
 });

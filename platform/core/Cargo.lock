@@ -686,6 +686,8 @@ dependencies = [
  "rmp-serde",
  "rusqlite",
  "serde",
+ "serde_json",
+ "sha2",
  "signet-core",
  "sqlite-vec",
  "time",

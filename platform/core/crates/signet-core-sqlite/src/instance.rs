@@ -40,6 +40,7 @@ pub struct Instance {
     pub epoch: u64,
     checked: bool,
     maintenance_allowed: bool,
+    queue: signet_core::queue::Queue,
 }
 
 pub fn latest_version() -> u32 {
@@ -68,9 +69,63 @@ impl Instance {
             epoch,
             checked: false,
             maintenance_allowed: options.lock != Some(Lock::External) || options.maintenance,
+            queue: signet_core::queue::Queue::new(epoch.to_string(), 0)?,
         })
     }
 
+    pub fn queue_call(
+        &mut self,
+        request: signet_core::queue::QueueRequest,
+        op: &str,
+        fingerprint: &str,
+        now: &str,
+    ) -> Result<signet_core::queue::QueueResponse> {
+        let id = request.request_id().map(str::to_owned);
+        if let Some(id) = id {
+            let queue = &self.queue;
+            let mut staged = None;
+            let result = signet_core::executor::run_write(
+                &mut self.conn,
+                self.epoch,
+                Some(&id),
+                op,
+                fingerprint,
+                now,
+                |_| {
+                    let mut next = queue.clone();
+                    let result = next.apply(request)?;
+                    staged = Some(next);
+                    Ok(result)
+                },
+            )?;
+            if let Some(next) = staged {
+                self.queue = next;
+            }
+            Ok(result)
+        } else {
+            signet_core::executor::run_read(&mut self.conn, |_| self.queue.clone().apply(request))
+        }
+    }
+
+    pub fn shard_call(
+        &mut self,
+        op: &str,
+        request: &signet_core::shard_ops::Request,
+        fingerprint: &str,
+    ) -> Result<serde_json::Value> {
+        signet_core::executor::run_write(
+            &mut self.conn,
+            self.epoch,
+            Some(&request.request_id),
+            op,
+            fingerprint,
+            &request.now,
+            |tx| tx.shard(op, request),
+        )
+    }
+    pub fn vector_state(&mut self, projection: &str) -> Result<serde_json::Value> {
+        signet_core::executor::run_read(&mut self.conn, |tx| tx.vector_state(projection))
+    }
     pub fn status(&mut self) -> Result<Status> {
         let rows = self.conn.query(
             "SELECT MAX(version) AS version FROM schema_migrations",

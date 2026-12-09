@@ -1,13 +1,15 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { after, describe, test } from "node:test";
+import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { assertCatalog, catalogSchema, snapshot, type Catalog } from "./schema-catalog";
-import { loadDriver } from "./schema-parity-driver";
+import { referenceCatalog, loadDriver } from "./schema-parity-driver";
 import { workloadStep } from "./reference-workload";
 
-const root = resolve(import.meta.dir, "../../schema/reference");
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../schema/reference");
 const reference = resolve(process.env.SIGNET_SCHEMA_PARITY_REFERENCE ?? root);
 const driver = await loadDriver();
 const scratch = mkdtempSync(join(tmpdir(), "schema-parity-"));
@@ -27,7 +29,7 @@ const names = [
 const readCatalog = (name: string): Catalog =>
 	catalogSchema.parse(JSON.parse(readFileSync(join(reference, name), "utf8")));
 
-afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+after(() => rmSync(scratch, { recursive: true, force: true }));
 
 describe(`frozen schema parity: ${driver.name}`, () => {
 	test("fresh migration matches the frozen TypeScript schema", () => {
@@ -36,7 +38,7 @@ describe(`frozen schema parity: ${driver.name}`, () => {
 		const db = driver.openRaw(path);
 		try {
 			const expected = readCatalog("fresh.json");
-			assertCatalog(snapshot(db, false, expected.volatile), expected, "fresh");
+			assertCatalog(referenceCatalog(snapshot(db, false, expected.volatile)), expected, "fresh");
 		} finally {
 			db.close();
 		}
@@ -56,7 +58,7 @@ describe(`frozen schema parity: ${driver.name}`, () => {
 				driver.migrate(path);
 				const db = driver.openRaw(path);
 				try {
-					assertCatalog(snapshot(db, true, expected.volatile), expected, `${name} pass ${pass + 1}`);
+					assertCatalog(referenceCatalog(snapshot(db, true, expected.volatile)), expected, `${name} pass ${pass + 1}`);
 				} finally {
 					db.close();
 				}
@@ -72,7 +74,7 @@ describe(`frozen schema parity: ${driver.name}`, () => {
 		const db = driver.openRaw(path);
 		try {
 			const expected = readCatalog("workload.json");
-			assertCatalog(snapshot(db, false, expected.volatile), expected, "workload");
+			assertCatalog(referenceCatalog(snapshot(db, false, expected.volatile)), expected, "workload");
 		} finally {
 			db.close();
 		}
@@ -85,8 +87,8 @@ describe(`frozen schema parity: ${driver.name}`, () => {
 				"PRAGMA user_version=7; CREATE TABLE sample(i INTEGER,r REAL,t TEXT,b BLOB,n TEXT,clock TEXT); INSERT INTO sample VALUES(9007199254740993,1.0000000000000002,'quote '' café',X'00ff',NULL,'clock'); CREATE VIRTUAL TABLE words USING fts5(text); INSERT INTO words VALUES('evidence'); CREATE TABLE words_state(id INTEGER); INSERT INTO words_state VALUES(1)",
 			);
 			const result = snapshot(db, true, { sample: ["clock"] });
-			expect(result.userVersion).toBe(7);
-			expect(result.data?.sample?.rows).toEqual([
+			assert.equal(result.userVersion, 7);
+			assert.deepEqual(result.data?.sample?.rows, [
 				[
 					{ type: "integer", value: "9007199254740993" },
 					{ type: "real", value: "3ff0000000000001" },
@@ -96,34 +98,26 @@ describe(`frozen schema parity: ${driver.name}`, () => {
 					{ type: "text", value: "<volatile>" },
 				],
 			]);
-			expect(result.data?.words?.rows).toEqual([[{ type: "text", value: "evidence" }]]);
-			expect(result.data?.words_state?.rows).toEqual([[{ type: "integer", value: "1" }]]);
-			expect(result.data).not.toHaveProperty("words_data");
-			expect(result.schema.find((object) => object.name === "words_data")).toBeDefined();
+			assert.deepEqual(result.data?.words?.rows, [[{ type: "text", value: "evidence" }]]);
+			assert.deepEqual(result.data?.words_state?.rows, [[{ type: "integer", value: "1" }]]);
+			assert.equal(Reflect.has(result.data, "words_data"), false);
+			assert.notEqual(result.schema.find((object) => object.name === "words_data"), undefined);
 			const table = result.schema.find((object) => object.name === "sample");
-			expect(table?.sql).toBe("CREATE TABLE sample(i INTEGER,r REAL,t TEXT,b BLOB,n TEXT,clock TEXT)");
-			expect(table).not.toHaveProperty("rootpage");
+			assert.equal(table?.sql, "CREATE TABLE sample(i INTEGER,r REAL,t TEXT,b BLOB,n TEXT,clock TEXT)");
+			assert.equal(Reflect.has(table, "rootpage"), false);
 			db.exec("UPDATE sample SET i=i-1");
-			expect(() => assertCatalog(snapshot(db, true, { sample: ["clock"] }), result, "typed mutation")).toThrow(
-				"typed mutation: data sample",
-			);
+			assert.throws(() => assertCatalog(snapshot(db, true, { sample: ["clock"] }), result, "typed mutation"), /typed mutation: data sample/);
 			db.exec("UPDATE sample SET i=9007199254740993,clock=NULL");
-			expect(() => assertCatalog(snapshot(db, true, { sample: ["clock"] }), result, "volatile null mutation")).toThrow(
-				"volatile null mutation: data sample",
-			);
+			assert.throws(() => assertCatalog(snapshot(db, true, { sample: ["clock"] }), result, "volatile null mutation"), /volatile null mutation: data sample/);
 			db.exec("UPDATE sample SET clock='another clock',r=1.0");
-			expect(() => assertCatalog(snapshot(db, true, { sample: ["clock"] }), result, "real mutation")).toThrow(
-				"real mutation: data sample",
-			);
+			assert.throws(() => assertCatalog(snapshot(db, true, { sample: ["clock"] }), result, "real mutation"), /real mutation: data sample/);
 			db.exec(
 				"CREATE TABLE fts_shard_repairs(source_root INTEGER); INSERT INTO fts_shard_repairs SELECT rootpage FROM sqlite_schema WHERE name='sample'",
 			);
 			const rootIdentity = snapshot(db, true);
-			expect(rootIdentity.data?.fts_shard_repairs?.rows).toEqual([[{ type: "integer", value: "<rootpage:sample>" }]]);
+			assert.deepEqual(rootIdentity.data?.fts_shard_repairs?.rows, [[{ type: "integer", value: "<rootpage:sample>" }]]);
 			db.exec("UPDATE fts_shard_repairs SET source_root=(SELECT rootpage FROM sqlite_schema WHERE name='words_state')");
-			expect(() => assertCatalog(snapshot(db, true), rootIdentity, "root identity mutation")).toThrow(
-				"root identity mutation: data fts_shard_repairs",
-			);
+			assert.throws(() => assertCatalog(snapshot(db, true), rootIdentity, "root identity mutation"), /root identity mutation: data fts_shard_repairs/);
 		} finally {
 			db.close();
 		}

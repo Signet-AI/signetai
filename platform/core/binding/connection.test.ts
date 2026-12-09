@@ -216,7 +216,7 @@ describe("core workspace lifecycle", () => {
 					process.execPath,
 					[
 						"--eval",
-						`import {open} from ${JSON.stringify(new URL("./index.ts", import.meta.url).href)}; try {open(${JSON.stringify(path)}, {networkFilesystem:false});process.exit(2)} catch(error) {if(!String(error).includes("WORKSPACE_LOCK")) throw error}`,
+						`import {open} from ${JSON.stringify(new URL("./index.ts", import.meta.url).href)}; try {open(${JSON.stringify(path)}, {networkFilesystem:false,now:"2026-12-09T00:00:00.000Z"});process.exit(2)} catch(error) {if(!String(error).includes("WORKSPACE_LOCK")) throw error}`,
 					],
 					{ encoding: "utf8" },
 				);
@@ -307,20 +307,17 @@ describe("core workspace lifecycle", () => {
 		}));
 	it("installs authority epoch triggers and excludes observational updates", () =>
 		fixture((path) => {
-			const seed = openConnection(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
-			seed.exec("CREATE TABLE users(id TEXT PRIMARY KEY,name TEXT,last_used_at TEXT,updated_at TEXT)");
-			seed.close();
 			const db = openConnection(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
 			try {
 				const epoch = () => db.query("SELECT epoch FROM temp.signet_authority_epoch").get();
 				assert.deepEqual(epoch(), { epoch: 0 });
-				db.exec("INSERT INTO users VALUES('u','one',NULL,NULL)");
+				db.exec("INSERT INTO api_keys(id,prefix,name,key_hash,created_at) VALUES('u','prefix','one','hash','fixed')");
 				assert.deepEqual(epoch(), { epoch: 1 });
-				db.exec("UPDATE users SET last_used_at='observed',updated_at='observed'");
+				db.exec("UPDATE api_keys SET last_used_at='observed'");
 				assert.deepEqual(epoch(), { epoch: 1 });
-				db.exec("UPDATE users SET name='two'");
+				db.exec("UPDATE api_keys SET name='two'");
 				assert.deepEqual(epoch(), { epoch: 2 });
-				db.exec("DELETE FROM users");
+				db.exec("DELETE FROM api_keys");
 				assert.deepEqual(epoch(), { epoch: 3 });
 			} finally {
 				db.close();

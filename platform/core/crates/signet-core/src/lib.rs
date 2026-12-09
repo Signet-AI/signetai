@@ -14,3 +14,5 @@ pub mod storage;
 
 pub use error::{Error, Result};
 pub use storage::{Changes, Connection, Params, Rows, Value};
+pub mod fts_writer;
+pub mod shard_ops;

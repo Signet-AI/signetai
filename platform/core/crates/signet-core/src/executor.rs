@@ -8,6 +8,17 @@ pub struct Tx<'c> {
 }
 
 impl Tx<'_> {
+    pub fn shard(
+        &mut self,
+        op: &str,
+        request: &crate::shard_ops::Request,
+    ) -> Result<serde_json::Value> {
+        crate::shard_ops::apply(self.conn, op, request)
+    }
+    pub fn vector_state(&mut self, projection: &str) -> Result<serde_json::Value> {
+        crate::shard_ops::vector_state(self.conn, projection)
+    }
+
     pub fn execute(&mut self, sql: &str, params: Params<'_>) -> Result<Changes> {
         operation_sql(sql)?;
         self.conn.execute(sql, params)
