@@ -35,3 +35,12 @@ test("core language guard rejects new TS and JS outside the binding", async () =
 	expect(auditCoreLanguages(["platform/core/binding/index.ts", "platform/core/src/old.ts"], { "platform/core/src/old.ts": "2.2" })).toEqual([]);
 	expect(auditCoreLanguages(["platform/core/new.js"], {})).toEqual(["Non-Rust core file: platform/core/new.js"]);
 });
+
+test("network guard rejects HTTP, TLS, sockets and enabled Tokio networking", async () => {
+	const { auditCoreNetwork } = await import("./audit-core-network.ts");
+	for (const name of ["reqwest", "rustls", "socket2", "mio", "curl"]) {
+		expect(auditCoreNetwork(cargoFixture("signet-core", name))).toEqual([`signet-core depends on network crate ${name}`]);
+	}
+	expect(auditCoreNetwork(cargoFixture("signet-core-sqlite", "tokio", ["net"]))).toEqual(["signet-core-sqlite depends on network crate tokio"]);
+	expect(auditCoreNetwork(cargoFixture("signet-core", "tokio", ["sync"]))).toEqual([]);
+});
