@@ -32,7 +32,7 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 		.option("--all", "Export all readable organization evidence (admin only)")
 		.option("--max-bytes <n>", "Organization export byte limit (default: 64 MiB)")
 		.option("--include-embeddings", "Include embedding vectors (can be regenerated)")
-		.option("--json", "Output as JSON instead of ZIP")
+		.option("--json", "Output as JSON instead of a directory (local exports only)")
 		.action(async (options) => {
 			if (cliTarget()?.remote) {
 				if (!deps.fetchDaemonStream) throw new Error("Organization streaming transport is unavailable");
