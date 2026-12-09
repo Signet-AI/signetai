@@ -51,8 +51,12 @@ export function auditCoreCi(sources: Readonly<Record<string, string>>): readonly
 				"bun scripts/audit-core-transactions.ts",
 			],
 			"core-asan": [
+				"build --release",
 				"-Zbuild-std",
 				"-p signet-core-napi",
+				"-p signet-core-ffi",
+				"SIGNET_CORE_FFI_PATH",
+				"platform/core/binding/connection.test.ts",
 				"LD_PRELOAD",
 				"platform/core/binding/test",
 				"platform/daemon/src/db/owner",

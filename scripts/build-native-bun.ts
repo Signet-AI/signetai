@@ -435,7 +435,6 @@ writeFileSync(
 	join(buildDir, "cli-native.ts"),
 	`import { materializeEmbeddedAssetTree, materializeEmbeddedNativeAddon, materializeEmbeddedNativeLibrary, registerNativeAssets, registerNativeTransformersBindings } from "../platform/daemon/src/runtime/update/native-runtime-assets";
 import tokenizerWasmAsset from ${JSON.stringify(tokenizerWasmPath)};
-import { handoffInspectorParent } from "../surfaces/cli/src/lib/inspector-proxy";
 import { connectorAssets, dashboardAssets, graphiqAssets, nativeAddonAssets, skillAssets, templateAssets, wasmAssets, workerAssets } from "./native-assets";
 import * as transformersWebRuntime from "./transformers-web-runtime";
 import { existsSync, readFileSync } from "node:fs";
@@ -480,6 +479,7 @@ if (!process.env.SIGNET_DIR?.trim()) {
 		}
 	}
 }
+const { handoffInspectorParent } = await import("../surfaces/cli/src/lib/inspector-proxy");
 handoffInspectorParent();
 if (process.env.SIGNET_KEYRING_HELPER) {
 	const { runSecretKeyringChild } = await import("../platform/core/src/secrets-keyring-child");

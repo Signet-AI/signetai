@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { arch, platform } from "node:os";
-import { findSqliteVecExtension } from "./__tests__/sqlite-vec";
+import { getLoadablePath as findSqliteVecExtension } from "sqlite-vec";
 
 function getPlatformPackageName(): string {
 	const os = platform() === "win32" ? "windows" : platform();

@@ -18,7 +18,7 @@ import {
 	repairFtsAdmissionStepInTx,
 	withFtsAdmissionWrites,
 } from "./compartment-shards";
-import { findSqliteVecExtension } from "./__tests__/sqlite-vec";
+import { getLoadablePath as findSqliteVecExtension } from "sqlite-vec";
 import { runMigrations } from "./migrations";
 import { readScopeSql, type ReadScope } from "./read-scope";
 import { vectorSearchWithMetadata, keywordSearch } from "./search";

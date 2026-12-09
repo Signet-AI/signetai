@@ -1,7 +1,9 @@
 use crate::compartments::{self as c, query, run};
-use crate::{Connection, Error, Result, Value};
+use crate::executor::Tx;
+use crate::{Error, Result, Value};
 
-pub fn prepare(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn prepare(tx: &mut Tx<'_>) -> Result<()> {
+    let conn = &mut *tx.conn;
     if !c::exists(conn, "fts_shard_repairs")? || !c::exists(conn, "fts_shard_pending")? {
         return Ok(());
     }
@@ -20,7 +22,8 @@ fn number(rows: &crate::Rows, key: &str) -> Result<i64> {
         .ok_or_else(|| Error::Invalid(format!("invalid_fts_{key}")))
 }
 
-fn remove(conn: &mut dyn Connection, base: &str, generation: i64, rowid: i64) -> Result<()> {
+fn remove(tx: &mut Tx<'_>, base: &str, generation: i64, rowid: i64) -> Result<()> {
+    let conn = &mut *tx.conn;
     let old = query(
         conn,
         "SELECT partition_id FROM fts_shard_members WHERE base=? AND generation=? AND rowid=?",
@@ -50,13 +53,14 @@ fn remove(conn: &mut dyn Connection, base: &str, generation: i64, rowid: i64) ->
 }
 
 fn move_member(
-    conn: &mut dyn Connection,
+    tx: &mut Tx<'_>,
     base: &str,
     generation: i64,
     rowid: i64,
     preparing: bool,
 ) -> Result<()> {
-    remove(conn, base, generation, rowid)?;
+    remove(tx, base, generation, rowid)?;
+    let conn = &mut *tx.conn;
     let (_, columns) = c::fts_source(base)?;
     let sql = c::fts_admission_rows_sql(
         conn,
@@ -167,12 +171,7 @@ fn move_member(
     )
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-pub struct Step {
-    pub phase: String,
-    pub updated: usize,
-}
+use crate::shard_ops::Step;
 fn step(phase: &str, updated: usize) -> Step {
     Step {
         phase: phase.into(),
@@ -180,10 +179,10 @@ fn step(phase: &str, updated: usize) -> Step {
     }
 }
 
-pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
+pub(super) fn repair(tx: &mut Tx<'_>, base: &str) -> Result<Step> {
     c::fts_source(base)?;
     let state = query(
-        conn,
+        &mut *tx.conn,
         "SELECT * FROM fts_shard_repairs WHERE base=?",
         &[base.into()],
     )?;
@@ -196,7 +195,7 @@ pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
     let generation = number(&state, "active_generation")?;
     let building = state.first("building_generation").and_then(Value::as_i64);
     let dirty = query(
-        conn,
+        &mut *tx.conn,
         "SELECT rowid FROM fts_shard_dirty WHERE base=? ORDER BY rowid LIMIT 100",
         &[base.into()],
     )?;
@@ -206,23 +205,23 @@ pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
             .and_then(Value::as_i64)
             .ok_or_else(|| Error::Invalid("invalid_fts_dirty_row".into()))?;
         let live = query(
-            conn,
+            &mut *tx.conn,
             "SELECT generation FROM fts_shard_members WHERE base=? AND rowid=?",
             &[base.into(), rowid.into()],
         )?;
         for member in live.rows {
             if let Some(old) = member.first().and_then(Value::as_i64) {
-                remove(conn, base, old, rowid)?;
+                remove(tx, base, old, rowid)?;
             }
         }
         if generation > 0 {
-            move_member(conn, base, generation, rowid, false)?;
+            move_member(tx, base, generation, rowid, false)?;
         }
         if let Some(building) = building {
-            move_member(conn, base, building, rowid, true)?;
+            move_member(tx, base, building, rowid, true)?;
         }
         run(
-            conn,
+            &mut *tx.conn,
             "DELETE FROM fts_shard_dirty WHERE base=? AND rowid=?",
             &[base.into(), rowid.into()],
         )?;
@@ -234,14 +233,14 @@ pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
     if phase == "ready" {
         let marker = format!("{base}:duplicate_scan");
         let scan = query(
-            conn,
+            &mut *tx.conn,
             "SELECT phase,cursor FROM fts_shard_repairs WHERE base=?",
             &[marker.clone().into()],
         )?;
         if scan.first("phase").and_then(Value::as_str) != Some("complete") {
             let cursor = scan.first("cursor").and_then(Value::as_i64).unwrap_or(0);
             let rows = query(
-                conn,
+                &mut *tx.conn,
                 "SELECT DISTINCT rowid FROM fts_shard_members WHERE base=? AND rowid>? ORDER BY rowid LIMIT 100",
                 &[base.into(), cursor.into()],
             )?;
@@ -252,23 +251,23 @@ pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
                     .and_then(Value::as_i64)
                     .ok_or_else(|| Error::Invalid("invalid_fts_dirty_row".into()))?;
                 let live = query(
-                    conn,
+                    &mut *tx.conn,
                     "SELECT m.partition_id FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id JOIN fts_shard_repairs r ON r.base=m.base WHERE m.base=? AND m.rowid=? AND k.retired_generation IS NULL AND m.generation<=r.active_generation LIMIT 2",
                     &[base.into(), cursor.into()],
                 )?;
                 if live.len() > 1 {
                     run(
-                        conn,
+                        &mut *tx.conn,
                         "INSERT OR IGNORE INTO fts_shard_dirty(base,rowid) VALUES(?,?)",
                         &[base.into(), cursor.into()],
                     )?;
                     let pending =
-                        c::fts_pending_rows_sql(conn, base, &format!("r.rowid={cursor}"))?;
-                    conn.execute_batch(&pending)?;
+                        c::fts_pending_rows_sql(&mut *tx.conn, base, &format!("r.rowid={cursor}"))?;
+                    tx.conn.execute_batch(&pending)?;
                 }
             }
             run(
-                conn,
+                &mut *tx.conn,
                 "INSERT INTO fts_shard_repairs(base,phase,cursor) VALUES(?,?,?) ON CONFLICT(base) DO UPDATE SET phase=excluded.phase,cursor=excluded.cursor",
                 &[
                     marker.into(),
@@ -285,24 +284,29 @@ pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
             }
         }
         let keys = query(
-            conn,
+            &mut *tx.conn,
             "SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL ORDER BY retired_generation,id LIMIT 1",
             &[base.into()],
         )?;
         if let Some(id) = keys.first("id").and_then(Value::as_i64) {
             let members = query(
-                conn,
+                &mut *tx.conn,
                 "SELECT generation,rowid FROM fts_shard_members WHERE partition_id=? ORDER BY rowid LIMIT 100",
                 &[id.into()],
             )?;
             if members.is_empty() {
-                conn.execute_batch(&format!("DROP TABLE {base}__admission_{id}"))?;
+                tx.conn
+                    .execute_batch(&format!("DROP TABLE {base}__admission_{id}"))?;
                 run(
-                    conn,
+                    &mut *tx.conn,
                     "DELETE FROM fts_shard_repair_partitions WHERE base=? AND partition_id=?",
                     &[base.into(), id.into()],
                 )?;
-                run(conn, "DELETE FROM fts_shard_keys WHERE id=?", &[id.into()])?;
+                run(
+                    &mut *tx.conn,
+                    "DELETE FROM fts_shard_keys WHERE id=?",
+                    &[id.into()],
+                )?;
                 return Ok(step("copying", 1));
             }
             for i in 0..members.len() {
@@ -314,7 +318,7 @@ pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
                     .value(i, "rowid")
                     .and_then(Value::as_i64)
                     .ok_or_else(|| Error::Invalid("invalid_fts_admission_key".into()))?;
-                remove(conn, base, generation, rowid)?;
+                remove(tx, base, generation, rowid)?;
             }
             return Ok(step("copying", members.len()));
         }
@@ -322,7 +326,7 @@ pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
     }
     if phase == "pending" {
         run(
-            conn,
+            &mut *tx.conn,
             "UPDATE fts_shard_repairs SET phase='copying',last_generation=last_generation+1,building_generation=last_generation+1,cursor=0,partition_cursor=0,job_id=NULL WHERE base=?",
             &[base.into()],
         )?;
@@ -331,12 +335,12 @@ pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
     if phase == "prepared" {
         let building = building.ok_or_else(|| Error::Invalid("invalid_fts_repair_state".into()))?;
         run(
-            conn,
+            &mut *tx.conn,
             "UPDATE fts_shard_keys SET retired_generation=? WHERE base=? AND generation<? AND retired_generation IS NULL",
             &[building.into(), base.into(), building.into()],
         )?;
         run(
-            conn,
+            &mut *tx.conn,
             "UPDATE fts_shard_repairs SET phase='ready',active_generation=building_generation,building_generation=NULL,job_id=NULL,cursor=0,partition_cursor=0 WHERE base=?",
             &[base.into()],
         )?;
@@ -349,7 +353,7 @@ pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
     let cursor = number(&state, "cursor")?;
     let (table, columns) = c::fts_source(base)?;
     let rows = query(
-        conn,
+        &mut *tx.conn,
         &format!("SELECT rowid FROM {table} WHERE rowid>? ORDER BY rowid LIMIT 100"),
         &[cursor.into()],
     )?;
@@ -360,12 +364,17 @@ pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
             .and_then(Value::as_i64)
             .ok_or_else(|| Error::Invalid("invalid_fts_repair_cursor".into()))?;
         if phase == "copying" {
-            move_member(conn, base, building, cursor, true)?;
+            move_member(tx, base, building, cursor, true)?;
         } else {
-            let admission =
-                c::fts_admission_rows_sql(conn, base, "r.rowid=?", "_fts_build.job_id", false)?;
+            let admission = c::fts_admission_rows_sql(
+                &mut *tx.conn,
+                base,
+                "r.rowid=?",
+                "_fts_build.job_id",
+                false,
+            )?;
             let expected = query(
-                conn,
+                &mut *tx.conn,
                 &format!(
                     "SELECT r.*,{} fingerprint FROM ({admission}) r",
                     c::admission_fingerprint("r")
@@ -374,13 +383,13 @@ pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
             )?;
             if !expected.is_empty() {
                 let actual = query(
-                    conn,
+                    &mut *tx.conn,
                     "SELECT k.id,k.fingerprint FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base=? AND m.generation=? AND m.rowid=?",
                     &[base.into(), building.into(), cursor.into()],
                 )?;
                 let id = number(&actual, "id")?;
                 let indexed = query(
-                    conn,
+                    &mut *tx.conn,
                     &format!(
                         "SELECT {} FROM {base}__admission_{id} WHERE rowid=?",
                         columns.join(",")
@@ -407,7 +416,7 @@ pub fn repair(conn: &mut dyn Connection, base: &str) -> Result<Step> {
         phase
     };
     run(
-        conn,
+        &mut *tx.conn,
         "UPDATE fts_shard_repairs SET phase=?,cursor=?,partition_cursor=0 WHERE base=?",
         &[
             next.into(),

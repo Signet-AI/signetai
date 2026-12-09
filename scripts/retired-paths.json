@@ -5,6 +5,11 @@
 		"retiredIn": "2026-12-09"
 	},
 	{
+		"path": "platform/core/src/__tests__/sqlite-vec.ts",
+		"reason": "Test-only SQLite extension loading lives in binding/test/sqlite-vec.ts; no new TypeScript paths belong outside the binding.",
+		"retiredIn": "2026-12-09"
+	},
+	{
 		"path": "platform/core/src/database.ts",
 		"reason": "The SQLite adapter and dynamic extension search are replaced by core binding connections; remaining domain methods live in memory-store.ts.",
 		"retiredIn": "2026-12-09"
