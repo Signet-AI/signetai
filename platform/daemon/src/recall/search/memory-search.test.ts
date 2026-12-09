@@ -683,14 +683,11 @@ describe("hybridRecall", () => {
 					id, content, type, agent_id, visibility, created_at, updated_at, updated_by
 				) VALUES (?, ?, 'fact', 'default', 'global', ?, ?, 'test')`,
 			).run("old-fallback-target", "bounded fallback target only", now, now);
-			const insert = db.prepare(
-				`INSERT INTO memories (
-					id, content, type, agent_id, visibility, created_at, updated_at, updated_by
-				) VALUES (?, 'unrelated filler row', 'fact', 'default', 'global', ?, ?, 'test')`,
-			);
-			for (let index = 0; index < MAX_LEXICAL_FALLBACK_SCAN_ROWS + 1; index++) {
-				insert.run(`fallback-filler-${index}`, now, now);
-			}
+			db.prepare(
+				`WITH RECURSIVE filler(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM filler WHERE n<?)
+				INSERT INTO memories(id,content,type,agent_id,visibility,created_at,updated_at,updated_by)
+				SELECT 'fallback-filler-'||n,'unrelated filler row','fact','default','global',?,?,'test' FROM filler ORDER BY n`,
+			).run(MAX_LEXICAL_FALLBACK_SCAN_ROWS, now, now);
 			db.exec("DELETE FROM memories_fts");
 		});
 		setFtsIndexIncomplete(true);
