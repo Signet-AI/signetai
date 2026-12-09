@@ -157,6 +157,7 @@ impl NativeHandle {
 
     #[napi]
     pub fn pragma(&self, env: Env, pragma: String, safe: bool) -> napi::Result<Array> {
+        signet_core_sqlite::instance::validate_pragma(&pragma).map_err(error)?;
         self.prepare(format!("PRAGMA {pragma}"))?
             .rows(env, Vec::new(), safe, false, false)
     }
@@ -192,7 +193,7 @@ impl NativeHandle {
 #[napi]
 pub struct NativeStatement {
     names: Vec<std::ffi::CString>,
-    id: u32,
+    id: u64,
     shared: Shared,
     sql: String,
     readonly: bool,
@@ -431,7 +432,7 @@ pub fn latest_schema_version() -> u32 {
 #[napi]
 pub struct NativeCursor {
     shared: Shared,
-    id: u32,
+    id: u64,
     names: Vec<std::ffi::CString>,
     safe: bool,
     closed: bool,

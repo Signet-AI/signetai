@@ -10,6 +10,7 @@ signet-core = { path = "../signet-core" }
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "cache", "column_metadata"] }
 sqlite-vec = "=0.1.9"
 serde.workspace = true
+regex = "=1.13.2"
 rmp-serde = "=1.3.1"
 time = { version = "=0.3.47", features = ["formatting", "parsing"] }
 

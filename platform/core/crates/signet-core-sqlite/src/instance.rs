@@ -88,33 +88,33 @@ impl Instance {
         })
     }
 
-    pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u32> {
+    pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u64> {
         self.conn.cursor(sql, params)
     }
     pub fn cursor_next<R>(
         &mut self,
-        id: u32,
+        id: u64,
         visit: impl FnOnce(Option<crate::storage::RowView<'_>>) -> Result<R>,
     ) -> Result<R> {
         self.conn.cursor_next(id, visit)
     }
-    pub fn cursor_close(&mut self, id: u32) {
+    pub fn cursor_close(&mut self, id: u64) {
         self.conn.cursor_close(id);
     }
 
-    pub fn retain(&mut self, sql: &str) -> Result<u32> {
+    pub fn retain(&mut self, sql: &str) -> Result<u64> {
         self.conn.retain(sql)
     }
-    pub fn retained_metadata(&self, id: u32) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
+    pub fn retained_metadata(&self, id: u64) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
         self.conn.retained_metadata(id)
     }
-    pub fn finalize(&mut self, id: u32) {
+    pub fn finalize(&mut self, id: u64) {
         self.conn.finalize(id);
     }
 
     pub fn retained_execute(
         &mut self,
-        id: u32,
+        id: u64,
         sql: &str,
         params: Params<'_>,
         readonly: bool,
@@ -126,7 +126,7 @@ impl Instance {
 
     pub fn retained_each(
         &mut self,
-        id: u32,
+        id: u64,
         sql: &str,
         params: Params<'_>,
         readonly: bool,
@@ -261,9 +261,11 @@ impl Instance {
     }
 
     pub fn exec(&mut self, sql: &str) -> Result<()> {
+        let source = std::ffi::CString::new(sql)
+            .map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
         let mut offset = 0;
         while offset < sql.len() {
-            let length = self.conn.statement_prefix(&sql[offset..])?;
+            let length = self.conn.statement_prefix(&source, offset)?;
             if length == 0 {
                 break;
             }
@@ -390,4 +392,13 @@ fn sql_head(mut sql: &str) -> &str {
             return sql;
         }
     }
+}
+pub fn validate_pragma(input: &str) -> Result<()> {
+    let pattern = regex::Regex::new(r#"(?ix)^\s*[a-z_][a-z0-9_]*(?:\s*\.\s*[a-z_][a-z0-9_]*)?\s*(?:(?:=\s*|\(\s*)(?:[+-]?[0-9]+|[a-z_][a-z0-9_]*|'(?:[^']|'')*'|"(?:[^"]|"")*")\s*\)?)?\s*$"#).map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
+    if !pattern.is_match(input) {
+        return Err(signet_core::Error::Invalid(
+            "Invalid PRAGMA argument".into(),
+        ));
+    }
+    Ok(())
 }
