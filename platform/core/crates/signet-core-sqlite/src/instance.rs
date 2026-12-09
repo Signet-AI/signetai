@@ -520,6 +520,11 @@ pub fn migrate(
     path: &str,
     options: OpenOptions,
 ) -> Result<signet_core::migrations::runner::Outcome> {
+    if options.join_epoch.is_some() {
+        return Err(signet_core::Error::Invalid(
+            "Epoch join is only valid when opening a connection".into(),
+        ));
+    }
     let (conn, outcome, _) = prepare(path, &options)?;
     drop(conn);
     Ok(outcome)

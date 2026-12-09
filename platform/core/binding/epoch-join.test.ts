@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import { open, type OpenOptions } from "./index.ts";
+import { open, migrate, type OpenOptions } from "./index.ts";
 
 it("joins the owner's epoch without bumping it and fences both writers on takeover", () => {
 	const dir = mkdtempSync(join(tmpdir(), "epoch-join-"));
@@ -11,6 +11,9 @@ it("joins the owner's epoch without bumping it and fences both writers on takeov
 	const options: OpenOptions = { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" };
 	const owner = open(path, options);
 	try {
+		assert.throws(() => migrate(path, { ...options, lock: "external", joinEpoch: owner.epoch }), {
+			code: "INVALID_REQUEST",
+		});
 		for (const invalid of [
 			{},
 			{ lock: "file" },
