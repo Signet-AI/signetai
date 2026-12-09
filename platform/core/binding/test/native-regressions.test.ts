@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { afterEach, test } from "node:test";
 import { chmodSync, existsSync, linkSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -243,4 +244,36 @@ test("PRAGMA shim rejects SQL injection and scripts preserve trigger boundaries"
 		assert.deepEqual(statement.get(i), { value: i });
 		statement.finalize();
 	}
+});
+
+test("open rejects targetVersion instead of constructing a partial owner", () => {
+	assert.throws(() => open(path(), { ...OPTIONS, targetVersion: 196 }), { code: "TARGET_VERSION_UNSUPPORTED" });
+});
+
+test("finalized statement leases remain usable across counter advancement", () => {
+	const db = openConnection(":memory:", { ...OPTIONS, repair: true });
+	try {
+		for (let index = 0; index < 1000; index++) {
+			const statement = db.prepare("SELECT ? value");
+			assert.deepEqual(statement.get(index), { value: index });
+			statement.finalize();
+		}
+	} finally {
+		db.close();
+	}
+});
+
+test("large script preparation scales with script length", () => {
+	const script = `import {openConnection} from ${JSON.stringify(new URL("../index.ts", import.meta.url).href)};
+const db=openConnection(":memory:",{networkFilesystem:false,now:"2026-12-09T00:00:00.000Z",repair:true});
+const times=[];
+for(const n of [10000,40000]) {const sql="SELECT 1;".repeat(n);const samples=[];for(let i=0;i<3;i++){const start=performance.now();db.exec(sql);samples.push(performance.now()-start);}samples.sort((a,b)=>a-b);times.push(samples[1]);}
+db.close();console.log(JSON.stringify(times));`;
+	const child = spawnSync(process.execPath, ["--eval", script], { encoding: "utf8", timeout: 15000 });
+	assert.equal(child.status, 0, child.stderr);
+	const samples: unknown = JSON.parse(child.stdout);
+	assert.ok(Array.isArray(samples) && samples.length === 2 && samples.every((value) => typeof value === "number"));
+	const small: unknown = samples[0];
+	const large: unknown = samples[1];
+	assert.ok(typeof small === "number" && typeof large === "number" && small > 0 && large < small * 6, child.stdout);
 });
