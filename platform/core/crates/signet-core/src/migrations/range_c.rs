@@ -12,10 +12,16 @@ mod v180_hook_transcript_uploads;
 mod v181_key_session_binding;
 #[path = "v182_import_classification.rs"]
 mod v182_import_classification;
+#[path = "v183_legacy_child_scope.rs"]
+mod v183_legacy_child_scope;
 #[path = "v184_credential_authority.rs"]
 mod v184_credential_authority;
+#[path = "v185_import_content_registry.rs"]
+mod v185_import_content_registry;
 #[path = "v186_vector_admission_shards.rs"]
 mod v186_vector_admission_shards;
+#[path = "v187_write_provenance.rs"]
+mod v187_write_provenance;
 #[path = "v188_fts_admission_shards.rs"]
 mod v188_fts_admission_shards;
 #[path = "v189_fts_partition_repair.rs"]
@@ -79,6 +85,13 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         foreign_keys_off: false,
     },
     Migration {
+        version: 183,
+        name: "legacy-child-scope",
+        up: v183_legacy_child_scope::up,
+        artifacts: Some(v183_legacy_child_scope::ARTIFACTS),
+        foreign_keys_off: false,
+    },
+    Migration {
         version: 184,
         name: "credential-authority",
         up: v184_credential_authority::up,
@@ -86,10 +99,24 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         foreign_keys_off: false,
     },
     Migration {
+        version: 185,
+        name: "import-content-registry",
+        up: v185_import_content_registry::up,
+        artifacts: Some(v185_import_content_registry::ARTIFACTS),
+        foreign_keys_off: false,
+    },
+    Migration {
         version: 186,
         name: "vector-admission-shards",
         up: v186_vector_admission_shards::up,
         artifacts: Some(v186_vector_admission_shards::ARTIFACTS),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 187,
+        name: "write-provenance",
+        up: v187_write_provenance::up,
+        artifacts: Some(v187_write_provenance::ARTIFACTS),
         foreign_keys_off: false,
     },
     Migration {
