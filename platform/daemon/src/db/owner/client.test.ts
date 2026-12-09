@@ -1708,7 +1708,7 @@ describe("DB owner client", () => {
 			{
 				kind: "query",
 				statement: {
-					sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+					sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 					params: ["m2", "written by owner"],
 					result: "run",
 				},
@@ -1754,7 +1754,7 @@ describe("DB owner client", () => {
 			{
 				kind: "query",
 				statement: {
-					sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+					sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 					params: ["busy-writer", "waited for the writer"],
 					result: "run",
 				},
@@ -1776,7 +1776,7 @@ describe("DB owner client", () => {
 				kind: "batch",
 				statements: [
 					{
-						sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+						sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 						params: ["m2", "rolled back"],
 						result: "run",
 					},
@@ -1805,7 +1805,7 @@ describe("DB owner client", () => {
 				transaction: {
 					statements: [
 						{
-							sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+							sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 							params: ["m2", "rolled back"],
 							result: "run",
 						},
@@ -1849,7 +1849,10 @@ describe("DB owner client", () => {
 					const handle = owned.submit(
 						{
 							kind: "query",
-							statement: { sql: "INSERT INTO memories(id,content) VALUES('undispatched','once')", result: "run" },
+							statement: {
+								sql: "INSERT INTO memories(id,content,created_at,updated_at) VALUES('undispatched','once','2020','2020')",
+								result: "run",
+							},
 						},
 						{ operation: "test.never-dispatched-write", lane: "write", deadlineMs: 3000 },
 					);
@@ -2243,7 +2246,7 @@ process.stdin.on("data", (chunk) => {
 				{
 					kind: "query",
 					statement: {
-						sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+						sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 						params: ["stale-after-deadline", "must not commit"],
 						result: "run",
 					},
@@ -2332,7 +2335,7 @@ process.stdin.on("data", (chunk) => {
 				{
 					kind: "query",
 					statement: {
-						sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+						sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 						params: ["saturated-0", "must not commit"],
 						result: "run",
 					},
@@ -2352,7 +2355,7 @@ process.stdin.on("data", (chunk) => {
 					{
 						kind: "query",
 						statement: {
-							sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+							sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 							params: [`saturated-${index}`, "must not commit"],
 							result: "run",
 						},
@@ -2416,7 +2419,7 @@ process.stdin.on("data", (chunk) => {
 				{
 					kind: "query",
 					statement: {
-						sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+						sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 						params: ["stale-after-abort", "must not commit"],
 						result: "run",
 					},
@@ -2456,7 +2459,7 @@ process.stdin.on("data", (chunk) => {
 				{
 					kind: "query",
 					statement: {
-						sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+						sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 						params: ["commit-window-write", "must commit exactly once"],
 						result: "run",
 					},
@@ -2500,7 +2503,7 @@ process.stdin.on("data", (chunk) => {
 				{
 					kind: "query",
 					statement: {
-						sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+						sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 						params: ["await-deadline-commit", "must commit exactly once"],
 						result: "run",
 					},
