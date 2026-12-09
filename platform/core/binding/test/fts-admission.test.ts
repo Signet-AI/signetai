@@ -1,12 +1,14 @@
 import {
+	migrate,
 	openConnection,
 	initializeFtsPartitionRepairs as partitionRepair,
 	type Connection as Database,
 } from "@signet/core-binding";
-import { expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { Database as SqliteDatabase } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import {
 	admittedFtsShardTables,
@@ -27,45 +29,32 @@ import type { FtsBase } from "../../src/compartment-shards";
 import type { ReadScope } from "../../src/read-scope";
 import { keywordSearch } from "../../src/search";
 
-let admissionDdl: string | undefined;
-function admissionSchema(): string {
-	if (admissionDdl !== undefined) return admissionDdl;
-	const schema = openConnection(":memory:", {
-		networkFilesystem: false,
-		deferMigrations: true,
-		now: new Date().toISOString(),
-	});
-	try {
-		schema.migrate({ targetVersion: 190, now: new Date().toISOString() });
-		admissionDdl = schema
-			.prepare<{ sql: string }, []>(
-				"SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND (tbl_name GLOB 'fts_shard_*' OR name='idx_org_jobs_classification_target') ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END,name",
-			)
-			.all()
-			.map((row) => row.sql)
-			.join(";\n");
-		return admissionDdl;
-	} finally {
-		schema.close();
-	}
-}
+let templateDirectory = "";
+let templatePath = "";
+const fixtureConnections: Database[] = [];
+beforeAll(() => {
+	templateDirectory = mkdtempSync(join(tmpdir(), "fts-prefix-"));
+	templatePath = join(templateDirectory, "prefix.db");
+	migrate(templatePath, { networkFilesystem: false, targetVersion: 190, now: new Date().toISOString() });
+});
+afterEach(() => {
+	for (const connection of fixtureConnections.splice(0)) connection.close();
+});
+afterAll(() => rmSync(templateDirectory, { recursive: true, force: true }));
 
 function fixture(path = ":memory:", drain = true) {
+	if (path !== ":memory:" && !existsSync(path)) copyFileSync(templatePath, path);
 	const raw = openConnection(path, {
 		networkFilesystem: false,
 		repair: true,
 		lock: "file",
 		now: new Date().toISOString(),
 	});
+	fixtureConnections.push(raw);
+	if (path === ":memory:") raw.migrate({ targetVersion: 190, now: new Date().toISOString() });
 	raw.exec(
-		"CREATE TABLE memories(id TEXT PRIMARY KEY,content TEXT,agent_id TEXT,visibility TEXT,project TEXT,compartment_id INTEGER,source_id TEXT);CREATE VIRTUAL TABLE memories_fts USING fts5(content,content='memories',content_rowid='rowid',tokenize='porter unicode61');CREATE TABLE agents(id TEXT PRIMARY KEY,archived_at TEXT,policy_group TEXT);INSERT INTO agents(id) VALUES('alice'),('bob');CREATE TABLE org_jobs(id TEXT PRIMARY KEY,kind TEXT,status TEXT,params_json TEXT);CREATE TABLE classification_assignments(target_kind TEXT,target_id TEXT,agent_id TEXT,classification_id TEXT);CREATE TABLE classification_audience(classification_id TEXT,principal_kind TEXT,principal_id TEXT);CREATE TABLE group_members(group_id TEXT,user_id TEXT)",
+		"DELETE FROM agents; INSERT INTO agents(id,created_at,updated_at) VALUES('alice','fixture','fixture'),('bob','fixture','fixture')",
 	);
-	raw.exec(
-		"CREATE TABLE memory_hints(id TEXT PRIMARY KEY,memory_id TEXT,agent_id TEXT,hint TEXT,compartment_id INTEGER);CREATE INDEX hints_parent ON memory_hints(memory_id,agent_id);CREATE VIRTUAL TABLE memory_hints_fts USING fts5(hint,content='memory_hints',content_rowid='rowid');CREATE TABLE session_transcripts(session_key TEXT PRIMARY KEY,source_id TEXT,agent_id TEXT,content TEXT,project TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE session_transcripts_fts USING fts5(content,content='session_transcripts',content_rowid='rowid');CREATE TABLE memory_artifacts(source_id TEXT PRIMARY KEY,source_path TEXT,agent_id TEXT,content TEXT,project TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE memory_artifacts_fts USING fts5(content,source_path,content='memory_artifacts',content_rowid='rowid');CREATE TABLE entities(id TEXT PRIMARY KEY,agent_id TEXT,name TEXT,canonical_name TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE entities_fts USING fts5(name,canonical_name,content='entities',content_rowid='rowid')",
-	);
-	raw.exec(admissionSchema());
-	for (const base of FTS_BASES) raw.prepare("INSERT INTO fts_shard_repairs(base) VALUES(?)").run(base);
-	partitionRepair(raw);
 	installCompartmentFts(raw, "memories_fts", null);
 	const db = withFtsAdmissionWrites(raw);
 	for (const base of drain ? FTS_BASES : []) {
@@ -90,11 +79,11 @@ for (const base of FTS_BASES)
 			const insert = (id: string, body: string, agent: string) => {
 				if (base === "memories_fts")
 					db.prepare(
-						"INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,?,?,'global') ON CONFLICT(id) DO UPDATE SET content=excluded.content",
+						"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,?,?,'global','2026-12-09','2026-12-09') ON CONFLICT(id) DO UPDATE SET content=excluded.content",
 					).run(id, body, agent);
 				if (base === "memory_hints_fts") {
 					db.prepare(
-						"INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,'anchor',?,'global') ON CONFLICT(id) DO NOTHING",
+						"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,'anchor',?,'global','2026-12-09','2026-12-09') ON CONFLICT(id) DO NOTHING",
 					).run(`parent-${id}`, agent);
 					db.prepare(
 						"INSERT INTO memory_hints(id,memory_id,agent_id,hint) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET hint=excluded.hint",
@@ -102,15 +91,15 @@ for (const base of FTS_BASES)
 				}
 				if (base === "session_transcripts_fts")
 					db.prepare(
-						"INSERT INTO session_transcripts(session_key,agent_id,content) VALUES(?,?,?) ON CONFLICT(session_key) DO UPDATE SET content=excluded.content",
+						"INSERT INTO session_transcripts(session_key,agent_id,content,created_at) VALUES(?,?,?,'2026-12-09') ON CONFLICT(agent_id,session_key) DO UPDATE SET content=excluded.content",
 					).run(id, agent, body);
 				if (base === "memory_artifacts_fts")
 					db.prepare(
-						"INSERT INTO memory_artifacts(source_id,source_path,agent_id,content) VALUES(?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET content=excluded.content",
+						"INSERT INTO memory_artifacts(source_id,source_path,agent_id,content,source_sha256,source_kind,session_id,session_token,captured_at,updated_at) VALUES(?,?,?,?,'fixture-hash','transcript','fixture','fixture','2026-12-09','2026-12-09') ON CONFLICT(agent_id,source_path) DO UPDATE SET content=excluded.content",
 					).run(id, id, agent, body);
 				if (base === "entities_fts")
 					db.prepare(
-						"INSERT INTO entities(id,agent_id,name,canonical_name) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,canonical_name=excluded.canonical_name",
+						"INSERT INTO entities(id,agent_id,name,canonical_name,entity_type,created_at,updated_at) VALUES(?,?,?,?,'person','2026-12-09','2026-12-09') ON CONFLICT(id) DO UPDATE SET name=excluded.name,canonical_name=excluded.canonical_name",
 					).run(id, agent, body, body);
 			};
 			insert("V1", "temporary draft", "alice");
@@ -138,13 +127,30 @@ for (const base of FTS_BASES)
 				.prepare<{ name: string }, []>(`PRAGMA table_info(${source})`)
 				.all()
 				.map((row) => row.name);
+			const projectedColumns = columns
+				.map((column) => {
+					if (column === key || (source === "memory_artifacts" && column === "source_path")) return "'bulk-'||n.i";
+					if (
+						(source === "entities" && (column === "canonical_name" || column === "name")) ||
+						(source === "memory_hints" && column === "hint")
+					)
+						return `r.${column}||' '||n.i`;
+					return `r.${column}`;
+				})
+				.join(",");
 			db.prepare(
-				`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<151) INSERT INTO ${source}(${columns.join(",")}) SELECT ${columns.map((column) => (column === key ? "'bulk-'||n.i" : `r.${column}`)).join(",")} FROM ${source} r CROSS JOIN n WHERE r.${key}='H0'`,
+				`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<151) INSERT INTO ${source}(${columns.join(",")}) SELECT ${projectedColumns} FROM ${source} r CROSS JOIN n WHERE r.${key}='H0'`,
 			).run();
+			const bodyColumn = base === "entities_fts" ? "name" : base === "memory_hints_fts" ? "hint" : "content";
+			expect(
+				raw
+					.prepare(`SELECT count(*) n FROM ${source} WHERE ${key} LIKE 'bulk-%' AND ${bodyColumn} LIKE '%alpha%'`)
+					.get(),
+			).toEqual({ n: 151 });
 			for (const operation of ["insert", "update", "delete"]) {
 				if (operation === "update")
 					db.prepare(
-						`UPDATE ${source} SET ${base === "entities_fts" ? "name" : base === "memory_hints_fts" ? "hint" : "content"}='beta hidden changed' WHERE ${key} LIKE 'bulk-%'`,
+						`UPDATE ${source} SET ${base === "entities_fts" ? "name" : base === "memory_hints_fts" ? "hint" : "content"}=${base === "memory_hints_fts" || base === "entities_fts" ? "'beta hidden changed '||id" : "'beta hidden changed'"} WHERE ${key} LIKE 'bulk-%'`,
 					).run();
 				if (operation === "delete") db.prepare(`DELETE FROM ${source} WHERE ${key} LIKE 'bulk-%'`).run();
 				expect(read()).toEqual(before);
@@ -167,7 +173,7 @@ for (const base of FTS_BASES)
 
 function prepareAgentFence(raw: Database, job: string, agent: string): number[] {
 	raw
-		.prepare("INSERT INTO org_jobs VALUES(?,'classify-preparing','pending',?)")
+		.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES(?,'classify-preparing','pending',?)")
 		.run(job, JSON.stringify({ id: `cls-${job}`, target: { kind: "agent", id: agent, agentId: agent } }));
 	const work: number[] = [];
 	for (let turn = 0; turn < 100; turn++) {
@@ -190,10 +196,12 @@ test("another agent's writes during a prepared fence retain unique keyword resul
 	const { raw, db } = fixture();
 	try {
 		db.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha one','alice','global'),('B1','alpha bob','bob','private')",
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A1','alpha one','alice','global','2026-12-09','2026-12-09'),('B1','alpha bob','bob','private','2026-12-09','2026-12-09')",
 		).run();
 		prepareAgentFence(raw, "bob-job", "bob");
-		db.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES('A2','alpha two','alice','global')").run();
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A2','alpha two','alice','global','2026-12-09','2026-12-09')",
+		).run();
 		db.prepare("UPDATE memories SET content='alpha one edited' WHERE id='A1'").run();
 		publishFtsAdmissionFenceInTx(raw, "bob-job");
 		for (const drained of [false, true]) {
@@ -242,7 +250,7 @@ test("opening a writer repairs duplicate live partitions persisted by an earlier
 	const { raw, db } = fixture(path);
 	try {
 		db.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha alice','alice','global'),('B1','alpha bob','bob','private')",
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A1','alpha alice','alice','global','2026-12-09','2026-12-09'),('B1','alpha bob','bob','private','2026-12-09','2026-12-09')",
 		).run();
 		const before = keywordSearch(raw, "alpha", 20, scope);
 		raw.exec(
@@ -298,7 +306,9 @@ for (const wrapped of [false, true])
 				.run();
 			drainAdmission(raw);
 			writer
-				.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES('late','anchor','alice','global')")
+				.prepare(
+					"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('late','anchor','alice','global','2026-12-09','2026-12-09')",
+				)
 				.run();
 			drainAdmission(raw);
 			const matches = admittedFtsShardTables(raw, "memory_hints_fts", scope).flatMap((table) =>
@@ -314,15 +324,14 @@ test("the core keyword entry point uses read-admission shards", () => {
 	const { raw, db } = fixture();
 	try {
 		db.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('V1','alpha alpha status report','alice','global'),('V2','alpha beta status report notes','alice','global')",
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha alpha status report','alice','global','2026-12-09','2026-12-09'),('V2','alpha beta status report notes','alice','global','2026-12-09','2026-12-09')",
 		).run();
 		const before = keywordSearch(raw, "alpha", 20, scope);
 		expect(before.map((row) => row.id)).toEqual(["V1", "V2"]);
 		for (let i = 0; i < 3; i++)
-			db.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,?,'bob','private')").run(
-				`H${i}`,
-				`alpha private ${i}`,
-			);
+			db.prepare(
+				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,?,'bob','private','2026-12-09','2026-12-09')",
+			).run(`H${i}`, `alpha private ${i}`);
 		expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
 	} finally {
 		raw.close();
@@ -335,10 +344,10 @@ test("another agent's classification cannot split a subsequent visible keyword w
 	try {
 		for (const { db } of [control, changed])
 			db.prepare(
-				"INSERT INTO memories(id,content,agent_id,visibility) VALUES('V1','alpha alpha status report','alice','global'),('V2','beta status report notes','alice','global'),('H','alpha private','bob','private')",
+				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha alpha status report','alice','global','2026-12-09','2026-12-09'),('V2','beta status report notes','alice','global','2026-12-09','2026-12-09'),('H','alpha private','bob','private','2026-12-09','2026-12-09')",
 			).run();
 		changed.raw
-			.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+			.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
 			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "agent", id: "bob", agentId: "bob" } }));
 		let prepared = false;
 		for (let turn = 0; turn < 100 && !prepared; turn++)
@@ -366,12 +375,14 @@ test("another agent's classification cannot split a subsequent visible keyword w
 test("cancelling a prepared keyword fence removes its shadow shards and journals", () => {
 	const { raw, db } = fixture();
 	try {
-		db.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES('V1','alpha','alice','global')").run();
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha','alice','global','2026-12-09','2026-12-09')",
+		).run();
 		const original = raw
 			.query("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB '*_fts__admission_[0-9]*' ORDER BY name")
 			.all();
 		raw
-			.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+			.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
 			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "memory", id: "V1", agentId: "alice" } }));
 		let prepared = false;
 		for (let turn = 0; turn < 100 && !prepared; turn++)
@@ -398,7 +409,7 @@ test("a resumable FTS rebuild keeps the old generation authoritative until verif
 	const { raw, db } = fixture();
 	try {
 		const insert = db.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility,compartment_id) VALUES(?,?,'alice','global',NULL)",
+			"INSERT INTO memories(id,content,agent_id,visibility,compartment_id,created_at,updated_at) VALUES(?,?,'alice','global',NULL,'2026-12-09','2026-12-09')",
 		);
 		for (let i = 0; i < 25; i++) insert.run(`row-${i}`, `alpha beta status ${i}`);
 		const before = admittedFtsShardTables(raw, "memories_fts", scope);
@@ -432,7 +443,7 @@ test("classification publishes keyword membership without a shared-statistics wi
 	const { raw, db } = fixture();
 	try {
 		db.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility,compartment_id) VALUES('V1','alpha alpha status report','alice','global',NULL),('V2','beta status report notes','alice','global',NULL)",
+			"INSERT INTO memories(id,content,agent_id,visibility,compartment_id,created_at,updated_at) VALUES('V1','alpha alpha status report','alice','global',NULL,'2026-12-09','2026-12-09'),('V2','beta status report notes','alice','global',NULL,'2026-12-09','2026-12-09')",
 		).run();
 		const read = () =>
 			admittedFtsShardTables(raw, "memories_fts", scope).flatMap((table) =>
@@ -444,7 +455,7 @@ test("classification publishes keyword membership without a shared-statistics wi
 			);
 		const before = read();
 		raw
-			.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+			.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
 			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "memory", id: "V1", agentId: "alice" } }));
 		let prepared = false;
 		for (let turn = 0; turn < 100 && !prepared; turn++) {
@@ -479,7 +490,7 @@ test("keyword BM25 and candidate order are independent of unreadable agents, pro
 	const { raw, db } = fixture();
 	try {
 		const insert = db.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility,project,compartment_id) VALUES(?,?,?,'global',?,?)",
+			"INSERT INTO memories(id,content,agent_id,visibility,project,compartment_id,created_at,updated_at) VALUES(?,?,?,'global',?,?,'2026-12-09','2026-12-09')",
 		);
 		insert.run("V1", "alpha alpha status report", "alice", "visible", null);
 		insert.run("V2", "beta status report notes", "alice", "visible", null);
@@ -531,7 +542,7 @@ test("deferred identity FTS survives rollback and restart", () => {
 	try {
 		raw.exec("PRAGMA journal_mode=WAL");
 		raw.exec(
-			"CREATE TABLE principals(id TEXT PRIMARY KEY); CREATE TRIGGER authority_people AFTER INSERT ON principals BEGIN INSERT INTO entities(id,agent_id,name,canonical_name) WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<151) SELECT NEW.id||x,'alice','alpha person '||x,'alpha person '||x FROM n; END",
+			"CREATE TABLE principals(id TEXT PRIMARY KEY); CREATE TRIGGER authority_people AFTER INSERT ON principals BEGIN INSERT INTO entities(id,agent_id,name,canonical_name,entity_type,created_at,updated_at) WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<151) SELECT NEW.id||x,'alice','alpha person '||x,'alpha person '||x,'person','2026-12-09','2026-12-09' FROM n; END",
 		);
 		const before = raw.query("SELECT * FROM fts_shard_repairs ORDER BY base").all();
 		raw.exec("BEGIN");
@@ -559,7 +570,11 @@ test("deferred identity FTS survives rollback and restart", () => {
 		expect(reopened.query("SELECT * FROM fts_shard_repairs WHERE base='entities_fts'").get()).toEqual(progress);
 		resumed.prepare("UPDATE entities SET name='beta revised',canonical_name='beta revised' WHERE id='claim1'").run();
 		resumed.prepare("DELETE FROM entities WHERE id='claim2'").run();
-		resumed.prepare("INSERT INTO entities VALUES('new','alice','alpha added','alpha added',NULL)").run();
+		resumed
+			.prepare(
+				"INSERT INTO entities(id,agent_id,name,canonical_name,compartment_id,entity_type,created_at,updated_at) VALUES('new','alice','alpha added','alpha added',NULL,'person','2026-12-09','2026-12-09')",
+			)
+			.run();
 		let ready = false;
 		for (let page = 0; page < 100 && !ready; page++) {
 			const result = step(reopened);
@@ -607,12 +622,12 @@ for (const hiddenJob of [false, true])
 		const { raw, db } = fixture();
 		try {
 			db.prepare(
-				"INSERT INTO memories(id,content,agent_id,visibility) VALUES('V1','alpha alpha','alice','global'),('B1','alpha','bob','private')",
+				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha alpha','alice','global','2026-12-09','2026-12-09'),('B1','alpha','bob','private','2026-12-09','2026-12-09')",
 			).run();
 			const before = keywordSearch(raw, "alpha", 20, scope);
 			if (hiddenJob) {
 				raw
-					.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+					.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
 					.run(JSON.stringify({ id: "cls_hidden", target: { kind: "agent", id: "bob", agentId: "bob" } }));
 				let prepared = false;
 				for (let t = 0; t < 100 && !prepared; t++)
@@ -620,7 +635,7 @@ for (const hiddenJob of [false, true])
 				expect(prepared).toBe(true);
 			}
 			db.prepare(
-				"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'H'||i,'alpha private','bob','private' FROM c",
+				"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT 'H'||i,'alpha private','bob','private','2026-12-09','2026-12-09' FROM c",
 			).run();
 			expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
 			for (let t = 0; t < 100; t++) {
@@ -651,7 +666,7 @@ test("a converged keyword index reports no pending repair", () => {
 	try {
 		expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(raw, base))).toEqual([]);
 		db.prepare(
-			"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'P'||i,'alpha pending','alice','global' FROM c",
+			"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT 'P'||i,'alpha pending','alice','global','2026-12-09','2026-12-09' FROM c",
 		).run();
 		expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(raw, base))).toEqual(["memories_fts"]);
 	} finally {
@@ -662,11 +677,11 @@ test("a keyword fence drains a deferred bulk-write backlog before it publishes",
 	const { raw, db } = fixture();
 	try {
 		db.prepare(
-			"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'D'||i,'alpha backlog','alice','global' FROM c",
+			"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT 'D'||i,'alpha backlog','alice','global','2026-12-09','2026-12-09' FROM c",
 		).run();
 		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty WHERE base='memories_fts'").get()).toEqual({ n: 150 });
 		raw
-			.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+			.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
 			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "memory", id: "D1", agentId: "alice" } }));
 		let prepared = false;
 		for (let turn = 0; turn < 100 && !prepared; turn++)
@@ -681,9 +696,11 @@ test("a keyword fence drains a deferred bulk-write backlog before it publishes",
 test("hidden classification does not reject a visible bulk write", () => {
 	const { raw, db } = fixture();
 	try {
-		db.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES('B1','alpha','bob','private')").run();
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('B1','alpha','bob','private','2026-12-09','2026-12-09')",
+		).run();
 		raw
-			.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+			.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
 			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "agent", id: "bob", agentId: "bob" } }));
 		let prepared = false;
 		for (let t = 0; t < 100 && !prepared; t++)
@@ -692,7 +709,7 @@ test("hidden classification does not reject a visible bulk write", () => {
 		expect(() =>
 			db
 				.prepare(
-					"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'A'||i,'alpha mine','alice','global' FROM c",
+					"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT 'A'||i,'alpha mine','alice','global','2026-12-09','2026-12-09' FROM c",
 				)
 				.run(),
 		).not.toThrow();
@@ -704,7 +721,7 @@ test("migration 189 converts a legacy base marker with active shards", () => {
 	const { raw, db } = fixture();
 	try {
 		db.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('V1','alpha alpha','alice','global'),('H1','alpha hidden','bob','private')",
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha alpha','alice','global','2026-12-09','2026-12-09'),('H1','alpha hidden','bob','private','2026-12-09','2026-12-09')",
 		).run();
 		const before = keywordSearch(raw, "alpha", 20, scope);
 		raw.exec("UPDATE fts_shard_repairs SET active_generation=0,phase='pending' WHERE base='memories_fts'");
@@ -727,10 +744,10 @@ test("a fence does identical work regardless of another agent's retired partitio
 		const { raw, db } = fixture();
 		try {
 			db.prepare(
-				"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha alice','alice','global')",
+				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A1','alpha alice','alice','global','2026-12-09','2026-12-09')",
 			).run();
 			db.prepare(
-				"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<800) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'B'||i,'alpha bob','bob','private' FROM n",
+				"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<800) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT 'B'||i,'alpha bob','bob','private','2026-12-09','2026-12-09' FROM n",
 			).run();
 			drainAdmission(raw);
 			if (bobJob) {
@@ -779,13 +796,13 @@ test("a keyword fence leaves another agent's deferred backlog to the repair work
 	const { raw, db } = fixture();
 	try {
 		db.prepare(
-			"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility) SELECT 'B'||i,'alpha bob','bob','private' FROM c",
+			"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT 'B'||i,'alpha bob','bob','private','2026-12-09','2026-12-09' FROM c",
 		).run();
 		db.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha alice','alice','global')",
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A1','alpha alice','alice','global','2026-12-09','2026-12-09')",
 		).run();
 		raw
-			.prepare("INSERT INTO org_jobs VALUES('job','classify-preparing','pending',?)")
+			.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
 			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "memory", id: "A1", agentId: "alice" } }));
 		let prepared = false;
 		let updated = 0;
@@ -815,12 +832,14 @@ test("rows written on an unwrapped connection stay pending for their partition u
 	const offline = new SqliteDatabase(join(dir, "index.db"));
 	try {
 		db.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('B1','alpha bob','bob','private'),('V1','beta alice','alice','global')",
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('B1','alpha bob','bob','private','2026-12-09','2026-12-09'),('V1','beta alice','alice','global','2026-12-09','2026-12-09')",
 		).run();
 		const bob = { ...scope, reach: { kind: "own" as const, agentId: "bob" } };
 		const bobBefore = keywordSearch(raw, "alpha", 20, bob);
 		expect(bobBefore.map((row) => row.id)).toEqual(["B1"]);
-		const insert = offline.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,?,'alice','global')");
+		const insert = offline.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,?,'alice','global','2026-12-09','2026-12-09')",
+		);
 		for (let i = 0; i < 3; i++) insert.run(`offline-${i}`, `alpha offline ${i}`);
 		offline.prepare("UPDATE memories SET content='alpha beta alice' WHERE id='V1'").run();
 		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty WHERE base='memories_fts'").get()).toEqual({ n: 4 });
@@ -858,17 +877,13 @@ test("a writer compiles keyword triggers after another connection adds a column"
 		lock: "file",
 		now: new Date().toISOString(),
 	});
-	const migrator = new SqliteDatabase(path);
 	try {
 		const db = withFtsAdmissionWrites(writer);
 		db.prepare("INSERT INTO transcript_owners VALUES('alice')").run();
-		db.prepare("INSERT INTO entities VALUES('owned','alice','alpha owned','alpha owned',NULL)").run();
-		const fixtureMigration = {
-			version: 10_000,
-			up: (target: Pick<SqliteDatabase, "exec">) =>
-				target.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER"),
-		};
-		fixtureMigration.up(migrator);
+		db.prepare(
+			"INSERT INTO entities(id,agent_id,name,canonical_name,compartment_id,entity_type,created_at,updated_at) VALUES('owned','alice','alpha owned','alpha owned',NULL,'person','2026-12-09','2026-12-09')",
+		).run();
+		externalExec(path, "ALTER TABLE memories ADD COLUMN fixture_added INTEGER");
 		db.prepare("DELETE FROM transcript_owners WHERE session_key='alice'").run();
 		expect(writer.query("SELECT count(*) n FROM transcript_owners").get()).toEqual({ n: 0 });
 		expect(writer.query("SELECT n FROM entity_deletions").get()).toEqual({ n: 1 });
@@ -877,13 +892,12 @@ test("a writer compiles keyword triggers after another connection adds a column"
 			writer.query("SELECT name FROM deleted_entity_names WHERE deleted_entity_names MATCH 'owned'").all(),
 		).toEqual([{ name: "alpha owned" }]);
 		db.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('after-upgrade','alpha after','alice','global')",
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('after-upgrade','alpha after','alice','global','2026-12-09','2026-12-09')",
 		).run();
 		expect(writer.query("SELECT fixture_added FROM memories WHERE id='after-upgrade'").get()).toEqual({
 			fixture_added: null,
 		});
 	} finally {
-		migrator.close();
 		writer.close();
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -912,12 +926,13 @@ for (const [entryPoint, write] of Object.entries(writeEntryPoints))
 			lock: "file",
 			now: new Date().toISOString(),
 		});
-		const migrator = new SqliteDatabase(path);
 		try {
 			const db = withFtsAdmissionWrites(writer);
 			db.prepare("INSERT INTO transcript_owners VALUES('alice')").run();
-			db.prepare("INSERT INTO entities VALUES('owned','alice','alpha owned','alpha owned',NULL)").run();
-			migrator.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER");
+			db.prepare(
+				"INSERT INTO entities(id,agent_id,name,canonical_name,compartment_id,entity_type,created_at,updated_at) VALUES('owned','alice','alpha owned','alpha owned',NULL,'person','2026-12-09','2026-12-09')",
+			).run();
+			externalExec(path, "ALTER TABLE memories ADD COLUMN fixture_added INTEGER");
 			write(db, "DELETE FROM transcript_owners WHERE session_key=? RETURNING session_key", "alice");
 			expect(writer.query("SELECT count(*) n FROM transcript_owners").get()).toEqual({ n: 0 });
 			expect(writer.query("SELECT n FROM entity_deletions").get()).toEqual({ n: 1 });
@@ -926,17 +941,30 @@ for (const [entryPoint, write] of Object.entries(writeEntryPoints))
 			).toEqual([{ name: "alpha owned" }]);
 			write(
 				db,
-				"INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,'alpha entry','alice','global') RETURNING id",
+				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,'alpha entry','alice','global','2026-12-09','2026-12-09') RETURNING id",
 				"entry",
 			);
 			expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(writer, base, "alice"))).toEqual([]);
 			expect(keywordSearch(writer, "alpha", 20, scope).map((row) => row.id)).toEqual(["entry"]);
 		} finally {
-			migrator.close();
 			writer.close();
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+function externalExec(path: string, sql: string): void {
+	const result = spawnSync(
+		process.execPath,
+		[
+			"-e",
+			'import {Database} from "bun:sqlite"; const db=new Database(process.argv[1]);try{db.exec(process.argv[2]);}finally{db.close();}',
+			path,
+			sql,
+		],
+		{ encoding: "utf8" },
+	);
+	if (result.status !== 0) throw new Error(result.stderr);
+}
 
 function countingDatabase(path: string) {
 	const raw = openConnection(path, {
@@ -967,7 +995,8 @@ function countingWriter(prefix: string) {
 }
 test("a repeated keyword write compiles once per connection and admits every row", () => {
 	const { dir, writer, db } = countingWriter("fts-write-cache-");
-	const insert = "INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,?,'alice','global')";
+	const insert =
+		"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,?,'alice','global','2026-12-09','2026-12-09')";
 	try {
 		for (const id of ["one", "two", "three"]) db.prepare(insert).run(id, `alpha ${id}`);
 		db.query(insert).run("four", "alpha four");
@@ -985,20 +1014,21 @@ test("a repeated keyword write compiles once per connection and admits every row
 });
 test("a reused keyword write runs against the schema another connection changed", () => {
 	const { dir, path, writer, db } = countingWriter("fts-write-cache-schema-");
-	const setup = new SqliteDatabase(path);
-	setup.exec(
+	externalExec(
+		path,
 		"CREATE TABLE transcript_owners(session_key TEXT PRIMARY KEY);CREATE TABLE entity_deletions(n INTEGER);INSERT INTO entity_deletions VALUES(0);CREATE TRIGGER entities_deletion_count AFTER DELETE ON entities BEGIN UPDATE entity_deletions SET n=n+1; END;CREATE VIRTUAL TABLE deleted_entity_names USING fts5(name);CREATE TRIGGER entities_keyword_delete AFTER DELETE ON entities BEGIN INSERT INTO deleted_entity_names(name) VALUES(old.name); END;CREATE TRIGGER transcript_owner_purge AFTER DELETE ON transcript_owners BEGIN DELETE FROM entities WHERE agent_id=old.session_key; END",
 	);
-	setup.close();
-	const migrator = new SqliteDatabase(path);
 	const purge = "DELETE FROM transcript_owners WHERE session_key=?";
-	const insert = "INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,'alpha cached','alice','global')";
+	const insert =
+		"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,'alpha cached','alice','global','2026-12-09','2026-12-09')";
 	try {
 		db.prepare(purge).run("nobody");
 		db.prepare(insert).run("before");
 		db.prepare("INSERT INTO transcript_owners VALUES('alice')").run();
-		db.prepare("INSERT INTO entities VALUES('owned','alice','alpha owned','alpha owned',NULL)").run();
-		migrator.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER");
+		db.prepare(
+			"INSERT INTO entities(id,agent_id,name,canonical_name,compartment_id,entity_type,created_at,updated_at) VALUES('owned','alice','alpha owned','alpha owned',NULL,'person','2026-12-09','2026-12-09')",
+		).run();
+		externalExec(path, "ALTER TABLE memories ADD COLUMN fixture_added INTEGER");
 		db.prepare(purge).run("alice");
 		db.prepare(insert).run("after");
 		expect(writer.compiled.filter((sql) => sql === purge || sql === insert)).toHaveLength(2);
@@ -1014,7 +1044,6 @@ test("a reused keyword write runs against the schema another connection changed"
 				.sort(),
 		).toEqual(["after", "before"]);
 	} finally {
-		migrator.close();
 		writer.close();
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -1024,10 +1053,9 @@ test("admitting rows reuses the admission statements its connection compiled", (
 	const member = "INSERT INTO fts_shard_members(base,generation,rowid,partition_id) VALUES(?,?,?,?)";
 	try {
 		for (const id of ["one", "two", "three"])
-			db.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,?,'alice','global')").run(
-				id,
-				`alpha ${id}`,
-			);
+			db.prepare(
+				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,?,'alice','global','2026-12-09','2026-12-09')",
+			).run(id, `alpha ${id}`);
 		expect(writer.compiled.filter((sql) => sql === member)).toHaveLength(1);
 		expect(writer.query("SELECT count(*) n FROM fts_shard_members WHERE base='memories_fts'").get()).toEqual({ n: 3 });
 		expect(
@@ -1080,7 +1108,7 @@ test("an interrupted duplicate scan resumes from its persisted cursor after a re
 	try {
 		for (let batch = 0; batch < 5; batch++)
 			db.prepare(
-				"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<50) INSERT INTO memories(id,content,agent_id,visibility) SELECT ?||'-'||i,'alpha scanned','alice','global' FROM c",
+				"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<50) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT ?||'-'||i,'alpha scanned','alice','global','2026-12-09','2026-12-09' FROM c",
 			).run(`M${batch}`);
 		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty").get()).toEqual({ n: 0 });
 		expect(scanTurn(raw, "memories_fts")).toEqual({ phase: "copying", updated: 100 });
@@ -1119,7 +1147,7 @@ test("a completed duplicate scan does not rerun when the owner restarts", () => 
 	try {
 		for (let batch = 0; batch < 3; batch++)
 			db.prepare(
-				"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<50) INSERT INTO memories(id,content,agent_id,visibility) SELECT ?||'-'||i,'alpha scanned','alice','global' FROM c",
+				"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<50) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT ?||'-'||i,'alpha scanned','alice','global','2026-12-09','2026-12-09' FROM c",
 			).run(`M${batch}`);
 		let scanned = 0;
 		for (const base of FTS_BASES)
@@ -1155,7 +1183,7 @@ test("a write repairs a duplicate membership left after the scan completed", () 
 	const { raw, db } = fixture();
 	try {
 		db.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('A1','alpha alice','alice','global')",
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A1','alpha alice','alice','global','2026-12-09','2026-12-09')",
 		).run();
 		const before = keywordSearch(raw, "alpha", 20, scope);
 		raw.exec(
@@ -1178,19 +1206,25 @@ test("a write repairs a duplicate membership left after the scan completed", () 
 for (const [conflict, sql] of [
 	[
 		"or rollback",
-		"INSERT OR ROLLBACK INTO memories(id,content,agent_id,visibility) VALUES('first','other','alice','global')",
+		"INSERT OR ROLLBACK INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('first','other','alice','global','2026-12-09','2026-12-09')",
 	],
 	["update or rollback", "UPDATE OR ROLLBACK memories SET id='first' WHERE id='second'"],
 ] as const)
 	test(`a SQLite ${conflict} inside an explicit transaction surfaces its own error`, () => {
 		const { raw, db } = fixture();
-		db.run("INSERT INTO memories(id,content,agent_id,visibility) VALUES('first','alpha','alice','global')");
+		db.run(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('first','alpha','alice','global','2026-12-09','2026-12-09')",
+		);
 		raw.exec("BEGIN");
-		db.run("INSERT INTO memories(id,content,agent_id,visibility) VALUES('second','beta','alice','global')");
+		db.run(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('second','beta','alice','global','2026-12-09','2026-12-09')",
+		);
 		expect(() => db.prepare(sql).run()).toThrow("UNIQUE constraint failed: memories.id");
 		expect(raw.inTransaction).toBe(false);
 		expect(raw.query("SELECT id FROM memories ORDER BY id").all()).toEqual([{ id: "first" }]);
-		db.run("INSERT INTO memories(id,content,agent_id,visibility) VALUES('third','gamma','alice','global')");
+		db.run(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('third','gamma','alice','global','2026-12-09','2026-12-09')",
+		);
 		expect(raw.query("SELECT rowid FROM memories_fts WHERE memories_fts MATCH 'gamma'").all()).toHaveLength(1);
 	});
 test("core helper writes publish FTS admission within their savepoint and roll back with the caller", () => {
@@ -1198,7 +1232,9 @@ test("core helper writes publish FTS admission within their savepoint and roll b
 	try {
 		raw.exec("BEGIN IMMEDIATE");
 		raw
-			.prepare("INSERT INTO memories(id,content,agent_id,visibility) VALUES('native','alpha native','alice','global')")
+			.prepare(
+				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('native','alpha native','alice','global','2026-12-09','2026-12-09')",
+			)
 			.run();
 		expect(raw.prepare("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()).not.toBeNull();
 		db.core("compartments.compartment_for", { ids: [], now: "2026-12-09T00:00:00.000Z" });

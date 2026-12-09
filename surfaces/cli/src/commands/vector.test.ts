@@ -1,12 +1,6 @@
-import { Database } from "bun:sqlite";
+import { createDatabase as Database } from "../sqlite.js";
 import { expect, test, spyOn } from "bun:test";
-import {
-	findSqliteVecExtension,
-	runMigrations,
-	compartmentFor,
-	syncEmbeddingCompartment,
-	repairVectorAdmissionStepInTx,
-} from "@signet/core";
+import { compartmentFor, syncEmbeddingCompartment, repairVectorAdmissionStepInTx } from "@signet/core";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,12 +15,8 @@ function fixture() {
 	const root = mkdtempSync(join(tmpdir(), "vector-migration-org-"));
 	mkdirSync(join(root, "memory"));
 	const path = join(root, "memory", "memories.db");
-	const db = new Database(path);
+	const db = Database(path);
 	db.exec("PRAGMA journal_mode=WAL");
-	const extension = findSqliteVecExtension();
-	if (!extension) throw new Error("sqlite-vec required");
-	db.loadExtension(extension);
-	runMigrations(db);
 	db.exec(
 		"BEGIN IMMEDIATE;DELETE FROM embedding_index_state;DROP TABLE vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);INSERT INTO classifications(id,name) VALUES('cls_secret','Secret')",
 	);
@@ -77,11 +67,11 @@ for (const keepBlobs of [false, true])
 	test(`offline vector repair preserves classified rows and equal hashes, keepBlobs=${keepBlobs}`, async () => {
 		const { root, path, compartment } = fixture();
 		try {
-			const interrupted = new Database(path);
+			const interrupted = Database(path);
 			interrupted.exec("UPDATE vector_shard_repairs SET phase='pending' WHERE projection='vec_embeddings'");
 			interrupted.close();
 			await command(root, ["--yes", ...(keepBlobs ? ["--keep-blobs"] : [])]);
-			const db = new Database(path, { readonly: true });
+			const db = Database(path, { readonly: true });
 			try {
 				expect(
 					db
@@ -122,7 +112,7 @@ test("offline vector repair cannot race the daemon's kernel workspace lock", asy
 	const lock = acquireSingleInstanceLock(join(root, ".daemon", "daemon.lock"));
 	if (!lock) throw new Error("fixture lock unavailable");
 	try {
-		const db = new Database(path, { readonly: true });
+		const db = Database(path, { readonly: true });
 		const before = db.query("SELECT * FROM embeddings ORDER BY id").all();
 		await expect(command(root, ["--yes"])).rejects.toThrow("workspace lock");
 		expect(db.query("SELECT * FROM embeddings ORDER BY id").all()).toEqual(before);

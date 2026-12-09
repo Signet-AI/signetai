@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { nativeWorkerBootstrap } from "./lib/native-worker-bootstrap";
 
 const root = join(import.meta.dir, "..");
 const tempDirectories: string[] = [];
@@ -17,7 +19,20 @@ describe("compiled vector repair large-corpus regression", () => {
 		tempDirectories.push(directory);
 		const binary = join(directory, process.platform === "win32" ? "vector-repair.exe" : "vector-repair");
 		const fixture = join(root, "scripts", "vector-repair-compiled-fixture.ts");
-		const build = spawnSync(process.execPath, ["build", "--compile", "--target=bun", "--outfile", binary, fixture], {
+		const suffix = `${process.platform}-${process.arch}${process.platform === "linux" ? "-gnu" : process.platform === "win32" ? "-msvc" : ""}`;
+		const bootstrap = join(directory, "bootstrap.ts");
+		writeFileSync(
+			bootstrap,
+			nativeWorkerBootstrap(fixture, join(root, "platform/daemon/src/runtime/update/native-runtime-assets.ts"), [
+				{
+					name: "signet-core",
+					contentBase64: readFileSync(join(root, "platform/core/binding", `signet-core.${suffix}.node`)).toString(
+						"base64",
+					),
+				},
+			]),
+		);
+		const build = spawnSync(process.execPath, ["build", "--compile", "--target=bun", "--outfile", binary, bootstrap], {
 			cwd: root,
 			encoding: "utf8",
 			timeout: 120_000,

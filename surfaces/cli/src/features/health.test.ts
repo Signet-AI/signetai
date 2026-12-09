@@ -116,8 +116,7 @@ describe("status report openclaw backup risk", () => {
 			persistWorkspaceLayout(workspace, { version: 2 });
 			const db = Database(join(workspace, "data", "signet.db"));
 			try {
-				db.exec("CREATE TABLE memories (id TEXT PRIMARY KEY)");
-				db.exec("INSERT INTO memories (id) VALUES ('m1')");
+				db.exec("INSERT INTO memories (id,content,created_at,updated_at) VALUES ('m1','fixture','2026','2026')");
 			} finally {
 				db.close();
 			}
