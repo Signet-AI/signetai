@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+pub mod compartments;
 pub mod error;
+pub mod fts;
 pub mod migrations;
 pub mod storage;
 

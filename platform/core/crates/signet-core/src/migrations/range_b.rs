@@ -219,6 +219,51 @@ mod v154_transcript_capture_source_identity;
 #[path = "v155_source_sync_failures.rs"]
 mod v155_source_sync_failures;
 
+#[path = "v156_embedding_repair_checkpoints.rs"]
+mod v156_embedding_repair_checkpoints;
+
+#[path = "v157_embedding_repair_progress.rs"]
+mod v157_embedding_repair_progress;
+
+#[path = "v158_dreaming_candidate_scan_index.rs"]
+mod v158_dreaming_candidate_scan_index;
+
+#[path = "v159_retire_obsolete_invocation_ledger.rs"]
+mod v159_retire_obsolete_invocation_ledger;
+
+#[path = "v160_import_admission_ledger.rs"]
+mod v160_import_admission_ledger;
+
+#[path = "v161_entity_prune_keyset_index.rs"]
+mod v161_entity_prune_keyset_index;
+
+#[path = "v162_generic_entity_prune_scan_generation.rs"]
+mod v162_generic_entity_prune_scan_generation;
+
+#[path = "v163_retire_memory_content_safety.rs"]
+mod v163_retire_memory_content_safety;
+
+#[path = "v164_claim_event_time.rs"]
+mod v164_claim_event_time;
+
+#[path = "v165_dreaming_history.rs"]
+mod v165_dreaming_history;
+
+#[path = "v166_dreaming_pass_peak_context.rs"]
+mod v166_dreaming_pass_peak_context;
+
+#[path = "v167_memories_fts_porter.rs"]
+mod v167_memories_fts_porter;
+
+#[path = "v168_retire_source_paragraph_claims.rs"]
+mod v168_retire_source_paragraph_claims;
+
+#[path = "v169_dreaming_evidence_review_cursor.rs"]
+mod v169_dreaming_evidence_review_cursor;
+
+#[path = "v170_dependency_history_compaction_state.rs"]
+mod v170_dependency_history_compaction_state;
+
 pub(super) static MIGRATIONS: &[Migration] = &[
     Migration {
         version: 96,
@@ -1230,6 +1275,238 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["source_sync_failures"],
             indexes: &["idx_source_sync_failures_active"],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 156,
+        name: "embedding-repair-checkpoints",
+        up: v156_embedding_repair_checkpoints::up,
+        artifacts: Some(Artifacts {
+            tables: &["embedding_repair_checkpoints"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 157,
+        name: "embedding-repair-progress",
+        up: v157_embedding_repair_progress::up,
+        artifacts: Some(Artifacts {
+            tables: &["embedding_repair_progress"],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "embedding_repair_checkpoints",
+                column: "profile_fingerprint",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 158,
+        name: "dreaming-candidate-scan-index",
+        up: v158_dreaming_candidate_scan_index::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &["idx_memories_agent_kind"],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 159,
+        name: "retire-obsolete-invocation-ledger",
+        up: v159_retire_obsolete_invocation_ledger::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 160,
+        name: "import-admission-ledger",
+        up: v160_import_admission_ledger::up,
+        artifacts: Some(Artifacts {
+            tables: &["import_admission_ledger", "import_admission_events"],
+            indexes: &[
+                "idx_import_admission_status",
+                "idx_import_admission_events_key",
+            ],
+            columns: &[
+                ColumnArtifact {
+                    table: "import_admission_ledger",
+                    column: "workspace_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "import_admission_ledger",
+                    column: "request_fingerprint",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "import_admission_ledger",
+                    column: "source_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "import_admission_ledger",
+                    column: "lease_token",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "import_admission_ledger",
+                    column: "lease_expires_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "import_admission_ledger",
+                    column: "attempt_count",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 161,
+        name: "entity-prune-keyset-index",
+        up: v161_entity_prune_keyset_index::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &["idx_entities_agent_updated_id"],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 162,
+        name: "generic-entity-prune-scan-generation",
+        up: v162_generic_entity_prune_scan_generation::up,
+        artifacts: Some(Artifacts {
+            tables: &["generic_entity_prune_scan_state"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 163,
+        name: "retire-memory-content-safety",
+        up: v163_retire_memory_content_safety::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 164,
+        name: "claim-event-time",
+        up: v164_claim_event_time::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "entity_attributes",
+                    column: "occurred_start",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_attributes",
+                    column: "occurred_end",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_attributes",
+                    column: "valid_from",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_attributes",
+                    column: "valid_until",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_attributes",
+                    column: "time_precision",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 165,
+        name: "dreaming-history",
+        up: v165_dreaming_history::up,
+        artifacts: Some(Artifacts {
+            tables: &["dreaming_history_nodes"],
+            indexes: &["idx_dreaming_history_nodes_pass"],
+            columns: &[ColumnArtifact {
+                table: "dreaming_passes",
+                column: "scope_key",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 166,
+        name: "dreaming-pass-peak-context",
+        up: v166_dreaming_pass_peak_context::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "dreaming_passes",
+                column: "tokens_peak_context",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 167,
+        name: "memories-fts-porter",
+        up: v167_memories_fts_porter::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 168,
+        name: "retire-source-paragraph-claims",
+        up: v168_retire_source_paragraph_claims::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 169,
+        name: "dreaming-evidence-review-cursor",
+        up: v169_dreaming_evidence_review_cursor::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "dreaming_evidence_consumption",
+                    column: "cursor_basis",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "dreaming_evidence_consumption",
+                    column: "stalled_passes",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 170,
+        name: "dependency-history-compaction-state",
+        up: v170_dependency_history_compaction_state::up,
+        artifacts: Some(Artifacts {
+            tables: &["dependency_history_compaction_state"],
+            indexes: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
