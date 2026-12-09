@@ -1,22 +1,41 @@
+import {
+	FTS_BASES,
+	type FtsBase,
+	compartment,
+	resetVectorAdmissionProjection,
+	type VectorProjectionBase,
+	vectorAdmissionRowsSql,
+	vectorAdmissionFingerprint,
+	vectorAdmissionMoveSql,
+	prepareVectorAdmissionWriter,
+	ftsAdmissionRowsSql,
+	ftsPendingRowsSql,
+	initializeFtsPartitionRepairs,
+	installFtsAdmissionTriggers,
+} from "@signet/core-binding";
+export {
+	FTS_BASES,
+	type FtsBase,
+	installCompartmentFts,
+	rebuildBaseCompartmentFts,
+	ensureCompartmentShards,
+	compartmentFor,
+	type CompartmentWriteScope,
+	classificationsForWrite,
+	compartmentForWrite,
+	syncEmbeddingCompartment,
+	inheritEmbeddingCompartment,
+	resetVectorAdmissionProjection,
+	rebuildCompartmentFtsShards,
+	type VectorProjectionBase,
+	prepareVectorAdmissionWriter,
+	initializeFtsPartitionRepairs,
+	installFtsAdmissionTriggers,
+} from "@signet/core-binding";
 import { attempt } from "./attempt";
 import type { MigrationDb } from "./migrations/contract";
-import {
-	inFlightClassificationJobsSql,
-	readAdmissionKeySql,
-	usesAdmissionShards,
-	readScopeSql,
-	type ReadScope,
-} from "./read-scope";
-import { ClassifiedDestinationError, currentWritePrincipal } from "./write-principal";
+import { readAdmissionKeySql, usesAdmissionShards, readScopeSql, type ReadScope } from "./read-scope";
 
-export const FTS_BASES = [
-	"memories_fts",
-	"memory_hints_fts",
-	"session_transcripts_fts",
-	"memory_artifacts_fts",
-	"entities_fts",
-] as const;
-export type FtsBase = (typeof FTS_BASES)[number];
 const SOURCES: Record<FtsBase, { table: string; columns: readonly string[] }> = {
 	memories_fts: { table: "memories", columns: ["content"] },
 	memory_hints_fts: { table: "memory_hints", columns: ["hint"] },
@@ -24,10 +43,7 @@ const SOURCES: Record<FtsBase, { table: string; columns: readonly string[] }> = 
 	memory_artifacts_fts: { table: "memory_artifacts", columns: ["content", "source_path"] },
 	entities_fts: { table: "entities", columns: ["name", "canonical_name"] },
 };
-function compartment(c: number): number {
-	if (!Number.isSafeInteger(c) || c < 1) throw new Error("Invalid compartment");
-	return c;
-}
+
 export function selectShardTables(names: readonly string[], readable: readonly number[] | "all"): string[] {
 	const allowed = readable === "all" ? null : new Set(readable.map(compartment));
 	const bases = new Set<string>([...FTS_BASES, "vec_embeddings", "vec_embeddings_staging"]);
@@ -69,223 +85,13 @@ export function vecShardTables(
 ): string[] {
 	return physicalShardTables(db, base, compartments);
 }
-export function installCompartmentFts(db: MigrationDb, base: FtsBase, c: number | null): void {
-	const schema = db.prepare("SELECT sql FROM sqlite_master WHERE name=? AND type='table'").get(base);
-	if (typeof schema?.sql !== "string") return;
-	const { table, columns } = SOURCES[base];
-	const name = c === null ? base : `${base}__c${compartment(c)}`;
-	if (c !== null)
-		db.exec(
-			schema.sql.replace(
-				/CREATE VIRTUAL TABLE\s+(?:IF NOT EXISTS\s+)?["`[]?\w+["`\]]?/i,
-				`CREATE VIRTUAL TABLE IF NOT EXISTS ${name}`,
-			),
-		);
-	const condition = (row: string) => `${row}.compartment_id IS ${c === null ? "NULL" : compartment(c)}`;
-	const names = columns.join(", ");
-	const values = (row: string) => columns.map((col) => `${row}.${col}`).join(", ");
-	for (const suffix of ["ai", "ad", "au"]) db.exec(`DROP TRIGGER IF EXISTS ${name}_${suffix}`);
-	db.exec(`
- CREATE TRIGGER ${name}_ai AFTER INSERT ON ${table} WHEN ${condition("new")} BEGIN
- INSERT INTO ${name}(rowid, ${names}) VALUES(new.rowid, ${values("new")}); END;
- CREATE TRIGGER ${name}_ad AFTER DELETE ON ${table} WHEN ${condition("old")} BEGIN
- INSERT INTO ${name}(${name}, rowid, ${names}) VALUES('delete', old.rowid, ${values("old")}); END;
- CREATE TRIGGER ${name}_au AFTER UPDATE OF ${names},compartment_id ON ${table} BEGIN
- INSERT INTO ${name}(${name}, rowid, ${names}) SELECT 'delete', old.rowid, ${values("old")} WHERE ${condition("old")};
- INSERT INTO ${name}(rowid, ${names}) SELECT new.rowid, ${values("new")} WHERE ${condition("new")}; END;
- `);
-}
-export function rebuildBaseCompartmentFts(db: MigrationDb): void {
-	for (const base of FTS_BASES) {
-		const { table, columns } = SOURCES[base];
-		if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(base)) continue;
-		for (const row of db.prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name=?").all(table)) {
-			if (
-				typeof row.name === "string" &&
-				typeof row.sql === "string" &&
-				new RegExp(`INSERT INTO ${base}\\s*\\(`).test(row.sql)
-			) {
-				if (!/^\w+$/.test(row.name)) throw new Error("Invalid trigger name");
-				db.exec(`DROP TRIGGER ${row.name}`);
-			}
-		}
-		installCompartmentFts(db, base, null);
-		db.exec(
-			`INSERT INTO ${base}(${base}) VALUES('delete-all'); INSERT INTO ${base}(rowid,${columns.join(",")}) SELECT rowid,${columns.join(",")} FROM ${table} WHERE compartment_id IS NULL`,
-		);
-	}
-	if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='memories_fts_state'").get()) {
-		db.exec(
-			`UPDATE memories_fts_state SET memory_count=(SELECT COUNT(*) FROM memories WHERE compartment_id IS NULL), indexed_count=(SELECT COUNT(*) FROM memories_fts_docsize)`,
-		);
-	}
-}
-export function ensureCompartmentShards(db: MigrationDb, c: number, dims: number): void {
-	compartment(c);
-	for (const base of FTS_BASES) installCompartmentFts(db, base, c);
-	if (dims === 0) {
-		for (const base of ["vec_embeddings", "vec_embeddings_staging"]) {
-			const schema = db.prepare("SELECT sql FROM sqlite_master WHERE name=? AND type='table'").get(base);
-			if (typeof schema?.sql === "string" && /USING\s+vec0/i.test(schema.sql) && /id\s+TEXT/i.test(schema.sql))
-				db.exec(
-					schema.sql.replace(
-						/CREATE VIRTUAL TABLE\s+(?:IF NOT EXISTS\s+)?["`[]?\w+["`\]]?/i,
-						`CREATE VIRTUAL TABLE IF NOT EXISTS ${base}__c${c}`,
-					),
-				);
-		}
-		return;
-	}
-	if (!Number.isSafeInteger(dims) || dims < 1 || dims > 65536) throw new Error("Invalid vector dimensions");
-	db.exec(
-		`CREATE VIRTUAL TABLE IF NOT EXISTS vec_embeddings__c${c} USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[${dims}] distance_metric=cosine)`,
-	);
-}
-export function compartmentFor(db: MigrationDb, classificationIds: readonly string[]): number | null {
-	const ids = [...new Set(classificationIds)].sort();
-	if (ids.length === 0) return null;
-	if (ids.some((id) => !/^cls_[a-zA-Z0-9_-]+$/.test(id))) throw new Error("Invalid classification id");
-	const key = ids.join(",");
-	const existing = db.prepare("SELECT id FROM compartments WHERE key=?").get(key);
-	if (typeof existing?.id === "number") return existing.id;
-	db.prepare("INSERT OR IGNORE INTO compartments(key,created_at) VALUES (?,?)").run(key, new Date().toISOString());
-	const row = db.prepare("SELECT id FROM compartments WHERE key=?").get(key);
-	if (typeof row?.id !== "number") throw new Error("Compartment not created");
-	for (const id of ids)
-		db.prepare("INSERT OR IGNORE INTO compartment_members(compartment_id,classification_id) VALUES (?,?)").run(
-			row.id,
-			id,
-		);
-	ensureCompartmentShards(db, row.id, 0);
-	return row.id;
-}
 
-export interface CompartmentWriteScope {
-	readonly agentId: string;
-	readonly sessionKey?: string | null;
-	readonly sourceId?: string | null;
-	readonly memoryId?: string | null;
-	readonly parentCompartment?: number | null;
-}
-export function classificationsForWrite(
-	db: Pick<MigrationDb, "prepare">,
-	input: CompartmentWriteScope,
-): readonly string[] {
-	if (!input.agentId) throw new Error("agent_required");
-	const labels = new Set<string>();
-	const schema = shardSchema(db);
-	const add = (rows: readonly Record<string, unknown>[]) => {
-		for (const row of rows) if (typeof row.classification_id === "string") labels.add(row.classification_id);
-	};
-	if (input.parentCompartment !== undefined && input.parentCompartment !== null)
-		add(
-			ftsStatement(db, "SELECT classification_id FROM compartment_members WHERE compartment_id=?").all(
-				input.parentCompartment,
-			),
-		);
-	const assignments = (session: unknown, source: unknown, memory: unknown) => {
-		const sessions =
-			typeof session === "string"
-				? [...new Set([session, `session:${session}`, ...(session.startsWith("session:") ? [session.slice(8)] : [])])]
-				: [];
-		const sources: string[] = [];
-		if (typeof source === "string") {
-			sources.push(source);
-			for (let i = source.indexOf(":"); i >= 0; i = source.indexOf(":", i + 1)) sources.push(source.slice(0, i));
-		}
-		add(
-			ftsStatement(
-				db,
-				"SELECT classification_id FROM classification_assignments WHERE target_kind='agent' AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='session' AND target_id IN (SELECT value FROM json_each(?)) AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='source' AND target_id IN (SELECT value FROM json_each(?)) AND agent_id=? UNION ALL SELECT classification_id FROM classification_assignments WHERE target_kind='memory' AND target_id=? AND agent_id=?",
-			).all(
-				input.agentId,
-				JSON.stringify(sessions),
-				input.agentId,
-				JSON.stringify(sources),
-				input.agentId,
-				memory,
-				input.agentId,
-			),
-		);
-		if (schema.tables.has("org_jobs")) {
-			const targets = [
-				["agent", [input.agentId]],
-				["session", sessions],
-				["source", sources],
-				["memory", typeof memory === "string" ? [memory] : []],
-			] as const;
-			const arms: string[] = [];
-			const args: string[] = [];
-			for (const [kind, ids] of targets) {
-				if (ids.length === 0) continue;
-				arms.push(
-					"SELECT json_extract(params_json,'$.id') AS classification_id FROM org_jobs WHERE json_valid(params_json) AND kind='classify' AND status IN ('pending','running') AND json_extract(params_json,'$.target.agentId')=? AND json_extract(params_json,'$.target.kind')=? " +
-						(kind === "agent"
-							? ""
-							: " AND json_extract(params_json,'$.target.id') IN (SELECT value FROM json_each(?))"),
-				);
-				args.push(input.agentId, kind);
-				if (kind !== "agent") args.push(JSON.stringify(ids));
-			}
-			add(ftsStatement(db, arms.join(" UNION ALL ")).all(...args));
-		}
-	};
-	assignments(input.sessionKey ?? null, input.sourceId ?? null, input.memoryId ?? null);
-	if (input.memoryId && schema.tables.has("memories")) {
-		const columns = tableColumns(db, "memories");
-		const parent = ftsStatement(
-			db,
-			`SELECT compartment_id,${columns.has("source_id") ? "source_id" : "NULL AS source_id"} FROM memories WHERE id=? AND agent_id=?`,
-		).get(input.memoryId, input.agentId);
-		if (typeof parent?.compartment_id === "number")
-			add(
-				ftsStatement(db, "SELECT classification_id FROM compartment_members WHERE compartment_id=?").all(
-					parent.compartment_id,
-				),
-			);
-		if (parent) assignments(parent.source_id, parent.source_id, input.memoryId);
-	}
-	if (input.sourceId)
-		for (const [table, key] of [
-			["memory_artifacts", "source_path"],
-			["session_transcripts", "session_key"],
-		]) {
-			if (!table || !key || !schema.tables.has(table)) continue;
-			for (const parent of ftsStatement(
-				db,
-				`SELECT compartment_id,source_id,session_key FROM ${table} WHERE agent_id=? AND ${key}=?`,
-			).all(input.agentId, input.sourceId)) {
-				if (typeof parent.compartment_id === "number")
-					add(
-						ftsStatement(db, "SELECT classification_id FROM compartment_members WHERE compartment_id=?").all(
-							parent.compartment_id,
-						),
-					);
-				assignments(parent.session_key, parent.source_id, null);
-			}
-		}
-	const principal = currentWritePrincipal();
-	if (
-		principal &&
-		labels.size > 0 &&
-		ftsStatement(
-			db,
-			"SELECT 1 FROM json_each(?) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?)))) LIMIT 1",
-		).get(JSON.stringify([...labels]), principal.userId, principal.userId)
-	)
-		throw new ClassifiedDestinationError();
-	return [...labels].sort();
-}
 export function assertLocalBundleRestore(db: Pick<MigrationDb, "prepare">): void {
 	if (
 		db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='organization'").get() &&
 		db.prepare("SELECT 1 FROM organization WHERE id=1 AND claimed_at IS NOT NULL").get()
 	)
 		throw new Error("org_policy");
-}
-
-export function compartmentForWrite(db: MigrationDb, input: CompartmentWriteScope): number | null {
-	return compartmentFor(db, classificationsForWrite(db, input));
 }
 
 interface ShardSchema {
@@ -329,149 +135,7 @@ export function cachedStatement(db: Pick<MigrationDb, "prepare">, sql: string): 
 function execCached(db: Pick<MigrationDb, "prepare">, sql: string): void {
 	for (const statement of sql.split(";")) if (statement.trim()) cachedStatement(db, statement.trim()).run();
 }
-function tableColumns(db: Pick<MigrationDb, "prepare">, table: string): ReadonlySet<string> {
-	const schema = shardSchema(db);
-	const hit = schema.columns.get(table);
-	if (hit) return hit;
-	if (!/^\w+$/.test(table)) throw new Error("invalid_table");
-	const columns = new Set(
-		db
-			.prepare(`PRAGMA table_info(${table})`)
-			.all()
-			.flatMap((row) => (typeof row.name === "string" ? [row.name] : [])),
-	);
-	schema.columns.set(table, columns);
-	return columns;
-}
-export function syncEmbeddingCompartment(
-	db: MigrationDb,
-	store: "embeddings" | "embeddings_staging",
-	id: string,
-	projection?: "vec_embeddings" | "vec_embeddings_staging",
-	vector?: Float32Array,
-	staleDimensions: "reject" | "skip" = "reject",
-): number {
-	inheritEmbeddingCompartment(db, store, id);
-	const columns = tableColumns(db, store);
-	const row = cachedStatement(
-		db,
-		`SELECT id,vector,dimensions,${columns.has("compartment_id") ? "compartment_id" : "NULL AS compartment_id"}${columns.has("projection_compartment_id") ? ",projection_compartment_id" : ""} FROM ${store} WHERE id=?`,
-	).get(id);
-	let base = projection ?? (store === "embeddings" ? "vec_embeddings" : "vec_embeddings_staging");
-	let schema = shardSchema(db);
-	if (projection === undefined && schema.tables.has("embedding_index_state")) {
-		const profile = store === "embeddings" ? "active_profile_json" : "staging_profile_json";
-		const fallback =
-			store === "embeddings_staging"
-				? "CASE WHEN json_valid(active_profile_json) AND json_extract(active_profile_json,'$.projectionSlot')='staging' THEN 'active' ELSE 'staging' END"
-				: "'active'";
-		const state = cachedStatement(
-			db,
-			`SELECT COALESCE(CASE WHEN json_valid(${profile}) THEN json_extract(${profile},'$.projectionSlot') END,${fallback}) slot,CASE WHEN json_valid(${profile}) THEN json_extract(${profile},'$.dimensions') END dimensions FROM embedding_index_state WHERE id=1`,
-		).get();
-		if (
-			store === "embeddings_staging" &&
-			typeof state?.dimensions === "number" &&
-			row &&
-			row.dimensions !== state.dimensions
-		)
-			return 0;
-		if (state?.slot === "staging") base = "vec_embeddings_staging";
-		else if (state?.slot === "active") base = "vec_embeddings";
-	}
-	if (!row || !schema.tables.has(base)) return 0;
-	const c = typeof row.compartment_id === "number" ? compartment(row.compartment_id) : null;
-	const previous = columns.has("projection_compartment_id") ? row.projection_compartment_id : row.compartment_id;
-	const old = typeof previous === "number" ? `${base}__c${compartment(previous)}` : base;
-	if (schema.tables.has(old)) cachedStatement(db, `DELETE FROM ${old} WHERE id=?`).run(id);
-	if (row.vector === null && vector === undefined) return 0;
-	const payload = vector ?? row.vector;
-	const projectedDimensions = /embedding\s+FLOAT\[(\d+)\]/i.exec(schema.tables.get(base) ?? "")?.[1];
-	if (
-		staleDimensions === "skip" &&
-		projectedDimensions &&
-		ArrayBuffer.isView(payload) &&
-		payload.byteLength !== Number(projectedDimensions) * 4
-	)
-		return 0;
-	const target = c === null ? base : `${base}__c${c}`;
-	if (!schema.tables.has(target)) {
-		const definition = schema.tables.get(base);
-		if (!definition) throw new Error("vector_index_missing");
-		db.exec(
-			/USING\s+vec0/i.test(definition)
-				? definition.replace(
-						/CREATE VIRTUAL TABLE\s+(?:IF NOT EXISTS\s+)?["`[]?\w+["`\]]?/i,
-						`CREATE VIRTUAL TABLE ${target}`,
-					)
-				: `CREATE TABLE ${target}(id TEXT PRIMARY KEY,embedding BLOB)`,
-		);
-		schema = shardSchema(db);
-		if (!schema.tables.has(target)) throw new Error("vector_shard_missing");
-	}
-	cachedStatement(db, `INSERT INTO ${target}(id,embedding) VALUES (?,?)`).run(id, vector ?? row.vector);
-	const changes = cachedStatement(db, "SELECT changes() n").get();
-	if (typeof changes?.n !== "number") throw new Error("vector_projection_count_missing");
-	if (columns.has("projection_compartment_id"))
-		cachedStatement(db, `UPDATE ${store} SET projection_compartment_id=? WHERE id=?`).run(c, id);
-	syncVectorAdmission(db, base, store, id, vector);
-	return changes.n;
-}
-export function inheritEmbeddingCompartment(
-	db: MigrationDb,
-	store: "embeddings" | "embeddings_staging",
-	id: string,
-): void {
-	const columns = tableColumns(db, store);
-	if (!columns.has("source_id") || !columns.has("compartment_id")) return;
-	const row = cachedStatement(db, `SELECT agent_id,source_type,source_id,compartment_id FROM ${store} WHERE id=?`).get(
-		id,
-	);
-	if (!row) return;
-	let agent = typeof row.agent_id === "string" ? row.agent_id : null;
-	let parent: number | null = null;
-	const sources =
-		row.source_type === "memory"
-			? [["memories", "id"]]
-			: row.source_type === "skill"
-				? [["entities", "id"]]
-				: [
-						["memory_artifacts", "source_path"],
-						["session_transcripts", "session_key"],
-					];
-	for (const [table, key] of sources) {
-		if (!table || !key || !shardSchema(db).tables.has(table)) continue;
-		const source = cachedStatement(
-			db,
-			`SELECT agent_id,compartment_id FROM ${table} WHERE ${key}=?${agent === null ? "" : " AND agent_id=?"}`,
-		).get(...(agent === null ? [row.source_id] : [row.source_id, agent]));
-		if (typeof source?.agent_id === "string") agent = source.agent_id;
-		if (typeof source?.compartment_id === "number")
-			parent = compartmentFor(db, [
-				...cachedStatement(db, "SELECT classification_id FROM compartment_members WHERE compartment_id IN (?,?)")
-					.all(parent, source.compartment_id)
-					.flatMap((r) => (typeof r.classification_id === "string" ? [r.classification_id] : [])),
-			]);
-	}
-	if (agent === null) return;
-	const c = compartmentForWrite(db, {
-		agentId: agent,
-		sourceId: typeof row.source_id === "string" ? row.source_id : null,
-		memoryId: row.source_type === "memory" && typeof row.source_id === "string" ? row.source_id : null,
-		parentCompartment: parent,
-	});
-	if (c !== row.compartment_id || agent !== row.agent_id)
-		cachedStatement(db, `UPDATE ${store} SET compartment_id=?,agent_id=? WHERE id=?`).run(c, agent, id);
-}
 
-export function resetVectorAdmissionProjection(db: MigrationDb, base: VectorProjectionBase): void {
-	if (!shardSchema(db).tables.has("vector_shard_repairs")) return;
-	const state = db.prepare("SELECT job_id FROM vector_shard_repairs WHERE projection=?").get(base);
-	if (state?.job_id != null) throw new Error("vector_projection_repair_busy");
-	db.prepare(
-		"UPDATE vector_shard_repairs SET phase='pending',building_generation=NULL,cursor='',job_id=NULL WHERE projection=?",
-	).run(base);
-}
 export function resetCompartmentVectorShards(db: MigrationDb, base: string): void {
 	if (base !== "vec_embeddings" && base !== "vec_embeddings_staging") throw new Error("Invalid vector base");
 	resetVectorAdmissionProjection(db, base);
@@ -547,35 +211,6 @@ export function missingCompartmentVectorPredicate(
 	return `(${conditions.join(" OR ")})`;
 }
 
-export function rebuildCompartmentFtsShards(db: MigrationDb): void {
-	for (const base of FTS_BASES) {
-		const { table, columns } = SOURCES[base];
-		if (
-			!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(base) ||
-			!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='compartment_id'`).get()
-		)
-			continue;
-		const ids = new Set(
-			db
-				.prepare(`SELECT DISTINCT compartment_id id FROM ${table} WHERE compartment_id IS NOT NULL`)
-				.all()
-				.flatMap((r) => (typeof r.id === "number" ? [r.id] : [])),
-		);
-		for (const row of db
-			.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB ?")
-			.all(`${base}__c[0-9]*`))
-			if (typeof row.name === "string" && new RegExp(`^${base}__c[1-9][0-9]*$`).test(row.name))
-				ids.add(Number(row.name.split("__c")[1]));
-		for (const c of ids) {
-			installCompartmentFts(db, base, c);
-			const shard = `${base}__c${c}`;
-			db.exec(
-				`INSERT INTO ${shard}(${shard}) VALUES('delete-all');INSERT INTO ${shard}(rowid,${columns.join(",")}) SELECT rowid,${columns.join(",")} FROM ${table} WHERE compartment_id=${compartment(c)}`,
-			);
-		}
-	}
-}
-
 export function vectorShardSwapStatements(names: readonly string[], active: string, staging: string): string[] {
 	if (
 		!["vec_embeddings", "vec_embeddings_staging"].includes(active) ||
@@ -598,213 +233,6 @@ export function vectorShardSwapStatements(names: readonly string[], active: stri
 	return statements;
 }
 
-export type VectorProjectionBase = "vec_embeddings" | "vec_embeddings_staging";
-function vectorAdmissionRowsSql(
-	store: "embeddings" | "embeddings_staging",
-	wanted: string,
-	preparingBase?: VectorProjectionBase,
-): string {
-	const preparingJob = preparingBase ? "_vector_build.job_id" : undefined;
-	const memoryLabels = inFlightClassificationJobsSql("m", undefined, preparingJob);
-	const embeddingLabels = inFlightClassificationJobsSql(
-		"e",
-		{
-			memory: "source_id",
-			source: "source_id",
-			session: null,
-		},
-		preparingJob,
-	);
-	const preparation = preparingBase
-		? ` JOIN vector_shard_repairs _vector_build ON _vector_build.projection='${preparingBase}'`
-		: "";
-	return `SELECT e.id,e.agent_id,CASE WHEN e.source_type='memory' THEN 1 ELSE 0 END recall_kind,CASE WHEN m.id IS NULL OR m.visibility='global' THEN 'global' WHEN m.visibility='archived' THEN 'archived' ELSE 'private' END visibility,m.project,CASE WHEN m.id IS NOT NULL THEN m.compartment_id ELSE e.compartment_id END compartment_id,e.compartment_id embedding_compartment_id,(SELECT json_group_array(value) FROM (SELECT value FROM json_each(${memoryLabels}) UNION SELECT value FROM json_each(${embeddingLabels}) ORDER BY value)) in_flight_jobs FROM ${store} e${preparation} LEFT JOIN memories m ON m.id=e.source_id AND e.source_type='memory' WHERE e.id=${wanted} AND e.agent_id IS NOT NULL AND length(e.agent_id)>0 AND (e.source_type!='memory' OR (m.id IS NOT NULL AND m.agent_id=e.agent_id))`;
-}
-function vectorAdmissionFingerprint(alias: string): string {
-	return `json_array(${alias}.agent_id,${alias}.visibility,${alias}.project,${alias}.compartment_id,${alias}.embedding_compartment_id,json(${alias}.in_flight_jobs),${alias}.recall_kind)`;
-}
-function vectorRecallRowsSql(
-	base: VectorProjectionBase,
-	store: "embeddings" | "embeddings_staging",
-	condition: string,
-): string {
-	const members = `SELECT s.partition_id,e.id FROM ${store} e CROSS JOIN vector_shard_members s ON s.projection='${base}' AND s.embedding_id=e.id WHERE ${condition}`;
-	return `DELETE FROM vector_shard_recall_rows WHERE (partition_id,embedding_id) IN (${members});
-	INSERT INTO vector_shard_recall_rows(partition_id,embedding_id,memory_id,memory_scope,is_current,is_aggregate) SELECT s.partition_id,e.id,m.id,m.scope,CASE WHEN m.id IS NOT NULL AND m.is_deleted=0 AND m.superseded_by IS NULL AND m.stale_at IS NULL THEN 1 ELSE 0 END,CASE WHEN m.source_type='aggregate-recall' THEN 1 ELSE 0 END FROM ${store} e CROSS JOIN vector_shard_members s ON s.projection='${base}' AND s.embedding_id=e.id LEFT JOIN memories m ON e.source_type='memory' AND m.id=e.source_id AND m.agent_id=e.agent_id WHERE ${condition};`;
-}
-function vectorAdmissionRemoveSql(base: VectorProjectionBase, ids: string): string {
-	const queue = `_vector_admission_remove_${base}`;
-	return `DELETE FROM ${queue};INSERT INTO ${queue}(id) ${ids};DELETE FROM ${queue};`;
-}
-function vectorAdmissionMoveSql(
-	base: VectorProjectionBase,
-	store: "embeddings" | "embeddings_staging",
-	table: string,
-	wanted: string,
-	generation: number,
-	preparing = false,
-	fallbackTable: string = base,
-	vectorBytes?: number,
-): string {
-	const rows = vectorAdmissionRowsSql(store, wanted, preparing ? base : undefined);
-	const fingerprint = vectorAdmissionFingerprint("r");
-	const live = `SELECT m.generation FROM vector_shard_members m JOIN vector_shard_keys k ON k.id=m.partition_id WHERE m.projection='${base}' AND m.embedding_id=${wanted} AND k.retired_generation IS NULL AND k.generation<=(SELECT active_generation FROM vector_shard_repairs WHERE projection='${base}')`;
-	const fallbackId = fallbackTable === base ? "e.id" : `(SELECT json_array(e.id,generation) FROM (${live}) LIMIT 1)`;
-	const removal = preparing
-		? `DELETE FROM ${table} WHERE id=json_array(${wanted},${generation}); DELETE FROM vector_shard_members WHERE projection='${base}' AND generation=${generation} AND embedding_id=${wanted};`
-		: `${vectorAdmissionRemoveSql(base, `SELECT json_array(${wanted},generation) FROM (${live})`)} DELETE FROM vector_shard_members WHERE projection='${base}' AND embedding_id=${wanted} AND EXISTS(SELECT 1 FROM vector_shard_keys k WHERE k.id=vector_shard_members.partition_id AND k.projection='${base}' AND k.retired_generation IS NULL AND k.generation<=${generation});`;
-	return `
-	DELETE FROM _vector_admission_transfer;
-	INSERT INTO _vector_admission_transfer(id,vector) SELECT e.id,COALESCE((SELECT vector FROM _vector_admission_override WHERE id=e.id),e.vector,(SELECT embedding FROM ${fallbackTable} WHERE id=${fallbackId}),(SELECT embedding FROM ${base} WHERE id=e.id)) FROM ${store} e WHERE e.id=${wanted};
-	${removal}
-	INSERT OR IGNORE INTO vector_shard_keys(projection,generation,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,recall_kind) SELECT '${base}',${generation},${fingerprint},r.agent_id,r.visibility,r.project,r.compartment_id,r.embedding_compartment_id,r.in_flight_jobs,r.recall_kind FROM (${rows}) r;
-	INSERT INTO ${table}(id,admission,embedding) SELECT json_array(r.id,${generation}),k.id,t.vector FROM (${rows}) r JOIN vector_shard_keys k ON k.projection='${base}' AND k.generation=${generation} AND k.fingerprint=${fingerprint} JOIN _vector_admission_transfer t ON t.id=r.id WHERE t.vector IS NOT NULL${vectorBytes === undefined ? "" : ` AND length(t.vector)=${vectorBytes}`};
-	INSERT INTO vector_shard_members(projection,generation,embedding_id,partition_id) SELECT '${base}',${generation},json_extract(v.id,'$[0]'),v.admission FROM ${table} v WHERE v.id=json_array(${wanted},${generation});
-	INSERT OR REPLACE INTO vector_shard_singletons(partition_id,vector) SELECT k.id,t.vector FROM vector_shard_members m CROSS JOIN vector_shard_keys k ON k.id=m.partition_id CROSS JOIN _vector_admission_transfer t ON t.id=m.embedding_id WHERE m.projection='${base}' AND m.generation=${generation} AND m.embedding_id=${wanted} AND k.row_count=1;
-	${vectorRecallRowsSql(base, store, `e.id=${wanted}`)}
-	DELETE FROM _vector_admission_transfer;`;
-}
-const vectorAdmissionWriters = new WeakMap<MigrationDb, Map<string, unknown>>();
-export function prepareVectorAdmissionWriter(
-	db: MigrationDb,
-	base: VectorProjectionBase,
-	store: "embeddings" | "embeddings_staging",
-	initialize = true,
-): boolean {
-	if (!shardSchema(db).tables.has("vector_shard_repairs")) return false;
-	let state = db
-		.prepare(
-			"SELECT phase,store,source_root,job_id,active_slot,active_generation,building_generation FROM vector_shard_repairs WHERE projection=?",
-		)
-		.get(base);
-	if (typeof state?.active_generation !== "number") return false;
-	const sourceRoot = db
-		.prepare("SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'")
-		.get(store)?.rootpage;
-	if (typeof sourceRoot !== "number") return false;
-	if (state.store !== store || state.source_root !== sourceRoot) {
-		if (!initialize) return false;
-		resetVectorAdmissionProjection(db, base);
-		db.prepare("UPDATE vector_shard_repairs SET store=?,source_root=? WHERE projection=?").run(store, sourceRoot, base);
-		state = db
-			.prepare(
-				"SELECT phase,store,source_root,job_id,active_slot,active_generation,building_generation FROM vector_shard_repairs WHERE projection=?",
-			)
-			.get(base);
-		if (typeof state?.active_generation !== "number") throw new Error("vector_repair_marker_missing");
-	}
-	const definition = shardSchema(db).tables.get(base);
-	const dimensions = definition ? /embedding\s+FLOAT\[(\d+)\]/i.exec(definition)?.[1] : undefined;
-	if (!dimensions) return false;
-	const slot = state.active_slot === 1 ? 1 : 0;
-	const table = `${base}__admission_${slot}`;
-	if (
-		initialize &&
-		state.phase === "ready" &&
-		!shardSchema(db).tables.has(table) &&
-		db.prepare(`SELECT 1 FROM ${store} LIMIT 1`).get()
-	) {
-		resetVectorAdmissionProjection(db, base);
-		return prepareVectorAdmissionWriter(db, base, store, initialize);
-	}
-	if (initialize && state.phase === "ready" && !shardSchema(db).tables.has(table))
-		db.exec(
-			`CREATE VIRTUAL TABLE ${table} USING vec0(id TEXT PRIMARY KEY,admission INTEGER partition key,embedding FLOAT[${dimensions}] distance_metric=cosine,chunk_size=64)`,
-		);
-	let nativeDimensions = shardSchema(db)
-		.tables.get(table)
-		?.match(/embedding\s+FLOAT\[(\d+)\]/i)?.[1];
-	if (initialize && state.phase === "copying" && state.job_id === null && nativeDimensions !== dimensions) {
-		db.exec(`DROP TABLE IF EXISTS ${table}`);
-		db.exec(
-			`CREATE VIRTUAL TABLE ${table} USING vec0(id TEXT PRIMARY KEY,admission INTEGER partition key,embedding FLOAT[${dimensions}] distance_metric=cosine,chunk_size=64)`,
-		);
-		nativeDimensions = dimensions;
-	}
-	const available =
-		nativeDimensions === dimensions &&
-		state.active_generation > 0 &&
-		(state.phase !== "pending" || state.job_id !== null);
-	const version = () =>
-		JSON.stringify([
-			db.prepare("PRAGMA schema_version").get()?.schema_version,
-			db.prepare("PRAGMA temp.schema_version").get()?.schema_version,
-			state.phase,
-			state.active_slot,
-			state.active_generation,
-			state.building_generation,
-		]);
-	let cache = vectorAdmissionWriters.get(db);
-	if (!cache) {
-		cache = new Map();
-		vectorAdmissionWriters.set(db, cache);
-	}
-	if (cache.get(base) === version()) return available;
-	db.exec(
-		"CREATE TEMP TABLE IF NOT EXISTS _vector_admission_transfer(id TEXT PRIMARY KEY,vector BLOB);CREATE TEMP TABLE IF NOT EXISTS _vector_admission_override(id TEXT PRIMARY KEY,vector BLOB)",
-	);
-	for (const event of ["ai", "au", "ad", "parent_au", "parent_ad", "job_ai", "recall_au", "remove_ai"] as const)
-		db.exec(`DROP TRIGGER IF EXISTS temp.${base}_admission_${event}`);
-	if (available)
-		db.exec(`CREATE TEMP TABLE IF NOT EXISTS _vector_admission_remove_${base}(id TEXT PRIMARY KEY);
-		CREATE TEMP TRIGGER ${base}_admission_remove_ai AFTER INSERT ON _vector_admission_remove_${base} BEGIN DELETE FROM ${table} WHERE id=new.id; END`);
-	const journal = (wanted: string) => {
-		const rows = vectorAdmissionRowsSql(store, wanted, base);
-		return `INSERT OR IGNORE INTO vector_shard_repair_partitions SELECT b.projection,b.building_generation,m.partition_id FROM vector_shard_repairs b JOIN org_jobs j ON j.id=b.job_id JOIN ${store} candidate ON candidate.id=${wanted} AND candidate.agent_id=json_extract(j.params_json,'$.target.agentId') JOIN vector_shard_members m ON m.projection=b.projection AND m.embedding_id=candidate.id JOIN vector_shard_keys k ON k.id=m.partition_id AND k.retired_generation IS NULL AND k.generation<=b.active_generation WHERE b.projection='${base}' AND b.building_generation IS NOT NULL AND EXISTS(SELECT 1 FROM (${rows}) r,json_each(r.in_flight_jobs) labels WHERE labels.value=b.job_id);
-		UPDATE vector_shard_repairs SET phase=CASE WHEN phase='pending' THEN phase ELSE 'copying' END,cursor=CASE WHEN phase='pending' THEN cursor ELSE '' END WHERE projection='${base}' AND job_id IS NOT NULL AND changes()>0;
-		INSERT OR IGNORE INTO vector_shard_dirty(projection,generation,embedding_id) SELECT b.projection,b.building_generation,${wanted} FROM vector_shard_repairs b WHERE b.projection='${base}' AND b.building_generation IS NOT NULL AND (b.job_id IS NULL OR EXISTS(SELECT 1 FROM vector_shard_members m JOIN vector_shard_repair_partitions p ON p.partition_id=m.partition_id AND p.projection=b.projection AND p.generation=b.building_generation WHERE m.projection=b.projection AND m.embedding_id=${wanted}));`;
-	};
-	const move = available
-		? vectorAdmissionMoveSql(
-				base,
-				store,
-				table,
-				"new.id",
-				state.active_generation,
-				false,
-				table,
-				Number(dimensions) * 4,
-			)
-		: "";
-	const remove = available
-		? `${vectorAdmissionRemoveSql(base, `SELECT json_array(embedding_id,generation) FROM vector_shard_members WHERE projection='${base}' AND embedding_id=old.id`)} DELETE FROM vector_shard_members WHERE projection='${base}' AND embedding_id=old.id;`
-		: "";
-	db.exec(`CREATE TEMP TRIGGER ${base}_admission_ai AFTER INSERT ON ${store} BEGIN ${move} ${journal("new.id")} END`);
-	db.exec(
-		`CREATE TEMP TRIGGER ${base}_admission_au AFTER UPDATE OF id,vector,agent_id,compartment_id,source_id,source_type,dimensions ON ${store} BEGIN ${journal("old.id")} ${move} ${journal("new.id")} END`,
-	);
-	db.exec(`CREATE TEMP TRIGGER ${base}_admission_ad AFTER DELETE ON ${store} BEGIN ${journal("old.id")} ${remove} END`);
-	db.exec(
-		`CREATE TEMP TRIGGER ${base}_admission_recall_au AFTER UPDATE OF is_deleted,superseded_by,stale_at,scope,source_type ON memories BEGIN ${vectorRecallRowsSql(base, store, "e.source_type='memory' AND e.source_id=new.id")} END`,
-	);
-	for (const event of ["UPDATE OF id,agent_id,visibility,project,compartment_id,source_id", "DELETE"] as const) {
-		const suffix = event === "DELETE" ? "parent_ad" : "parent_au";
-		db.exec(
-			`CREATE TEMP TRIGGER ${base}_admission_${suffix} AFTER ${event} ON memories BEGIN UPDATE ${store} SET id=id WHERE source_type='memory' AND source_id=old.id; END`,
-		);
-	}
-	db.exec(
-		`CREATE TEMP TRIGGER ${base}_admission_job_ai AFTER INSERT ON org_jobs WHEN new.kind='classify' AND new.status IN ('pending','running') AND json_extract(new.params_json,'$.target.kind')='memory' BEGIN UPDATE ${store} SET id=id WHERE source_type='memory' AND source_id=json_extract(new.params_json,'$.target.id') AND agent_id=json_extract(new.params_json,'$.target.agentId'); END`,
-	);
-	cache.set(base, version());
-	return available;
-}
-function syncVectorAdmission(
-	db: MigrationDb,
-	base: VectorProjectionBase,
-	store: "embeddings" | "embeddings_staging",
-	id: string,
-	vector?: Float32Array,
-): void {
-	if (!prepareVectorAdmissionWriter(db, base, store)) return;
-	if (vector !== undefined)
-		cachedStatement(db, "INSERT OR REPLACE INTO _vector_admission_override VALUES(?,?)").run(id, vector);
-	try {
-		cachedStatement(db, `UPDATE ${store} SET id=id WHERE id=?`).run(id);
-	} finally {
-		cachedStatement(db, "DELETE FROM _vector_admission_override WHERE id=?").run(id);
-	}
-}
 export function bindVectorAdmissionWriters(
 	db: MigrationDb,
 	selection?: { readonly projection: VectorProjectionBase; readonly embeddings: "embeddings" | "embeddings_staging" },
@@ -1363,40 +791,7 @@ function ftsColumns(db: MigrationDb, table: string): Set<string> {
 	}
 	return columns;
 }
-function ftsAdmissionRowsSql(
-	db: MigrationDb,
-	base: FtsBase,
-	condition: string,
-	job = "NULL",
-	jobsIdle = false,
-): string {
-	const { table, columns } = SOURCES[base];
-	const fields = ftsColumns(db, table);
-	const hints = base === "memory_hints_fts";
-	const parent = hints ? "m" : "r";
-	const parentFields = hints ? ftsColumns(db, "memories") : fields;
-	const ownJobs = inFlightClassificationJobsSql(
-		"r",
-		{
-			memory: base === "memories_fts" ? "id" : hints ? "memory_id" : null,
-			session: fields.has("session_key") ? "session_key" : base === "memories_fts" ? "source_id" : null,
-			source: fields.has("source_id") ? "source_id" : null,
-		},
-		job === "NULL" ? undefined : job,
-	);
-	const jobs =
-		jobsIdle ||
-		!ftsColumns(db, "org_jobs").has("params_json") ||
-		!ftsColumns(db, "classification_assignments").has("agent_id")
-			? "'[]'"
-			: hints
-				? `(SELECT json_group_array(value) FROM (SELECT value FROM json_each(${ownJobs}) UNION SELECT value FROM json_each(${inFlightClassificationJobsSql("m", undefined, job === "NULL" ? undefined : job)}) ORDER BY value))`
-				: ownJobs;
-	const visibility = parentFields.has("visibility")
-		? `CASE WHEN ${parent}.visibility='global' THEN 'global' WHEN ${parent}.visibility='archived' THEN 'archived' ELSE 'private' END`
-		: "'global'";
-	return `SELECT r.rowid,${columns.map((c) => `r.${c}`).join(",")},r.agent_id,${visibility} visibility,${parentFields.has("project") ? `${parent}.project` : "NULL"} project,${parent}.compartment_id,r.compartment_id embedding_compartment_id,${jobs} in_flight_jobs,0 recall_kind FROM ${table} r${hints ? " JOIN memories m ON m.id=r.memory_id AND m.agent_id=r.agent_id" : ""}${job === "NULL" ? "" : ` JOIN fts_shard_repairs _fts_build ON _fts_build.base='${base}'`} WHERE r.agent_id IS NOT NULL AND length(r.agent_id)>0 AND (${condition})`;
-}
+
 export function admittedFtsShardTables(db: ShardCatalogueDb, base: FtsBase, requestedScope: ReadScope): string[] {
 	const scope =
 		base !== "memories_fts" &&
@@ -1583,137 +978,7 @@ function moveFtsMember(db: MigrationDb, base: FtsBase, generation: number, rowid
 	);
 	ftsStatement(db, "UPDATE fts_shard_keys SET row_count=row_count+1 WHERE id=?").run(key.id);
 }
-function ftsPendingRowsSql(db: MigrationDb, base: FtsBase, condition: string): string {
-	const fields = "fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs";
-	return `INSERT OR IGNORE INTO fts_shard_pending_rows(base,rowid,${fields}) SELECT '${base}',r.rowid,${vectorAdmissionFingerprint("r")},r.agent_id,r.visibility,r.project,r.compartment_id,r.embedding_compartment_id,r.in_flight_jobs FROM (${ftsAdmissionRowsSql(db, base, condition)}) r WHERE 1 ON CONFLICT(base,rowid,fingerprint) DO NOTHING;INSERT OR IGNORE INTO fts_shard_pending_rows(base,rowid,${fields}) SELECT m.base,m.rowid,${fields
-		.split(",")
-		.map((c) => `k.${c}`)
-		.join(
-			",",
-		)} FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base='${base}' AND k.retired_generation IS NULL AND k.generation<=(SELECT active_generation FROM fts_shard_repairs WHERE base=m.base) AND m.rowid IN(SELECT r.rowid FROM fts_shard_dirty r WHERE r.base='${base}' AND (${condition})) ON CONFLICT(base,rowid,fingerprint) DO NOTHING;`;
-}
-function ftsSourceReady(db: MigrationDb, base: FtsBase): boolean {
-	const source = ftsColumns(db, SOURCES[base].table);
-	return (
-		[...SOURCES[base].columns, "agent_id", "compartment_id"].every((column) => source.has(column)) &&
-		(base !== "memory_hints_fts" ||
-			(source.has("memory_id") &&
-				["id", "agent_id", "compartment_id"].every((column) => ftsColumns(db, "memories").has(column))))
-	);
-}
-export function initializeFtsPartitionRepairs(db: MigrationDb): void {
-	if (
-		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_pending'").get() ||
-		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get()
-	)
-		return;
-	ftsProjectionColumns.delete(db);
-	for (const base of FTS_BASES) {
-		const { table } = SOURCES[base];
-		const root = db.prepare("SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'").get(table)?.rootpage;
-		const state = db.prepare("SELECT active_generation,source_root FROM fts_shard_repairs WHERE base=?").get(base);
-		if (
-			!state ||
-			typeof root !== "number" ||
-			!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(base) ||
-			!ftsSourceReady(db, base)
-		)
-			continue;
-		if (state.active_generation !== 0 && state.source_root === root) continue;
-		ftsProjectionColumns.delete(db);
-		db.exec(
-			`INSERT OR IGNORE INTO fts_shard_dirty SELECT '${base}',rowid FROM ${table};INSERT OR IGNORE INTO fts_shard_dirty SELECT base,rowid FROM fts_shard_members WHERE base='${base}';`,
-		);
-		db.exec(ftsPendingRowsSql(db, base, "1"));
-		db.prepare("UPDATE fts_shard_keys SET retired_generation=0 WHERE base=?").run(base);
-		db.prepare(
-			"UPDATE fts_shard_repairs SET source_root=?,phase='ready',last_generation=last_generation+1,active_generation=last_generation+1,building_generation=NULL,job_id=NULL,cursor=0,partition_cursor=0 WHERE base=?",
-		).run(root, base);
-	}
-}
-function ftsAdmissionTriggers(db: MigrationDb): Map<string, string> {
-	ftsProjectionColumns.delete(db);
-	const triggers = new Map<string, string>();
-	const dirty = (rows: string) =>
-		`INSERT INTO fts_shard_dirty(base,rowid) ${rows} ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid;`;
-	for (const base of FTS_BASES) {
-		const { table } = SOURCES[base];
-		if (
-			!db.prepare("SELECT 1 FROM sqlite_master WHERE name=? AND type='table'").get(table) ||
-			!db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(base) ||
-			!ftsSourceReady(db, base)
-		)
-			continue;
-		const updateColumns = [
-			...SOURCES[base].columns,
-			"id",
-			"agent_id",
-			"visibility",
-			"project",
-			"compartment_id",
-			"memory_id",
-			"source_id",
-			"session_key",
-		].filter((column) => ftsColumns(db, table).has(column));
-		for (const [suffix, event, rows] of [
-			["ai", "INSERT", ["new"]],
-			["au", `UPDATE OF rowid,${[...new Set(updateColumns)].join(",")}`, ["old", "new"]],
-			["ad", "DELETE", ["old"]],
-		] as const) {
-			const name = `fts_admission_${base}_${suffix}`;
-			const changed = rows.map((row) => `${row}.rowid`).join(",");
-			triggers.set(
-				name,
-				`CREATE TRIGGER ${name} AFTER ${event} ON ${table} BEGIN ${rows.map((row) => dirty(`VALUES('${base}',${row}.rowid)`)).join("")}${ftsPendingRowsSql(db, base, `r.rowid IN (${changed})`)} END`,
-			);
-		}
-		if (base !== "memory_hints_fts") continue;
-		for (const [suffix, event, parent] of [
-			["parent_ai", "INSERT", "memory_id=new.id AND agent_id=new.agent_id"],
-			[
-				"parent_au",
-				"UPDATE OF id,agent_id,visibility,project,compartment_id,source_id",
-				"(memory_id=new.id AND agent_id=new.agent_id) OR (memory_id=old.id AND agent_id=old.agent_id)",
-			],
-			["parent_ad", "DELETE", "memory_id=old.id AND agent_id=old.agent_id"],
-		] as const) {
-			const name = `fts_admission_${base}_${suffix}`;
-			const children = `SELECT rowid FROM memory_hints WHERE ${parent}`;
-			triggers.set(
-				name,
-				`CREATE TRIGGER ${name} AFTER ${event} ON memories BEGIN ${dirty(`SELECT '${base}',rowid FROM memory_hints WHERE ${parent}`)}${ftsPendingRowsSql(db, base, `r.rowid IN (${children})`)} END`,
-			);
-		}
-	}
-	return triggers;
-}
-export function installFtsAdmissionTriggers(db: MigrationDb): void {
-	if (
-		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get() ||
-		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_pending'").get() ||
-		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_dirty'").get()
-	)
-		return;
-	const expected = ftsAdmissionTriggers(db);
-	const installed = new Map(
-		db
-			.prepare(
-				"SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'fts\\_admission\\_%' ESCAPE '\\'",
-			)
-			.all()
-			.flatMap((row) => (typeof row.name === "string" ? [[row.name, row.sql] as const] : [])),
-	);
-	for (const name of installed.keys())
-		if (!expected.has(name)) {
-			if (!/^\w+$/.test(name)) throw new Error("Invalid trigger name");
-			db.exec(`DROP TRIGGER ${name}`);
-		}
-	for (const [name, sql] of expected) {
-		if (installed.get(name) === sql) continue;
-		db.exec(`DROP TRIGGER IF EXISTS ${name}`);
-		db.exec(sql);
-	}
-}
+
 const ftsDuplicateScanMarker = (base: FtsBase) => `${base}:duplicate_scan`;
 
 function scanFtsDuplicateMembersInTx(db: MigrationDb, base: FtsBase, limit: number, deadline: number): number {
