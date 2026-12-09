@@ -17,7 +17,7 @@ pub fn configure(
             "PRAGMA journal_mode=WAL"
         })?;
     }
-    conn.execute_batch("PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA recursive_triggers=ON; PRAGMA foreign_keys=OFF")?;
+    conn.execute_batch("PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=OFF")?;
     if readonly {
         conn.execute_batch("PRAGMA query_only=ON")?;
     }

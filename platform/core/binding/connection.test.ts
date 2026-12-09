@@ -369,3 +369,30 @@ describe("core workspace lifecycle", () => {
 		}
 	});
 });
+it("core helpers share SQL transactions and nested rollback", () => {
+	const db = openConnection(":memory:", { networkFilesystem: false, repair: true });
+	try {
+		db.exec(
+			"CREATE TABLE compartments(id INTEGER PRIMARY KEY,key TEXT UNIQUE,created_at TEXT); CREATE TABLE compartment_members(compartment_id INTEGER,classification_id TEXT)",
+		);
+		db.exec("BEGIN IMMEDIATE");
+		const payload = { ids: ["cls_a"], now: "2026-12-09T00:00:00.000Z" };
+		const first = db.core<number>("compartments.compartment_for", payload);
+		assert.deepEqual(db.prepare("SELECT key,created_at FROM compartments WHERE id=?").get(first), {
+			key: "cls_a",
+			created_at: payload.now,
+		});
+		db.exec("SAVEPOINT nested");
+		db.core("compartments.compartment_for", { ...payload, ids: ["cls_b"] });
+		db.exec("ROLLBACK TO nested; RELEASE nested");
+		assert.deepEqual(db.prepare("SELECT key FROM compartments").all(), [{ key: "cls_a" }]);
+		db.exec("ROLLBACK");
+		assert.deepEqual(db.prepare("SELECT * FROM compartments").all(), []);
+		db.exec("BEGIN IMMEDIATE");
+		db.core("compartments.compartment_for", payload);
+		db.exec("COMMIT");
+		assert.deepEqual(db.prepare("SELECT key FROM compartments").all(), [{ key: "cls_a" }]);
+	} finally {
+		db.close();
+	}
+});

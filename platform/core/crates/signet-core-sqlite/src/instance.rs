@@ -34,7 +34,7 @@ pub struct Status {
 }
 
 pub struct Instance {
-    conn: Sqlite,
+    conn: signet_core::compartment_cache::CompartmentConnection<Sqlite>,
     pub epoch: u64,
     checked: bool,
 }
@@ -57,10 +57,20 @@ impl Instance {
             signet_core::ordering::acquire_epoch(&mut conn, "native", &now)?
         };
         Ok(Self {
-            conn,
+            conn: signet_core::compartment_cache::CompartmentConnection::new(conn),
             epoch,
             checked: false,
         })
+    }
+
+    pub fn core(&mut self, op: &str, payload: rmpv::Value) -> Result<rmpv::Value> {
+        let own = if crate::helpers::mutates(op) {
+            self.start("CORE", false)?
+        } else {
+            false
+        };
+        let result = crate::helpers::call(Some(&mut self.conn), op, &payload);
+        self.finish(own, result)
     }
 
     pub fn status(&mut self) -> Result<Status> {
@@ -78,27 +88,27 @@ impl Instance {
     }
 
     pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u32> {
-        self.conn.cursor(sql, params)
+        self.conn.inner_mut().cursor(sql, params)
     }
     pub fn cursor_next<R>(
         &mut self,
         id: u32,
         visit: impl FnOnce(Option<crate::storage::RowView<'_>>) -> Result<R>,
     ) -> Result<R> {
-        self.conn.cursor_next(id, visit)
+        self.conn.inner_mut().cursor_next(id, visit)
     }
     pub fn cursor_close(&mut self, id: u32) {
-        self.conn.cursor_close(id);
+        self.conn.inner_mut().cursor_close(id);
     }
 
     pub fn retain(&mut self, sql: &str) -> Result<u32> {
-        self.conn.retain(sql)
+        self.conn.inner_mut().retain(sql)
     }
     pub fn retained_metadata(&self, id: u32) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
-        self.conn.retained_metadata(id)
+        self.conn.inner().retained_metadata(id)
     }
     pub fn finalize(&mut self, id: u32) {
-        self.conn.finalize(id);
+        self.conn.inner_mut().finalize(id);
     }
 
     pub fn retained_execute(
@@ -109,7 +119,7 @@ impl Instance {
         readonly: bool,
     ) -> Result<Changes> {
         let own = self.start(sql, readonly)?;
-        let result = self.conn.retained_execute(id, params);
+        let result = self.conn.inner_mut().retained_execute(id, params);
         self.finish(own, result)
     }
 
@@ -122,7 +132,7 @@ impl Instance {
         visit: impl FnMut(crate::storage::RowView<'_>) -> Result<bool>,
     ) -> Result<()> {
         let own = self.start(sql, readonly)?;
-        let result = self.conn.retained_each(id, params, visit);
+        let result = self.conn.inner_mut().retained_each(id, params, visit);
         self.finish(own, result)
     }
 
@@ -158,7 +168,7 @@ impl Instance {
     }
 
     pub fn metadata(&mut self, sql: &str) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
-        let statement = self.conn.db.prepare_cached(sql).map_err(sqlite_error)?;
+        let statement = self.conn.inner_mut().db.prepare_cached(sql).map_err(sqlite_error)?;
         Ok((
             statement.readonly(),
             (1..=statement.parameter_count())
@@ -231,7 +241,7 @@ impl Instance {
     pub fn exec(&mut self, sql: &str) -> Result<()> {
         let mut offset = 0;
         while offset < sql.len() {
-            let length = self.conn.statement_prefix(&sql[offset..])?;
+            let length = self.conn.inner_mut().statement_prefix(&sql[offset..])?;
             if length == 0 {
                 break;
             }
@@ -266,6 +276,7 @@ fn prepare(
         options.lock == Some(Lock::External),
         options.create.unwrap_or(true),
     )?;
+    signet_core::migrations::configure_evidence_purge_connection(&mut conn)?;
     policy::configure(
         &mut conn,
         options.readonly,

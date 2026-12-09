@@ -29,6 +29,7 @@ export interface NativeHandle {
 	readonly epoch: number;
 	readonly inTransaction: boolean;
 	call(request: Uint8Array): Uint8Array;
+	core(request: Uint8Array): Uint8Array;
 	prepare(sql: string): NativeStatement;
 	exec(sql: string): void;
 	pragma<T>(sql: string, safe: boolean): T[];
@@ -40,6 +41,7 @@ interface Addon {
 	readonly NativeHandle: new (request: Uint8Array) => NativeHandle;
 	latestSchemaVersion(): number;
 	migrate(request: Uint8Array): Uint8Array;
+	pure(request: Uint8Array): Uint8Array;
 }
 function isAddon(value: unknown): value is Addon {
 	return (
