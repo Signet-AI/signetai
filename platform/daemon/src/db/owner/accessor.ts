@@ -1553,7 +1553,6 @@ export function initDbAccessorReadOnly(
 			now: new Date().toISOString(),
 			readonly: true,
 			repair: true,
-			lock: "external",
 		}),
 	);
 	loadVecExtension(readConn);
@@ -1961,7 +1960,6 @@ function createAccessor(rawWriteConn: SqliteDatabase): RuntimeDbAccessor {
 				networkFilesystem: false,
 				now: new Date().toISOString(),
 				readonly: true,
-				lock: "external",
 			}),
 		);
 		conn.exec("PRAGMA busy_timeout = 5000");

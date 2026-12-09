@@ -433,7 +433,6 @@ export function runDbOwnerWorker(): void {
 				networkFilesystem: false,
 				now: new Date().toISOString(),
 				readonly: true,
-				lock: "external",
 			});
 		try {
 			if (readonlyDb !== readDb) {
