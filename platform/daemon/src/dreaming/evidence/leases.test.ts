@@ -4,7 +4,7 @@ import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
 import { DEFAULT_DREAMING } from "../../config/memory-config";
 import { runDreamingAgentPass, type DreamingAgentExecutor } from "../passes/dreaming";
 import type { PiAgentTool } from "../../inference/providers/pi-agent-protocol";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "@signet/core-binding";
 import { prepareDreamingEvidenceInDb, searchDreamingEvidenceInDb } from "../operations/capabilities";
 import {
 	evidenceLeasedByOtherPasses,

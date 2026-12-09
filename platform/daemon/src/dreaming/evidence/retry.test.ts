@@ -1,6 +1,6 @@
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "@signet/core-binding";
 import {
 	autoRequeueRepairedDreamingEvidenceInDb,
 	collectRejectedDreamingEvidenceInDb,
