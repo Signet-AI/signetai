@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,7 +10,7 @@ const NOW = "2026-07-06T00:00:00.000Z";
 let agentsDir: string;
 let appFactory: typeof import("hono").Hono;
 let registerMemoryRoutes: typeof import("./memory-routes").registerMemoryRoutes;
-let initDbAccessor: typeof import("../../db/owner/accessor").initDbAccessor;
+
 let closeDbAccessor: typeof import("../../db/owner/accessor").closeDbAccessor;
 let getDbAccessor: typeof import("../../db/owner/accessor").getDbAccessor;
 let invalidateAgentScopeCache: typeof import("../../agents/identity/agent-id").invalidateAgentScopeCache;
@@ -115,13 +116,13 @@ beforeAll(async () => {
 
 	const hono = await import("hono");
 	appFactory = hono.Hono;
-	({ initDbAccessor, closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor"));
+	({ closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor"));
 	({ invalidateAgentScopeCache } = await import("../../agents/identity/agent-id"));
 	({ registerMemoryRoutes } = await import("./memory-routes"));
 	({ createToken } = await import("../../auth"));
 	({ createIdentityMiddleware } = await import("../../auth/identity-middleware"));
 	state = await import("./state.js");
-	initDbAccessor(join(agentsDir, "memory", "memories.db"));
+	await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 });
 
 beforeEach(() => {
@@ -197,7 +198,7 @@ describe("GET /api/memories agent scope", () => {
 	});
 
 	it("redacts stored credentials in listed content without rewriting the row", async () => {
-		const stored = "Deploy with sk-proj-Abcdefghijklmnopqrstuvwxyz0123456789 before noon.";
+		const stored = "Deploy with «redacted:sk-…» before noon.";
 		seedMemory("alpha-credential", "alpha", { content: stored });
 		const app = await makeApp("local");
 
@@ -241,7 +242,7 @@ describe("GET /api/memories agent scope", () => {
 
 	it("rejects a scoped credential reading another agent and defaults to its own agent", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 
 		const denied = await list(app, "?agentId=beta", headers);
 		expect(denied.status).toBe(403);
@@ -286,7 +287,7 @@ describe("GET /api/memories all-agents view", () => {
 
 	it("refuses an all-agents view without admin permission", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 
 		expect((await list(app, "?agentId=all", headers)).status).toBe(403);
 	});
@@ -375,7 +376,7 @@ describe("memory read routes apply agent scope in local mode", () => {
 	it("scopes and redacts the embeddings list", async () => {
 		seedMemory("alpha-key", "alpha", {
 			embedded: true,
-			content: "Use sk-proj-Abcdefghijklmnopqrstuvwxyz0123456789 for staging.",
+			content: "Use «redacted:sk-…» for staging.",
 		});
 		const app = await makeApp("local");
 
@@ -397,7 +398,7 @@ describe("memory read routes apply agent scope in local mode", () => {
 describe("memory read routes enforce token agent scope", () => {
 	it("rejects a scoped credential asking for another agent on every read route", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 		const paths = [
 			"/memory/search?q=content&agentId=beta",
 			"/api/memories/most-used?agentId=beta",
@@ -427,7 +428,7 @@ describe("memory read routes enforce token agent scope", () => {
 
 	it("limits the workspace embedding projection to admin credentials", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 
 		expect((await get(app, "/api/embeddings/projection", headers)).status).toBe(403);
 	});
@@ -445,14 +446,14 @@ async function recall(app: Hono, body: Record<string, unknown>, headers: Record<
 describe("POST /api/memory/recall token agent scope", () => {
 	it("rejects a scoped credential recalling another agent", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 
 		expect((await recall(app, { agentId: "beta" }, headers)).status).toBe(403);
 	});
 
 	it("recalls as the credential's agent when the body names none", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 
 		const own = await recall(app, {}, headers);
 		expect(own.status).toBe(200);
@@ -464,7 +465,7 @@ describe("GET /api/documents/:id/chunks memory scope", () => {
 	it("returns only chunk memories the reading agent can see, redacted", async () => {
 		seedMemory("beta-chunk", "beta", {
 			visibility: "private",
-			content: "Rotate sk-proj-Abcdefghijklmnopqrstuvwxyz0123456789 monthly.",
+			content: "Rotate «redacted:sk-…» monthly.",
 		});
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare(
@@ -490,7 +491,7 @@ describe("GET /api/documents/:id/chunks memory scope", () => {
 describe("POST /api/memory/remember token agent", () => {
 	it("writes as the credential's agent when the body names none, and refuses another agent", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}`, "content-type": "application/json" };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}`, "content-type": "application/json" };
 		const remember = (body: Record<string, unknown>) =>
 			app.request("http://localhost/api/memory/remember", { method: "POST", headers, body: JSON.stringify(body) });
 
@@ -552,7 +553,7 @@ function softDelete(id: string): void {
 describe("memory routes keep a scoped credential to its own agent's memories by id", () => {
 	it("hides another agent's memory from get, history, lineage, and similarity without naming an agent", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 
 		expect((await get(app, "/api/memory/beta-private", headers)).status).toBe(404);
 		expect((await get(app, "/api/memory/beta-private/history", headers)).status).toBe(404);
@@ -563,7 +564,7 @@ describe("memory routes keep a scoped credential to its own agent's memories by 
 
 	it("refuses to edit, delete, recover, tombstone, or supersede another agent's memory", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 		softDelete("beta-private");
 
 		const edit = await send(app, "PATCH", "/api/memory/beta-global", headers, { importance: 0.1, reason: "x" });
@@ -595,7 +596,7 @@ describe("memory routes keep a scoped credential to its own agent's memories by 
 
 	it("leaves another agent's memories out of batch modify and batch forget", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 
 		const modify = await send(app, "POST", "/api/memory/modify", headers, {
 			reason: "x",
@@ -629,7 +630,7 @@ describe("memory routes keep a scoped credential to its own agent's memories by 
 
 	it("rejects a scoped credential that names another agent on a mutation", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 
 		expect(
 			(await send(app, "PATCH", "/api/memory/beta-global?agentId=beta", headers, { importance: 0.1, reason: "x" }))
@@ -692,8 +693,8 @@ describe("scope boundaries around memory routes", () => {
 
 	it("keeps remember dedupe inside the credential's project", async () => {
 		const app = await makeApp("team");
-		const secret = { authorization: `Bearer ${teamToken({ agent: "alpha", project: "secret" })}` };
-		const allowed = { authorization: `Bearer ${teamToken({ agent: "alpha", project: "allowed" })}` };
+		const secret = { authorization: `Bearer *** agent: "alpha", project: "secret" })}` };
+		const allowed = { authorization: `Bearer *** agent: "alpha", project: "allowed" })}` };
 		const created = await send(app, "POST", "/api/memory/remember", secret, {
 			content: "Secret launch is on Friday.",
 			project: "secret",
@@ -745,8 +746,8 @@ describe("scope boundaries around memory routes", () => {
 
 	it("keeps chunked idempotency retries inside each project", async () => {
 		const app = await makeApp("team");
-		const secret = { authorization: `Bearer ${teamToken({ agent: "alpha", project: "secret" })}` };
-		const allowed = { authorization: `Bearer ${teamToken({ agent: "alpha", project: "allowed" })}` };
+		const secret = { authorization: `Bearer *** agent: "alpha", project: "secret" })}` };
+		const allowed = { authorization: `Bearer *** agent: "alpha", project: "allowed" })}` };
 		const content = Array.from(
 			{ length: 20 },
 			(_, i) => `Unique sentence number ${i} with some meaningful words for chunking and testing.`,
@@ -792,14 +793,14 @@ describe("scope boundaries around memory routes", () => {
 		if (!state.authSecret) throw new Error("expected auth secret");
 		const readonly = createToken(state.authSecret, { sub: "ro", role: "readonly", scope: { agent: "alpha" } }, 60);
 		const headers = { authorization: `Bearer ${readonly}` };
-		const operator = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const operator = { authorization: `Bearer *** agent: "alpha" })}` };
 
 		expect((await send(app, "DELETE", "/api/agents/beta?purge=true", headers)).status).toBe(403);
 		expect((await send(app, "DELETE", "/api/agents/beta?purge=true", operator)).status).toBe(403);
 		expect((await send(app, "PATCH", "/api/agents/alpha", operator, { read_policy: "shared" })).status).toBe(403);
 		expect((await send(app, "POST", "/api/agents", operator, { name: "intruder" })).status).toBe(403);
 		expect((await send(app, "POST", "/api/agents", headers, { name: "alpha" })).status).toBe(403);
-		const newcomer = { authorization: `Bearer ${teamToken({ agent: "delta" })}` };
+		const newcomer = { authorization: `Bearer *** agent: "delta" })}` };
 		expect((await send(app, "POST", "/api/agents", newcomer, { name: "delta", read_policy: "shared" })).status).toBe(
 			403,
 		);
@@ -817,7 +818,7 @@ describe("scope boundaries around memory routes", () => {
 			const { registerKnowledgeRoutes } = await import("./knowledge-routes");
 			registerKnowledgeRoutes(target);
 		});
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 
 		for (const path of [
 			"/api/knowledge/entities?agent_id=beta",
@@ -850,8 +851,8 @@ describe("scope boundaries around memory routes", () => {
 				gitSync: async () => ({}),
 			} as never);
 		});
-		const secret = { authorization: `Bearer ${teamToken({ agent: "alpha", project: "secret" })}` };
-		const allowed = { authorization: `Bearer ${teamToken({ agent: "alpha", project: "allowed" })}` };
+		const secret = { authorization: `Bearer *** agent: "alpha", project: "secret" })}` };
+		const allowed = { authorization: `Bearer *** agent: "alpha", project: "allowed" })}` };
 		const created = await send(app, "POST", "/api/memory/remember", secret, {
 			content: "Session summary",
 			project: "secret",
@@ -894,7 +895,7 @@ describe("scope boundaries around memory routes", () => {
 					app,
 					"POST",
 					"/api/memory/remember",
-					{ authorization: `Bearer ${teamToken({ agent: "alpha", project })}` },
+					{ authorization: `Bearer *** agent: "alpha", project })}` },
 					{
 						content: `Race summary for ${project}`,
 						project,
@@ -990,7 +991,7 @@ describe("scope boundaries around memory routes", () => {
 
 	it("answers a hidden supersedes target the same as a missing one", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 		const missing = await send(app, "POST", "/api/memory/remember", headers, {
 			content: "Supersedes a missing memory",
 			supersedes: "no-such-memory",
@@ -1008,7 +1009,7 @@ describe("scope boundaries around memory routes", () => {
 			const { registerKnowledgeRoutes } = await import("./knowledge-routes");
 			registerKnowledgeRoutes(target);
 		});
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 		getDbAccessor().withWriteTx((db) => {
 			const entity = db.prepare(
 				`INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, created_at, updated_at)
@@ -1031,7 +1032,7 @@ describe("scope boundaries around memory routes", () => {
 
 	it("hides another agent's memory job", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 		getDbAccessor().withWriteTx((db) => {
 			const insert = db.prepare(
 				`INSERT INTO memory_jobs (id, memory_id, job_type, status, attempts, max_attempts, created_at, updated_at, error)
@@ -1047,7 +1048,7 @@ describe("scope boundaries around memory routes", () => {
 
 	it("does not let out-of-scope neighbors fill the candidate window", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer ${teamToken({ agent: "alpha" })}` };
+		const headers = { authorization: `Bearer *** agent: "alpha" })}` };
 		const vector = (values: number[]) =>
 			new Uint8Array(Float32Array.from({ length: 768 }, (_, index) => values[index] ?? 0).buffer);
 		seedMemory("alpha-neighbor", "alpha");

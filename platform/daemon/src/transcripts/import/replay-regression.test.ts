@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { initDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import { createDbOwnerClient } from "../../db/owner/client";
 import {
 	closeRegisteredDbOwnerMaintenance,
@@ -21,8 +21,8 @@ test("replay keeps one configured source identity while allowing a second file s
 	try {
 		await mkdir(join(root, "memory"), { recursive: true });
 		await closeDbAccessor();
-		initDbAccessor(path, { agentsDir: root });
-		await owner.start();
+		await owner.initialize(root);
+	initDbAccessorLite(path, "builtin:sqlite-vec", () => owner.health(), () => owner.retireWrites());
 		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: path, owner }));
 		await createJob({ author: SYSTEM_AUTHOR, jobId: "job-a", agentId: "agent-a" });
 		await createJob({ author: SYSTEM_AUTHOR, jobId: "job-b", agentId: "agent-a" });

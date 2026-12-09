@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +17,7 @@ beforeAll(async () => {
 	mkdirSync(join(dir, "data"), { recursive: true });
 	writeFileSync(join(dir, "agent.yaml"), "configVersion: 1\nembedding:\n  provider: none\nauth:\n  mode: local\n");
 	const db = await import("../../db/owner/accessor");
-	db.initDbAccessor(join(dir, "data", "signet.db"), { agentsDir: dir });
+	await initTestDbAccessor(join(dir, "data", "signet.db"), { agentsDir: dir });
 	close = db.closeDbAccessor;
 	({ dbOwnerQuery: query } = await import("../../db/owner/runtime"));
 	const { bindPrincipalAccess } = await import("../../auth/agent-access");

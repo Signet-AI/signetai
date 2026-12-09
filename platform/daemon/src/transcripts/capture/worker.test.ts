@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
 	existsSync,
@@ -14,7 +15,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/client";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "../../sources/lifecycle/memory-lineage";
@@ -51,11 +52,11 @@ function _manifestValue(path: string, key: string): string | null {
 }
 
 describe("transcript capture worker", () => {
-	beforeEach(() => {
+	beforeEach(async () => {
 		prevSignetPath = process.env.SIGNET_PATH;
 		dir = mkdtempSync(join(tmpdir(), "signet-transcript-capture-worker-"));
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
@@ -129,7 +130,7 @@ describe("transcript capture worker", () => {
 		expect((await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id))?.status).toBe("pending");
 		expect(existsSync(join(dir, "memory/codex/transcripts/transcript.jsonl"))).toBe(false);
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory/memories.db"));
+		await initTestDbAccessor(join(dir, "memory/memories.db"));
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		expect(readFileSync(join(dir, "memory/codex/transcripts/transcript.jsonl"), "utf8")).toContain(
 			"The amber telescope survives a restart.",
@@ -213,7 +214,7 @@ describe("transcript capture worker", () => {
 		)?.id;
 		if (!id) throw new Error("Prompt evidence was not admitted");
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory/memories.db"));
+		await initTestDbAccessor(join(dir, "memory/memories.db"));
 		reportStartupGrace(600);
 		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
 		try {
@@ -385,7 +386,7 @@ describe("transcript capture worker", () => {
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
 		expect(liveArtifact("restart-index")).toBeNull();
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory/memories.db"));
+		await initTestDbAccessor(join(dir, "memory/memories.db"));
 		expect(liveJob(liveIndexId("restart-index"))).toMatchObject({ status: "pending", attempts: 0 });
 		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
 		try {
@@ -1131,7 +1132,7 @@ describe("transcript capture worker", () => {
 		expect(before.held.raw).toContain("Quarantined prompt keeps its evidence.");
 		for (let boot = 0; boot < 3; boot++) {
 			await closeDbAccessor();
-			initDbAccessor(join(dir, "memory/memories.db"));
+			await initTestDbAccessor(join(dir, "memory/memories.db"));
 			reportStartupGrace(60_000);
 			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
 			await worker.stop();
@@ -1442,7 +1443,7 @@ describe("transcript capture worker", () => {
 			["assistant", "Reply in assistant-crash."],
 		]);
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory/memories.db"));
+		await initTestDbAccessor(join(dir, "memory/memories.db"));
 		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
 		try {
 			const expected = "User: Question before the crash.\nAssistant: Reply in assistant-crash.";

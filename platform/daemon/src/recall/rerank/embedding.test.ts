@@ -1,4 +1,5 @@
-import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { expect, test } from "bun:test";
 import { compartmentFor } from "@signet/core";
@@ -14,7 +15,7 @@ test("cached hidden embeddings cannot change a caller's reranking scores", async
 	process.env.SIGNET_PATH = directory;
 	try {
 		mkdirSync(join(directory, "memory"));
-		await initDbAccessor(join(directory, "memory", "memories.db"));
+		await initTestDbAccessor(join(directory, "memory", "memories.db"));
 		const label = getSyncDbAccessor().withWriteTx((db) => {
 			db.exec(
 				"INSERT INTO classifications(id,name) VALUES ('cls_rerank','Rerank secret'); INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by) VALUES ('rerank-visible','Atlas','fact','default','now','now','test')",

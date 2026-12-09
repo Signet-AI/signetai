@@ -1,8 +1,9 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor, MAX_READ_CONNECTIONS } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, MAX_READ_CONNECTIONS } from "../../db/owner/accessor";
 import { searchEpisodicSources } from "../../dreaming/evidence/episodic-sources";
 import { getDbOwner } from "../../db/owner/runtime";
 import {
@@ -182,7 +183,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("read scope hides classified entities before pagination and aggregate counts", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity("scope-visible", "Visible");
 		seedAspect("scope-aspect", "scope-visible", "details");
 		const scope = { reach: { kind: "own", agentId: "default" }, compartments: [], projects: null } as const;
@@ -205,7 +206,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("returns entities in the documented order (pinned, pinned_at, mentions, updated_at, name)", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-alpha", "Alpha", { mentions: 3, updatedAt: "2026-01-01T00:00:00Z" });
 		seedEntity("e-beta", "Beta", { mentions: 10, updatedAt: "2026-02-01T00:00:00Z" });
@@ -227,7 +228,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("counts aspects, attributes, constraints, and dependencies (incoming + outgoing) per entity", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-hub", "Hub", { mentions: 5 });
 		seedEntity("e-leaf", "Leaf", { mentions: 1 });
@@ -256,7 +257,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("excludes archived graph rows from default list counts", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-active", "Active", { mentions: 5 });
 		seedEntity("e-archived", "Archived", { mentions: 10 });
@@ -285,7 +286,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("dependency reads hide edges attached to archived endpoint entities", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-active", "Active");
 		seedEntity("e-archived", "Archived");
@@ -308,7 +309,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("respects limit and offset pagination", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		for (let i = 0; i < 5; i++) {
 			seedEntity(`e-${i}`, `Name-${i}`, { mentions: 10 - i, updatedAt: "2026-01-01T00:00:00Z" });
 		}
@@ -322,7 +323,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("filters by type and query (canonical_name LIKE)", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-proj-1", "Muse", { entityType: "project" });
 		seedEntity("e-proj-2", "XLNT", { entityType: "project" });
@@ -347,7 +348,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("agent scoping isolates entities across agent_id values", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-main", "Main-scoped", { agentId: "main" });
 		seedEntity("e-def", "Default-scoped", { agentId: "default" });
@@ -361,7 +362,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("entity alias archive is scoped to the owning entity", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-signet", "Signet");
 		seedEntity("e-other", "Other");
@@ -399,7 +400,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("builds a bounded constellation graph without loading every graph row", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-hub", "Hub", { entityType: "project", mentions: 10 });
 		seedEntity("e-leaf", "Leaf", { entityType: "person", mentions: 9 });
@@ -538,7 +539,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("includes zero-mention semantic entities regardless of their entity type", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-artifact", "Research Report", { entityType: "artifact", mentions: 0 });
 		seedEntity("e-source", "Source note", { entityType: "source_document", mentions: 0 });
@@ -555,7 +556,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("includes source documents that Dreaming claims cite", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		const notePath = "references/ai-stack/kimi-k3.md";
 		seedEntity("e-source", "Kimi K3 note", { entityType: "source_document", mentions: 0 });
@@ -638,7 +639,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("orders equal-strength dependencies deterministically at the cap", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-source", "Source");
 		seedEntity("e-target", "Target");
@@ -661,7 +662,7 @@ describe("listKnowledgeEntities (issue #515)", () => {
 
 	test("constellation includes shared-agent graph rows for the current view", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedAgent("default", "shared");
 		seedAgent("noam", "shared");
@@ -702,7 +703,7 @@ describe("getKnowledgeEntityDetail (issue #515)", () => {
 
 	test("returns incoming + outgoing dependency counts independently", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-hub", "Hub");
 		seedEntity("e-a", "A");
@@ -721,7 +722,7 @@ describe("getKnowledgeEntityDetail (issue #515)", () => {
 
 	test("releases every saturated detail lease before nested structural reads (#1758)", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity("e-hub", "Hub");
 
 		const accessor = getDbAccessor();
@@ -774,7 +775,7 @@ describe("getKnowledgeEntityDetail (issue #515)", () => {
 
 	test("returns null for unknown entity id", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		const detail = await getKnowledgeEntityDetail(getDbAccessor(), "does-not-exist", "default");
 		expect(detail).toBeNull();
@@ -782,7 +783,7 @@ describe("getKnowledgeEntityDetail (issue #515)", () => {
 
 	test("answers the Dreaming graph reads that queue behind a long owner job", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity("e-hub", "Hub");
 		seedEntity("e-leaf", "Leaf");
 		seedAspect("asp-hub", "e-hub", "Configuration");
@@ -831,7 +832,7 @@ describe("getKnowledgeStats (issue #515)", () => {
 
 	test("counts memories linked to agent-scoped entities via memory_entity_mentions", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-def-1", "DefOne", { agentId: "default" });
 		seedEntity("e-def-2", "DefTwo", { agentId: "default" });
@@ -856,7 +857,7 @@ describe("getKnowledgeStats (issue #515)", () => {
 
 	test("ignores soft-deleted memories", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-def-1", "DefOne", { agentId: "default" });
 		seedMemory("m1");
@@ -872,7 +873,7 @@ describe("getKnowledgeStats (issue #515)", () => {
 
 	test("excludes archived graph rows from stats and coverage", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		seedEntity("e-active", "Active", { agentId: "default" });
 		seedEntity("e-archived", "Archived", { agentId: "default" });

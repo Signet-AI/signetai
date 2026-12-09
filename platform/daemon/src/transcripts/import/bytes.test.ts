@@ -1,11 +1,10 @@
 import { SYSTEM_AUTHOR } from "../../auth/audit-owner";
 import type {} from "../../auth/identity-middleware";
-import { initDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import { constants, mkdtempSync } from "node:fs";
 import { openContainedTranscriptFile, resolveManagedTranscriptPath } from "./safe-fs";
-import { addImportedSource, loadSourcesConfig, initializeDatabaseSchema } from "@signet/core";
+import { addImportedSource, loadSourcesConfig } from "@signet/core";
 import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
-import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { rm, mkdir, writeFile, access, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -59,12 +58,9 @@ beforeEach(async () => {
 	process.env.SIGNET_PATH = root;
 	process.env.SIGNET_AGENT_ID = "a";
 	const path = join(root, "test.db");
-	const db = new Database(path);
-	initializeDatabaseSchema(db);
-	db.close(true);
-	initDbAccessor(path, { agentsDir: root });
 	owner = createDbOwnerClient({ dbPath: path });
-	await owner.start();
+	await owner.initialize(root);
+	initDbAccessorLite(path, "builtin:sqlite-vec", () => owner.health(), () => owner.retireWrites());
 	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: path, owner }));
 	await createJob({
 		author: SYSTEM_AUTHOR,
@@ -106,7 +102,7 @@ test("owner persists chunks across restart, rejects cross-agent access and seals
 	await closeRegisteredDbOwnerMaintenance();
 	await owner.close();
 	owner = createDbOwnerClient({ dbPath: join(root, "test.db") });
-	await owner.start();
+	await owner.initialize(root);
 	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(root, "test.db"), owner }));
 	expect((await transcriptUpload(scope)).upload_offset).toBe(first.length);
 	expect(await appendTranscriptChunk(scope, 0, first, checksum(first))).toBe(first.length);
