@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync } from "node:fs";
+import { copyFileSync, renameSync, rmSync } from "node:fs";
 import { join, isAbsolute, resolve } from "node:path";
 
 const root = join(import.meta.dir, "..");
@@ -27,7 +27,13 @@ const directory =
 	configured === undefined ? join(core, "target") : isAbsolute(configured) ? configured : resolve(core, configured);
 const source = join(directory, ...(target === undefined ? [] : [target]), "release", library);
 const destination = join(core, "binding", `signet-core.${suffix}.node`);
-copyFileSync(source, destination);
+const staged = `${destination}.${process.pid}.new`;
+try {
+	copyFileSync(source, staged);
+	renameSync(staged, destination);
+} finally {
+	rmSync(staged, { force: true });
+}
 const binding = spawnSync(
 	process.execPath,
 	[
