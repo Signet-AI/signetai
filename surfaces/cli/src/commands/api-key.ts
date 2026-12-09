@@ -58,15 +58,28 @@ export function registerApiKeyCommands(program: Command, deps: ApiKeyDeps): void
 		.action(async (options: ApiKeyCreateOptions) => {
 			const remote = cliTransport();
 			if (remote) {
-				const identity = await remote.get<{ permissions: string[] }>("/api/auth/whoami");
-				const agentId = options.agent ?? options.agentId ?? cliAgent();
-				const result = await remote.post("/api/auth/api-keys", {
-					name: options.name,
-					kind: agentId ? "shared" : "personal",
-					agentId,
-					permissions: options.permission ?? identity.permissions,
-					expiresAt: options.expiresAt ?? new Date(Date.now() + 30 * 86400_000).toISOString(),
-				});
+				const identity = await remote.get<{ organization?: unknown; permissions: string[] }>("/api/auth/whoami");
+				const isUnclaimedTeam = identity.organization === null;
+				const unclaimedAgent = (options.agent ?? options.agentId)?.trim() || undefined;
+				const unclaimedPermissions = options.permission ?? (options.connector ? undefined : identity.permissions);
+				const result = isUnclaimedTeam
+					? await remote.post("/api/auth/api-keys", {
+							name: options.name,
+							connector: options.connector,
+							harness: options.connector,
+							role: options.role,
+							agentId: unclaimedAgent,
+							...(unclaimedPermissions ? { permissions: unclaimedPermissions } : {}),
+							scope: unclaimedAgent ? { agent: unclaimedAgent } : {},
+							expiresAt: options.expiresAt,
+						})
+					: await remote.post("/api/auth/api-keys", {
+							name: options.name,
+							kind: (options.agent ?? options.agentId ?? cliAgent()) ? "shared" : "personal",
+							agentId: options.agent ?? options.agentId ?? cliAgent(),
+							permissions: options.permission ?? identity.permissions,
+							expiresAt: options.expiresAt ?? new Date(Date.now() + 30 * 86400_000).toISOString(),
+						});
 				process.stderr.write("Save this secret now. It is shown only once.\n");
 				console.log(JSON.stringify(result, null, options.json ? undefined : 2));
 				return;
