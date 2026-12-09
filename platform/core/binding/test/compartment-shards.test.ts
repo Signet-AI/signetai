@@ -27,6 +27,7 @@ test("write classification lookups stay bounded by their indexed targets", () =>
 	} finally {
 		schema.close();
 	}
+	expect(indexes).toHaveLength(2);
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
