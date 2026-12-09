@@ -46,8 +46,9 @@ signet --local org remote-features list
 # Pick a socket explicitly (Linux, default workspace at ~/.agents).
 # The file name is the first 24 hex characters of the SHA-256 of the workspace path.
 HASH=$(printf '%s' "$HOME/.agents" | sha256sum | cut -c1-24)
-if [ -n "$XDG_RUNTIME_DIR" ]; then DIR="$XDG_RUNTIME_DIR/signet"; else DIR="${TMPDIR:-/tmp}/signet-$(id -u)"; fi
-signet --local --socket "$DIR/$HASH.sock" git status
+SOCK="$XDG_RUNTIME_DIR/signet/$HASH.sock"
+if [ -z "$XDG_RUNTIME_DIR" ] || [ ${#SOCK} -ge 108 ]; then SOCK="${TMPDIR:-/tmp}/signet-$(id -u)/$HASH.sock"; fi
+signet --local --socket "$SOCK" git status
 ```
 
 `org password reset` and changing remote features need the socket. Over TCP the daemon refuses them with `host_operation_local_only`.
