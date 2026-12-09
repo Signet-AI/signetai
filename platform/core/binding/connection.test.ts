@@ -537,6 +537,40 @@ it("core vector SQL builders reject untrusted identifiers", () => {
 	}
 });
 
+it("keeps compartment metadata work independent of unrelated table count", () => {
+	const measure = (size: number): number => {
+		const db = openConnection(":memory:", {
+			networkFilesystem: false,
+			repair: true,
+			now: "2026-12-09T00:00:00.000Z",
+		});
+		try {
+			db.exec(Array.from({ length: size }, (_, i) => `CREATE TABLE probe_${i}(value TEXT);`).join(""));
+			db.exec("BEGIN IMMEDIATE");
+			assert.deepEqual(db.core("compartments.columns", { table: "probe_0" }), ["value"]);
+			const samples: number[] = [];
+			for (let trial = 0; trial < 5; trial++) {
+				const started = performance.now();
+				for (let i = 0; i < 500; i++) {
+					db.exec("SAVEPOINT probe");
+					db.core("compartments.columns", { table: "probe_0" });
+					db.exec("RELEASE probe");
+				}
+				samples.push(performance.now() - started);
+			}
+			db.exec("ROLLBACK");
+			const median = samples.sort((a, b) => a - b)[2];
+			assert.ok(median !== undefined);
+			return median;
+		} finally {
+			db.close();
+		}
+	};
+	const small = measure(1);
+	const large = measure(1000);
+	assert.ok(large / small < 3, `stable schema metadata scaled with table count: ${large / small}`);
+});
+
 it("core helpers share SQL transactions and nested rollback", () => {
 	const db = openConnection(":memory:", { networkFilesystem: false, repair: true, now: new Date().toISOString() });
 	try {
@@ -567,6 +601,11 @@ it("core helpers share SQL transactions and nested rollback", () => {
 		assert.deepEqual(db.core("compartments.columns", { table: "columns_probe" }), ["a", "b"]);
 		db.exec("ROLLBACK TO schema_change; RELEASE schema_change");
 		assert.deepEqual(db.core("compartments.columns", { table: "columns_probe" }), ["a"]);
+		db.exec("savepoint retained_schema;");
+		db.exec("ALTER TABLE columns_probe ADD COLUMN c");
+		assert.deepEqual(db.core("compartments.columns", { table: "columns_probe" }), ["a", "c"]);
+		db.exec("release retained_schema;");
+		assert.deepEqual(db.core("compartments.columns", { table: "columns_probe" }), ["a", "c"]);
 		assert.throws(
 			() => db.core("compartments.classifications_for_write", { input: { agentId: "alice" } }),
 			(error: unknown) =>

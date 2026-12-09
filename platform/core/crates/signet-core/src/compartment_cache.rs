@@ -29,6 +29,9 @@ impl<C: Connection> CompartmentConnection<C> {
     }
 
     pub fn invalidate_for_sql(&mut self, sql: &str) {
+        if savepoint_control(sql) {
+            return;
+        }
         let normalized = sql.trim_start().to_ascii_uppercase();
         if !["INSERT ", "UPDATE ", "DELETE ", "REPLACE "]
             .iter()
@@ -47,11 +50,23 @@ impl<C: Connection> CompartmentConnection<C> {
     }
 }
 
+fn savepoint_control(sql: &str) -> bool {
+    let mut words = sql.trim().trim_end_matches(';').split_ascii_whitespace();
+    let (Some(command), Some(name), None) = (words.next(), words.next(), words.next()) else {
+        return false;
+    };
+    (command.eq_ignore_ascii_case("SAVEPOINT") || command.eq_ignore_ascii_case("RELEASE"))
+        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 impl<C: Connection> Connection for CompartmentConnection<C> {
     fn execute_batch(&mut self, sql: &str) -> Result<()> {
-        self.entries.clear();
-        self.tables = None;
-        self.version = None;
+        if !savepoint_control(sql) {
+            self.entries.clear();
+            self.tables = None;
+            self.version = None;
+        }
         self.connection.execute_batch(sql)
     }
 
