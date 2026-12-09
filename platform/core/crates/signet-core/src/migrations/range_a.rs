@@ -804,4 +804,294 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         }),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 61,
+        name: "memory-artifact-source-mtime",
+        up: super::v061_memory_artifact_source_mtime::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "memory_artifacts",
+                column: "source_mtime_ms",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 62,
+        name: "memory-artifact-soft-delete",
+        up: super::v062_memory_artifact_soft_delete::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "memory_artifacts",
+                    column: "is_deleted",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memory_artifacts",
+                    column: "deleted_at",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 63,
+        name: "content-only-memories-fts-update",
+        up: super::v063_content_only_memories_fts_update::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 64,
+        name: "source-graph-provenance",
+        up: super::v064_source_graph_provenance::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "entities",
+                    column: "source_path",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_communities",
+                    column: "source_path",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_attributes",
+                    column: "source_path",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_dependencies",
+                    column: "source_path",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 65,
+        name: "source-embedding-agent-scope",
+        up: super::v065_source_embedding_agent_scope::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "embeddings",
+                column: "agent_id",
+                optional: true,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 66,
+        name: "memory-search-telemetry",
+        up: super::v066_memory_search_telemetry::up,
+        artifacts: Some(Artifacts {
+            tables: &["memory_search_telemetry"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 67,
+        name: "ontology-proposals",
+        up: super::v067_ontology_proposals::up,
+        artifacts: Some(Artifacts {
+            tables: &["ontology_proposals"],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "entity_attributes",
+                    column: "proposal_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_attributes",
+                    column: "proposal_evidence",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_dependencies",
+                    column: "proposal_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_dependencies",
+                    column: "proposal_evidence",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 68,
+        name: "daily-reflections",
+        up: super::v068_daily_reflections::up,
+        artifacts: Some(Artifacts {
+            tables: &["daily_reflections"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 69,
+        name: "daily-reflections-multiple-insights",
+        up: super::v069_daily_reflections_multiple_insights::up,
+        artifacts: Some(Artifacts {
+            tables: &["daily_reflections"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 70,
+        name: "ontology-control-plane-state",
+        up: super::v070_ontology_control_plane_state::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "entities",
+                    column: "status",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_aspects",
+                    column: "status",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_attributes",
+                    column: "version",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_attributes",
+                    column: "version_root_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_attributes",
+                    column: "previous_attribute_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "entity_dependencies",
+                    column: "status",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 71,
+        name: "epistemic-assertions",
+        up: super::v071_epistemic_assertions::up,
+        artifacts: Some(Artifacts {
+            tables: &["epistemic_assertions"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 72,
+        name: "agent-scoped-idempotency-key",
+        up: super::v072_agent_scoped_idempotency_key::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "memories",
+                    column: "idempotency_key",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memories",
+                    column: "runtime_path",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 73,
+        name: "recall-context-dedupe",
+        up: super::v073_recall_context_dedupe::up,
+        artifacts: Some(Artifacts {
+            tables: &["session_context_epochs", "session_recall_events"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 74,
+        name: "aggregate-memory-links",
+        up: super::v074_aggregate_memory_links::up,
+        artifacts: Some(Artifacts {
+            tables: &["aggregate_memory_sources"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 75,
+        name: "memory-artifact-source-provenance",
+        up: super::v075_memory_artifact_source_provenance::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "memory_artifacts",
+                    column: "source_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memory_artifacts",
+                    column: "source_root",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memory_artifacts",
+                    column: "source_external_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memory_artifacts",
+                    column: "source_parent_path",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memory_artifacts",
+                    column: "source_meta_json",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
 ];
