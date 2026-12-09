@@ -168,7 +168,12 @@ impl Instance {
     }
 
     pub fn metadata(&mut self, sql: &str) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
-        let statement = self.conn.inner_mut().db.prepare_cached(sql).map_err(sqlite_error)?;
+        let statement = self
+            .conn
+            .inner_mut()
+            .db
+            .prepare_cached(sql)
+            .map_err(sqlite_error)?;
         Ok((
             statement.readonly(),
             (1..=statement.parameter_count())

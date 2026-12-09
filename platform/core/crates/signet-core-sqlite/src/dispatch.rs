@@ -95,7 +95,9 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
             rmp_serde::from_slice(request).map_err(|error| Error::Invalid(error.to_string()))?;
         let _ = (&envelope.payload, &envelope.request_id);
         match envelope.op.as_str() {
-            "status" => rmpv::ext::to_value(instance.status()?).map_err(|e| Error::Invalid(e.to_string())),
+            "status" => {
+                rmpv::ext::to_value(instance.status()?).map_err(|e| Error::Invalid(e.to_string()))
+            }
             op => instance.core(op, envelope.payload),
         }
     })();
@@ -103,8 +105,11 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
 }
 pub fn pure(request: &[u8]) -> Vec<u8> {
     encode((|| {
-        if request.len() > 16 * 1024 * 1024 { return Err(Error::Invalid("Core request exceeds byte limit".into())); }
-        let envelope: Envelope = rmp_serde::from_slice(request).map_err(|e| Error::Invalid(e.to_string()))?;
+        if request.len() > 16 * 1024 * 1024 {
+            return Err(Error::Invalid("Core request exceeds byte limit".into()));
+        }
+        let envelope: Envelope =
+            rmp_serde::from_slice(request).map_err(|e| Error::Invalid(e.to_string()))?;
         crate::helpers::call(None, &envelope.op, &envelope.payload)
     })())
 }

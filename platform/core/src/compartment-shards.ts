@@ -1,4 +1,5 @@
 import {
+	coreOperationMutates,
 	FTS_BASES,
 	type FtsBase,
 	compartment,
@@ -1637,6 +1638,11 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 		get(target, key) {
 			const value = Reflect.get(target, key);
 			if (typeof value !== "function") return value;
+			if (key === "core")
+				return (op: string, payload: unknown) =>
+					coreOperationMutates(op)
+						? synchronized(() => Reflect.apply(value, target, [op, payload]))
+						: Reflect.apply(value, target, [op, payload]);
 			if (key === "exec" || key === "run")
 				return (sql: string, ...args: unknown[]) => {
 					if (!writes(sql)) return Reflect.apply(value, target, [sql, ...args]);
