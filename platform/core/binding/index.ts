@@ -1,3 +1,5 @@
+import type { MigrateResult } from "./generated/index.ts";
+export type * from "./generated/index.ts";
 import { pack, unpack } from "msgpackr";
 import { invoke, native, type InputValue, type NativeHandle, type NativeStatement, type RunResult } from "./native.ts";
 export { SQLiteError } from "./native.ts";
@@ -14,11 +16,6 @@ export interface OpenOptions {
 	readonly strict?: boolean;
 	readonly safeIntegers?: boolean;
 	readonly create?: boolean;
-}
-export interface MigrateResult {
-	readonly fromVersion: number;
-	readonly toVersion: number;
-	readonly applied: readonly number[];
 }
 export interface Status {
 	readonly schemaVersion: number;

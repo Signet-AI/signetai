@@ -3,6 +3,17 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import ts from "typescript";
+import {
+	allowedLedgerEntries,
+	checkLedger,
+	closure,
+	command,
+	finish,
+	frozenCoreBase,
+	workspaceMetadata,
+	readLedger,
+	type Metadata,
+} from "./core-guardrails.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
 const SOURCE_EXTENSIONS = [".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx"] as const;
@@ -27,17 +38,7 @@ const EXCLUDED_PARTS = new Set([
 	"tests",
 ]);
 const FORBIDDEN_MODULES = new Set(["better-sqlite3", "bun:sqlite", "node:sqlite"]);
-const DATABASE_OWNERS = new Set([
-	"memorybench/src/server/db/index.ts",
-	"platform/core/src/database.ts",
-	"platform/core/src/signet.ts",
-	"platform/daemon/src/db/integrity/database-integrity-worker.ts",
-	"platform/daemon/src/db/integrity/integrity.ts",
-	"platform/daemon/src/db/owner/accessor.ts",
-	"platform/daemon/src/db/owner/db-owner-worker.ts",
-	"platform/daemon/src/db/owner/db.ts",
-	"surfaces/cli/src/sqlite.ts",
-]);
+const DATABASE_OWNERS = new Set(Object.keys(readLedger("database-openers-ledger.json")));
 
 export interface DatabaseSource {
 	readonly content: string;
@@ -153,6 +154,16 @@ function gitTrackedSources(): readonly DatabaseSource[] {
 }
 
 function main(): void {
+	const workspaces = workspaceMetadata();
+	const frozenOwners = allowedLedgerEntries("database-openers-ledger.json", () => {
+		const frozenSource = command(["git", "show", `${frozenCoreBase}:scripts/audit-database-ownership.ts`]);
+		return new Set([...frozenSource.matchAll(/"([^"\n]+\.(?:ts|js))"/g)].map((match) => match[1] ?? ""));
+	});
+	const rustViolations = [
+		...workspaces.flatMap(auditRustDatabaseOwnership),
+		...checkLedger(readLedger("database-openers-ledger.json"), frozenOwners),
+	];
+	finish(rustViolations);
 	const violations = auditDatabaseOwnership(gitTrackedSources());
 	if (violations.length === 0) {
 		console.log("Database ownership audit passed");
@@ -167,3 +178,25 @@ function main(): void {
 }
 
 if (import.meta.main) main();
+export function auditRustDatabaseOwnership(data: Metadata): readonly string[] {
+	const sqliteCrates = new Set(["rusqlite", "libsqlite3-sys", "sqlite-vec"]);
+	const allowed = new Set(["signet-core-sqlite", "signet-core-ffi", "signet-core-napi"]);
+	const violations: string[] = [];
+	for (const pkg of data.packages.filter((pkg) => data.workspace_members.includes(pkg.id))) {
+		const dependencies = closure(data, pkg.id);
+		if (
+			!(
+				allowed.has(pkg.name) &&
+				pkg.manifest_path.replaceAll("\\", "/").endsWith(`/platform/core/crates/${pkg.name}/Cargo.toml`)
+			) &&
+			data.packages.some((dependency) => sqliteCrates.has(dependency.name) && dependencies.has(dependency.id))
+		)
+			violations.push(`${pkg.name} depends on SQLite outside signet-core-sqlite`);
+		if (pkg.name === "signet-core-ffi" || pkg.name === "signet-core-napi") {
+			const direct = data.resolve.nodes.find((node) => node.id === pkg.id)?.dependencies ?? [];
+			if (data.packages.some((dependency) => sqliteCrates.has(dependency.name) && direct.includes(dependency.id)))
+				violations.push(`${pkg.name} must reach SQLite only through signet-core-sqlite`);
+		}
+	}
+	return violations;
+}

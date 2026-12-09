@@ -1,0 +1,646 @@
+{
+  "schemas": {
+    "Admission": {
+      "oneOf": [
+        {
+          "properties": {
+            "status": {
+              "const": "admitted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "$ref": "#/components/schemas/Rejection"
+            },
+            "status": {
+              "const": "rejected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "Admission"
+    },
+    "AdmissionState": {
+      "enum": [
+        "open",
+        "draining",
+        "closed"
+      ],
+      "title": "AdmissionState",
+      "type": "string"
+    },
+    "Cancellation": {
+      "enum": [
+        "pending",
+        "requested",
+        "started"
+      ],
+      "title": "Cancellation",
+      "type": "string"
+    },
+    "Completion": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": {
+          "type": "boolean"
+        },
+        "committed": {
+          "type": "boolean"
+        },
+        "failed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "committed",
+        "failed",
+        "cancelled"
+      ],
+      "title": "Completion",
+      "type": "object"
+    },
+    "DeadlineUpdate": {
+      "additionalProperties": false,
+      "properties": {
+        "hardDeadlineAt": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "softDeadlineAt": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "DeadlineUpdate",
+      "type": "object"
+    },
+    "Effect": {
+      "oneOf": [
+        {
+          "properties": {
+            "jobId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "jobId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "jobId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "caller_cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "jobId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "jobId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "caller_timed_out",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "jobId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "committed": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "outcome": {
+              "$ref": "#/components/schemas/Outcome"
+            },
+            "type": {
+              "const": "finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "jobId",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "jobId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "retire_owner",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "jobId"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "Effect"
+    },
+    "Job": {
+      "additionalProperties": false,
+      "properties": {
+        "deadlineAt": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enqueuedAt": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "estimatedWorkUnits": {
+          "format": "double",
+          "type": "number"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lane": {
+          "$ref": "#/components/schemas/Lane"
+        },
+        "metadataRead": {
+          "type": "boolean"
+        },
+        "workloadClass": {
+          "$ref": "#/components/schemas/WorkloadClass"
+        }
+      },
+      "required": [
+        "id",
+        "lane",
+        "workloadClass",
+        "enqueuedAt",
+        "deadlineAt",
+        "estimatedWorkUnits",
+        "metadataRead"
+      ],
+      "title": "Job",
+      "type": "object"
+    },
+    "Lane": {
+      "enum": [
+        "read",
+        "write",
+        "maintenance",
+        "verify"
+      ],
+      "title": "Lane",
+      "type": "string"
+    },
+    "MigrateResult": {
+      "properties": {
+        "applied": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "fromVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repairedVersions": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "toVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "fromVersion",
+        "toVersion",
+        "applied",
+        "repairedVersions"
+      ],
+      "title": "Outcome",
+      "type": "object"
+    },
+    "Outcome": {
+      "enum": [
+        "completed",
+        "cancelled",
+        "timed_out",
+        "failed",
+        "owner_died"
+      ],
+      "title": "Outcome",
+      "type": "string"
+    },
+    "QueueRequest": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "generation": {
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/components/schemas/Job"
+            },
+            "now": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue.admit",
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "requestId",
+            "now",
+            "generation",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "now": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue.next_runnable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "now"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "jobId": {
+              "type": "string"
+            },
+            "now": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue.start",
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "requestId",
+            "now",
+            "jobId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "jobId": {
+              "type": "string"
+            },
+            "now": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue.cancel",
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "requestId",
+            "now",
+            "jobId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "completion": {
+              "$ref": "#/components/schemas/Completion"
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "now": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue.complete",
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "requestId",
+            "now",
+            "jobId",
+            "completion"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "now": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue.expire",
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "requestId",
+            "now"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "now": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue.owner_died",
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "requestId",
+            "now"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "blocked": {
+              "type": "boolean"
+            },
+            "now": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue.set_write_blocked",
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "requestId",
+            "now",
+            "blocked"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "deadlines": {
+              "$ref": "#/components/schemas/DeadlineUpdate"
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "now": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue.set_deadlines",
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "requestId",
+            "now",
+            "jobId",
+            "deadlines"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "now": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue.begin_drain",
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "requestId",
+            "now"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "QueueRequest"
+    },
+    "QueueResponse": {
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "admission",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/components/schemas/Admission"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "runnable",
+              "type": "string"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Job"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "effects",
+              "type": "string"
+            },
+            "value": {
+              "items": {
+                "$ref": "#/components/schemas/Effect"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "QueueResponse"
+    },
+    "Rejection": {
+      "enum": [
+        "queue_full",
+        "work_budget",
+        "writes_blocked",
+        "migration_in_progress",
+        "duplicate_id",
+        "invalid_job",
+        "owner_died"
+      ],
+      "title": "Rejection",
+      "type": "string"
+    },
+    "WorkloadClass": {
+      "enum": [
+        "foreground",
+        "maintenance"
+      ],
+      "title": "WorkloadClass",
+      "type": "string"
+    }
+  }
+}

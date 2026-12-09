@@ -1,0 +1,42 @@
+name: Core AddressSanitizer
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  core-asan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/platform/core/target
+      ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:log_path=${{ runner.temp }}/signet-core-asan
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: dtolnay/rust-toolchain@nightly-2026-02-01
+        with:
+          components: rust-src
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build runtime prerequisites
+        run: bun run build:core && bun run build:native
+      - name: Build instrumented addon and bundled SQLite
+        working-directory: platform/core
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+          CFLAGS: -fsanitize=address -fno-omit-frame-pointer
+        run: cargo +nightly-2026-02-01 build --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p signet-core-napi
+      - name: Run binding and owner suites with ASan
+        shell: bash
+        run: |
+          cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/libsignet_core_napi.so" "$RUNNER_TEMP/signet-core-instrumented.node"
+          export SIGNET_CORE_NATIVE_MODULE_PATH="$RUNNER_TEMP/signet-core-instrumented.node"
+          export LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
+          bun scripts/run-hermetic-tests.ts scripts/core-asan-smoke.test.ts platform/core/binding/test platform/daemon/src/db/owner
+      - name: Reject reports from every process
+        if: always()
+        run: bun scripts/check-asan-reports.ts "$RUNNER_TEMP"

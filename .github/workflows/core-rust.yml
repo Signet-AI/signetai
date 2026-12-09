@@ -1,0 +1,42 @@
+name: Rust core
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: platform/core
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun scripts/audit-core-languages.ts
+      - run: bun scripts/audit-database-ownership.ts
+      - run: bun scripts/audit-core-network.ts
+      - run: bun scripts/audit-rust-tests.ts
+      - run: bun scripts/audit-core-transactions.ts
+      - run: bun scripts/check-core-header.ts
+      - run: bun scripts/check-core-types.ts
+      - run: bun scripts/audit-core-rust-bar.ts
+      - run: bun scripts/run-hermetic-tests.ts scripts/core-guardrails.test.ts scripts/strip-comments.test.ts
+      - run: cargo fmt --check
+        working-directory: platform/core
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        working-directory: platform/core
+      - run: cargo build --locked -p signet-core --target wasm32-unknown-unknown
+        working-directory: platform/core

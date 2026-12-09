@@ -1,0 +1,11 @@
+{
+	"memorybench/src/server/db/index.ts": "2.10",
+	"platform/core/src/database.ts": "2.10",
+	"platform/core/src/signet.ts": "2.10",
+	"platform/daemon/src/db/integrity/database-integrity-worker.ts": "2.10",
+	"platform/daemon/src/db/integrity/integrity.ts": "2.10",
+	"platform/daemon/src/db/owner/accessor.ts": "2.10",
+	"platform/daemon/src/db/owner/db-owner-worker.ts": "2.10",
+	"platform/daemon/src/db/owner/db.ts": "2.10",
+	"surfaces/cli/src/sqlite.ts": "2.1"
+}
