@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { describe, it } from "node:test";
+import { open, openConnection, migrate, LATEST_SCHEMA_VERSION, type Status } from "./index.ts";
+
+interface StatementLike {
+    run(...args: readonly unknown[]): { readonly changes: number; readonly lastInsertRowid: number | bigint };
+    get(...args: readonly unknown[]): unknown;
+    all(...args: readonly unknown[]): unknown[];
+    values(...args: readonly unknown[]): unknown[][];
+    iterate(...args: readonly unknown[]): IterableIterator<unknown>;
+    safeIntegers(enabled?: boolean): StatementLike;
+    finalize(): void;
+    readonly isFinalized: boolean;
+    readonly paramsCount: number;
+    readonly columnNames: readonly string[];
+}
+interface TransactionLike { (): unknown; deferred(): unknown; immediate(): unknown; exclusive(): unknown }
+interface DatabaseLike {
+    prepare(sql: string, ...args: readonly unknown[]): StatementLike;
+    query(sql: string): StatementLike;
+    exec(sql: string): unknown;
+    transaction(fn: () => unknown): TransactionLike;
+    readonly inTransaction: boolean;
+    close(): void;
+}
+function isDatabase(value: unknown): value is DatabaseLike {
+    return typeof value === "object" && value !== null && "prepare" in value && typeof value.prepare === "function" &&
+        "query" in value && typeof value.query === "function" && "exec" in value && typeof value.exec === "function" &&
+        "transaction" in value && typeof value.transaction === "function" && "close" in value && typeof value.close === "function";
+}
+interface Options { readonly strict?: boolean; readonly safeIntegers?: boolean }
+const factories: { readonly name: string; readonly create: (options: Options) => DatabaseLike }[] = [
+    { name: "core", create: (options) => openConnection(":memory:", { networkFilesystem: false, ...options }) },
+];
+if (typeof Bun !== "undefined") {
+    const { Database } = await import("bun:sqlite");
+    factories.push({ name: "bun:sqlite", create: (options) => {
+        const db: unknown = new Database(":memory:", { create: true, readwrite: true, ...options });
+        assert.ok(isDatabase(db));
+        return db;
+    } });
+}
+for (const factory of factories) {
+    describe(`${factory.name} SQL contract`, () => {
+        it("preserves values, named prefixes, bindings, safe integers and cached statements", () => {
+            const db = factory.create({});
+            try {
+                db.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, value TEXT, bytes BLOB)");
+                const insert = db.prepare("INSERT INTO t(value,bytes) VALUES(?,?)");
+                assert.deepEqual(insert.run("hello", new Uint8Array([0, 255])), { changes: 1, lastInsertRowid: 1 });
+                assert.deepEqual(insert.run(["world", null]), { changes: 1, lastInsertRowid: 2 });
+                const row = db.query("SELECT id,value,bytes FROM t ORDER BY id");
+                assert.equal(row, db.query("SELECT id,value,bytes FROM t ORDER BY id"));
+                assert.deepEqual(row.columnNames, ["id", "value", "bytes"]);
+                assert.deepEqual(row.get(), { id: 1, value: "hello", bytes: new Uint8Array([0, 255]) });
+                assert.deepEqual(row.values(), [[1, "hello", new Uint8Array([0, 255])], [2, "world", null]]);
+                assert.deepEqual([...row.iterate()], row.all());
+                assert.equal(db.query("SELECT 1 WHERE 0").get(), null);
+                assert.deepEqual(db.query("SELECT 1").run(), { changes: 0, lastInsertRowid: 2 });
+                const named = db.prepare("SELECT $a a,:b b,@c c");
+                assert.equal(named.paramsCount, 3);
+                assert.deepEqual(named.get({ $a: 1, ":b": true, "@c": "z" }), { a: 1, b: 1, c: "z" });
+                assert.deepEqual(named.get(), { a: 1, b: 1, c: "z" });
+                named.get({ $a: 2 });
+                assert.deepEqual(named.get(), { a: 2, b: null, c: null });
+                assert.throws(() => named.get(1, 2));
+                const integer = db.prepare("SELECT ? value").safeIntegers(true);
+                assert.deepEqual(integer.get(9007199254740993n), { value: 9007199254740993n });
+                assert.deepEqual(integer.safeIntegers(false).get(), { value: 9007199254740992 });
+                assert.equal(typeof insert.safeIntegers(true).run("big", null).lastInsertRowid, "bigint");
+                const initial = db.prepare("SELECT ? value", [42]);
+                assert.deepEqual(initial.get(), { value: 42 });
+                initial.finalize();
+                assert.equal(initial.isFinalized, true);
+                assert.throws(() => initial.get());
+                assert.throws(() => db.prepare("SELECT no_such_column"));
+            } finally { db.close(); }
+        });
+        it("matches strict named keys, constructor safe integers and SQLite error properties", () => {
+            const db = factory.create({ strict: true, safeIntegers: true });
+            try {
+                const statement = db.prepare("SELECT $x x");
+                assert.deepEqual(statement.get({ x: 7 }), { x: 7n });
+                assert.throws(() => statement.get({ $x: 7 }));
+                db.exec("CREATE TABLE u(x TEXT UNIQUE); INSERT INTO u VALUES('same')");
+                assert.throws(() => db.prepare("INSERT INTO u VALUES(?)").run("same"),
+                    (error: unknown) => error instanceof Error && "code" in error && error.code === "SQLITE_CONSTRAINT_UNIQUE" &&
+                    "errno" in error && error.errno === 2067 && error.message === "UNIQUE constraint failed: u.x");
+            } finally { db.close(); }
+        });
+        it("commits transaction variants, rolls back exceptions and contains nested rollback", () => {
+            const db = factory.create({});
+            try {
+                db.exec("CREATE TABLE t(x)");
+                const insert = db.prepare("INSERT INTO t VALUES(?)");
+                const tx = db.transaction(() => { assert.equal(db.inTransaction, true); insert.run(1); return 9; });
+                for (const run of [tx, tx.deferred, tx.immediate, tx.exclusive]) assert.equal(run(), 9);
+                const fail = db.transaction(() => { insert.run(2); throw new Error("rollback"); });
+                assert.throws(fail, /rollback/);
+                db.transaction(() => { assert.throws(fail, /rollback/); insert.run(3); })();
+                assert.equal(db.inTransaction, false);
+                assert.deepEqual(db.query("SELECT x FROM t").values(), [[1], [1], [1], [1], [3]]);
+                db.exec("BEGIN IMMEDIATE; INSERT INTO t VALUES(4); ROLLBACK; -- trailing comment");
+                assert.deepEqual(db.query("SELECT count(*) n FROM t").get(), { n: 5 });
+            } finally { db.close(); }
+        });
+    });
+}
+
+function fixture(run: (path: string) => void): void {
+    const directory = mkdtempSync(join(tmpdir(), "signet-core-binding-"));
+    try { run(join(directory, "signet.db")); } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
+describe("core workspace lifecycle", () => {
+    it("locks across processes and releases on close including surviving statements", () => fixture((path) => {
+        const owner = open(path, { networkFilesystem: false });
+        const statement = owner.connection().prepare("SELECT 1");
+        try {
+            assert.throws(() => open(path, { networkFilesystem: false }), /WORKSPACE_LOCK/);
+            const child = spawnSync(process.execPath, ["--eval", `import {open} from ${JSON.stringify(new URL("./index.ts", import.meta.url).href)}; try {open(${JSON.stringify(path)}, {networkFilesystem:false});process.exit(2)} catch(error) {if(!String(error).includes("WORKSPACE_LOCK")) throw error}`], { encoding: "utf8" });
+            assert.equal(child.status, 0, child.stderr);
+        } finally { owner.close(); }
+        assert.throws(() => statement.get(), /closed/);
+        const successor = open(path, { networkFilesystem: false });
+        successor.close();
+    }));
+    it("fences stale autocommit and explicit transaction writes but still serves reads", () => fixture((path) => {
+        const first = open(path, { networkFilesystem: false, lock: "external" });
+        const db = first.connection();
+        db.exec("CREATE TABLE t(x)");
+        const next = open(path, { networkFilesystem: false, lock: "external" });
+        try {
+            assert.equal(next.epoch, first.epoch + 1);
+            for (const write of [() => db.query("INSERT INTO t VALUES(?)").run(1), () => db.exec("INSERT INTO t VALUES(2)"), () => db.query("INSERT INTO t VALUES(3) RETURNING x").all(), () => db.transaction(() => db.query("INSERT INTO t VALUES(4)").run())()]) {
+                assert.throws(write, (error: unknown) => error instanceof Error && "code" in error && error.code === "STALE_EPOCH");
+            }
+            assert.deepEqual(db.query("SELECT count(*) n FROM t").get(), { n: 0 });
+            next.connection().query("INSERT INTO t VALUES(5)").run();
+            assert.deepEqual(db.query("SELECT x FROM t").get(), { x: 5 });
+        } finally { next.close(); first.close(); }
+    }));
+    it("opens damaged storage for repair without migrations and still holds the lock", () => fixture((path) => {
+        writeFileSync(path, Buffer.alloc(8192, 17));
+        assert.throws(() => open(path, { networkFilesystem: false }));
+        const repair = open(path, { networkFilesystem: false, repair: true });
+        try {
+            assert.throws(() => open(path, { networkFilesystem: false, repair: true }), /WORKSPACE_LOCK/);
+            assert.throws(() => repair.connection().query("SELECT * FROM sqlite_schema").all());
+        } finally { repair.close(); }
+    }));
+    it("runs migration entrypoints, reports status, and fails closed on unknown operations", () => fixture((path) => {
+        const result = migrate(path, { networkFilesystem: false, targetVersion: 0 });
+        assert.deepEqual(result, { fromVersion: 0, toVersion: 0, applied: [] });
+        const owner = open(path, { networkFilesystem: false });
+        try {
+            const status = owner.call<Status>("status", {});
+            assert.equal(status.latestVersion, LATEST_SCHEMA_VERSION);
+            assert.equal(status.epoch, owner.epoch);
+            assert.ok(status.sqliteVersion >= "3.53.2");
+            assert.throws(() => owner.call("not-an-operation", {}), /Unknown core operation/);
+        } finally { owner.close(); }
+    }));
+    it("keeps read-only handles read-only and applies filesystem policy", () => fixture((path) => {
+        const writer = openConnection(path, { networkFilesystem: true });
+        assert.deepEqual(writer.query("PRAGMA journal_mode").get(), { journal_mode: "delete" });
+        assert.deepEqual(writer.query("PRAGMA recursive_triggers").get(), { recursive_triggers: 1 });
+        assert.deepEqual(writer.query("PRAGMA synchronous").get(), { synchronous: 2 });
+        assert.deepEqual(writer.query("PRAGMA busy_timeout").get(), { timeout: 5000 });
+        writer.exec("CREATE TABLE t(x)"); writer.close();
+        const reader = openConnection(path, { networkFilesystem: false, readonly: true });
+        try {
+            assert.throws(() => reader.query("INSERT INTO t VALUES(1)").run(), /readonly/);
+            assert.deepEqual(reader.query("SELECT count(*) n FROM t").get(), { n: 0 });
+        } finally { reader.close(); }
+    }));
+    it("statically registers vec0 and FTS5, JSON, math and required compiled features", () => {
+        const db = openConnection(":memory:", { networkFilesystem: false });
+        try {
+            db.exec("CREATE VIRTUAL TABLE v USING vec0(embedding float[2]); CREATE VIRTUAL TABLE f USING fts5(content, tokenize='porter unicode61')");
+            db.query("INSERT INTO v(rowid,embedding) VALUES(?,?)").run(1, "[1,2]");
+            db.query("INSERT INTO v(rowid,embedding) VALUES(?,?)").run(2, "[4,5]");
+            assert.deepEqual(db.query("SELECT rowid FROM v WHERE embedding MATCH ? AND k=1 ORDER BY distance").all("[1,2]"), [{ rowid: 1 }]);
+            db.query("INSERT INTO f(content) VALUES(?)").run("running café");
+            assert.equal(db.query("SELECT rowid FROM f WHERE f MATCH 'run cafe'").all().length, 1);
+            assert.deepEqual(db.query(`SELECT json_extract('{"v":4}','$.v') value,sqrt(9) root`).get(), { value: 4, root: 3 });
+            const options = db.query("PRAGMA compile_options").all<{ readonly compile_options: string }>().map((row) => row.compile_options);
+            for (const feature of ["ENABLE_FTS5", "ENABLE_MATH_FUNCTIONS", "ENABLE_DBSTAT_VTAB", "ENABLE_RTREE", "ENABLE_COLUMN_METADATA", "MAX_VARIABLE_NUMBER=250000"]) assert.ok(options.includes(feature), feature);
+        } finally { db.close(); }
+    });
+});

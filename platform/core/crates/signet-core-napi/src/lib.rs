@@ -58,7 +58,8 @@ fn input(values: Vec<Input>) -> napi::Result<Vec<Value>> {
         .map(|value| {
             Ok(match value {
                 Either6::A(_) => Value::Null,
-                Either6::B(value) => Value::Real(value),
+                Either6::B(value) if value.is_finite() && value.fract() == 0.0 && value >= i64::MIN as f64 && value < -(i64::MIN as f64) => Value::Integer(value as i64),
+        Either6::B(value) => Value::Real(value),
                 Either6::C(value) => Value::Text(value),
                 Either6::D(value) => Value::Blob(value.to_vec()),
                 Either6::E(value) => {

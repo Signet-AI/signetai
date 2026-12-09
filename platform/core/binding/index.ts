@@ -1,4 +1,5 @@
 import { pack, unpack } from "msgpackr";
+import { existsSync } from "node:fs";
 import { invoke, native, type InputValue, type NativeHandle, type NativeStatement, type RunResult } from "./native.ts";
 export { SQLiteError } from "./native.ts";
 export type { RunResult } from "./native.ts";
@@ -39,7 +40,6 @@ export class CoreHandle {
     constructor(path: string, options: OpenOptions) {
         const { strict, safeIntegers, create, ...storage } = options;
         if (create === false && path !== ":memory:") {
-            const { existsSync } = require("node:fs");
             if (!existsSync(path)) throw new Error(`Database does not exist: ${path}`);
         }
         this.native = invoke(() => new native.NativeHandle(pack({ path, options: { ...storage, now: storage.now ?? new Date().toISOString() } })));
@@ -96,7 +96,7 @@ export class Statement {
         else if (args.length === 1 && typeof first === "object" && first !== null && !(first instanceof Uint8Array)) {
             values = this.parameters.map((parameter) => {
                 if (parameter === null) return null;
-                const key = parameter in first ? parameter : this.strict ? parameter.slice(1) : parameter;
+                const key = this.strict ? parameter.slice(1) : parameter;
                 if (!(key in first)) {
                     if (this.strict) throw new Error(`Missing parameter ${parameter}`);
                     return null;
@@ -105,7 +105,7 @@ export class Statement {
             });
         }
         if (values.length > this.paramsCount) throw new Error("Too many parameter values were provided");
-        if (this.strict && values.length !== this.paramsCount) throw new Error("Not enough parameter values were provided");
+        if (values.length !== this.paramsCount) throw new Error("Not enough parameter values were provided");
         this.bound = Array.from({ length: this.paramsCount }, (_, index) => {
             const value = values[index] ?? null;
             if (!isValue(value)) throw new TypeError("SQLite parameter must be a number, string, bigint, boolean, null, or Uint8Array");

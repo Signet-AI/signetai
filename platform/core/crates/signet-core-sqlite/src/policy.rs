@@ -6,7 +6,8 @@ pub fn configure(
     network_filesystem: bool,
     repair: bool,
 ) -> Result<()> {
-    if !repair && !readonly {
+    if repair { return Ok(()); }
+    if !readonly {
         conn.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
         conn.execute_batch(if network_filesystem {
             "PRAGMA journal_mode=DELETE"

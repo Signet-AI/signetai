@@ -155,7 +155,7 @@ impl Sqlite {
                 )
             }));
         }
-        Ok(length)
+        Ok(if statement.is_null() { 0 } else { length })
     }
 
     pub fn sqlite_version() -> &'static str {
@@ -171,10 +171,11 @@ impl Connection for Sqlite {
     fn execute(&mut self, sql: &str, params: Params<'_>) -> Result<Changes> {
         let mut statement = self.db.prepare_cached(sql).map_err(sqlite_error)?;
         bind(&mut statement, params)?;
+        let before = self.db.total_changes();
         let mut rows = statement.raw_query();
         while rows.next().map_err(sqlite_error)?.is_some() {}
         Ok(Changes {
-            changes: self.db.changes(),
+            changes: if self.db.total_changes() == before { 0 } else { self.db.changes() },
             last_insert_rowid: self.db.last_insert_rowid(),
         })
     }
