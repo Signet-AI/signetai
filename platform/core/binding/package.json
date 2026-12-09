@@ -15,8 +15,8 @@
 		}
 	},
 	"files": [
-		"index.ts",
-		"native.ts",
+		"*.ts",
+		"!*.test.ts",
 		"*.node",
 		"dist"
 	],

@@ -105,6 +105,7 @@ function bindings(values: readonly unknown[]): SQLQueryBindings[] {
 }
 function observed(db: Database, windows: unknown[], plans?: string[]) {
 	return {
+		core: (op: string, payload: unknown) => db.core(op, payload),
 		exec: (sql: string) => db.exec(sql),
 		prepare: (sql: string) => {
 			const q = db.prepare<Record<string, unknown>, SQLQueryBindings[]>(sql);

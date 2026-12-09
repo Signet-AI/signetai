@@ -372,6 +372,7 @@ describe("core workspace lifecycle", () => {
 it("core helpers share SQL transactions and nested rollback", () => {
 	const db = openConnection(":memory:", { networkFilesystem: false, repair: true });
 	try {
+		assert.deepEqual(db.prepare("PRAGMA foreign_keys").get(), { foreign_keys: 0 });
 		db.exec(
 			"CREATE TABLE compartments(id INTEGER PRIMARY KEY,key TEXT UNIQUE,created_at TEXT); CREATE TABLE compartment_members(compartment_id INTEGER,classification_id TEXT)",
 		);
