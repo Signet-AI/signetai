@@ -22,7 +22,9 @@ pub fn configure(
             "PRAGMA journal_mode=WAL"
         })?;
     }
-    conn.execute_batch("PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000")?;
+    conn.execute_batch(
+        "PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY",
+    )?;
     if readonly {
         conn.execute_batch("PRAGMA query_only=ON")?;
     }
