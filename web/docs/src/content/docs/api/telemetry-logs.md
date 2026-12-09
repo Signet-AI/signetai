@@ -567,7 +567,8 @@ The stream stays open until the client disconnects.
 
 In an organization, both log routes need `admin` and `diagnostics` from a
 signed-in session without agent or project restrictions. API keys get `403`.
-Events the caller cannot read are left out. See
+Events the caller cannot read are left out. Each returned event has `message`
+set to `[content omitted in organization mode]` and `redacted: true`. See
 [Organization administration](/organization/administration/).
 
 

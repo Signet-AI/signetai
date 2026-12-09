@@ -129,7 +129,7 @@ Revert refuses with:
 
 - `conversion_has_members`: someone else has joined. Export your material or transfer the administrator role instead.
 - `conversion_labeling`: private labeling has not finished yet. Wait, then try again.
-- `503 conversion_unlabeling`: removing the private labels did not finish. Run it again.
+- `503 conversion_unlabeling`: removing the private labels did not finish. Any remote access is already removed and some labels may be gone, but the mode has not switched. Run it again. If a removal job failed, revert does not retry it and keeps returning this error ([#2421](https://github.com/Signet-AI/signetai/issues/2421)).
 - `503 revert_incomplete`: revert did not finish. The message gives the reason, for example `authority_busy` when a harness turn was still running after 30 seconds. Remote access and private labels may already be removed. Fix the cause and run it again.
 
 If revert stops partway, the daemon finishes it at the next start, or you can run `signet org convert --revert` again. `signet org convert --status` shows the reason for a stalled revert.
@@ -211,7 +211,7 @@ See [Use Signet from another device](/getting-started/setup/#use-signet-from-ano
 
 - Keep the instance in `team` mode. Do not put a `hybrid` daemon behind a proxy you do not control.
 - Serve it over HTTPS.
-- Set the public URL to the proxy's origin. Use `signet setup --host --public-url` when you create the instance. On an existing instance, use `signet remote enable --public-url` or **Remote access**. It must be an origin only: `https://` (or `http://` for a loopback host), with no path, query, user name, or password. Anything else is refused with `400 invalid_public_url`. `signet remote enable --public-url` and **Remote access** accept only `https://`; an `http://` URL, even on loopback, returns `400 public_url_not_https`.
+- Set the public URL to the proxy's origin. Use `signet setup --host --public-url` when you create the instance. On an existing instance, use `signet remote enable --public-url` or **Remote access**. It must be an origin only: `https://` (or `http://` for a loopback host), with no path, query, user name, or password. Anything else is refused with `400 invalid_public_url`. `signet remote enable --public-url` and **Remote access** check the scheme first: any URL that is not `https://`, even on loopback, returns `400 public_url_not_https`. They then check that a request to the URL reaches this Signet, and they accept the proxy's forwarded headers only from a loopback address. A proxy on another host therefore fails the check with `503 public_url_unverified`.
 - List the proxy's addresses in `auth.trustedProxies` so rate limits and browser origins use the real client. See [Reverse proxies and browser origins](/auth/#reverse-proxies-and-browser-origins).
 - Never point a proxy at the private local socket.
 
