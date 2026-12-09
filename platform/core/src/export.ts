@@ -1,6 +1,7 @@
+import { compartmentForWrite } from "@signet/core-binding";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
-import { assertLocalBundleRestore, compartmentForWrite } from "./compartment-shards";
+import { assertLocalBundleRestore } from "./compartment-shards";
 
 export interface ExportOptions {
 	readonly includeEmbeddings?: boolean;
