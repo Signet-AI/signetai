@@ -54,14 +54,19 @@ pub(super) fn ensure_memory_scope_columns(
     db: &mut dyn Connection,
     idempotency: bool,
 ) -> Result<()> {
-    add_column(db, "memories", "agent_id", "TEXT DEFAULT 'default'")?;
-    if idempotency {
-        add_column(db, "memories", "visibility", "TEXT DEFAULT 'global'")?;
-    }
-    add_column(db, "memories", "scope", "TEXT")?;
-    if idempotency {
-        add_column(db, "memories", "idempotency_key", "TEXT")?;
-        add_column(db, "memories", "runtime_path", "TEXT")?;
+    let existing = columns(db, "memories")?;
+    for (column, definition, required) in [
+        ("agent_id", "TEXT DEFAULT 'default'", true),
+        ("visibility", "TEXT DEFAULT 'global'", idempotency),
+        ("scope", "TEXT", true),
+        ("idempotency_key", "TEXT", idempotency),
+        ("runtime_path", "TEXT", idempotency),
+    ] {
+        if required && !existing.contains(column) {
+            db.execute_batch(&format!(
+                "ALTER TABLE memories ADD COLUMN {column} {definition}"
+            ))?;
+        }
     }
     Ok(())
 }

@@ -93,15 +93,15 @@ pub fn refresh_memories_fts_state(db: &mut dyn Connection) -> Result<()> {
 	"###
     ))
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MemoriesFtsState {
-    pub memory_count: i64,
-    pub indexed_count: i64,
+    pub memory_count: f64,
+    pub indexed_count: f64,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MemoriesFtsIntegrity {
-    pub memory_count: i64,
-    pub indexed_count: i64,
+    pub memory_count: f64,
+    pub indexed_count: f64,
     pub has_indexed_rows: bool,
     pub first_memory_indexed: bool,
     pub last_memory_indexed: bool,
@@ -132,8 +132,8 @@ pub fn read_memories_fts_integrity(
         Params::None,
     )?;
     let (Some(memory_count), Some(indexed_count)) = (
-        rows.first("memory_count").and_then(Value::as_i64),
-        rows.first("indexed_count").and_then(Value::as_i64),
+        rows.first("memory_count").and_then(sqlite_number),
+        rows.first("indexed_count").and_then(sqlite_number),
     ) else {
         return Ok(None);
     };
@@ -146,10 +146,10 @@ pub fn read_memories_fts_integrity(
     }))
 }
 pub fn memories_fts_integrity_is_complete(i: &MemoriesFtsIntegrity) -> bool {
-    i.memory_count >= 0
-        && i.indexed_count >= 0
+    i.memory_count >= 0.0
+        && i.indexed_count >= 0.0
         && i.memory_count == i.indexed_count
-        && if i.memory_count == 0 {
+        && if i.memory_count == 0.0 {
             !i.has_indexed_rows
         } else {
             i.has_indexed_rows && i.first_memory_indexed && i.last_memory_indexed
@@ -162,8 +162,8 @@ pub fn read_memories_fts_state(db: &mut dyn Connection) -> Result<Option<Memorie
     )?;
     Ok(rows
         .first("memory_count")
-        .and_then(Value::as_i64)
-        .zip(rows.first("indexed_count").and_then(Value::as_i64))
+        .and_then(sqlite_number)
+        .zip(rows.first("indexed_count").and_then(sqlite_number))
         .map(|(memory_count, indexed_count)| MemoriesFtsState {
             memory_count,
             indexed_count,
@@ -294,3 +294,10 @@ const BASE_TRIGGERS: &str = r###"
 			INSERT INTO memories_fts(rowid, content) VALUES (new.rowid, new.content);
 		END;
 	"###;
+fn sqlite_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Integer(value) => Some(*value as f64),
+        Value::Real(value) => Some(*value),
+        _ => None,
+    }
+}

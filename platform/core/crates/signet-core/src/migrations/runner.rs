@@ -346,14 +346,13 @@ impl Connection for Observed<'_> {
         Ok(result)
     }
     fn query(&mut self, sql: &str, params: Params<'_>) -> Result<Rows> {
-        let rows = if sql == "SELECT signet_migration_timestamp()" {
-            Rows {
+        if sql == "SELECT signet_migration_timestamp()" {
+            return Ok(Rows {
                 columns: vec!["timestamp".into()],
                 rows: vec![vec![(self.clock)().timestamp.into()]],
-            }
-        } else {
-            self.db.query(sql, params)?
-        };
+            });
+        }
+        let rows = self.db.query(sql, params)?;
         self.completed();
         Ok(rows)
     }
