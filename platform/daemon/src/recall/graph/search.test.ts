@@ -1,4 +1,3 @@
-import { migrationFixtureDb } from "../../db/owner/test-support/migration-fixture-db";
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { runMigrations } from "@signet/core-binding";
@@ -136,7 +135,7 @@ describe("graph-search read scope", () => {
 			);
 		}
 		db.prepare("INSERT INTO compartments (id, key, created_at) VALUES (1, 'cls_hr', ?)").run(now);
-		ensureCompartmentShards(migrationFixtureDb(db), 1, 0);
+		ensureCompartmentShards(db, 1, 0);
 	});
 
 	afterEach(() => {
@@ -225,7 +224,7 @@ describe("graph-search mention ranking under read scope", () => {
 			now,
 		);
 		db.prepare("INSERT INTO compartments (id, key, created_at) VALUES (1, 'cls_hr', ?)").run(now);
-		ensureCompartmentShards(migrationFixtureDb(db), 1, 0);
+		ensureCompartmentShards(db, 1, 0);
 		db.exec(`DROP TRIGGER IF EXISTS entities_fts_ai; DROP TRIGGER IF EXISTS entities_fts_ad; DROP TRIGGER IF EXISTS entities_fts_au;
 			DROP TRIGGER IF EXISTS entities_fts__c1_ai; DROP TRIGGER IF EXISTS entities_fts__c1_ad; DROP TRIGGER IF EXISTS entities_fts__c1_au;
 			DROP TABLE entities_fts; DROP TABLE entities_fts__c1`);

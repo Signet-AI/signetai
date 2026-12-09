@@ -90,7 +90,7 @@ describe("traverseKnowledgeGraph event-loop yields (#1118)", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		db = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		seedGraph(db);
 		invalidateTraversalCache();
 	});
