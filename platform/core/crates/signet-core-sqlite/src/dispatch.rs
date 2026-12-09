@@ -104,9 +104,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
             rmp_serde::from_slice(request).map_err(|error| Error::Invalid(error.to_string()))?;
         let _ = (&envelope.payload, &envelope.request_id);
         match envelope.op.as_str() {
-            "status" => {
-                rmpv::ext::to_value(instance.status()?).map_err(|e| Error::Invalid(e.to_string()))
-            }
+            "status" => crate::helpers::value(instance.status()?),
             op => instance.core(op, envelope.payload),
         }
     })();

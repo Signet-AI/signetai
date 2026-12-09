@@ -72,8 +72,9 @@ fn columns(p: &Value) -> Result<r::ClassificationColumns<'_>> {
         source: column(cols, "source")?,
     })
 }
-fn value<T: Serialize>(v: T) -> Result<Value> {
-    rmpv::ext::to_value(v).map_err(|e| invalid(e.to_string()))
+pub(crate) fn value<T: Serialize>(v: T) -> Result<Value> {
+    let bytes = rmp_serde::to_vec_named(&v).map_err(|e| invalid(e.to_string()))?;
+    rmp_serde::from_slice(&bytes).map_err(|e| invalid(e.to_string()))
 }
 fn db(conn: Option<&mut dyn Connection>) -> Result<&mut dyn Connection> {
     conn.ok_or_else(|| invalid("Core connection required"))
