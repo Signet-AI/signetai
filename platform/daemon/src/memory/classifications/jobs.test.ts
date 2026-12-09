@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { executeClassification } from "./owner";
-import { publishClassificationFence } from "./test-support/classification-fence";
 import type { ClassificationActor } from "./classifications";
 const actor: ClassificationActor = {
 	userId: "carol",
@@ -40,7 +39,6 @@ test("classification batches persist cursors, queue per agent and resume rather 
 	const db = fixture(2011),
 		jobId = enqueue(db),
 		queued = enqueue(db);
-	publishClassificationFence(db, jobId);
 	executeClassification(db, { op: "execute", jobId });
 	expect(state(db, jobId)?.status).toBe("running");
 	expect(() => db.prepare("UPDATE memories SET updated_at='later' WHERE id='batch-002011'").run()).not.toThrow();
@@ -70,7 +68,6 @@ test("classification has no corpus row admission ceiling", () => {
 test("a failed batch rolls back its row moves and cursor without undoing committed batches", async () => {
 	const db = fixture(2011),
 		jobId = enqueue(db);
-	publishClassificationFence(db, jobId);
 	executeClassification(db, { op: "execute", jobId });
 	const before = state(db, jobId)?.progress_json;
 	const beforeRows = db.prepare("SELECT id,compartment_id FROM memories ORDER BY id").all();

@@ -487,7 +487,7 @@ test("hidden-agent vectors cannot delay another agent's classification publicati
 			if (!extension) throw new Error("sqlite-vec required");
 			db.prepare("SELECT vec_version()").get();
 			db.exec(
-				"DROP TABLE vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);INSERT INTO agents(id,name,kind,owner_user_id,created_at,updated_at) VALUES('hidden','Hidden','personal','bob','now','now')",
+				"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);INSERT INTO agents(id,name,kind,owner_user_id,created_at,updated_at) VALUES('hidden','Hidden','personal','bob','now','now')",
 			);
 			repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
 			const memory = db.prepare(
@@ -543,7 +543,7 @@ test("a hidden agent's keyword backlog cannot delay another agent's classificati
 			if (!extension) throw new Error("sqlite-vec required");
 			raw.prepare("SELECT vec_version()").get();
 			raw.exec(
-				"DROP TABLE vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+				"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 			);
 			repairVectorAdmissionStepInTx(raw, "vec_embeddings", "embeddings");
 			db.prepare(

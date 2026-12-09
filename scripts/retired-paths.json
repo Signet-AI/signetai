@@ -1,5 +1,10 @@
 [
 	{
+		"path": "platform/daemon/src/memory/classifications/test-support/classification-fence.ts",
+		"reason": "Non-vector classification fixtures preserve the base schema; vector preparation uses explicit projection fixtures and the canonical job driver.",
+		"retiredIn": "2026-12-09"
+	},
+	{
 		"path": "platform/core/src/__tests__/sqlite-vec.ts",
 		"reason": "Test-only SQLite extension loading lives in binding/test/sqlite-vec.ts; no new TypeScript paths belong outside the binding.",
 		"retiredIn": "2026-12-09"
