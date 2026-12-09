@@ -335,14 +335,16 @@ describe("hybridRecall read scope", () => {
 					db.exec(
 						"INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,created_at,updated_at) VALUES('atlas-entity','Atlas','atlas','project','default','2020','2020');INSERT INTO entity_aspects(id,entity_id,agent_id,name,canonical_name,created_at,updated_at) VALUES('atlas-aspect','atlas-entity','default','overview','overview','2020','2020');INSERT INTO entity_attributes(id,aspect_id,agent_id,memory_id,kind,content,normalized_content,confidence,importance,status,created_at,updated_at) VALUES('atlas-attribute','atlas-aspect','default','graph-side','attribute','Unrelated guideline','unrelated guideline',1,1,'active','2020','2020')",
 					);
-					const insert = db.prepare(
-						"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id) VALUES(?,?,?,3,'memory',?,'','2020','default')",
-					);
-					for (let i = 0; i < 4097; i++) {
-						const id = `cap-${i}`;
-						memory(db, { id, content: "Unrelated vector candidate", project: id });
-						insert.run(id, id, blob([1, 0, 0]), id);
-					}
+					db.prepare(
+						`WITH RECURSIVE candidates(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM candidates WHERE n<4096)
+						INSERT INTO memories(id,content,type,agent_id,visibility,source_id,project,created_at,updated_at,updated_by,compartment_id)
+						SELECT 'cap-'||n,'Unrelated vector candidate','fact','default','global',NULL,'cap-'||n,?,?,'test',NULL
+						FROM candidates ORDER BY n`,
+					).run(NOW, NOW);
+					db.prepare(
+						`INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id)
+						SELECT id,id,?,3,'memory',id,'','2020','default' FROM memories WHERE id GLOB 'cap-*' ORDER BY rowid`,
+					).run(blob([1, 0, 0]));
 					let repaired = false;
 					for (let page = 0; page < 100; page++) {
 						const r = repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
