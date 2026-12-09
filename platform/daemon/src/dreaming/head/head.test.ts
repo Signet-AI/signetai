@@ -107,7 +107,8 @@ describe("memory head owner runtime", () => {
 		rmSync(root, { recursive: true, force: true });
 	});
 
-	const observeHeadRequests = () => {
+	const observeHeadRequests = async () => {
+		if (!client.health().databaseReady) await client.initialize(root);
 		const dbPath = join(root, "memory", "memories.db");
 		initDbAccessorLite(
 			dbPath,
@@ -139,7 +140,7 @@ describe("memory head owner runtime", () => {
 		const content = readFileSync(target, "utf8");
 		rmSync(target);
 		const dbPath = join(root, "memory", "memories.db");
-		const jobs = observeHeadRequests();
+		const jobs = await observeHeadRequests();
 		await settleOwnerMaintenance(dbPath);
 		const writer = new Database(dbPath);
 		const version = writer.query("PRAGMA data_version").get();
@@ -212,7 +213,7 @@ describe("memory head owner runtime", () => {
 			if (authored) writeFileSync(target, "My authored memory.");
 			await client.close();
 			client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
-			const jobs = observeHeadRequests();
+			const jobs = await observeHeadRequests();
 			const result = await readCuratedMemoryHead("default");
 			expect(result).toMatchObject({ status: "current", revision: 1, content: "- Meeting is Tuesday." });
 			expect(jobs.map((job) => ({ action: job.operation, lane: job.lane }))).toEqual([
