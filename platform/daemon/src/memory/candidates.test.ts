@@ -1,10 +1,11 @@
+import { initTestDbAccessor } from "../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { getSyncDbAccessor } from "../../legacy-sync/db-accessor-sync";
 import { type ReadScope, compartmentFor } from "@signet/core";
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
 import { getDbOwner } from "../db/owner/runtime";
 import {
 	MAX_TRAVERSAL_CANDIDATE_IDS,
@@ -70,11 +71,11 @@ describe("fetchTraversalCandidates (#1250)", () => {
 	let directory: string;
 	let dbPath: string;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		const temporary = temporaryDbPath();
 		directory = temporary.directory;
 		dbPath = temporary.path;
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 	});
 
 	afterEach(async () => {
@@ -288,11 +289,11 @@ describe("hook candidate read scope", () => {
 		});
 	}
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		const temporary = temporaryDbPath();
 		directory = temporary.directory;
 		dbPath = temporary.path;
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		hr =
 			getDbAccessor().withWriteTx((db) => {
 				db.prepare(
