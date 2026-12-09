@@ -31,6 +31,7 @@ test("PR baseline runs architecture audits, the complete workspace suite, and ty
 		"bun run audit:agent-identity",
 		"bun test scripts/strip-comments.test.ts scripts/check-production-comments.test.ts scripts/audit-database-ownership.test.ts scripts/audit-agent-identity.test.ts scripts/pr-baseline-workflow.test.ts",
 		"bun run typecheck",
+		"bun scripts/run-hermetic-tests.ts platform/core/binding/test/schema-parity.test.ts",
 		"run: bun run test",
 	]) {
 		expect(source).toContain(command);

@@ -59,5 +59,9 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Build and run the complete workspace test suite
         run: bun run test
+      - name: Check frozen core migration and shard parity
+        env:
+          SIGNET_SCHEMA_PARITY_ADAPTER: ""
+        run: bun scripts/run-hermetic-tests.ts platform/core/binding/test/schema-parity.test.ts
       - name: Typecheck workspaces
         run: bun run typecheck
