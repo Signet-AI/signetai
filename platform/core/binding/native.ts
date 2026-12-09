@@ -52,7 +52,9 @@ function isAddon(value: unknown): value is Addon {
 		"latestSchemaVersion" in value &&
 		typeof value.latestSchemaVersion === "function" &&
 		"migrate" in value &&
-		typeof value.migrate === "function"
+		typeof value.migrate === "function" &&
+		"pure" in value &&
+		typeof value.pure === "function"
 	);
 }
 const suffix =

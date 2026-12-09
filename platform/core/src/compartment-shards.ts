@@ -1,5 +1,7 @@
 import {
 	coreOperationMutates,
+	pure,
+	compartmentColumns,
 	FTS_BASES,
 	type FtsBase,
 	compartment,
@@ -37,13 +39,7 @@ import { attempt } from "./attempt";
 import type { MigrationDb } from "./migrations/contract";
 import { readAdmissionKeySql, usesAdmissionShards, readScopeSql, type ReadScope } from "./read-scope";
 
-const SOURCES: Record<FtsBase, { table: string; columns: readonly string[] }> = {
-	memories_fts: { table: "memories", columns: ["content"] },
-	memory_hints_fts: { table: "memory_hints", columns: ["hint"] },
-	session_transcripts_fts: { table: "session_transcripts", columns: ["content"] },
-	memory_artifacts_fts: { table: "memory_artifacts", columns: ["content", "source_path"] },
-	entities_fts: { table: "entities", columns: ["name", "canonical_name"] },
-};
+const SOURCES: Record<FtsBase, { table: string; columns: readonly string[] }> = pure("compartments.fts_sources", {});
 
 export function selectShardTables(names: readonly string[], readable: readonly number[] | "all"): string[] {
 	const allowed = readable === "all" ? null : new Set(readable.map(compartment));
@@ -773,24 +769,8 @@ function ftsPartitionTable(base: FtsBase, id: number): string {
 	if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid_fts_admission_key");
 	return `${base}__admission_${id}`;
 }
-const ftsProjectionColumns = new WeakMap<MigrationDb, Map<string, Set<string>>>();
 function ftsColumns(db: MigrationDb, table: string): Set<string> {
-	let cache = ftsProjectionColumns.get(db);
-	if (!cache) {
-		cache = new Map();
-		ftsProjectionColumns.set(db, cache);
-	}
-	let columns = cache.get(table);
-	if (!columns) {
-		columns = new Set(
-			db
-				.prepare(`PRAGMA table_info(${table})`)
-				.all()
-				.flatMap((row) => (typeof row.name === "string" ? [row.name] : [])),
-		);
-		cache.set(table, columns);
-	}
-	return columns;
+	return compartmentColumns(db, table);
 }
 
 export function admittedFtsShardTables(db: ShardCatalogueDb, base: FtsBase, requestedScope: ReadScope): string[] {

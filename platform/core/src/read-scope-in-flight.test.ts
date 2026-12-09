@@ -1,11 +1,16 @@
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { runMigrations } from "./migrations";
 import { inFlightClassificationJobsSql, inFlightClassificationLabelsSql } from "./read-scope";
 
 let db: Database;
 beforeAll(() => {
-	db = new Database(":memory:");
+	db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
 	runMigrations(db);
 });
 afterAll(() => db.close());
@@ -139,6 +144,8 @@ test("in-flight classification lookups are indexed and match the job predicate",
 		)?.id ?? null;
 	const cols = { memory: "id", session: "source_id", source: "source_id" };
 	const statements = {
+		implicit: `SELECT r.id,${inFlightClassificationJobsSql("r", { memory: undefined, session: undefined, source: undefined })} value FROM memories r WHERE r.id=?`,
+		agentOnly: `SELECT r.id,${inFlightClassificationJobsSql("r", { memory: null, session: null, source: null })} value FROM memories r WHERE r.id=?`,
 		jobs: `SELECT r.id,${inFlightClassificationJobsSql("r", cols)} value FROM memories r WHERE r.id=?`,
 		labels: `SELECT r.id,${inFlightClassificationLabelsSql("r", cols)} value FROM memories r WHERE r.id=?`,
 		preparing: `SELECT r.id,${inFlightClassificationJobsSql("r", cols, "_preparing.id")} value FROM memories r JOIN (SELECT ? id) _preparing WHERE r.id=?`,
@@ -155,7 +162,7 @@ test("in-flight classification lookups are indexed and match the job predicate",
 					detail,
 				),
 			).length,
-		).toBe(4);
+		).toBe(name === "agentOnly" ? 1 : 4);
 	}
 	const matched = { jobs: 0, labels: 0, preparing: 0 };
 	for (const row of rows) {
@@ -164,6 +171,16 @@ test("in-flight classification lookups are indexed and match the job predicate",
 		const owned = expected(row, jobs, assigned, "jobs", null);
 		const labels = expected(row, jobs, assigned, "labels", null);
 		expect(value(statements.jobs, row.id)).toEqual(owned);
+		expect(value(statements.implicit, row.id)).toEqual(owned);
+		expect(value(statements.agentOnly, row.id)).toEqual(
+			expected(
+				row,
+				jobs.filter((job) => parsed(job).kind === "agent"),
+				assigned,
+				"jobs",
+				null,
+			),
+		);
 		expect(value(statements.labels, row.id)).toEqual(labels);
 		matched.jobs += owned.length;
 		matched.labels += labels.length;

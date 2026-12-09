@@ -1,5 +1,5 @@
 import { withWritePrincipal, classifiedDestinationDenied, ClassifiedDestinationError } from "@signet/core";
-import { openConnection, type Connection as Database } from "@signet/core-binding";
+import { openConnection } from "@signet/core-binding";
 import { expect, test } from "bun:test";
 import { findSqliteVecExtension } from "./database";
 import { up as writeMigration } from "./migrations/178-write-inheritance";
@@ -246,7 +246,7 @@ test("native classification lookups preserve absent, anonymous and authenticated
 		db.exec(
 			"CREATE TABLE classification_assignments(target_kind TEXT,target_id TEXT,agent_id TEXT,classification_id TEXT); CREATE TABLE classification_audience(classification_id TEXT,principal_kind TEXT,principal_id TEXT); CREATE TABLE group_members(group_id TEXT,user_id TEXT); INSERT INTO classification_assignments VALUES('agent','alice','alice','cls_secret'); INSERT INTO classification_audience VALUES('cls_secret','user','alice')",
 		);
-		const lookup = () => classificationsForWrite(db, { agentId: "alice" });
+		const lookup = () => classificationsForWrite(db, { agentId: "alice", sourceId: undefined, memoryId: undefined });
 		expect(withWritePrincipal(undefined, lookup)).toEqual(["cls_secret"]);
 		for (const userId of [null, "bob"])
 			withWritePrincipal({ userId }, () => {

@@ -1,6 +1,14 @@
 import { ClassifiedDestinationError } from "./write-principal";
 import { pack, unpack } from "msgpackr";
-import { invoke, native, type InputValue, type NativeHandle, type NativeStatement, type RunResult } from "./native";
+import {
+	invoke,
+	native,
+	type InputValue,
+	type NativeHandle,
+	type NativeStatement,
+	type RunResult,
+	SQLiteError,
+} from "./native";
 export * from "./compartments";
 export * from "./read-scope";
 export * from "./fts";
@@ -33,8 +41,19 @@ export interface Status {
 }
 export const LATEST_SCHEMA_VERSION = native.latestSchemaVersion();
 
+function wirePayload(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(wirePayload);
+	if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
+		return value;
+	return Object.fromEntries(
+		Object.entries(value)
+			.filter(([, value]) => value !== undefined)
+			.map(([key, value]) => [key, wirePayload(value)]),
+	);
+}
+
 export function pure<T>(op: string, payload: unknown): T {
-	return decode(invoke(() => native.pure(pack({ op, payload }))));
+	return decode(invoke(() => native.pure(pack({ op, payload: wirePayload(payload) }))));
 }
 
 export function coreOperationMutates(op: string): boolean {
@@ -53,10 +72,14 @@ export function coreCall<T>(db: object, op: string, payload: unknown): T {
 }
 
 function decode<T>(bytes: Uint8Array): T {
-	const response: { readonly ok: T; readonly error?: { readonly code: string; readonly message: string } } =
-		unpack(bytes);
+	const response: {
+		readonly ok: T;
+		readonly error?: { readonly code: string; readonly message: string; readonly errno?: number };
+	} = unpack(bytes);
 	if (response.error !== undefined) {
 		if (response.error.code === "classified_destination") throw new ClassifiedDestinationError();
+		if (response.error.errno !== undefined)
+			throw new SQLiteError(response.error.message, response.error.code, response.error.errno);
 		throw Object.assign(new Error(response.error.message), { code: response.error.code });
 	}
 	return response.ok;
@@ -78,7 +101,11 @@ export class CoreHandle {
 	}
 	call<T>(op: string, payload: unknown, requestId?: string): T {
 		return decode(
-			invoke(() => this.native.call(pack({ op, payload, ...(requestId === undefined ? {} : { requestId }) }))),
+			invoke(() =>
+				this.native.call(
+					pack({ op, payload: wirePayload(payload), ...(requestId === undefined ? {} : { requestId }) }),
+				),
+			),
 		);
 	}
 	close(): void {
@@ -188,8 +215,8 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 			Object.setPrototypeOf(value, this.rowConstructor.prototype);
 		return value;
 	}
-	as(constructor: new () => object): this {
-		this.rowConstructor = constructor;
+	as(rowType: new () => object): this {
+		this.rowConstructor = rowType;
 		return this;
 	}
 	bind(...args: BoundParams): this {
@@ -254,7 +281,7 @@ export class Connection {
 		this.safe = safe;
 	}
 	core<T>(op: string, payload: unknown): T {
-		return decode(invoke(() => this.native.core(pack({ op, payload }))));
+		return decode(invoke(() => this.native.core(pack({ op, payload: wirePayload(payload) }))));
 	}
 	get inTransaction(): boolean {
 		return invoke(() => this.native.inTransaction);

@@ -21,14 +21,22 @@ struct Envelope {
 pub struct WireError {
     pub code: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub errno: Option<i32>,
 }
 
 impl From<Error> for WireError {
     fn from(error: Error) -> Self {
         match error {
             Error::Sqlite { code, message } => Self {
-                code: format!("SQLITE_{code}"),
+                code: sqlite_code(code).to_owned(),
                 message,
+                errno: Some(code),
+            },
+            Error::StaleEpoch { expected, actual } => Self {
+                code: "STALE_EPOCH".into(),
+                message: Error::StaleEpoch { expected, actual }.to_string(),
+                errno: None,
             },
             error => {
                 let message = error.to_string();
@@ -44,6 +52,7 @@ impl From<Error> for WireError {
                 Self {
                     code: code.into(),
                     message,
+                    errno: None,
                 }
             }
         }
@@ -112,4 +121,23 @@ pub fn pure(request: &[u8]) -> Vec<u8> {
             rmp_serde::from_slice(request).map_err(|e| Error::Invalid(e.to_string()))?;
         crate::helpers::call(None, &envelope.op, &envelope.payload)
     })())
+}
+pub fn sqlite_code(code: i32) -> &'static str {
+    match code {
+        5 => "SQLITE_BUSY",
+        517 => "SQLITE_BUSY_SNAPSHOT",
+        6 => "SQLITE_LOCKED",
+        8 => "SQLITE_READONLY",
+        11 => "SQLITE_CORRUPT",
+        14 => "SQLITE_CANTOPEN",
+        19 => "SQLITE_CONSTRAINT",
+        26 => "SQLITE_NOTADB",
+        1555 => "SQLITE_CONSTRAINT_PRIMARYKEY",
+        2067 => "SQLITE_CONSTRAINT_UNIQUE",
+        1299 => "SQLITE_CONSTRAINT_NOTNULL",
+        787 => "SQLITE_CONSTRAINT_FOREIGNKEY",
+        275 => "SQLITE_CONSTRAINT_CHECK",
+        1811 => "SQLITE_CONSTRAINT_TRIGGER",
+        _ => "SQLITE_ERROR",
+    }
 }

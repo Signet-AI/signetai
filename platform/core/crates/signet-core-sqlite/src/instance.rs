@@ -119,6 +119,7 @@ impl Instance {
         readonly: bool,
     ) -> Result<Changes> {
         let own = self.start(sql, readonly)?;
+        self.conn.invalidate_for_sql(sql);
         let result = self.conn.inner_mut().retained_execute(id, params);
         self.finish(own, result)
     }
@@ -132,6 +133,9 @@ impl Instance {
         visit: impl FnMut(crate::storage::RowView<'_>) -> Result<bool>,
     ) -> Result<()> {
         let own = self.start(sql, readonly)?;
+        if !readonly {
+            self.conn.invalidate_for_sql(sql);
+        }
         let result = self.conn.inner_mut().retained_each(id, params, visit);
         self.finish(own, result)
     }

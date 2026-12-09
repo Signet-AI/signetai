@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
-import { open, openConnection, migrate, LATEST_SCHEMA_VERSION, type Status } from "./index.ts";
+import { open, openConnection, migrate, LATEST_SCHEMA_VERSION, type Status, SQLiteError } from "./index.ts";
 
 interface StatementLike {
 	run(...args: readonly unknown[]): { readonly changes: number; readonly lastInsertRowid: number | bigint };
@@ -392,6 +392,20 @@ it("core helpers share SQL transactions and nested rollback", () => {
 		db.core("compartments.compartment_for", payload);
 		db.exec("COMMIT");
 		assert.deepEqual(db.prepare("SELECT key FROM compartments").all(), [{ key: "cls_a" }]);
+		db.exec("CREATE TABLE columns_probe(a)");
+		assert.deepEqual(db.core("compartments.columns", { table: "columns_probe" }), ["a"]);
+		db.exec("SAVEPOINT schema_change; ALTER TABLE columns_probe ADD COLUMN b");
+		assert.deepEqual(db.core("compartments.columns", { table: "columns_probe" }), ["a", "b"]);
+		db.exec("ROLLBACK TO schema_change; RELEASE schema_change");
+		assert.deepEqual(db.core("compartments.columns", { table: "columns_probe" }), ["a"]);
+		assert.throws(
+			() => db.core("compartments.classifications_for_write", { input: { agentId: "alice" } }),
+			(error: unknown) =>
+				error instanceof SQLiteError &&
+				error.code === "SQLITE_ERROR" &&
+				error.errno === 1 &&
+				error.message.includes("classification_assignments"),
+		);
 	} finally {
 		db.close();
 	}

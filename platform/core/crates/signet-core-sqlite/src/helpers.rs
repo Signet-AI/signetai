@@ -153,6 +153,22 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             text(p, "now")?,
             principal(p)?,
         )?),
+        "compartments.fts_sources" => {
+            #[derive(Serialize)]
+            struct Source {
+                table: &'static str,
+                columns: &'static [&'static str],
+            }
+            let sources = c::FTS_BASES
+                .iter()
+                .map(|base| {
+                    let (table, columns) = c::fts_source(base)?;
+                    Ok((*base, Source { table, columns }))
+                })
+                .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+            value(sources)
+        }
+        "compartments.columns" => value(c::columns(db(conn)?, text(p, "table")?)?),
         "compartments.validate_compartment" => value(c::validate_compartment(integer(p, "c")?)?),
         "compartments.install_compartment_fts" => value(c::install_compartment_fts(
             db(conn)?,
@@ -195,15 +211,7 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
         "compartments.admission_fingerprint" => {
             value(c::admission_fingerprint(r::identifier(text(p, "alias")?)?))
         }
-        "compartments.vector_recall_rows_sql" => value(c::vector_recall_rows_sql(
-            text(p, "base")?,
-            text(p, "store")?,
-            text(p, "condition")?,
-        )),
-        "compartments.vector_admission_remove_sql" => value(c::vector_admission_remove_sql(
-            text(p, "base")?,
-            text(p, "ids")?,
-        )),
+
         "compartments.vector_admission_move_sql" => {
             value(c::vector_admission_move_sql(&c::VectorAdmissionMove {
                 base: text(p, "base")?,
@@ -228,7 +236,7 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             text(p, "base")?,
             text(p, "condition")?,
         )?),
-        "compartments.fts_source_ready" => value(c::fts_source_ready(db(conn)?, text(p, "base")?)?),
+
         "read_scope.identifier" => value(r::identifier(text(p, "value")?)?),
         "read_scope.missing_classification_audience_sql" => value(
             r::missing_classification_audience_sql(text(p, "classification")?),

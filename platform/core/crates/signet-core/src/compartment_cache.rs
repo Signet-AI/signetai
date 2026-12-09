@@ -25,10 +25,21 @@ impl<C: Connection> CompartmentConnection<C> {
     }
 
     pub fn inner_mut(&mut self) -> &mut C {
-        self.entries.clear();
-        self.tables = None;
-        self.version = None;
         &mut self.connection
+    }
+
+    pub fn invalidate_for_sql(&mut self, sql: &str) {
+        let normalized = sql.trim_start().to_ascii_uppercase();
+        if !["INSERT ", "UPDATE ", "DELETE ", "REPLACE "]
+            .iter()
+            .any(|prefix| normalized.starts_with(prefix))
+            || normalized.contains("SQLITE_MASTER")
+            || normalized.contains("SQLITE_SCHEMA")
+        {
+            self.entries.clear();
+            self.tables = None;
+            self.version = None;
+        }
     }
 
     pub fn into_inner(self) -> C {
@@ -45,17 +56,7 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
     }
 
     fn execute(&mut self, sql: &str, params: Params<'_>) -> Result<Changes> {
-        let normalized = sql.trim_start().to_ascii_uppercase();
-        if !["INSERT ", "UPDATE ", "DELETE ", "REPLACE "]
-            .iter()
-            .any(|prefix| normalized.starts_with(prefix))
-            || normalized.contains("SQLITE_MASTER")
-            || normalized.contains("SQLITE_SCHEMA")
-        {
-            self.entries.clear();
-            self.tables = None;
-            self.version = None;
-        }
+        self.invalidate_for_sql(sql);
         self.connection.execute(sql, params)
     }
 
