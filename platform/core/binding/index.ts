@@ -4,6 +4,7 @@ import { invoke, native, type InputValue, type NativeHandle, type NativeStatemen
 export * from "./compartments";
 export * from "./read-scope";
 export * from "./fts";
+export * from "./evidence";
 export * from "./write-principal";
 export { SQLiteError } from "./native";
 export type { RunResult } from "./native";
@@ -34,6 +35,10 @@ export const LATEST_SCHEMA_VERSION = native.latestSchemaVersion();
 
 export function pure<T>(op: string, payload: unknown): T {
 	return decode(invoke(() => native.pure(pack({ op, payload }))));
+}
+
+export function coreOperationMutates(op: string): boolean {
+	return pure("core.mutates", { op });
 }
 
 export interface CoreConnection {
