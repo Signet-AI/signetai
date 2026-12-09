@@ -16,6 +16,18 @@ mod v188_fts_admission_shards;
 mod v189_fts_partition_repair;
 #[path = "v190_fts_admission_writers.rs"]
 mod v190_fts_admission_writers;
+#[path = "v191_hook_finalization.rs"]
+mod v191_hook_finalization;
+#[path = "v192_supersede_audience_records.rs"]
+mod v192_supersede_audience_records;
+#[path = "v193_organization_agent.rs"]
+mod v193_organization_agent;
+#[path = "v194_everyone_team.rs"]
+mod v194_everyone_team;
+#[path = "v195_organization_email.rs"]
+mod v195_organization_email;
+#[path = "v196_invite_mail_token.rs"]
+mod v196_invite_mail_token;
 
 pub(super) static MIGRATIONS: &[Migration] = &[
     Migration {
@@ -72,6 +84,48 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         name: "fts-admission-writers",
         up: v190_fts_admission_writers::up,
         artifacts: Some(v190_fts_admission_writers::ARTIFACTS),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 191,
+        name: "hook-finalization",
+        up: v191_hook_finalization::up,
+        artifacts: Some(v191_hook_finalization::ARTIFACTS),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 192,
+        name: "supersede-audience-records",
+        up: v192_supersede_audience_records::up,
+        artifacts: Some(v192_supersede_audience_records::ARTIFACTS),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 193,
+        name: "organization-agent",
+        up: v193_organization_agent::up,
+        artifacts: Some(v193_organization_agent::ARTIFACTS),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 194,
+        name: "everyone-team",
+        up: v194_everyone_team::up,
+        artifacts: Some(v194_everyone_team::ARTIFACTS),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 195,
+        name: "organization-email",
+        up: v195_organization_email::up,
+        artifacts: Some(v195_organization_email::ARTIFACTS),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 196,
+        name: "invite-mail-token",
+        up: v196_invite_mail_token::up,
+        artifacts: Some(v196_invite_mail_token::ARTIFACTS),
         foreign_keys_off: false,
     },
 ];
