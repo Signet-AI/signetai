@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,14 +16,14 @@ import {
 	WAKE_RATE_LIMIT_PER_HOUR,
 	waitForDirectMessageWake,
 } from "./wake";
-import { initDbAccessor } from "../../db/owner/accessor";
+
 import { dbOwnerQuery, ownerStatement } from "../../db/owner/runtime";
 
 let tempDir = "";
 
-beforeEach(() => {
+beforeEach(async () => {
 	tempDir = mkdtempSync(join(tmpdir(), "signet-cross-agent-wake-"));
-	initDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
+	await initTestDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
 });
 
 afterEach(async () => {
@@ -536,7 +537,7 @@ describe("direct message wake", () => {
 		).toBe(true);
 		resetDirectMessageWakeStateForTest();
 		await closeCrossAgentFixture();
-		initDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
+		await initTestDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
 
 		const after = await waitForDirectMessageWake({
 			readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
