@@ -7,7 +7,7 @@ test("selective indexed KNN remains exact beyond vec0's maximum k without raw ve
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	try {

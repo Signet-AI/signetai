@@ -88,7 +88,7 @@ describe("Dreaming evidence lease ownership", () => {
 		db = openConnection(":memory:", {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
 		runMigrations(db);
@@ -328,7 +328,7 @@ describe("Dreaming leased queue delivery", () => {
 		db = openConnection(":memory:", {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
 		runMigrations(db);

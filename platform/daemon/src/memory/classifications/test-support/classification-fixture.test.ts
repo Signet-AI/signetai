@@ -6,7 +6,7 @@ export function classificationFixture(path = ":memory:") {
 	const db = openConnection(path, {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	if (path !== ":memory:") db.exec("PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL");

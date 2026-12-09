@@ -121,7 +121,7 @@ describe("dreaming evidence coverage", () => {
 		db = openConnection(":memory:", {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);

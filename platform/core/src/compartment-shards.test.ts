@@ -19,7 +19,7 @@ test("write classification lookups search equality indexes for assignments and p
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	db.exec(
@@ -63,7 +63,7 @@ test("warm vector writes touch only the previous shard without catalog work", ()
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	const extension = findSqliteVecExtension();
@@ -110,7 +110,7 @@ test("shard admission intersects physical tables with the readable compartments"
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	db.exec(
@@ -128,7 +128,7 @@ test("hidden FTS and vec rows cannot change base scores, order, counts or top-k 
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	const extension = findSqliteVecExtension();

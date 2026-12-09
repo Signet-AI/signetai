@@ -16,7 +16,7 @@ beforeEach(() => {
 	db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	runMigrations(db);

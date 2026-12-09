@@ -1,5 +1,6 @@
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { expect, test } from "bun:test";
+import { Database as SqliteDatabase } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +29,7 @@ function fixture(path = ":memory:", drain = true) {
 	const raw = openConnection(path, {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	raw.exec(
@@ -235,7 +236,7 @@ test("opening a writer repairs duplicate live partitions persisted by an earlier
 		const reopened = openConnection(path, {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
 		try {
@@ -526,7 +527,7 @@ test("deferred identity FTS survives rollback and restart", () => {
 		reopened = openConnection(path, {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
 		const resumed = withFtsAdmissionWrites(reopened);
@@ -786,12 +787,7 @@ test("a keyword fence leaves another agent's deferred backlog to the repair work
 test("rows written on an unwrapped connection stay pending for their partition until repair", () => {
 	const dir = mkdtempSync(join(tmpdir(), "fts-offline-"));
 	const { raw, db } = fixture(join(dir, "index.db"));
-	const offline = openConnection(join(dir, "index.db"), {
-		networkFilesystem: false,
-		repair: true,
-		lock: "external",
-		now: new Date().toISOString(),
-	});
+	const offline = new SqliteDatabase(join(dir, "index.db"));
 	try {
 		db.prepare(
 			"INSERT INTO memories(id,content,agent_id,visibility) VALUES('B1','alpha bob','bob','private'),('V1','beta alice','alice','global')",
@@ -834,22 +830,17 @@ test("a writer compiles keyword triggers after another connection adds a column"
 	const writer = openConnection(path, {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
-	const migrator = openConnection(path, {
-		networkFilesystem: false,
-		repair: true,
-		lock: "external",
-		now: new Date().toISOString(),
-	});
+	const migrator = new SqliteDatabase(path);
 	try {
 		const db = withFtsAdmissionWrites(writer);
 		db.prepare("INSERT INTO transcript_owners VALUES('alice')").run();
 		db.prepare("INSERT INTO entities VALUES('owned','alice','alpha owned','alpha owned',NULL)").run();
 		const fixtureMigration = {
 			version: 10_000,
-			up: (target: Database) => target.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER"),
+			up: (target: Pick<SqliteDatabase, "exec">) => target.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER"),
 		};
 		fixtureMigration.up(migrator);
 		db.prepare("DELETE FROM transcript_owners WHERE session_key='alice'").run();
@@ -892,15 +883,10 @@ for (const [entryPoint, write] of Object.entries(writeEntryPoints))
 		const writer = openConnection(path, {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
-		const migrator = openConnection(path, {
-			networkFilesystem: false,
-			repair: true,
-			lock: "external",
-			now: new Date().toISOString(),
-		});
+		const migrator = new SqliteDatabase(path);
 		try {
 			const db = withFtsAdmissionWrites(writer);
 			db.prepare("INSERT INTO transcript_owners VALUES('alice')").run();
@@ -930,7 +916,7 @@ function countingDatabase(path: string) {
 	const raw = openConnection(path, {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	const compiled: string[] = [];
@@ -973,22 +959,12 @@ test("a repeated keyword write compiles once per connection and admits every row
 });
 test("a reused keyword write runs against the schema another connection changed", () => {
 	const { dir, path, writer, db } = countingWriter("fts-write-cache-schema-");
-	const setup = openConnection(path, {
-		networkFilesystem: false,
-		repair: true,
-		lock: "external",
-		now: new Date().toISOString(),
-	});
+	const setup = new SqliteDatabase(path);
 	setup.exec(
 		"CREATE TABLE transcript_owners(session_key TEXT PRIMARY KEY);CREATE TABLE entity_deletions(n INTEGER);INSERT INTO entity_deletions VALUES(0);CREATE TRIGGER entities_deletion_count AFTER DELETE ON entities BEGIN UPDATE entity_deletions SET n=n+1; END;CREATE VIRTUAL TABLE deleted_entity_names USING fts5(name);CREATE TRIGGER entities_keyword_delete AFTER DELETE ON entities BEGIN INSERT INTO deleted_entity_names(name) VALUES(old.name); END;CREATE TRIGGER transcript_owner_purge AFTER DELETE ON transcript_owners BEGIN DELETE FROM entities WHERE agent_id=old.session_key; END",
 	);
 	setup.close();
-	const migrator = openConnection(path, {
-		networkFilesystem: false,
-		repair: true,
-		lock: "external",
-		now: new Date().toISOString(),
-	});
+	const migrator = new SqliteDatabase(path);
 	const purge = "DELETE FROM transcript_owners WHERE session_key=?";
 	const insert = "INSERT INTO memories(id,content,agent_id,visibility) VALUES(?,'alpha cached','alice','global')";
 	try {
@@ -1086,7 +1062,7 @@ test("an interrupted duplicate scan resumes from its persisted cursor after a re
 		const reopened = openConnection(path, {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
 		try {
@@ -1132,7 +1108,7 @@ test("a completed duplicate scan does not rerun when the owner restarts", () => 
 			const reopened = openConnection(path, {
 				networkFilesystem: false,
 				repair: true,
-				lock: "external",
+				lock: "file",
 				now: new Date().toISOString(),
 			});
 			try {
