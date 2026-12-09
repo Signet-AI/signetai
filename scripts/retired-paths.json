@@ -1,5 +1,15 @@
 [
 	{
+		"path": "platform/core/src/database-vec-path.test.ts",
+		"reason": "sqlite-vec is statically linked into the core addon; the runtime extension locator these tests covered was deleted with platform/core/src/database.ts.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/database-npm-root.test.ts",
+		"reason": "sqlite-vec is statically linked into the core addon; the runtime extension locator these tests covered was deleted with platform/core/src/database.ts.",
+		"retiredIn": "2026-12-09"
+	},
+	{
 		"path": "tests/native/migration-driver.rs",
 		"reason": "Migration tests exercise the native binding and production runner; do not restore a test-only Rust execution path.",
 		"retiredIn": "2026-12-09"
