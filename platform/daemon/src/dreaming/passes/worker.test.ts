@@ -1,8 +1,9 @@
 import { closeDbOwner } from "../../db/owner/runtime";
 import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
-import { openConnection, runMigrations, type Connection as Database } from "@signet/core-binding";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import {
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -401,10 +402,28 @@ describe("dreaming worker agent scope", () => {
 	let db: Database;
 	let accessor: DbAccessor;
 	let agentsDir: string;
+	const schemaDirectory = mkdtempSync(join(tmpdir(), "dreaming-worker-schema-"));
+	const schemaPath = join(schemaDirectory, "template.db");
+	let fixtureSequence = 0;
+	beforeAll(() => {
+		const schema = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		try {
+			schema.prepare("VACUUM INTO ?").run(schemaPath);
+		} finally {
+			schema.close();
+		}
+	});
+	afterAll(() => rmSync(schemaDirectory, { recursive: true, force: true }));
+	const freshDatabase = () => {
+		const path = join(schemaDirectory, `case-${fixtureSequence++}.db`);
+		copyFileSync(schemaPath, path);
+		const connection = openConnection(path, { repair: true, networkFilesystem: false, now: new Date().toISOString() });
+		connection.exec("PRAGMA journal_mode=MEMORY;PRAGMA synchronous=OFF");
+		return connection;
+	};
 
 	beforeEach(async () => {
-		db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
-		runMigrations(db);
+		db = freshDatabase();
 		accessor = wrapDb(db);
 		agentsDir = mkdtempSync(join(tmpdir(), "dreaming-worker-"));
 	});
@@ -419,8 +438,7 @@ describe("dreaming worker agent scope", () => {
 		async function starts(secret: boolean): Promise<string[]> {
 			if (secret) {
 				db.close();
-				db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
-				runMigrations(db);
+				db = freshDatabase();
 				accessor = wrapDb(db);
 			}
 			db.exec("INSERT OR IGNORE INTO agents(id,name,created_at,updated_at) VALUES ('aaa','aaa','now','now')");
@@ -476,8 +494,7 @@ describe("dreaming worker agent scope", () => {
 		expect(withSecret).toContain("aaa:1");
 		async function publicStartAfterProgress(secret: boolean): Promise<number> {
 			db.close();
-			db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
-			runMigrations(db);
+			db = freshDatabase();
 			accessor = wrapDb(db);
 			db.exec(
 				"INSERT INTO agents(id,name,created_at,updated_at) VALUES('aaa','aaa','now','now'); INSERT INTO classifications(id,name) VALUES('cls_secret','Secret'); INSERT INTO compartments(id,key) VALUES(1,'cls_secret'); INSERT INTO compartment_members VALUES(1,'cls_secret')",
