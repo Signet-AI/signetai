@@ -36,3 +36,20 @@ pub fn registry() -> impl Iterator<Item = &'static Migration> {
         .chain(range_b::MIGRATIONS)
         .chain(range_c::MIGRATIONS)
 }
+mod helpers;
+pub mod runner;
+mod v001_baseline;
+mod v002_pipeline_v2;
+mod v003_unique_content_hash;
+mod v004_history_actor_and_retention;
+mod v005_graph_extended;
+mod v006_idempotency_key;
+mod v007_documents_and_connectors;
+mod v008_embeddings_unique_hash;
+mod v009_summary_jobs;
+mod v010_umap_cache;
+mod v011_session_scores;
+mod v012_scheduled_tasks;
+mod v013_ingestion_tracking;
+mod v014_telemetry;
+mod v015_session_memories;
