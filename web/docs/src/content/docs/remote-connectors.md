@@ -125,7 +125,7 @@ Hermes supplies the active profile's `HERMES_HOME` to its plugin. Each non-defau
 home has a separate registry partition, key file, and durable outbox. Switching
 profiles does not retarget an existing client. Profile entries appear as
 `hermes-agent.<profile-home-hash>` in listings. A profile name is not a substitute
-for the Signet agent authorized by the daemon. With `--profile`, the command ignores `--url`, `--api-key-stdin`, and `--agent-id`; sign in to the instance first and use `--agent` ([#2374](https://github.com/Signet-AI/signetai/issues/2374)).
+for the Signet agent authorized by the daemon.
 
 ## Inspect and recover
 

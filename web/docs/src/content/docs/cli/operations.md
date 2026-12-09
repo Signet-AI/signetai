@@ -256,7 +256,7 @@ Shows or sets anonymous usage data consent for the workspace. An unanswered choi
 | `signet desktop build [--repo <path>]` | Build the Electron desktop app from a source checkout. |
 | `signet desktop install [--repo <path>] [--skip-build]` | Build and install it on macOS, Windows, or Linux. `--skip-build` installs the newest existing build. |
 
-`--repo` defaults to `SIGNET_SOURCE_DIR`, then `<workspace>/signetai`, then the current directory. See [Desktop builds](/desktop-builds/).
+Without `--repo` or `SIGNET_SOURCE_DIR`, `build` and `install` clone or update the checkout at `<workspace>/signetai` and build that. Local changes in that checkout are stashed first. To build the checkout you are in, pass `--repo .`. With `--skip-build`, `install` looks for an existing checkout: `--repo`, `SIGNET_SOURCE_DIR`, `<workspace>/signetai`, then the current directory. See [Desktop builds](/desktop-builds/).
 
 ## `signet bypass`
 

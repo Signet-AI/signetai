@@ -17,13 +17,13 @@ signet import ./signet-export-2026-12-09.json --json --agent alice
 
 ### `signet export bundle` on a personal workspace
 
-Exports identity files, `agent.yaml`, memories, the knowledge graph, and installed skills. Each memory keeps its `agent_id`, `scope`, and `visibility`; each entity keeps its `agent_id`.
+Exports identity files, `agent.yaml`, memories, entities, relations, and installed skills. Other knowledge graph data, such as aspects and attributes, is not included. Each memory keeps its `agent_id`, `scope`, and `visibility`; each entity keeps its `agent_id`.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `-o, --output <path>` | `signet-export-<date>` | Output directory, or file with `--json`. |
 | `--json` | off | Write one JSON file instead of a directory. |
-| `--include-embeddings` | off | Include embedding vectors. They can be regenerated. |
+| `--include-embeddings` | off | Meant to include embedding vectors. It currently writes none ([#2410](https://github.com/Signet-AI/signetai/issues/2410)). Vectors can be regenerated after import. |
 
 It reads the database directly and fails if there is no database. The `--json` help text says the default is a ZIP file, but the default is a directory ([#2407](https://github.com/Signet-AI/signetai/issues/2407)).
 
@@ -86,7 +86,7 @@ Writes one conversation per line as JSONL. Needs the daemon. Exports only transc
 |---|---|---|
 | `-o, --output <path>` | stdout | Output file. It must not exist yet. |
 | `--harness <name>` | all | Only this harness. Repeatable. |
-| `--agent <name>` | all | Only this agent. Repeatable. |
+| `--agent <name>` | your default agent | The agent to export. One export covers one agent; naming two different agents is refused. |
 | `--since <iso>`, `--until <iso>` | | Only transcripts created in this range. |
 | `--limit <n>` | all | Most conversations. |
 | `--offset <n>` | `0` | Skip this many, to resume an export. |
@@ -107,7 +107,7 @@ signet sources imports status <job-id> --agent <id> --watch
 | Command | What it does |
 |---|---|
 | `signet sources imports list` | List import jobs. |
-| `signet sources imports status <jobId>` | Show one job. `--watch` polls until it finishes. |
+| `signet sources imports status <jobId>` | Show one job. `--watch` polls every half second, but it does not detect when the job finishes: it stops after 120 polls and reports failure ([#2411](https://github.com/Signet-AI/signetai/issues/2411)). Run `status` without `--watch` to check a job. |
 | `signet sources imports pause <jobId>` | Pause it. |
 | `signet sources imports resume <jobId>` | Resume it. |
 | `signet sources imports retry <jobId>` | Retry it. |
@@ -121,7 +121,7 @@ What to expect:
 - Whitespace, multi-line messages, roles, projects, timestamps, and sources are kept exactly.
 - A conversation already imported with the same content is counted as `duplicate`. The same conversation with different content is rejected as `conversation_identity_conflict`. Blank lines are ignored.
 - `upload` checks that your local file matches what was already uploaded before it continues.
-- Job states: `staging`, `inventorying`, `queued`, `running`, `paused`, `completed`, `completed_with_rejections`, `cancelled`. A finished job has `total = imported + duplicate + rejected`.
+- Job states: `staging`, `inventorying`, `queued`, `running`, `paused`, `completed`, `completed_with_rejections`, `cancelled`, `failed`. A `completed` or `completed_with_rejections` job has `total = imported + duplicate + rejected`. A cancelled or failed job can stop with records still pending.
 - One job and one file at a time. Limits: 16 MiB per record, 4 MiB per message, 50,000 messages.
 - Removing the source deletes the stored bytes.
 
@@ -173,7 +173,7 @@ signet embed backfill --model-mismatch --dry-run
 | Option | Default | Meaning |
 |---|---|---|
 | `--dry-run` | off | Show what would change. |
-| `--batch-size <n>` | `50` | Memories per batch. |
+| `--batch-size <n>` | `50` locally, `20` against an organization | Memories per batch. |
 | `--model-mismatch` | off | Re-embed vectors stored under a different model or dimension. |
 | `--all` | off | Re-embed every active memory. Requires `--dry-run` or `--model-mismatch`. |
 | `--json` | off | Print JSON. |

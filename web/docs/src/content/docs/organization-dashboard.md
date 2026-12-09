@@ -67,7 +67,7 @@ Compliance adds classification and audit permissions. It does not bypass a class
 - **Instance:** connection, version, and capacity. Capacity the daemon does not report shows as unavailable, not healthy. A warning appears when hybrid mode is detected behind a proxy.
 - **Transcript capture:** **Stuck sessions** (sessions with 32 or more live turns that were not captured) and **Quarantined captures**. New turns in a stuck session are still recorded. Administrators also see stuck sessions under **Needs attention** on Home.
 - **Server tasks:** which host features are allowed remotely, and the command to change that on the server.
-- **Diagnostics:** **Run check** (the same check as `signet doctor --org`), **Maintenance job** (preview by default), and **Restart** when a verified service manager runs the daemon.
+- **Diagnostics:** **Run check** (the instance-side part of `signet doctor --org`; use the CLI for credential-expiry, clock-skew, harness, and connector checks), **Maintenance job** (preview by default), and **Restart** when a verified service manager runs the daemon.
 - **Export:** **Download** the whole organization's evidence as NDJSON.
 
 See [Administer an organization](/organization/administration/) for what each of these does.

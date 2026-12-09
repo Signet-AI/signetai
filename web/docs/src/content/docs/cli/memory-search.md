@@ -3,7 +3,7 @@ title: "Memory and search commands"
 description: "Save, recall, search, and list memories, search transcripts, and speed up recall from the Signet CLI."
 ---
 
-These commands need the daemon. When it is down they print "Daemon is not running" and most of them exit `0` ([#2372](https://github.com/Signet-AI/signetai/issues/2372)). Against a signed-in organization, they act on the organization's memory.
+These commands need the daemon, except `signet accelerate` (see below). When the daemon is down they print "Daemon is not running" and most of them exit `0` ([#2372](https://github.com/Signet-AI/signetai/issues/2372)). Against a signed-in organization, they act on the organization's memory.
 
 ## `signet remember`
 
@@ -143,6 +143,8 @@ signet session search "handoff notes" --session-key parent-session --limit 5
 ## `signet accelerate`
 
 Speeds up recall by running the embedding model and the reranker on a native runtime or a GPU. See [Recall acceleration](/recall-acceleration/).
+
+These commands work on the machine you run them on and do not need the daemon, except `verify`. Run them on the host that runs the daemon.
 
 | Command | What it does |
 |---|---|

@@ -158,7 +158,7 @@ Keys:
 - Old signed tokens stop working at the claim. Replace them with user sessions or owned API keys.
 - API keys created on the unclaimed `team` daemon by this version of Signet are not part of the review and stop working with `401 empty_scope` when you claim ([#2398](https://github.com/Signet-AI/signetai/issues/2398)). Issue new credentials after claiming.
 
-The same steps are available from the CLI with `signet org upgrade` and `signet org keys`. See [Organization commands](/cli/organization/).
+The same steps are available from the CLI with `signet org upgrade` and `signet org keys`. Both currently run only on the instance host ([#2405](https://github.com/Signet-AI/signetai/issues/2405)). See [Organization commands](/cli/organization/).
 
 ## Join an organization
 

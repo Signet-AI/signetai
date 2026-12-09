@@ -21,6 +21,18 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Add the same export to your shell's startup file to keep it in future sessions. A piped install does not automatically edit that file.
 
+### macOS Gatekeeper
+
+The macOS CLI binaries (`signet-darwin-x64` and `signet-darwin-arm64`) are not signed. macOS may block a binary downloaded through a browser. Verify the release and checksum first. Then do one of these:
+
+- Right-click the binary in Finder and choose **Open**.
+- Choose **Open Anyway** in **System Settings > Privacy & Security**.
+- Remove the quarantine attribute:
+
+```bash
+xattr -d com.apple.quarantine <path>
+```
+
 ## Windows
 
 Run in PowerShell:

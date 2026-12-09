@@ -27,11 +27,7 @@ Use one installation route per machine. Each route installs the same compiled Si
 
 ### macOS Gatekeeper
 
-The macOS CLI binaries (`signet-darwin-x64` and `signet-darwin-arm64`) are not signed. macOS may block a binary downloaded through a browser. Verify the release and checksum first. Then right-click the binary in Finder and choose **Open**, or choose **Open Anyway** in **System Settings > Privacy & Security**, or remove the quarantine attribute:
-
-```bash
-xattr -d com.apple.quarantine <path>
-```
+The macOS binaries are not signed, so macOS may block one downloaded through a browser. See [macOS Gatekeeper](/getting-started/install/#macos-gatekeeper) on the install page.
 
 ## `signet install`
 
@@ -45,7 +41,7 @@ Copies the running `signet` binary to a directory on `PATH`. Run it from the com
 | `--daemon-js-assets <path>` | | Bun daemon bundle tarball to unpack next to the binary. |
 | `--json` | off | Print the result as JSON. |
 
-In a terminal it offers to add the directory to your shell profile. If a daemon is running, it restarts it on the new binary.
+In an interactive terminal, it adds the directory to your shell profile if it is not already on your `PATH`. It does not ask first. If a daemon is running, it restarts it on the new binary.
 
 ## `signet setup`
 

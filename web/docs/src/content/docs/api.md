@@ -29,7 +29,8 @@ the daemon's OS user. Some organization host tasks work only through it. See
 ## Conventions
 
 - Requests and responses are JSON unless a route says otherwise.
-- Authenticated requests send `Authorization: Bearer <credential>`.
+- Authenticated requests send `Authorization: Bearer <credential>`, or, for
+  organization browser sessions, session cookies.
 - List routes take `limit` and `offset`, or a route-specific bounded limit.
   Out-of-range values return `400` or are clamped where noted.
 - Errors are `{ "error": "human-readable message" }`. Some routes add fields
@@ -40,7 +41,8 @@ the daemon's OS user. Some organization host tasks work only through it. See
 The daemon has three [auth modes](/auth/#modes), set in `agent.yaml`:
 
 - `local`: no credential needed. The default for a single-user install.
-- `team`: every request needs a credential.
+- `team`: every protected request needs a credential. Open routes, such as
+  health checks and sign-in, do not.
 - `hybrid`: requests from localhost are trusted; other requests need a
   credential.
 

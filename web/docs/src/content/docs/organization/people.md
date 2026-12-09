@@ -5,6 +5,8 @@ description: "Invite people, set up email, manage roles, teams, and agent access
 
 These tasks run on a claimed [organization](/organization/). Most need an administrator. Each task shows the dashboard path and the CLI command; every flag is in [Organization commands](/cli/organization/). In the CLI, use server IDs for people and teams (`usr_...`, `grp_...`); `signet org users list` and `signet org teams list` show them.
 
+Some CLI commands on this page currently work only on the instance host: `signet org invites`, `org email`, `org settings`, `org keys`, `org agents show|create`, `org access explain|grant|revoke`, `auth password`, and `auth profile`. From another device they stop with "This manages a local daemon" ([#2405](https://github.com/Signet-AI/signetai/issues/2405)). Use the dashboard for those tasks from other devices.
+
 ## Invite people
 
 In **Settings → People**, choose **Invite people**. Pick a role and, optionally, teams and an email address.
@@ -126,7 +128,7 @@ signet org teams delete grp_payments
 ```
 
 - Team owners add members and use **Create team agent** on their team's page.
-- A team keeps at least one owner. Removing or demoting the last owner is refused until someone else is an owner.
+- A new team has no owner until an administrator assigns one. Once a team has an owner, removing or demoting its last owner is refused until someone else is an owner.
 - Teams managed by an identity provider refuse manual changes with `409 managed_by_idp`.
 - The built-in **Everyone** team refuses changes with `409 everyone_team`.
 

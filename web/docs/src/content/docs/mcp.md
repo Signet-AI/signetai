@@ -814,21 +814,21 @@ a job return when the job is accepted; poll `signet_org_job` for the result.
 
 | Tool | Purpose | Who |
 |------|---------|-----|
-| `signet_org_settings` | Read or change the organization's name, sign-in policy, session lifetimes, and audit retention. | Admin to change |
+| `signet_org_settings` | Read or change the organization's name, sign-in policy, session lifetimes, and audit retention. | Admin |
 | `signet_org_sso_set` | Set up SSO with an existing Signet Secrets reference. | Unrestricted admin |
 | `signet_org_email_status` | Whether email is set up, and how many messages are queued or failed. | Admin |
 | `signet_org_invite_link` | A fresh copyable link for a pending invitation. | Admin |
 | `signet_org_invite_resend` | Email a fresh link for a pending invitation. | Admin |
 | `signet_org_user_lookup` | Search names and emails. | Unrestricted admin or compliance |
-| `signet_org_access` | Explain access: pass `userId`, `agentId`, or both. | Admin or compliance |
+| `signet_org_access` | Explain access: pass `userId`, `agentId`, or both. | Admin or compliance, with `audit` |
 | `signet_org_audit` | Read a page of audit events. | `audit` |
-| `signet_org_job` | Read a tracked job. | Job creator, or admin |
+| `signet_org_job` | Read a tracked job. | Job creator, or admin (see [job exceptions](/api/organization/#keys-audit-and-jobs)) |
 | `signet_org_upgrade` | Assign owners to agents and keys from a team workspace. `confirm` needs `confirm: true`. | Unrestricted admin |
 | `signet_org_conversion_status` | Progress of a personal-workspace conversion. Also works on the host before conversion. | Converting admin |
 | `signet_org_conversion_retry` | Retry failed labeling after a conversion. | Converting admin |
 | `signet_agent_purge` | Permanently purge an archived agent. Needs `confirm: true`. | Unrestricted admin |
 | `signet_classify` | Preview or apply a classification. | Target owner or `classify` |
-| `signet_classify_cancel` | Cancel a pending or running classification job. | `classify` |
+| `signet_classify_cancel` | Cancel a pending or running classification job. | `classify`, with no project restriction |
 | `signet_classification_purge_author` | Preview or purge a deactivated author's material in a classification. | Compliance in the audience |
 | `signet_operator_settings_get` | Read inference, embedding, source defaults, and instructions. | Unrestricted admin session |
 | `signet_operator_settings_set` | Change one operator settings section. | Unrestricted admin session |

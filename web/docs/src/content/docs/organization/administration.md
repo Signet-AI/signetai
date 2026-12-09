@@ -3,7 +3,7 @@ title: Administer an organization
 description: Run server tasks, check health, read logs, repair queues, restart, export, import, and purge on an organization instance.
 ---
 
-This page is for administrators of a claimed [organization](/organization/) instance. Each task says when you need it, which command to run, and what you will see. For every flag, see the [organization CLI reference](/cli/organization/). For request and response shapes, see the [organization API](/api/organization/).
+This page is for administrators of a claimed [organization](/organization/) instance. Each task says when you need it, which command to run, and what you will see. For every flag, see the [organization CLI reference](/cli/organization/). For request and response shapes, see the [organization API](/api/organization/). To host or claim an instance, see [Set up an organization](/organization/setup/). To deactivate someone and hand over their agents, see [Offboard someone](/organization/people/#offboard-someone).
 
 Most commands here run from any signed-in machine. Tasks marked "server only" run on the machine that hosts the instance.
 
@@ -87,7 +87,7 @@ Each finding includes a suggested fix, such as `signet connect <harness>` or `si
 | 3 | Authentication failed. |
 | 4 | Permission denied. |
 
-The check needs the `diagnostics` permission, which the `admin` role has (see [roles](/auth/#roles-and-scopes)). Each run is audited. In the dashboard, open **Settings → Instance health** and choose **Run check** under **Diagnostics**.
+The check needs the `diagnostics` permission, which the `admin` role has (see [roles](/auth/#roles-and-scopes)). Each run is audited. In the dashboard, open **Settings → Instance health** and choose **Run check** under **Diagnostics**. The dashboard runs only the instance-side part: database and server status. Use the CLI to check credential expiry, clock skew, local harnesses, and connectors.
 
 ## Read operator logs
 
@@ -273,4 +273,4 @@ For unattended scripts:
 These are for local diagnosis on the server.
 
 - `/health` includes `dbOwnerLiveness`: when the database owner last answered and whether that is stale. No answer in five seconds makes health `degraded`.
-- Start the daemon with `SIGNET_DB_PROFILE=1` to add an `x-signet-owner-profile` header to responses. It counts database owner operations per request with their busy and queue time. It records operation and table names, never query values or credentials. Leave it off outside a controlled test.
+- To see which database operations a slow request waited on, start the daemon with `SIGNET_DB_PROFILE=1`. See [Environment variables](/configuration/environment/) for what it adds. Leave it off outside a controlled test.

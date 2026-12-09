@@ -255,12 +255,16 @@ stored hashed at rest.
 `name` is required, at most 128 characters. `role` defaults to `agent` and must be one of `admin`,
 `operator`, `agent`, or `readonly` when provided. `connector`, `harness`,
 `agentId`, `allowedProjects`, `scope`, `permissions`, and `expiresAt` are
-optional. `agentId` is connector metadata; API callers should also set
-`scope: { "agent": "..." }` when scope-guarded API surfaces should be limited
-to that agent. For connector keys, `scope.agent` should usually match
-`agentId`. The Signet CLI does this automatically when you run
-`signet api-key create --agent-id <id>`. Connector keys default to the
-connector permission set: `recall`, `remember`, and `documents`.
+optional. `agentId` is connector metadata; set `scope: { "agent": "..." }` to
+limit scope-guarded API surfaces to that agent. For connector keys,
+`scope.agent` should usually match `agentId`. On an unclaimed `team` daemon, a
+key with any role other than `admin` needs a scope such as `scope.agent`;
+without one, every request with the key is rejected with `401 empty_scope`
+([#2400](https://github.com/Signet-AI/signetai/issues/2400)). Run without an
+environment credential, `signet api-key create --agent-id <id>` sets
+`scope.agent` for you; with `SIGNET_API_KEY` set it does not
+([#2399](https://github.com/Signet-AI/signetai/issues/2399)). Connector keys
+default to the connector permission set: `recall`, `remember`, and `documents`.
 
 **Response**
 
