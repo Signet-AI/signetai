@@ -52,3 +52,11 @@ test("Rust test guard rejects attributes and test modules without matching strin
 	expect(auditRustTests("platform/core/src/lib.rs", "pub fn production() {}" )).toEqual([]);
 	expect(auditRustTests("platform/native/src/old.rs", "#[test] fn a() {} #[test] fn b() {}", 1)).toEqual(["platform/native/src/old.rs: 2 Rust test markers exceed 1"]);
 });
+
+test("Rust bar rejects missing unsafe prohibition and local overrides", async () => {
+	const { auditRustBar } = await import("./audit-core-rust-bar.ts");
+	expect(auditRustBar("signet-core", "#![forbid(unsafe_code)]", "[lints]\nworkspace = true")).toEqual([]);
+	expect(auditRustBar("new-core", "pub fn call() {}", "[lints]\nworkspace = true")).toEqual(["new-core lacks #![forbid(unsafe_code)]"]);
+	expect(auditRustBar("new-core", "#![forbid(unsafe_code)]", '[lints.rust]\nunsafe_code = "allow"')).toEqual(["new-core must inherit workspace lints without an unsafe override"]);
+	expect(auditRustBar("signet-core-ffi", "", "")).toEqual([]);
+});
