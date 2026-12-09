@@ -68,9 +68,9 @@ impl Instance {
     }
 
     pub fn status(&mut self) -> Result<Status> {
-        let rows = self.conn.query("PRAGMA user_version", Params::None)?;
+        let rows = self.conn.query("SELECT MAX(version) AS version FROM schema_migrations", Params::None)?;
         let schema_version = rows
-            .first("user_version")
+            .first("version")
             .and_then(signet_core::Value::as_i64)
             .unwrap_or(0) as u32;
         Ok(Status {
