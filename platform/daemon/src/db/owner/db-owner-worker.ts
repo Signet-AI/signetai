@@ -1032,12 +1032,12 @@ export function runDbOwnerWorker(): void {
 						chunk.chunkText,
 						new Date().toISOString(),
 						input.agentId,
-						compartmentForWrite(database, { agentId: input.agentId, sourceId: chunk.id }),
+						compartmentForWrite(db, { agentId: input.agentId, sourceId: chunk.id }),
 					);
 				if (vecAvailable && vecDimensions === String(vector.length)) {
 					for (const stored of database.prepare("SELECT id FROM embeddings WHERE id=?").all(embeddingId))
 						if (typeof stored === "object" && stored !== null && "id" in stored && typeof stored.id === "string")
-							syncEmbeddingCompartment(database, "embeddings", stored.id, vecTable);
+							syncEmbeddingCompartment(db, "embeddings", stored.id, vecTable);
 				}
 				database.exec("COMMIT");
 				if (context) context.committed = true;

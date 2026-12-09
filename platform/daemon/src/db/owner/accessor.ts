@@ -1730,7 +1730,7 @@ function finishDbAccessorInit(
 	deadlineAt?: number,
 	skipMigrations = false,
 ): DbAccessorInitializationResult {
-	configureEvidencePurgeConnection(toMigrationDb(writeConn));
+	configureEvidencePurgeConnection(writeConn);
 	const auditHighWaterMark = migrationAuditHighWaterMark(writeConn);
 	if (!skipMigrations) {
 		assertMigrationStartupBudget(deadlineAt, "migrations");

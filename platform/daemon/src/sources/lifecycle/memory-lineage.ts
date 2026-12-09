@@ -1,5 +1,4 @@
 import { compartmentForWrite } from "@signet/core-binding";
-import type { MigrationDb } from "@signet/core";
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -18,7 +17,7 @@ import { fallbackSentence, hashNormalizedBody, normalizeMarkdownBody, pickAnchor
 import { yieldEvery } from "../../runtime/concurrency/async-yield";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import type { WriteDb } from "../../db/owner/accessor";
-import { prepareTypedStatement, runWriteTxAsync } from "../../db/owner/accessor";
+import { runWriteTxAsync } from "../../db/owner/accessor";
 import { getDbAccessor } from "../../db/owner/accessor";
 import {
 	dbOwnerBatch,
@@ -546,17 +545,6 @@ const MEMORY_ARTIFACT_UPSERT_SQL = `INSERT INTO memory_artifacts (
 		compartment_id=excluded.compartment_id,
 		is_deleted = 0,
 		deleted_at = NULL`;
-const artifactCompartmentDbs = new WeakMap<Database, MigrationDb>();
-function artifactCompartmentDb(db: Database): MigrationDb {
-	const cached = artifactCompartmentDbs.get(db);
-	if (cached) return cached;
-	const adapter: MigrationDb = {
-		exec: (sql) => db.exec(sql),
-		prepare: (sql) => prepareTypedStatement<Record<string, unknown>>(db, sql),
-	};
-	artifactCompartmentDbs.set(db, adapter);
-	return adapter;
-}
 export function upsertMemoryArtifactInTx(
 	db: Database,
 	fields: MemoryArtifactUpsertFields,
@@ -609,7 +597,7 @@ export function upsertMemoryArtifactInTx(
 		fields.sourceParentPath,
 		fields.sourceMetaJson,
 		author?.userId ?? null,
-		compartmentForWrite(artifactCompartmentDb(db), {
+		compartmentForWrite(db, {
 			agentId: fields.agentId,
 			sessionKey: fields.sessionKey,
 			sourceId: fields.sourceId,
