@@ -1,10 +1,11 @@
+import { initTestDbAccessor } from "../runtime/testing/db-owner-fixture";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hono } from "hono";
-import { closeDbAccessor, getDbAccessor, initDbAccessor, runWriteTxAsync } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, runWriteTxAsync } from "../db/owner/accessor";
 import { chunkBySentence } from "../http/routes/utils";
 import { txIngestEnvelope } from "./transactions";
 import { WriteProject } from "./write-project";
@@ -99,11 +100,11 @@ memory:
 	beforeEach(async () => {
 		await closeDbAccessor();
 		resetDbFiles();
-		initDbAccessor(join(agentsDir, "memory", "memories.db"));
+		await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 	});
 
-	afterEach(() => {
-		closeDbAccessor();
+	afterEach(async () => {
+		await closeDbAccessor();
 	});
 
 	afterAll(async () => {
@@ -182,7 +183,7 @@ memory:
 		expect(row?.type).toBe("decision");
 
 		await closeDbAccessor();
-		initDbAccessor(join(agentsDir, "memory", "memories.db"));
+		await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 		const reopened = await app.request(`http://localhost/api/memory/${json.id}`);
 		expect(reopened.status).toBe(200);
 		expect(await reopened.json()).toMatchObject({ id: json.id, type: "decision" });

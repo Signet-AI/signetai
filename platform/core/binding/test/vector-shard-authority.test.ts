@@ -948,7 +948,7 @@ test("restarted connections preserve admission across preparation and publicatio
 		db.exec("COMMIT");
 		db.close();
 		const crash = (action: string, commit = true) => {
-			const script = `import{openConnection}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};import{bindVectorAdmissionWriters,beginVectorAdmissionRepairInTx,stepVectorAdmissionRepairInTx,publishVectorAdmissionRepairInTx}from${JSON.stringify(import.meta.resolve("./compartment-shards"))};const db=openConnection(${JSON.stringify(path)},{networkFilesystem:false,repair:true,lock:"external",now:new Date().toISOString()});db.prepare("SELECT vec_version()").get();db.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(db);db.exec('BEGIN IMMEDIATE');${action};${commit ? "db.exec('COMMIT');" : ""}process.kill(process.pid,'SIGKILL');`;
+			const script = `import{openConnection}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};import{bindVectorAdmissionWriters,beginVectorAdmissionRepairInTx,stepVectorAdmissionRepairInTx,publishVectorAdmissionRepairInTx}from${JSON.stringify(import.meta.resolve("../../src/compartment-shards"))};const db=openConnection(${JSON.stringify(path)},{networkFilesystem:false,repair:true,lock:"external",now:new Date().toISOString()});db.prepare("SELECT vec_version()").get();db.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(db);db.exec('BEGIN IMMEDIATE');${action};${commit ? "db.exec('COMMIT');" : ""}process.kill(process.pid,'SIGKILL');`;
 			const result = Bun.spawnSync([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
 			expect({ signal: result.signalCode, error: new TextDecoder().decode(result.stderr) }).toEqual({
 				signal: "SIGKILL",

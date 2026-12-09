@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test";
+import { initTestDbAccessor } from "./runtime/testing/db-owner-fixture";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,9 +57,9 @@ afterAll(async () => {
 describe("auth guard co-location", () => {
 	beforeAll(async () => {
 		await import("./daemon");
-		const { closeDbAccessor, initDbAccessor } = await import("./db/owner/accessor");
+		const { closeDbAccessor } = await import("./db/owner/accessor");
 		await closeDbAccessor();
-		initDbAccessor(join(tmpDir, "memory", "memories.db"));
+		await initTestDbAccessor(join(tmpDir, "memory", "memories.db"));
 		closeAccessor = closeDbAccessor;
 		const state = await import("./http/routes/state.js");
 		state.reloadAuthState(tmpDir);

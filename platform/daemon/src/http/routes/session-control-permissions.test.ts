@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +15,7 @@ let createAuthMiddleware: typeof import("../../auth").createAuthMiddleware;
 let createToken: typeof import("../../auth").createToken;
 let registerSessionRoutes: typeof import("./session-routes").registerSessionRoutes;
 let registerHooksRoutes: typeof import("./hooks-routes").registerHooksRoutes;
-let initDbAccessor: typeof import("../../db/owner/accessor").initDbAccessor;
+
 let getDbAccessor: typeof import("../../db/owner/accessor").getDbAccessor;
 let closeDbAccessor: typeof import("../../db/owner/accessor").closeDbAccessor;
 let presence: typeof import("../../agents/cross-agent/messages");
@@ -125,12 +126,12 @@ beforeAll(async () => {
 	({ createAuthMiddleware, createToken } = await import("../../auth"));
 	({ registerSessionRoutes } = await import("./session-routes"));
 	({ registerHooksRoutes } = await import("./hooks-routes"));
-	({ initDbAccessor, closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor"));
+	({ closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor"));
 	presence = await import("../../agents/cross-agent/messages");
 	tracker = await import("../../sessions/tracker");
 	transcripts = await import("../../transcripts/store/session-transcripts");
 	state = await import("./state.js");
-	initDbAccessor(join(agentsDir, "memory", "memories.db"));
+	await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 	writeAuthConfig("team");
 	state.reloadAuthState(agentsDir);
 });
@@ -1035,7 +1036,7 @@ describe("session control permissions in team mode", () => {
 		]);
 		expect(await first.json()).toMatchObject({ status: "pending" });
 		await closeDbAccessor();
-		initDbAccessor(join(agentsDir, "memory", "memories.db"));
+		await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 		await appendCanonicalTranscriptTurns({
 			basePath: agentsDir,
 			agentId: "agent-a",

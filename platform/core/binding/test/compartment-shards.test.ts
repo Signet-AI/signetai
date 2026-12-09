@@ -1,6 +1,4 @@
-import { migrationAt } from "./migrations/fixture.ts";
-const writeMigration = migrationAt(178);
-import { withWritePrincipal, classifiedDestinationDenied, ClassifiedDestinationError } from "@signet/core";
+import { withWritePrincipal, classifiedDestinationDenied, ClassifiedDestinationError } from "@signet/core-binding";
 import { openConnection } from "@signet/core-binding";
 import { expect, test } from "bun:test";
 import { getLoadablePath as findSqliteVecExtension } from "sqlite-vec";
@@ -18,29 +16,39 @@ import {
 } from "../../src/compartment-shards";
 
 test("write classification lookups stay bounded by their indexed targets", () => {
+	const schema = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+	let indexes: readonly { sql: string }[];
+	try {
+		indexes = schema
+			.prepare<{ sql: string }, []>(
+				"SELECT sql FROM sqlite_schema WHERE name IN ('idx_pending_classification_write_scope','idx_classification_assignments_write_scope') ORDER BY name",
+			)
+			.all();
+	} finally {
+		schema.close();
+	}
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "file",
 		now: new Date().toISOString(),
 	});
 	db.exec(
 		"CREATE TABLE classification_assignments(target_kind TEXT,target_id TEXT,agent_id TEXT,classification_id TEXT,PRIMARY KEY(target_kind,target_id,agent_id,classification_id)); CREATE TABLE org_jobs(id TEXT PRIMARY KEY,kind TEXT,status TEXT,params_json TEXT)",
 	);
-	writeMigration(db);
+	for (const index of indexes) db.exec(index.sql);
 	db.exec(
-		"INSERT INTO classification_assignments VALUES('agent','default','default','cls_agent'),('session','session:thread','default','cls_session'),('source','vault','default','cls_source'); INSERT INTO org_jobs VALUES('pending','classify','running','{\"id\":\"cls_job\",\"target\":{\"kind\":\"session\",\"id\":\"thread\",\"agentId\":\"default\"}}')",
+		"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('agent','default','default','cls_agent'),('session','session:thread','default','cls_session'),('source','vault','default','cls_source'); INSERT INTO org_jobs(id,kind,status,params_json) VALUES('pending','classify','running','{\"id\":\"cls_job\",\"target\":{\"kind\":\"session\",\"id\":\"thread\",\"agentId\":\"default\"}}')",
 	);
 	const input = { agentId: "default", sessionKey: "thread", sourceId: "vault:child" };
 	const expected = ["cls_agent", "cls_job", "cls_session", "cls_source"];
 	const populate = (start: number, end: number) => {
 		db.prepare(`WITH RECURSIVE n(x) AS(SELECT ? UNION ALL SELECT x+1 FROM n WHERE x<?)
-			INSERT INTO classification_assignments SELECT CASE WHEN x%2=0 THEN 'agent' ELSE 'session' END,'other-'||x,CASE WHEN x%2=0 THEN 'other-'||x ELSE 'default' END,'irrelevant' FROM n`).run(
+			INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) SELECT CASE WHEN x%2=0 THEN 'agent' ELSE 'session' END,'other-'||x,CASE WHEN x%2=0 THEN 'other-'||x ELSE 'default' END,'irrelevant' FROM n`).run(
 			start,
 			end,
 		);
 		db.prepare(`WITH RECURSIVE n(x) AS(SELECT ? UNION ALL SELECT x+1 FROM n WHERE x<?)
-			INSERT INTO org_jobs SELECT 'other-'||x,'classify','running',json_object('id','irrelevant','target',json_object('kind','session','id','other-'||x,'agentId','default')) FROM n`).run(
+			INSERT INTO org_jobs(id,kind,status,params_json) SELECT 'other-'||x,'classify','running',json_object('id','irrelevant','target',json_object('kind','session','id','other-'||x,'agentId','default')) FROM n`).run(
 			start,
 			end,
 		);
@@ -251,7 +259,7 @@ test("native classification lookups preserve absent, anonymous and authenticated
 	const db = openConnection(":memory:", { networkFilesystem: false, repair: true, now: new Date().toISOString() });
 	try {
 		db.exec(
-			"CREATE TABLE classification_assignments(target_kind TEXT,target_id TEXT,agent_id TEXT,classification_id TEXT); CREATE TABLE classification_audience(classification_id TEXT,principal_kind TEXT,principal_id TEXT); CREATE TABLE group_members(group_id TEXT,user_id TEXT); INSERT INTO classification_assignments VALUES('agent','alice','alice','cls_secret'); INSERT INTO classification_audience VALUES('cls_secret','user','alice')",
+			"CREATE TABLE classification_assignments(target_kind TEXT,target_id TEXT,agent_id TEXT,classification_id TEXT); CREATE TABLE classification_audience(classification_id TEXT,principal_kind TEXT,principal_id TEXT); CREATE TABLE group_members(group_id TEXT,user_id TEXT); INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('agent','alice','alice','cls_secret'); INSERT INTO classification_audience VALUES('cls_secret','user','alice')",
 		);
 		const lookup = () => classificationsForWrite(db, { agentId: "alice", sourceId: undefined, memoryId: undefined });
 		expect(withWritePrincipal(undefined, lookup)).toEqual(["cls_secret"]);

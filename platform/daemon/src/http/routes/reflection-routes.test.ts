@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -8,7 +9,7 @@ import { Hono } from "hono";
 import { bindPrincipalAccess } from "../../auth/agent-access";
 import { readOrganization } from "../../auth/organization-store";
 import { localPrincipal } from "../../auth/principal";
-import { closeDbAccessor, type DbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, type DbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { closeInferenceProviderResolver, initInferenceProviderResolver } from "../../inference/router/llm";
 import { txIngestEnvelope } from "../../memory/transactions";
 import { registerReflectionRoutes } from "./reflection-routes";
@@ -101,8 +102,8 @@ function app(userId?: string): Hono {
 	return next;
 }
 
-beforeEach(() => {
-	closeDbAccessor();
+beforeEach(async () => {
+	await closeDbAccessor();
 	dir = join(tmpdir(), `signet-reflections-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 	mkdirSync(join(dir, "memory"), { recursive: true });
 	process.env.SIGNET_PATH = dir;
@@ -120,7 +121,7 @@ beforeEach(() => {
       model: test-model
 `,
 	);
-	initDbAccessor(join(dir, "memory", "memories.db"));
+	await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	dbAccessor = getDbAccessor();
 	initInferenceProviderResolver(() => makeProvider("unused test provider"));
 });

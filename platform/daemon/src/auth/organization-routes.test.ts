@@ -1,10 +1,11 @@
+import { initTestDbAccessor } from "../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { ownerRequestProfiling } from "../db/observability/request-profile";
-import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor } from "../db/owner/accessor";
 import { registerOrganizationRoutes } from "../http/routes/organization-routes";
 import { parseAuthConfig } from "./config";
 import { createIdentityMiddleware } from "./identity-middleware";
@@ -81,7 +82,7 @@ async function maintainVectorProjections() {
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "org-routes-"));
 	process.env.SIGNET_PATH = dir;
-	initDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
+	await initTestDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
 	setup = (await ensureSetupToken()) ?? "";
 	admin = "";
 	app = new Hono();
@@ -598,7 +599,7 @@ describe("organization HTTP flows", () => {
 		);
 	});
 	test("health bypasses organization authentication when the owner is unavailable", async () => {
-		closeDbAccessor();
+		await closeDbAccessor();
 		app.get("/health", (c) => c.json({ status: "degraded" }));
 		const response = await call("/health", "GET", undefined, "");
 		expect(response.status).toBe(200);
@@ -2252,7 +2253,7 @@ describe("organization HTTP flows", () => {
 		);
 		expect(persisted.access_expires_at).toBe(expiresAt);
 		await closeDbAccessor();
-		initDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
+		await initTestDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
 		expect((await (await read("/api/auth/whoami")).json()).permissions).toEqual(["recall"]);
 		expect((await call(`/api/auth/api-keys/${issued.key.id}`, "DELETE")).status).toBe(200);
 		expect((await read("/api/agents")).status).toBe(401);
@@ -2543,7 +2544,7 @@ describe("organization HTTP flows", () => {
 		);
 		expect((await call("/api/auth/devices", "GET", undefined, issued.secret)).status).toBe(401);
 		await closeDbAccessor();
-		initDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
+		await initTestDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
 		expect((await (await call(path, "GET", undefined, alice.token)).json()).errors[0]).toMatchObject({
 			status: 401,
 			reason: "revoked",

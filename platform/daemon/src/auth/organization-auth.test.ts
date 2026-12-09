@@ -1,10 +1,11 @@
+import { initTestDbAccessor } from "../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { authCookieNames } from "@signet/core/auth-cookies";
 import { Hono } from "hono";
-import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor } from "../db/owner/accessor";
 import { parseAuthConfig } from "./config";
 import { authCookieSuffix } from "./cookies";
 import { createIdentityMiddleware } from "./identity-middleware";
@@ -28,7 +29,7 @@ const config = parseAuthConfig({ mode: "team" }, "/isolated");
 let browserCookies = authCookieNames("0000000000000000", false);
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "org-auth-"));
-	initDbAccessor(join(dir, "data.db"), { agentsDir: dir });
+	await initTestDbAccessor(join(dir, "data.db"), { agentsDir: dir });
 	const setup = await ensureSetupToken();
 	const result = await claimOrganization({
 		setupToken: setup ?? "",

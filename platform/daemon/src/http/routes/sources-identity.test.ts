@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +8,7 @@ import { Hono } from "hono";
 import { bindPrincipalAccess } from "../../auth/agent-access";
 import { readOrganization, organizationWrite, statement } from "../../auth/organization-store";
 import { localPrincipal, type Principal } from "../../auth/principal";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { clearSourceIndexProgressForTests } from "../../sources/lifecycle/index-progress";
 import { registerSourcesRoutes } from "./sources-routes";
 import { registerImportRoutes } from "./import-routes";
@@ -26,7 +27,7 @@ beforeEach(async () => {
 	process.env.SIGNET_PATH = dir;
 	process.env.SIGNET_AGENT_ID = "daemon-agent";
 	await closeDbAccessor();
-	initDbAccessor(join(dir, "test.db"));
+	await initTestDbAccessor(join(dir, "test.db"));
 });
 afterEach(async () => {
 	clearSourceIndexProgressForTests();

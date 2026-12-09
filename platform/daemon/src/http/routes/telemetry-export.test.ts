@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,7 +6,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { z } from "zod";
 import { localPrincipal } from "../../auth/principal";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { dbOwnerQuery } from "../../db/owner/runtime";
 import { registerTelemetryRoutes } from "./telemetry-routes";
 
@@ -15,7 +16,7 @@ let app: Hono;
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "signet-telemetry-export-"));
 	process.env.SIGNET_PATH = dir;
-	initDbAccessor(join(dir, "test.db"), { agentsDir: dir });
+	await initTestDbAccessor(join(dir, "test.db"), { agentsDir: dir });
 	await dbOwnerQuery(
 		{ sql: "INSERT INTO compartments(id,key) VALUES(2,'export-public')", result: "run" },
 		{ operation: "test.export.seed", lane: "write" },

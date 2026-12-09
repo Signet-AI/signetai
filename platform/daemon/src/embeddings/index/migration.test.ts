@@ -120,8 +120,14 @@ describe("staging embedding coverage", () => {
 	it("requires every active row, including source chunks, at the staged dimensions", () => {
 		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
+			DROP TABLE IF EXISTS memories;
+			DROP TABLE IF EXISTS memories;
 			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
+			DROP TABLE IF EXISTS embeddings;
+			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, dimensions INTEGER, created_at TEXT);
+			DROP TABLE IF EXISTS embeddings_staging;
+			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT, dimensions INTEGER);
 			INSERT INTO embeddings VALUES ('m1', 'memory-hash', 768, '2026-01-01');
 			INSERT INTO embeddings VALUES ('s1', 'source-hash', 768, '2026-01-02');
@@ -162,7 +168,11 @@ describe("staging embedding coverage", () => {
 	it("does not promote an empty replacement when every active row is quarantined", () => {
 		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
+			DROP TABLE IF EXISTS embeddings;
+			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, dimensions INTEGER);
+			DROP TABLE IF EXISTS embeddings_staging;
+			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT, dimensions INTEGER);
 			CREATE TABLE embedding_index_failures (
 				content_hash TEXT,
@@ -191,14 +201,17 @@ describe("staging embedding coverage", () => {
 		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
+			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (
 				id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER,
 				source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT
 			);
+			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (
 				id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER,
 				source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT
 			);
+			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE TABLE vec_embeddings_staging (id TEXT PRIMARY KEY, embedding BLOB);
 			INSERT INTO embeddings VALUES
 				('memory-embedding', 'memory-hash', X'00', 768, 'memory', 'memory-1', 'memory text', '2026-01-01', 'agent-a'),
@@ -252,8 +265,13 @@ describe("staging embedding coverage", () => {
 		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
+			DROP TABLE IF EXISTS embeddings;
+			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT);
+			DROP TABLE IF EXISTS embeddings_staging;
+			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT);
+			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE TABLE vec_embeddings_staging (id TEXT PRIMARY KEY, embedding BLOB);
 			INSERT INTO embeddings VALUES ('memory-embedding', 'memory-hash', X'00', 768, 'memory', 'memory-1', 'memory text', '2026-01-01', NULL);
 		`);
@@ -283,14 +301,17 @@ describe("staging embedding coverage", () => {
 		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
+			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (
 				id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER,
 				source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT
 			);
+			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (
 				id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER,
 				source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT
 			);
+			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE TABLE vec_embeddings_staging (id TEXT PRIMARY KEY, embedding BLOB);
 			CREATE TABLE embedding_index_failures (
 				id INTEGER PRIMARY KEY AUTOINCREMENT, content_hash TEXT NOT NULL,
@@ -379,10 +400,16 @@ describe("staging promotion", () => {
 		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
-				CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
-				CREATE TABLE embeddings (id TEXT, content_hash TEXT, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
+				DROP TABLE IF EXISTS memories;
+				DROP TABLE IF EXISTS embeddings;
+			DROP TABLE IF EXISTS embeddings;
+			CREATE TABLE embeddings (id TEXT, content_hash TEXT, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
+			DROP TABLE IF EXISTS embeddings_staging;
+			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT UNIQUE, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
+			DROP TABLE IF EXISTS vec_embeddings;
 			CREATE TABLE vec_embeddings (id TEXT, embedding BLOB);
+			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE TABLE vec_embeddings_staging (id TEXT, embedding BLOB);
 			`);
 		const db = raw as unknown as WriteDb;
@@ -395,7 +422,7 @@ describe("staging promotion", () => {
 		ensureEmbeddingIndexState(db, config);
 		beginEmbeddingIndexBuild(db, { ...config, model: "qwen3-embedding:0.6b", dimensions: 1024 });
 		raw.exec(`
-				INSERT INTO memories(id,embedding_model) VALUES ('memory-1', 'nomic-embed-text');
+				INSERT INTO memories (id, embedding_model, content, created_at, updated_at) VALUES ('memory-1', 'nomic-embed-text', 'Fixture memory', '2026-01-01', '2026-01-01');
 			INSERT INTO embeddings VALUES ('old', 'content', 768, 'memory', 'memory-1', '2026-01-01');
 			INSERT INTO embeddings_staging VALUES ('new', 'content', 1024, 'memory', 'memory-1', '2026-01-01');
 			INSERT INTO vec_embeddings VALUES ('old', X'00');
@@ -416,10 +443,16 @@ describe("staging promotion", () => {
 		raw.prepare("SELECT vec_version()").get();
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
-			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
+			DROP TABLE IF EXISTS memories;
+			DROP TABLE IF EXISTS embeddings;
+			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
+			DROP TABLE IF EXISTS embeddings_staging;
+			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
+			DROP TABLE IF EXISTS vec_embeddings;
 			CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine);
+			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine);
 		`);
 		const db = raw as unknown as WriteDb;
@@ -432,7 +465,7 @@ describe("staging promotion", () => {
 		ensureEmbeddingIndexState(db, config);
 		beginEmbeddingIndexBuild(db, { ...config, model: "qwen3-embedding:0.6b" });
 		raw.exec(`
-			INSERT INTO memories(id,embedding_model) VALUES ('memory-1', 'nomic-embed-text');
+			INSERT INTO memories (id, embedding_model, content, created_at, updated_at) VALUES ('memory-1', 'nomic-embed-text', 'Fixture memory', '2026-01-01', '2026-01-01');
 			INSERT INTO embeddings VALUES ('old', 'content', X'0000803F0000000000000000', 3, 'memory', 'memory-1', '2026-01-01');
 			INSERT INTO embeddings_staging VALUES ('new', 'content', X'000000000000803F00000000', 3, 'memory', 'memory-1', '2026-01-01');
 		`);
@@ -465,12 +498,16 @@ describe("staging promotion", () => {
 		raw.prepare("SELECT vec_version()").get();
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
-			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT, type TEXT, source_type TEXT, agent_id TEXT NOT NULL DEFAULT 'default', visibility TEXT NOT NULL DEFAULT 'global');
+			DROP TABLE IF EXISTS embeddings;
+			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
+			DROP TABLE IF EXISTS embeddings_staging;
+			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
+			DROP TABLE IF EXISTS vec_embeddings;
 			CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine);
+			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine);
-			CREATE TABLE umap_cache (id TEXT);
 		`);
 		const db = raw as unknown as WriteDb;
 		const config = {
@@ -482,7 +519,7 @@ describe("staging promotion", () => {
 		ensureEmbeddingIndexState(db, config);
 		beginEmbeddingIndexBuild(db, { ...config, model: "qwen3-embedding:0.6b" });
 		raw.exec(`
-			INSERT INTO memories (id, embedding_model) VALUES ('memory-1', 'nomic-embed-text');
+			INSERT INTO memories (id, embedding_model, content, created_at, updated_at) VALUES ('memory-1', 'nomic-embed-text', 'Fixture memory', '2026-01-01', '2026-01-01');
 			INSERT INTO embeddings VALUES ('old', 'content', X'0000803F0000000000000000', 3, 'memory', 'memory-1', '2026-01-01');
 			INSERT INTO embeddings_staging VALUES ('new', 'content', X'000000000000803F00000000', 3, 'memory', 'memory-1', '2026-01-01');
 		`);
@@ -505,7 +542,7 @@ describe("staging promotion", () => {
 		expect(readEmbeddingIndexState(raw as unknown as ReadDb)?.active.projectionSlot).toBe("staging");
 
 		raw.exec(`
-			INSERT INTO memories (id, embedding_model) VALUES ('memory-2', 'qwen3-embedding:0.6b');
+			INSERT INTO memories (id, embedding_model, content, created_at, updated_at) VALUES ('memory-2', 'qwen3-embedding:0.6b', 'Fixture memory', '2026-01-01', '2026-01-01');
 			INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,created_at) VALUES ('fresh', 'fresh-content', X'00000000000000000000803F', 3, 'memory', 'memory-2', '2026-01-02');
 		`);
 		syncVecInsert(db, "fresh", [0, 0, 1]);
@@ -523,12 +560,16 @@ describe("staging promotion", () => {
 		raw.prepare("SELECT vec_version()").get();
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
-			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT, type TEXT, source_type TEXT, agent_id TEXT NOT NULL DEFAULT 'default', visibility TEXT NOT NULL DEFAULT 'global');
+			DROP TABLE IF EXISTS embeddings;
+			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
+			DROP TABLE IF EXISTS embeddings_staging;
+			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
+			DROP TABLE IF EXISTS vec_embeddings;
 			CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine);
+			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine);
-			CREATE TABLE umap_cache (id TEXT);
 		`);
 		const db = raw as unknown as WriteDb;
 		const config = {
@@ -540,7 +581,7 @@ describe("staging promotion", () => {
 		ensureEmbeddingIndexState(db, config);
 		beginEmbeddingIndexBuild(db, { ...config, model: "qwen3-embedding:0.6b" });
 		raw.exec(`
-			INSERT INTO memories (id, embedding_model) VALUES ('memory-1', 'nomic-embed-text');
+			INSERT INTO memories (id, embedding_model, content, created_at, updated_at) VALUES ('memory-1', 'nomic-embed-text', 'Fixture memory', '2026-01-01', '2026-01-01');
 			INSERT INTO embeddings VALUES ('old', 'content', X'0000803F0000000000000000', 3, 'memory', 'memory-1', '2026-01-01');
 			INSERT INTO embeddings_staging VALUES ('new', 'content', X'000000000000803F00000000', 3, 'memory', 'memory-1', '2026-01-01');
 		`);
@@ -563,7 +604,7 @@ describe("staging promotion", () => {
 		expect(readEmbeddingIndexState(raw as unknown as ReadDb)?.active.projectionSlot).toBe("staging");
 
 		raw.exec(`
-			INSERT INTO memories (id, embedding_model) VALUES ('memory-2', 'qwen3-embedding:0.6b');
+			INSERT INTO memories (id, embedding_model, content, created_at, updated_at) VALUES ('memory-2', 'qwen3-embedding:0.6b', 'Fixture memory', '2026-01-01', '2026-01-01');
 			INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,created_at) VALUES ('fresh', 'fresh-content', X'00000000000000000000803F', 3, 'memory', 'memory-2', '2026-01-02');
 		`);
 		raw.prepare("INSERT INTO vec_embeddings (id, embedding) VALUES (?, ?)").run("fresh", new Float32Array([0, 0, 1]));
@@ -589,10 +630,16 @@ describe("staging promotion", () => {
 		raw.prepare("SELECT vec_version()").get();
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
-			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
+			DROP TABLE IF EXISTS memories;
+			DROP TABLE IF EXISTS embeddings;
+			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
+			DROP TABLE IF EXISTS embeddings_staging;
+			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
+			DROP TABLE IF EXISTS vec_embeddings;
 			CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine);
+			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine);
 		`);
 		const db = raw as unknown as WriteDb;
@@ -606,7 +653,7 @@ describe("staging promotion", () => {
 		ensureEmbeddingIndexState(db, active);
 		beginEmbeddingIndexBuild(db, staged);
 		raw.exec(`
-			INSERT INTO memories(id,embedding_model) VALUES ('memory-1', 'nomic-embed-text');
+			INSERT INTO memories (id, embedding_model, content, created_at, updated_at) VALUES ('memory-1', 'nomic-embed-text', 'Fixture memory', '2026-01-01', '2026-01-01');
 			INSERT INTO embeddings VALUES ('old', 'shared-content', X'0000803F0000000000000000', 3, 'memory', 'memory-1', '2026-01-01');
 			INSERT INTO embeddings_staging VALUES ('new', 'shared-content', X'000000000000803F00000000', 3, 'memory', 'memory-1', '2026-01-01');
 		`);

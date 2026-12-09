@@ -17,9 +17,13 @@ async function main(): Promise<void> {
 
 	const child = spawn(process.execPath, launch.args, {
 		env: launch.env,
-		stdio: ["ignore", "pipe", "pipe"],
+		stdio: ["pipe", "pipe", "pipe"],
 		detached: process.platform !== "win32",
 	});
+	if (child.stdin !== null) {
+		child.stdin.on("error", () => child.kill("SIGTERM"));
+		process.stdin.pipe(child.stdin);
+	}
 	child.stdout?.pipe(process.stdout);
 	child.stderr?.pipe(process.stderr);
 	if (child.pid !== undefined) process.stdout.write(`${JSON.stringify({ type: "started", pid: child.pid })}\n`);

@@ -299,7 +299,10 @@ export async function connectorSecrets(fixture: Fixture, registryOrigin: string)
 				Bun.file(join(env.BUN_INSTALL_GLOBAL_DIR, runtime)).exists(),
 				Bun.file(join(env.npm_config_prefix, "lib", runtime)).exists(),
 			]);
-			assert(installed.some(Boolean), "OpenClaw refresh must install a usable plugin artifact in its isolated prefix");
+			assert(
+				installed.some(Boolean),
+				["OpenClaw refresh must install a usable plugin artifact in its isolated prefix", ...failures].join("\n"),
+			);
 		}
 	}
 	assert.equal(failures.length, 0, failures.join("\n"));

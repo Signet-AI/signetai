@@ -1,4 +1,5 @@
-import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
 import type { Connection as Database } from "@signet/core-binding";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -21,7 +22,7 @@ function ensureDir(path: string): void {
 async function setupDb(): Promise<Database> {
 	await closeDbAccessor();
 	const dbPath = join(TEST_DIR, "data.db");
-	await initDbAccessor(dbPath);
+	await initTestDbAccessor(dbPath);
 	const { dbOwnerQuery, ownerStatement } = await import("../../db/owner/runtime");
 	await dbOwnerQuery(ownerStatement("SELECT 1 AS ready", [], "get"), {
 		operation: "test.feedback.ready",
