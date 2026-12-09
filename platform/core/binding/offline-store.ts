@@ -7,10 +7,12 @@ export class MemoryStore<
 	MemoryJob extends object = Record<string, unknown>,
 > {
 	private db: CoreHandle | null = null;
-	constructor(
-		private readonly dbPath: string,
-		private readonly options: { readonly networkFilesystem: boolean; readonly readonly?: boolean },
-	) {}
+	private readonly dbPath: string;
+	private readonly options: { readonly networkFilesystem: boolean; readonly readonly?: boolean };
+	constructor(dbPath: string, options: { readonly networkFilesystem: boolean; readonly readonly?: boolean }) {
+		this.dbPath = dbPath;
+		this.options = options;
+	}
 	async init(): Promise<void> {
 		this.db = open(this.dbPath, { ...this.options, now: new Date().toISOString() });
 	}

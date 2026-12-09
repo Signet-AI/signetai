@@ -1,3 +1,4 @@
+import { normalizeSchemaRows } from "./fixture.ts";
 import { createMigrationDb, migrationAt } from "./fixture.ts";
 const up = migrationAt(180);
 import { test, expect } from "bun:test";
@@ -49,7 +50,7 @@ test("hook upload migration is self-contained, repeatable and preserves scoped c
 test("hook uploads upgrade a legacy workspace without changing its evidence", () => {
 	const db = createMigrationDb(":memory:");
 	try {
-		for (const migration of MIGRATIONS.filter((entry) => entry.version <= 179)) migration.up(db);
+		db.migrate({ targetVersion: 179, now: new Date().toISOString() });
 		db.exec(
 			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,created_at) VALUES('legacy','session','legacy evidence','codex','2026')",
 		);
@@ -66,9 +67,11 @@ test("hook uploads upgrade a legacy workspace without changing its evidence", ()
 });
 
 function schema(db: Database) {
-	return db
-		.query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")
-		.all();
+	return normalizeSchemaRows(
+		db
+			.query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")
+			.all(),
+	);
 }
 
 test("A21 snapshot schema is identical on a fresh install, a v175 upgrade, and reapplication", () => {
@@ -76,22 +79,13 @@ test("A21 snapshot schema is identical on a fresh install, a v175 upgrade, and r
 		upgrade = createMigrationDb(":memory:");
 	try {
 		runMigrations(fresh);
-		for (const migration of MIGRATIONS.filter((entry) => entry.version <= 175)) migration.up(upgrade);
+		upgrade.migrate({ targetVersion: 175, now: new Date().toISOString() });
 		const ledger = fresh
 			.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE name = 'schema_migrations'")
 			.get();
 		expect(ledger).toBeDefined();
 		if (!ledger) throw new Error("Missing migration ledger schema");
 
-		for (const row of fresh
-			.query<{ version: number; applied_at: string; checksum: string }, []>(
-				"SELECT version,applied_at,checksum FROM schema_migrations WHERE version <= 175 ORDER BY version",
-			)
-			.all()) {
-			upgrade
-				.prepare("INSERT INTO schema_migrations(version,applied_at,checksum) VALUES (?,?,?)")
-				.run(row.version, row.applied_at, row.checksum);
-		}
 		expect(upgrade.query("SELECT MAX(version) AS version FROM schema_migrations").get()).toEqual({ version: 175 });
 		runMigrations(upgrade);
 		expect(schema(upgrade)).toEqual(schema(fresh));

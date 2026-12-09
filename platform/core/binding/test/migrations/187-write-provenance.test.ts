@@ -1,3 +1,4 @@
+import { normalizeSchemaRows } from "./fixture.ts";
 import { createMigrationDb } from "./fixture.ts";
 
 import type { Connection as Database } from "@signet/core-binding";
@@ -7,7 +8,7 @@ import { MIGRATIONS } from "./fixture.ts";
 test("cold copies inherit provenance on upgrade and remain restart safe", () => {
 	const db = createMigrationDb(":memory:");
 	try {
-		for (const migration of MIGRATIONS.filter((entry) => entry.version <= 186)) migration.up(db);
+		db.migrate({ targetVersion: 186, now: new Date().toISOString() });
 		db.exec(
 			"INSERT INTO memories(id,agent_id,author_user_id,content,created_at,updated_at) VALUES('memory','owner','departed','secret','now','now')",
 		);
@@ -33,16 +34,18 @@ test("fresh install and upgrade from v175 have the same schema", () => {
 	const fresh = createMigrationDb(":memory:");
 	const legacy = createMigrationDb(":memory:");
 	try {
-		for (const migration of MIGRATIONS) migration.up(fresh);
-		for (const migration of MIGRATIONS.filter((entry) => entry.version <= 175)) migration.up(legacy);
+		fresh.migrate({ now: new Date().toISOString() });
+		legacy.migrate({ targetVersion: 175, now: new Date().toISOString() });
 		legacy.exec(
 			"INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES('legacy','owner','evidence','now','now')",
 		);
 		for (const migration of MIGRATIONS.filter((entry) => entry.version > 175)) migration.up(legacy);
 		const schema = (db: Database) =>
-			db
-				.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")
-				.all();
+			normalizeSchemaRows(
+				db
+					.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")
+					.all(),
+			);
 		expect(schema(legacy)).toEqual(schema(fresh));
 		expect(legacy.prepare("SELECT content FROM memories WHERE id='legacy'").get()).toEqual({ content: "evidence" });
 		const migration = MIGRATIONS.find((entry) => entry.version === 187);

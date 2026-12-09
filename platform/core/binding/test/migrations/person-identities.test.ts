@@ -2,7 +2,7 @@ import { createMigrationDb } from "./fixture.ts";
 
 import type { Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
-import { MIGRATIONS, runMigrations } from "./fixture.ts";
+import { MIGRATIONS, runMigrationRunner as runMigrations } from "./fixture.ts";
 
 function seed(db: Database): void {
 	db.exec(`INSERT INTO users(id,username,display_name,role) VALUES('alice','alice','Alex','member'),('bob','bob','Alex','member');
@@ -22,7 +22,7 @@ describe("identity-owned structural people", () => {
 	it("B1 migrates a legacy squatted display name without changing the ordinary entity", () => {
 		const db = createMigrationDb(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((m) => m.version < 179)) migration.up(db);
+			db.migrate({ targetVersion: 178, now: new Date().toISOString() });
 			seed(db);
 			db.exec("INSERT INTO group_members(group_id,user_id,role) VALUES('eng','alice','member')");
 			db.exec(
@@ -202,7 +202,7 @@ describe("identity-owned structural people", () => {
 	it("backfills existing grants and removes pass-derived identity provenance without relabeling children", () => {
 		const db = createMigrationDb(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((m) => m.version < 179)) migration.up(db);
+			db.migrate({ targetVersion: 178, now: new Date().toISOString() });
 			seed(db);
 			db.exec("INSERT INTO group_members(group_id,user_id,role) VALUES('eng','alice','member'),('eng','bob','member')");
 			db.exec("INSERT INTO compartments(id,key) VALUES(7,'secret')");

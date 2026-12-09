@@ -213,6 +213,9 @@ describe("migration framework", () => {
 
 	test("migration 147 preserves existing replay records when upgrading from migration 146", () => {
 		db = createFreshDb();
+		db.exec(
+			"CREATE TABLE session_transcripts (session_key TEXT, content TEXT, agent_id TEXT, created_at TEXT NOT NULL)",
+		);
 		sourceTranscriptImport(db);
 		db.exec("PRAGMA foreign_keys = ON");
 

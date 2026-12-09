@@ -1,4 +1,8 @@
 import { createMigrationDb, migrationArtifacts, migrationAt } from "./fixture.ts";
+import { applyNativeMigration, migrationDriverExecutable } from "./rust-driver.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 const artifacts = migrationArtifacts(183);
 const up = migrationAt(183);
 import assert from "node:assert/strict";
@@ -34,6 +38,7 @@ test("doubling legacy embeddings costs at most 2.5 times the repair time", () =>
 		cmd: [process.execPath, fileURLToPath(new URL("./__tests__/legacy-child-scope-fixture.ts", import.meta.url))],
 		stdout: "pipe",
 		stderr: "pipe",
+		env: { ...process.env, SIGNET_MIGRATION_TEST_DRIVER: migrationDriverExecutable },
 	});
 	expect(child.exitCode, child.stderr.toString()).toBe(0);
 	const measured: unknown = JSON.parse(child.stdout.toString());
@@ -44,9 +49,11 @@ test("doubling legacy embeddings costs at most 2.5 times the repair time", () =>
 });
 
 test("legacy vectors retain all parent-owned recall candidates after upgrade", () => {
-	const db = createMigrationDb(":memory:");
+	const root = mkdtempSync(join(tmpdir(), "legacy-vector-upgrade-"));
+	const path = join(root, "fixture.db");
+	let db = createMigrationDb(path);
 	try {
-		for (const migration of MIGRATIONS.filter((entry) => entry.version <= 175)) migration.up(db);
+		db.migrate({ targetVersion: 175, now: new Date().toISOString() });
 		const memory = db.prepare(
 			"INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES(?,?,?,'now','now')",
 		);
@@ -72,13 +79,16 @@ test("legacy vectors retain all parent-owned recall candidates after upgrade", (
 		expect(db.query("SELECT agent_id FROM embeddings WHERE id='orphan'").get()).toEqual({ agent_id: null });
 		const migration = MIGRATIONS.find((entry) => entry.version === 183);
 		if (!migration) throw new Error("Migration 183 missing");
-		migration.up(db);
+		db.close();
+		applyNativeMigration(path, migration.version);
+		db = createMigrationDb(path, { readonly: true });
 		expect(db.query("SELECT unresolved FROM legacy_child_scope_repairs WHERE table_name='embeddings'").get()).toEqual({
 			unresolved: 1,
 		});
 		expect(db.query("SELECT COUNT(*) AS n FROM embeddings WHERE agent_id IS NOT NULL").get()).toEqual({ n: 6020 });
 	} finally {
 		db.close();
+		rmSync(root, { recursive: true, force: true });
 	}
 });
 

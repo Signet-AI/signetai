@@ -1,12 +1,12 @@
 import { createMigrationDb, migrationAt } from "./fixture.ts";
 const up = migrationAt(185);
 import { expect, test } from "bun:test";
-import { MIGRATIONS, runMigrations } from "./fixture.ts";
+import { runMigrations } from "./fixture.ts";
 
 test("185 retains existing imported source identity and backfills its current labels", () => {
 	const db = createMigrationDb(":memory:");
 	try {
-		for (const migration of MIGRATIONS.filter((migration) => migration.version < 185)) migration.up(db);
+		db.migrate({ targetVersion: 184, now: new Date().toISOString() });
 		db.exec(`INSERT INTO classifications(id,name,created_at) VALUES('cls_hr','HR','now');
 		INSERT INTO compartments(id,key,created_at) VALUES(1,'cls_hr','now');
 		INSERT INTO compartment_members(compartment_id,classification_id) VALUES(1,'cls_hr');

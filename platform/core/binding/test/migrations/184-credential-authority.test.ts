@@ -1,12 +1,12 @@
 import { createMigrationDb, migrationAt } from "./fixture.ts";
 const up = migrationAt(184);
 import { expect, test } from "bun:test";
-import { MIGRATIONS, runMigrations } from "./fixture.ts";
+import { runMigrations } from "./fixture.ts";
 
 test("184 backfills audited key parents and bounds existing descendants", () => {
 	const db = createMigrationDb(":memory:");
 	try {
-		for (const migration of MIGRATIONS.filter((m) => m.version < 184)) migration.up(db);
+		db.migrate({ targetVersion: 183, now: new Date().toISOString() });
 		db.exec(`INSERT INTO users(id,username,display_name,role) VALUES('u','u','User','member');
 		INSERT INTO api_keys(id,prefix,name,key_hash,role,scope_json,permissions_json,created_at,expires_at,user_id,kind) VALUES
 		('parent','parent','Parent','hash','member','{}','["recall"]','now','2090-01-01','u','personal'),
@@ -29,7 +29,7 @@ test("184 backfills audited key parents and bounds existing descendants", () => 
 test("184 upgrades existing sessions without changing their authority and is idempotent", () => {
 	const db = createMigrationDb(":memory:");
 	try {
-		for (const migration of MIGRATIONS.filter((m) => m.version < 184)) migration.up(db);
+		db.migrate({ targetVersion: 183, now: new Date().toISOString() });
 		db.exec(
 			"INSERT INTO users(id,username,display_name,role) VALUES('u','u','User','member'); INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('s','u','browser','hash','2099-01-01')",
 		);

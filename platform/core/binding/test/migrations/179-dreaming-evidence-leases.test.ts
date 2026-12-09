@@ -37,7 +37,7 @@ describe("Dreaming lease migration", () => {
 	it("backfills legacy alias labels and only same-agent creating evidence", () => {
 		const db = createMigrationDb(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version < 179)) migration.up(db);
+			db.migrate({ targetVersion: 178, now: new Date().toISOString() });
 			db.exec(`INSERT INTO classifications(id,name) VALUES('cls_alias','Alias');
 				INSERT INTO compartments(id,key) VALUES(17,'cls_alias');
 				INSERT INTO compartment_members VALUES(17,'cls_alias');
@@ -83,7 +83,7 @@ describe("Dreaming lease migration", () => {
 	it("backfills every pass-writable child from its owned parents without losing rows", () => {
 		const db = createMigrationDb(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version < 179)) migration.up(db);
+			db.migrate({ targetVersion: 178, now: new Date().toISOString() });
 			db.exec(`INSERT INTO classifications(id,name) VALUES('cls_child','Child');
 				INSERT INTO compartments(id,key) VALUES(19,'cls_child'); INSERT INTO compartment_members VALUES(19,'cls_child');
 				INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,compartment_id,created_at,updated_at)
@@ -110,7 +110,7 @@ describe("Dreaming lease migration", () => {
 	it("preserves community evidence citations introduced by migration 178", () => {
 		const db = createMigrationDb(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version < 179)) migration.up(db);
+			db.migrate({ targetVersion: 178, now: new Date().toISOString() });
 			db.exec(
 				"INSERT INTO entity_communities(id,agent_id,name) VALUES('community-before','default','Community before upgrade')",
 			);
@@ -196,7 +196,7 @@ describe("Dreaming lease migration", () => {
 	it("O4 preserves every legacy history level and its compartment with stable indexes", () => {
 		const db = createMigrationDb(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version < 179)) migration.up(db);
+			db.migrate({ targetVersion: 178, now: new Date().toISOString() });
 			db.exec(`INSERT INTO dreaming_passes (id,agent_id,scope_key,mode,status,compartment_id)
 			VALUES ('public','alice','alice','incremental','completed',NULL),('secret','alice','alice','incremental','completed',1),('other','bob','bob','incremental','completed',NULL)`);
 			db.exec(`INSERT INTO dreaming_history_nodes (agent_id,scope_key,level,idx,pass_id,text,compartment_id)
@@ -224,7 +224,7 @@ describe("Dreaming lease migration", () => {
 	it("preserves legacy head provenance under stable entry and revision identities", () => {
 		const db = createMigrationDb(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version < 179)) migration.up(db);
+			db.migrate({ targetVersion: 178, now: new Date().toISOString() });
 			db.exec(`INSERT INTO memory_head_entries(entry_id,agent_id,canonical_text,entry_hash,status,first_revision,last_revision,created_at,updated_at)
 				VALUES('meeting','default','Legacy meeting','hash','active',1,1,'then','now');
 				INSERT INTO memory_head_revisions(id,agent_id,revision,content,content_hash,rendered_token_count,pass_id,base_revision,base_hash,created_at)
@@ -275,7 +275,7 @@ describe("Dreaming lease migration", () => {
 	it("marks only the latest legacy head revision current", () => {
 		const db = createMigrationDb(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version < 179)) migration.up(db);
+			db.migrate({ targetVersion: 178, now: new Date().toISOString() });
 			for (const revision of [1, 2, 3])
 				db.prepare(`INSERT INTO memory_head_revisions
 				(id,agent_id,revision,content,content_hash,rendered_token_count,pass_id,base_revision,base_hash,created_at)

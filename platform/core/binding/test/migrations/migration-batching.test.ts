@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LATEST_SCHEMA_VERSION, runMigrations } from "./fixture.ts";
+import { LATEST_SCHEMA_VERSION, runMigrationRunner as runMigrations } from "./fixture.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -74,7 +74,7 @@ test("a crash in the middle of a batched first migration leaves only whole migra
 		script,
 		[
 			'import { type Connection as Database } from "@signet/core-binding";',
-			`import { runMigrations } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};`,
+			`import { createMigrationDb, runMigrationRunner as runMigrations } from ${JSON.stringify(join(import.meta.dir, "fixture.ts"))};`,
 			`const db = createMigrationDb(${JSON.stringify(path)});`,
 			'db.exec("PRAGMA journal_mode=DELETE");',
 			"runMigrations(db, (progress) => {",

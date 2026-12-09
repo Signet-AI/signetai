@@ -45,7 +45,7 @@ describe("organization identity migration", () => {
 	test("upgrade labels existing keys once without relabeling newly issued keys", () => {
 		const db = createMigrationDb(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((m) => m.version < 176)) migration.up(db);
+			db.migrate({ targetVersion: 175, now: new Date().toISOString() });
 			db.exec(
 				"INSERT INTO api_keys (id,prefix,name,key_hash,role,scope_json,permissions_json,created_at) VALUES ('old','old','old','hash','agent','{}','[]','now')",
 			);

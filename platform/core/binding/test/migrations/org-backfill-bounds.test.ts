@@ -1,3 +1,4 @@
+import { normalizeSchemaRows } from "./fixture.ts";
 import { createMigrationDb, migrationAt } from "./fixture.ts";
 const registry = migrationAt(185);
 const classifications = migrationAt(177);
@@ -6,7 +7,7 @@ const authority = migrationAt(184);
 import type { Connection as Database } from "@signet/core-binding";
 import type { MigrationDb } from "./fixture.ts";
 
-import { MIGRATIONS, runMigrations } from "./fixture.ts";
+import { runMigrations } from "./fixture.ts";
 import { expect, test } from "bun:test";
 
 for (const [version, migration, seed] of [
@@ -29,7 +30,7 @@ for (const [version, migration, seed] of [
 	test(`migration ${version} bounds corpus reads while retaining all backfilled rows`, () => {
 		const db = createMigrationDb(":memory:");
 		try {
-			for (const entry of MIGRATIONS.filter((entry) => entry.version < version)) entry.up(db);
+			db.migrate({ targetVersion: version - 1, now: new Date().toISOString() });
 			db.exec(
 				"INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES('evidence','default','Evidence','now','now')",
 			);
@@ -57,7 +58,7 @@ for (const [version, migration, seed] of [
 					};
 				},
 			};
-			migration(bounded);
+			migration(bounded, db);
 			const table =
 				version === 177 ? "evidence_citations" : version === 179 ? "memory_history" : "import_content_registry";
 			expect(db.query(`SELECT COUNT(*) n FROM ${table}`).get()).toEqual({ n: 513 });
@@ -70,7 +71,7 @@ for (const [version, migration, seed] of [
 test("alias creator backfills seek by alias identity rather than rescanning each agent", () => {
 	const db = createMigrationDb(":memory:");
 	try {
-		for (const entry of MIGRATIONS.filter((entry) => entry.version < 179)) entry.up(db);
+		db.migrate({ targetVersion: 178, now: new Date().toISOString() });
 		const database: MigrationDb = db;
 		const plans: string[] = [];
 		leases({
@@ -99,7 +100,7 @@ test("alias creator backfills seek by alias identity rather than rescanning each
 test("credential ancestry backfill seeks creation events by target identity", () => {
 	const db = createMigrationDb(":memory:");
 	try {
-		for (const entry of MIGRATIONS.filter((entry) => entry.version < 184)) entry.up(db);
+		db.migrate({ targetVersion: 183, now: new Date().toISOString() });
 		const database: MigrationDb = db;
 		const plans: string[] = [];
 		authority({
@@ -126,7 +127,7 @@ test("credential ancestry backfill seeks creation events by target identity", ()
 test("legacy artifact citations use an indexed latest-reference lookup", () => {
 	const db = createMigrationDb(":memory:");
 	try {
-		for (const entry of MIGRATIONS.filter((entry) => entry.version < 177)) entry.up(db);
+		db.migrate({ targetVersion: 176, now: new Date().toISOString() });
 		db.exec(`INSERT INTO entities(id,name,entity_type,agent_id,created_at,updated_at,proposal_evidence) VALUES('lookup-entity','Lookup','project','default','now','now','[{"source_id":"lookup-ref"}]');
 			INSERT INTO memory_artifacts(agent_id,source_path,source_kind,source_sha256,session_id,session_token,source_node_id,captured_at,updated_at) VALUES('default','lookup/path','file','hash','unbound','unbound','lookup-ref','now','now');`);
 		const database: MigrationDb = db;
@@ -137,14 +138,14 @@ test("legacy artifact citations use an indexed latest-reference lookup", () => {
 				const statement = database.prepare(sql);
 				return {
 					run: (...args) => statement.run(...args),
-					all: (...args) => statement.all(...args),
-					get: (...args) => {
+					get: (...args) => statement.get(...args),
+					all: (...args) => {
 						if (sql.includes("SELECT source_path FROM") && sql.includes("ORDER BY captured_at")) {
 							const explain = database.prepare(`EXPLAIN QUERY PLAN ${sql}`);
 							plans.push(...explain.all(...args).map((row) => String(row.detail)));
 							explain.finalize?.();
 						}
-						return statement.get(...args);
+						return statement.all(...args);
 					},
 				};
 			},
@@ -163,13 +164,15 @@ test("v175 upgrades match a fresh schema after repairing every unshipped migrati
 	const db = createMigrationDb(":memory:");
 	const fresh = createMigrationDb(":memory:");
 	try {
-		for (const entry of MIGRATIONS.filter((entry) => entry.version <= 175)) entry.up(db);
+		db.migrate({ targetVersion: 175, now: new Date().toISOString() });
 		runMigrations(db);
 		runMigrations(fresh);
 		const schema = (db: Database) =>
-			db
-				.query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")
-				.all();
+			normalizeSchemaRows(
+				db
+					.query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")
+					.all(),
+			);
 		expect(schema(db)).toEqual(schema(fresh));
 		for (let version = 176; version <= 186; version++) {
 			db.prepare("DELETE FROM schema_migrations WHERE version=?").run(version);
