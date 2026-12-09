@@ -1,6 +1,9 @@
 use crate::error::Result;
 use crate::storage::Connection;
 
+mod clock;
+pub use clock::{migration_now, with_migration_now};
+
 mod range_a;
 mod range_b;
 mod range_c;
@@ -134,3 +137,7 @@ mod v092_embedding_staging_store;
 mod v093_dreaming_evidence_cursor;
 mod v094_memory_kind;
 mod v095_compaction_recall_projections;
+pub use range_c::{
+    backfill_evidence_citations, configure_evidence_purge_connection,
+    install_evidence_purge_lifecycle, install_write_guards,
+};
