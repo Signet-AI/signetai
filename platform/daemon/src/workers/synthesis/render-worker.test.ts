@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { findSqliteVecExtension } from "../../../../core/src/__tests__/sqlite-vec";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import * as db from "../../db/owner/accessor";
 import {
 	closeDbAccessor,

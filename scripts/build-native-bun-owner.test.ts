@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
-import { findSqliteVecExtension } from "../platform/core/src/__tests__/sqlite-vec";
+import { findSqliteVecExtension } from "../platform/core/binding/test/sqlite-vec";
 import { join, resolve } from "node:path";
 import { nativeWorkerBootstrap } from "./lib/native-worker-bootstrap";
 

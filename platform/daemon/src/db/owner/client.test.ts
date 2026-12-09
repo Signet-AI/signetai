@@ -31,7 +31,7 @@ import type { DbOwnerRequest } from "./protocol";
 import { getDreamingCapability } from "../../dreaming/operations/capabilities";
 import { shouldRecordDbOwnerCancellation } from "./db-owner-worker";
 import { runMigrations, vectorSearchWithMetadata } from "@signet/core";
-import { findSqliteVecExtension } from "../../../../core/src/__tests__/sqlite-vec";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { startEmbeddingIndexMigration } from "../../embeddings/index/migration";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./accessor";
 import { closeDbOwnerDuringShutdown } from "../../runtime/shutdown/shutdown";
