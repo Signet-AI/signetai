@@ -1,6 +1,6 @@
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
 
-import type { Connection as Database } from "@signet/core-binding";
+import { createMemoriesFts, refreshMemoriesFtsState, type Connection as Database } from "@signet/core-binding";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,29 +33,26 @@ function makeDatabase(memoryCount = 7): { readonly directory: string; readonly p
 	const directory = mkdtempSync(join(tmpdir(), "signet-fts-owner-"));
 	const path = join(directory, "memory.db");
 	const db = createMigrationDb(path);
-	db.exec(`
-		CREATE TABLE memories (content TEXT NOT NULL);
-		CREATE TABLE memory_jobs (status TEXT NOT NULL, job_type TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-		CREATE TABLE memory_history (
-			id TEXT PRIMARY KEY,
-			memory_id TEXT NOT NULL,
-			event TEXT NOT NULL,
-			old_content TEXT,
-			new_content TEXT,
-			changed_by TEXT NOT NULL,
-			reason TEXT,
-			metadata TEXT,
-			created_at TEXT NOT NULL,
-			actor_type TEXT,
-			session_id TEXT,
-			request_id TEXT
-		);
-		CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='porter unicode61');
-	`);
-	const insert = db.prepare("INSERT INTO memories (content) VALUES (?)");
+	runMigrations(db);
+	for (const row of db
+		.prepare(
+			"SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='memories' AND sql LIKE '%memories_fts%'",
+		)
+		.all()) {
+		if (typeof row.name !== "string") throw new Error("Fixture trigger name required");
+		db.exec(`DROP TRIGGER "${row.name.replaceAll('"', '""')}"`);
+	}
+	db.exec(
+		"DROP TABLE memories_fts; CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='rowid', tokenize='porter unicode61')",
+	);
+	const insert = db.prepare(
+		"INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2026-01-01', '2026-01-01')",
+	);
 	db.transaction(() => {
-		for (let index = 0; index < memoryCount; index++) insert.run(`owner backfill memory ${index}`);
+		for (let index = 0; index < memoryCount; index++) insert.run(`memory-${index}`, `owner backfill memory ${index}`);
 	})();
+	createMemoriesFts(db);
+	refreshMemoriesFtsState(db);
 	db.close();
 	return { directory, path };
 }
