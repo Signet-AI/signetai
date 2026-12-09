@@ -62,6 +62,12 @@ export async function loadDriver() {
 						continue;
 					}
 					if (step.op === "compartments.repairVectorAdmission") {
+						const requestId = `schema-vector-repair-${index}`;
+						handle.call(
+							"compartments.prepare_vector_admission_writer",
+							{ projection: step.projection, store: step.store, now: OPTIONS.now, requestId },
+							requestId,
+						);
 						const result = handle.call<{ readonly phase: string }>("compartments.vector_admission_state", {
 							projection: step.projection,
 						});
