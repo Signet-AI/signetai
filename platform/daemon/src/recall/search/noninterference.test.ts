@@ -1,3 +1,4 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { expect, test, beforeAll, afterAll } from "bun:test";
 import { compartmentFor, ensureCompartmentShards } from "@signet/core";
@@ -9,7 +10,7 @@ import {
 	classify,
 	executeClassificationJob,
 } from "../../memory/classifications/classifications";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { repairFtsAdmissionThroughOwner, repairVectorAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import { getDbOwner } from "../../db/owner/runtime";
@@ -29,14 +30,14 @@ beforeAll(async () => {
 	try {
 		mkdirSync(join(keywordTemplate, "memory"));
 		writeFileSync(join(keywordTemplate, "agent.yaml"), "name: Golden\nembedding:\n  provider: none\n");
-		initDbAccessor(join(keywordTemplate, "memory", "memories.db"));
+		await initDbAccessor(join(keywordTemplate, "memory", "memories.db"));
 	} finally {
 		await closeDbAccessor();
 		if (previous === undefined) delete process.env.SIGNET_PATH;
 		else process.env.SIGNET_PATH = previous;
 	}
 });
-afterAll(() => rmSync(keywordTemplate, { recursive: true, force: true }));
+afterAll(async () => rmSync(keywordTemplate, { recursive: true, force: true }));
 
 async function keywordObservation(hidden = 0, organizationMode = false) {
 	const agentId = organizationMode ? "alice-agent" : "default";
@@ -47,7 +48,7 @@ async function keywordObservation(hidden = 0, organizationMode = false) {
 		mkdirSync(join(dir, "memory"));
 		writeFileSync(join(dir, "agent.yaml"), "name: Golden\nembedding:\n  provider: none\n");
 		copyFileSync(join(keywordTemplate, "memory", "memories.db"), join(dir, "memory", "memories.db"));
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 		const raw = loadMemoryConfig(dir);
 		const config = {
 			...raw,
@@ -138,7 +139,7 @@ async function openNoninterferenceWorkspace(maintained: boolean) {
 			join(dir, "agent.yaml"),
 			"name: Noninterference\nembedding:\n  provider: none\nhooks:\n  userPromptSubmit:\n    minScore: 0\n",
 		);
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 		const raw = loadMemoryConfig(dir);
 		const config = {
 			...raw,

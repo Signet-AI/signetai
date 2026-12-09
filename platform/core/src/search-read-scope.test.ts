@@ -8,7 +8,7 @@ function fixture() {
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	db.exec(`CREATE TABLE agents(id TEXT PRIMARY KEY, archived_at TEXT);

@@ -1,18 +1,19 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { readDreamingPassRecord } from "./runbook";
 
 describe("dreaming pass record", () => {
 	let dir = "";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-dreaming-runbook-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {

@@ -62,7 +62,11 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 		});
 		if (typeof enqueue !== "object" || enqueue === null || !("jobId" in enqueue) || typeof enqueue.jobId !== "string")
 			throw new Error("missing job");
-		await request(first)({ op: "execute", jobId: enqueue.jobId });
+		for (let turn = 0; turn < 10000; turn++) {
+			const result = await request(first)({ op: "execute", jobId: enqueue.jobId });
+			if (typeof result !== "object" || result === null || !("phase" in result) || result.phase !== "preparing-shards")
+				break;
+		}
 		expect(await query(first)).toMatchObject({ status: "running" });
 		await first.close();
 		await second.start();

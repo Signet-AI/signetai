@@ -17,6 +17,7 @@ pub struct OpenOptions {
     pub now: String,
     pub create: Option<bool>,
     pub lock: Option<Lock>,
+    pub join_epoch: Option<u64>,
     #[serde(default)]
     pub maintenance: bool,
 }
@@ -65,7 +66,10 @@ impl Instance {
         if !options.repair && !options.readonly && !options.defer_migrations {
             policy::install_authority_epoch(&mut conn)?;
         }
-        let epoch = if options.readonly
+        let epoch = if let Some(epoch) = options.join_epoch {
+            signet_core::ordering::check_epoch(&mut conn, epoch)?;
+            epoch
+        } else if options.readonly
             || options.defer_migrations
             || (options.repair && options.lock != Some(Lock::External))
         {
@@ -324,7 +328,11 @@ impl Instance {
             (1..=statement.parameter_count())
                 .map(|i| statement.parameter_name(i).map(str::to_owned))
                 .collect(),
-            statement.column_names().map(str::to_owned).collect(),
+            statement
+                .column_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
         ))
     }
 
@@ -443,12 +451,26 @@ fn prepare(
     path: &str,
     options: &OpenOptions,
 ) -> Result<(Sqlite, signet_core::migrations::runner::Outcome, String)> {
+    if options.join_epoch.is_some()
+        && (options.lock != Some(Lock::External)
+            || options.repair
+            || options.readonly
+            || options.defer_migrations
+            || options.target_version.is_some())
+    {
+        return Err(signet_core::Error::Invalid(
+            "Epoch join requires an external-lock writable open without repair or migration".into(),
+        ));
+    }
     let mut conn = Sqlite::open(
         path,
         options.readonly,
         options.lock == Some(Lock::External),
         options.create.unwrap_or(true),
     )?;
+    if let Some(epoch) = options.join_epoch {
+        signet_core::ordering::check_epoch(&mut conn, epoch)?;
+    }
     signet_core::migrations::configure_evidence_purge_connection(&mut conn)?;
     policy::configure(
         &mut conn,
@@ -460,7 +482,11 @@ fn prepare(
     let now = options.now.as_str();
     time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339)
         .map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
-    let migration = if options.repair || options.readonly || options.defer_migrations {
+    let migration = if options.repair
+        || options.readonly
+        || options.defer_migrations
+        || options.join_epoch.is_some()
+    {
         signet_core::migrations::runner::Outcome {
             from_version: 0,
             to_version: 0,
@@ -498,6 +524,11 @@ pub fn migrate(
     path: &str,
     options: OpenOptions,
 ) -> Result<signet_core::migrations::runner::Outcome> {
+    if options.join_epoch.is_some() {
+        return Err(signet_core::Error::Invalid(
+            "Epoch join is only valid when opening a connection".into(),
+        ));
+    }
     let (conn, outcome, _) = prepare(path, &options)?;
     drop(conn);
     Ok(outcome)

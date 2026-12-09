@@ -1,6 +1,6 @@
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { runMigrations } from "./migrations";
+import { runMigrations } from "@signet/core-binding";
 import { inFlightClassificationJobsSql, inFlightClassificationLabelsSql } from "./read-scope";
 
 let db: Database;
@@ -8,7 +8,7 @@ beforeAll(() => {
 	db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	runMigrations(db);

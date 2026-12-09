@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { OrgDaemon } from "./daemon";
 import { ensureCompartmentShards } from "../../../platform/core/src/compartment-shards";
-import { findSqliteVecExtension } from "../../../platform/core/dist/index";
+import { findSqliteVecExtension } from "../../../platform/core/binding/test/sqlite-vec";
 import { browser, record, request, success, text, type Credential } from "./http";
 
 function parameter(value: unknown): string | number | null {

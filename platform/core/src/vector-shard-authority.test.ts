@@ -19,7 +19,7 @@ import {
 	withFtsAdmissionWrites,
 } from "./compartment-shards";
 import { getLoadablePath as findSqliteVecExtension } from "sqlite-vec";
-import { runMigrations } from "./migrations";
+import { runMigrations } from "@signet/core-binding";
 import { readScopeSql, type ReadScope } from "./read-scope";
 import { vectorSearchWithMetadata, keywordSearch } from "./search";
 
@@ -40,7 +40,7 @@ function fixture(path = ":memory:"): Database {
 	const db = openConnection(target, {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	const extension = findSqliteVecExtension();
@@ -55,7 +55,7 @@ function migratedFixture(path: string): Database {
 	const db = openConnection(path, {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	const extension = findSqliteVecExtension();
@@ -959,7 +959,7 @@ test("restarted connections preserve admission across preparation and publicatio
 			const reader = openConnection(path, {
 				networkFilesystem: false,
 				repair: true,
-				lock: "external",
+				lock: "file",
 				now: new Date().toISOString(),
 				...{ readonly: true },
 			});

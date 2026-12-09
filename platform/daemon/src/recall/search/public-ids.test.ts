@@ -1,3 +1,4 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { compartmentFor, ensureCompartmentShards } from "@signet/core";
@@ -11,7 +12,7 @@ import { Hono } from "hono";
 import { bindPrincipalAccess } from "../../auth/agent-access";
 import { readOrganization } from "../../auth/organization-store";
 import { localPrincipal, type Principal } from "../../auth/principal";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { repairFtsAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "../../sources/providers/native-memory/constants";
@@ -76,8 +77,8 @@ function insertArtifact(prefix: string, kind: "native_memory" | "transcript", co
 	});
 }
 
-function seedWorld(name: string, hiddenArtifacts: number): number {
-	initDbAccessor(join(root, "memory", `${name}.db`));
+async function seedWorld(name: string, hiddenArtifacts: number): Promise<number> {
+	await initDbAccessor(join(root, "memory", `${name}.db`));
 	const compartment = getSyncDbAccessor().withWriteTx((db) => {
 		db.exec(
 			"UPDATE organization SET claimed_at='2026-11-25',agent_model='single' WHERE id=1; UPDATE agents SET kind='organization' WHERE id='default'; INSERT INTO classifications(id,name) VALUES ('cls_public_ids','Public ids hidden'); INSERT INTO classification_audience VALUES ('cls_public_ids','user','carol')",
@@ -176,10 +177,10 @@ function resultIds(serialized: string): string[] {
 
 test("public recall ids and payloads do not change when hidden artifacts precede a visible one", async () => {
 	const outsider = readerPrincipal("alice");
-	seedWorld("world-empty", 0);
+	await seedWorld("world-empty", 0);
 	const empty = await observe(outsider);
 	await closeDbAccessor();
-	seedWorld("world-hidden", 7);
+	await seedWorld("world-hidden", 7);
 	const hidden = await observe(outsider);
 	await closeDbAccessor();
 
@@ -211,7 +212,7 @@ test("public recall ids and payloads do not change when hidden artifacts precede
 }, 60000);
 
 test("pending FTS repair is retryable without exposing stale public results", async () => {
-	seedWorld("world-repair-pending", 3);
+	await seedWorld("world-repair-pending", 3);
 	try {
 		await repairFtsAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()));
 		getSyncDbAccessor().withWriteTx((db) => {
@@ -263,7 +264,7 @@ test("telemetry keeps artifact labels for stable and legacy native artifact ids"
 		}
 		return;
 	}
-	const compartment = seedWorld("world-telemetry", 3);
+	const compartment = await seedWorld("world-telemetry", 3);
 	try {
 		const audience = await observe(readerPrincipal("carol"));
 		const hiddenIds = resultIds(audience.recall).filter((id) => id.startsWith("native-artifact:"));
@@ -319,7 +320,7 @@ test("telemetry keeps artifact labels for stable and legacy native artifact ids"
 }, 60000);
 for (const count of [50, 150])
 	test(`hidden compartment bulk write preserves HTTP status and payload during repair: ${count}`, async () => {
-		const compartment = seedWorld(`bulk-hidden-${count}`, 0);
+		const compartment = await seedWorld(`bulk-hidden-${count}`, 0);
 		try {
 			const owner = await getDbOwnerForAccessor(getDbAccessor());
 			await repairFtsAdmissionThroughOwner(owner);

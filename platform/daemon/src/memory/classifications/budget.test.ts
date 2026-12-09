@@ -308,13 +308,18 @@ test("agent-level label removal moves rows per owner turn as fast as applying it
 			});
 			if (typeof queued !== "object" || queued === null || !("jobId" in queued) || typeof queued.jobId !== "string")
 				throw new Error("missing job");
-			let turns = 0;
-			while (db.prepare("SELECT status FROM org_jobs WHERE id=?").get(queued.jobId)?.status !== "complete") {
-				executeClassification(db, { op: "execute", jobId: queued.jobId });
-				turns++;
-				if (turns > 400) break;
+			const clock = spyOn(performance, "now").mockReturnValue(0);
+			try {
+				let turns = 0;
+				while (db.prepare("SELECT status FROM org_jobs WHERE id=?").get(queued.jobId)?.status !== "complete") {
+					executeClassification(db, { op: "execute", jobId: queued.jobId });
+					turns++;
+					if (turns > 400) break;
+				}
+				return turns;
+			} finally {
+				clock.mockRestore();
 			}
-			return turns;
 		};
 		const labeled = () =>
 			db

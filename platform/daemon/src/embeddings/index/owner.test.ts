@@ -4,9 +4,8 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { runMigrations } from "@signet/core";
+import { openConnection } from "@signet/core-binding";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
-import { migrationFixtureDb } from "../../db/owner/test-support/migration-fixture-db";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
 import { createDbOwnerClient, DbOwnerDeadlineError, DbOwnerError, type DbOwnerClient } from "../../db/owner/client";
 import { stageEmbeddingBatch, startEmbeddingIndexMigration } from "./migration";
@@ -99,10 +98,9 @@ describe("embedding index DB-owner routing", () => {
 		const rawDirectory = mkdtempSync(join(tmpdir(), "signet-embedding-owner-"));
 		directory = rawDirectory;
 		path = join(rawDirectory, "memories.db");
-		const raw = new Database(path);
+		const raw = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec("PRAGMA journal_mode = WAL");
-		raw.loadExtension(extension);
-		runMigrations(migrationFixtureDb(raw));
+		raw.prepare("SELECT vec_version()").get();
 		raw.exec(`
 			DROP TABLE IF EXISTS vec_embeddings;
 			DROP TABLE IF EXISTS vec_embeddings_staging;
@@ -451,21 +449,9 @@ runDbOwnerWorker();
 			base_url: "http://127.0.0.1:11434",
 		};
 		const currentConfig = { ...oldConfig, base_url: "http://192.168.1.10:11434" };
-		const raw = new Database(path);
-		raw.loadExtension(extension);
-		raw.exec(`
-			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
-			CREATE TABLE embeddings (id TEXT PRIMARY KEY, source_id TEXT);
-			CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY, source_id TEXT);
-			CREATE TABLE embedding_index_state (
-				id INTEGER PRIMARY KEY CHECK (id = 1), active_profile_json TEXT NOT NULL,
-				staging_profile_json TEXT, state TEXT NOT NULL, last_error TEXT,
-				created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-				migration_phase TEXT, progress_staged INTEGER NOT NULL DEFAULT 0,
-				progress_total INTEGER NOT NULL DEFAULT 0, projection_cursor_last_id TEXT,
-				projection_cursor_slot TEXT, no_progress_ticks INTEGER NOT NULL DEFAULT 0,
-				provider_endpoint TEXT
-			);
+		const raw = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+		raw.prepare("SELECT vec_version()").get();
+		raw.exec(`DROP TABLE IF EXISTS vec_embeddings;DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine);
 			CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine);
 		`);
@@ -502,8 +488,8 @@ runDbOwnerWorker();
 			)
 			.run(JSON.stringify(active), JSON.stringify(staging));
 		raw.exec(`
-			INSERT INTO embeddings VALUES ('new', 'new-memory');
-			INSERT INTO embeddings_staging VALUES ('old', 'old-memory');
+			INSERT INTO embeddings(id,source_id,content_hash,vector,dimensions,source_type,chunk_text,created_at,agent_id) VALUES ('new','new-memory','new-hash',zeroblob(12),3,'memory','','now','default');
+			INSERT INTO embeddings_staging(id,source_id,content_hash,vector,dimensions,source_type,chunk_text,created_at,agent_id) VALUES ('old','old-memory','old-hash',zeroblob(12),3,'memory','','now','default');
 		`);
 		raw.prepare("INSERT INTO vec_embeddings (id, embedding) VALUES (?, ?)").run("old", new Float32Array([1, 0, 0]));
 		raw
@@ -541,26 +527,9 @@ runDbOwnerWorker();
 		const rawDirectory = mkdtempSync(join(tmpdir(), "signet-embedding-owner-exhaustion-"));
 		directory = rawDirectory;
 		const path = join(rawDirectory, "memories.db");
-		const raw = new Database(path);
-		raw.loadExtension(extension);
-		raw.exec(`
-			CREATE TABLE embeddings (
-				id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER,
-				source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT
-			);
-			CREATE TABLE embeddings_staging (
-				id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER,
-				source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT
-			);
-			CREATE TABLE embedding_index_state (
-				id INTEGER PRIMARY KEY CHECK (id = 1), active_profile_json TEXT NOT NULL,
-				staging_profile_json TEXT, state TEXT NOT NULL, last_error TEXT,
-				created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-				migration_phase TEXT, progress_staged INTEGER NOT NULL DEFAULT 0,
-				progress_total INTEGER NOT NULL DEFAULT 0, projection_cursor_last_id TEXT,
-				projection_cursor_slot TEXT, no_progress_ticks INTEGER NOT NULL DEFAULT 0,
-				provider_endpoint TEXT
-			);
+		const raw = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+		raw.prepare("SELECT vec_version()").get();
+		raw.exec(`DROP TABLE IF EXISTS vec_embeddings;DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[4] distance_metric=cosine);
 			CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[2] distance_metric=cosine);
 		`);

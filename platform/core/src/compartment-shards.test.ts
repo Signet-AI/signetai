@@ -15,11 +15,11 @@ import {
 	vecShardTables,
 } from "./compartment-shards";
 
-test("write classification lookups search equality indexes for assignments and pending jobs", () => {
+test("write classification lookups stay bounded by their indexed targets", () => {
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	db.exec(
@@ -29,33 +29,33 @@ test("write classification lookups search equality indexes for assignments and p
 	db.exec(
 		"INSERT INTO classification_assignments VALUES('agent','default','default','cls_agent'),('session','session:thread','default','cls_session'),('source','vault','default','cls_source'); INSERT INTO org_jobs VALUES('pending','classify','running','{\"id\":\"cls_job\",\"target\":{\"kind\":\"session\",\"id\":\"thread\",\"agentId\":\"default\"}}')",
 	);
-	const statements: string[] = [];
-	const traced = new Proxy(db, {
-		get(target, key, receiver) {
-			if (key === "prepare")
-				return (sql: string) => {
-					statements.push(sql);
-					return target.prepare(sql);
-				};
-			return Reflect.get(target, key, receiver);
-		},
-	});
-	expect(
-		classificationsForWrite(traced, { agentId: "default", sessionKey: "thread", sourceId: "vault:child" }),
-	).toEqual(["cls_agent", "cls_job", "cls_session", "cls_source"]);
-	const lookups = statements.filter((sql) => /FROM (classification_assignments|org_jobs)\b/.test(sql));
-	expect(lookups.length).toBeGreaterThanOrEqual(2);
-	for (const sql of lookups) {
-		const plan = db
-			.prepare<{ detail: string }, string[]>(`EXPLAIN QUERY PLAN ${sql}`)
-			.all(...Array.from({ length: sql.match(/\?/g)?.length ?? 0 }, () => "default"));
-		const details = plan.map((row) => (typeof row.detail === "string" ? row.detail : "")).join("\n");
-		console.log(JSON.stringify({ lookupPlan: details }));
-		expect(details).not.toMatch(/SCAN (classification_assignments|org_jobs)\b/);
-		expect(details).not.toMatch(/SEARCH classification_assignments [^\n]+\(target_kind=\?\)/);
-		if (sql.includes("FROM org_jobs")) expect(details).toContain("<expr>=? AND <expr>=? AND <expr>=?");
-		expect(details).toMatch(/SEARCH (classification_assignments|org_jobs) USING/);
-	}
+	const input = { agentId: "default", sessionKey: "thread", sourceId: "vault:child" };
+	const expected = ["cls_agent", "cls_job", "cls_session", "cls_source"];
+	const populate = (start: number, end: number) => {
+		db.prepare(`WITH RECURSIVE n(x) AS(SELECT ? UNION ALL SELECT x+1 FROM n WHERE x<?)
+			INSERT INTO classification_assignments SELECT CASE WHEN x%2=0 THEN 'agent' ELSE 'session' END,'other-'||x,CASE WHEN x%2=0 THEN 'other-'||x ELSE 'default' END,'irrelevant' FROM n`).run(
+			start,
+			end,
+		);
+		db.prepare(`WITH RECURSIVE n(x) AS(SELECT ? UNION ALL SELECT x+1 FROM n WHERE x<?)
+			INSERT INTO org_jobs SELECT 'other-'||x,'classify','running',json_object('id','irrelevant','target',json_object('kind','session','id','other-'||x,'agentId','default')) FROM n`).run(
+			start,
+			end,
+		);
+	};
+	const cost = () => {
+		for (let i = 0; i < 30; i++) classificationsForWrite(db, input);
+		const before = process.cpuUsage();
+		for (let i = 0; i < 300; i++) classificationsForWrite(db, input);
+		const elapsed = process.cpuUsage(before);
+		return elapsed.user + elapsed.system;
+	};
+	populate(1, 2500);
+	expect(classificationsForWrite(db, input)).toEqual(expected);
+	const before = cost();
+	populate(2501, 100000);
+	expect(classificationsForWrite(db, input)).toEqual(expected);
+	expect(cost() / before).toBeLessThan(6);
 	db.close();
 });
 
@@ -63,7 +63,7 @@ test("warm vector writes touch only the previous shard without catalog work", ()
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	const extension = findSqliteVecExtension();
@@ -79,30 +79,35 @@ test("warm vector writes touch only the previous shard without catalog work", ()
 	db.prepare("INSERT INTO embeddings(id,vector,dimensions,compartment_id) VALUES('hot',?,3,1)").run(
 		new Float32Array([1, 0, 0]),
 	);
-	const sql: string[] = [];
-	const traced = new Proxy(db, {
-		get(target, key, receiver) {
-			if (key === "prepare")
-				return (query: string) => {
-					sql.push(query);
-					return target.prepare(query);
-				};
-			if (key === "exec")
-				return (query: string) => {
-					sql.push(query);
-					return target.exec(query);
-				};
-			return Reflect.get(target, key, receiver);
-		},
-	});
-	syncEmbeddingCompartment(traced, "embeddings", "hot");
-	sql.length = 0;
-	db.prepare("UPDATE embeddings SET compartment_id=2 WHERE id='hot'").run();
-	syncEmbeddingCompartment(traced, "embeddings", "hot");
-	expect(sql.filter((q) => /sqlite_master|pragma\s+table_info|CREATE\s/i.test(q))).toEqual([]);
-	expect(sql.filter((q) => /^DELETE FROM vec_embeddings/i.test(q))).toHaveLength(1);
+	for (let c = 3; c <= 12; c++)
+		db.prepare(`INSERT INTO vec_embeddings__c${c}(id,embedding) VALUES('hot',?)`).run(new Float32Array([0, 1, 0]));
+	syncEmbeddingCompartment(db, "embeddings", "hot");
+	const move = db.prepare("UPDATE embeddings SET compartment_id=? WHERE id='hot'");
+	const cost = () => {
+		for (let i = 0; i < 20; i++) {
+			move.run((i % 2) + 1);
+			syncEmbeddingCompartment(db, "embeddings", "hot");
+		}
+		const before = process.cpuUsage();
+		for (let i = 0; i < 300; i++) {
+			move.run((i % 2) + 1);
+			syncEmbeddingCompartment(db, "embeddings", "hot");
+		}
+		const elapsed = process.cpuUsage(before);
+		return elapsed.user + elapsed.system;
+	};
+	const before = cost();
+	for (let c = 13; c <= 1200; c++)
+		db.exec(
+			`CREATE TABLE vec_embeddings__c${c}(id TEXT PRIMARY KEY,embedding BLOB);INSERT INTO vec_embeddings__c${c} VALUES('hot',zeroblob(12))`,
+		);
+	const schemaVersion = db.prepare("PRAGMA schema_version").get();
+	expect(cost() / before).toBeLessThan(6);
+	expect(db.prepare("PRAGMA schema_version").get()).toEqual(schemaVersion);
 	expect(db.prepare("SELECT id FROM vec_embeddings__c1").all()).toEqual([]);
 	expect(db.prepare("SELECT id FROM vec_embeddings__c2").all()).toEqual([{ id: "hot" }]);
+	for (let c = 3; c <= 1200; c++)
+		expect(db.prepare(`SELECT id FROM vec_embeddings__c${c}`).all()).toEqual([{ id: "hot" }]);
 	db.close();
 });
 
@@ -110,7 +115,7 @@ test("shard admission intersects physical tables with the readable compartments"
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	db.exec(
@@ -128,7 +133,7 @@ test("hidden FTS and vec rows cannot change base scores, order, counts or top-k 
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	const extension = findSqliteVecExtension();

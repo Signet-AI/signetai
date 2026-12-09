@@ -1,8 +1,9 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it } from "bun:test";
 import type { ReadScope } from "../../recall/scope/read-scope";
@@ -18,7 +19,7 @@ import {
 } from "./attention";
 
 const databases: Database[] = [];
-afterEach(() => {
+afterEach(async () => {
 	for (const db of databases.splice(0)) db.close();
 });
 const scope: ReadScope = { reach: { kind: "own", agentId: "a" }, compartments: [], projects: null };
@@ -45,7 +46,7 @@ describe("Dreaming attention client reads", () => {
 	it("scopes paged lists, snapshots, id lookups and workload counts consistently", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "attention-scope-"));
 		try {
-			initDbAccessor(join(dir, "memory.db"));
+			await initDbAccessor(join(dir, "memory.db"));
 			const accessor = getDbAccessor();
 			accessor.withWriteTx((db) =>
 				db.exec(`INSERT INTO dreaming_attention(id,agent_id,compartment_id,kind,subject_ref,priority,created_at) VALUES
@@ -80,7 +81,7 @@ describe("Dreaming attention partition writes", () => {
 		it(`keeps equal subjects independent in label order ${JSON.stringify(labels)}`, async () => {
 			const dir = mkdtempSync(join(tmpdir(), "attention-write-"));
 			try {
-				initDbAccessor(join(dir, "memory.db"));
+				await initDbAccessor(join(dir, "memory.db"));
 				getDbAccessor().withWriteTx((db) => {
 					upgradeDreamingPartitions(db);
 					db.exec(

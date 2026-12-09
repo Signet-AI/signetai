@@ -20,7 +20,13 @@ test("readable compartment reads overtake queued maintenance work", async () => 
 	db.close();
 	const owner = createDbOwnerClient({ dbPath: path });
 	try {
-		initDbAccessorLite(path, "");
+		await owner.initialize(directory);
+		initDbAccessorLite(
+			path,
+			"builtin:sqlite-vec",
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
 		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: path, owner }));
 		await owner.start();
 		const first = owner.submit(

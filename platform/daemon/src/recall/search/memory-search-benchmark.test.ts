@@ -1,9 +1,10 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { hybridRecall as scopedHybridRecall } from "./memory-search";
 import { type LocalScopeHint, withLocalReadScope } from "../scope/test-support/local-read-scope";
@@ -26,7 +27,7 @@ function hybridRecall(
 		try {
 			mkdirSync(join(dir, "memory"));
 			writeFileSync(join(dir, "agent.yaml"), "name: RecallBenchmark\nembedding:\n  provider: none\n");
-			initDbAccessor(join(dir, "memory", "memories.db"));
+			await initDbAccessor(join(dir, "memory", "memories.db"));
 			getSyncDbAccessor().withWriteTx((db) => {
 				const insert = db.prepare(
 					"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by) VALUES (?,?,'fact','default','2026-11-01T00:00:00.000Z','2026-11-01T00:00:00.000Z','benchmark')",

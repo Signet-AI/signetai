@@ -25,7 +25,7 @@ test("exact scoped KNN bounds oversampling before selective admission", () => {
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	try {
@@ -90,7 +90,7 @@ test("scoped KNN drives hits before embedding lookups for every limit from 1 thr
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	try {

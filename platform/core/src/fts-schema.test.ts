@@ -21,7 +21,7 @@ describe("memories FTS state triggers", () => {
 		database = openConnection(":memory:", {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
 		database.exec("CREATE TABLE memories (content TEXT NOT NULL)");
@@ -58,7 +58,7 @@ test("FTS runtime repair and integrity counters exclude classified rows across m
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	db.exec("CREATE TABLE memories(content TEXT NOT NULL,compartment_id INTEGER)");

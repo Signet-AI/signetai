@@ -1,8 +1,9 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import type { DbOwnerJobHandle, DbOwnerRequest, DbOwnerSubmitOptions } from "../../db/owner/client";
 import { getDbOwner } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
@@ -30,7 +31,7 @@ describe("transcript evidence prefetch owner scheduling", () => {
 		writeFileSync(join(directory, "agent.yaml"), "name: TranscriptPrefetchTest\n");
 		previousPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = directory;
-		initDbAccessor(join(directory, "memory", "memories.db"));
+		await initDbAccessor(join(directory, "memory", "memories.db"));
 		await getDbAccessor().withWriteTxAsync((db) => {
 			db.prepare(
 				`INSERT INTO memory_artifacts (

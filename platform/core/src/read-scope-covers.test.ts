@@ -10,7 +10,7 @@ beforeAll(() => {
 	db = openConnection(":memory:", {
 		networkFilesystem: false,
 		repair: true,
-		lock: "external",
+		lock: "file",
 		now: new Date().toISOString(),
 	});
 	db.exec(`

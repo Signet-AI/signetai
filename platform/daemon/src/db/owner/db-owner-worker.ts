@@ -209,7 +209,11 @@ export function runDbOwnerWorker(): void {
 		let frames: Iterable<string>;
 		try {
 			frames = encodeDbOwnerMessage(
-				JSON.stringify({ ...event, authorityVersion: `${authorityInstance}:${authorityEpoch}` }),
+				JSON.stringify({
+					...event,
+					coreEpoch: event.type === "result" ? coreConnection.epoch : undefined,
+					authorityVersion: `${authorityInstance}:${authorityEpoch}`,
+				}),
 			);
 		} catch (error) {
 			if (!(error instanceof DbOwnerFrameTooLargeError) || event.type !== "result") throw error;
@@ -2071,6 +2075,11 @@ export function runDbOwnerWorker(): void {
 		if (command.type === "cancel") {
 			if (!shouldRecordDbOwnerCancellation(command.jobId, activeJobId, foregroundQueue, maintenanceQueue)) return;
 			cancelled.add(command.jobId);
+			return;
+		}
+		if (command.type === "retire_writes") {
+			staleEpoch = true;
+			writeBlocked = true;
 			return;
 		}
 		if (command.type === "set_write_blocked") {

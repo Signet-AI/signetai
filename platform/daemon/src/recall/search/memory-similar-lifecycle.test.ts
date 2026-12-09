@@ -1,10 +1,11 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { repairVectorAdmissionStepInTx } from "@signet/core";
 import { Hono } from "hono";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { syncVecInsert, vectorToBlob } from "../../db/owner/helpers";
 import { createDbOwnerClient, type DbOwnerClient } from "../../db/owner/client";
 
@@ -103,7 +104,7 @@ memory:
 		await closeDbAccessor();
 		resetDbFiles();
 		const dbPath = join(agentsDir, "memory", "memories.db");
-		initDbAccessor(dbPath);
+		await initDbAccessor(dbPath);
 		recallOwner = createDbOwnerClient({ dbPath, workerRole: "recall" });
 		app = new Hono();
 		registerMemoryRoutes(app, { recallOwner });

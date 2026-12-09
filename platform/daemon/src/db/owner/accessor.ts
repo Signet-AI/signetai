@@ -1524,22 +1524,48 @@ function finishDbAccessorInit(
 	return { pendingVecBackfill: false, extensionPath: vecExtPath ?? null, deferredMigrationVerification: false };
 }
 
-export function initDbAccessorLite(dbPathParam: string, vecExtensionPath: string): void {
+export function initDbAccessorLite(
+	dbPathParam: string,
+	vecExtensionPath: string,
+	ownerHealth: () => {
+		readonly state: string;
+		readonly databaseReady: boolean;
+		readonly coreEpoch?: number;
+		readonly staleEpoch?: boolean;
+	},
+	retireWrites: () => void,
+): void {
 	if (accessor !== null) throw new Error("DbAccessor already initialised");
 
 	dbPath = dbPathParam;
 	vecExtPath = vecExtensionPath;
 
-	const writeConn = ownSqliteStatements(
-		openConnection(dbPathParam, {
-			networkFilesystem: false,
-			readonly: true,
-			now: new Date().toISOString(),
-		}),
-	);
+	function openJoinedWriter(): Connection {
+		const health = ownerHealth();
+		if (health.state !== "ready" || !health.databaseReady || health.coreEpoch === undefined)
+			throw new Error("DB owner is unavailable");
+		return ownSqliteStatements(
+			openConnection(dbPathParam, {
+				networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPathParam) }).networkFilesystem,
+				lock: "external",
+				joinEpoch: health.coreEpoch,
+				now: new Date().toISOString(),
+			}),
+		);
+	}
+	const writeConn = openJoinedWriter();
 	loadVecExtension(writeConn);
-
-	accessor = createAccessor(writeConn, true);
+	accessor = createAccessor(
+		writeConn,
+		false,
+		() => {
+			const health = ownerHealth();
+			if (health.staleEpoch) throw Object.assign(new Error("DB owner epoch is stale"), { code: "STALE_EPOCH" });
+			return health.state === "ready" && health.databaseReady ? health.coreEpoch : undefined;
+		},
+		openJoinedWriter,
+		retireWrites,
+	);
 }
 export function initDbAccessorReadOnly(
 	dbPathParam: string,
@@ -1918,9 +1944,44 @@ function yieldToEventLoop(): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function createAccessor(rawWriteConn: SqliteDatabase, readonly = false): RuntimeDbAccessor {
-	const owner = statementOwner(rawWriteConn);
-	const writeConn = readonly ? rawWriteConn : withFtsAdmissionWrites(rawWriteConn, owner);
+function createAccessor(
+	rawWriteConn: SqliteDatabase,
+	readonly = false,
+	ownerEpoch?: () => number | undefined,
+	rejoin?: () => Connection,
+	retireWrites?: () => void,
+): RuntimeDbAccessor {
+	let owner = statementOwner(rawWriteConn);
+	let writeConn = readonly ? rawWriteConn : withFtsAdmissionWrites(rawWriteConn, owner);
+	let joinedEpoch = ownerEpoch?.();
+	let writerAvailable = true;
+	function refreshJoinedWriter(): void {
+		if (!ownerEpoch || !rejoin) return;
+		const epoch = ownerEpoch();
+		if (writerAvailable && (epoch === undefined || epoch !== joinedEpoch)) {
+			releaseConnectionStatements(writeConn);
+			writeConn.close(true);
+			writerAvailable = false;
+		}
+		if (epoch === undefined) throw new Error("DB owner is unavailable");
+		if (!writerAvailable) {
+			const next = rejoin();
+			owner = statementOwner(next);
+			writeConn = withFtsAdmissionWrites(next, owner);
+			connectionStatementOwners.set(writeConn, owner);
+			joinedEpoch = epoch;
+			writerAvailable = true;
+		}
+	}
+	function retireStaleWriter(error: unknown): void {
+		if (!(error instanceof Error) || !("code" in error) || error.code !== "STALE_EPOCH" || !retireWrites) return;
+		retireWrites();
+		if (writerAvailable) {
+			releaseConnectionStatements(writeConn);
+			writeConn.close(true);
+			writerAvailable = false;
+		}
+	}
 	connectionStatementOwners.set(writeConn, owner);
 	let closed = false;
 	let writeDraining = false;
@@ -2118,8 +2179,10 @@ function createAccessor(rawWriteConn: SqliteDatabase, readonly = false): Runtime
 		const startedAt = performance.now();
 		let outcome: DbOperationOutcome = "completed";
 		try {
+			refreshJoinedWriter();
 			return fn();
 		} catch (error) {
+			retireStaleWriter(error);
 			outcome = "failed";
 			throw error;
 		} finally {
@@ -2300,15 +2363,19 @@ function createAccessor(rawWriteConn: SqliteDatabase, readonly = false): Runtime
 			job.cancellation = "started";
 			writeActive = true;
 			updateQueueTelemetry();
-			const busyRow = job.deadlineAt === null ? null : writeConn.prepare("PRAGMA busy_timeout").get();
-			const busyTimeout =
-				typeof busyRow === "object" && busyRow !== null && "timeout" in busyRow && typeof busyRow.timeout === "number"
-					? busyRow.timeout
-					: null;
-			if (busyTimeout !== null && job.deadlineAt !== null) {
-				writeConn.exec(`PRAGMA busy_timeout = ${Math.max(1, Math.min(busyTimeout, Math.ceil(job.deadlineAt - now)))}`);
-			}
+			let busyTimeout: number | null = null;
 			try {
+				refreshJoinedWriter();
+				const busyRow = job.deadlineAt === null ? null : writeConn.prepare("PRAGMA busy_timeout").get();
+				busyTimeout =
+					typeof busyRow === "object" && busyRow !== null && "timeout" in busyRow && typeof busyRow.timeout === "number"
+						? busyRow.timeout
+						: null;
+				if (busyTimeout !== null && job.deadlineAt !== null) {
+					writeConn.exec(
+						`PRAGMA busy_timeout = ${Math.max(1, Math.min(busyTimeout, Math.ceil(job.deadlineAt - now)))}`,
+					);
+				}
 				job.resolve(
 					job.transactional
 						? runWriteTx(() => job.run(), {
@@ -2327,9 +2394,10 @@ function createAccessor(rawWriteConn: SqliteDatabase, readonly = false): Runtime
 							}),
 				);
 			} catch (err) {
+				retireStaleWriter(err);
 				job.reject(err);
 			} finally {
-				if (busyTimeout !== null) writeConn.exec(`PRAGMA busy_timeout = ${busyTimeout}`);
+				if (busyTimeout !== null && writerAvailable) writeConn.exec(`PRAGMA busy_timeout = ${busyTimeout}`);
 				writeActive = false;
 			}
 			updateQueueTelemetry();

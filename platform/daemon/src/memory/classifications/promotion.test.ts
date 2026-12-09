@@ -65,8 +65,26 @@ async function promotion(virtual: boolean, fault = false): Promise<void> {
 	db.close();
 	const owner = createDbOwnerClient({ dbPath: path });
 	try {
-		initDbAccessorLite(path, extension);
-		await owner.start();
+		await owner.initialize(directory);
+		if (!virtual)
+			await owner.submit(
+				{
+					kind: "transaction",
+					transaction: {
+						statements: ["vec_embeddings", "vec_embeddings_staging"].flatMap((base) => [
+							{ sql: `DROP TABLE IF EXISTS ${base}`, result: "run" as const },
+							{ sql: `CREATE TABLE ${base}(id TEXT PRIMARY KEY,embedding BLOB)`, result: "run" as const },
+						]),
+					},
+				},
+				{ operation: "test.ordinary-projection-fixture", lane: "write", deadlineMs: 5000 },
+			).result;
+		initDbAccessorLite(
+			path,
+			extension,
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
 		if (virtual) {
 			await promoteStagingIndex(getDbAccessor(), { owner, shouldContinue: () => false }).catch(() => false);
 			const old = await owner.submit(

@@ -154,10 +154,7 @@ describe("Dreaming authenticated speakers", () => {
 				enrichDreamingSpeakersInTx(db, "pass", [{ ...source, speakerUserId: "usr_forged" }]);
 			}
 			db.prepare("DELETE FROM evidence_citations").run();
-			backfillEvidenceCitations({
-				exec: (sql) => db.exec(sql),
-				prepare: (sql) => prepareTypedStatement<Record<string, unknown>>(db, sql),
-			});
+			backfillEvidenceCitations(db);
 			expect(
 				prepareTypedStatement<{ evidence_id: string }>(
 					db,

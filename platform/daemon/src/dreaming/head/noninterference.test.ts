@@ -1,10 +1,11 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { expect, test } from "bun:test";
 import { compartmentFor } from "@signet/core";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { requestMemoryHead } from "./head";
 import { resolveReadScope } from "../../recall/scope/read-scope";
 
@@ -14,7 +15,7 @@ test("hidden evidence cannot invalidate a reader's unchanged MEMORY.md entries",
 	process.env.SIGNET_PATH = directory;
 	try {
 		mkdirSync(join(directory, "memory"));
-		initDbAccessor(join(directory, "memory", "memories.db"));
+		await initDbAccessor(join(directory, "memory", "memories.db"));
 		getSyncDbAccessor().withWriteTx((db) => {
 			db.exec(
 				"INSERT INTO classifications(id,name) VALUES ('cls_head_secret','Head secret'); INSERT INTO memories(id,content,type,memory_kind,agent_id,created_at,updated_at,updated_by) VALUES ('head-visible','Atlas public head','fact','episodic','default','now','now','test')",

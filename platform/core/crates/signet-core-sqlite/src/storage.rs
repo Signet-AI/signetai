@@ -276,7 +276,11 @@ impl Sqlite {
             (1..=statement.parameter_count())
                 .map(|i| statement.parameter_name(i).map(str::to_owned))
                 .collect(),
-            statement.column_names().map(str::to_owned).collect(),
+            statement
+                .column_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
         ))
     }
 
@@ -402,6 +406,7 @@ impl Connection for Sqlite {
                 .prepare_cached(sql)
                 .map_err(sqlite_error)?
                 .column_names()
+                .into_iter()
                 .map(str::to_owned)
                 .collect();
         }
@@ -416,7 +421,11 @@ impl Connection for Sqlite {
     ) -> Result<()> {
         let mut statement = self.db.prepare_cached(sql).map_err(sqlite_error)?;
         bind(&mut statement, params)?;
-        let columns: Vec<String> = statement.column_names().map(str::to_owned).collect();
+        let columns: Vec<String> = statement
+            .column_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         let mut rows = statement.raw_query();
         while let Some(row) = rows.next().map_err(sqlite_error)? {
             let values = (0..columns.len())

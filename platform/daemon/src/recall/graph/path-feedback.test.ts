@@ -1,15 +1,15 @@
+import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
 import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runMigrations } from "../../../../core/src/migrations";
 
 const TEST_DIR = join(tmpdir(), `signet-path-feedback-test-${Date.now()}`);
 const previousPath = process.env.SIGNET_PATH;
 process.env.SIGNET_PATH = TEST_DIR;
 
-const { initDbAccessor, closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor");
+const { closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor");
 const { recordPathFeedback } = await import("./path-feedback");
 type WriteDb = import("../../db/owner/accessor").WriteDb;
 
@@ -20,7 +20,7 @@ function ensureDir(path: string): void {
 async function setupDb(): Promise<Database> {
 	await closeDbAccessor();
 	const dbPath = join(TEST_DIR, "data.db");
-	initDbAccessor(dbPath);
+	await initDbAccessor(dbPath);
 	const { dbOwnerQuery, ownerStatement } = await import("../../db/owner/runtime");
 	await dbOwnerQuery(ownerStatement("SELECT 1 AS ready", [], "get"), {
 		operation: "test.feedback.ready",
@@ -110,7 +110,7 @@ afterEach(async () => {
 	if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
 });
 
-afterAll(() => {
+afterAll(async () => {
 	if (previousPath === undefined) delete process.env.SIGNET_PATH;
 	else process.env.SIGNET_PATH = previousPath;
 });
@@ -193,7 +193,7 @@ describe("recordPathFeedback", () => {
 		expect(hist?.metadata).toContain("trg_entity_dependencies_audit_update");
 	});
 
-	it("skips IDs that do not belong to the rated session", () => {
+	it("skips IDs that do not belong to the rated session", async () => {
 		const result = recordPathFeedback(getDbAccessor(), {
 			author: { userId: null, credential: "local" },
 			sessionKey: "sess-a",

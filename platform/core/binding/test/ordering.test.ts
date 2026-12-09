@@ -1,17 +1,26 @@
-import { afterEach, describe, test } from "node:test";
+import { after, afterEach, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { open } from "@signet/core-binding";
 
 const directories: string[] = [];
 const handles: ReturnType<typeof open>[] = [];
+const schemaDirectory = mkdtempSync(join(tmpdir(), "core-ordering-schema-"));
+const schemaPath = join(schemaDirectory, "template.db");
+before(() => {
+	const schema = open(schemaPath, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
+	schema.close();
+});
+after(() => rmSync(schemaDirectory, { recursive: true, force: true }));
 
 function workspace(): string {
 	const directory = mkdtempSync(join(tmpdir(), "core-ordering-"));
 	directories.push(directory);
-	return join(directory, "signet.db");
+	const path = join(directory, "signet.db");
+	copyFileSync(schemaPath, path);
+	return path;
 }
 
 function owner(path: string): ReturnType<typeof open> {

@@ -1,7 +1,7 @@
 import { SYSTEM_AUTHOR } from "../../auth/audit-owner";
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "@signet/core-binding";
 import type { WriteDb } from "../../db/owner/accessor";
 import {
 	type EpisodicCursor,
@@ -74,10 +74,10 @@ describe("episodic-evidence cutover: episodic-sources selector", () => {
 		db = openConnection(":memory:", {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		runMigrations(db);
 	});
 
 	afterEach(() => {
@@ -255,10 +255,10 @@ describe("episodic-evidence cutover: immutable content protection", () => {
 		db = openConnection(":memory:", {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		runMigrations(db);
 	});
 
 	afterEach(() => {
@@ -392,10 +392,10 @@ describe("episodic-evidence cutover: structured payload persistence", () => {
 		db = openConnection(":memory:", {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		runMigrations(db);
 	});
 
 	afterEach(() => {
@@ -578,10 +578,10 @@ describe("episodic-evidence cutover: live writer classification matches migratio
 		db = openConnection(":memory:", {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		runMigrations(db);
 	});
 
 	afterEach(() => {

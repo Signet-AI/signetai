@@ -7,7 +7,8 @@ publish.workspace = true
 
 [dependencies]
 signet-core = { path = "../signet-core" }
-rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "cache", "column_metadata"] }
+rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled", "cache", "column_metadata"] }
+libsqlite3-sys = { version = "=0.38.2", default-features = false }
 sqlite-vec = "=0.1.9"
 serde.workspace = true
 regex = "=1.13.2"

@@ -450,6 +450,9 @@ function inlineOwner(accessor: DbAccessor): DbOwnerClient {
 	return {
 		start: async () => undefined,
 		initialize: async () => ({ initialized: true, pendingVecBackfill: false }),
+		retireWrites: () => {
+			throw new Error("Inline accessors do not own a joined writer");
+		},
 		submit,
 		setWriteBlocked: () => undefined,
 		awaitResult: async <Result>(handle: DbOwnerJobHandle<Result>) => await handle.result,
@@ -598,6 +601,7 @@ function registeredOwnerProxy(owner: DbOwnerClient): DbOwnerClient {
 			void completion.then(release, release);
 			return handle;
 		},
+		retireWrites: () => currentOwner().retireWrites(),
 		setWriteBlocked: (blocked: boolean): void => {
 			currentOwner().setWriteBlocked(blocked);
 		},
