@@ -1,33 +1,50 @@
 ---
 title: "Desktop workspaces"
-description: "Switch between personal local memory and an organization instance."
+description: "Switch Signet Desktop between personal local memory and an organization instance."
 ---
 
-Signet Desktop opens your local workspace by default. Local mode does not require an account or a browser sign-in, and keeps its existing daemon and tray controls.
+Signet Desktop opens your local workspace by default. Local mode needs no account or browser sign-in, and keeps its daemon and tray controls.
 
-If the local workspace is a claimed single-user or team instance, the tray, **Quick Capture** and **Search Memories** use the login stored for that daemon's origin (the same entry `signet login --url http://127.0.0.1:3850` writes). Without one, the tray makes no memory requests and shows **Signed out: run signet login on this machine**.
+If your local workspace is a claimed single-user or team instance, the tray, **Quick Capture**, and **Search Memories** use the login stored for that daemon's address. That is the same login `signet login --url http://127.0.0.1:3850` writes. Without one, the tray makes no memory requests and shows **Signed out: run signet login on this machine**.
 
 ## Connect to your organization
 
 1. Open the Signet tray menu and choose **Workspaces…**.
-2. Select **Organization**, enter your instance's HTTPS URL, and choose **Use workspace**. The app reopens in organization mode. HTTP is accepted only for a loopback instance used for development.
-3. Choose **Sign in through your browser**. Check that the code on the workspace screen matches the code in your system browser, then approve the device.
+2. Select **Organization**, enter your instance's HTTPS URL, and choose **Use workspace**. The app reopens in organization mode. Plain HTTP is accepted only for a loopback address, for development.
+3. Choose **Sign in through your browser**. Check that the code on the workspace screen matches the code in your browser, then approve the device.
 4. Return to Signet and choose **Open organization dashboard**.
 
-Organization mode never starts a local daemon. Requests go to the selected instance through the desktop main process. Neither the access token nor the refresh credential is exposed to the dashboard renderer. Your organization instance must run in `team` mode; hybrid loopback trust is not an organization security boundary.
+In organization mode:
 
-The app remembers the workspace selection, not credentials, in its desktop profile. The SDK stores the shared login in the OS keychain under service `signet-login` and account equal to the instance origin. If the keychain is unavailable, the SDK uses its protected login-file fallback. Desktop and `signet login` use the same entry: signing in or signing out in either surface affects both. Connector keys have their own revocation lifecycle.
+- The app never starts a local daemon.
+- Requests go to the instance through the desktop app's main process. The dashboard page never receives your access or refresh token.
+- The instance must run in `team` mode. Otherwise the workspace screen shows **Workspace unavailable**.
 
-The `signet://auth/complete` link only focuses the desktop app. It cannot contain a token, authorization code, query, or fragment. Signet polls the instance to complete the approved device flow; the deep link does not authenticate you.
+## Where your login is stored
+
+The app remembers which workspace you chose, not your credentials. The login lives in the OS keychain under the service `signet-login`, with the instance address as the account. If the keychain is unavailable, Signet uses a protected login file instead.
+
+Signet Desktop and `signet login` share this login. Signing in or out in one affects the other. Connector keys are separate and are revoked separately.
+
+The `signet://auth/complete` link only brings the app to the front. It never carries a token or code, and it does not sign you in. The app finishes sign-in by checking with the instance after you approve the device.
 
 ## Session status
 
-The workspace screen shows your organization name and session expiration time, including the time zone. When you are signed in, **Open organization dashboard** is the primary action and **Sign out** is secondary. Signed-out workspaces show browser sign-in instead.
+The workspace screen shows your organization name and when your session expires, with the time zone. When you are signed in, **Open organization dashboard** is the main action and **Sign out** is next to it.
 
-Signed out, waiting for approval, expired or revoked, unreachable, and not permitted (403) states share the same status panel. A 403 names the missing requirement when the instance provides one; it is not an empty result. Choose **Retry connection** after restoring connectivity or access, or **Sign in again** for an expired session. A remembered expiration time is labeled **Last session expiry** when it is no longer a live session confirmation. A network failure never silently switches to local mode.
+| Status | What to do |
+| --- | --- |
+| Sign in to your organization | Choose **Sign in through your browser**. |
+| Approve this device | Approve the code in your browser. |
+| Session expired | Choose **Sign in again**. |
+| Instance unreachable | Restore the connection, then choose **Retry connection**. |
+| Access not permitted (403) | Get the missing access named in the message, then choose **Retry connection**. |
+| Workspace unavailable | Check the instance URL and that the instance runs in `team` mode. |
 
-Choose **Sign out** to revoke the session and remove the shared CLI/desktop login. If the instance cannot confirm revocation, sign-out reports failure and retains the login so you can retry. If an administrator has already revoked or expired the session, sign in again to establish a new one.
+When the expiry time shown is no longer confirmed by the instance, it is labeled **Last session expiry**. A network failure never switches you to local mode silently.
+
+**Sign out** revokes the session and removes the shared CLI and desktop login. If the instance does not confirm the revocation, sign-out fails and keeps the login so you can try again. If an administrator already revoked your session, sign in again.
 
 ## Return to local memory
 
-Open **Workspaces…**, select **Local**, and choose **Use workspace**. The app reopens on your personal local dashboard. This does not copy organization memory into your local workspace, or sign you out of the organization.
+Open **Workspaces…**, select **Local**, and choose **Use workspace**. The app reopens on your local dashboard. This does not copy organization memory to your machine, and it does not sign you out of the organization.

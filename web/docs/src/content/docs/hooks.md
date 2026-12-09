@@ -94,6 +94,37 @@ Session evidence moves through three stages:
 
 Lifecycle hooks do not extract memories from transcripts. Dreaming does that work after the transcript is complete.
 
+### Turn and final boundaries
+
+Each connector maps its harness's own events to two kinds of boundary. A turn boundary records the latest transcript snapshot and keeps the session open. A final boundary records the snapshot and closes the session. In the table, the CLI session-end event is the event `signet hook session-end` assumes when the harness payload names none.
+
+Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-session-sweep` for lifecycle-capable connectors; these are not claims of native callbacks.
+
+| Connector | CLI session-end event | Turn boundary | Final boundary |
+| --- | --- | --- | --- |
+| Claude Code (`claude-code`) | `SessionEnd` | `Stop` | `SessionEnd`, `prompt_input_exit`, `clear`, `resume`, `logout`, `other`, `bypass_permissions_disabled` |
+| Codex (`codex`) | `Stop` | `Stop` | Explicit Signet final reasons only |
+| Muse Code (`muse-code`) | `Stop` | `Stop` | Explicit Signet final reasons only |
+| Kimi (`kimi`) | `SessionEnd` | None | `SessionEnd` |
+| Hermes Agent (`hermes-agent`) | `on_session_end` | Existing live-turn recording | `on_session_end`, even without a textual reason |
+| OpenCode (`opencode`) | None | `session.idle` | `session.deleted` |
+| OpenClaw (`openclaw`) | None | `agent_end` | Explicit Signet final reasons only |
+| Pi (`pi`) | None | Existing live prompt recording | `session_shutdown`, `session_switch`, `session_fork` |
+| Oh My Pi (`oh-my-pi`) | None | Existing live prompt recording | `session_shutdown`, `session_switch`, `session_fork`, `session_branch` |
+| Forge (`forge`) | None | No lifecycle hook emitter | None |
+| Gemini (`gemini`) | None | No lifecycle hook emitter | None |
+| Unreal (`unreal`) | None | No lifecycle hook emitter | None |
+
+Notes:
+
+- Codex, Muse Code, and OpenClaw have no verified native final event. Their sessions close through the explicit Signet final reasons or the stale-session sweep.
+- Pi's `session_switch` and `session_fork` are kept for older Pi releases. Current Pi sends `session_shutdown` before it replaces a session. Either way, the old session is captured as final before the new one starts.
+- Oh My Pi captures the previous session file after a switch or branch. `session_branch` is an Oh My Pi event, not a Pi event.
+
+When a connector targets a remote instance, it reads the transcript file on your machine and uploads the bytes; the instance never reads a path on your machine. Later turns upload only the new bytes, and an interrupted upload resumes instead of duplicating evidence. See [Remote harness connectors](/remote-connectors/).
+
+A transcript snapshot is evidence, not memory. Automatic context still comes only from claims that Dreaming derives. Explicit recall can search readable transcript evidence directly.
+
 ## Cross-agent notifications
 
 Agent sessions can send each other messages. Messages are stored durably and stay unread for a recipient until that agent acknowledges them or the seven-day retention window passes. Acknowledgement is per agent, so one agent acknowledging a broadcast does not hide it from others.

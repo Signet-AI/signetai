@@ -561,6 +561,11 @@ data: {"level":"info","category":"memory","message":"Memory saved","at":"..."}
 
 The stream stays open until the client disconnects.
 
+In an organization, both log routes need `admin` and `diagnostics` from a
+signed-in session without agent or project restrictions. API keys get `403`.
+Events the caller cannot read are left out. See
+[Organization administration](/organization/administration/).
+
 
 ## MCP Server
 

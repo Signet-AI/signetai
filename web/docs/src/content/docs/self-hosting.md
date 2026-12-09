@@ -64,7 +64,34 @@ With the default `SIGNET_DOMAIN=localhost`, Caddy serves HTTPS with its own loca
 
 To investigate a daemon that is up but not ready, see [Diagnostics](/diagnostics/).
 
+## Claim the organization
+
+A fresh volume starts an unclaimed `team` daemon. Claim it as an [organization](/organization/) so each person gets an account and can connect harnesses:
+
+1. Let the daemon trust Caddy's forwarded headers. The stack does not configure this, and without it the daemon sees `http://` requests and refuses browser sign-in from your `https://` origin with `403 org_policy` ([#2402](https://github.com/Signet-AI/signetai/issues/2402)). Find the Compose network's subnet with `docker network inspect signet_default --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'`, add it to the workspace `agent.yaml` (`/data/agents/agent.yaml` in the volume), and restart the `signet` service:
+
+   ```yaml
+   auth:
+     mode: team
+     trustedProxies:
+       - 172.18.0.0/16   # your Compose network's subnet
+   ```
+
+2. Read the one-time setup token from the container. Keep it private:
+
+   ```bash
+   docker compose exec signet cat /data/agents/runtime/setup-token
+   ```
+
+3. Open `https://<SIGNET_DOMAIN>/auth/setup`, enter the token, and create the first administrator. See [Claim the organization](/organization/setup/#claim-the-organization).
+4. Set the organization's public URL to `https://<SIGNET_DOMAIN>` before you set up SSO, email, or invitations. Send `PATCH /api/org/settings` with `{ "publicUrl": "https://<SIGNET_DOMAIN>" }` as an administrator.
+5. Invite people as described in [Manage people](/organization/people/).
+
+Restarting the container before you claim replaces the token.
+
 ## First admin credential
+
+This applies only if you keep the daemon unclaimed, in legacy [Teams](/teams/) mode. After a claim, these tokens stop working with `401 legacy_token`.
 
 In `team` mode, every request except the health probes, `/api/mode`, the sign-in endpoints, and the dashboard's static files needs a credential. Mint the first admin token inside the running container:
 
@@ -90,9 +117,9 @@ Use the token as a bearer credential:
 curl -fsS -H "Authorization: Bearer $SIGNET_API_KEY" https://signet.example.com/api/status
 ```
 
-To use the dashboard, open your domain, choose **Use an API key instead**, and paste the token. The dashboard exchanges it for a session token.
+To use the dashboard, first add Caddy's network to `auth.trustedProxies` as in [Claim the organization](#claim-the-organization), step 1. Then open your domain, choose **Use an API key instead**, and paste the token. The dashboard exchanges it for a session token.
 
-Then create one named API key per client and stop using the bootstrap token. See [Authentication](/auth/), [Teams](/teams/), and [Remote Harness Connectors](/remote-connectors/).
+Then create one named API key per client and stop using the bootstrap token. See [Teams](/teams/#4-create-a-key-for-each-person-and-device) and [Authentication](/auth/).
 
 ## Configure the environment
 
@@ -179,7 +206,7 @@ To start Signet at boot on Linux or under another supervisor, configure it to ru
 - The daemon binds `127.0.0.1` by default. `network.mode: tailscale` and an explicit non-loopback `SIGNET_BIND` take effect only with `auth.mode: team`; other modes stay on loopback. Use either only on a trusted network.
 - Keep `auth.mode: team` for shared, proxied, or public deployments. `hybrid` trusts uncredentialed loopback requests and is not a boundary for a reverse proxy.
 - Do not publish port 3850 from the Compose stack. Caddy is the entry point.
-- Give each connector or automation client its own named API key, and revoke it when the client is retired.
+- Claim the daemon as an organization so each person and device has its own revocable credential. Revoke credentials when a person or client leaves.
 - Keep the workspace volume private and backed up. It contains the database and `runtime/auth-secret`.
 - Keep tokens, passwords, and provider keys out of source control, issue trackers, and screenshots.
 

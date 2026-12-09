@@ -15,7 +15,7 @@ function nativeHookBoundary(harness: string, event: string) {
 describe("native hook lifecycle contracts", () => {
 	test("every integration mapping matches the published boundary table", async () => {
 		const root = resolve(import.meta.dir, "../..");
-		const docs = await readFile(resolve(root, "web/docs/src/content/docs/organization.md"), "utf8");
+		const docs = await readFile(resolve(root, "web/docs/src/content/docs/hooks.md"), "utf8");
 		const codes = (text: string) => Array.from(text.matchAll(/`([^`]+)`/g), (match) => match[1] ?? "");
 		const reasons = docs.match(/Explicit Signet final reasons are (.+?) for lifecycle-capable connectors/);
 		expect(reasons).not.toBeNull();

@@ -1,35 +1,37 @@
 ---
 title: "Memory and search commands"
-description: "Use remember, recall, and session search from the Signet CLI."
+description: "Save, recall, search, and list memories, search transcripts, and speed up recall from the Signet CLI."
 ---
+
+These commands need the daemon. When it is down they print "Daemon is not running" and most of them exit `0` ([#2372](https://github.com/Signet-AI/signetai/issues/2372)). Against a signed-in organization, they act on the organization's memory.
 
 ## `signet remember`
 
-Save a memory to the database. The daemon embeds it for vector search if
-an embedding provider is configured.
+Saves a memory. The daemon embeds it for vector search when an embedding provider is configured.
 
 ```bash
 signet remember "User prefers dark mode"
-signet remember "critical: never push to main" --critical
-signet remember "deploy runs on Friday" --tags devops,deploy --who user
-signet remember "deploy incident started before it was written down" --occurred-at 2026-05-13T18:00:00Z
+signet remember "never push to main" --critical
+signet remember "deploy runs on Friday" --tags devops,deploy
+signet remember "the incident started before it was reported" --occurred-at 2026-05-13T18:00:00Z
 ```
 
-Options:
-
-| Option | Description |
-|--------|-------------|
-| `-w, --who <who>` | Who is remembering (default: `user`) |
-| `-t, --tags <tags>` | Comma-separated tags |
-| `-i, --importance <n>` | Importance score, 0-1 (default: 0.7) |
-| `--critical` | Mark as critical/pinned |
-| `--project <project>` | Store an explicit project; no project is inferred from content or CLI cwd |
-| `--occurred-at <iso>` | Event time this memory is about |
-| `--observed-at <iso>` | Observation time this memory records |
-| `--source-created-at <iso>` | Source-system creation time for this memory |
-| `--valid-from <iso>` | Start of validity window for this memory |
-| `--valid-until <iso>` | End of validity window for this memory |
-| `--review-after <iso>` | Surface a future temporal claim for review after this timestamp |
+| Option | Default | Meaning |
+|---|---|---|
+| `-w, --who <who>` | `user` | Who is remembering. |
+| `-t, --tags <tags>` | | Comma-separated tags. |
+| `-i, --importance <n>` | `0.7` | Importance from 0 to 1. |
+| `--critical` | off | Pin the memory. |
+| `--private` | off | Make the memory private. |
+| `--agent <name>` | | Agent to save it for. |
+| `--project <project>` | | Project. Signet does not guess a project from the content or the current directory. |
+| `--hint <hint>` | | A question this memory should answer later. Repeatable. |
+| `--supersedes <id>` | | ID of the memory this one replaces. |
+| `--occurred-at <iso>` | | When the event happened. |
+| `--observed-at <iso>` | | When it was observed. |
+| `--source-created-at <iso>` | | When the source system created it. |
+| `--valid-from <iso>`, `--valid-until <iso>` | | When the fact is true. |
+| `--review-after <iso>` | | When to review the claim again. |
 
 Output:
 
@@ -38,96 +40,117 @@ Output:
   Tags: devops,deploy
 ```
 
-Chunked saves print the group ID and every chunk ID. A duplicate is labeled
-`Already saved`. Embedding status is shown only when the daemon supplies it.
-
----
+- A long memory is saved in chunks; the command prints the group ID and each chunk ID.
+- A duplicate prints `Already saved`.
+- `(embedded)` or `(no embedding)` appears only when the daemon reports it.
+- A rejected save exits `1`.
 
 ## `signet recall`
 
-Search memories using hybrid vector + keyword search.
+Searches memories with combined vector and keyword search.
 
 ```bash
 signet recall "user preferences"
-signet recall "release notes" --project /home/user/myapp
 signet recall "deploy process" --limit 5 --type decision
 signet recall "auth" --tags backend --who claude-code --since 2026-01-01
-signet recall "deploy checklist" --keyword-query "deploy OR rollback" --min-score 0.8
 signet recall "2026/05/13"
-signet recall "temporal recall" --time-start 2026-05-13T00:00:00Z --time-end 2026-05-14T00:00:00Z
-signet recall "project history" --aggregate --aggregate-budget small
-signet recall "secrets" --json
+signet recall "project history" --aggregate
 ```
 
-Primary controls:
+| Option | Meaning |
+|---|---|
+| `-l, --limit <n>` | Results to return. Default 10, at most 50. |
+| `--project <project>` | Only this project. |
+| `-t, --type <type>` | Only this memory type. |
+| `--tags <tags>` | Only these tags (comma-separated). |
+| `--who <who>` | Only memories from this author. |
+| `--since <date>`, `--until <date>` | Only memories created in this range. ISO or `YYYY-MM-DD`. |
+| `--agent <name>` | Only this agent. |
+| `--pinned` | Only pinned memories. |
+| `--importance-min <n>` | Only memories at or above this importance. |
+| `--min-score <n>` | Drop results below this score. |
+| `--keyword-query <query>` | Use this text for the keyword search instead of the query. |
+| `--json` | Print the response as JSON. |
 
-| Option | Description |
-|--------|-------------|
-| `-l, --limit <n>` | Max results (default: 10) |
-| `--project <project>` | Filter by project |
+Time options:
 
-Common refinements:
+| Option | Default | Meaning |
+|---|---|---|
+| `--time-start <iso>`, `--time-end <iso>` | | Time range. |
+| `--time-facets <facets>` | | Which times to match: `session`, `source`, `captured`, `observed`, `occurred`, `valid`. |
+| `--time-mode <mode>` | `auto` | `auto`, `timeline`, or `filter`. |
 
-| Option | Description |
-|--------|-------------|
-| `-t, --type <type>` | Filter by memory type |
-| `--tags <tags>` | Filter by tags (comma-separated) |
-| `--who <who>` | Filter by author |
-| `--since <date>` | Only include memories created after this date |
-| `--until <date>` | Only include memories created before this date |
-| `--time-start <iso>` | Temporal recall lower bound |
-| `--time-end <iso>` | Temporal recall upper bound |
-| `--time-facets <facets>` | Temporal facets to search: `session`, `source`, `captured`, `observed`, `occurred`, `valid` |
-| `--time-mode <mode>` | Temporal mode: `auto`, `timeline`, or `filter` |
+A query that is a date, such as `2026/05/13`, `2026-05-13`, or `May 13 2026`, turns on time search. A date alone returns a timeline. A date with a topic filters to that time. Ranges such as `2026-05-13/2026-05-20`, `2026-05-13/20`, and `July 25/26 2026` also work.
 
-Exact date queries such as `2026/05/13`, `2026-05-13`, and `May 13 2026`
-activate temporal recall automatically. Date-only queries return a timeline;
-date plus topic filters recall to matching temporal rows. Date ranges accept
-full `YYYY-MM-DD/YYYY-MM-DD` or abbreviated same-month `YYYY-MM-DD/DD`
-notation, and named ranges such as `July 25/26 2026`.
+Aggregate options:
 
-Advanced controls:
+| Option | Default | Meaning |
+|---|---|---|
+| `--aggregate` | off | Write one answer from the recalled memories. |
+| `--aggregate-budget <budget>` | `small` | `small`, `medium`, or `large`. A value other than `small` turns on `--aggregate`. |
+| `--no-save-aggregate` | | Do not save the answer as a memory. Saving needs remember permission. |
 
-| Option | Description |
-|--------|-------------|
-| `--keyword-query <query>` | Override the keyword/FTS query used for recall |
-| `--pinned` | Only return pinned memories |
-| `--importance-min <n>` | Only return memories at or above this importance |
-| `--min-score <n>` | Minimum recall score threshold, applied at the daemon response boundary |
-| `--agent <name>` | Filter by agent ID |
-| `--aggregate` | Synthesize one aggregate answer from bounded recall evidence |
-| `--aggregate-budget <budget>` | Aggregate recall budget: `small`, `medium`, or `large` |
-| `--no-save-aggregate` | Return the aggregate answer without saving it as a memory; saving requires `remember` permission |
-| `--json` | Print the recall response as JSON |
+Session options, used by harness integrations:
 
-JSON recall responses may include `meta.partial: true` when the daemon is
-serving bounded lexical-bridge results while the memory FTS index is incomplete.
-This is a successful `200` response with incomplete lexical coverage, not the
-aggregate-recall `aggregate.partial` flag. Treat the results as partial and
-retry after indexing recovery.
+| Option | Meaning |
+|---|---|
+| `--session-key <key>` | Skip memories already recalled in this session. |
+| `--include-recalled` | Include them anyway. |
 
----
+With `--json`, `meta.partial: true` means the keyword index is still being built and results may be incomplete. Retry later.
 
-## `signet session search`
+## `signet search`
 
-Search active or completed session transcripts. This is separate from
-`signet recall`, which searches stored memories only.
+```bash
+signet search "deploy checklist"
+signet search "deploy checklist" --json
+```
+
+Searches memories you can see, with default recall settings. Use `signet recall` for filters. `--agent <id>` selects the agent.
+
+## `signet memory`
+
+| Command | What it does |
+|---|---|
+| `signet memory list [--json]` | Print the 100 most recent memories you can see. |
+| `signet memory show <id> [--json]` | Print one memory. |
+
+Each memory prints with who it is attributed to. `--agent <id>` selects the agent.
+
+## `signet session`
+
+| Command | What it does |
+|---|---|
+| `signet session list [--json]` | List active sessions. |
+| `signet session search <query>` | Search session transcripts. |
+
+`signet session search` searches transcripts, not memories.
 
 ```bash
 signet session search "Juniper trunk ports"
 signet session search "handoff notes" --session-key parent-session --limit 5
-signet session search "delegated task" --current-session-key child-session --agent research-agent --json
 ```
 
-Options:
+| Option | Default | Meaning |
+|---|---|---|
+| `--session-key <key>` | | Search one session. |
+| `--current-session-key <key>` | | Your current session. A sub-agent session may resolve to its parent. |
+| `--agent <name>` | | Agent scope. |
+| `--project <project>` | | Only this project. |
+| `-l, --limit <n>` | `10` | Results, at most 20. |
+| `--json` | off | Print JSON. |
 
-| Option | Description |
-|--------|-------------|
-| `--session-key <key>` | Search one transcript session |
-| `--current-session-key <key>` | Current session key; sub-agent lineage may resolve to the parent |
-| `--agent <name>` | Agent ID scope |
-| `--project <project>` | Filter by project |
-| `-l, --limit <n>` | Max results (default: 10, max: 20) |
-| `--json` | Print the transcript search response as JSON |
+## `signet accelerate`
 
----
+Speeds up recall by running the embedding model and the reranker on a native runtime or a GPU. See [Recall acceleration](/recall-acceleration/).
+
+| Command | What it does |
+|---|---|
+| `signet accelerate` or `signet accelerate status [--json]` | Show detected hardware and the runtimes in use. |
+| `signet accelerate cpu` | Use the native ONNX runtime on CPU for embeddings and the reranker. |
+| `signet accelerate cuda` | Run the reranker on an NVIDIA GPU. Installs ONNX Runtime CUDA and CUDA 12 libraries. |
+| `signet accelerate metal` | Run the reranker on an Apple silicon GPU. |
+| `signet accelerate off` | Go back to the default WebAssembly runtime. Downloaded files stay. |
+| `signet accelerate verify [--timeout <seconds>]` | Check that the running daemon reranks on the chosen device. Waits up to 120 seconds by default. |
+
+After `cpu`, `cuda`, `metal`, or `off`, restart the daemon with `signet restart`, then run `signet accelerate verify`.

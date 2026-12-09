@@ -12,6 +12,10 @@ with `reason: "org_policy"`: workspace files do not carry content read scopes.
 
 ## Auth
 
+This section describes `local`, `hybrid`, and unclaimed `team` mode. In a
+claimed organization, sign-in, sessions, and API keys work differently; see
+[Organization API](/api/organization/#sign-in-and-sessions).
+
 ### GET /api/auth/whoami
 
 Returns the identity and claims of the current request's credential. This route
@@ -62,56 +66,8 @@ routes, such as `/health` and `/api/mode`, do not look up API keys.
 }
 ```
 
-### GET /api/auth/profile
-
-Returns `{ "user": ... }` for the authenticated organization user, including
-identity provider and profile metadata. The request must resolve to an active
-user; it cannot read another user's profile.
-
-### PATCH /api/auth/profile
-
-Updates the signed-in organization's user profile and returns `{ "user": ... }`.
-Requires a user session; cookie requests also require `x-signet-csrf`. Send
-`{ "displayName": "Name" }`. Any email field returns 403
-`email_change_requires_admin`; administrators change email through the org users
-API. SSO-owned names are read-only. API keys cannot update a profile.
-
-### GET /api/auth/connector-keys/:id/errors
-
-Returns `{ "keyId": "...", "since": "...", "limit": 10, "errors": [] }` for
-a connector key owned by the signed-in user. Requires a user session and returns
-`403` for a missing, non-connector, or other user's key. Includes at most the ten
-most recent connector errors from the preceding seven days, each with `at`,
-`status`, and `reason`.
-
-### PATCH /api/auth/preferences
-
-Updates the signed-in organization user's default read agent. Requires a user
-session; API keys cannot change this preference. Cookie-authenticated requests
-require `x-signet-csrf`. Send `{ "defaultReadAgentId": "agent-id" }`. The daemon
-checks access to the target, saves the preference, and returns
-`{ "defaultReadAgentId": "agent-id" }`. A subsequent `GET /api/auth/whoami`
-reports it in `agents.defaultRead`.
-
-### GET /api/auth/profile
-
-Returns the current organization user, `identityProvider` (OIDC kind/issuer or
-null), and `editableFields`. Display name is editable for password accounts; email is read-only.
-SSO-owned fields are read-only.
-
-### PATCH /api/auth/profile
-
-Updates your own `displayName` only. Requires a user
-session and CSRF protection for cookie requests. Any `email` field returns
-403 `email_change_requires_admin`, whether or not the address is registered.
-SSO-managed names return 403 `org_policy`. Read the profile
-again to confirm a successful save.
-
-### GET /api/auth/connector-keys/:id/errors
-
-Requires a user session and ownership of the connector key. Returns `keyId`,
-`since`, `limit: 10`, and recent `errors` containing `at`, `status`, and `reason`,
-newest first, bounded to the past seven days. Other users’ keys return 403.
+Profile, preferences, connector key, device, session, and invitation routes
+exist only in organization mode. See [Organization API](/api/organization/#sign-in-and-sessions).
 
 ### GET /api/auth/methods
 

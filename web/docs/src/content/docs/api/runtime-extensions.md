@@ -172,7 +172,13 @@ List all registered agents. Requires no permission (local mode) or `recall`.
 
 Get a single agent by name. Returns `404` if not found.
 
-**Response** — same shape as a single entry in `GET /api/agents`.
+**Response** — same shape as a single entry in `GET /api/agents`, plus
+`effective_scope` (`agent`, `global`, or `group`), the read scope that the
+policy resolves to.
+
+In a claimed organization, `GET`, `POST`, `PATCH`, and `DELETE` on these routes
+follow the organization rules instead. See
+[Organization API: Agents](/api/organization/#agents).
 
 ### POST /api/agents
 
@@ -377,19 +383,45 @@ Returns `400` if `since` is not an ISO 8601 UTC timestamp.
 
 ### GET /api/harnesses
 
-List known harness config file locations and whether each exists on disk.
+List supported harness connectors.
 
 **Response**
 
-```json
-{
-  "harnesses": [
-    { "name": "Claude Code", "path": "/home/user/.claude/CLAUDE.md", "exists": true },
-    { "name": "OpenCode", "path": "/home/user/.config/opencode/AGENTS.md", "exists": false },
-    { "name": "OpenClaw (Source)", "path": "/home/user/.agents/AGENTS.md", "exists": true }
-  ]
-}
-```
+- `harnesses`: one entry per connector with `name`, `id`, `icon`, `path`,
+  `exists`, and `lastSeen`. `exists` means the harness's configuration was
+  found on this machine, not that Signet is connected to it.
+- `connectors`: installation and health for each connector. `installed` means
+  Signet's integration files were found; `detected` means only that the harness
+  configuration exists. `inspectionStatus` is `complete` or `unavailable`.
+  Timeouts and failed checks report health `unknown`, not `unhealthy`.
+- `configuredHarnesses`: harness ids recorded as connected in `agent.yaml` by a
+  successful connect or `signet setup`. Use this field, not `exists`, to decide
+  whether setup is still needed. Older daemons omit it; treat that as unknown.
+
+### GET /api/harnesses/:id/health
+
+One connector's entry from `connectors`. Unknown ids return `404`.
+
+### POST /api/harnesses/:id/connect
+
+Installs Signet's integration for a harness on the daemon's machine, using the
+same connector code as the CLI. Requires `admin` permission. Takes no body.
+
+Supported ids: `claude-code`, `codex`, `hermes-agent`, `opencode`, `openclaw`,
+`gemini`, `pi`, `oh-my-pi`, `kimi`, `muse-code`, `forge`.
+
+Returns `{ success: true, id, action, message }`. Errors:
+
+| Status | Meaning |
+|---|---|
+| `400` | Unsupported id. Use the CLI for that integration. |
+| `409` | Another installation is running. |
+| `500` | Installation failed, timed out after 30 seconds, or was cancelled. Partial files may remain; run the same action again. |
+
+### POST /api/harnesses/:id/disconnect
+
+Removes Signet's integration for a harness. It does not remove the harness or
+any memories. Same permission, response, and errors as connect.
 
 ### POST /api/harnesses/regenerate
 

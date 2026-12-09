@@ -1,9 +1,9 @@
 ---
 title: "Install and configure"
-description: "Install Signet, run setup, choose a workspace, and configure optional code retrieval."
+description: "Install Signet, run setup, choose a workspace, and manage GraphIQ code retrieval."
 ---
 
-For a first local installation, use [Quickstart](/quickstart/). This page is the command reference for installation and setup automation.
+For a first local install, use [Quickstart](/quickstart/). This page is the command reference. For scripted setup, see [Headless setup](/getting-started/setup/#headless-setup).
 
 ## Installation
 
@@ -17,7 +17,7 @@ bun add -g signetai
 signet --help
 ```
 
-On Windows x64, use the native PowerShell installer:
+On Windows x64, use the PowerShell installer:
 
 ```powershell
 iwr -useb https://signetai.sh/install.ps1 | iex
@@ -25,114 +25,108 @@ iwr -useb https://signetai.sh/install.ps1 | iex
 
 Use one installation route per machine. Each route installs the same compiled Signet binary; package-manager routes use the matching native package. See [Install](/getting-started/install/) for platform notes.
 
-## Common commands
+### macOS Gatekeeper
 
-### macOS Gatekeeper and unsigned CLI binaries
-
-The macOS CLI binaries (`signet-darwin-x64` and `signet-darwin-arm64`) are
-unsigned by design until Apple Developer signing is available. A binary
-downloaded through a browser may be blocked by macOS Gatekeeper because it has
-the quarantine attribute.
-
-To open a trusted binary, right-click it in Finder and choose **Open**, or go to
-**System Settings > Privacy & Security** and choose **Open Anyway** for the
-blocked binary. You can also remove the quarantine attribute in Terminal:
+The macOS CLI binaries (`signet-darwin-x64` and `signet-darwin-arm64`) are not signed. macOS may block a binary downloaded through a browser. Verify the release and checksum first. Then right-click the binary in Finder and choose **Open**, or choose **Open Anyway** in **System Settings > Privacy & Security**, or remove the quarantine attribute:
 
 ```bash
 xattr -d com.apple.quarantine <path>
 ```
 
-Only bypass Gatekeeper for binaries downloaded from the official Signet source
-that you trust. Verify the release and checksum first. For non-server
-deployments, use the Signet desktop app instead of the CLI binary.
+## `signet install`
 
----
+Copies the running `signet` binary to a directory on `PATH`. Run it from the compiled binary; the installer scripts do this for you.
 
-| Command | Purpose |
-|---|---|
-| `signet setup` | Create or reconfigure a workspace. |
-| `signet workspace status` | Show the active workspace and where it was resolved from. |
-| `signet workspace set <path>` | Persist and optionally migrate to a new workspace. |
-| `signet configure` | Open the interactive configuration editor (`signet config` is an alias). |
-| `signet status` | Show agent and daemon status. |
-| `signet doctor` | Run local health checks. |
-| `signet dashboard` | Open the dashboard. |
-| `signet daemon start` | Start the local daemon. |
-| `signet index <path>` | Index a project with optional GraphIQ retrieval. |
+| Option | Default | Meaning |
+|---|---|---|
+| `--bin-dir <path>` | `~/.local/bin`, or `%LOCALAPPDATA%\Programs\Signet` on Windows | Where to put the binary. |
+| `--force` | off | Replace an existing `signet` binary. |
+| `--connector-assets <path>` | | Connector asset tarball (`signet-connectors-*.tar.gz`) to unpack next to the binary. |
+| `--daemon-js-assets <path>` | | Bun daemon bundle tarball to unpack next to the binary. |
+| `--json` | off | Print the result as JSON. |
+
+In a terminal it offers to add the directory to your shell profile. If a daemon is running, it restarts it on the new binary.
 
 ## `signet setup`
 
 ```bash
 signet setup
 signet setup --path /custom/workspace
+signet setup --join https://signet.example.com
+signet setup --host --public-url https://signet.example.com
 signet setup --schema
 signet setup --file ./setup-plan.json --dry-run
 ```
 
-Interactive setup requires a TTY and opens guided dashboard onboarding. For the default local workspace, the CLI tries the Signet Desktop installation through each OS's launch target: the Windows `signet://` registry handler, the `ai.signet.app` macOS bundle, or the `signet.desktop` Linux entry. If Desktop is unavailable or launch fails, it falls back to the local browser URL. Custom workspaces and remote daemons keep the browser handoff so Desktop cannot silently open a different workspace. On a fresh default interactive run, the CLI creates only the protected workspace and minimal configuration/database bootstrap needed to start that flow; it does not preselect providers or harnesses, create identity files, install skills, or initialize Git. Existing workspaces are not reset. For scripted or headless setup, the CLI still supports explicit flags, plans, and JSON output. It prints the onboarding URL if neither handoff can open.
+With no options in a terminal, setup asks whether to set up Signet for yourself, join an organization, or host one. For yourself, it creates the workspace and opens onboarding in Signet Desktop, or in your browser if Desktop is not installed or the workspace is not the default one. If neither opens, it prints the onboarding URL. It does not reset an existing workspace.
 
-- `--non-interactive` with flags for a scripted setup or reconfiguration.
-- `--file <path>` to apply a JSON setup plan.
-- `--json <plan>` to apply an inline JSON setup plan.
-- `--schema` to print the JSON Schema accepted by `--file` and `--json`.
-- `--dry-run` to resolve and print a plan without applying it.
+### Organization options
 
-A `--file` or `--json` plan is for fresh setup. It does not carry credentials for an interactive provider connection. Reconfigure an existing installation in the dashboard or with `--non-interactive` flags. The retired `extractionConnect` plan field is rejected; provider sign-in runs through the daemon from the dashboard.
-
-### Identity, location, and harness flags
-
-| Flag | Meaning |
+| Option | Meaning |
 |---|---|
-| `-p, --path <path>` | Base path for agent files. |
-| `--name <name>` / `--description <description>` | Agent metadata for non-interactive setup. |
-| `--identity-mode managed|off` | Enable Signet-managed identity files or leave identity to the harness. |
-| `--identity-preset minimal|hermes|openclaw|custom` | Startup and special-session identity-file preset. |
-| `--harness <name>` | Repeatable or comma-separated harness selection. |
-| `--network-mode localhost|tailscale` | Local daemon network mode in non-interactive setup. |
-| `--remote-url <url>` | Use a bare remote daemon origin instead of starting a local daemon. |
-| `--deployment-type local|vps|server` | Adjust non-interactive inferred defaults only. |
+| `--join <url>` | Sign in to an organization instead of creating a workspace. Runs `signet login --url <url>`. Cannot be combined with `--path` or `--harness`; connect harnesses after you sign in. |
+| `--host` | Create an organization instance on this machine. |
+| `--port <port>` | Port for the organization daemon. Requires `--host`. |
+| `--public-url <url>` | Public URL for `--host`. Setup checks it. |
+| `--device-code` | Print the sign-in URL instead of opening a browser. |
 
-Current setup accepts `claude-code`, `codex`, `kimi`, `opencode`, `forge`, `openclaw`, `oh-my-pi`, `pi`, `hermes-agent`, `gemini`, and `muse-code` harness names. Kimi uses the ACPX agent name `kimi`. For OpenClaw, `--openclaw-runtime-path plugin|legacy` selects its integration path and `--configure-openclaw-workspace` opts into patching discovered configurations.
+`--join` and `--host` cannot be combined. See [Set up an organization](/organization/setup/).
 
-### Inference and search flags
+### Plan options
 
-| Flag | Meaning |
+| Option | Meaning |
 |---|---|
-| `--embedding-provider <provider>` / `--embedding-model <model>` | Configure embeddings. Validated providers are `native`, `ollama`, `openai`, and `none`. |
-| `--extraction-provider <provider>` / `--extraction-model <model>` | Configure background inference. |
-| `--extraction-endpoint <url>` | Endpoint for `openai-compatible` extraction. |
-| `--aggregate-recall-provider`, `--aggregate-recall-model`, `--aggregate-recall-endpoint` | Configure a distinct provider for aggregate recall. |
-| `--enable-dreaming` | Enable background memory consolidation. Fresh setups enable Dreaming by default and ask about it during provider/model onboarding; without a working provider it remains enabled but unavailable until one is connected and tested. This flag opts an existing workspace in and updates its Dreaming and pipeline settings in `agent.yaml` while preserving unrelated configuration. |
+| `--non-interactive` | Run without prompts, using the flags below. |
+| `--file <path>` | Apply a setup plan from a JSON file. |
+| `--json <plan>` | Apply an inline JSON setup plan. |
+| `--schema` | Print the JSON Schema for setup plans and exit. |
+| `--dry-run` | Print the resolved plan without applying it. |
 
-When an explicitly selected Ollama service or model is unavailable during non-interactive setup, Signet keeps Ollama selected and reports the problem; it does not silently switch to native embeddings. Setup continues with embeddings unavailable until Ollama is ready; use `signet doctor` to check readiness.
+A plan is for a fresh setup. It does not carry credentials for an interactive provider sign-in. Reconfigure an existing workspace in the dashboard or with `--non-interactive`. The retired `extractionConnect` plan field is rejected.
 
-Validated extraction providers are `acpx`, `claude-code`, `codex`, `llama-cpp`, `ollama`, `opencode`, `openrouter`, `openai-compatible`, and `none`. Explicit provider flags override defaults inferred from `--deployment-type`.
+### Identity, location, and harness options
 
-Current `signet setup --help` lists `llama-cpp` as an embedding provider, but setup validation rejects it. Use the validated embedding values above until that discrepancy is fixed.
-
-### Automation, safety, and data flags
-
-| Flag | Meaning |
+| Option | Meaning |
 |---|---|
-| `--open-dashboard` | Open the dashboard after non-interactive setup. |
-| `--skip-git` | Skip Git initialization and setup commits. |
-| `--disable-signet-secrets` | Keep bundled Signet Secrets installed but disabled. |
-| `--with-graphiq` / `--disable-graphiq` | Enable or leave disabled the optional GraphIQ plugin. |
-| `--create-local-backup` | Create a snapshot when an OpenClaw-linked workspace lacks an origin remote. |
-| `--allow-unprotected-workspace` | Explicitly bypass that OpenClaw workspace protection. |
-| `--obsidian-source <path[::name]>` | Repeatably add an Obsidian vault source. |
-| `--agent <name:policy[:group]>` | Repeatably add a named agent with `isolated`, `shared`, or `group` memory policy. |
+| `-p, --path <path>` | Workspace path. |
+| `--name <name>`, `--description <description>` | Agent name and description. |
+| `--identity-mode <mode>` | `managed` or `off`. |
+| `--identity-preset <preset>` | `minimal`, `hermes`, `openclaw`, or `custom`. |
+| `--harness <harness>` | Harness to connect. Repeatable or comma-separated. |
+| `--agent <name:policy[:group]>` | Add a named agent. Policy is `isolated`, `shared`, or `group`. Repeatable. |
+| `--network-mode <mode>` | `localhost` or `tailscale`. |
+| `--remote-url <url>` | Use a daemon on another machine instead of starting one. |
+| `--deployment-type <type>` | `local`, `vps`, or `server`. Changes inferred defaults only. |
+| `--openclaw-runtime-path <mode>` | `plugin` or `legacy`. |
+| `--configure-openclaw-workspace` | Update discovered OpenClaw configs to use this workspace. |
 
-## `signet workspace`
+Harness names: `claude-code`, `codex`, `kimi`, `opencode`, `forge`, `openclaw`, `oh-my-pi`, `pi`, `hermes-agent`, `gemini`, `muse-code`.
 
-```bash
-signet workspace status
-signet workspace set /path/to/workspace
-signet workspace set /path/to/workspace --force
-signet workspace set /path/to/workspace --no-patch-openclaw
-```
+### Inference and search options
 
-`workspace set` can migrate files to the target and records the persisted selection. Stop the daemon before you run it and start it again afterward. See [Change the saved workspace](/configuration/workspace-identity/#change-the-saved-workspace).
+| Option | Meaning |
+|---|---|
+| `--embedding-provider <provider>` | `native`, `ollama`, `openai`, or `none`. |
+| `--embedding-model <model>` | Embedding model. |
+| `--extraction-provider <provider>` | `acpx`, `claude-code`, `codex`, `llama-cpp`, `ollama`, `opencode`, `openrouter`, `openai-compatible`, or `none`. |
+| `--extraction-model <model>` | Extraction model. |
+| `--extraction-endpoint <url>` | Endpoint for `openai-compatible`. |
+| `--aggregate-recall-provider`, `--aggregate-recall-model`, `--aggregate-recall-endpoint` | A separate provider for aggregate recall. |
+| `--enable-dreaming` | Turn on Dreaming for an existing workspace. New workspaces have it on. |
+
+Explicit provider options override defaults inferred from `--deployment-type`. If you choose Ollama and it is not reachable, setup keeps Ollama and reports the problem; it does not switch to native embeddings. Run `signet doctor` after Ollama is ready.
+
+### Other options
+
+| Option | Meaning |
+|---|---|
+| `--open-dashboard` | Open the dashboard when setup finishes. |
+| `--skip-git` | Do not create a Git repository or setup commits. |
+| `--disable-signet-secrets` | Install the Signet Secrets plugin but leave it off. |
+| `--with-graphiq`, `--disable-graphiq` | Turn the optional GraphIQ plugin on, or leave it off. |
+| `--obsidian-source <path[::name]>` | Add an Obsidian vault source. Repeatable. |
+| `--create-local-backup` | Take a local snapshot when OpenClaw uses this workspace and it has no Git `origin`. |
+| `--allow-unprotected-workspace` | Finish without that protection. |
 
 ## `signet configure`
 
@@ -141,15 +135,47 @@ signet configure
 signet config
 ```
 
-Both commands open the same dashboard onboarding modal as `signet setup`. Advanced settings remain in the dashboard; scripted changes use `signet setup --non-interactive`.
+Opens the same dashboard onboarding as `signet setup`. For scripted changes, use `signet setup --non-interactive`.
 
-## `signet index` and `signet graphiq`
+## `signet workspace`
+
+```bash
+signet workspace status
+signet workspace set /path/to/workspace
+signet workspace set /path/to/workspace --force
+```
+
+| Command | What it does |
+|---|---|
+| `signet workspace status` | Show the active workspace and where the choice came from. |
+| `signet workspace set [path]` | Save a new default workspace and copy files to it. Without a path, it asks. |
+
+| `set` option | Meaning |
+|---|---|
+| `--force` | Overwrite files that already exist at the destination. |
+| `--no-patch-openclaw` | Do not update OpenClaw configs that point at the old workspace. |
+
+Stop the daemon before `workspace set` and start it afterward. See [Change the saved workspace](/configuration/workspace-identity/#change-the-saved-workspace).
+
+## `signet index`
 
 ```bash
 signet index .
 signet index . --no-install
-signet graphiq status
-signet graphiq doctor
 ```
 
-`signet index <path>` uses GraphIQ when installed, stores the code index at `<path>/.graphiq/`, and records the active project pointer under the Signet workspace. GraphIQ is optional and does not put its complete project index into Signet memory.
+Indexes a project with GraphIQ and makes it the active code project. The index is stored in `<path>/.graphiq/`. If GraphIQ is missing, the command offers to install it; `--no-install` skips that. GraphIQ does not put the project index into Signet memory.
+
+## `signet graphiq`
+
+| Command | What it does |
+|---|---|
+| `signet graphiq install` | Install and enable the GraphIQ plugin. |
+| `signet graphiq status` | Status for the active project. |
+| `signet graphiq doctor` | Check the active index. |
+| `signet graphiq upgrade-index` | Rebuild stale index files for the active project. |
+| `signet graphiq dead-code` | Find unreachable code in the active project. |
+| `signet graphiq update` | Update the GraphIQ binary on the daemon host. Needs the daemon. |
+| `signet graphiq uninstall [--purge-indexes]` | Disable the plugin. `--purge-indexes` also deletes known `.graphiq` directories. |
+
+On a workspace in organization mode, `index`, `install`, `status`, and `uninstall` go through the running daemon and print its JSON reply. `--purge-indexes` is not available that way and fails.

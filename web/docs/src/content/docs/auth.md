@@ -3,7 +3,12 @@ title: "Authentication"
 description: "Reference for daemon auth modes, the auth config keys, credentials, roles, permissions, and rate limits."
 ---
 
-The daemon decides who may call it from `auth.mode`, the credential on each request, and the role and scope of that credential. This page is the reference. To set up one daemon for several people, start with [Organizations](/organization/) for individual accounts, device sign-in, and revocable connector credentials; [Teams](/teams/) covers a daemon that has not been claimed. An existing unclaimed team workspace keeps its legacy authentication until an administrator claims it. To connect a harness on another machine, follow [Remote connectors](/remote-connectors/). The auth endpoints are documented in the [Core configuration API](/api/core-configuration/#auth).
+The daemon decides who may call it from `auth.mode`, the credential on each request, and the role and scope of that credential. This page is the reference.
+
+- To share one daemon between people, use [Organizations](/organization/): individual accounts, device sign-in, and revocable connector keys. [Set up an organization](/organization/setup/) has the steps.
+- [Teams](/teams/) covers the legacy path: a `team` daemon that nobody has claimed, with a shared admin password and API keys. It keeps that legacy authentication until an administrator claims it.
+- To connect a harness on another machine, follow [Remote connectors](/remote-connectors/).
+- The auth endpoints are documented in the [Core configuration API](/api/core-configuration/#auth).
 
 ## Modes
 
@@ -35,19 +40,19 @@ These routes answer without a credential in every mode:
 
 ## Organization sign-in
 
-An unclaimed team daemon prints a one-time setup token. Claim it through `POST /api/org/claim`; the setup token is then consumed. Password sign-in creates a server-side browser session, not a stateless signed token. OIDC is available when configured through organization settings.
+This section applies after an organization is claimed or converted; see [Set up an organization](/organization/setup/). Password sign-in creates a server-side browser session, not a stateless signed token. OIDC is available when configured; see [Single sign-on](/organization/people/#single-sign-on).
 
 Browser sessions use `signet_session_<suffix>` (HttpOnly, SameSite=Lax) and `signet_csrf_<suffix>`. The suffix is derived from this Signet's auth secret, so it is stable across restarts and differs between instances. Browsers share cookies across ports on one host, so the suffix keeps a personal Signet and an organization Signet on the same machine from overwriting or sending each other's cookies. Every organization response names the current CSRF cookie in the `x-signet-csrf-cookie` header; the dashboard and SDK read the CSRF value from that cookie. Signing out clears only this instance's cookies. Cookie-authenticated writes require `x-signet-csrf` containing the CSRF secret. Each request picks its cookie names from its own transport: a request that arrived over HTTPS, directly or through a trusted proxy that sends `X-Forwarded-Proto: https`, gets Secure cookies with the `__Host-` prefix (`__Host-signet_session_<suffix>` and `__Host-signet_csrf_<suffix>`); a plain HTTP request, such as the loopback dashboard, uses the plain names. Turning on remote access therefore leaves a loopback browser signed in, and a browser on the HTTPS address signs in separately. Neither origin reads the other's cookies. Unsuffixed `signet_session` and `signet_csrf` cookies from older versions are ignored and not deleted, because another Signet on the same host may still own them. A session cookie that fails verification is treated as no credential on the dashboard page, its assets, and the open sign-in routes (`/api/auth/whoami`, `/api/auth/methods`, `/api/auth/login`, and the other routes that work without a session), so a stale cookie never locks you out of signing in again; other API routes answer `401`. Bearer-authenticated clients do not need CSRF headers.
 
 CLI and desktop sessions use the device-code flow and rotating refresh tokens. Retrying a rotated-away refresh token returns the same current access/refresh pair until the client first uses that pair, up to 24 hours after rotation, including across daemon restarts. Using the new access token on an authenticated request or refreshing with the new refresh token ends the old token’s retry grace. Reusing the old token afterward revokes the session with `refresh_reuse`. Session, device, and key revocations and user deactivation are checked against server records on every request. Logout leaves connector keys intact; revoke the key or device to stop a connector.
 
-The `member` role has core memory and document permissions. Admin adds administration and audit, not classification authority. A compliance flag adds `classify` and `audit`. Connector permissions are bounded by their user and their enforced agent, harness, device, and project bindings. Actor headers cannot change the authenticated user.
+Organization roles and their permissions are in [Roles and scopes](#roles-and-scopes). Connector permissions are bounded by their user and their enforced agent, harness, device, and project bindings. Actor headers cannot change the authenticated user.
+
+A connector key is bound to one agent. A request that names a different agent in its body, query, session key, or `x-signet-agent-id` header is refused, not redirected; conflicting agent fields return `400 agent_conflict`. A credential limited to projects must write into one of them: a credential with one project uses it by default, a credential with several gets `403 project is required for this credential` when a request names none, and a project outside its list gets `403 project_not_permitted`.
 
 Authentication failures return `401 { error, reason }` with `WWW-Authenticate: Bearer`. Authorization failures return `403 { error, reason, required? }`. A write to a destination whose classifications you cannot read returns `403` with reason `classified_destination`, even if you can act as its agent. Signet refuses the write before capturing content or looking for duplicates. `whoami.effectiveAccess` remains a boolean: local mode, trusted loopback access, or a valid authenticated credential makes it `true`. The additive `whoami.accessMode` field distinguishes `open`, `authenticated`, and `none`.
 
 ## Your profile and personal agent
-
-Connector error history is held by the database owner in a per-key ring: at most 10 sanitized errors, each at most seven days old. It survives owner restarts and does not write `connector.error` compliance audit events. Authentication failures are audited at most once per key per minute.
 
 `GET /api/auth/profile` returns your user, identity-provider ownership, and editable fields. Signed-in user sessions can send `PATCH /api/auth/profile` with `displayName` only. Any `email` field returns 403 `email_change_requires_admin`; administrators change email through `PATCH /api/org/users/:id`; neither endpoint accepts another user's identity. OIDC-managed names and email addresses are read-only. `whoami.user.ssoManaged` identifies an OIDC-managed profile, and each `whoami.user.groups` membership includes `managedBy` (`idp` or `signet`).
 
@@ -59,7 +64,7 @@ SSO invitation acceptance returns an `ssoStartPath` containing only a single-use
 
 `GET /api/auth/connector-keys/:id/errors` returns the owner's latest 10 authenticated connector failures from the past seven days as `{ keyId, since, limit, errors: [{ at, status, reason }] }`. It requires the owner's signed-in session; another user, including an administrator, cannot inspect that key through this account endpoint. Audit-authorized administrators can use the separate audit API.
 
-The summary is backed by durable audit records and survives daemon restarts. It contains no request bodies, credential secrets, URLs, or prompt content. A guessed key prefix with an invalid secret cannot add failures to another user's history. Key expiry, revocation, binding conflicts, and authorization failures are recorded only after the key secret has been verified.
+The history keeps at most 10 errors per key, each at most seven days old, and survives daemon restarts. It contains no request bodies, credential secrets, URLs, or prompt content. Authentication failures are audited at most once per key per minute. A guessed key prefix with an invalid secret cannot add failures to another user's history. Key expiry, revocation, binding conflicts, and authorization failures are recorded only after the key secret has been verified.
 
 ## Agent preference
 
@@ -100,7 +105,7 @@ If every `X-Forwarded-For` hop is trusted, the client address is the proxy peer.
 
 Browser authentication writes accept the configured organization public URL or the request origin, including the origin supplied by a trusted proxy. Local and hybrid modes also accept the existing development dashboard origins, including `http://localhost:5173` and `http://127.0.0.1:5173`; team mode does not grant that development exception. Cookie-authenticated writes still require CSRF protection.
 
-Password login allows five attempts per minute for each username/client-address pair and at most 30 per username across clients. Open authentication endpoints also have per-client admission limits. Full limiter maps evict their oldest-expiring entries rather than rejecting every new client.
+Password login allows five attempts per minute for each username and client address. Each open authentication endpoint, such as login, device start, invitation acceptance, and password reset, also allows 20 requests per minute per client address. Device start is also limited to 100 requests a minute across all clients. Full limiter maps evict their oldest-expiring entries rather than rejecting every new client.
 
 ### Tailscale serve and network binding
 
@@ -117,7 +122,9 @@ In team mode an explicit `SIGNET_BIND` is used as given. The same rule applies w
 
 ## Before an organization is claimed
 
-The configuration keys, signed tokens, and API-key commands below apply before an organization is claimed, and to hybrid deployments. Claimed organizations use the setup, invitation, and device provisioning flows described above. Pre-upgrade API keys retain their explicit migration grace period.
+The configuration keys, signed tokens, and API-key commands below apply to `team` daemons that nobody has claimed ([Teams](/teams/)) and to `hybrid` deployments. Claimed organizations use the setup, invitation, and device sign-in flows in [Set up an organization](/organization/setup/) instead.
+
+When you claim, API keys from before the organization upgrade keep working for 14 days. Keys created on the unclaimed daemon by this version stop working at once with `401 empty_scope` ([#2398](https://github.com/Signet-AI/signetai/issues/2398)), and signed tokens stop working with `401 legacy_token`. See [Upgrade an existing team workspace](/organization/setup/#upgrade-an-existing-team-workspace).
 
 ## Auth config keys
 
@@ -197,9 +204,9 @@ OIDC SSO is available in claimed organizations. SAML remains reserved. OIDC clie
 
 ## Roles and scopes
 
-Each credential has one role. The role sets the most it may do:
+Each credential has one role. The role sets the most it may do. Organizations use `member` where unclaimed daemons use `agent`; the two have the same permissions.
 
-| Permission | `admin` | `operator` | `agent` | `readonly` |
+| Permission | `admin` | `operator` | `member` / `agent` | `readonly` |
 |---|---|---|---|---|
 | `recall` | yes | yes | yes | yes |
 | `remember` | yes | yes | yes | no |
@@ -211,6 +218,10 @@ Each credential has one role. The role sets the most it may do:
 | `diagnostics` | yes | yes | no | no |
 | `analytics` | yes | yes | no | no |
 | `admin` | yes | no | no | no |
+| `audit` | yes | no | no | no |
+| `classify` | no | no | no | no |
+
+In an organization, the **compliance** flag adds `classify` and `audit` to any role. Neither permission lets someone read classified material outside its audience. See [Roles](/organization/#roles).
 
 A credential can also carry a permission list. A request then needs the permission in both the role and the list. API keys created for a connector (`--connector` in the CLI) get the list `recall`, `remember`, `documents` unless the request sets another. Keys created in the dashboard have no list, so their role alone applies.
 
