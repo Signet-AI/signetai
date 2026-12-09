@@ -1,6 +1,5 @@
+import { compartmentForWrite, syncEmbeddingCompartment } from "@signet/core-binding";
 import {
-	compartmentForWrite,
-	syncEmbeddingCompartment,
 	resetCompartmentVectorShards,
 	repairVectorAdmissionStepInTx,
 	repairFtsAdmissionStepInTx,
