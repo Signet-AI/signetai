@@ -5,14 +5,42 @@ import { join, isAbsolute, resolve } from "node:path";
 const root = join(import.meta.dir, "..");
 const core = join(root, "platform/core");
 const target = process.env.SIGNET_CORE_TARGET;
-const result = spawnSync("cargo", ["build", "--release", "-p", "signet-core-napi", ...(target === undefined ? [] : ["--target", target])], { cwd: core, stdio: "inherit" });
+const result = spawnSync(
+	"cargo",
+	["build", "--release", "-p", "signet-core-napi", ...(target === undefined ? [] : ["--target", target])],
+	{ cwd: core, stdio: "inherit" },
+);
 if (result.status !== 0) process.exit(result.status ?? 1);
 const platform = process.env.SIGNET_NATIVE_PLATFORM ?? `${process.platform}-${process.arch}`;
-const suffix = platform.startsWith("linux-") ? `${platform}-${target?.includes("musl") ? "musl" : "gnu"}` : platform.startsWith("win32-") ? `${platform}-msvc` : platform;
-const library = platform.startsWith("win32-") ? "signet_core_napi.dll" : platform.startsWith("darwin-") ? "libsignet_core_napi.dylib" : "libsignet_core_napi.so";
+const suffix = platform.startsWith("linux-")
+	? `${platform}-${target?.includes("musl") ? "musl" : "gnu"}`
+	: platform.startsWith("win32-")
+		? `${platform}-msvc`
+		: platform;
+const library = platform.startsWith("win32-")
+	? "signet_core_napi.dll"
+	: platform.startsWith("darwin-")
+		? "libsignet_core_napi.dylib"
+		: "libsignet_core_napi.so";
 const configured = process.env.CARGO_TARGET_DIR;
-const directory = configured === undefined ? join(core, "target") : isAbsolute(configured) ? configured : resolve(core, configured);
+const directory =
+	configured === undefined ? join(core, "target") : isAbsolute(configured) ? configured : resolve(core, configured);
 const source = join(directory, ...(target === undefined ? [] : [target]), "release", library);
 const destination = join(core, "binding", `signet-core.${suffix}.node`);
 copyFileSync(source, destination);
+const binding = spawnSync(
+	process.execPath,
+	[
+		"build",
+		join(core, "binding/index.ts"),
+		"--target=node",
+		"--format=esm",
+		"--external",
+		"msgpackr",
+		"--outdir",
+		join(core, "binding/dist"),
+	],
+	{ cwd: root, stdio: "inherit" },
+);
+if (binding.status !== 0) process.exit(binding.status ?? 1);
 console.log(`Built Signet core addon: ${destination}`);

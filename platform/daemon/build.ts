@@ -1,4 +1,5 @@
-import { rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { type ShippedPackage, packagesFromMetafile, recordShippedPackages } from "../../scripts/shipped-packages";
 import { EXTERNAL_BUN, EXTERNAL_NODE } from "./build-externals";
 
@@ -116,4 +117,11 @@ if (isBun) {
 }
 
 if (!ok) process.exit(1);
+const bindingDirectory = join(import.meta.dir, "../core/binding");
+const coreAddons = readdirSync(bindingDirectory).filter(
+	(entry) => entry.startsWith("signet-core.") && entry.endsWith(".node"),
+);
+if (coreAddons.length === 0) throw new Error("Core binding is missing; run bun scripts/build-core-binding.ts");
+mkdirSync(join(import.meta.dir, "dist"), { recursive: true });
+for (const addon of coreAddons) copyFileSync(join(bindingDirectory, addon), join(import.meta.dir, "dist", addon));
 recordShippedPackages("daemon", shipped);

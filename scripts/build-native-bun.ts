@@ -188,6 +188,14 @@ const nativeAddonAssets = (() => {
 		);
 	}
 })();
+const coreSuffix = platformKey.startsWith("linux-")
+	? `${platformKey}-gnu`
+	: platformKey === "win32-x64"
+		? "win32-x64-msvc"
+		: platformKey;
+const coreAddon = join(root, "platform/core/binding", `signet-core.${coreSuffix}.node`);
+if (!existsSync(coreAddon)) throw new Error(`Required Signet core addon is missing: ${coreAddon}`);
+nativeAddonAssets.push({ name: "signet-core", contentBase64: readFileSync(coreAddon).toString("base64") });
 nativeAddonAssets.push(
 	...signetNativeAsset(
 		platformKey === "win32-x64"
@@ -235,7 +243,7 @@ for (const [name, entry] of workerEntries) {
 			nativeWorkerBootstrap(
 				join(root, entry),
 				join(root, "platform/daemon/src/runtime/update/native-runtime-assets.ts"),
-				nativeAddonAssets.filter((asset) => asset.name === "signet-native"),
+				nativeAddonAssets.filter((asset) => asset.name === "signet-native" || asset.name === "signet-core"),
 			),
 		);
 	}
@@ -436,6 +444,9 @@ import { dirname, join } from "node:path";
 process.env.SIGNET_COMPILED_NATIVE = "1";
 registerNativeAssets({ connectors: connectorAssets, dashboard: dashboardAssets, graphiq: graphiqAssets, skills: skillAssets, templates: templateAssets, workers: workerAssets, wasm: wasmAssets, nativeAddons: nativeAddonAssets });
 registerNativeTransformersBindings(transformersWebRuntime);
+const coreAddonPath = materializeEmbeddedNativeAddon("signet-core");
+if (coreAddonPath === null) throw new Error("Embedded Signet core addon is missing");
+process.env.SIGNET_CORE_NATIVE_MODULE_PATH = coreAddonPath;
 process.env.SIGNET_TIKTOKEN_WASM_PATH ??= tokenizerWasmAsset;
 process.env.SIGNET_VERSION = process.env.SIGNET_VERSION?.trim() || ${JSON.stringify(nativeVersion)};
 process.env.SIGNET_TEMPLATES_DIR ??= materializeEmbeddedAssetTree("templates") ?? "";
@@ -613,6 +624,18 @@ if (process.env.SIGNET_KEYRING_HELPER) {
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}
+} else if (process.env.SIGNET_CORE_STORAGE_SMOKE) {
+    const { open } = await import("../platform/core/binding/index");
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const scratch = mkdtempSync(join(tmpdir(), "signet-core-storage-"));
+    const handle = open(join(scratch, "signet.db"), { networkFilesystem: false });
+    try {
+        const db = handle.connection();
+        db.exec("CREATE TABLE smoke(value TEXT)");
+        db.prepare("INSERT INTO smoke VALUES(?)").run("durable");
+        process.stdout.write(JSON.stringify({ type: "core-storage", status: handle.call("status", {}), row: db.prepare("SELECT value FROM smoke").get() }) + "\\n");
+    } finally { handle.close(); rmSync(scratch, { recursive: true, force: true }); }
 } else if (process.env.SIGNET_RUNTIME_VERSION_SMOKE) {
 	process.stdout.write(JSON.stringify({ type: "runtime-version", bun: Bun.version }) + "\\n");
 } else if (process.env.SIGNET_NATIVE_WORKER_THREAD_SMOKE) {
