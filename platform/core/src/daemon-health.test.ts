@@ -17,7 +17,7 @@ const migrating = {
 	pid: 41,
 	agentsDir: "/isolated/workspace",
 	db: false,
-	dbOwner: { migration: { version: 191, name: "hook-finalization", completedOperations: 7 } },
+	dbOwner: { migration: { version: 176, name: "organization", completedOperations: 7 } },
 };
 
 describe("daemon health probe", () => {
@@ -54,7 +54,7 @@ describe("daemon health probe", () => {
 			kind: "migrating",
 			pid: 41,
 			agentsDir: "/isolated/workspace",
-			migration: { version: 191, name: "hook-finalization", completedOperations: 7 },
+			migration: { version: 176, name: "organization", completedOperations: 7 },
 		});
 	});
 
@@ -83,7 +83,7 @@ describe("daemon readiness wait", () => {
 		kind: "migrating",
 		pid: 41,
 		agentsDir: "/ws",
-		migration: { version: 191, name: "m", completedOperations },
+		migration: { version: 176, name: "m", completedOperations },
 		body: {},
 	});
 

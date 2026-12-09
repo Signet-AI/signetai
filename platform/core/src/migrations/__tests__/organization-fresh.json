@@ -1,0 +1,245 @@
+{
+	"agents": [
+		{
+			"id": "default",
+			"name": "default",
+			"read_policy": "shared",
+			"policy_group": null,
+			"created_at": "clock",
+			"updated_at": "clock",
+			"kind": "legacy",
+			"owner_user_id": null,
+			"owner_group_id": null,
+			"archived_at": null
+		}
+	],
+	"classification_access_version": [
+		{
+			"id": 1,
+			"version": 1
+		}
+	],
+	"dependency_history_compaction_state": [
+		{
+			"id": 1,
+			"cursor_rowid": 0,
+			"pruned_rows": 0,
+			"updated_at": "clock"
+		}
+	],
+	"fts_shard_repairs": [
+		{
+			"base": "entities_fts",
+			"phase": "ready",
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": 0,
+			"partition_cursor": 0,
+			"job_id": null,
+			"source_root": "entities"
+		},
+		{
+			"base": "memories_fts",
+			"phase": "ready",
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": 0,
+			"partition_cursor": 0,
+			"job_id": null,
+			"source_root": "memories"
+		},
+		{
+			"base": "memory_artifacts_fts",
+			"phase": "ready",
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": 0,
+			"partition_cursor": 0,
+			"job_id": null,
+			"source_root": "memory_artifacts"
+		},
+		{
+			"base": "memory_hints_fts",
+			"phase": "ready",
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": 0,
+			"partition_cursor": 0,
+			"job_id": null,
+			"source_root": "memory_hints"
+		},
+		{
+			"base": "session_transcripts_fts",
+			"phase": "ready",
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": 0,
+			"partition_cursor": 0,
+			"job_id": null,
+			"source_root": "session_transcripts"
+		}
+	],
+	"generic_entity_prune_scan_state": [
+		{
+			"id": 1,
+			"generation": 0
+		}
+	],
+	"groups": [
+		{
+			"id": "everyone",
+			"name": "Everyone",
+			"description": null,
+			"managed_by": "signet",
+			"idp_group": null,
+			"created_at": "clock",
+			"updated_at": "clock"
+		}
+	],
+	"legacy_child_scope_repairs": [
+		{
+			"table_name": "derived_memory_sources",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "dreaming_history_nodes",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "dreaming_tool_calls",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "embeddings_staging",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "embeddings",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "memory_entity_mentions",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "memory_hints",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "memory_history",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "relations",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		},
+		{
+			"table_name": "session_checkpoints",
+			"examined": 0,
+			"repaired": 0,
+			"unresolved": 0
+		}
+	],
+	"memories_diagnostics_state": [
+		{
+			"id": 1,
+			"total_active": 0,
+			"exact_duplicates": 0,
+			"exact_clusters": 0
+		}
+	],
+	"organization": [
+		{
+			"id": 1,
+			"name": null,
+			"claimed_at": null,
+			"claimed_by": null,
+			"setup_token_hash": null,
+			"agent_model": "personal",
+			"personal_agents_self_service": 1,
+			"password_login": 1,
+			"require_sso": 0,
+			"session_ttl_seconds": 604800,
+			"refresh_ttl_seconds": 2592000,
+			"access_ttl_seconds": 3600,
+			"connector_key_ttl_seconds": 2592000,
+			"legacy_key_deadline": null,
+			"oidc_json": null,
+			"audit_retention_days": 365,
+			"public_url": null,
+			"updated_at": null,
+			"organization_agent_id": "default",
+			"conversion_job_id": null
+		}
+	],
+	"source_import_capacity": [
+		{
+			"id": 1,
+			"reserved_bytes": 0
+		}
+	],
+	"telemetry_delivery_state": [
+		{
+			"id": 1,
+			"window_started_at": "clock",
+			"success_count": 0,
+			"failure_count": 0,
+			"consecutive_failures": 0,
+			"last_attempt_at": null,
+			"last_success_at": null,
+			"last_failure_code": null,
+			"dropped_event_count": 0
+		}
+	],
+	"vector_shard_repairs": [
+		{
+			"projection": "vec_embeddings_staging",
+			"store": "embeddings_staging",
+			"phase": "ready",
+			"active_slot": 0,
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": "",
+			"job_id": null,
+			"source_root": "embeddings_staging",
+			"projection_root": null
+		},
+		{
+			"projection": "vec_embeddings",
+			"store": "embeddings",
+			"phase": "ready",
+			"active_slot": 0,
+			"active_generation": 1,
+			"last_generation": 1,
+			"building_generation": null,
+			"cursor": "",
+			"job_id": null,
+			"source_root": "embeddings",
+			"projection_root": null
+		}
+	]
+}

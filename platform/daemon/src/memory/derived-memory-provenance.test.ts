@@ -212,12 +212,10 @@ test("reflection creation unions every evidence label and rolls back foreign evi
 
 test("community repair copies inherit cited evidence and retain citation edges", async () => {
 	const { classificationFixture } = await import("./classifications/test-support/classification-fixture.test");
-	const { up } = await import("../../../core/src/migrations/178-write-inheritance");
 	const { persistCommunities } = await import("../ontology/graph/community-detection");
 	const { UndirectedGraph } = await import("graphology");
 	const { compartmentFor } = await import("../../../core/src/compartment-shards");
 	const db = classificationFixture();
-	up(db);
 	db.exec("INSERT INTO classifications(id,name) VALUES('cls_cluster','Cluster')");
 	const compartment = compartmentFor(db, ["cls_cluster"]);
 	db.prepare("UPDATE memories SET compartment_id=? WHERE id='m'").run(compartment);

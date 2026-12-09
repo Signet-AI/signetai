@@ -1,4 +1,4 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
+import { backfillDreamingAliases } from "../../../../core/src/migrations/organization-backfill";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,7 +52,6 @@ describe("ontology proposals", () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-ontology-proposals-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		initDbAccessor(join(dir, "memory", "memories.db"));
-		getDbAccessor().withWriteTx((db) => upgradeDreamingPartitions(db));
 	});
 
 	afterEach(async () => {
@@ -265,7 +264,7 @@ describe("ontology proposals", () => {
 		getDbAccessor().withWriteTx((db) => {
 			db.exec("DELETE FROM evidence_citations WHERE derived_kind='alias'");
 			db.exec("UPDATE entity_aliases SET compartment_id=NULL,dreaming_pass_id=NULL");
-			upgradeDreamingPartitions(db);
+			backfillDreamingAliases(db);
 		});
 		expect(
 			getDbAccessor().withReadDb((db) =>

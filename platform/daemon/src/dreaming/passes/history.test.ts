@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { up as upgradeDreaming } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
 import type { DbOwnerJobHandle, DbOwnerRequest, DbOwnerSubmitOptions } from "../../db/owner/client";
 import { ownerQueryOne } from "../../db/maintenance/maintenance";
@@ -27,7 +26,6 @@ describe("dreaming history", () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-dreaming-history-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		initDbAccessor(join(dir, "memory", "memories.db"));
-		getDbAccessor().withWriteTx((db) => upgradeDreaming(db));
 	});
 
 	afterEach(async () => {

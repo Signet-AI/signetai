@@ -1,4 +1,3 @@
-import { up as migrateDreaming } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { backfillEvidenceCitations } from "@signet/core";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -15,7 +14,6 @@ describe("Dreaming authenticated speakers", () => {
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "signet-speakers-"));
 		initDbAccessor(join(dir, "data", "signet.db"));
-		getDbAccessor().withWriteTx(migrateDreaming);
 	});
 	afterEach(async () => {
 		await closeDbAccessor();

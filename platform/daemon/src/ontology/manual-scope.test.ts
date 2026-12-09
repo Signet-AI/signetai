@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { up as upgradeDreamingPartitions } from "../../../core/src/migrations/179-dreaming-evidence-leases";
 import { executeClassification } from "../memory/classifications/owner";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
 import { consolidateOntologyProposals } from "./proposals/consolidation";
@@ -32,7 +31,6 @@ describe("manual ontology compartment boundaries", () => {
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		initDbAccessor(join(dir, "memory", "memories.db"));
 		getDbAccessor().withWriteTx((db) => {
-			upgradeDreamingPartitions(db);
 			db.exec(`INSERT INTO compartments (id,key,created_at) VALUES (91,'cls_hr',datetime('now'));
 			INSERT INTO compartment_members (compartment_id,classification_id) VALUES (91,'cls_hr');
 			INSERT INTO memories (id,content,source_type,memory_kind,visibility,agent_id,compartment_id,created_at,updated_at)

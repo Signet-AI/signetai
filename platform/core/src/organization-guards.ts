@@ -1,7 +1,7 @@
-import { createMemoriesFts } from "../fts-schema";
-import { rebuildBaseCompartmentFts } from "../compartment-shards";
-import type { MigrationDb } from "./contract";
-
+export const EVERYONE_GROUP_ID = "everyone";
+export const SUPERSEDE_DETACHED_PREDECESSOR_SQL =
+	"CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.supersedes') END";
+import type { MigrationDb } from "./migrations/contract";
 export const COMPARTMENT_TABLES = [
 	"memories",
 	"embeddings",
@@ -260,120 +260,6 @@ export function installWriteGuards(db: MigrationDb): void {
 		}
 	}
 }
-export function up(db: MigrationDb): void {
-	const legacyCitations = db.prepare("SELECT sql FROM sqlite_master WHERE name='evidence_citations'").get();
-	const upgradeCitations = typeof legacyCitations?.sql === "string" && !legacyCitations.sql.includes("'contradiction'");
-	if (upgradeCitations) db.exec("ALTER TABLE evidence_citations RENAME TO evidence_citations_177_legacy");
-	if (
-		exists(db, "session_checkpoints") &&
-		!db.prepare("SELECT 1 FROM pragma_table_info('session_checkpoints') WHERE name='agent_id'").get()
-	) {
-		db.exec("ALTER TABLE session_checkpoints ADD COLUMN agent_id TEXT");
-		const owners = [
-			exists(db, "session_transcripts")
-				? "SELECT session_key,agent_id FROM session_transcripts WHERE agent_id IS NOT NULL"
-				: null,
-			exists(db, "session_claims")
-				? "SELECT session_key,agent_id FROM session_claims WHERE agent_id IS NOT NULL"
-				: null,
-		].filter((v) => v !== null);
-		if (owners.length)
-			db.exec(
-				`WITH owners AS (${owners.join(" UNION ")}) UPDATE session_checkpoints SET agent_id=(SELECT MIN(agent_id) FROM owners WHERE owners.session_key=session_checkpoints.session_key) WHERE (SELECT COUNT(DISTINCT agent_id) FROM owners WHERE owners.session_key=session_checkpoints.session_key)=1`,
-			);
-		db.exec("DROP INDEX IF EXISTS idx_session_checkpoints_compartment");
-	}
-	db.exec(`
- CREATE TABLE IF NOT EXISTS classifications(id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,color TEXT,description TEXT,created_by TEXT,created_at TEXT,updated_at TEXT,archived_at TEXT);
- CREATE TABLE IF NOT EXISTS classification_audience(classification_id TEXT NOT NULL REFERENCES classifications(id) ON DELETE CASCADE,principal_kind TEXT NOT NULL CHECK(principal_kind IN ('user','group')),principal_id TEXT NOT NULL,PRIMARY KEY(classification_id,principal_kind,principal_id));
- CREATE TABLE IF NOT EXISTS classification_appliers(classification_id TEXT NOT NULL REFERENCES classifications(id) ON DELETE CASCADE,principal_kind TEXT NOT NULL CHECK(principal_kind IN ('user','group')),principal_id TEXT NOT NULL,PRIMARY KEY(classification_id,principal_kind,principal_id));
- CREATE TABLE IF NOT EXISTS compartments(id INTEGER PRIMARY KEY AUTOINCREMENT,key TEXT UNIQUE NOT NULL,created_at TEXT);
- CREATE TABLE IF NOT EXISTS compartment_members(compartment_id INTEGER NOT NULL REFERENCES compartments(id),classification_id TEXT NOT NULL REFERENCES classifications(id),PRIMARY KEY(compartment_id,classification_id));
- CREATE TABLE IF NOT EXISTS classification_assignments(target_kind TEXT NOT NULL CHECK(target_kind IN ('memory','session','source','agent')),target_id TEXT NOT NULL,agent_id TEXT NOT NULL,classification_id TEXT NOT NULL REFERENCES classifications(id),applied_by TEXT,applied_at TEXT,PRIMARY KEY(target_kind,target_id,agent_id,classification_id));
- CREATE INDEX IF NOT EXISTS idx_classification_assignments_agent ON classification_assignments(agent_id,target_kind,target_id);
- CREATE TABLE IF NOT EXISTS evidence_citations(derived_kind TEXT NOT NULL CHECK(derived_kind IN ('attribute','memory','dependency','entity','aspect','assertion','head_entry','reflection','contradiction','head_revision','proposal','telemetry')),derived_id TEXT NOT NULL,agent_id TEXT NOT NULL,evidence_kind TEXT NOT NULL CHECK(evidence_kind IN ('memory','transcript','artifact','summary','attribute')),evidence_id TEXT NOT NULL,PRIMARY KEY(derived_kind,derived_id,evidence_kind,evidence_id));
- CREATE TABLE IF NOT EXISTS classification_access_version(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL);
- INSERT OR IGNORE INTO classification_access_version VALUES(1,0);
- `);
-	if (upgradeCitations)
-		db.exec(
-			"INSERT INTO evidence_citations SELECT * FROM evidence_citations_177_legacy;DROP TABLE evidence_citations_177_legacy;CREATE INDEX IF NOT EXISTS idx_evidence_citations_source ON evidence_citations(agent_id,evidence_kind,evidence_id)",
-		);
-	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='idx_evidence_citations_reverse'").get())
-		db.exec(
-			"CREATE INDEX IF NOT EXISTS idx_evidence_citations_source ON evidence_citations(agent_id,evidence_kind,evidence_id)",
-		);
-	for (const table of COMPARTMENT_TABLES) {
-		if (!exists(db, table)) continue;
-		const columns = db.prepare(`PRAGMA table_info(${table})`).all();
-		if (!columns.some((r) => r.name === "compartment_id"))
-			db.exec(`ALTER TABLE ${table} ADD COLUMN compartment_id INTEGER REFERENCES compartments(id)`);
-		if (table === "memory_head_revision_entries" && columns.some((row) => row.name === "revision_id")) continue;
-		db.exec(
-			`CREATE INDEX IF NOT EXISTS idx_${table}_compartment ON ${table}(${columns.some((r) => r.name === "agent_id") ? "agent_id," : ""}compartment_id)`,
-		);
-	}
-	for (const table of [
-		"classification_audience",
-		"classification_appliers",
-		"classifications",
-		"compartment_members",
-		"group_members",
-		"users",
-		"groups",
-	]) {
-		if (!exists(db, table)) continue;
-		for (const event of table === "users" ? ["INSERT", "DELETE"] : ["INSERT", "UPDATE", "DELETE"])
-			db.exec(
-				`CREATE TRIGGER IF NOT EXISTS ${table}_classification_access_${event.toLowerCase()} AFTER ${event} ON ${table} BEGIN UPDATE classification_access_version SET version=version+1 WHERE id=1; END`,
-			);
-	}
-	if (exists(db, "users"))
-		db.exec(
-			`DROP TRIGGER IF EXISTS users_classification_access_update;CREATE TRIGGER users_classification_access_update AFTER UPDATE OF role,status,compliance ON users WHEN old.role IS NOT new.role OR old.status IS NOT new.status OR old.compliance IS NOT new.compliance BEGIN UPDATE classification_access_version SET version=version+1 WHERE id=1; END`,
-		);
-	for (const store of ["embeddings", "embeddings_staging"])
-		if (
-			exists(db, store) &&
-			!db.prepare(`SELECT 1 FROM pragma_table_info('${store}') WHERE name='projection_compartment_id'`).get()
-		)
-			db.exec(
-				`ALTER TABLE ${store} ADD COLUMN projection_compartment_id INTEGER;UPDATE ${store} SET projection_compartment_id=compartment_id`,
-			);
-	if (exists(db, "org_jobs"))
-		db.exec(
-			"CREATE UNIQUE INDEX IF NOT EXISTS idx_classification_job_agent ON org_jobs(CASE WHEN json_valid(params_json) THEN json_extract(params_json,'$.target.agentId') END) WHERE status='running' AND kind IN ('classify','unclassify')",
-		);
-	if (
-		exists(db, "memory_head_revision_entries") &&
-		!db.prepare("SELECT 1 FROM pragma_table_info('memory_head_revision_entries') WHERE name='revision_id'").get()
-	)
-		db.exec(
-			"CREATE INDEX IF NOT EXISTS idx_head_revision_citation ON memory_head_revision_entries(agent_id,json_array(revision,entry_id))",
-		);
-	if (exists(db, "session_recall_events"))
-		db.exec(
-			"CREATE INDEX IF NOT EXISTS idx_session_recall_citation ON session_recall_events(agent_id,json_array(session_key,context_epoch,item_kind,item_id))",
-		);
-	for (const [table, kind, key] of [
-		["memories", "memory", "id"],
-		["session_transcripts", "session", "session_key"],
-	] as const)
-		if (exists(db, table))
-			db.exec(
-				`CREATE TRIGGER IF NOT EXISTS ${table}_classification_cascade AFTER DELETE ON ${table} BEGIN DELETE FROM classification_assignments WHERE target_kind='${kind}' AND target_id=old.${key} AND agent_id=old.agent_id;END`,
-			);
-	if (exists(db, "org_jobs"))
-		db.exec(
-			"CREATE INDEX IF NOT EXISTS idx_classification_visibility ON org_jobs(kind,status) WHERE kind='classify' AND status IN ('pending','running','failed')",
-		);
-	installEvidencePurgeLifecycle(db);
-	installWriteGuards(db);
-	backfillEvidenceCitations(db);
-	rebuildBaseCompartmentFts(db);
-	if (exists(db, "memories_fts")) createMemoriesFts(db);
-}
-
 export function configureEvidencePurgeConnection(db: MigrationDb): void {
 	db.exec("PRAGMA recursive_triggers=ON");
 }

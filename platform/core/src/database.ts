@@ -7,7 +7,7 @@ import { execFileSyncHidden } from "./child-process";
 import { compartmentForWrite, withFtsAdmissionWrites } from "./compartment-shards";
 import { isDaemonDerivedMemorySourceType } from "./memory-provenance";
 import { runMigrations } from "./migrations/index";
-import { configureEvidencePurgeConnection } from "./migrations/177-classifications";
+import { configureEvidencePurgeConnection } from "./organization-guards";
 import { resolveSqliteJournalConfig } from "./sqlite-journal";
 import type { Memory } from "./types";
 import type { MemoryHistory, MemoryJob } from "./types";

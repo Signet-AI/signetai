@@ -1,3 +1,4 @@
+import { organizationSchemaMatches } from "./organization-compatibility";
 import { attempt } from "../attempt";
 import { rebuildBaseCompartmentFts, rebuildCompartmentFtsShards } from "../compartment-shards";
 import { createMemoriesFts } from "../fts-schema";
@@ -176,36 +177,7 @@ import { up as dreamingPassPolicy } from "./172-dreaming-pass-policy";
 import { up as memoryArtifactNativePathIndex } from "./173-memory-artifact-native-path-index";
 import { up as sessionTranscriptDeletions } from "./174-session-transcript-deletions";
 import { up as memoryArtifactManifestPathRepair } from "./175-memory-artifact-manifest-path-repair";
-import { up as organizationIdentity, artifacts as organizationIdentityArtifacts } from "./176-organization-identity";
-import { up as classifications } from "./177-classifications";
-import { up as writeInheritance, artifacts as writeInheritanceArtifacts } from "./178-write-inheritance";
-import { up as dreamingEvidenceLeases } from "./179-dreaming-evidence-leases";
-import { up as keySessionBinding, artifacts as keySessionBindingArtifacts } from "./181-key-session-binding";
-import { up as hookTranscriptUploads, artifacts as hookTranscriptUploadArtifacts } from "./180-hook-transcript-uploads";
-import { up as importClassification, artifacts as importClassificationArtifacts } from "./182-import-classification";
-import { up as legacyChildScope, artifacts as legacyChildScopeArtifacts } from "./183-legacy-child-scope";
-import { up as credentialAuthority, artifacts as credentialAuthorityArtifacts } from "./184-credential-authority";
-import {
-	up as importContentRegistry,
-	artifacts as importContentRegistryArtifacts,
-} from "./185-import-content-registry";
-import {
-	up as vectorAdmissionShards,
-	artifacts as vectorAdmissionShardsArtifacts,
-} from "./186-vector-admission-shards";
-import { up as writeProvenance, artifacts as writeProvenanceArtifacts } from "./187-write-provenance";
-import { up as ftsAdmissionShards, artifacts as ftsAdmissionShardsArtifacts } from "./188-fts-admission-shards";
-import { up as ftsPartitionRepair, artifacts as ftsPartitionRepairArtifacts } from "./189-fts-partition-repair";
-import { up as ftsAdmissionWriters, artifacts as ftsAdmissionWritersArtifacts } from "./190-fts-admission-writers";
-import { up as hookFinalization, artifacts as hookFinalizationArtifacts } from "./191-hook-finalization";
-import {
-	up as supersedeAudienceRecords,
-	artifacts as supersedeAudienceRecordsArtifacts,
-} from "./192-supersede-audience-records";
-import { up as organizationAgent, artifacts as organizationAgentArtifacts } from "./193-organization-agent";
-import { up as everyoneTeam, artifacts as everyoneTeamArtifacts } from "./194-everyone-team";
-import { up as organizationEmail, artifacts as organizationEmailArtifacts } from "./195-organization-email";
-import { up as inviteMailToken, artifacts as inviteMailTokenArtifacts } from "./196-invite-mail-token";
+import { up as organization, artifacts as organizationArtifacts } from "./176-organization";
 import type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
 
 export type { Migration, MigrationArtifacts, MigrationDb } from "./contract";
@@ -1658,148 +1630,7 @@ export const MIGRATIONS: readonly Migration[] = [
 		name: "memory-artifact-manifest-path-repair",
 		up: memoryArtifactManifestPathRepair,
 	},
-	{ version: 176, name: "organization-identity", up: organizationIdentity, artifacts: organizationIdentityArtifacts },
-	{
-		version: 177,
-		name: "classifications",
-		up: classifications,
-		artifacts: {
-			tables: [
-				"classifications",
-				"classification_audience",
-				"classification_appliers",
-				"compartments",
-				"compartment_members",
-				"classification_assignments",
-				"evidence_citations",
-				"classification_access_version",
-			],
-			columns: [{ table: "memories", column: "compartment_id" }],
-		},
-	},
-	{ version: 178, name: "write-inheritance", up: writeInheritance, artifacts: writeInheritanceArtifacts },
-	{
-		version: 179,
-		name: "dreaming-evidence-leases",
-		foreignKeysOff: true,
-		up: dreamingEvidenceLeases,
-		artifacts: {
-			tables: ["dreaming_evidence_leases", "dreaming_classification_epoch", "dreaming_pass_classification_epochs"],
-			indexes: [
-				"idx_dreaming_evidence_lease_partition",
-				"idx_dreaming_evidence_consumption_partition",
-				"idx_dreaming_evidence_consumption_label",
-				"idx_dreaming_evidence_reviews_partition",
-				"idx_dreaming_evidence_reviews_label",
-				"idx_dreaming_evidence_exclusions_partition",
-				"idx_dreaming_evidence_exclusions_label",
-
-				"idx_entities_partition_name",
-				"idx_entity_aspects_partition_name",
-				"idx_memory_head_entries_partition",
-				"idx_dreaming_attention_partition",
-				"idx_head_revision_identity_citation",
-				"idx_dreaming_evidence_leases_pass",
-				"idx_dreaming_history_nodes_partition",
-				"idx_dreaming_history_nodes_pass",
-				"idx_dreaming_state_partition",
-				"idx_memory_artifacts_dreaming_partition_path",
-				"idx_memory_artifacts_dreaming_partition_sha",
-				"idx_memory_entity_mentions_compartment",
-				"idx_derived_memory_sources_compartment",
-				"idx_memory_history_compartment",
-				"idx_relations_compartment",
-				"idx_dreaming_citation_purge_lookup",
-				"idx_entity_aliases_compartment",
-				"idx_memory_head_revisions_partition",
-				"idx_memory_head_revision_entries_partition",
-				"idx_memory_head_publications_partition",
-			],
-			columns: [
-				{ table: "memory_entity_mentions", column: "agent_id" },
-				{ table: "memory_entity_mentions", column: "compartment_id" },
-				{ table: "memory_entity_mentions", column: "dreaming_pass_id" },
-				{ table: "derived_memory_sources", column: "agent_id" },
-				{ table: "derived_memory_sources", column: "compartment_id" },
-				{ table: "derived_memory_sources", column: "dreaming_pass_id" },
-				{ table: "memory_history", column: "agent_id" },
-				{ table: "memory_history", column: "compartment_id" },
-				{ table: "memory_history", column: "dreaming_pass_id" },
-				{ table: "relations", column: "agent_id" },
-				{ table: "relations", column: "compartment_id" },
-				{ table: "relations", column: "dreaming_pass_id" },
-				{ table: "entity_aliases", column: "compartment_id" },
-				{ table: "entity_aliases", column: "dreaming_pass_id" },
-				{ table: "ontology_proposals", column: "dreaming_pass_id" },
-				{ table: "dreaming_evidence_consumption", column: "compartment_id" },
-				{ table: "dreaming_evidence_reviews", column: "compartment_id" },
-				{ table: "dreaming_evidence_exclusions", column: "compartment_id" },
-
-				{ table: "entities", column: "dreaming_pass_id" },
-				{ table: "dreaming_attention", column: "dreaming_pass_id" },
-				{ table: "dreaming_state", column: "compartment_id" },
-				{ table: "memory_head_revisions", column: "is_current" },
-				{ table: "memory_head_entries", column: "pass_id" },
-				{ table: "memory_head_entries", column: "id" },
-				{ table: "memory_head_revision_entries", column: "pass_id" },
-				{ table: "memory_head_revision_entries", column: "revision_id" },
-				{ table: "memory_head_revisions", column: "compartment_id" },
-				{ table: "memory_head_publications", column: "compartment_id" },
-			],
-		},
-	},
-	{
-		version: 180,
-		name: "hook-transcript-uploads",
-		up: hookTranscriptUploads,
-		artifacts: hookTranscriptUploadArtifacts,
-	},
-	{
-		version: 181,
-		name: "key-session-binding",
-		up: keySessionBinding,
-		artifacts: keySessionBindingArtifacts,
-	},
-	{
-		version: 182,
-		name: "import-classification",
-		up: importClassification,
-		artifacts: importClassificationArtifacts,
-	},
-	{
-		version: 183,
-		name: "legacy-child-scope",
-		up: legacyChildScope,
-		artifacts: legacyChildScopeArtifacts,
-	},
-	{ version: 184, name: "credential-authority", up: credentialAuthority, artifacts: credentialAuthorityArtifacts },
-	{
-		version: 185,
-		name: "import-content-registry",
-		up: importContentRegistry,
-		artifacts: importContentRegistryArtifacts,
-	},
-	{
-		version: 186,
-		name: "vector-admission-shards",
-		up: vectorAdmissionShards,
-		artifacts: vectorAdmissionShardsArtifacts,
-	},
-	{ version: 187, name: "write-provenance", up: writeProvenance, artifacts: writeProvenanceArtifacts },
-	{ version: 188, name: "fts-admission-shards", up: ftsAdmissionShards, artifacts: ftsAdmissionShardsArtifacts },
-	{ version: 189, name: "fts-partition-repair", up: ftsPartitionRepair, artifacts: ftsPartitionRepairArtifacts },
-	{ version: 190, name: "fts-admission-writers", up: ftsAdmissionWriters, artifacts: ftsAdmissionWritersArtifacts },
-	{ version: 191, name: "hook-finalization", up: hookFinalization, artifacts: hookFinalizationArtifacts },
-	{
-		version: 192,
-		name: "supersede-audience-records",
-		up: supersedeAudienceRecords,
-		artifacts: supersedeAudienceRecordsArtifacts,
-	},
-	{ version: 193, name: "organization-agent", up: organizationAgent, artifacts: organizationAgentArtifacts },
-	{ version: 194, name: "everyone-team", up: everyoneTeam, artifacts: everyoneTeamArtifacts },
-	{ version: 195, name: "organization-email", up: organizationEmail, artifacts: organizationEmailArtifacts },
-	{ version: 196, name: "invite-mail-token", up: inviteMailToken, artifacts: inviteMailTokenArtifacts },
+	{ version: 176, name: "organization", up: organization, artifacts: organizationArtifacts, foreignKeysOff: true },
 ];
 function checksum(m: Migration): string {
 	let h = 0;
@@ -1884,6 +1715,15 @@ function missingArtifact(
 			return `column "${column.table}.${column.column}"`;
 		}
 	}
+	for (const view of artifacts.views ?? []) {
+		if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='view' AND name=?").get(view)) return `view "${view}"`;
+	}
+	for (const trigger of artifacts.triggers ?? []) {
+		if (typeof trigger !== "string" && !tables.has(trigger.whenTablePresent)) continue;
+		const name = typeof trigger === "string" ? trigger : trigger.name;
+		if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?").get(name))
+			return `trigger "${name}"`;
+	}
 	for (const index of artifacts.indexes ?? []) {
 		if (!indexes.has(index)) return `index "${index}"`;
 	}
@@ -1939,8 +1779,41 @@ function verifyArtifacts(db: MigrationDb, migration: Migration): void {
 			`Post-DDL verification failed: migration ${migration.version} (${migration.name}) declares ${missing} but it was not created`,
 		);
 }
+function reconcileOrganizationHistory(db: MigrationDb, write: boolean): boolean {
+	const rows = db
+		.prepare("SELECT version,checksum FROM schema_migrations WHERE version BETWEEN 176 AND 196 ORDER BY version")
+		.all();
+	const migration = MIGRATIONS.find((m) => m.version === 176);
+	if (!migration || rows.length === 0) return false;
+	if (
+		rows[0]?.version === 176 &&
+		rows[0]?.checksum === checksum(migration) &&
+		rows.every((row) => {
+			const current = MIGRATIONS.find((m) => m.version === row.version);
+			return current && row.checksum === checksum(current);
+		})
+	)
+		return false;
+	if (rows.length !== 21 || rows.some((row, i) => row.version !== 176 + i) || !organizationSchemaMatches(db))
+		throw new Error(
+			"Unreleased organization migration history is partial or its schema does not match migrations 176–196. Restore a database backup from migration 175, or recreate this disposable development/test database. Do not delete migration records or retry individual migrations.",
+		);
+	if (!write) return true;
+	db.exec("SAVEPOINT organization_history");
+	try {
+		db.prepare("UPDATE schema_migrations SET checksum=? WHERE version=176").run(checksum(migration));
+		db.exec("DELETE FROM schema_migrations WHERE version BETWEEN 177 AND 196");
+		db.exec("RELEASE organization_history");
+	} catch (error) {
+		db.exec("ROLLBACK TO organization_history; RELEASE organization_history");
+		throw error;
+	}
+	return true;
+}
+
 export function hasPendingMigrations(db: MigrationDb): boolean {
 	ensureMetaTables(db);
+	if (reconcileOrganizationHistory(db, false)) return true;
 	const applied = appliedVersions(db);
 	const isBogus =
 		applied.has(2) &&
@@ -1954,14 +1827,12 @@ export function hasPendingMigrations(db: MigrationDb): boolean {
 	return isBogus || hasNew || phantoms.size > 0;
 }
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
-const RESERVED_PARALLEL_MIGRATIONS = new Set([178, 179]);
 function assertMigrationsSequence(): void {
 	for (let i = 1; i < MIGRATIONS.length; i++) {
 		const prev = MIGRATIONS[i - 1];
 		const curr = MIGRATIONS[i];
 		if (prev === undefined || curr === undefined) continue;
-		let expected = prev.version + 1;
-		while (expected < curr.version && RESERVED_PARALLEL_MIGRATIONS.has(expected)) expected++;
+		const expected = prev.version + 1;
 		if (curr.version !== expected) {
 			throw new Error(
 				`MIGRATIONS invariant violated: version ${curr.version} (${curr.name}) ` +
@@ -1976,11 +1847,11 @@ export interface MigrationProgress {
 	readonly completedOperations: number;
 	readonly phase: "running" | "complete";
 }
-
 export function runMigrations(db: MigrationDb, onProgress?: (progress: MigrationProgress) => void): void {
 	assertMigrationsSequence();
 
 	ensureMetaTables(db);
+	reconcileOrganizationHistory(db, true);
 	repairBogusVersion(db);
 	const applied = repairPhantomMigrations(db);
 	const batch = createInitialMigrationBatch(db, applied.size === 0);
@@ -2070,7 +1941,7 @@ function applyMigration(
 	db.exec(`SAVEPOINT migration_${migration.version}`);
 	try {
 		migration.up(observed);
-		if (applied.has(177) && migration.version < 177) {
+		if (applied.has(176) && migration.version < 176) {
 			rebuildBaseCompartmentFts(db);
 			rebuildCompartmentFtsShards(db);
 			createMemoriesFts(db);

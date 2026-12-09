@@ -1,11 +1,12 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { MIGRATIONS } from "./index";
-import { up, COMPARTMENT_TABLES, installWriteGuards, installEvidencePurgeLifecycle } from "./177-classifications";
+import { up } from "./176-organization";
+import { COMPARTMENT_TABLES, installWriteGuards, installEvidencePurgeLifecycle } from "../organization-guards";
 
 test("checkpoint migration resolves unique transcript owners and preserves ambiguous ownership", () => {
 	const db = new Database(":memory:");
-	for (const migration of MIGRATIONS) if (migration.version < 177) migration.up(db);
+	for (const migration of MIGRATIONS) if (migration.version < 176) migration.up(db);
 	db.exec(
 		"INSERT INTO agents(id,name,created_at,updated_at) VALUES('other','Other','now','now');INSERT INTO session_transcripts(session_key,content,agent_id,created_at) VALUES('one','x','default','now'),('shared','x','default','now'),('shared','y','other','now');INSERT INTO session_checkpoints(id,session_key,harness,trigger,digest,prompt_count,created_at) VALUES('a','one','test','test','x',1,'now'),('b','shared','test','test','y',1,'now')",
 	);
@@ -20,6 +21,7 @@ test("checkpoint migration resolves unique transcript owners and preserves ambig
 });
 test("normalized copy citations admit all four copy kinds and attribute evidence", () => {
 	const db = new Database(":memory:");
+	for (const migration of MIGRATIONS) if (migration.version < 176) migration.up(db);
 	up(db);
 	for (const kind of ["contradiction", "head_revision", "proposal", "telemetry"]) {
 		expect(() =>
@@ -32,7 +34,7 @@ test("normalized copy citations admit all four copy kinds and attribute evidence
 
 test("classification schema is repeatable and preserves guarded historical citations", () => {
 	const db = new Database(":memory:");
-	for (const migration of MIGRATIONS) if (migration.version < 177) migration.up(db);
+	for (const migration of MIGRATIONS) if (migration.version < 176) migration.up(db);
 	db.exec(
 		`INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,created_at,updated_at,proposal_evidence) VALUES ('e','E','e','concept','default','now','now','[{"source_ref":"transcript:session:1"},{"memory_id":"m"},7,"bad",null,{"source_kind":"artifact","source_id":"notes/x.md"}]')`,
 	);

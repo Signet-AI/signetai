@@ -20,7 +20,7 @@ describe("identity-owned structural people", () => {
 	it("B1 migrates a legacy squatted display name without changing the ordinary entity", () => {
 		const db = new Database(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((m) => m.version < 179)) migration.up(db);
+			for (const migration of MIGRATIONS.filter((m) => m.version <= 176)) migration.up(db);
 			seed(db);
 			db.exec("INSERT INTO group_members(group_id,user_id,role) VALUES('eng','alice','member')");
 			db.exec(
@@ -31,7 +31,7 @@ describe("identity-owned structural people", () => {
 					"SELECT id,name,canonical_name,entity_type,agent_id,compartment_id,created_at,updated_at FROM entities WHERE id='squatter'",
 				)
 				.get();
-			const migration = MIGRATIONS.find((m) => m.version === 179);
+			const migration = MIGRATIONS.find((m) => m.version === 176);
 			if (!migration) throw new Error("Missing migration");
 			migration.up(db);
 			migration.up(db);
@@ -109,11 +109,11 @@ describe("identity-owned structural people", () => {
 			db.exec(
 				"CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,applied_at TEXT NOT NULL,checksum TEXT NOT NULL)",
 			);
-			for (const migration of MIGRATIONS.filter((m) => m.version < 179)) {
+			for (const migration of MIGRATIONS.filter((m) => m.version <= 175)) {
 				migration.up(db);
 				db.query("INSERT INTO schema_migrations VALUES(?,'now','fixture')").run(migration.version);
 			}
-			seed(db);
+			db.exec("INSERT INTO agents(id,name,created_at,updated_at) VALUES('team','Team','then','then')");
 			db.exec(
 				"INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,created_at,updated_at) VALUES('parent','Project Falcon','project falcon','project','team','now','now'); INSERT INTO entity_aspects(id,entity_id,agent_id,name,canonical_name) VALUES('aspect','parent','team','Preferences','preferences'); INSERT INTO entity_attributes(id,aspect_id,agent_id,kind,content,normalized_content) VALUES('attribute','aspect','team','fact','tea','tea'); PRAGMA foreign_keys=ON",
 			);
@@ -200,17 +200,19 @@ describe("identity-owned structural people", () => {
 	it("backfills existing grants and removes pass-derived identity provenance without relabeling children", () => {
 		const db = new Database(":memory:");
 		try {
-			for (const migration of MIGRATIONS.filter((m) => m.version < 179)) migration.up(db);
+			for (const migration of MIGRATIONS.filter((m) => m.version <= 176)) migration.up(db);
 			seed(db);
 			db.exec("INSERT INTO group_members(group_id,user_id,role) VALUES('eng','alice','member'),('eng','bob','member')");
-			db.exec("INSERT INTO compartments(id,key) VALUES(7,'secret')");
+			db.exec(
+				"INSERT INTO compartments(id,key) VALUES(7,'secret'); DELETE FROM entities WHERE person_user_id IS NOT NULL",
+			);
 			db.exec(
 				"INSERT INTO entities(id,agent_id,name,canonical_name,entity_type,person_user_id,compartment_id,proposal_evidence,created_at,updated_at) VALUES('existing','team','Secret inferred name','secret inferred name','person','alice',7,'[\"transcript:private\"]','now','now')",
 			);
 			db.exec(
 				"INSERT INTO entity_aspects(id,agent_id,entity_id,name,canonical_name,compartment_id,created_at,updated_at) VALUES('child','team','existing','Private','private',7,'now','now')",
 			);
-			const migration = MIGRATIONS.find((m) => m.version === 179);
+			const migration = MIGRATIONS.find((m) => m.version === 176);
 			if (!migration) throw new Error("Missing migration");
 			migration.up(db);
 			migration.up(db);

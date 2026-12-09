@@ -1,18 +1,16 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { SUPERSEDE_DETACHED_PREDECESSOR_SQL, up } from "./192-supersede-audience-records";
+import { SUPERSEDE_DETACHED_PREDECESSOR_SQL } from "../organization-guards";
+import { runMigrations as up } from "./index";
 
 test("supersede audience records are found by predecessor and window without scanning history", () => {
 	const db = new Database(":memory:");
 	try {
 		up(db);
-		db.exec(
-			"CREATE TABLE memory_history(id TEXT PRIMARY KEY,memory_id TEXT NOT NULL,event TEXT NOT NULL,metadata TEXT,created_at TEXT NOT NULL)",
-		);
 		up(db);
 		up(db);
 		db.exec(
-			"INSERT INTO memory_history VALUES('a','h','supersede_detached','{\"supersedes\":\"p\"}','2026-01-01'),('b','h','updated','not json','2026-01-02')",
+			"INSERT INTO memory_history(id,memory_id,event,metadata,created_at,changed_by) VALUES('a','h','supersede_detached','{\"supersedes\":\"p\"}','2026-01-01','test'),('b','h','updated','not json','2026-01-02','test')",
 		);
 		const plan = (sql: string) =>
 			db

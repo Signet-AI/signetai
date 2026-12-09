@@ -93,5 +93,190 @@
 		"path": "platform/daemon/src/pipeline/dreaming-graph-owner.ts",
 		"reason": "Keep Dreaming graph SQL in its existing capability owner, not a separate ownership exception.",
 		"retiredIn": "2026-11-25"
+	},
+	{
+		"path": "platform/core/src/migrations/176-organization-identity.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/176-organization-identity.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/177-classifications.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/177-classifications.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/178-write-inheritance.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/179-dreaming-evidence-leases.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/179-dreaming-evidence-leases.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/180-hook-transcript-uploads.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/180-hook-transcript-uploads.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/181-key-session-binding.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/182-import-classification.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/183-legacy-child-scope.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/183-legacy-child-scope.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/184-credential-authority.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/184-credential-authority.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/185-import-content-registry.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/185-import-content-registry.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/186-vector-admission-shards.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/186-vector-admission-shards.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/187-write-provenance.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/187-write-provenance.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/188-fts-admission-shards.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/188-fts-admission-shards.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/189-fts-partition-repair.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/189-fts-partition-repair.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/190-fts-admission-writers.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/190-fts-admission-writers.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/191-hook-finalization.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/191-hook-finalization.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/192-supersede-audience-records.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/192-supersede-audience-records.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/193-organization-agent.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/193-organization-agent.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/194-everyone-team.test.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/194-everyone-team.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/195-organization-email.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrations/196-invite-mail-token.ts",
+		"reason": "Consolidate unreleased organization storage into migration 176; preserve supported upgrades and behavior in its canonical schema and tests.",
+		"retiredIn": "2026-12-09"
 	}
 ]

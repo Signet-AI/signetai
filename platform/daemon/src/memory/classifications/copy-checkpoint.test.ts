@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { classificationFixture, currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { executeClassification } from "./owner";
 import { readScopeSql } from "../../recall/scope/read-scope";
-import { up } from "../../../../core/src/migrations/177-classifications";
 const actor = {
 	userId: "carol",
 	groupIds: [],
@@ -65,7 +64,6 @@ test("ambiguous checkpoints retain the union of owners and require all reach", (
 	db.exec(
 		`INSERT INTO agents(id,name,created_at,updated_at) VALUES('other','Other','now','now');INSERT INTO classifications(id,name) VALUES('cls_hr','HR'),('cls_legal','Legal');INSERT INTO session_transcripts(session_key,content,agent_id,created_at) VALUES('shared','one','default','now'),('shared','two','other','now');DROP TRIGGER IF EXISTS session_checkpoints_compartment_insert;INSERT INTO session_checkpoints(id,session_key,harness,trigger,digest,prompt_count,created_at) VALUES('checkpoint','shared','test','test','mixed',1,'now')`,
 	);
-	up(db);
 	currentClassificationFixture(db);
 	apply(db, "cls_hr", { kind: "session", id: "shared", agentId: "default" });
 	apply(db, "cls_legal", { kind: "session", id: "shared", agentId: "other" });

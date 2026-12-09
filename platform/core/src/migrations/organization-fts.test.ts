@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { up } from "./188-fts-admission-shards";
+import { ftsFixture as up } from "./__tests__/fts-fixture";
 
 for (const shape of ["legacy", "partial"] as const) {
 	test(`FTS admission migration preserves ${shape} evidence and authoritative indexes`, () => {

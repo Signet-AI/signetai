@@ -1,7 +1,7 @@
+import { organizationSchema } from "./migrations/organization-schema";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { findSqliteVecExtension } from "./database";
-import { up as writeMigration } from "./migrations/178-write-inheritance";
 import { classificationsForWrite } from "./compartment-shards";
 import {
 	compartmentFor,
@@ -19,10 +19,12 @@ test("write classification lookups search equality indexes for assignments and p
 	db.exec(
 		"CREATE TABLE classification_assignments(target_kind TEXT,target_id TEXT,agent_id TEXT,classification_id TEXT,PRIMARY KEY(target_kind,target_id,agent_id,classification_id)); CREATE TABLE org_jobs(id TEXT PRIMARY KEY,kind TEXT,status TEXT,params_json TEXT)",
 	);
-	writeMigration(db);
 	db.exec(
 		"INSERT INTO classification_assignments VALUES('agent','default','default','cls_agent'),('session','session:thread','default','cls_session'),('source','vault','default','cls_source'); INSERT INTO org_jobs VALUES('pending','classify','running','{\"id\":\"cls_job\",\"target\":{\"kind\":\"session\",\"id\":\"thread\",\"agentId\":\"default\"}}')",
 	);
+	for (const object of organizationSchema)
+		if (["idx_pending_classification_write_scope", "idx_classification_assignments_write_scope"].includes(object.name))
+			db.exec(object.sql);
 	const statements: string[] = [];
 	const traced = new Proxy(db, {
 		get(target, key, receiver) {

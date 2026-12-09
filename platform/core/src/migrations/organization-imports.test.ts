@@ -1,12 +1,12 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { MIGRATIONS, runMigrations } from "./index";
-import { up } from "./185-import-content-registry";
+import { backfillImportRegistry as up } from "./organization-backfill";
 
-test("185 retains existing imported source identity and backfills its current labels", () => {
+test("176 retains existing imported source identity and backfills its current labels", () => {
 	const db = new Database(":memory:");
 	try {
-		for (const migration of MIGRATIONS.filter((migration) => migration.version < 185)) migration.up(db);
+		for (const migration of MIGRATIONS.filter((migration) => migration.version <= 176)) migration.up(db);
 		db.exec(`INSERT INTO classifications(id,name,created_at) VALUES('cls_hr','HR','now');
 		INSERT INTO compartments(id,key,created_at) VALUES(1,'cls_hr','now');
 		INSERT INTO compartment_members(compartment_id,classification_id) VALUES(1,'cls_hr');
@@ -31,12 +31,12 @@ test("185 retains existing imported source identity and backfills its current la
 	}
 });
 
-test("185 is present in fresh and repeated initialization", () => {
+test("176 is present in fresh and repeated initialization", () => {
 	const db = new Database(":memory:");
 	try {
 		runMigrations(db);
 		runMigrations(db);
-		expect(db.query("SELECT version FROM schema_migrations WHERE version=185").get()).toEqual({ version: 185 });
+		expect(db.query("SELECT version FROM schema_migrations WHERE version=176").get()).toEqual({ version: 176 });
 		expect(db.query("SELECT * FROM import_content_registry").all()).toEqual([]);
 	} finally {
 		db.close();

@@ -17,9 +17,9 @@ import {
 	installCompartmentFts,
 	cancelFtsAdmissionFenceInTx,
 } from "./compartment-shards";
-import { up } from "./migrations/188-fts-admission-shards";
-import { up as partitionRepair } from "./migrations/189-fts-partition-repair";
-import { up as admissionWriters } from "./migrations/190-fts-admission-writers";
+import { ftsFixture as up } from "./migrations/__tests__/fts-fixture";
+import { ftsPartitionFixture as partitionRepair } from "./migrations/__tests__/fts-fixture";
+import { ftsWritersFixture as admissionWriters } from "./migrations/__tests__/fts-fixture";
 import type { FtsBase } from "./compartment-shards";
 import type { ReadScope } from "./read-scope";
 import { keywordSearch } from "./search";

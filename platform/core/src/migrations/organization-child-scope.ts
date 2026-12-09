@@ -73,7 +73,7 @@ function columns(db: MigrationDb, table: string): Set<string> {
 	);
 }
 
-export function up(db: MigrationDb): void {
+export function repairLegacyChildScope(db: MigrationDb): void {
 	db.exec(`CREATE TABLE IF NOT EXISTS legacy_child_scope_repairs (
 		table_name TEXT PRIMARY KEY, examined INTEGER NOT NULL, repaired INTEGER NOT NULL, unresolved INTEGER NOT NULL
 	)`);

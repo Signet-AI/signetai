@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { DreamingConfig } from "@signet/core";
-import { MIGRATIONS, runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/src/migrations";
 import { configureLlmConcurrency, getLlmConcurrencyLimit } from "../../inference/router/provider";
 import { closeDbAccessor, getDbAccessor, initDbAccessor, type DbAccessor, type WriteDb } from "../../db/owner/accessor";
 import {
@@ -289,7 +289,6 @@ async function createRealOwnerTriggerFixture(
 		const accessor = getDbAccessor();
 		const now = new Date().toISOString();
 		await accessor.withWriteTxAsync((db) => {
-			for (const migration of MIGRATIONS.filter((migration) => migration.version > 177)) migration.up(db);
 			db.prepare(
 				`INSERT INTO memories (id, content, type, agent_id, created_at, updated_at, updated_by)
 				 VALUES ('owner-recall-fixture', 'isolated recall control row', 'fact', 'default', ?, ?, 'fixture')`,

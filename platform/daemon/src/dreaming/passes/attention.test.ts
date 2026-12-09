@@ -1,4 +1,3 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,7 +81,6 @@ describe("Dreaming attention partition writes", () => {
 			try {
 				initDbAccessor(join(dir, "memory.db"));
 				getDbAccessor().withWriteTx((db) => {
-					upgradeDreamingPartitions(db);
 					db.exec(
 						"INSERT INTO entities(id,agent_id,name,entity_type,created_at,updated_at) VALUES('person','default','Alice','person','now','now')",
 					);

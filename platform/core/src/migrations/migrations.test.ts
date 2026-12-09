@@ -24,35 +24,36 @@ import { up as sourceTranscriptImport } from "./146-source-transcript-import";
 import { up as sourceImportReplayFileSlots } from "./147-source-import-replay-file-slots";
 import { up as memoryHeadFreshness } from "./150-memory-head-freshness";
 import { up as transcriptCaptureSourceIdentity } from "./154-transcript-capture-source-identity";
-import { up as importClassification } from "./182-import-classification";
-import { up as keySessionBinding } from "./181-key-session-binding";
 import { LATEST_SCHEMA_VERSION, MIGRATIONS, hasPendingMigrations, runMigrations } from "./index";
 
 function createFreshDb(): Database {
 	return new Database(":memory:");
 }
 test("import labels preserve legacy jobs and enforce bounded admission storage", () => {
-	const db = new Database(":memory:");
+	const db = createFreshDb();
 	try {
+		for (const migration of MIGRATIONS.filter((m) => m.version <= 175)) migration.up(db);
 		db.exec(
-			"CREATE TABLE source_import_jobs(id TEXT PRIMARY KEY); INSERT INTO source_import_jobs(id) VALUES ('legacy')",
+			"INSERT INTO source_import_jobs(id,kind,agent_id,schema_id,adapter_version,state) VALUES('legacy','import','default','test',1,'completed')",
 		);
-		importClassification(db);
-		importClassification(db);
-		expect(db.prepare("SELECT labels_json FROM source_import_jobs WHERE id='legacy'").get()).toEqual({
+		const organization = MIGRATIONS.find((m) => m.version === 176);
+		if (!organization) throw new Error("Organization migration missing");
+		organization.up(db);
+		organization.up(db);
+		expect(db.query("SELECT labels_json FROM source_import_jobs WHERE id='legacy'").get()).toEqual({
 			labels_json: null,
 		});
-		expect(() => db.exec("INSERT INTO source_import_jobs(id,labels_json) VALUES ('invalid','{}')")).toThrow();
-		db.exec("INSERT INTO source_import_jobs(id,labels_json) VALUES ('new','[\"hr\"]')");
-		expect(db.prepare("SELECT labels_json FROM source_import_jobs WHERE id='new'").get()).toEqual({
+		expect(() => db.exec("UPDATE source_import_jobs SET labels_json='{}' WHERE id='legacy'")).toThrow();
+		db.exec("UPDATE source_import_jobs SET labels_json='[\"hr\"]' WHERE id='legacy'");
+		expect(db.query("SELECT labels_json FROM source_import_jobs WHERE id='legacy'").get()).toEqual({
 			labels_json: '["hr"]',
 		});
 		db.exec(
-			"INSERT INTO document_import_jobs(id,agent_id,source_id,author_credential,labels_json,created_at) VALUES ('one','a','s','local','[]','2026-01-01')",
+			"INSERT INTO document_import_jobs(id,agent_id,source_id,author_credential,labels_json,created_at) VALUES('one','a','s','local','[]','then')",
 		);
 		expect(() =>
 			db.exec(
-				"INSERT INTO document_import_jobs(id,agent_id,source_id,author_credential,labels_json,created_at) VALUES ('two','a','s','local','[]','2026-01-01')",
+				"INSERT INTO document_import_jobs(id,agent_id,source_id,author_credential,labels_json,created_at) VALUES('two','a','s','local','[]','then')",
 			),
 		).toThrow();
 	} finally {
@@ -60,25 +61,25 @@ test("import labels preserve legacy jobs and enforce bounded admission storage",
 	}
 });
 
-test("key session binding upgrades legacy rows idempotently and cascades parent deletion", () => {
+test("key session binding preserves legacy rows and cascades parent deletion", () => {
 	const db = createFreshDb();
 	try {
+		runMigrations(db);
 		db.exec(
-			"PRAGMA foreign_keys=ON; CREATE TABLE api_keys(id TEXT PRIMARY KEY); CREATE TABLE auth_sessions(id TEXT PRIMARY KEY); INSERT INTO auth_sessions(id) VALUES ('old'); INSERT INTO api_keys(id) VALUES ('parent')",
+			"PRAGMA foreign_keys=ON; INSERT INTO api_keys(id,prefix,name,key_hash,role,scope_json,permissions_json,created_at) VALUES('parent','prefix','Parent','hash','admin','{}','[]','then'); INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('old','u','browser','old','later')",
 		);
-		keySessionBinding(db);
-		keySessionBinding(db);
-		expect(db.query("SELECT * FROM auth_sessions WHERE id='old'").get()).toEqual({
-			id: "old",
-			source_key_id: null,
-			source_key_ceiling_json: null,
-		});
-		expect(() => db.exec("INSERT INTO auth_sessions(id,source_key_id) VALUES ('unbounded','parent')")).toThrow();
+		expect(() =>
+			db.exec(
+				"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at,source_key_id) VALUES('unbounded','u','browser','token','later','parent')",
+			),
+		).toThrow();
 		db.exec(
-			"INSERT INTO auth_sessions(id,source_key_id,source_key_ceiling_json) VALUES ('bounded','parent','{}'); DELETE FROM api_keys WHERE id='parent'",
+			"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at,source_key_id,source_key_ceiling_json) VALUES('bounded','u','browser','token','later','parent','{}'); DELETE FROM api_keys WHERE id='parent'",
 		);
-		expect(db.query("SELECT COUNT(*) AS n FROM auth_sessions WHERE id='bounded'").get()).toEqual({ n: 0 });
-		expect(db.query("SELECT COUNT(*) AS n FROM auth_sessions WHERE id='old'").get()).toEqual({ n: 1 });
+		expect(db.query("SELECT COUNT(*) n FROM auth_sessions WHERE id='bounded'").get()).toEqual({ n: 0 });
+		expect(
+			db.query("SELECT token_hash,source_key_id,source_key_ceiling_json FROM auth_sessions WHERE id='old'").get(),
+		).toEqual({ token_hash: "old", source_key_id: null, source_key_ceiling_json: null });
 	} finally {
 		db.close();
 	}
@@ -1770,7 +1771,7 @@ describe("migration framework", () => {
 		expect(colNames).toContain("pinned_at");
 	});
 
-	test("migration 178 permits content hashes across labels and scopes", () => {
+	test("migration 176 permits content hashes across labels and scopes", () => {
 		db = createFreshDb();
 		runMigrations(db);
 
@@ -1816,7 +1817,7 @@ describe("migration framework", () => {
 		).run("f", "deleted", "hash1", "fact", "default", null, now, now, "test");
 	});
 
-	test("migration 178 permits idempotency keys across labels and scopes", () => {
+	test("migration 176 permits idempotency keys across labels and scopes", () => {
 		db = createFreshDb();
 		runMigrations(db);
 
@@ -2277,7 +2278,7 @@ describe("migration framework", () => {
 		expect(migrations.length).toBe(MIGRATIONS.length);
 	});
 
-	test("phantom migration detection honors optional artifacts when their table is absent", () => {
+	test("organization repair does not replay an optional historical artifact", () => {
 		db = createFreshDb();
 		runMigrations(db);
 
@@ -2287,7 +2288,7 @@ describe("migration framework", () => {
 		expect(auditBefore?.count).toBe(1);
 
 		db.run("DROP TABLE embeddings");
-		expect(hasPendingMigrations(db)).toBe(false);
+		expect(hasPendingMigrations(db)).toBe(true);
 
 		runMigrations(db);
 
@@ -2602,7 +2603,7 @@ describe("migration framework", () => {
 				.get(),
 		).toEqual({ n: 1 });
 	});
-	test("migration 063/177 updates FTS on content edits and compartment moves only", () => {
+	test("migration 063/176 updates FTS on content edits and compartment moves only", () => {
 		db = createFreshDb();
 		runMigrations(db);
 

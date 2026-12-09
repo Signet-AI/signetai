@@ -1,7 +1,7 @@
 # Classified search must use separate corpora
 
 Owner: `platform/core/src/compartment-shards.ts`; schema installation:
-`platform/core/src/migrations/177-classifications.ts`; atomic transitions:
+`platform/core/src/migrations/176-organization.ts`; atomic transitions:
 `platform/daemon/src/memory/classifications/owner.ts`; vector rebuilds:
 `platform/daemon/src/embeddings/vectors/projection-owner.ts`.
 
@@ -45,7 +45,7 @@ restriction remains until the classification is retried or removed, rather than
 re-exposing unmoved evidence. A failed job no longer holds the agent's queue.
 
 Keyword admission partitions are journaled by schema triggers, not by the
-connection wrapper (`installFtsAdmissionTriggers`, installed by migration 190
+connection wrapper (`installFtsAdmissionTriggers`, installed by migration 176
 and re-checked when a writer opens). Offline CLI writers open the database
 directly, so a wrapper-only journal would let their rows go silently unindexed.
 The triggers record each changed row in `fts_shard_dirty` and its admission

@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
-import { EVERYONE_GROUP_ID } from "./194-everyone-team";
+import { EVERYONE_GROUP_ID } from "../organization-guards";
 import { MIGRATIONS, runMigrations } from "./index";
 
-const PRE_195_TRIGGERS = [
+const EVERYONE_TRIGGERS = [
 	"users_everyone_insert",
 	"users_everyone_status",
 	"users_everyone_delete",
@@ -20,11 +20,11 @@ function members(db: Database): unknown[] {
 		.all(EVERYONE_GROUP_ID);
 }
 
-function rewindTo194(db: Database): void {
-	for (const trigger of PRE_195_TRIGGERS) db.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
+function rewindTo176(db: Database): void {
+	for (const trigger of EVERYONE_TRIGGERS) db.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
 	db.exec(`DELETE FROM group_members WHERE group_id='${EVERYONE_GROUP_ID}'`);
 	db.exec(`DELETE FROM groups WHERE id='${EVERYONE_GROUP_ID}'`);
-	db.exec("DELETE FROM schema_migrations WHERE version=194");
+	db.exec("DELETE FROM schema_migrations WHERE version=176");
 }
 
 function seedClaimedOrganization(db: Database): void {
@@ -54,7 +54,7 @@ function golden(db: Database) {
 	};
 }
 
-describe("migration 194 everyone team", () => {
+describe("migration 176 everyone team", () => {
 	it("creates the built-in team on a fresh database and keeps it in step with active people", () => {
 		const db = new Database(":memory:");
 		try {
@@ -108,12 +108,12 @@ describe("migration 194 everyone team", () => {
 		const db = new Database(":memory:");
 		try {
 			runMigrations(db);
-			rewindTo194(db);
+			rewindTo176(db);
 			seedClaimedOrganization(db);
 			const before = golden(db);
 			runMigrations(db);
-			const migration = MIGRATIONS.find((m) => m.version === 194);
-			if (!migration) throw new Error("missing migration 194");
+			const migration = MIGRATIONS.find((m) => m.version === 176);
+			if (!migration) throw new Error("missing migration 176");
 			migration.up(db);
 			const after = golden(db);
 			expect(after.organization).toEqual(before.organization);
@@ -138,7 +138,7 @@ describe("migration 194 everyone team", () => {
 		const db = new Database(":memory:");
 		try {
 			runMigrations(db);
-			rewindTo194(db);
+			rewindTo176(db);
 			db.exec(`INSERT INTO users(id,username,display_name,role,status) VALUES('ann','ann','Ann','member','active'),('off','off','Off','member','deactivated');
 			INSERT INTO groups(id,name,managed_by,idp_group) VALUES('${EVERYONE_GROUP_ID}','all-staff','idp','all-staff');
 			INSERT INTO group_members(group_id,user_id,role,managed_by) VALUES('${EVERYONE_GROUP_ID}','ann','owner','idp'),('${EVERYONE_GROUP_ID}','off','member','idp');`);

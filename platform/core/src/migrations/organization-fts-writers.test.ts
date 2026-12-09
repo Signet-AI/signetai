@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { inFlightClassificationJobsSql } from "../read-scope";
-import { up as admission } from "./188-fts-admission-shards";
-import { up as partitionRepair } from "./189-fts-partition-repair";
-import { up } from "./190-fts-admission-writers";
+import { ftsFixture as admission } from "./__tests__/fts-fixture";
+import { ftsPartitionFixture as partitionRepair } from "./__tests__/fts-fixture";
+import { ftsWritersFixture as up } from "./__tests__/fts-fixture";
 
 const indexes = (db: Database) =>
 	db

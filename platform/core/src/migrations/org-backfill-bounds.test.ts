@@ -1,41 +1,44 @@
 import { Database } from "bun:sqlite";
 import type { MigrationDb } from "./contract";
-import { up as registry } from "./185-import-content-registry";
-import { up as classifications } from "./177-classifications";
-import { up as leases } from "./179-dreaming-evidence-leases";
-import { up as authority } from "./184-credential-authority";
+import {
+	backfillImportRegistry as registry,
+	backfillDreamingChildren as leases,
+	backfillDreamingAliases,
+	backfillCredentialAuthority as authority,
+} from "./organization-backfill";
+import { backfillEvidenceCitations as classifications } from "../organization-guards";
 import { MIGRATIONS, runMigrations } from "./index";
 import { expect, test } from "bun:test";
 
-for (const [version, migration, seed] of [
+for (const [kind, migration, seed] of [
 	[
-		177,
+		"citations",
 		classifications,
 		"INSERT INTO entities(id,name,entity_type,agent_id,created_at,updated_at,proposal_evidence) VALUES(? ,?,'project','default','now','now','[\"memory:evidence\"]')",
 	],
 	[
-		179,
+		"children",
 		leases,
 		"INSERT INTO memory_history(id,memory_id,event,changed_by,reason,created_at) VALUES(?,'evidence','created','test','test','now')",
 	],
 	[
-		185,
+		"imports",
 		registry,
 		"INSERT INTO memory_artifacts(agent_id,source_id,source_kind,source_external_id,source_path,source_sha256,session_id,session_token,captured_at,updated_at) VALUES('default',?,'source_import_text',printf('%064d',1),?,'hash','unbound','unbound','now','now')",
 	],
 ] as const) {
-	test(`migration ${version} bounds corpus reads while retaining all backfilled rows`, () => {
+	test(`organization ${kind} bounds corpus reads while retaining all backfilled rows`, () => {
 		const db = new Database(":memory:");
 		try {
-			for (const entry of MIGRATIONS.filter((entry) => entry.version < version)) entry.up(db);
+			for (const entry of MIGRATIONS) entry.up(db);
 			db.exec(
 				"INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES('evidence','default','Evidence','now','now')",
 			);
 			const insert = db.prepare(seed);
 			db.transaction(() => {
 				for (let i = 0; i < 513; i++) {
-					if (version === 179) insert.run(`row${i}`);
-					else if (version === 177) insert.run(`row${i}`, `Row ${i}`);
+					if (kind === "children") insert.run(`row${i}`);
+					else if (kind === "citations") insert.run(`row${i}`, `Row ${i}`);
 					else insert.run(`source${i}`, `path${i}`);
 				}
 			})();
@@ -57,7 +60,11 @@ for (const [version, migration, seed] of [
 			};
 			migration(bounded);
 			const table =
-				version === 177 ? "evidence_citations" : version === 179 ? "memory_history" : "import_content_registry";
+				kind === "citations"
+					? "evidence_citations"
+					: kind === "children"
+						? "memory_history"
+						: "import_content_registry";
 			expect(db.query(`SELECT COUNT(*) n FROM ${table}`).get()).toEqual({ n: 513 });
 		} finally {
 			db.close();
@@ -68,10 +75,10 @@ for (const [version, migration, seed] of [
 test("alias creator backfills seek by alias identity rather than rescanning each agent", () => {
 	const db = new Database(":memory:");
 	try {
-		for (const entry of MIGRATIONS.filter((entry) => entry.version < 179)) entry.up(db);
+		for (const entry of MIGRATIONS) entry.up(db);
 		const database: MigrationDb = db;
 		const plans: string[] = [];
-		leases({
+		backfillDreamingAliases({
 			prepare: (sql) => database.prepare(sql),
 			exec: (sql) => {
 				if (sql.trimStart().startsWith("UPDATE entity_aliases SET")) {
@@ -97,7 +104,7 @@ test("alias creator backfills seek by alias identity rather than rescanning each
 test("credential ancestry backfill seeks creation events by target identity", () => {
 	const db = new Database(":memory:");
 	try {
-		for (const entry of MIGRATIONS.filter((entry) => entry.version < 184)) entry.up(db);
+		for (const entry of MIGRATIONS) entry.up(db);
 		const database: MigrationDb = db;
 		const plans: string[] = [];
 		authority({
@@ -124,7 +131,7 @@ test("credential ancestry backfill seeks creation events by target identity", ()
 test("legacy artifact citations use an indexed latest-reference lookup", () => {
 	const db = new Database(":memory:");
 	try {
-		for (const entry of MIGRATIONS.filter((entry) => entry.version < 177)) entry.up(db);
+		for (const entry of MIGRATIONS) entry.up(db);
 		db.exec(`INSERT INTO entities(id,name,entity_type,agent_id,created_at,updated_at,proposal_evidence) VALUES('lookup-entity','Lookup','project','default','now','now','[{"source_id":"lookup-ref"}]');
 			INSERT INTO memory_artifacts(agent_id,source_path,source_kind,source_sha256,session_id,session_token,source_node_id,captured_at,updated_at) VALUES('default','lookup/path','file','hash','unbound','unbound','lookup-ref','now','now');`);
 		const database: MigrationDb = db;
@@ -169,7 +176,7 @@ test("v175 upgrades match a fresh schema after repairing every unshipped migrati
 				.query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")
 				.all();
 		expect(schema(db)).toEqual(schema(fresh));
-		for (let version = 176; version <= 186; version++) {
+		for (const version of [176]) {
 			db.prepare("DELETE FROM schema_migrations WHERE version=?").run(version);
 			runMigrations(db);
 			expect(schema(db)).toEqual(schema(fresh));
