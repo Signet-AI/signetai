@@ -5625,45 +5625,17 @@
 		}
 	],
 	"volatile": {
-		"schema_migrations": [
-			"applied_at"
-		],
-		"schema_migrations_audit": [
-			"applied_at",
-			"duration_ms"
-		],
-		"agents": [
-			"created_at",
-			"updated_at"
-		],
-		"groups": [
-			"created_at",
-			"updated_at"
-		],
-		"task_agent_state": [
-			"created_at",
-			"updated_at"
-		],
-		"memory_history": [
-			"id",
-			"created_at"
-		],
-		"entity_dependency_history": [
-			"id",
-			"created_at"
-		],
-		"memory_md_heads": [
-			"updated_at"
-		],
-		"dependency_history_compaction_state": [
-			"updated_at"
-		],
-		"memories_fts_state": [
-			"updated_at"
-		],
-		"telemetry_delivery_state": [
-			"window_started_at"
-		]
+		"schema_migrations": ["applied_at"],
+		"schema_migrations_audit": ["applied_at", "duration_ms"],
+		"agents": ["created_at", "updated_at"],
+		"groups": ["created_at", "updated_at"],
+		"task_agent_state": ["created_at", "updated_at"],
+		"memory_history": ["id", "created_at"],
+		"entity_dependency_history": ["id", "created_at"],
+		"memory_md_heads": ["updated_at"],
+		"dependency_history_compaction_state": ["updated_at"],
+		"memories_fts_state": ["updated_at"],
+		"telemetry_delivery_state": ["window_started_at"]
 	},
 	"data": {
 		"agents": {
@@ -5809,23 +5781,11 @@
 			]
 		},
 		"aggregate_evidence_sources": {
-			"columns": [
-				"aggregate_memory_id",
-				"source_kind",
-				"source_id",
-				"source_path",
-				"agent_id",
-				"created_at"
-			],
+			"columns": ["aggregate_memory_id", "source_kind", "source_id", "source_path", "agent_id", "created_at"],
 			"rows": []
 		},
 		"aggregate_memory_sources": {
-			"columns": [
-				"aggregate_memory_id",
-				"source_memory_id",
-				"agent_id",
-				"created_at"
-			],
+			"columns": ["aggregate_memory_id", "source_memory_id", "agent_id", "created_at"],
 			"rows": []
 		},
 		"api_keys": {
@@ -5894,12 +5854,7 @@
 			"rows": []
 		},
 		"board_notices": {
-			"columns": [
-				"agent_id",
-				"session_key",
-				"thread_id",
-				"notified_post_seq"
-			],
+			"columns": ["agent_id", "session_key", "thread_id", "notified_post_seq"],
 			"rows": []
 		},
 		"board_posts": {
@@ -5920,19 +5875,11 @@
 			"rows": []
 		},
 		"board_reads": {
-			"columns": [
-				"agent_id",
-				"thread_id",
-				"last_read_at",
-				"last_read_post_seq"
-			],
+			"columns": ["agent_id", "thread_id", "last_read_at", "last_read_post_seq"],
 			"rows": []
 		},
 		"board_thread_tags": {
-			"columns": [
-				"thread_id",
-				"tag"
-			],
+			"columns": ["thread_id", "tag"],
 			"rows": []
 		},
 		"board_threads": {
@@ -5954,21 +5901,11 @@
 			"rows": []
 		},
 		"board_topics": {
-			"columns": [
-				"slug",
-				"title",
-				"description",
-				"created_by_agent_id",
-				"created_at",
-				"updated_at"
-			],
+			"columns": ["slug", "title", "description", "created_by_agent_id", "created_at", "updated_at"],
 			"rows": []
 		},
 		"classification_access_version": {
-			"columns": [
-				"id",
-				"version"
-			],
+			"columns": ["id", "version"],
 			"rows": [
 				[
 					{
@@ -5983,30 +5920,15 @@
 			]
 		},
 		"classification_appliers": {
-			"columns": [
-				"classification_id",
-				"principal_kind",
-				"principal_id"
-			],
+			"columns": ["classification_id", "principal_kind", "principal_id"],
 			"rows": []
 		},
 		"classification_assignments": {
-			"columns": [
-				"target_kind",
-				"target_id",
-				"agent_id",
-				"classification_id",
-				"applied_by",
-				"applied_at"
-			],
+			"columns": ["target_kind", "target_id", "agent_id", "classification_id", "applied_by", "applied_at"],
 			"rows": []
 		},
 		"classification_audience": {
-			"columns": [
-				"classification_id",
-				"principal_kind",
-				"principal_id"
-			],
+			"columns": ["classification_id", "principal_kind", "principal_id"],
 			"rows": []
 		},
 		"classifications": {
@@ -6063,10 +5985,7 @@
 			]
 		},
 		"compartment_members": {
-			"columns": [
-				"compartment_id",
-				"classification_id"
-			],
+			"columns": ["compartment_id", "classification_id"],
 			"rows": [
 				[
 					{
@@ -6081,11 +6000,7 @@
 			]
 		},
 		"compartments": {
-			"columns": [
-				"id",
-				"key",
-				"created_at"
-			],
+			"columns": ["id", "key", "created_at"],
 			"rows": [
 				[
 					{
@@ -6313,21 +6228,11 @@
 			]
 		},
 		"cross_agent_message_receipts": {
-			"columns": [
-				"message_id",
-				"agent_id",
-				"acknowledged_at"
-			],
+			"columns": ["message_id", "agent_id", "acknowledged_at"],
 			"rows": []
 		},
 		"cross_agent_message_wakes": {
-			"columns": [
-				"message_id",
-				"agent_id",
-				"session_key",
-				"harness",
-				"woken_at"
-			],
+			"columns": ["message_id", "agent_id", "session_key", "harness", "woken_at"],
 			"rows": []
 		},
 		"cross_agent_messages": {
@@ -6384,12 +6289,7 @@
 			"rows": []
 		},
 		"dependency_history_compaction_state": {
-			"columns": [
-				"id",
-				"cursor_rowid",
-				"pruned_rows",
-				"updated_at"
-			],
+			"columns": ["id", "cursor_rowid", "pruned_rows", "updated_at"],
 			"rows": [
 				[
 					{
@@ -6443,35 +6343,15 @@
 			"rows": []
 		},
 		"devices": {
-			"columns": [
-				"id",
-				"user_id",
-				"name",
-				"platform",
-				"created_at",
-				"last_seen_at",
-				"revoked_at"
-			],
+			"columns": ["id", "user_id", "name", "platform", "created_at", "last_seen_at", "revoked_at"],
 			"rows": []
 		},
 		"document_import_jobs": {
-			"columns": [
-				"id",
-				"agent_id",
-				"source_id",
-				"author_user_id",
-				"author_credential",
-				"labels_json",
-				"created_at"
-			],
+			"columns": ["id", "agent_id", "source_id", "author_user_id", "author_credential", "labels_json", "created_at"],
 			"rows": []
 		},
 		"document_memories": {
-			"columns": [
-				"document_id",
-				"memory_id",
-				"chunk_index"
-			],
+			"columns": ["document_id", "memory_id", "chunk_index"],
 			"rows": []
 		},
 		"documents": {
@@ -6764,10 +6644,7 @@
 			"rows": []
 		},
 		"dreaming_classification_epoch": {
-			"columns": [
-				"agent_id",
-				"epoch"
-			],
+			"columns": ["agent_id", "epoch"],
 			"rows": []
 		},
 		"dreaming_evidence_consumption": {
@@ -6807,15 +6684,7 @@
 			"rows": []
 		},
 		"dreaming_evidence_leases": {
-			"columns": [
-				"agent_id",
-				"compartment_id",
-				"source_kind",
-				"source_id",
-				"pass_id",
-				"leased_at",
-				"expires_at"
-			],
+			"columns": ["agent_id", "compartment_id", "source_kind", "source_id", "pass_id", "leased_at", "expires_at"],
 			"rows": []
 		},
 		"dreaming_evidence_reviews": {
@@ -6850,11 +6719,7 @@
 			"rows": []
 		},
 		"dreaming_pass_classification_epochs": {
-			"columns": [
-				"pass_id",
-				"agent_id",
-				"epoch"
-			],
+			"columns": ["pass_id", "agent_id", "epoch"],
 			"rows": []
 		},
 		"dreaming_passes": {
@@ -6896,11 +6761,7 @@
 			"rows": []
 		},
 		"dreaming_policies": {
-			"columns": [
-				"hash",
-				"text",
-				"created_at"
-			],
+			"columns": ["hash", "text", "created_at"],
 			"rows": []
 		},
 		"dreaming_state": {
@@ -7012,14 +6873,7 @@
 			"rows": []
 		},
 		"embedding_repair_backoff": {
-			"columns": [
-				"memory_id",
-				"content_hash",
-				"model",
-				"attempts",
-				"retry_at",
-				"updated_at"
-			],
+			"columns": ["memory_id", "content_hash", "model", "attempts", "retry_at", "updated_at"],
 			"rows": []
 		},
 		"embedding_repair_budget": {
@@ -7056,24 +6910,11 @@
 			"rows": []
 		},
 		"embedding_repair_progress": {
-			"columns": [
-				"agent_id",
-				"last_completed_at",
-				"last_affected",
-				"last_error",
-				"updated_at"
-			],
+			"columns": ["agent_id", "last_completed_at", "last_affected", "last_error", "updated_at"],
 			"rows": []
 		},
 		"embedding_usage": {
-			"columns": [
-				"day",
-				"agent_id",
-				"source_kind",
-				"provider",
-				"requests",
-				"tokens"
-			],
+			"columns": ["day", "agent_id", "source_kind", "provider", "requests", "tokens"],
 			"rows": []
 		},
 		"embeddings": {
@@ -7611,10 +7452,7 @@
 			]
 		},
 		"entities_fts": {
-			"columns": [
-				"name",
-				"canonical_name"
-			],
+			"columns": ["name", "canonical_name"],
 			"rows": [
 				[
 					{
@@ -8387,14 +8225,7 @@
 			"rows": []
 		},
 		"entity_retrieval_stats": {
-			"columns": [
-				"agent_id",
-				"entity_id",
-				"session_count",
-				"last_session_key",
-				"updated_at",
-				"created_at"
-			],
+			"columns": ["agent_id", "entity_id", "session_count", "last_session_key", "updated_at", "created_at"],
 			"rows": []
 		},
 		"epistemic_assertions": {
@@ -8427,20 +8258,11 @@
 			"rows": []
 		},
 		"evidence_citations": {
-			"columns": [
-				"derived_kind",
-				"derived_id",
-				"agent_id",
-				"evidence_kind",
-				"evidence_id"
-			],
+			"columns": ["derived_kind", "derived_id", "agent_id", "evidence_kind", "evidence_id"],
 			"rows": []
 		},
 		"fts_shard_dirty": {
-			"columns": [
-				"base",
-				"rowid"
-			],
+			"columns": ["base", "rowid"],
 			"rows": [
 				[
 					{
@@ -8582,12 +8404,7 @@
 			"rows": []
 		},
 		"fts_shard_members": {
-			"columns": [
-				"base",
-				"generation",
-				"rowid",
-				"partition_id"
-			],
+			"columns": ["base", "generation", "rowid", "partition_id"],
 			"rows": []
 		},
 		"fts_shard_pending": {
@@ -9609,11 +9426,7 @@
 			]
 		},
 		"fts_shard_repair_partitions": {
-			"columns": [
-				"base",
-				"generation",
-				"partition_id"
-			],
+			"columns": ["base", "generation", "partition_id"],
 			"rows": []
 		},
 		"fts_shard_repairs": {
@@ -9822,10 +9635,7 @@
 			]
 		},
 		"generic_entity_prune_scan_state": {
-			"columns": [
-				"id",
-				"generation"
-			],
+			"columns": ["id", "generation"],
 			"rows": [
 				[
 					{
@@ -9840,25 +9650,11 @@
 			]
 		},
 		"group_members": {
-			"columns": [
-				"group_id",
-				"user_id",
-				"role",
-				"managed_by",
-				"created_at"
-			],
+			"columns": ["group_id", "user_id", "role", "managed_by", "created_at"],
 			"rows": []
 		},
 		"groups": {
-			"columns": [
-				"id",
-				"name",
-				"description",
-				"managed_by",
-				"idp_group",
-				"created_at",
-				"updated_at"
-			],
+			"columns": ["id", "name", "description", "managed_by", "idp_group", "created_at", "updated_at"],
 			"rows": [
 				[
 					{
@@ -9893,14 +9689,7 @@
 			]
 		},
 		"hook_transcript_chunks": {
-			"columns": [
-				"agent_id",
-				"file_id",
-				"generation",
-				"byte_offset",
-				"checksum",
-				"content"
-			],
+			"columns": ["agent_id", "file_id", "generation", "byte_offset", "checksum", "content"],
 			"rows": []
 		},
 		"hook_transcript_heads": {
@@ -9968,14 +9757,7 @@
 			"rows": []
 		},
 		"import_admission_events": {
-			"columns": [
-				"id",
-				"admission_key",
-				"agent_id",
-				"workspace_id",
-				"event",
-				"created_at"
-			],
+			"columns": ["id", "admission_key", "agent_id", "workspace_id", "event", "created_at"],
 			"rows": []
 		},
 		"import_admission_ledger": {
@@ -10055,12 +9837,7 @@
 			"rows": []
 		},
 		"legacy_child_scope_repairs": {
-			"columns": [
-				"table_name",
-				"examined",
-				"repaired",
-				"unresolved"
-			],
+			"columns": ["table_name", "examined", "repaired", "unresolved"],
 			"rows": [
 				[
 					{
@@ -10119,7 +9896,7 @@
 				[
 					{
 						"type": "text",
-						"value": "embeddings_staging"
+						"value": "embeddings"
 					},
 					{
 						"type": "integer",
@@ -10137,7 +9914,7 @@
 				[
 					{
 						"type": "text",
-						"value": "embeddings"
+						"value": "embeddings_staging"
 					},
 					{
 						"type": "integer",
@@ -10245,14 +10022,7 @@
 			]
 		},
 		"legacy_markdown_chunks": {
-			"columns": [
-				"file_path",
-				"chunk_hash",
-				"chunk_index",
-				"memory_id",
-				"source_id",
-				"created_at"
-			],
+			"columns": ["file_path", "chunk_hash", "chunk_index", "memory_id", "source_id", "created_at"],
 			"rows": []
 		},
 		"legacy_markdown_imports": {
@@ -10902,12 +10672,7 @@
 			"rows": []
 		},
 		"memories_diagnostics_state": {
-			"columns": [
-				"id",
-				"total_active",
-				"exact_duplicates",
-				"exact_clusters"
-			],
+			"columns": ["id", "total_active", "exact_duplicates", "exact_clusters"],
 			"rows": [
 				[
 					{
@@ -10930,10 +10695,7 @@
 			]
 		},
 		"memories_duplicate_hash_counts": {
-			"columns": [
-				"content_hash",
-				"dup_count"
-			],
+			"columns": ["content_hash", "dup_count"],
 			"rows": [
 				[
 					{
@@ -10958,9 +10720,7 @@
 			]
 		},
 		"memories_fts": {
-			"columns": [
-				"content"
-			],
+			"columns": ["content"],
 			"rows": [
 				[
 					{
@@ -10983,12 +10743,7 @@
 			]
 		},
 		"memories_fts_state": {
-			"columns": [
-				"id",
-				"memory_count",
-				"indexed_count",
-				"updated_at"
-			],
+			"columns": ["id", "memory_count", "indexed_count", "updated_at"],
 			"rows": [
 				[
 					{
@@ -11011,13 +10766,7 @@
 			]
 		},
 		"memory_artifact_tombstones": {
-			"columns": [
-				"agent_id",
-				"session_token",
-				"removed_at",
-				"reason",
-				"removed_paths"
-			],
+			"columns": ["agent_id", "session_token", "removed_at", "reason", "removed_paths"],
 			"rows": []
 		},
 		"memory_artifacts": {
@@ -11397,10 +11146,7 @@
 			]
 		},
 		"memory_artifacts_fts": {
-			"columns": [
-				"content",
-				"source_path"
-			],
+			"columns": ["content", "source_path"],
 			"rows": [
 				[
 					{
@@ -11500,15 +11246,7 @@
 			"rows": []
 		},
 		"memory_head_publications": {
-			"columns": [
-				"agent_id",
-				"revision",
-				"revision_id",
-				"status",
-				"created_at",
-				"completed_at",
-				"compartment_id"
-			],
+			"columns": ["agent_id", "revision", "revision_id", "status", "created_at", "completed_at", "compartment_id"],
 			"rows": []
 		},
 		"memory_head_revision_entries": {
@@ -11548,20 +11286,11 @@
 			"rows": []
 		},
 		"memory_hints": {
-			"columns": [
-				"id",
-				"memory_id",
-				"agent_id",
-				"hint",
-				"created_at",
-				"compartment_id"
-			],
+			"columns": ["id", "memory_id", "agent_id", "hint", "created_at", "compartment_id"],
 			"rows": []
 		},
 		"memory_hints_fts": {
-			"columns": [
-				"hint"
-			],
+			"columns": ["hint"],
 			"rows": []
 		},
 		"memory_history": {
@@ -11862,15 +11591,7 @@
 			"rows": []
 		},
 		"native_source_sync_state": {
-			"columns": [
-				"agent_id",
-				"source_key",
-				"source_root",
-				"status",
-				"checkpoint_path",
-				"pause_reason",
-				"updated_at"
-			],
+			"columns": ["agent_id", "source_key", "source_root", "status", "checkpoint_path", "pause_reason", "updated_at"],
 			"rows": []
 		},
 		"ontology_contradictions": {
@@ -12069,14 +11790,7 @@
 			]
 		},
 		"password_reset_tokens": {
-			"columns": [
-				"id",
-				"user_id",
-				"token_hash",
-				"created_at",
-				"expires_at",
-				"used_at"
-			],
+			"columns": ["id", "user_id", "token_hash", "created_at", "expires_at", "used_at"],
 			"rows": []
 		},
 		"path_feedback_events": {
@@ -12098,11 +11812,7 @@
 			"rows": []
 		},
 		"path_feedback_sessions": {
-			"columns": [
-				"agent_id",
-				"session_key",
-				"created_at"
-			],
+			"columns": ["agent_id", "session_key", "created_at"],
 			"rows": []
 		},
 		"path_feedback_stats": {
@@ -12212,11 +11922,7 @@
 			"rows": []
 		},
 		"schema_migrations": {
-			"columns": [
-				"version",
-				"applied_at",
-				"checksum"
-			],
+			"columns": ["version", "applied_at", "checksum"],
 			"rows": [
 				[
 					{
@@ -14965,13 +14671,7 @@
 			]
 		},
 		"schema_migrations_audit": {
-			"columns": [
-				"id",
-				"version",
-				"applied_at",
-				"duration_ms",
-				"checksum"
-			],
+			"columns": ["id", "version", "applied_at", "duration_ms", "checksum"],
 			"rows": [
 				[
 					{
@@ -19326,23 +19026,11 @@
 			"rows": []
 		},
 		"session_context_epochs": {
-			"columns": [
-				"session_key",
-				"agent_id",
-				"context_epoch",
-				"reason",
-				"source_ref",
-				"created_at"
-			],
+			"columns": ["session_key", "agent_id", "context_epoch", "reason", "source_ref", "created_at"],
 			"rows": []
 		},
 		"session_extract_cursors": {
-			"columns": [
-				"session_key",
-				"agent_id",
-				"last_offset",
-				"last_extract_at"
-			],
+			"columns": ["session_key", "agent_id", "last_offset", "last_extract_at"],
 			"rows": []
 		},
 		"session_memories": {
@@ -19429,62 +19117,27 @@
 			"rows": []
 		},
 		"session_summary_children": {
-			"columns": [
-				"parent_id",
-				"child_id",
-				"ordinal"
-			],
+			"columns": ["parent_id", "child_id", "ordinal"],
 			"rows": []
 		},
 		"session_summary_memories": {
-			"columns": [
-				"summary_id",
-				"memory_id"
-			],
+			"columns": ["summary_id", "memory_id"],
 			"rows": []
 		},
 		"session_transcript_delete_files": {
-			"columns": [
-				"agent_id",
-				"session_key",
-				"generation",
-				"path",
-				"checkpoint",
-				"done"
-			],
+			"columns": ["agent_id", "session_key", "generation", "path", "checkpoint", "done"],
 			"rows": []
 		},
 		"session_transcript_deleted_positions": {
-			"columns": [
-				"agent_id",
-				"session_key",
-				"generation",
-				"origin",
-				"position",
-				"record_hash"
-			],
+			"columns": ["agent_id", "session_key", "generation", "origin", "position", "record_hash"],
 			"rows": []
 		},
 		"session_transcript_deleted_prefixes": {
-			"columns": [
-				"agent_id",
-				"session_key",
-				"generation",
-				"origin",
-				"record_count",
-				"record_hash"
-			],
+			"columns": ["agent_id", "session_key", "generation", "origin", "record_count", "record_hash"],
 			"rows": []
 		},
 		"session_transcript_deleted_sources": {
-			"columns": [
-				"agent_id",
-				"session_key",
-				"generation",
-				"kind",
-				"id",
-				"outcome"
-			],
+			"columns": ["agent_id", "session_key", "generation", "kind", "id", "outcome"],
 			"rows": []
 		},
 		"session_transcript_deletions": {
@@ -19702,9 +19355,7 @@
 			]
 		},
 		"session_transcripts_fts": {
-			"columns": [
-				"content"
-			],
+			"columns": ["content"],
 			"rows": [
 				[
 					{
@@ -19771,10 +19422,7 @@
 			"rows": []
 		},
 		"source_import_capacity": {
-			"columns": [
-				"id",
-				"reserved_bytes"
-			],
+			"columns": ["id", "reserved_bytes"],
 			"rows": [
 				[
 					{
@@ -19789,14 +19437,7 @@
 			]
 		},
 		"source_import_chunks": {
-			"columns": [
-				"file_id",
-				"agent_id",
-				"generation",
-				"byte_offset",
-				"checksum",
-				"content"
-			],
+			"columns": ["file_id", "agent_id", "generation", "byte_offset", "checksum", "content"],
 			"rows": []
 		},
 		"source_import_files": {
@@ -19867,31 +19508,15 @@
 			"rows": []
 		},
 		"source_import_migration_counts": {
-			"columns": [
-				"agent_id",
-				"job_id",
-				"total",
-				"imported",
-				"duplicate",
-				"rejected",
-				"pending"
-			],
+			"columns": ["agent_id", "job_id", "total", "imported", "duplicate", "rejected", "pending"],
 			"rows": []
 		},
 		"source_import_migration_streams": {
-			"columns": [
-				"agent_id",
-				"stem"
-			],
+			"columns": ["agent_id", "stem"],
 			"rows": []
 		},
 		"source_import_migrations": {
-			"columns": [
-				"agent_id",
-				"state",
-				"cursor",
-				"error"
-			],
+			"columns": ["agent_id", "state", "cursor", "error"],
 			"rows": []
 		},
 		"source_import_record_attempts": {
@@ -19951,16 +19576,7 @@
 			"rows": []
 		},
 		"source_sync_checkpoints": {
-			"columns": [
-				"agent_id",
-				"source_key",
-				"phase",
-				"cursor",
-				"scanned",
-				"complete",
-				"updated_at",
-				"frontier"
-			],
+			"columns": ["agent_id", "source_key", "phase", "cursor", "scanned", "complete", "updated_at", "frontier"],
 			"rows": []
 		},
 		"source_sync_failures": {
@@ -20007,38 +19623,15 @@
 			"rows": []
 		},
 		"task_meta": {
-			"columns": [
-				"entity_id",
-				"agent_id",
-				"status",
-				"expires_at",
-				"retention_until",
-				"completed_at",
-				"updated_at"
-			],
+			"columns": ["entity_id", "agent_id", "status", "expires_at", "retention_until", "completed_at", "updated_at"],
 			"rows": []
 		},
 		"task_runs": {
-			"columns": [
-				"id",
-				"task_id",
-				"status",
-				"started_at",
-				"completed_at",
-				"exit_code",
-				"stdout",
-				"stderr",
-				"error"
-			],
+			"columns": ["id", "task_id", "status", "started_at", "completed_at", "exit_code", "stdout", "stderr", "error"],
 			"rows": []
 		},
 		"task_scope_hints": {
-			"columns": [
-				"task_id",
-				"agent_id",
-				"created_at",
-				"updated_at"
-			],
+			"columns": ["task_id", "agent_id", "created_at", "updated_at"],
 			"rows": []
 		},
 		"telemetry_delivery_state": {
@@ -20113,13 +19706,7 @@
 			"rows": []
 		},
 		"telemetry_install": {
-			"columns": [
-				"id",
-				"created_at",
-				"first_remember_at",
-				"first_recall_at",
-				"last_seen_version"
-			],
+			"columns": ["id", "created_at", "first_remember_at", "first_recall_at", "last_seen_version"],
 			"rows": []
 		},
 		"temporal_edges": {
@@ -20217,23 +19804,11 @@
 			"rows": []
 		},
 		"transcript_recovery_frontiers": {
-			"columns": [
-				"agent_id",
-				"harness",
-				"root_path",
-				"cursor_path",
-				"updated_at"
-			],
+			"columns": ["agent_id", "harness", "root_path", "cursor_path", "updated_at"],
 			"rows": []
 		},
 		"umap_cache": {
-			"columns": [
-				"id",
-				"dimensions",
-				"embedding_count",
-				"payload",
-				"created_at"
-			],
+			"columns": ["id", "dimensions", "embedding_count", "payload", "created_at"],
 			"rows": []
 		},
 		"user_invites": {
@@ -20274,10 +19849,7 @@
 			"rows": []
 		},
 		"vec_embeddings": {
-			"columns": [
-				"rowid",
-				"embedding"
-			],
+			"columns": ["rowid", "embedding"],
 			"rows": [
 				[
 					{
@@ -20331,11 +19903,7 @@
 			"rows": []
 		},
 		"vector_shard_dirty": {
-			"columns": [
-				"projection",
-				"generation",
-				"embedding_id"
-			],
+			"columns": ["projection", "generation", "embedding_id"],
 			"rows": []
 		},
 		"vector_shard_keys": {
@@ -20359,31 +19927,15 @@
 			"rows": []
 		},
 		"vector_shard_members": {
-			"columns": [
-				"projection",
-				"generation",
-				"embedding_id",
-				"partition_id"
-			],
+			"columns": ["projection", "generation", "embedding_id", "partition_id"],
 			"rows": []
 		},
 		"vector_shard_recall_rows": {
-			"columns": [
-				"partition_id",
-				"embedding_id",
-				"memory_id",
-				"memory_scope",
-				"is_current",
-				"is_aggregate"
-			],
+			"columns": ["partition_id", "embedding_id", "memory_id", "memory_scope", "is_current", "is_aggregate"],
 			"rows": []
 		},
 		"vector_shard_repair_partitions": {
-			"columns": [
-				"projection",
-				"generation",
-				"partition_id"
-			],
+			"columns": ["projection", "generation", "partition_id"],
 			"rows": []
 		},
 		"vector_shard_repairs": {
@@ -20401,52 +19953,6 @@
 				"projection_root"
 			],
 			"rows": [
-				[
-					{
-						"type": "text",
-						"value": "vec_embeddings_staging"
-					},
-					{
-						"type": "text",
-						"value": "embeddings_staging"
-					},
-					{
-						"type": "text",
-						"value": "ready"
-					},
-					{
-						"type": "integer",
-						"value": "0"
-					},
-					{
-						"type": "integer",
-						"value": "1"
-					},
-					{
-						"type": "integer",
-						"value": "1"
-					},
-					{
-						"type": "null",
-						"value": null
-					},
-					{
-						"type": "text",
-						"value": ""
-					},
-					{
-						"type": "null",
-						"value": null
-					},
-					{
-						"type": "integer",
-						"value": "<rootpage:embeddings_staging>"
-					},
-					{
-						"type": "null",
-						"value": null
-					}
-				],
 				[
 					{
 						"type": "text",
@@ -20492,22 +19998,61 @@
 						"type": "null",
 						"value": null
 					}
+				],
+				[
+					{
+						"type": "text",
+						"value": "vec_embeddings_staging"
+					},
+					{
+						"type": "text",
+						"value": "embeddings_staging"
+					},
+					{
+						"type": "text",
+						"value": "ready"
+					},
+					{
+						"type": "integer",
+						"value": "0"
+					},
+					{
+						"type": "integer",
+						"value": "1"
+					},
+					{
+						"type": "integer",
+						"value": "1"
+					},
+					{
+						"type": "null",
+						"value": null
+					},
+					{
+						"type": "text",
+						"value": ""
+					},
+					{
+						"type": "null",
+						"value": null
+					},
+					{
+						"type": "integer",
+						"value": "<rootpage:embeddings_staging>"
+					},
+					{
+						"type": "null",
+						"value": null
+					}
 				]
 			]
 		},
 		"vector_shard_singletons": {
-			"columns": [
-				"partition_id",
-				"vector"
-			],
+			"columns": ["partition_id", "vector"],
 			"rows": []
 		},
 		"vector_shard_unresolved": {
-			"columns": [
-				"projection",
-				"generation",
-				"embedding_id"
-			],
+			"columns": ["projection", "generation", "embedding_id"],
 			"rows": []
 		}
 	}

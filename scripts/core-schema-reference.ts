@@ -112,8 +112,14 @@ execFileSync("git", ["diff", "--exit-code", sourceCommit, "--", "platform/core/s
 const output = resolve(process.argv[2] ?? "platform/core/schema/reference");
 const scratch = mkdtempSync(join(tmpdir(), "schema-reference-"));
 mkdirSync(join(output, "fixtures"), { recursive: true });
-const writeJson = (name: string, value: unknown): void =>
-	writeFileSync(join(output, name), `${JSON.stringify(value, null, "\t")}\n`);
+const writeJson = (name: string, value: unknown): void => {
+	const formatted = execFileSync(resolve("node_modules/.bin/biome"), ["format", "--stdin-file-path=catalog.json"], {
+		input: `${JSON.stringify(value, null, "	")}\n`,
+		encoding: "utf8",
+		maxBuffer: 16 * 1024 * 1024,
+	});
+	writeFileSync(join(output, name), formatted);
+};
 const seeded: Record<string, Readonly<Record<string, number>>> = {};
 try {
 	writeJson("provenance.json", {

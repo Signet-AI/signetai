@@ -155,7 +155,11 @@ function tableData(db: CatalogDb, table: string, volatile: Readonly<Record<strin
 					};
 				}),
 			)
-			.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right), "en")),
+			.sort((left, right) => {
+				const a = JSON.stringify(left);
+				const b = JSON.stringify(right);
+				return a < b ? -1 : a > b ? 1 : 0;
+			}),
 	};
 }
 
