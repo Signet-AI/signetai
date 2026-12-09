@@ -50,7 +50,7 @@ An allowed feature works remotely only for an administrator signed in through a 
 | `config.apply` | The operator settings sections. Not raw configuration files or authentication changes. |
 | `daemon.update` | Update checks, update settings, and managed updates. |
 
-If `remote-host-features.json` in the workspace is invalid or unsafe, every remote feature is off. The daemon still starts, and `/health` reports `remoteFeatures: invalid(<reason>)`. Fix it with `signet --local org remote-features allow|deny`, which rewrites the file.
+If `remote-host-features.json` in the workspace is invalid or unsafe, every remote feature is off. The daemon still starts, and `/health` reports `remoteFeatures: invalid(<reason>)`. Fix it with `signet --local org remote-features allow|deny`, which rewrites the file. If `remote-host-features.json` is a directory, the commands cannot replace it; remove the directory first.
 
 ### Always server-only
 
@@ -103,7 +103,7 @@ You need the `admin` role and a signed-in session. API keys and sessions limited
 
 Organization logs are redacted. Each event shows only its time, level, and category. Messages and other details are never sent. You see events for agents you can use and for system categories. `--level` shows that level and everything more severe.
 
-`--lines` accepts 1 to 500. With `--follow`, the stream stops after 60 seconds or after `--lines` events, whichever comes first. It does not reconnect; run the command again. Press Ctrl-C to stop early.
+`--lines` accepts 1 to 500 and defaults to 50. With `--follow`, the stream stops after 60 seconds or after `--lines` events, whichever comes first. It does not reconnect; run the command again. Press Ctrl-C to stop early.
 
 A person can hold two streams at once, and the instance allows 32 in total. Past that, the request fails with `log_capacity`. If your access changes while you follow, the stream ends with `scope_changed`.
 

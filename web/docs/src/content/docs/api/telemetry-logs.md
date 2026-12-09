@@ -7,8 +7,10 @@ Analytics, telemetry, log, and MCP endpoints.
 
 [Back to HTTP API overview](/api/).
 
-In organization mode, analytics, general telemetry (including delivery health),
-and log endpoints return `403` with `reason: "org_policy"`. These collectors do
+In organization mode, analytics endpoints (including `/api/analytics/logs`) and
+general telemetry endpoints (including delivery health) return `403` with
+`reason: "org_policy"`. The `/api/logs` routes have their own rules; see
+[Logs](#logs). These collectors do
 not carry content classifications, so an administrator's analytics permission
 cannot authorize their contents. Memory-search telemetry and its NDJSON export
 remain available through the caller's agent, project, and classification scope.

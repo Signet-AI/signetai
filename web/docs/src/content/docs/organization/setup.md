@@ -129,7 +129,7 @@ Revert refuses with:
 
 - `conversion_has_members`: someone else has joined. Export your material or transfer the administrator role instead.
 - `conversion_labeling`: private labeling has not finished yet. Wait, then try again.
-- `503 authority_busy`: a harness turn was still running after 30 seconds. Nothing switched; run it again.
+- `503 revert_incomplete`: revert did not finish. The message gives the reason, for example `authority_busy` when a harness turn was still running after 30 seconds. Remote access and private labels may already be removed. Fix the cause and run it again.
 
 If revert stops partway, the daemon finishes it at the next start, or you can run `signet org convert --revert` again. `signet org convert --status` shows the reason for a stalled revert.
 
@@ -137,7 +137,9 @@ A claimed or converted organization cannot drop back to `local` or `hybrid` by e
 
 ## Upgrade an existing team workspace
 
-This applies to a `team` or `hybrid` workspace that already had API keys and agents before it was claimed. [Claim it](#claim-the-organization) first, then review the upgrade:
+This applies to a `team` or `hybrid` workspace that already had API keys and agents before it was claimed. Claiming works only in `team` mode. On a `hybrid` workspace, set `auth.mode: team` in `agent.yaml` and restart the daemon first.
+
+[Claim it](#claim-the-organization), then review the upgrade:
 
 1. Open **Settings → Agents** and choose **Review upgrade**.
 2. Map each existing agent to a person, a team, or organization memory.
@@ -172,7 +174,7 @@ signet setup --join https://memory.example.com
 
 This uses the same device sign-in as `signet login`. It approves this computer in your browser. It does not create a local workspace, configure providers, or start a local daemon. Add `--device-code` on a machine without a browser to print the approval URL instead.
 
-After sign-in, the CLI explains what others can read, shows your read and write defaults, and asks about each detected harness. It keeps a harness's existing connection unless you approve switching it. Nothing is imported. With `--json` or in a pipe, it reports what it found and changes nothing; run `signet connect` afterward.
+After sign-in, the CLI explains what others can read, shows your read and write defaults, and asks about each detected harness. It keeps a harness's existing connection unless you approve switching it. Nothing is imported. Without a terminal (for example in a pipe), it reports what it found and changes nothing. For JSON output, sign in with `signet login --url https://memory.example.com --json` instead; it also changes nothing. Run `signet connect` afterward.
 
 The instance is saved as `daemon.url` in `~/.config/signet/config.yaml` (the Signet application-data directory on Windows). Signing in does not create `~/.agents` or change a personal workspace.
 
@@ -208,7 +210,7 @@ See [Use Signet from another device](/getting-started/setup/#use-signet-from-ano
 
 - Keep the instance in `team` mode. Do not put a `hybrid` daemon behind a proxy you do not control.
 - Serve it over HTTPS.
-- Set the public URL to the proxy's origin with `signet setup --public-url`, `signet remote enable --public-url`, or **Remote access**. It must be an origin only: `https://` (or `http://` for a loopback host), with no path, query, user name, or password. Anything else is refused with `400 invalid_public_url`.
+- Set the public URL to the proxy's origin. Use `signet setup --host --public-url` when you create the instance. On an existing instance, use `signet remote enable --public-url` or **Remote access**. It must be an origin only: `https://` (or `http://` for a loopback host), with no path, query, user name, or password. Anything else is refused with `400 invalid_public_url`.
 - List the proxy's addresses in `auth.trustedProxies` so rate limits and browser origins use the real client. See [Reverse proxies and browser origins](/auth/#reverse-proxies-and-browser-origins).
 - Never point a proxy at the private local socket.
 
