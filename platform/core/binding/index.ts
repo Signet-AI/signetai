@@ -67,25 +67,6 @@ export function hasPendingMigrations(connection: Connection): boolean {
 	return connection.hasPendingMigrations();
 }
 
-export function pure<T>(op: string, payload: unknown): T {
-	return decode(invoke(() => native.pure(pack({ op, payload }))));
-}
-
-export function coreOperationMutates(op: string): boolean {
-	return pure("core.mutates", { op });
-}
-
-export interface CoreConnection {
-	core<T>(op: string, payload: unknown): T;
-}
-function isCoreConnection(db: object): db is CoreConnection {
-	return "core" in db && typeof db.core === "function";
-}
-export function coreCall<T>(db: object, op: string, payload: unknown): T {
-	if (!isCoreConnection(db)) throw new Error("Core connection required");
-	return db.core<T>(op, payload);
-}
-
 function wirePayload(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(wirePayload);
 	if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)

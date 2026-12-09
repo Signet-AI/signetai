@@ -25,13 +25,8 @@ export function recreateMemoriesFts(db: FtsSchemaExecDb): void {
 export function refreshMemoriesFtsState(db: FtsSchemaExecDb): void {
 	coreCall<void>(db, "fts.refresh_memories_fts_state", {});
 }
-export interface MemoriesFtsIntegrity {
-	readonly memoryCount: number;
-	readonly indexedCount: number;
-	readonly hasIndexedRows: boolean;
-	readonly firstMemoryIndexed: boolean;
-	readonly lastMemoryIndexed: boolean;
-}
+export type { MemoriesFtsIntegrity } from "./generated/index.ts";
+import type { MemoriesFtsIntegrity } from "./generated/index.ts";
 export function readMemoriesFtsIntegrity(db: FtsSchemaQueryDb): MemoriesFtsIntegrity | null {
 	return coreCall(db, "fts.read_memories_fts_integrity", {});
 }
