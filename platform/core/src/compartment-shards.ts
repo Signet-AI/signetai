@@ -33,7 +33,7 @@ export {
 	installFtsAdmissionTriggers,
 } from "@signet/core-binding";
 import { attempt } from "./attempt";
-import type { MigrationDb } from "./migrations/contract";
+import type { MigrationDb } from "./sqlite-types";
 import { readAdmissionKeySql, usesAdmissionShards, readScopeSql, type ReadScope } from "./read-scope";
 
 const SOURCES: Record<FtsBase, { table: string; columns: readonly string[] }> = {

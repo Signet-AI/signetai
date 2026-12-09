@@ -48,6 +48,7 @@ interface Addon {
 	readonly NativeHandle: new (request: Uint8Array) => NativeHandle;
 	latestSchemaVersion(): number;
 	migrationCatalog(): Uint8Array;
+	detectSchemaType(columns: readonly string[]): Uint8Array;
 	migrate(request: Uint8Array): Uint8Array;
 	pure(request: Uint8Array): Uint8Array;
 }

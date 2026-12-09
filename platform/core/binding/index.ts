@@ -49,6 +49,9 @@ export interface Migration {
 		readonly columns?: readonly { readonly table: string; readonly column: string; readonly optional?: boolean }[];
 	};
 }
+export function detectSchemaType(columns: readonly string[]): import("./schema.js").SchemaType {
+    return decode(native.detectSchemaType(columns));
+}
 export const LATEST_SCHEMA_VERSION = native.latestSchemaVersion();
 export const MIGRATIONS: readonly Migration[] = decode(native.migrationCatalog());
 export function runMigrations(connection: Connection, progress?: (event: MigrationProgress) => void): void {
@@ -183,7 +186,8 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 			return values;
 		}
 		this.bound = Array.from({ length: this.paramsCount }, (_, index) => {
-			const value = values[index] ?? null;
+			const raw = values[index] ?? null;
+            const value = ArrayBuffer.isView(raw) ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) : raw;
 			if (!isValue(value))
 				throw new TypeError("SQLite parameter must be a number, string, bigint, boolean, null, or Uint8Array");
 			return value;
@@ -204,7 +208,7 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 	all<T = ResultRow>(...args: readonly unknown[]): T[] {
 		return invoke(() => this.native.rows<T>(this.args(args), this.safe, false, false));
 	}
-	get<T = ResultRow>(...args: readonly unknown[]): T | null {
+	get<T = ResultRow>(...args: readonly unknown[]): NoInfer<T> | null {
 		return invoke(() => this.native.get<T>(this.args(args), this.safe));
 	}
 	values<T = Row[keyof Row][]>(...args: readonly unknown[]): T[] {
@@ -281,7 +285,7 @@ export class Connection {
 	prepare<ResultRow = Row, P extends readonly unknown[] = readonly unknown[]>(
 		sql: string,
 		...args: P
-	): Statement<ResultRow> {
+	): Statement<NoInfer<ResultRow>> {
 		const statement = new Statement(
 			invoke(() => this.native.prepare(sql)),
 			this.strict,
@@ -290,7 +294,7 @@ export class Connection {
 		if (args.length > 0) statement.bind(...args);
 		return statement;
 	}
-	query<ResultRow = Row, P extends readonly unknown[] = readonly unknown[]>(sql: string): Statement<ResultRow, P> {
+	query<ResultRow = Row, P extends readonly unknown[] = readonly unknown[]>(sql: string): Statement<NoInfer<ResultRow>, P> {
 		const existing = this.cache.get(sql);
 		if (existing !== undefined && !existing.isFinalized) return existing;
 		const statement = this.prepare(sql);

@@ -41,6 +41,11 @@ fn sqlite_code(code: i32) -> &'static str {
 }
 
 #[napi]
+pub fn detect_schema_type(columns: Vec<String>) -> Uint8Array {
+    Uint8Array::new(dispatch::encode(Ok(signet_core::migrations::legacy::detect_schema_type(&columns))))
+}
+
+#[napi]
 pub fn migration_catalog() -> Uint8Array {
     let rows: Vec<_> = signet_core::migrations::registry().map(|migration| {
         let artifacts = migration.artifacts.map(|a| serde_json::json!({

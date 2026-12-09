@@ -1041,7 +1041,9 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	}
 
 	function submit<Result>(request: DbOwnerRequest, submitOptions: DbOwnerSubmitOptions): DbOwnerJobHandle<Result> {
-		if (writeBlocked && submitOptions.lane !== "read" && submitOptions.lane !== "verify")
+        if (staleEpoch && submitOptions.lane !== "read" && submitOptions.lane !== "verify")
+            throw new DbOwnerError("STALE_EPOCH", "DB owner has retired after an epoch takeover");
+        if (writeBlocked && submitOptions.lane !== "read" && submitOptions.lane !== "verify")
 			throw new DbOwnerWritesBlockedError();
 		if (!Number.isFinite(submitOptions.deadlineMs) || submitOptions.deadlineMs <= 0) {
 			throw new RangeError("DB owner deadlineMs must be a positive finite number");

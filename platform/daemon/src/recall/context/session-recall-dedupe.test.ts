@@ -3,7 +3,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bu
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compartmentFor, findSqliteVecExtension, repairVectorAdmissionStepInTx } from "@signet/core";
+import { compartmentFor, repairVectorAdmissionStepInTx } from "@signet/core";
+import { findSqliteVecExtension } from "../../../../core/src/__tests__/sqlite-vec";
 import type { ReadScope } from "../scope/read-scope";
 import type { RecallDedupeItem } from "./session-recall-dedupe";
 import { executeClassification } from "../../memory/classifications/owner";

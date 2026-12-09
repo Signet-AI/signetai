@@ -1475,7 +1475,7 @@ function finishDbAccessorInit(
 	deadlineAt?: number,
 	skipMigrations = false,
 ): DbAccessorInitializationResult {
-	configureEvidencePurgeConnection(toMigrationDb(writeConn));
+	configureEvidencePurgeConnection(writeConn);
 	if (!skipMigrations) {
 		assertMigrationStartupBudget(deadlineAt, "migrations");
 		writeConn.migrate({ now: new Date().toISOString() }, opts?.onMigrationProgress);
@@ -1490,7 +1490,7 @@ function finishDbAccessorInit(
 	assertMigrationStartupBudget(deadlineAt, "FTS setup");
 	resetFtsIndexState();
 	ensureFtsTable(writeConn, { deferBackfill: true });
-	const ftsIntegrity = readMemoriesFtsIntegrity(toFtsSchemaQueryDb(writeConn));
+	const ftsIntegrity = readMemoriesFtsIntegrity(writeConn);
 	setFtsIndexIncomplete(ftsIntegrity === null || !memoriesFtsIntegrityIsComplete(ftsIntegrity));
 	const configuredEmbedding = loadMemoryConfig(opts?.agentsDir ?? resolveSqliteAgentsDir()).embedding;
 	const legacyVecSql = writeConn
@@ -1559,7 +1559,7 @@ export function initDbAccessorReadOnly(
 	accessor = createAccessor(readConn);
 }
 export function ensureFtsTable(db: SqliteDatabase, options: { readonly deferBackfill?: boolean } = {}): void {
-	const sql = readMemoriesFtsSql(toFtsSchemaQueryDb(db));
+	const sql = readMemoriesFtsSql(db);
 
 	if (sql === null) {
 		console.error("[db-accessor] memories_fts missing — recreating FTS5 table");
