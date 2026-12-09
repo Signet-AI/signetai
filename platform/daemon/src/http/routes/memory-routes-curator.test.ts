@@ -109,7 +109,7 @@ function seedSessionMemory(input: {
 
 describe("memory curator routes", () => {
 	it("redacts a stored credential in the MCP projection without rewriting the memory row", async () => {
-		const secret = "«redacted:sk-…»";
+		const secret = "sk-proj-Abcdefghijklmnopqrstuvwxyz0123456789";
 		const stored = `Deploy with ${secret} before noon.`;
 		seedMemory("mem-credential", stored);
 		const app = makeApp();
@@ -344,7 +344,7 @@ describe("memory curator routes", () => {
 		expect(
 			getDbAccessor().withReadDb(
 				(db) =>
-					db.prepare("SELECT superseded_by FROM memories WHERE id = 'mem-chunked'").get("mem-chunked") as {
+					db.prepare("SELECT superseded_by FROM memories WHERE id = ?").get("mem-chunked") as {
 						superseded_by: string | null;
 					},
 			),
@@ -398,7 +398,7 @@ describe("memory curator routes", () => {
 		expect(r2.status).toBe(400);
 		const aRow = getDbAccessor().withReadDb(
 			(db) =>
-				db.prepare("SELECT superseded_by FROM memories WHERE id = 'mem-a'").get("mem-a") as {
+				db.prepare("SELECT superseded_by FROM memories WHERE id = ?").get("mem-a") as {
 					superseded_by: string | null;
 				},
 		);
