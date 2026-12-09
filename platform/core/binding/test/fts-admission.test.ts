@@ -127,9 +127,26 @@ for (const base of FTS_BASES)
 				.prepare<{ name: string }, []>(`PRAGMA table_info(${source})`)
 				.all()
 				.map((row) => row.name);
+			const projectedColumns = columns
+				.map((column) => {
+					if (column === key || (source === "memory_artifacts" && column === "source_path")) return "'bulk-'||n.i";
+					if (
+						(source === "entities" && (column === "canonical_name" || column === "name")) ||
+						(source === "memory_hints" && column === "hint")
+					)
+						return `r.${column}||' '||n.i`;
+					return `r.${column}`;
+				})
+				.join(",");
 			db.prepare(
-				`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<151) INSERT INTO ${source}(${columns.join(",")}) SELECT ${columns.map((column) => (column === key || (source === "entities" && (column === "canonical_name" || column === "name")) || (source === "memory_artifacts" && column === "source_path") ? "'bulk-'||n.i" : source === "memory_hints" && column === "hint" ? "r.hint||' '||n.i" : `r.${column}`)).join(",")} FROM ${source} r CROSS JOIN n WHERE r.${key}='H0'`,
+				`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<151) INSERT INTO ${source}(${columns.join(",")}) SELECT ${projectedColumns} FROM ${source} r CROSS JOIN n WHERE r.${key}='H0'`,
 			).run();
+			const bodyColumn = base === "entities_fts" ? "name" : base === "memory_hints_fts" ? "hint" : "content";
+			expect(
+				raw
+					.prepare(`SELECT count(*) n FROM ${source} WHERE ${key} LIKE 'bulk-%' AND ${bodyColumn} LIKE '%alpha%'`)
+					.get(),
+			).toEqual({ n: 151 });
 			for (const operation of ["insert", "update", "delete"]) {
 				if (operation === "update")
 					db.prepare(
