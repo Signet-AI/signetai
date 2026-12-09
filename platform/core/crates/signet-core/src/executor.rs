@@ -103,6 +103,7 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
     epoch: u64,
     request_id: Option<&str>,
     op: &str,
+    now: &str,
     f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
 ) -> Result<R> {
     if op.is_empty() || request_id.is_some_and(str::is_empty) {
@@ -141,8 +142,8 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
                 rmp_serde::to_vec_named(&result).map_err(|e| Error::Invalid(e.to_string()))?;
             let epoch = i64::try_from(epoch).map_err(|e| Error::Invalid(e.to_string()))?;
             conn.execute(
-                "INSERT INTO core_request_results(request_id, op, result, epoch, committed_at) VALUES(?, ?, ?, ?, NULL)",
-                Params::Positional(&[Value::from(id), Value::from(op), Value::Blob(encoded), Value::Integer(epoch)]),
+                "INSERT INTO core_request_results(request_id, op, result, epoch, committed_at) VALUES(?, ?, ?, ?, ?)",
+                Params::Positional(&[Value::from(id), Value::from(op), Value::Blob(encoded), Value::Integer(epoch), Value::from(now)]),
             )?;
         }
         Ok(result)
