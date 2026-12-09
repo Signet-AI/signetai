@@ -43,4 +43,10 @@ const binding = spawnSync(
 	{ cwd: root, stdio: "inherit" },
 );
 if (binding.status !== 0) process.exit(binding.status ?? 1);
+const declarations = spawnSync(
+	process.execPath,
+	[join(root, "node_modules/typescript/bin/tsc"), "-p", join(core, "binding/tsconfig.build.json")],
+	{ cwd: root, stdio: "inherit" },
+);
+if (declarations.status !== 0) process.exit(declarations.status ?? 1);
 console.log(`Built Signet core addon: ${destination}`);

@@ -7,10 +7,10 @@
 		"access": "public"
 	},
 	"main": "./dist/index.js",
-	"types": "./index.ts",
+	"types": "./dist/index.d.ts",
 	"exports": {
 		".": {
-			"types": "./index.ts",
+			"types": "./dist/index.d.ts",
 			"import": "./dist/index.js"
 		}
 	},
