@@ -1,5 +1,6 @@
 import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { Database } from "bun:sqlite";
+import { migrate } from "@signet/core-binding";
 import { afterEach, describe, expect, test, setSystemTime, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
@@ -47,9 +48,9 @@ import { MigrationControlBoundary, WorkspaceMigrationRetryableError } from "../m
 function makeDb(): { readonly directory: string; readonly path: string } {
 	const directory = mkdtempSync(join(tmpdir(), "signet-db-owner-"));
 	const path = join(directory, "memory.db");
-	const db = new Database(path);
-	db.exec("CREATE TABLE memories (id TEXT PRIMARY KEY, content TEXT NOT NULL)");
-	db.prepare("INSERT INTO memories (id, content) VALUES (?, ?)").run("m1", "owner-routed recall");
+	migrate(path, { networkFilesystem: false, now: new Date().toISOString() });
+    const db = new Database(path);
+    db.prepare("INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')").run("m1", "owner-routed recall");
 	db.close(true);
 	return { directory, path };
 }

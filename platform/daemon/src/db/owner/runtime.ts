@@ -505,6 +505,7 @@ export async function startDbOwnerWithRole(
 	const current = clients.get(key);
 	if (
 		current !== undefined &&
+		!current.owner.health().staleEpoch &&
 		(current.identity !== identity ||
 			current.owner.health().state === "closed" ||
 			current.owner.health().state === "dead" ||

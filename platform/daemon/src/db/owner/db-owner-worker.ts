@@ -3,7 +3,6 @@ import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } fr
 import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { AUTHORITY_TABLES } from "../../auth/authority-epoch";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { open, openConnection, type Connection } from "@signet/core-binding";
 import { ownerAdmittedScan } from "./native";
@@ -141,6 +140,7 @@ export function runDbOwnerWorker(): void {
 	const authorityInstance = randomUUID();
 	let authorityEpoch = 0n;
 	let authorityEpochReady = false;
+	let staleEpoch = false;
 	const parentPid = process.ppid;
 	let parentShutdownGrace: ReturnType<typeof setTimeout> | undefined;
 	const awaitParentShutdown = (): void => {
@@ -191,7 +191,7 @@ export function runDbOwnerWorker(): void {
 	};
 
 	function send(event: DbOwnerEvent): void {
-		if (authorityEpochReady && event.type === "result") {
+		if (authorityEpochReady && !staleEpoch && event.type === "result") {
 			const epoch = db.prepare("SELECT epoch FROM temp.signet_authority_epoch WHERE id=1").get()?.epoch;
 			if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 0)
 				throw new Error("Invalid authority epoch");
@@ -234,17 +234,17 @@ export function runDbOwnerWorker(): void {
 		while (!existsSync(startupRelease)) Atomics.wait(signal, 0, 0, 5);
 	}
 
-    try {
-        coreConnection = open(dbPath, {
-            networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,
-            now: new Date().toISOString(),
-            repair: true,
-        }).connection();
-        db = coreConnection;
-    } catch (error) {
-        send({ type: "fatal", error: serializeError(error) });
-        closeAndExit(1);
-    }
+	try {
+		coreConnection = open(dbPath, {
+			networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,
+			now: new Date().toISOString(),
+			repair: true,
+		}).connection();
+		db = coreConnection;
+	} catch (error) {
+		send({ type: "fatal", error: serializeError(error) });
+		closeAndExit(1);
+	}
 	if (db === undefined) closeAndExit(1);
 	parentWatch = setInterval(() => {
 		if (process.ppid !== parentPid) closeAndExit(0);
@@ -427,9 +427,14 @@ export function runDbOwnerWorker(): void {
 	function executeReadOnlyStatement(statement: DbOwnerStatement): unknown {
 		if (statement.result === "run") throw new Error("DB owner readonly statements must return rows");
 		const reuse = /^(SELECT|WITH)\b/i.test(statement.sql.trimStart());
-		const readonlyDb = (reuse ? readDb : undefined) ?? openConnection(ownerDbPath, {
-            networkFilesystem: false, now: new Date().toISOString(), readonly: true, lock: "external",
-        });
+		const readonlyDb =
+			(reuse ? readDb : undefined) ??
+			openConnection(ownerDbPath, {
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+				readonly: true,
+				lock: "external",
+			});
 		try {
 			if (readonlyDb !== readDb) {
 				configureEvidencePurgeConnection(readonlyDb);
@@ -1155,7 +1160,7 @@ export function runDbOwnerWorker(): void {
 		}
 		if (!recallAccessorReady) {
 			const { initDbAccessorAsync } = await import("./accessor");
-			await initDbAccessorAsync(ownerDbPath);
+			await initDbAccessorAsync(ownerDbPath, { connection: coreConnection });
 			recallAccessorReady = true;
 		}
 		const { getDbAccessor } = await import("./accessor");
@@ -1214,7 +1219,7 @@ export function runDbOwnerWorker(): void {
 	async function executeVectorSearch(payload: DbOwnerVectorSearchPayload): Promise<unknown> {
 		if (!recallAccessorReady) {
 			const { initDbAccessorAsync } = await import("./accessor");
-			await initDbAccessorAsync(ownerDbPath);
+			await initDbAccessorAsync(ownerDbPath, { connection: coreConnection });
 			recallAccessorReady = true;
 		}
 		const { getDbAccessor } = await import("./accessor");
@@ -1284,9 +1289,9 @@ export function runDbOwnerWorker(): void {
 		};
 	}
 
-    function installAuthorityEpoch(): void {
-        authorityEpochReady = true;
-    }
+	function installAuthorityEpoch(): void {
+		authorityEpochReady = true;
+	}
 
 	function installHeadInvalidation(): void {
 		db.exec(
@@ -1381,13 +1386,15 @@ export function runDbOwnerWorker(): void {
 		}
 	}
 
-    async function execute(job: DbOwnerJob, context: JobExecutionContext): Promise<unknown> {
-        if (job.request.kind !== "initialize" && coreConnection.epoch === 0) {
-            coreConnection.migrate({ now: new Date().toISOString() });
-            db = withFtsAdmissionWrites(coreConnection);
-            installAuthorityEpoch();
-            installHeadInvalidation();
-        }
+	async function execute(job: DbOwnerJob, context: JobExecutionContext): Promise<unknown> {
+		if (staleEpoch && job.lane !== "read" && job.lane !== "verify")
+			throw Object.assign(new Error("DB owner has retired after an epoch takeover"), { code: "STALE_EPOCH" });
+		if (job.request.kind !== "initialize" && coreConnection.epoch === 0) {
+			coreConnection.migrate({ now: new Date().toISOString() });
+			db = withFtsAdmissionWrites(coreConnection);
+			installAuthorityEpoch();
+			installHeadInvalidation();
+		}
 		if (job.request.kind === "session_start_candidates") {
 			if (job.lane !== "read") throw new Error("Candidate pools require the read lane");
 			const scope = requireReadScope(job.request.scope);
@@ -1744,10 +1751,9 @@ export function runDbOwnerWorker(): void {
 			);
 		}
 		if (job.request.kind === "health_ready") {
-			const { hasPendingMigrations } = await import("@signet/core");
 			const { getQueueHealth } = await import("../../telemetry/diagnostics/diagnostics");
 			return {
-				migrationsOk: !hasPendingMigrations(db as never),
+				migrationsOk: !coreConnection.hasPendingMigrations(),
 				queueHealth: getQueueHealth(db as never),
 			};
 		}
@@ -1956,6 +1962,7 @@ export function runDbOwnerWorker(): void {
 	function repairFtsBatch(): void {
 		ftsRepairDue = false;
 		if (coreConnection.epoch === 0) return;
+		if (staleEpoch) return;
 		if (writeBlocked) {
 			scheduleFtsRepair(1000);
 			return;
@@ -2030,6 +2037,10 @@ export function runDbOwnerWorker(): void {
 						});
 				}
 			} catch (error) {
+				if (typeof error === "object" && error !== null && "code" in error && error.code === "STALE_EPOCH") {
+					staleEpoch = true;
+					writeBlocked = true;
+				}
 				if (error instanceof DbOwnerCancellationRequested) {
 					result(job.id, "cancelled", undefined, { startedAt, finishedAt: Date.now() });
 				} else {

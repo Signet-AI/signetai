@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Database } from "@signet/core";
+import { MemoryStore as Database } from "@signet/core";
 
 export async function prepareOwnerDaemonFixture(): Promise<{ root: string; endpoint: string }> {
 	const root = process.env.SIGNET_PATH;

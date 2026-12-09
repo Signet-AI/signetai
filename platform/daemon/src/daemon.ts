@@ -24,7 +24,6 @@ import {
 	buildArchitectureDoc,
 	configuredRoutingTargetRefs,
 	DAEMON_RUNTIME_ENV,
-	findSqliteVecExtension,
 	formatWorkspacePreflightError,
 	identityModeManagesFiles,
 	loadConfiguredHarnesses,
@@ -89,7 +88,6 @@ import {
 	isVectorRuntimeUsable,
 	pendingMigrationBackupPath,
 	pruneMigrationBackupsAfterIntegrity,
-	resolveSqliteRuntimeConfig,
 	setDatabaseIntegrityWritesBlocked,
 	VEC_EMBEDDING_POST_READY_BUDGET_MS,
 } from "./db/owner/accessor";
@@ -553,7 +551,6 @@ app.use("*", async (c, next) => {
 		503,
 	);
 });
-const sqliteRuntime = resolveSqliteRuntimeConfig({ agentsDir: AGENTS_DIR });
 
 export function createRecallDbOwnerOptions(
 	sqlitePath: string | undefined,
@@ -561,7 +558,7 @@ export function createRecallDbOwnerOptions(
 ): DbOwnerClientOptions {
 	return { dbPath: MEMORY_DB, sqlitePath, migrationControl };
 }
-const recallOwner = createDbOwnerClient(createRecallDbOwnerOptions(sqliteRuntime.choice?.path, daemonMigrationControl));
+const recallOwner = createDbOwnerClient(createRecallDbOwnerOptions(undefined, daemonMigrationControl));
 recallDbOwner = recallOwner;
 
 registerGlobalMiddleware(app);
@@ -2688,8 +2685,7 @@ async function main() {
 
 	const initResult =
 		retainedMigrationCorrupt || retainedMigrationReadFailed ? null : await owner.initialize(AGENTS_DIR);
-	const initExtensionPath =
-		initResult?.extensionPath ?? getVectorRuntimeStatus().extensionPath ?? findSqliteVecExtension() ?? "";
+	const initExtensionPath = initResult?.extensionPath ?? getVectorRuntimeStatus().extensionPath ?? "builtin:sqlite-vec";
 	const deferredMigrationVerification = initResult?.deferredMigrationVerification === true;
 	if (retainedMigrationCorrupt) {
 		armMigrationIntegrityWriteBlock();

@@ -84,7 +84,7 @@ function assertDbSpace(operation: DbSpaceOperation, dbPath: string, deps: DbSpac
 const UNKNOWN_DB_SPACE_METRICS: DbSpaceMetrics = { dbBytes: 0, freeBytes: null, requiredBytes: 0 };
 export interface PragmaReadDb {
 	prepare(sql: string): {
-		get(...args: unknown[]): Record<string, unknown> | undefined;
+		get(...args: unknown[]): Record<string, unknown> | null | undefined;
 		all(...args: unknown[]): Record<string, unknown>[];
 	};
 }
@@ -92,7 +92,7 @@ export interface PragmaDb extends PragmaReadDb {
 	exec(sql: string): void;
 	prepare(sql: string): {
 		run(...args: unknown[]): unknown;
-		get(...args: unknown[]): Record<string, unknown> | undefined;
+		get(...args: unknown[]): Record<string, unknown> | null | undefined;
 		all(...args: unknown[]): Record<string, unknown>[];
 	};
 }
@@ -144,7 +144,7 @@ function getAutoVacuumMode(db: PragmaReadDb): number {
 	return typeof row?.auto_vacuum === "number" ? row.auto_vacuum : 0;
 }
 
-function stateFromRow(row: Record<string, unknown> | undefined): VacuumConversionStatus {
+function stateFromRow(row: Record<string, unknown> | null | undefined): VacuumConversionStatus {
 	if (!row) {
 		return {
 			state: "not_required",
@@ -174,7 +174,7 @@ function stateFromRow(row: Record<string, unknown> | undefined): VacuumConversio
 	};
 }
 
-function readStateRow(db: PragmaReadDb): Record<string, unknown> | undefined {
+function readStateRow(db: PragmaReadDb): Record<string, unknown> | null | undefined {
 	if (!hasTable(db, VACUUM_CONVERSION_STATE_TABLE)) return undefined;
 	return db.prepare(`SELECT * FROM ${VACUUM_CONVERSION_STATE_TABLE} WHERE id = 1`).get();
 }
@@ -188,7 +188,7 @@ function toPragmaReadDb(db: ReadDb): PragmaReadDb {
 		prepare(sql: string) {
 			const stmt = db.prepare(sql);
 			return {
-				get(...args: unknown[]): Record<string, unknown> | undefined {
+				get(...args: unknown[]): Record<string, unknown> | null | undefined {
 					return stmt.get(...args);
 				},
 				all(...args: unknown[]): Record<string, unknown>[] {
@@ -210,7 +210,7 @@ function toPragmaDb(db: WriteDb): PragmaDb {
 				run(...args: unknown[]): unknown {
 					return stmt.run(...args);
 				},
-				get(...args: unknown[]): Record<string, unknown> | undefined {
+				get(...args: unknown[]): Record<string, unknown> | null | undefined {
 					return stmt.get(...args);
 				},
 				all(...args: unknown[]): Record<string, unknown>[] {

@@ -83,6 +83,7 @@ export interface DbOwnerHealth {
 	readonly state: DbOwnerHealthState;
 	readonly initialization: DbOwnerInitializationState;
 	readonly databaseReady: boolean;
+	readonly staleEpoch?: boolean;
 	readonly pid: number | null;
 	readonly generation: number;
 	readonly queuedJobs: number;
@@ -342,6 +343,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	const largeMessageQueue: { readonly jobId: string; readonly chars: number }[] = [];
 	let stderr = "";
 	let writeBlocked = false;
+	let staleEpoch = false;
 	const migrationControl =
 		options.migrationControl ?? new MigrationControlBoundary(`db-owner:${options.dbPath}:${process.pid}`);
 	sweepStaleCancellationRegistries(dirname(options.dbPath));
@@ -388,7 +390,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			initialization,
 			migration,
 			lastMeasuredAtMs,
-			databaseReady: initialization === "ready",
+			databaseReady: initialization === "ready" && !staleEpoch,
+			staleEpoch,
 			pid,
 			generation,
 			queuedJobs: jobs.length,
@@ -751,6 +754,11 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			);
 			return;
 		}
+		if (event.outcome === "failed" && event.error?.code === "STALE_EPOCH") {
+			staleEpoch = true;
+			writeBlocked = true;
+			lastError = event.error.message;
+		}
 		const hardTimer = hardDeadlineTimers.get(event.jobId);
 		if (hardTimer !== undefined) clearTimeout(hardTimer);
 		hardDeadlineTimers.delete(event.jobId);
@@ -861,6 +869,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			if (child !== owner || state !== "ready") return await start();
 			return;
 		}
+		if (staleEpoch) throw new DbOwnerError("STALE_EPOCH", "DB owner has retired after an epoch takeover");
 		if (startPromise !== null) return await startPromise;
 		const retiredClose = retiredChildClose;
 		if (retiredClose !== null) {
@@ -1178,7 +1187,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	}
 
 	function setWriteBlocked(blocked: boolean): void {
-		writeBlocked = blocked;
+		writeBlocked = staleEpoch || blocked;
 		if (blocked) {
 			for (const entry of [...pending.values()]) {
 				if (entry.job.lane !== "read" && entry.job.lane !== "verify") cancel(entry.job.id);
