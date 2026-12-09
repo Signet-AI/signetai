@@ -41,7 +41,7 @@ Copies the running `signet` binary to a directory on `PATH`. Run it from the com
 | `--daemon-js-assets <path>` | | Bun daemon bundle tarball to unpack next to the binary. |
 | `--json` | off | Print the result as JSON. |
 
-In an interactive terminal, it adds the directory to your shell profile if it is not already on your `PATH`. It does not ask first. If a daemon is running, it restarts it on the new binary.
+In an interactive terminal, it adds the directory to your Bash or Zsh profile if it is not already on your `PATH`, without asking first. Otherwise, it prints how to add it yourself. If a daemon is running, it restarts it on the new binary.
 
 ## `signet setup`
 
