@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { buildEmbeddingHealth } from "./health";
 
 describe("buildEmbeddingHealth", () => {
-	test("reports macOS SQLite guidance when vec table is missing", () => {
+	test("reports bundled vector recovery guidance when vec table is missing", () => {
 		const db = new Database(":memory:");
 		db.exec(`
 			CREATE TABLE memories (
@@ -48,7 +48,7 @@ describe("buildEmbeddingHealth", () => {
 
 		const vec = report.checks.find((check) => check.name === "vec-table-sync");
 		expect(vec?.status).toBe("warn");
-		expect(vec?.fix).toContain("macOS");
+		expect(vec?.fix).toBe("Vector extension failed to load: loadExtension blocked");
 		expect(vec?.detail).toEqual({
 			sqlite: null,
 			sqliteAttempt: "/tmp/bad-sqlite.dylib",
@@ -59,6 +59,28 @@ describe("buildEmbeddingHealth", () => {
 			error: "no such table: vec_embeddings",
 		});
 
+		const missingBundle = buildEmbeddingHealth(
+			db,
+			{ provider: "ollama", model: "nomic-embed-text", dimensions: 768, base_url: "http://127.0.0.1:11434" },
+			{
+				provider: "ollama",
+				model: "nomic-embed-text",
+				available: true,
+				base_url: "http://127.0.0.1:11434",
+				checkedAt: new Date().toISOString(),
+			},
+			{
+				sqlite: null,
+				sqliteAttempt: null,
+				sqliteWarning: null,
+				extensionPath: null,
+				extensionLoaded: false,
+				extensionLoadError: null,
+			},
+		);
+		expect(missingBundle.checks.find((check) => check.name === "vec-table-sync")?.fix).toBe(
+			"Restart daemon; if the bundled vector extension remains unavailable, reinstall Signet",
+		);
 		db.close();
 	});
 
