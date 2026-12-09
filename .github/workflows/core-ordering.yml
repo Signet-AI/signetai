@@ -1,0 +1,29 @@
+name: Core workspace ordering
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  workspace-ordering:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Download pinned TLC
+        shell: bash
+        run: |
+          curl --fail --location --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$RUNNER_TEMP/tla2tools.jar"
+          printf '%s  %s\n' 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 "$RUNNER_TEMP/tla2tools.jar" | sha256sum --check --strict
+      - name: Check workspace ordering invariants
+        shell: bash
+        run: |
+          timeout 300 java -XX:+UseParallelGC -Xmx2g -Djava.io.tmpdir="$RUNNER_TEMP" -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC -workers 2 -metadir "$RUNNER_TEMP/tlc-state" platform/core/spec/WorkspaceOrdering.tla
