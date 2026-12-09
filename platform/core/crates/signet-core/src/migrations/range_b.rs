@@ -129,6 +129,51 @@ mod v124_import_derived_lifecycle;
 #[path = "v125_memory_content_safety.rs"]
 mod v125_memory_content_safety;
 
+#[path = "v126_dreaming_surprisal_attention.rs"]
+mod v126_dreaming_surprisal_attention;
+
+#[path = "v127_ontology_contradictions.rs"]
+mod v127_ontology_contradictions;
+
+#[path = "v128_bounded_queue_diagnostics.rs"]
+mod v128_bounded_queue_diagnostics;
+
+#[path = "v129_retire_structural_jobs.rs"]
+mod v129_retire_structural_jobs;
+
+#[path = "v130_embedding_repair_state.rs"]
+mod v130_embedding_repair_state;
+
+#[path = "v131_dreaming_evidence_consumption.rs"]
+mod v131_dreaming_evidence_consumption;
+
+#[path = "v132_observer_scoped_epistemic_assertions.rs"]
+mod v132_observer_scoped_epistemic_assertions;
+
+#[path = "v133_dreaming_memory_head.rs"]
+mod v133_dreaming_memory_head;
+
+#[path = "v134_scope_memory_head_entries.rs"]
+mod v134_scope_memory_head_entries;
+
+#[path = "v135_memory_head_publication.rs"]
+mod v135_memory_head_publication;
+
+#[path = "v136_memory_head_revisions.rs"]
+mod v136_memory_head_revisions;
+
+#[path = "v137_dreaming_head_manifest.rs"]
+mod v137_dreaming_head_manifest;
+
+#[path = "v138_bounded_status_projections.rs"]
+mod v138_bounded_status_projections;
+
+#[path = "v139_native_source_sync_state.rs"]
+mod v139_native_source_sync_state;
+
+#[path = "v140_transcript_recovery_frontier.rs"]
+mod v140_transcript_recovery_frontier;
+
 pub(super) static MIGRATIONS: &[Migration] = &[
     Migration {
         version: 96,
@@ -606,6 +651,182 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         name: "memory-content-safety",
         up: v125_memory_content_safety::up,
         artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 126,
+        name: "dreaming-surprisal-attention",
+        up: v126_dreaming_surprisal_attention::up,
+        artifacts: Some(Artifacts {
+            tables: &["dreaming_attention"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 127,
+        name: "ontology-contradictions",
+        up: v127_ontology_contradictions::up,
+        artifacts: Some(Artifacts {
+            tables: &["ontology_contradictions"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 128,
+        name: "bounded-queue-diagnostics",
+        up: v128_bounded_queue_diagnostics::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 129,
+        name: "retire-structural-jobs",
+        up: v129_retire_structural_jobs::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 130,
+        name: "embedding-repair-state",
+        up: v130_embedding_repair_state::up,
+        artifacts: Some(Artifacts {
+            tables: &["embedding_repair_budget", "embedding_repair_backoff"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 131,
+        name: "dreaming-evidence-consumption",
+        up: v131_dreaming_evidence_consumption::up,
+        artifacts: Some(Artifacts {
+            tables: &["dreaming_evidence_consumption"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 132,
+        name: "observer-scoped-epistemic-assertions",
+        up: v132_observer_scoped_epistemic_assertions::up,
+        artifacts: Some(Artifacts {
+            tables: &["epistemic_assertions"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 133,
+        name: "dreaming-memory-head",
+        up: v133_dreaming_memory_head::up,
+        artifacts: Some(Artifacts {
+            tables: &[
+                "memory_head_revisions",
+                "memory_head_entries",
+                "memory_head_revision_entries",
+            ],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 134,
+        name: "scope-memory-head-entries",
+        up: v134_scope_memory_head_entries::up,
+        artifacts: Some(Artifacts {
+            tables: &["memory_head_entries"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 135,
+        name: "memory-head-publication",
+        up: v135_memory_head_publication::up,
+        artifacts: Some(Artifacts {
+            tables: &["memory_head_publications"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 136,
+        name: "memory-head-revisions",
+        up: v136_memory_head_revisions::up,
+        artifacts: Some(Artifacts {
+            tables: &["memory_head_revisions"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 137,
+        name: "dreaming-head-manifest",
+        up: v137_dreaming_head_manifest::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "dreaming_passes",
+                    column: "head_revision",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "dreaming_passes",
+                    column: "head_hash",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 138,
+        name: "bounded-status-projections",
+        up: v138_bounded_status_projections::up,
+        artifacts: Some(Artifacts {
+            tables: &[
+                "transcript_capture_status",
+                "memories_duplicate_hash_counts",
+                "memories_diagnostics_state",
+            ],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 139,
+        name: "native-source-sync-state",
+        up: v139_native_source_sync_state::up,
+        artifacts: Some(Artifacts {
+            tables: &["native_source_sync_state"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 140,
+        name: "transcript-recovery-frontier",
+        up: v140_transcript_recovery_frontier::up,
+        artifacts: Some(Artifacts {
+            tables: &["transcript_recovery_frontiers"],
+            indexes: &[],
+            columns: &[],
+        }),
         foreign_keys_off: false,
     },
 ];
