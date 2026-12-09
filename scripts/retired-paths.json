@@ -1,5 +1,15 @@
 [
 	{
+		"path": "tests/native/migration-driver.rs",
+		"reason": "Migration tests exercise the native binding and production runner; do not restore a test-only Rust execution path.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/binding/test/migrations/rust-driver.ts",
+		"reason": "Native migration tests run through the binding, not a cargo-built stdio SQL adapter.",
+		"retiredIn": "2026-12-09"
+	},
+	{
 		"path": "platform/daemon/src/memory/classifications/test-support/classification-fence.ts",
 		"reason": "Non-vector classification fixtures preserve the base schema; vector preparation uses explicit projection fixtures and the canonical job driver.",
 		"retiredIn": "2026-12-09"

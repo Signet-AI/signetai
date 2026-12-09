@@ -16,7 +16,7 @@ for (const partial of [false, true])
 			if (!partial) {
 				admission(raw);
 				raw.exec(
-					"CREATE TABLE memories(id TEXT PRIMARY KEY,content TEXT,agent_id TEXT,visibility TEXT,project TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE memories_fts USING fts5(content);INSERT INTO memories VALUES('old','alpha','alice','global',NULL,NULL)",
+					"INSERT INTO memories(id,content,agent_id,visibility,project,compartment_id,created_at,updated_at) VALUES('old','alpha','alice','global',NULL,NULL,'now','now')",
 				);
 			}
 			up(raw);
@@ -40,19 +40,26 @@ for (const partial of [false, true])
 			raw.close();
 		}
 	});
-test("a partial hint schema waits for its parent before enrollment", () => {
+test("a partial hint upgrade restores its parent before enrollment", () => {
 	const raw = createMigrationDb(":memory:");
 	try {
-		admission(raw);
 		raw.exec(
-			"CREATE TABLE memory_hints(id TEXT,memory_id TEXT,agent_id TEXT,hint TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE memory_hints_fts USING fts5(hint)",
+			"CREATE TABLE memory_hints(id TEXT,memory_id TEXT,agent_id TEXT,hint TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE memory_hints_fts USING fts5(hint,content='memory_hints',content_rowid='rowid')",
 		);
 		expect(() => up(raw)).not.toThrow();
 		expect(() => up(raw)).not.toThrow();
-		expect(raw.query("SELECT source_root FROM fts_shard_repairs WHERE base='memory_hints_fts'").get()).toEqual({
-			source_root: null,
+		expect(raw.query("SELECT name FROM sqlite_schema WHERE type='table' AND name='memories'").get()).toEqual({
+			name: "memories",
 		});
+		const source = raw
+			.query("SELECT rootpage AS source_root FROM sqlite_schema WHERE type='table' AND name='memory_hints'")
+			.get();
+		expect(source).not.toBeNull();
+		expect(raw.query("SELECT source_root FROM fts_shard_repairs WHERE base='memory_hints_fts'").get()).toEqual(source);
 		const db = withFtsAdmissionWrites(raw);
+		for (let i = 0; i < 20 && hasPendingFtsAdmissionRepair(db, "memory_hints_fts"); i++) {
+			repairFtsAdmissionStepInTx(db, "memory_hints_fts");
+		}
 		expect(hasPendingFtsAdmissionRepair(db, "memory_hints_fts")).toBe(false);
 	} finally {
 		raw.close();
@@ -63,7 +70,7 @@ test("opening a v188 writer before upgrade does not consume legacy pending rows"
 	try {
 		admission(raw);
 		raw.exec(
-			"CREATE TABLE memories(id TEXT PRIMARY KEY,content TEXT,agent_id TEXT,visibility TEXT,project TEXT,compartment_id INTEGER);CREATE VIRTUAL TABLE memories_fts USING fts5(content);INSERT INTO memories VALUES('old','alpha','alice','global',NULL,NULL)",
+			"INSERT INTO memories(id,content,agent_id,visibility,project,compartment_id,created_at,updated_at) VALUES('old','alpha','alice','global',NULL,NULL,'now','now')",
 		);
 		const early = withFtsAdmissionWrites(raw);
 		up(early);

@@ -213,10 +213,7 @@ describe("migration framework", () => {
 
 	test("migration 147 preserves existing replay records when upgrading from migration 146", () => {
 		db = createFreshDb();
-		db.exec(
-			"CREATE TABLE session_transcripts (session_key TEXT, content TEXT, agent_id TEXT, created_at TEXT NOT NULL)",
-		);
-		sourceTranscriptImport(db);
+		db.migrate({ targetVersion: 146, now: new Date().toISOString() });
 		db.exec("PRAGMA foreign_keys = ON");
 
 		db.prepare(
@@ -593,37 +590,24 @@ describe("migration framework", () => {
 
 	test("document scope columns backfill from metadata and linked memories", () => {
 		db = createFreshDb();
-		db.exec(`
-			CREATE TABLE documents (
-				id TEXT PRIMARY KEY,
-				source_url TEXT,
-				metadata_json TEXT
-			);
-			CREATE TABLE memories (
-				id TEXT PRIMARY KEY,
-				agent_id TEXT,
-				project TEXT
-			);
-			CREATE TABLE document_memories (
-				document_id TEXT NOT NULL,
-				memory_id TEXT NOT NULL
-			);
-		`);
-		db.query("INSERT INTO documents (id, metadata_json) VALUES (?, ?)").run(
-			"doc-metadata",
-			JSON.stringify({ signet: { agentId: "agent-meta", project: "/repo/meta" } }),
-		);
-		db.query("INSERT INTO documents (id, metadata_json) VALUES (?, ?)").run(
-			"doc-metadata-authoritative",
-			JSON.stringify({ signet: { agentId: "agent-meta", project: "/repo/meta" } }),
-		);
-		db.query("INSERT INTO documents (id, metadata_json) VALUES ('doc-linked', NULL)").run();
-		db.query("INSERT INTO documents (id, metadata_json) VALUES ('doc-default', NULL)").run();
+		db.migrate({ targetVersion: 79, now: new Date().toISOString() });
 		db.query(
-			"INSERT INTO memories (id, agent_id, project) VALUES ('mem-linked', 'agent-linked', '/repo/linked')",
+			"INSERT INTO documents (id, metadata_json,source_type,created_at,updated_at) VALUES (?, ?,'fixture','now','now')",
+		).run("doc-metadata", JSON.stringify({ signet: { agentId: "agent-meta", project: "/repo/meta" } }));
+		db.query(
+			"INSERT INTO documents (id, metadata_json,source_type,created_at,updated_at) VALUES (?, ?,'fixture','now','now')",
+		).run("doc-metadata-authoritative", JSON.stringify({ signet: { agentId: "agent-meta", project: "/repo/meta" } }));
+		db.query(
+			"INSERT INTO documents (id, metadata_json,source_type,created_at,updated_at) VALUES ('doc-linked', NULL,'fixture','now','now')",
 		).run();
 		db.query(
-			"INSERT INTO memories (id, agent_id, project) VALUES ('mem-conflict', 'agent-conflict', '/repo/conflict')",
+			"INSERT INTO documents (id, metadata_json,source_type,created_at,updated_at) VALUES ('doc-default', NULL,'fixture','now','now')",
+		).run();
+		db.query(
+			"INSERT INTO memories (id, agent_id, project,content,created_at,updated_at) VALUES ('mem-linked', 'agent-linked', '/repo/linked','linked','now','now')",
+		).run();
+		db.query(
+			"INSERT INTO memories (id, agent_id, project,content,created_at,updated_at) VALUES ('mem-conflict', 'agent-conflict', '/repo/conflict','conflict','now','now')",
 		).run();
 		db.query("INSERT INTO document_memories (document_id, memory_id) VALUES ('doc-linked', 'mem-linked')").run();
 		db.query(
@@ -939,36 +923,8 @@ describe("migration framework", () => {
 
 	test("migration 046 keeps multi-agent session summaries upgrade-safe", () => {
 		db = createFreshDb();
-		db.exec(`
-			CREATE TABLE session_summaries (
-				id TEXT PRIMARY KEY,
-				project TEXT,
-				depth INTEGER NOT NULL DEFAULT 0,
-				kind TEXT NOT NULL,
-				content TEXT NOT NULL,
-				token_count INTEGER,
-				earliest_at TEXT NOT NULL,
-				latest_at TEXT NOT NULL,
-				session_key TEXT,
-				harness TEXT,
-				agent_id TEXT NOT NULL DEFAULT 'default',
-				source_type TEXT,
-				source_ref TEXT,
-				meta_json TEXT,
-				created_at TEXT NOT NULL
-			);
-			CREATE TABLE session_summary_children (
-				parent_id TEXT NOT NULL,
-				child_id TEXT NOT NULL,
-				ordinal INTEGER NOT NULL,
-				PRIMARY KEY (parent_id, child_id)
-			);
-			CREATE TABLE session_summary_memories (
-				summary_id TEXT NOT NULL,
-				memory_id TEXT NOT NULL,
-				PRIMARY KEY (summary_id, memory_id)
-			);
-		`);
+		db.migrate({ targetVersion: 45, now: new Date().toISOString() });
+		db.exec("DROP INDEX idx_summaries_session_depth");
 
 		const now = new Date().toISOString();
 		db.prepare(
@@ -989,36 +945,8 @@ describe("migration framework", () => {
 
 	test("migration 046 deduplicates same-agent retry rows before adding uniqueness", () => {
 		db = createFreshDb();
-		db.exec(`
-			CREATE TABLE session_summaries (
-				id TEXT PRIMARY KEY,
-				project TEXT,
-				depth INTEGER NOT NULL DEFAULT 0,
-				kind TEXT NOT NULL,
-				content TEXT NOT NULL,
-				token_count INTEGER,
-				earliest_at TEXT NOT NULL,
-				latest_at TEXT NOT NULL,
-				session_key TEXT,
-				harness TEXT,
-				agent_id TEXT NOT NULL DEFAULT 'default',
-				source_type TEXT,
-				source_ref TEXT,
-				meta_json TEXT,
-				created_at TEXT NOT NULL
-			);
-			CREATE TABLE session_summary_children (
-				parent_id TEXT NOT NULL,
-				child_id TEXT NOT NULL,
-				ordinal INTEGER NOT NULL,
-				PRIMARY KEY (parent_id, child_id)
-			);
-			CREATE TABLE session_summary_memories (
-				summary_id TEXT NOT NULL,
-				memory_id TEXT NOT NULL,
-				PRIMARY KEY (summary_id, memory_id)
-			);
-		`);
+		db.migrate({ targetVersion: 45, now: new Date().toISOString() });
+		db.exec("DROP INDEX idx_summaries_session_depth");
 
 		const now = new Date().toISOString();
 		const later = new Date(Date.now() + 1000).toISOString();
@@ -1281,27 +1209,7 @@ describe("migration framework", () => {
 
 	test("migration 117 handles a legacy summary queue with only created_at", () => {
 		db = createFreshDb();
-		db.exec(`
-			CREATE TABLE session_transcripts (
-				session_key TEXT NOT NULL,
-				content TEXT NOT NULL,
-				harness TEXT,
-				project TEXT,
-				agent_id TEXT NOT NULL,
-				created_at TEXT NOT NULL,
-				updated_at TEXT,
-				PRIMARY KEY (agent_id, session_key)
-			);
-			CREATE TABLE summary_jobs (
-				id TEXT PRIMARY KEY,
-				session_key TEXT,
-				harness TEXT NOT NULL,
-				project TEXT,
-				transcript TEXT NOT NULL,
-				status TEXT NOT NULL,
-				created_at TEXT NOT NULL
-			);
-		`);
+		db.migrate({ targetVersion: 116, now: new Date().toISOString() });
 		db.prepare(
 			`INSERT INTO session_transcripts (session_key, content, agent_id, created_at, updated_at)
 			 VALUES ('legacy-session', 'legacy canonical content', 'default', '2026-08-09T14:00:00.000Z', '2026-08-09T14:00:00.000Z')`,
@@ -1315,6 +1223,9 @@ describe("migration framework", () => {
 			 VALUES ('legacy-null', NULL, 'codex', 'orphaned legacy payload', 'pending', '2026-08-09T14:02:00.000Z')`,
 		).run();
 
+		db.exec(
+			"UPDATE summary_jobs SET completed_at=NULL,captured_at=NULL,ended_at=NULL,trigger=CASE WHEN session_key IS NULL THEN 'checkpoint' ELSE 'session_end' END",
+		);
 		expect(() => retireSummaryWorker(db)).not.toThrow();
 		const transcript = db
 			.prepare(
@@ -1335,26 +1246,17 @@ describe("migration framework", () => {
 		expect(db.prepare("SELECT COUNT(*) AS count FROM summary_jobs").get()).toEqual({ count: 0 });
 	});
 
-	test("migration 117 creates a compatible completion index without updated_at", () => {
+	test("migration 117 repairs a missing timestamp before creating its completion index", () => {
 		db = createFreshDb();
-		db.exec(`
-			CREATE TABLE session_transcripts (
-				session_key TEXT NOT NULL,
-				content TEXT NOT NULL,
-				harness TEXT,
-				project TEXT,
-				agent_id TEXT NOT NULL,
-				created_at TEXT NOT NULL,
-				PRIMARY KEY (agent_id, session_key)
-			);
-		`);
+		db.migrate({ targetVersion: 116, now: new Date().toISOString() });
+		db.exec("DROP INDEX idx_st_agent_updated; ALTER TABLE session_transcripts DROP COLUMN updated_at");
 
 		expect(() => retireSummaryWorker(db)).not.toThrow();
 		expect(() => retireSummaryWorker(db)).not.toThrow();
 		const indexColumns = db.prepare("PRAGMA index_info(idx_st_agent_completed)").all() as ReadonlyArray<{
 			name?: unknown;
 		}>;
-		expect(indexColumns.map((column) => column.name)).toEqual(["agent_id", "completed_at"]);
+		expect(indexColumns.map((column) => column.name)).toEqual(["agent_id", "completed_at", "updated_at"]);
 	});
 
 	test("migration 129 retires only legacy pending and leased structural jobs with an audit trail", () => {
@@ -1625,39 +1527,8 @@ describe("migration framework", () => {
 
 	test("migration 105 rebuilds entities, preserving rows, indexes, and FTS triggers", () => {
 		db = createFreshDb();
-		db.exec(`
-			CREATE TABLE entity_communities (id TEXT PRIMARY KEY);
-			CREATE TABLE entities (
-				id TEXT PRIMARY KEY,
-				name TEXT NOT NULL UNIQUE,
-				entity_type TEXT NOT NULL,
-				description TEXT,
-				created_at TEXT NOT NULL,
-				updated_at TEXT NOT NULL,
-				canonical_name TEXT,
-				mentions INTEGER DEFAULT 0,
-				embedding BLOB,
-				agent_id TEXT NOT NULL DEFAULT 'default',
-				pinned INTEGER NOT NULL DEFAULT 0,
-				pinned_at TEXT,
-				last_synthesized_at TEXT,
-				community_id TEXT REFERENCES entity_communities(id),
-				source_id TEXT,
-				source_kind TEXT,
-				source_path TEXT,
-				source_root TEXT,
-				status TEXT NOT NULL DEFAULT 'active',
-				archived_at TEXT,
-				archived_by TEXT,
-				archive_reason TEXT,
-				proposal_id TEXT,
-				proposal_evidence TEXT NOT NULL DEFAULT '[]'
-			);
-			CREATE VIRTUAL TABLE entities_fts USING fts5(
-				name, canonical_name,
-				content='entities', content_rowid='rowid'
-			);
-			INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, description, created_at, updated_at)
+		db.migrate({ targetVersion: 104, now: new Date().toISOString() });
+		db.exec(`INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, description, created_at, updated_at)
 			VALUES ('entity:hermes-agent:dreaming', 'dreaming', 'dreaming', 'system', 'hermes-agent',
 				'owned by harness', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
 		`);
@@ -1701,41 +1572,14 @@ describe("migration framework", () => {
 
 	test("migration 070 adds ontology control-plane status and version state safely", () => {
 		db = createFreshDb();
-		db.exec(`
-			CREATE TABLE entities (
-				id TEXT PRIMARY KEY,
-				agent_id TEXT NOT NULL,
-				updated_at TEXT NOT NULL
-			);
-			CREATE TABLE entity_aspects (
-				id TEXT PRIMARY KEY,
-				entity_id TEXT NOT NULL,
-				agent_id TEXT NOT NULL,
-				updated_at TEXT NOT NULL
-			);
-			CREATE TABLE entity_attributes (
-				id TEXT PRIMARY KEY,
-				aspect_id TEXT NOT NULL,
-				agent_id TEXT NOT NULL,
-				group_key TEXT,
-				claim_key TEXT,
-				status TEXT NOT NULL DEFAULT 'active',
-				updated_at TEXT NOT NULL
-			);
-			CREATE TABLE entity_dependencies (
-				id TEXT PRIMARY KEY,
-				source_entity_id TEXT NOT NULL,
-				target_entity_id TEXT NOT NULL,
-				agent_id TEXT NOT NULL,
-				updated_at TEXT NOT NULL
-			);
-			INSERT INTO entities (id, agent_id, updated_at) VALUES ('entity-1', 'ant', '2026-05-16T00:00:00.000Z');
-			INSERT INTO entity_aspects (id, entity_id, agent_id, updated_at)
-			VALUES ('aspect-1', 'entity-1', 'ant', '2026-05-16T00:00:00.000Z');
-			INSERT INTO entity_attributes (id, aspect_id, agent_id, updated_at)
-			VALUES ('attr-1', 'aspect-1', 'ant', '2026-05-16T00:00:00.000Z');
-			INSERT INTO entity_dependencies (id, source_entity_id, target_entity_id, agent_id, updated_at)
-			VALUES ('dep-1', 'entity-1', 'entity-1', 'ant', '2026-05-16T00:00:00.000Z');
+		db.migrate({ targetVersion: 69, now: new Date().toISOString() });
+		db.exec(`INSERT INTO entities (id,name,entity_type,created_at,agent_id, updated_at) VALUES ('entity-1','Entity','concept','now', 'ant', '2026-05-16T00:00:00.000Z');
+			INSERT INTO entity_aspects (id, entity_id,name,canonical_name, agent_id, updated_at)
+			VALUES ('aspect-1', 'entity-1','Aspect','aspect', 'ant', '2026-05-16T00:00:00.000Z');
+			INSERT INTO entity_attributes (id, aspect_id,kind,content,normalized_content, agent_id, updated_at)
+			VALUES ('attr-1', 'aspect-1','fact','Attribute','attribute', 'ant', '2026-05-16T00:00:00.000Z');
+			INSERT INTO entity_dependencies (id, source_entity_id, target_entity_id,dependency_type, agent_id, updated_at)
+			VALUES ('dep-1', 'entity-1', 'entity-1','requires', 'ant', '2026-05-16T00:00:00.000Z');
 		`);
 
 		ontologyControlPlaneState(db);
@@ -2679,70 +2523,41 @@ describe("migration framework", () => {
 
 	test("migration 094 adds memory_kind and backfills episodic evidence via exclusion", () => {
 		db = createFreshDb();
-		db.exec(`
-			CREATE TABLE memories (
-				id TEXT PRIMARY KEY,
-				content TEXT NOT NULL,
-				source_type TEXT,
-				is_deleted INTEGER DEFAULT 0
-			);
-		`);
-		db.prepare("INSERT INTO memories (id, content, source_type) VALUES (?, ?, ?)").run(
-			"mem-manual",
-			"manual evidence",
-			"manual",
-		);
-		db.prepare("INSERT INTO memories (id, content, source_type) VALUES (?, ?, ?)").run(
-			"mem-chunk",
-			"chunked evidence",
-			"chunk",
-		);
-		db.prepare("INSERT INTO memories (id, content, source_type) VALUES (?, ?, ?)").run(
-			"mem-codex",
-			"codex native memory",
-			"codex_native_memory",
-		);
-		db.prepare("INSERT INTO memories (id, content, source_type) VALUES (?, ?, ?)").run(
-			"mem-hermes",
-			"hermes plugin log",
-			"hermes-memory",
-		);
-		db.prepare("INSERT INTO memories (id, content, source_type) VALUES (?, ?, ?)").run(
-			"mem-custom",
-			"custom tool input",
-			"my-tool-v2",
-		);
-		db.prepare("INSERT INTO memories (id, content, source_type) VALUES (?, ?, ?)").run(
-			"mem-null",
-			"pre-pipeline row",
-			null,
-		);
-		db.prepare("INSERT INTO memories (id, content, source_type) VALUES (?, ?, ?)").run(
-			"mem-deleted",
-			"deleted manual",
-			"manual",
-		);
+		db.migrate({ targetVersion: 93, now: new Date().toISOString() });
+		db.prepare(
+			"INSERT INTO memories (id, content, source_type,created_at,updated_at,updated_by) VALUES (?, ?, ?,'now','now','test')",
+		).run("mem-manual", "manual evidence", "manual");
+		db.prepare(
+			"INSERT INTO memories (id, content, source_type,created_at,updated_at,updated_by) VALUES (?, ?, ?,'now','now','test')",
+		).run("mem-chunk", "chunked evidence", "chunk");
+		db.prepare(
+			"INSERT INTO memories (id, content, source_type,created_at,updated_at,updated_by) VALUES (?, ?, ?,'now','now','test')",
+		).run("mem-codex", "codex native memory", "codex_native_memory");
+		db.prepare(
+			"INSERT INTO memories (id, content, source_type,created_at,updated_at,updated_by) VALUES (?, ?, ?,'now','now','test')",
+		).run("mem-hermes", "hermes plugin log", "hermes-memory");
+		db.prepare(
+			"INSERT INTO memories (id, content, source_type,created_at,updated_at,updated_by) VALUES (?, ?, ?,'now','now','test')",
+		).run("mem-custom", "custom tool input", "my-tool-v2");
+		db.prepare(
+			"INSERT INTO memories (id, content, source_type,created_at,updated_at,updated_by) VALUES (?, ?, ?,'now','now','test')",
+		).run("mem-null", "pre-pipeline row", null);
+		db.prepare(
+			"INSERT INTO memories (id, content, source_type,created_at,updated_at,updated_by) VALUES (?, ?, ?,'now','now','test')",
+		).run("mem-deleted", "deleted manual", "manual");
 		db.prepare("UPDATE memories SET is_deleted = 1 WHERE id = ?").run("mem-deleted");
-		db.prepare("INSERT INTO memories (id, content, source_type) VALUES (?, ?, ?)").run(
-			"mem-extract",
-			"derived fact",
-			"extract",
-		);
-		db.prepare("INSERT INTO memories (id, content, source_type) VALUES (?, ?, ?)").run(
-			"mem-aggregate",
-			"synthesized recall",
-			"aggregate-recall",
-		);
-		db.prepare("INSERT INTO memories (id, content, source_type) VALUES (?, ?, ?)").run(
-			"mem-session-end",
-			"session summary fact",
-			"session_end",
-		);
-		db.prepare("INSERT INTO memories (id, content, source_type) VALUES (?, ?, ?)").run(
-			"mem-checkpoint",
-			"checkpoint-derived fact",
-			"checkpoint",
-		);
+		db.prepare(
+			"INSERT INTO memories (id, content, source_type,created_at,updated_at,updated_by) VALUES (?, ?, ?,'now','now','test')",
+		).run("mem-extract", "derived fact", "extract");
+		db.prepare(
+			"INSERT INTO memories (id, content, source_type,created_at,updated_at,updated_by) VALUES (?, ?, ?,'now','now','test')",
+		).run("mem-aggregate", "synthesized recall", "aggregate-recall");
+		db.prepare(
+			"INSERT INTO memories (id, content, source_type,created_at,updated_at,updated_by) VALUES (?, ?, ?,'now','now','test')",
+		).run("mem-session-end", "session summary fact", "session_end");
+		db.prepare(
+			"INSERT INTO memories (id, content, source_type,created_at,updated_at,updated_by) VALUES (?, ?, ?,'now','now','test')",
+		).run("mem-checkpoint", "checkpoint-derived fact", "checkpoint");
 
 		memoryKind(db as unknown as Parameters<typeof memoryKind>[0]);
 		memoryKind(db as unknown as Parameters<typeof memoryKind>[0]);
@@ -2766,23 +2581,13 @@ describe("migration framework", () => {
 
 	test("migration 095 reclassifies compaction recall projections as derived", () => {
 		db = createFreshDb();
-		db.exec(`
-			CREATE TABLE memories (
-				id TEXT PRIMARY KEY,
-				type TEXT,
-				memory_kind TEXT
-			);
-		`);
-		db.prepare("INSERT INTO memories (id, type, memory_kind) VALUES (?, ?, ?)").run(
-			"compaction-projection",
-			"session_summary",
-			"episodic",
-		);
-		db.prepare("INSERT INTO memories (id, type, memory_kind) VALUES (?, ?, ?)").run(
-			"user-evidence",
-			"fact",
-			"episodic",
-		);
+		db.migrate({ targetVersion: 94, now: new Date().toISOString() });
+		db.prepare(
+			"INSERT INTO memories (id, type, memory_kind,content,created_at,updated_at,updated_by) VALUES (?, ?, ?,'fixture','now','now','test')",
+		).run("compaction-projection", "session_summary", "episodic");
+		db.prepare(
+			"INSERT INTO memories (id, type, memory_kind,content,created_at,updated_at,updated_by) VALUES (?, ?, ?,'fixture','now','now','test')",
+		).run("user-evidence", "fact", "episodic");
 
 		compactionRecallProjections(db as unknown as Parameters<typeof compactionRecallProjections>[0]);
 
@@ -2796,11 +2601,11 @@ describe("migration framework", () => {
 
 	test("migration 096 drops only the retired ingestion ledger", () => {
 		db = createFreshDb();
+		db.migrate({ targetVersion: 95, now: new Date().toISOString() });
 		db.exec(`
-			CREATE TABLE memories (id TEXT PRIMARY KEY, content TEXT, memory_kind TEXT);
-			CREATE TABLE ingestion_jobs (id TEXT PRIMARY KEY, file_hash TEXT);
-			INSERT INTO memories (id, content, memory_kind) VALUES ('legacy-ingestion', 'preserved recall row', NULL);
-			INSERT INTO ingestion_jobs (id, file_hash) VALUES ('ingestion-job', 'old-hash');
+			
+			INSERT INTO memories (id, content, memory_kind,created_at,updated_at,updated_by) VALUES ('legacy-ingestion', 'preserved recall row', NULL,'now','now','test');
+			INSERT INTO ingestion_jobs (id, file_hash,source_path,source_type,started_at) VALUES ('ingestion-job', 'old-hash','fixture','file','now');
 		`);
 
 		retireLegacyIngestion(db as unknown as Parameters<typeof retireLegacyIngestion>[0]);
@@ -2817,7 +2622,7 @@ describe("migration framework", () => {
 
 	test("migration 100 adds Dreaming runbook columns to an existing pass table idempotently", () => {
 		db = createFreshDb();
-		db.exec("CREATE TABLE dreaming_passes (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, status TEXT NOT NULL)");
+		db.migrate({ targetVersion: 99, now: new Date().toISOString() });
 		dreamingRunbook(db as unknown as Parameters<typeof dreamingRunbook>[0]);
 		dreamingRunbook(db as unknown as Parameters<typeof dreamingRunbook>[0]);
 		const columns = db.query("PRAGMA table_info(dreaming_passes)").all() as Array<{ name: string }>;

@@ -5,13 +5,17 @@ import { expect, test } from "bun:test";
 test("vector admission migration declares only metadata on fresh and repeated runs", () => {
 	const db = createMigrationDb(":memory:");
 	try {
+		db.migrate({ targetVersion: 185, now: new Date().toISOString() });
+		const vectors = db.query("SELECT name,sql FROM sqlite_master WHERE sql LIKE '%USING vec0%' ORDER BY name").all();
 		up(db);
 		up(db);
 		expect(db.query("SELECT phase FROM vector_shard_repairs ORDER BY projection").all()).toEqual([
 			{ phase: "ready" },
 			{ phase: "ready" },
 		]);
-		expect(db.query("SELECT name FROM sqlite_master WHERE sql LIKE '%USING vec0%'").all()).toEqual([]);
+		expect(db.query("SELECT name,sql FROM sqlite_master WHERE sql LIKE '%USING vec0%' ORDER BY name").all()).toEqual(
+			vectors,
+		);
 	} finally {
 		db.close();
 	}
@@ -20,8 +24,9 @@ test("vector admission migration declares only metadata on fresh and repeated ru
 test("legacy admission metadata schedules bounded recall-flag repair", () => {
 	const db = createMigrationDb(":memory:");
 	try {
+		db.migrate({ targetVersion: 185, now: new Date().toISOString() });
 		db.exec(
-			"CREATE TABLE embeddings(id TEXT PRIMARY KEY,vector BLOB);INSERT INTO embeddings VALUES('legacy',X'01020304')",
+			"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at) VALUES('legacy','legacy',X'01020304',1,'memory','missing','fixture','now')",
 		);
 		up(db);
 		db.exec(
@@ -43,8 +48,9 @@ test("legacy admission metadata schedules bounded recall-flag repair", () => {
 test("partial legacy stores keep their payload and repair progress", () => {
 	const db = createMigrationDb(":memory:");
 	try {
+		db.migrate({ targetVersion: 185, now: new Date().toISOString() });
 		db.exec(
-			"CREATE TABLE embeddings_staging(id TEXT PRIMARY KEY,vector BLOB);INSERT INTO embeddings_staging VALUES('partial',X'01020304')",
+			"INSERT INTO embeddings_staging(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at) VALUES('partial','partial',X'01020304',1,'memory','missing','fixture','now')",
 		);
 		up(db);
 		db.exec(
@@ -68,8 +74,9 @@ test("partial legacy stores keep their payload and repair progress", () => {
 test("legacy vector payloads remain untouched with a resumable repair marker", () => {
 	const db = createMigrationDb(":memory:");
 	try {
+		db.migrate({ targetVersion: 185, now: new Date().toISOString() });
 		db.exec(
-			"CREATE TABLE embeddings(id TEXT PRIMARY KEY,vector BLOB);INSERT INTO embeddings VALUES('legacy',X'01020304')",
+			"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at) VALUES('legacy','legacy',X'01020304',1,'memory','missing','fixture','now')",
 		);
 		up(db);
 		expect(db.query("SELECT phase FROM vector_shard_repairs WHERE projection='vec_embeddings'").get()).toEqual({

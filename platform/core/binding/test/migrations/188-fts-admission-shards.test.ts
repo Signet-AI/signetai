@@ -6,12 +6,13 @@ for (const shape of ["legacy", "partial"] as const) {
 	test(`FTS admission migration preserves ${shape} evidence and authoritative indexes`, () => {
 		const db = createMigrationDb(":memory:");
 		try {
+			db.migrate({ targetVersion: 187, now: new Date().toISOString() });
 			db.exec(
-				"CREATE TABLE memories(id TEXT PRIMARY KEY,content TEXT);INSERT INTO memories VALUES('legacy','alpha alpha status report');CREATE VIRTUAL TABLE memories_fts USING fts5(content,content='memories');INSERT INTO memories_fts(rowid,content) SELECT rowid,content FROM memories",
+				"INSERT INTO memories(id,content,created_at,updated_at) VALUES('legacy','alpha alpha status report','now','now')",
 			);
 			if (shape === "partial")
 				db.exec(
-					"CREATE TABLE embeddings_staging(id TEXT PRIMARY KEY,vector BLOB);INSERT INTO embeddings_staging VALUES('partial',X'01020304')",
+					"INSERT INTO embeddings_staging(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at) VALUES('partial','partial',X'01020304',1,'memory','missing','fixture','now')",
 				);
 			const before = db
 				.query("SELECT rowid,bm25(memories_fts) rank FROM memories_fts WHERE memories_fts MATCH 'alpha'")

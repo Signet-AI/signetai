@@ -1,6 +1,6 @@
 import { createMigrationDb, migrationAt } from "./fixture.ts";
 const up = migrationAt(171);
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { Connection as Database } from "@signet/core-binding";
 
 const OLD_TABLES = `
@@ -91,14 +91,9 @@ describe("migration 171 agent wake and message board", () => {
 
 	test("rolls back the notice rebuild if replacement fails and can retry", () => {
 		const db = createMigrationDb(":memory:");
+		db.migrate({ targetVersion: 170, now: new Date().toISOString() });
 		seedOld(db);
-		const original = db.exec.bind(db);
-		const exec = spyOn(db, "exec").mockImplementation((sql: string) => {
-			if (sql === "ALTER TABLE board_notices_repair RENAME TO board_notices") {
-				throw new Error("injected replacement failure");
-			}
-			return original(sql);
-		});
+		db.exec('CREATE VIEW "injected replacement failure" AS SELECT notified_at FROM board_notices');
 		try {
 			expect(() => up(db)).toThrow("injected replacement failure");
 			expect(names(db, "board_notices")).toContain("notified_at");
@@ -106,13 +101,12 @@ describe("migration 171 agent wake and message board", () => {
 				{ agent_id: "r", session_key: "s1", thread_id: "t1", notified_at: "2026-01-01T00:00:01Z" },
 			]);
 			expect(db.query("SELECT name FROM sqlite_master WHERE name='board_notices_repair'").get()).toBeNull();
-			exec.mockRestore();
+			db.exec('DROP VIEW "injected replacement failure"');
 			up(db);
 			expect(db.prepare("SELECT agent_id, session_key, thread_id, notified_post_seq FROM board_notices").all()).toEqual(
 				[{ agent_id: "r", session_key: "s1", thread_id: "t1", notified_post_seq: 1 }],
 			);
 		} finally {
-			exec.mockRestore();
 			db.close();
 		}
 	});

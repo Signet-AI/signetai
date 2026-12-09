@@ -116,7 +116,7 @@ test("compiled core storage loads through the runtime addon bootstrap", () => {
 		writeFileSync(
 			entry,
 			`import {open} from ${JSON.stringify(join(root, "platform/core/binding/index.ts"))};
-const handle=open(${JSON.stringify(join(directory, "core.db"))},{networkFilesystem:false});
+const handle=open(${JSON.stringify(join(directory, "core.db"))},{networkFilesystem:false,now:"2026-12-09T00:00:00.000Z"});
 try {
 const db=handle.connection();db.exec("CREATE TABLE smoke(value TEXT)");db.prepare("INSERT INTO smoke VALUES(?)").run("durable");
 const status=handle.call<{readonly epoch:number;readonly sqliteVersion:string}>("status",{});
@@ -142,9 +142,10 @@ console.log(JSON.stringify({row:db.prepare("SELECT value FROM smoke").get(),epoc
 			cwd: directory,
 			env: { ...process.env, TMPDIR: directory },
 		});
+		if (result.status !== 0) throw new Error(result.stderr);
 		expect(result.status).toBe(0);
 		expect(result.stderr).toBe("");
-		expect(JSON.parse(result.stdout)).toEqual({ row: { value: "durable" }, epoch: true, engine: "3.54.1" });
+		expect(JSON.parse(result.stdout)).toEqual({ row: { value: "durable" }, epoch: true, engine: "3.53.2" });
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}

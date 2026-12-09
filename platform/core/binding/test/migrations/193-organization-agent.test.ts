@@ -5,8 +5,9 @@ import { expect, test } from "bun:test";
 test("organization agent column keeps existing instances on default and is idempotent", () => {
 	const db = createMigrationDb(":memory:");
 	try {
+		db.migrate({ targetVersion: 192, now: new Date().toISOString() });
 		db.exec(
-			"CREATE TABLE organization(id INTEGER PRIMARY KEY,claimed_at TEXT);INSERT INTO organization(id,claimed_at) VALUES(1,'2026-01-01');CREATE TABLE classifications(id TEXT PRIMARY KEY,name TEXT);INSERT INTO classifications VALUES('cls_a','A')",
+			"UPDATE organization SET claimed_at='2026-01-01' WHERE id=1;INSERT INTO classifications(id,name) VALUES('cls_a','A')",
 		);
 		up(db);
 		up(db);
@@ -20,10 +21,13 @@ test("organization agent column keeps existing instances on default and is idemp
 	}
 });
 
-test("organization agent migration refuses a schema without the organization tables", () => {
+test("fresh migration runner establishes an unclaimed organization before its agent", () => {
 	const db = createMigrationDb(":memory:");
 	try {
-		expect(() => up(db)).toThrow("organization");
+		up(db);
+		expect(db.prepare("SELECT claimed_at,claimed_by,organization_agent_id FROM organization WHERE id=1").get()).toEqual(
+			{ claimed_at: null, claimed_by: null, organization_agent_id: "default" },
+		);
 	} finally {
 		db.close();
 	}

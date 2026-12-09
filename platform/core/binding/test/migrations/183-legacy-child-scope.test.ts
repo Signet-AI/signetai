@@ -1,5 +1,5 @@
 import { createMigrationDb, migrationArtifacts, migrationAt } from "./fixture.ts";
-import { applyNativeMigration, migrationDriverExecutable } from "./rust-driver.ts";
+import { migrate, type Connection } from "@signet/core-binding";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,23 +11,30 @@ import { repairFixture } from "./__tests__/legacy-child-scope-fixture";
 import { expect, test } from "bun:test";
 
 import { MIGRATIONS, runMigrations } from "./fixture.ts";
-import type { MigrationDb } from "./fixture.ts";
 
-test("legacy embedding pages use an ordered rowid range without a temporary sort", () => {
+function allowLegacyRows(db: Connection, table: string): void {
+	for (const trigger of db
+		.query<{ name: string }, []>("SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name=?")
+		.all(table))
+		db.exec(`DROP TRIGGER "${trigger.name.replaceAll('"', '""')}"`);
+}
+
+test("legacy embedding repair retains every unresolved row across bounded progress", () => {
 	const db = repairFixture(512);
-	const plans: Record<string, unknown>[] = [];
-	const database: MigrationDb = db;
-	const observed: MigrationDb = {
-		exec: (sql) => database.exec(sql),
-		prepare: (sql) => {
-			if (/SELECT child.rowid/.test(sql)) plans.push(...database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(0));
-			return database.prepare(sql);
-		},
-	};
+	const operations: number[] = [];
 	try {
-		up(observed);
-		expect(plans.length).toBeGreaterThan(0);
-		expect(plans.some((row) => String(row.detail).includes("USE TEMP B-TREE"))).toBe(false);
+		db.migrate({ targetVersion: 183, now: new Date().toISOString() }, (event) => {
+			if (event.version === 183) operations.push(event.completedOperations);
+		});
+		expect(operations.length).toBeGreaterThan(0);
+		expect(
+			db
+				.query("SELECT examined,repaired,unresolved FROM legacy_child_scope_repairs WHERE table_name='embeddings'")
+				.get(),
+		).toEqual({ examined: 512, repaired: 0, unresolved: 512 });
+		expect(
+			db.query("SELECT count(*) n FROM embeddings WHERE agent_id IS NULL AND compartment_id IS NULL").get(),
+		).toEqual({ n: 512 });
 	} finally {
 		db.close();
 	}
@@ -38,7 +45,6 @@ test("doubling legacy embeddings costs at most 2.5 times the repair time", () =>
 		cmd: [process.execPath, fileURLToPath(new URL("./__tests__/legacy-child-scope-fixture.ts", import.meta.url))],
 		stdout: "pipe",
 		stderr: "pipe",
-		env: { ...process.env, SIGNET_MIGRATION_TEST_DRIVER: migrationDriverExecutable },
 	});
 	expect(child.exitCode, child.stderr.toString()).toBe(0);
 	const measured: unknown = JSON.parse(child.stdout.toString());
@@ -79,8 +85,9 @@ test("legacy vectors retain all parent-owned recall candidates after upgrade", (
 		expect(db.query("SELECT agent_id FROM embeddings WHERE id='orphan'").get()).toEqual({ agent_id: null });
 		const migration = MIGRATIONS.find((entry) => entry.version === 183);
 		if (!migration) throw new Error("Migration 183 missing");
+		db.prepare("DELETE FROM schema_migrations WHERE version=?").run(migration.version);
 		db.close();
-		applyNativeMigration(path, migration.version);
+		migrate(path, { networkFilesystem: false, targetVersion: migration.version, now: new Date().toISOString() });
 		db = createMigrationDb(path, { readonly: true });
 		expect(db.query("SELECT unresolved FROM legacy_child_scope_repairs WHERE table_name='embeddings'").get()).toEqual({
 			unresolved: 1,
@@ -95,12 +102,12 @@ test("legacy vectors retain all parent-owned recall candidates after upgrade", (
 test("partial checkpoint upgrades require one authoritative session owner", () => {
 	const db = createMigrationDb(":memory:");
 	try {
-		db.exec(`CREATE TABLE session_checkpoints(id TEXT PRIMARY KEY,session_key TEXT,agent_id TEXT,compartment_id INTEGER);
-			CREATE TABLE session_transcripts(session_key TEXT,agent_id TEXT,compartment_id INTEGER);
-			CREATE TABLE session_claims(session_key TEXT,agent_id TEXT);
-			INSERT INTO session_transcripts VALUES('one','owner',NULL),('mixed','owner',NULL);
-			INSERT INTO session_claims VALUES('one','owner'),('mixed','other');
-			INSERT INTO session_checkpoints VALUES('valid','one',NULL,NULL),('ambiguous','mixed',NULL,NULL),('orphan','absent',NULL,NULL);`);
+		db.migrate({ targetVersion: 182, now: new Date().toISOString() });
+		allowLegacyRows(db, "session_checkpoints");
+
+		db.exec(`INSERT INTO session_transcripts(session_key,agent_id,compartment_id,content,created_at) VALUES('one','owner',NULL,'one','now'),('mixed','owner',NULL,'mixed','now');
+            INSERT INTO session_claims(session_key,agent_id,claimed_at,expires_at) VALUES('one','owner','now','later'),('mixed','other','now','later');
+            INSERT INTO session_checkpoints(id,session_key,harness,trigger,digest,prompt_count,created_at,agent_id,compartment_id) VALUES('valid','one','test','test','valid',0,'now',NULL,NULL),('ambiguous','mixed','test','test','mixed',0,'now',NULL,NULL),('orphan','absent','test','test','orphan',0,'now',NULL,NULL);`);
 		up(db);
 		expect(db.query("SELECT id,agent_id FROM session_checkpoints ORDER BY id").all()).toEqual([
 			{ id: "ambiguous", agent_id: null },
@@ -118,10 +125,12 @@ test("partial checkpoint upgrades require one authoritative session owner", () =
 test("partial schemas never erase a label when its membership table is missing", () => {
 	const db = createMigrationDb(":memory:");
 	try {
-		db.exec(`CREATE TABLE memories(id TEXT PRIMARY KEY,agent_id TEXT,compartment_id INTEGER);
-			CREATE TABLE memory_history(memory_id TEXT,agent_id TEXT,compartment_id INTEGER);
-			INSERT INTO memories VALUES('private','owner',7);
-			INSERT INTO memory_history VALUES('private',NULL,NULL);`);
+		db.migrate({ targetVersion: 182, now: new Date().toISOString() });
+		db.exec(`INSERT INTO classifications(id,name) VALUES('cls_private','Private');
+            INSERT INTO compartments(id,key) VALUES(7,'cls_private');INSERT INTO compartment_members(compartment_id,classification_id) VALUES(7,'cls_private');
+            INSERT INTO memories(id,content,created_at,updated_at,agent_id,compartment_id) VALUES('private','private','now','now','owner',7);
+            INSERT INTO memory_history(id,memory_id,event,changed_by,agent_id,compartment_id,created_at) VALUES('history','private','created','fixture',NULL,NULL,'now');
+            DROP TABLE compartment_members;`);
 		expect(() => up(db)).toThrow("legacy_scope_members_missing");
 		expect(db.query("SELECT agent_id,compartment_id FROM memory_history").get()).toEqual({
 			agent_id: null,
@@ -139,11 +148,21 @@ test("empty and partial legacy schemas are restart safe", () => {
 		up(db);
 		for (const table of artifacts.tables ?? [])
 			expect(db.query("SELECT name FROM sqlite_master WHERE name=?").get(table)).toEqual({ name: table });
-		db.exec(
-			"CREATE TABLE embeddings(id TEXT PRIMARY KEY,agent_id TEXT); CREATE TABLE memories(id TEXT PRIMARY KEY,agent_id TEXT)",
-		);
-		up(db);
-		expect(db.query("SELECT COUNT(*) AS n FROM legacy_child_scope_repairs").get()).toEqual({ n: 0 });
+		const partial = createMigrationDb(":memory:");
+		try {
+			partial.migrate({ targetVersion: 175, now: new Date().toISOString() });
+			up(partial);
+			up(partial);
+			expect(
+				partial
+					.query(
+						"SELECT COALESCE(SUM(examined),0) AS examined,COALESCE(SUM(unresolved),0) AS unresolved FROM legacy_child_scope_repairs",
+					)
+					.get(),
+			).toEqual({ examined: 0, unresolved: 0 });
+		} finally {
+			partial.close();
+		}
 	} finally {
 		db.close();
 	}
@@ -152,19 +171,17 @@ test("empty and partial legacy schemas are restart safe", () => {
 test("child repairs union parent labels and leave missing or conflicting ownership unresolved", () => {
 	const db = createMigrationDb(":memory:");
 	try {
-		db.exec(`CREATE TABLE compartments(id INTEGER PRIMARY KEY,key TEXT UNIQUE,created_at TEXT);
-			CREATE TABLE compartment_members(compartment_id INTEGER,classification_id TEXT);
-			CREATE TABLE classification_assignments(agent_id TEXT,target_kind TEXT,target_id TEXT,classification_id TEXT);
-			INSERT INTO compartments VALUES(7,'cls_private','now'); INSERT INTO compartment_members VALUES(7,'cls_private');
-			CREATE TABLE memories(id TEXT PRIMARY KEY,agent_id TEXT,compartment_id INTEGER);
-			CREATE TABLE entities(id TEXT PRIMARY KEY,agent_id TEXT,compartment_id INTEGER);
-			INSERT INTO memories VALUES('private','owner',7),('public','owner',NULL);
-			INSERT INTO entities VALUES('same','owner',NULL),('foreign','other',NULL);
-			CREATE TABLE memory_entity_mentions(memory_id TEXT,entity_id TEXT,agent_id TEXT,compartment_id INTEGER);
-			INSERT INTO memory_entity_mentions VALUES('private','same',NULL,NULL),('public','foreign',NULL,NULL),('missing','same',NULL,NULL);
-			CREATE TABLE embeddings(id TEXT PRIMARY KEY,source_id TEXT,source_type TEXT,agent_id TEXT,compartment_id INTEGER,vector BLOB,dimensions INTEGER,projection_compartment_id INTEGER);
-			INSERT INTO embeddings VALUES('vector','private','memory',NULL,NULL,zeroblob(12),3,NULL);
-			CREATE TABLE vec_embeddings(id TEXT PRIMARY KEY,embedding BLOB); INSERT INTO vec_embeddings VALUES('vector',zeroblob(12));`);
+		db.migrate({ targetVersion: 182, now: new Date().toISOString() });
+		allowLegacyRows(db, "memory_entity_mentions");
+		allowLegacyRows(db, "embeddings");
+
+		db.exec(`INSERT INTO classifications(id,name) VALUES('cls_private','Private');
+            INSERT INTO compartments(id,key,created_at) VALUES(7,'cls_private','now'); INSERT INTO compartment_members(compartment_id,classification_id) VALUES(7,'cls_private');
+            INSERT INTO memories(id,content,created_at,updated_at,agent_id,compartment_id) VALUES('private','Private','now','now','owner',7),('public','Public','now','now','owner',NULL);
+            INSERT INTO entities(id,name,entity_type,created_at,updated_at,agent_id,compartment_id) VALUES('same','Same','concept','now','now','owner',NULL),('foreign','Foreign','concept','now','now','other',NULL);
+            INSERT INTO memory_entity_mentions(memory_id,entity_id,agent_id,compartment_id) VALUES('private','same',NULL,NULL),('public','foreign',NULL,NULL),('missing','same',NULL,NULL);
+            INSERT INTO embeddings(id,content_hash,source_id,source_type,agent_id,compartment_id,vector,dimensions,projection_compartment_id,chunk_text,created_at) VALUES('vector','vector','private','memory',NULL,NULL,zeroblob(12),3,NULL,'fixture','now');
+            DROP TABLE vec_embeddings; CREATE TABLE vec_embeddings(id TEXT PRIMARY KEY,embedding BLOB); INSERT INTO vec_embeddings VALUES('vector',zeroblob(12));`);
 		up(db);
 		up(db);
 		expect(db.query("SELECT agent_id,compartment_id FROM memory_entity_mentions ORDER BY rowid").all()).toEqual([

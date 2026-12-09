@@ -2,7 +2,8 @@ import {
 	openConnection,
 	runMigrations as runNativeMigrations,
 	MIGRATIONS as CATALOG,
-	type Connection,
+	LATEST_SCHEMA_VERSION,
+	Connection,
 	type Migration,
 	type OpenOptions,
 } from "@signet/core-binding";
@@ -15,7 +16,7 @@ export {
 export { HISTORICAL_COMPARTMENT_TABLES as COMPARTMENT_TABLES } from "@signet/core-binding";
 export type { MigrationDb } from "@signet/core-binding";
 import type { MigrationDb, MigrationProgress } from "@signet/core-binding";
-import { driveMigration } from "./rust-driver.ts";
+
 export function runMigrations(db: Connection, progress?: (event: MigrationProgress) => void): void {
 	runNativeMigrations(db, progress);
 }
@@ -24,7 +25,13 @@ export function runMigrationRunner(
 	progress?: (event: MigrationProgress) => void,
 	owner?: Connection,
 ): void {
-	driveMigration(db, undefined, progress, owner);
+	const connection = nativeConnection(db, owner);
+	connection.migrate({ targetVersion: LATEST_SCHEMA_VERSION, now: new Date().toISOString() }, progress);
+}
+function nativeConnection(db: MigrationDb, owner?: Connection): Connection {
+	if (owner !== undefined) return owner;
+	if (db instanceof Connection) return db;
+	throw new Error("Migration fixtures require the native binding connection");
 }
 export type MigrationArtifacts = NonNullable<Migration["artifacts"]>;
 export function createMigrationDb(path = ":memory:", options: Partial<OpenOptions> = {}): Connection {
@@ -36,7 +43,14 @@ export function createMigrationDb(path = ":memory:", options: Partial<OpenOption
 	});
 }
 export function migrationAt(version: number): (db: MigrationDb, owner?: Connection) => void {
-	return (db, owner) => driveMigration(db, version, undefined, owner);
+	return (db, owner) => {
+		const connection = nativeConnection(db, owner);
+		const metadata = connection
+			.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='schema_migrations'")
+			.get();
+		if (metadata !== null) connection.prepare("DELETE FROM schema_migrations WHERE version=?").run(version);
+		connection.migrate({ targetVersion: version, now: new Date().toISOString() });
+	};
 }
 export function migrationArtifacts(version: number): MigrationArtifacts {
 	const migration = CATALOG.find((m) => m.version === version);
@@ -45,13 +59,6 @@ export function migrationArtifacts(version: number): MigrationArtifacts {
 	return migration.artifacts;
 }
 export const MIGRATIONS = CATALOG.map((migration) => ({ ...migration, up: migrationAt(migration.version) }));
-export function installWriteGuards(db: Connection): void {
-	driveMigration(db, "writeGuards");
-}
-export function installEvidencePurgeLifecycle(db: Connection): void {
-	driveMigration(db, "purge");
-}
-
 export function normalizeSchemaRows(rows: readonly unknown[]): readonly Record<string, unknown>[] {
 	return rows.map((row) => {
 		if (typeof row !== "object" || row === null || Array.isArray(row)) throw new Error("Invalid schema row");

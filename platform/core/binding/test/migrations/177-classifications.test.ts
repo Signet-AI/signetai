@@ -1,10 +1,4 @@
-import {
-	COMPARTMENT_TABLES,
-	createMigrationDb,
-	installEvidencePurgeLifecycle,
-	installWriteGuards,
-	migrationAt,
-} from "./fixture.ts";
+import { COMPARTMENT_TABLES, createMigrationDb, migrationAt } from "./fixture.ts";
 const up = migrationAt(177);
 import { expect, test } from "bun:test";
 import { MIGRATIONS } from "./fixture.ts";
@@ -47,13 +41,13 @@ test("classification schema is repeatable and preserves guarded historical citat
 	);
 	up(db);
 	const generation = db.prepare("PRAGMA schema_version").get();
-	installWriteGuards(db);
-	installEvidencePurgeLifecycle(db);
+	db.migrate({ targetVersion: 177, now: new Date().toISOString() });
+	db.migrate({ targetVersion: 177, now: new Date().toISOString() });
 	expect(db.prepare("PRAGMA schema_version").get()).toEqual(generation);
 	db.exec(
 		"DROP TRIGGER memories_compartment_insert; CREATE TRIGGER memories_compartment_insert BEFORE INSERT ON memories BEGIN SELECT 1; END",
 	);
-	installWriteGuards(db);
+	up(db);
 	db.exec(
 		"INSERT INTO classifications(id,name) VALUES('secret','Secret'); INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('agent','default','default','secret')",
 	);
