@@ -3333,6 +3333,42 @@
 		},
 		{
 			"type": "index",
+			"name": "sqlite_autoindex_vec_embeddings_staging__c1_info_1",
+			"tbl_name": "vec_embeddings_staging__c1_info",
+			"sql": null
+		},
+		{
+			"type": "index",
+			"name": "sqlite_autoindex_vec_embeddings_staging__c1_rowids_1",
+			"tbl_name": "vec_embeddings_staging__c1_rowids",
+			"sql": null
+		},
+		{
+			"type": "index",
+			"name": "sqlite_autoindex_vec_embeddings_staging__c1_vector_chunks00_1",
+			"tbl_name": "vec_embeddings_staging__c1_vector_chunks00",
+			"sql": null
+		},
+		{
+			"type": "index",
+			"name": "sqlite_autoindex_vec_embeddings_staging__c2_info_1",
+			"tbl_name": "vec_embeddings_staging__c2_info",
+			"sql": null
+		},
+		{
+			"type": "index",
+			"name": "sqlite_autoindex_vec_embeddings_staging__c2_rowids_1",
+			"tbl_name": "vec_embeddings_staging__c2_rowids",
+			"sql": null
+		},
+		{
+			"type": "index",
+			"name": "sqlite_autoindex_vec_embeddings_staging__c2_vector_chunks00_1",
+			"tbl_name": "vec_embeddings_staging__c2_vector_chunks00",
+			"sql": null
+		},
+		{
+			"type": "index",
 			"name": "sqlite_autoindex_vec_embeddings_staging_info_1",
 			"tbl_name": "vec_embeddings_staging_info",
 			"sql": null
@@ -5526,6 +5562,66 @@
 			"name": "vec_embeddings_staging__admission_0_vector_chunks00",
 			"tbl_name": "vec_embeddings_staging__admission_0_vector_chunks00",
 			"sql": "CREATE TABLE \"vec_embeddings_staging__admission_0_vector_chunks00\"(rowid PRIMARY KEY,vectors BLOB NOT NULL)"
+		},
+		{
+			"type": "table",
+			"name": "vec_embeddings_staging__c1",
+			"tbl_name": "vec_embeddings_staging__c1",
+			"sql": "CREATE VIRTUAL TABLE vec_embeddings_staging__c1 USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[5] distance_metric=cosine)"
+		},
+		{
+			"type": "table",
+			"name": "vec_embeddings_staging__c1_chunks",
+			"tbl_name": "vec_embeddings_staging__c1_chunks",
+			"sql": "CREATE TABLE \"vec_embeddings_staging__c1_chunks\"(chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,size INTEGER NOT NULL,validity BLOB NOT NULL,rowids BLOB NOT NULL)"
+		},
+		{
+			"type": "table",
+			"name": "vec_embeddings_staging__c1_info",
+			"tbl_name": "vec_embeddings_staging__c1_info",
+			"sql": "CREATE TABLE \"vec_embeddings_staging__c1_info\" (key text primary key, value any)"
+		},
+		{
+			"type": "table",
+			"name": "vec_embeddings_staging__c1_rowids",
+			"tbl_name": "vec_embeddings_staging__c1_rowids",
+			"sql": "CREATE TABLE \"vec_embeddings_staging__c1_rowids\"(rowid INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,chunk_id INTEGER,chunk_offset INTEGER)"
+		},
+		{
+			"type": "table",
+			"name": "vec_embeddings_staging__c1_vector_chunks00",
+			"tbl_name": "vec_embeddings_staging__c1_vector_chunks00",
+			"sql": "CREATE TABLE \"vec_embeddings_staging__c1_vector_chunks00\"(rowid PRIMARY KEY,vectors BLOB NOT NULL)"
+		},
+		{
+			"type": "table",
+			"name": "vec_embeddings_staging__c2",
+			"tbl_name": "vec_embeddings_staging__c2",
+			"sql": "CREATE VIRTUAL TABLE vec_embeddings_staging__c2 USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[5] distance_metric=cosine)"
+		},
+		{
+			"type": "table",
+			"name": "vec_embeddings_staging__c2_chunks",
+			"tbl_name": "vec_embeddings_staging__c2_chunks",
+			"sql": "CREATE TABLE \"vec_embeddings_staging__c2_chunks\"(chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,size INTEGER NOT NULL,validity BLOB NOT NULL,rowids BLOB NOT NULL)"
+		},
+		{
+			"type": "table",
+			"name": "vec_embeddings_staging__c2_info",
+			"tbl_name": "vec_embeddings_staging__c2_info",
+			"sql": "CREATE TABLE \"vec_embeddings_staging__c2_info\" (key text primary key, value any)"
+		},
+		{
+			"type": "table",
+			"name": "vec_embeddings_staging__c2_rowids",
+			"tbl_name": "vec_embeddings_staging__c2_rowids",
+			"sql": "CREATE TABLE \"vec_embeddings_staging__c2_rowids\"(rowid INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,chunk_id INTEGER,chunk_offset INTEGER)"
+		},
+		{
+			"type": "table",
+			"name": "vec_embeddings_staging__c2_vector_chunks00",
+			"tbl_name": "vec_embeddings_staging__c2_vector_chunks00",
+			"sql": "CREATE TABLE \"vec_embeddings_staging__c2_vector_chunks00\"(rowid PRIMARY KEY,vectors BLOB NOT NULL)"
 		},
 		{
 			"type": "table",

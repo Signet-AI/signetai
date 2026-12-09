@@ -5,7 +5,7 @@ export const workloadStep = z.discriminatedUnion("op", [
 	z.object({
 		op: z.literal("compartments.ensureShards"),
 		compartment: z.number().int().positive(),
-		dimensions: z.number().int().positive(),
+		dimensions: z.number().int().nonnegative(),
 	}),
 	z.object({
 		op: z.literal("compartments.prepareVectorAdmissionWriter"),
@@ -44,6 +44,8 @@ const steps: WorkloadStep[] = [
 		op: "exec",
 		sql: "DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine); CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[5] distance_metric=cosine);",
 	},
+	{ op: "compartments.ensureShards", compartment: 1, dimensions: 0 },
+	{ op: "compartments.ensureShards", compartment: 2, dimensions: 0 },
 	{ op: "compartments.prepareVectorAdmissionWriter", projection: "vec_embeddings", store: "embeddings" },
 	{
 		op: "compartments.prepareVectorAdmissionWriter",
