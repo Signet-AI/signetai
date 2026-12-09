@@ -144,7 +144,7 @@ test("an unreadable base owner list fails instead of falling back", () => {
 
 test("copying non-owner SQL into an owner keeps the non-owner baseline", () => {
 	const root = fixture({ "scripts/sql-owners.json": "[]", [FILE]: QUERIES });
-	write(root, "platform/core/src/database.ts", QUERIES);
+	write(root, "platform/core/src/memory-store.ts", QUERIES);
 	commit(root);
 	expect(audit(root).code).toBe(0);
 });
