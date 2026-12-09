@@ -1,4 +1,5 @@
-import { compartmentForWrite, type MigrationDb } from "@signet/core";
+import { compartmentForWrite } from "@signet/core-binding";
+import type { MigrationDb } from "@signet/core";
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
