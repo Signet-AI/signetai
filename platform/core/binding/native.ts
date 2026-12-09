@@ -29,6 +29,8 @@ export interface NativeHandle {
 	readonly epoch: number;
 	readonly inTransaction: boolean;
 	call(request: Uint8Array): Uint8Array;
+	pendingMigrations(): boolean;
+	migrateConnection(now: string, target?: number, progress?: (event: import("./index.ts").MigrationProgress) => void): Uint8Array;
 	prepare(sql: string): NativeStatement;
 	exec(sql: string): void;
 	pragma<T>(sql: string, safe: boolean): T[];

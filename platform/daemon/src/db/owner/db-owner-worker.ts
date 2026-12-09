@@ -5,7 +5,7 @@ import type { Database as BunDatabase } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { AUTHORITY_TABLES } from "../../auth/authority-epoch";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { open, openConnection, type Connection } from "@signet/core-binding";
 import { ownerAdmittedScan } from "./native";
 
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
@@ -19,7 +19,7 @@ import {
 	activeVectorProjectionTable,
 	inFlightClassificationSql,
 	activeVectorSearchTables,
-	findSqliteVecExtension,
+	resolveSqliteJournalConfig,
 	requireReadScope,
 	readScopeSql,
 	resolveWorkspaceLayout,
@@ -89,7 +89,7 @@ interface SqliteRunResult {
 interface SqliteStatement {
 	finalize?(): void;
 	all<Row = unknown>(...params: readonly unknown[]): Row[];
-	get(...params: readonly unknown[]): Record<string, unknown> | undefined;
+	get(...params: readonly unknown[]): Record<string, unknown> | null | undefined;
 	run(...params: readonly unknown[]): SqliteRunResult;
 }
 
@@ -98,11 +98,6 @@ interface SqliteDatabase {
 	exec(sql: string): void;
 	loadExtension?(path: string): void;
 	close(throwOnError?: boolean): void;
-}
-
-interface SqliteDatabaseConstructor {
-	new (path: string, options?: Record<string, unknown>): SqliteDatabase;
-	setCustomSQLite?: (path: string) => void;
 }
 
 interface JobExecutionContext {
@@ -118,34 +113,7 @@ class DbOwnerCancellationRequested extends Error {
 	}
 }
 
-const require = createRequire(import.meta.url);
 const PARENT_SHUTDOWN_GRACE_MS = 10_000;
-
-const Database = (
-	typeof (globalThis as Record<string, unknown>).Bun !== "undefined"
-		? require("bun:sqlite").Database
-		: (() => {
-				try {
-					return require("node:sqlite").DatabaseSync;
-				} catch {
-					return require("better-sqlite3");
-				}
-			})()
-) as SqliteDatabaseConstructor;
-
-export function loadSqliteVecIfAvailable(db: SqliteDatabase, extension: string): boolean {
-	try {
-		if (typeof db.loadExtension !== "function") throw new Error("SQLite loadExtension API unavailable");
-		db.loadExtension(extension);
-		return true;
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		console.warn(
-			`sqlite-vec extension could not be loaded on ${process.platform}: ${message}; continuing with bounded canonical-vector fallback, KNN throughput is degraded`,
-		);
-		return false;
-	}
-}
 
 export function shouldRecordDbOwnerCancellation(
 	jobId: string,
@@ -184,6 +152,7 @@ export function runDbOwnerWorker(): void {
 	process.on("SIGINT", awaitParentShutdown);
 	let db = undefined as unknown as SqliteDatabase;
 	let readDb: SqliteDatabase | undefined;
+	let coreConnection: Connection;
 	const scopedHeads = new ScopedHeadCache((key) => {
 		db.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
 		db.prepare("DELETE FROM temp.signet_head_scopes WHERE cache_key=?").run(key);
@@ -265,25 +234,17 @@ export function runDbOwnerWorker(): void {
 		while (!existsSync(startupRelease)) Atomics.wait(signal, 0, 0, 5);
 	}
 
-	const sqlitePath = process.env.SIGNET_DB_OWNER_SQLITE_PATH ?? process.env.SIGNET_SQLITE_PATH;
-	try {
-		if (sqlitePath !== undefined && existsSync(sqlitePath) && typeof Database.setCustomSQLite === "function") {
-			Database.setCustomSQLite(sqlitePath);
-		}
-		db = new Database(dbPath);
-		configureEvidencePurgeConnection(db);
-		db.exec("PRAGMA busy_timeout = 5000");
-		db.exec("PRAGMA synchronous = FULL");
-		const vecExtension = findSqliteVecExtension();
-		if (vecExtension !== null && loadSqliteVecIfAvailable(db, vecExtension))
-			bindVectorAdmissionWriters(db, activeVectorSearchTables(db), false);
-		db = withFtsAdmissionWrites(db);
-		installAuthorityEpoch();
-		installHeadInvalidation();
-	} catch (error) {
-		send({ type: "fatal", error: serializeError(error) });
-		closeAndExit(1);
-	}
+    try {
+        coreConnection = open(dbPath, {
+            networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,
+            now: new Date().toISOString(),
+            repair: true,
+        }).connection();
+        db = coreConnection;
+    } catch (error) {
+        send({ type: "fatal", error: serializeError(error) });
+        closeAndExit(1);
+    }
 	if (db === undefined) closeAndExit(1);
 	parentWatch = setInterval(() => {
 		if (process.ppid !== parentPid) closeAndExit(0);
@@ -466,7 +427,9 @@ export function runDbOwnerWorker(): void {
 	function executeReadOnlyStatement(statement: DbOwnerStatement): unknown {
 		if (statement.result === "run") throw new Error("DB owner readonly statements must return rows");
 		const reuse = /^(SELECT|WITH)\b/i.test(statement.sql.trimStart());
-		const readonlyDb = (reuse ? readDb : undefined) ?? new Database(ownerDbPath, { readonly: true });
+		const readonlyDb = (reuse ? readDb : undefined) ?? openConnection(ownerDbPath, {
+            networkFilesystem: false, now: new Date().toISOString(), readonly: true, lock: "external",
+        });
 		try {
 			if (readonlyDb !== readDb) {
 				configureEvidencePurgeConnection(readonlyDb);
@@ -1282,6 +1245,7 @@ export function runDbOwnerWorker(): void {
 		let lastProgressAt = 0;
 		const initialization = await initDbAccessorAsync(ownerDbPath, {
 			agentsDir,
+			connection: coreConnection,
 			deadlineAt: context?.deadlineAt,
 			onMigrationProgress:
 				context === undefined
@@ -1320,55 +1284,9 @@ export function runDbOwnerWorker(): void {
 		};
 	}
 
-	function installAuthorityEpoch(): void {
-		db.exec(
-			"CREATE TEMP TABLE IF NOT EXISTS signet_authority_epoch (id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL); INSERT OR IGNORE INTO signet_authority_epoch VALUES (1,0)",
-		);
-		authorityEpochReady = true;
-		for (const table of [
-			...AUTHORITY_TABLES,
-			"classifications",
-			"classification_audience",
-			"classification_assignments",
-			"compartments",
-			"compartment_members",
-			"org_jobs",
-		]) {
-			const columns = db
-				.prepare(`PRAGMA table_info("${table}")`)
-				.all()
-				.flatMap((row) => {
-					if (typeof row !== "object" || row === null || !("name" in row) || typeof row.name !== "string") return [];
-					return [row.name];
-				});
-			if (columns.length === 0) continue;
-			for (const event of ["INSERT", "DELETE", "UPDATE"])
-				db.exec(`DROP TRIGGER IF EXISTS temp."signet_authority_${table}_${event}"`);
-			for (const event of ["INSERT", "DELETE"])
-				db.exec(
-					`CREATE TEMP TRIGGER IF NOT EXISTS "signet_authority_${table}_${event}" AFTER ${event} ON main."${table}" BEGIN UPDATE signet_authority_epoch SET epoch=epoch+1 WHERE id=1; END`,
-				);
-			const changed = columns
-				.filter(
-					(column) =>
-						![
-							"last_used_at",
-							"last_seen_at",
-							"updated_at",
-							...(table === "org_jobs" ? ["progress_json"] : []),
-						].includes(column),
-				)
-				.map((column) => {
-					const quoted = `"${column.replaceAll('"', '""')}"`;
-					return `OLD.${quoted} IS NOT NEW.${quoted}`;
-				})
-				.join(" OR ");
-			if (changed)
-				db.exec(
-					`CREATE TEMP TRIGGER IF NOT EXISTS "signet_authority_${table}_UPDATE" AFTER UPDATE ON main."${table}" WHEN ${changed} BEGIN UPDATE signet_authority_epoch SET epoch=epoch+1 WHERE id=1; END`,
-				);
-		}
-	}
+    function installAuthorityEpoch(): void {
+        authorityEpochReady = true;
+    }
 
 	function installHeadInvalidation(): void {
 		db.exec(
@@ -1463,7 +1381,13 @@ export function runDbOwnerWorker(): void {
 		}
 	}
 
-	async function execute(job: DbOwnerJob, context: JobExecutionContext): Promise<unknown> {
+    async function execute(job: DbOwnerJob, context: JobExecutionContext): Promise<unknown> {
+        if (job.request.kind !== "initialize" && coreConnection.epoch === 0) {
+            coreConnection.migrate({ now: new Date().toISOString() });
+            db = withFtsAdmissionWrites(coreConnection);
+            installAuthorityEpoch();
+            installHeadInvalidation();
+        }
 		if (job.request.kind === "session_start_candidates") {
 			if (job.lane !== "read") throw new Error("Candidate pools require the read lane");
 			const scope = requireReadScope(job.request.scope);
@@ -2031,6 +1955,7 @@ export function runDbOwnerWorker(): void {
 	}
 	function repairFtsBatch(): void {
 		ftsRepairDue = false;
+		if (coreConnection.epoch === 0) return;
 		if (writeBlocked) {
 			scheduleFtsRepair(1000);
 			return;

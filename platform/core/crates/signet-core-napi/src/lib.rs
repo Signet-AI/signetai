@@ -149,6 +149,45 @@ impl NativeHandle {
     }
 
     #[napi]
+    pub fn pending_migrations(&self) -> napi::Result<bool> {
+        live(&mut *lock(&self.shared)?)?.pending_migrations().map_err(error)
+    }
+
+    #[napi]
+    pub fn migrate_connection(
+        &self,
+        env: Env,
+        now: String,
+        target: Option<u32>,
+        progress: Option<napi::JsFunction>,
+    ) -> napi::Result<Uint8Array> {
+        let mut callback_error = None;
+        let result = live(&mut *lock(&self.shared)?)?.migrate_connection(target, &now, &mut |event| {
+            if let Some(callback) = &progress {
+                let argument = (|| -> napi::Result<napi::JsObject> {
+                    let mut value = env.create_object()?;
+                    value.set_named_property("version", event.version)?;
+                    value.set_named_property("name", event.name)?;
+                    value.set_named_property("completedOperations", event.completed_operations as u32)?;
+                    value.set_named_property("phase", match event.phase {
+                        signet_core::migrations::runner::Phase::Running => "running",
+                        signet_core::migrations::runner::Phase::Complete => "complete",
+                    })?;
+                    Ok(value)
+                })();
+                let called = argument.and_then(|value| callback.call(None, &[value]));
+                if let Err(error) = called {
+                    callback_error = Some(error);
+                }
+            }
+        });
+        if let Some(error) = callback_error {
+            return Err(error);
+        }
+        Ok(Uint8Array::new(dispatch::encode(result)))
+    }
+
+    #[napi]
     pub fn prepare(&self, sql: String) -> napi::Result<NativeStatement> {
         let mut guard = lock(&self.shared)?;
         let instance = live(&mut guard)?;

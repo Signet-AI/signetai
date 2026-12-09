@@ -77,6 +77,36 @@ impl Instance {
         })
     }
 
+    pub fn pending_migrations(&mut self) -> Result<bool> {
+        signet_core::migrations::runner::has_pending(&mut self.conn)
+    }
+
+    pub fn migrate_connection(
+        &mut self,
+        target: Option<u32>,
+        now: &str,
+        progress: &mut dyn FnMut(signet_core::migrations::runner::Progress),
+    ) -> Result<signet_core::migrations::runner::Outcome> {
+        if self.epoch != 0 {
+            signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
+        }
+        let start = Instant::now();
+        let outcome = signet_core::migrations::runner::run(
+            &mut self.conn,
+            target,
+            progress,
+            &|| signet_core::migrations::runner::Instant {
+                timestamp: now.to_owned(),
+                monotonic_ms: start.elapsed().as_millis() as i64,
+            },
+        )?;
+        if target.is_none() && self.epoch == 0 {
+            policy::install_authority_epoch(&mut self.conn)?;
+            self.epoch = signet_core::ordering::acquire_epoch(&mut self.conn, "native", now)?;
+        }
+        Ok(outcome)
+    }
+
     pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u32> {
         self.conn.cursor(sql, params)
     }

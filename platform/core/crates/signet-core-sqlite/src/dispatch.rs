@@ -27,6 +27,10 @@ pub struct WireError {
 impl From<Error> for WireError {
     fn from(error: Error) -> Self {
         match error {
+            error @ Error::StaleEpoch { .. } => Self {
+                code: "STALE_EPOCH".into(),
+                message: error.to_string(),
+            },
             Error::Sqlite { code, message } => Self {
                 code: format!("SQLITE_{code}"),
                 message,

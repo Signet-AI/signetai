@@ -14,6 +14,12 @@ export interface OpenOptions {
 	readonly safeIntegers?: boolean;
 	readonly create?: boolean;
 }
+export interface MigrationProgress {
+    readonly version: number;
+    readonly name: string;
+    readonly completedOperations: number;
+    readonly phase: "running" | "complete";
+}
 export interface MigrateResult {
 	readonly fromVersion: number;
 	readonly toVersion: number;
@@ -203,7 +209,16 @@ export class Connection {
 		this.strict = strict;
 		this.safe = safe;
 	}
-	get inTransaction(): boolean {
+    get epoch(): number {
+        return invoke(() => this.native.epoch);
+    }
+    hasPendingMigrations(): boolean {
+        return invoke(() => this.native.pendingMigrations());
+    }
+    migrate(options: { readonly now: string; readonly targetVersion?: number }, progress?: (event: MigrationProgress) => void): MigrateResult {
+        return decode(invoke(() => this.native.migrateConnection(options.now, options.targetVersion, progress)));
+    }
+    get inTransaction(): boolean {
 		return invoke(() => this.native.inTransaction);
 	}
 	exec(sql: string): void {

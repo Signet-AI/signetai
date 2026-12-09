@@ -1,9 +1,4 @@
-import { configureEvidencePurgeConnection } from "@signet/core";
-import { createRequire } from "node:module";
-
-const isBun = typeof (globalThis as Record<string, unknown>).Bun !== "undefined";
-const require = createRequire(import.meta.url);
-const Database = isBun ? require("bun:sqlite").Database : require("better-sqlite3");
+import { openConnection } from "@signet/core-binding";
 
 type IntegrityCheckStatus = {
 	readonly ok: boolean;
@@ -16,8 +11,7 @@ type WorkerMessage = {
 };
 
 function quickCheck(dbPath: string): IntegrityCheckStatus {
-	const db = new Database(dbPath, { readonly: true });
-	configureEvidencePurgeConnection(db);
+	const db = openConnection(dbPath, { readonly: true, repair: true, lock: "external", networkFilesystem: false, now: new Date().toISOString() });
 	try {
 		const rows = db.prepare("PRAGMA quick_check").all() as Array<{ quick_check?: unknown }>;
 		const messages = rows.map((row) => String(row.quick_check ?? ""));
