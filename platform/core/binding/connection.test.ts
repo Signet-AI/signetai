@@ -313,6 +313,7 @@ describe("core workspace lifecycle", () => {
 			assert.deepEqual(writer.query("PRAGMA recursive_triggers").get(), { recursive_triggers: 1 });
 			assert.deepEqual(writer.pragma("synchronous"), [{ synchronous: 2 }]);
 			assert.deepEqual(writer.query("PRAGMA busy_timeout").get(), { timeout: 5000 });
+			assert.deepEqual(writer.query("PRAGMA temp_store").get(), { temp_store: 2 });
 			writer.exec("CREATE TABLE t(x)");
 			writer.close();
 			const reader = openConnection(path, {
