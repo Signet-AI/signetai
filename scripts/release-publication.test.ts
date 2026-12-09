@@ -41,11 +41,13 @@ function fixture(channel = "stable") {
 		const path = match[1]?.replaceAll('"', "").replace("${STAGED_NPM_ROOT}", join(dir, "signet-npm-publish"));
 		if (!path) throw new Error("Missing package path");
 		const absolute = path.startsWith("/") ? path : join(dir, path);
-		const name = path.includes("memory-adapter")
-			? "@signetai/signet-memory-openclaw"
-			: path.endsWith("dist/signetai")
-				? "signetai"
-				: `@signetai/${path.split("/").pop()}`;
+		const name = path.endsWith("/core-binding")
+			? "@signet/core-binding"
+			: path.includes("memory-adapter")
+				? "@signetai/signet-memory-openclaw"
+				: path.endsWith("dist/signetai")
+					? "signetai"
+					: `@signetai/${path.split("/").pop()}`;
 		names.push(name);
 		mkdirSync(absolute, { recursive: true });
 		writeFileSync(join(absolute, "package.json"), JSON.stringify({ name, version: "1.0.1" }));

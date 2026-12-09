@@ -34,6 +34,7 @@ jobs:
           npm config set //registry.npmjs.org/:_authToken "$NODE_AUTH_TOKEN"
           required_packages=(
             "@signetai/core"
+            "@signet/core-binding"
             "@signetai/sdk"
             "@signetai/connector-base"
             "@signetai/connector-claude-code"
