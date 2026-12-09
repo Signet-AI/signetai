@@ -4,7 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
-import { open, openConnection, migrate, LATEST_SCHEMA_VERSION, type Status, SQLiteError } from "./index.ts";
+import {
+	open,
+	openConnection,
+	migrate,
+	LATEST_SCHEMA_VERSION,
+	type Status,
+	SQLiteError,
+	ClassifiedDestinationError,
+} from "./index.ts";
 
 interface StatementLike {
 	run(...args: readonly unknown[]): { readonly changes: number; readonly lastInsertRowid: number | bigint };
@@ -459,6 +467,15 @@ it("core helpers share SQL transactions and nested rollback", () => {
 				error.code === "SQLITE_ERROR" &&
 				error.errno === 1 &&
 				error.message.includes("classification_assignments"),
+		);
+		db.exec(
+			"CREATE TABLE classification_assignments(classification_id,target_kind,target_id,agent_id); CREATE TABLE classification_audience(classification_id,principal_kind,principal_id); CREATE TABLE group_members(group_id,user_id)",
+		);
+		const destination = { input: { agentId: "alice", parentCompartment: first } };
+		assert.deepEqual(db.core("compartments.classifications_for_write", destination), ["cls_a"]);
+		assert.throws(
+			() => db.core("compartments.classifications_for_write", { ...destination, principal: { userId: "alice" } }),
+			ClassifiedDestinationError,
 		);
 	} finally {
 		db.close();

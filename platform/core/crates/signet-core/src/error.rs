@@ -25,6 +25,8 @@ pub enum Error {
     },
     #[error("WORKSPACE_LOCK: {0}")]
     WorkspaceLock(String),
+    #[error("classified destination")]
+    ClassifiedDestination,
     #[error("targetVersion is supported only by migrate")]
     TargetVersion,
     #[error("{0}")]

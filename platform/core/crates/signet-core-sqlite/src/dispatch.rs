@@ -40,6 +40,7 @@ impl From<Error> for WireError {
             Error::Rollback { .. } => "ROLLBACK_FAILED",
             Error::WorkspaceLock(_) => "WORKSPACE_LOCK",
             Error::TargetVersion => "TARGET_VERSION_UNSUPPORTED",
+            Error::ClassifiedDestination => "classified_destination",
             Error::Invalid(_) => "INVALID_REQUEST",
         }
         .to_owned();

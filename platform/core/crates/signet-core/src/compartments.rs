@@ -479,7 +479,7 @@ pub fn classifications_for_write(
         }
     }
     if let Some(user) = input.principal_user_id
-        && !labels.is_empty() && !query(conn, "SELECT 1 FROM json_each(?) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?)))) LIMIT 1", &[serde_json::to_string(&labels).map_err(|e| Error::Invalid(e.to_string()))?.into(), user.into(), user.into()])?.is_empty() { return Err(Error::Invalid("classified destination".into())); }
+        && !labels.is_empty() && !query(conn, "SELECT 1 FROM json_each(?) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?)))) LIMIT 1", &[serde_json::to_string(&labels).map_err(|e| Error::Invalid(e.to_string()))?.into(), user.into(), user.into()])?.is_empty() { return Err(Error::ClassifiedDestination); }
     let mut labels: Vec<String> = labels.into_iter().collect();
     labels.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
     Ok(labels)
