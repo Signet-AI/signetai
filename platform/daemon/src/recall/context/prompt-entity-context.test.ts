@@ -357,10 +357,13 @@ describe("matchPromptEntities", () => {
 				`INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, created_at, updated_at)
 				 VALUES (?, ?, ?, 'project', 'default', 1, ?, ?)`,
 			);
-			for (let index = 0; index < 7_000; index += 1) {
-				const name = `Filler Project Number ${index} With A Deliberately Long Descriptive Name`;
-				insert.run(`ent-filler-${index}`, name, name.toLowerCase(), now, now);
-			}
+			db.prepare(
+				`WITH RECURSIVE filler(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM filler WHERE n<6999)
+				INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,mentions,created_at,updated_at)
+				SELECT 'ent-filler-'||n,'Filler Project Number '||n||' With A Deliberately Long Descriptive Name',
+				lower('Filler Project Number '||n||' With A Deliberately Long Descriptive Name'),'project','default',1,?,?
+				FROM filler ORDER BY n`,
+			).run(now, now);
 			insert.run("ent-zephyr", "Zephyrline", "zephyrline", now, now);
 		});
 		linkMentions("ent-zephyr", "default", 1);
