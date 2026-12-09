@@ -1,0 +1,14 @@
+export type Admission = { "status": "admitted" } | { "status": "rejected", reason: Rejection, };
+export type AdmissionState = "open" | "draining" | "closed";
+export type Cancellation = "pending" | "requested" | "started";
+export type Completion = { committed: boolean, failed: boolean, cancelled: boolean, };
+export type DeadlineUpdate = { softDeadlineAt: number | null, hardDeadlineAt: number | null, };
+export type Effect = { "type": "started", jobId: string, } | { "type": "caller_cancelled", jobId: string, } | { "type": "caller_timed_out", jobId: string, } | { "type": "finished", jobId: string, outcome: Outcome, committed: boolean | null, } | { "type": "retire_owner", jobId: string, };
+export type Job = { id: string, lane: Lane, workloadClass: WorkloadClass, enqueuedAt: number, deadlineAt: number, estimatedWorkUnits: number, metadataRead: boolean, };
+export type Lane = "read" | "write" | "maintenance" | "verify";
+export type MigrateResult = { fromVersion: number, toVersion: number, applied: Array<number>, repairedVersions: Array<number>, };
+export type Outcome = "completed" | "cancelled" | "timed_out" | "failed" | "owner_died";
+export type QueueRequest = { "op": "queue.admit", requestId: string, now: number, generation: string, job: Job, } | { "op": "queue.next_runnable", now: number, } | { "op": "queue.start", requestId: string, now: number, jobId: string, } | { "op": "queue.cancel", requestId: string, now: number, jobId: string, } | { "op": "queue.complete", requestId: string, now: number, jobId: string, completion: Completion, } | { "op": "queue.expire", requestId: string, now: number, } | { "op": "queue.owner_died", requestId: string, now: number, } | { "op": "queue.set_write_blocked", requestId: string, now: number, blocked: boolean, } | { "op": "queue.set_deadlines", requestId: string, now: number, jobId: string, deadlines: DeadlineUpdate, } | { "op": "queue.begin_drain", requestId: string, now: number, };
+export type QueueResponse = { "type": "admission", "value": Admission } | { "type": "runnable", "value": Job | null } | { "type": "effects", "value": Array<Effect> };
+export type Rejection = "queue_full" | "work_budget" | "writes_blocked" | "migration_in_progress" | "duplicate_id" | "invalid_job" | "owner_died";
+export type WorkloadClass = "foreground" | "maintenance";

@@ -69,3 +69,14 @@ test("operations cannot expose a raw connection or alias it", async () => {
 	expect(auditCoreTransactions(path, "use crate::Connection as Db; pub fn apply(db: &mut dyn Db) {}", {})).toEqual([`${path}: Connection aliases bypass the Tx boundary`]);
 	expect(auditCoreTransactions(path, "type Db = Box<dyn Connection>;", {})).toEqual([`${path}: Connection aliases bypass the Tx boundary`]);
 });
+
+test("generated mutating requests require a nonoptional request id", async () => {
+	const { auditRequestIds, checkGeneratedFiles } = await import("./check-core-types.ts");
+	const read = 'export type QueueRequest = { op: "queue.next_runnable", now: number }';
+	expect(auditRequestIds(read)).toEqual([]);
+	for (const field of ["", "requestId?: string,", "requestId: string | null,", "requestId: number,"])
+		expect(auditRequestIds(`export type WriteRequest = { op: "memory.write", ${field} now: number }`)).toEqual(["memory.write: mutating request requires requestId: string"]);
+	expect(auditRequestIds('export type WriteRequest = { op: "memory.write", requestId: string }')).toEqual([]);
+	expect(checkGeneratedFiles("old", "new", "index.ts")).toEqual(["Generated core type drift: index.ts"]);
+	expect(checkGeneratedFiles("same", "same", "index.ts")).toEqual([]);
+});
