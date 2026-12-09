@@ -1,5 +1,5 @@
 import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -465,22 +465,33 @@ describe("dreaming-agent-tools", () => {
 
 	it("preserves a retry boundary through the Pi capability after a writer failure (#1414)", async () => {
 		const base = getDbAccessor();
+		const enqueue = base.withWriteTxAsync;
+		if (!enqueue) throw new Error("async write API is unavailable");
 		for (let index = 0; index < 25; index += 1) {
 			insertEpisodicMemory(`m-capability-1414-${index}`, `Capability retry evidence ${index}.`);
 		}
 		const owner = await getDbOwnerForAccessor(base);
-		await ownerRun(
-			owner,
-			"CREATE TRIGGER reject_capability_batch BEFORE INSERT ON entities WHEN new.agent_id='owner' AND new.name LIKE 'Capability retry entity %' AND (SELECT count(*) FROM entities WHERE agent_id='owner' AND name LIKE 'Capability retry entity %')=20 BEGIN SELECT RAISE(ABORT,'injected capability writer rejection'); END",
-			[],
-			{ operation: "test.capability.writer-boundary", deadlineMs: 5000 },
-		);
-		const tools = createDreamingAgentTools({
-			accessor: base,
-			agentId: "owner",
-			allowedAgentIds: ["owner"],
-			actor: "owner",
-		});
+		const accessor: DbAccessor = {
+			...base,
+			withWriteTxAsync: async (fn) => {
+				const committed = await ownerReadOne<{ n: number }>(
+					owner,
+					"SELECT COUNT(*) AS n FROM entities WHERE agent_id='owner' AND name LIKE 'Capability retry entity %'",
+					[],
+					{ operation: "test.capability.writer-boundary" },
+				);
+				if (committed?.n === 20) throw new Error("injected capability writer rejection");
+				return enqueue((db) => {
+					const clock = spyOn(performance, "now").mockReturnValue(0);
+					try {
+						return fn(db);
+					} finally {
+						clock.mockRestore();
+					}
+				});
+			},
+		};
+		const tools = createDreamingAgentTools({ accessor, agentId: "owner", allowedAgentIds: ["owner"], actor: "owner" });
 		const result = readResult(
 			await findTool(tools, "apply_ontology_ops").execute(
 				"call",
