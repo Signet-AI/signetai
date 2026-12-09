@@ -1973,6 +1973,15 @@ function createAccessor(
 			writerAvailable = true;
 		}
 	}
+	function retireStaleWriter(error: unknown): void {
+		if (!(error instanceof Error) || !("code" in error) || error.code !== "STALE_EPOCH" || !retireWrites) return;
+		retireWrites();
+		if (writerAvailable) {
+			releaseConnectionStatements(writeConn);
+			writeConn.close(true);
+			writerAvailable = false;
+		}
+	}
 	connectionStatementOwners.set(writeConn, owner);
 	let closed = false;
 	let writeDraining = false;
@@ -2173,7 +2182,7 @@ function createAccessor(
 			refreshJoinedWriter();
 			return fn();
 		} catch (error) {
-			if (error instanceof Error && "code" in error && error.code === "STALE_EPOCH") retireWrites?.();
+			retireStaleWriter(error);
 			outcome = "failed";
 			throw error;
 		} finally {
@@ -2354,15 +2363,19 @@ function createAccessor(
 			job.cancellation = "started";
 			writeActive = true;
 			updateQueueTelemetry();
-			const busyRow = job.deadlineAt === null ? null : writeConn.prepare("PRAGMA busy_timeout").get();
-			const busyTimeout =
-				typeof busyRow === "object" && busyRow !== null && "timeout" in busyRow && typeof busyRow.timeout === "number"
-					? busyRow.timeout
-					: null;
-			if (busyTimeout !== null && job.deadlineAt !== null) {
-				writeConn.exec(`PRAGMA busy_timeout = ${Math.max(1, Math.min(busyTimeout, Math.ceil(job.deadlineAt - now)))}`);
-			}
+			let busyTimeout: number | null = null;
 			try {
+				refreshJoinedWriter();
+				const busyRow = job.deadlineAt === null ? null : writeConn.prepare("PRAGMA busy_timeout").get();
+				busyTimeout =
+					typeof busyRow === "object" && busyRow !== null && "timeout" in busyRow && typeof busyRow.timeout === "number"
+						? busyRow.timeout
+						: null;
+				if (busyTimeout !== null && job.deadlineAt !== null) {
+					writeConn.exec(
+						`PRAGMA busy_timeout = ${Math.max(1, Math.min(busyTimeout, Math.ceil(job.deadlineAt - now)))}`,
+					);
+				}
 				job.resolve(
 					job.transactional
 						? runWriteTx(() => job.run(), {
@@ -2381,9 +2394,10 @@ function createAccessor(
 							}),
 				);
 			} catch (err) {
+				retireStaleWriter(err);
 				job.reject(err);
 			} finally {
-				if (busyTimeout !== null) writeConn.exec(`PRAGMA busy_timeout = ${busyTimeout}`);
+				if (busyTimeout !== null && writerAvailable) writeConn.exec(`PRAGMA busy_timeout = ${busyTimeout}`);
 				writeActive = false;
 			}
 			updateQueueTelemetry();

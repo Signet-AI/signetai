@@ -34,7 +34,12 @@ test("joined HTTP writer fails during owner loss and rejoins the replacement bef
 		).rejects.toThrow("DB owner is unavailable");
 		await owner.initialize(directory);
 		expect(owner.health().coreEpoch).toBeGreaterThan(first.coreEpoch ?? 0);
-		await runWriteTxAsync(accessor, (db) => db.exec("INSERT INTO joined_restart VALUES('after')"));
+		await Promise.race([
+			runWriteTxAsync(accessor, (db) => db.exec("INSERT INTO joined_restart VALUES('after')"), { deadlineMs: 1000 }),
+			Bun.sleep(1500).then(() => {
+				throw new Error("Rejoined deadline write did not settle");
+			}),
+		]);
 		expect(
 			await accessor.withReadDbAsync((db) => db.prepare("SELECT value FROM joined_restart ORDER BY rowid").all()),
 		).toEqual([{ value: "before" }, { value: "after" }]);
