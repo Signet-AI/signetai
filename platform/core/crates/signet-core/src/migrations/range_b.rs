@@ -84,6 +84,51 @@ mod v109_telemetry_install;
 #[path = "v110_memory_mention_join_index.rs"]
 mod v110_memory_mention_join_index;
 
+#[path = "v111_telemetry_first_use.rs"]
+mod v111_telemetry_first_use;
+
+#[path = "v112_telemetry_queue_ownership.rs"]
+mod v112_telemetry_queue_ownership;
+
+#[path = "v113_session_claims.rs"]
+mod v113_session_claims;
+
+#[path = "v114_memory_traversal_hydration_index.rs"]
+mod v114_memory_traversal_hydration_index;
+
+#[path = "v115_cross_agent_message_notifications.rs"]
+mod v115_cross_agent_message_notifications;
+
+#[path = "v116_acp_delivery_reconciliation.rs"]
+mod v116_acp_delivery_reconciliation;
+
+#[path = "v117_retire_summary_worker.rs"]
+mod v117_retire_summary_worker;
+
+#[path = "v118_queue_pressure_indices.rs"]
+mod v118_queue_pressure_indices;
+
+#[path = "v119_telemetry_version_observation.rs"]
+mod v119_telemetry_version_observation;
+
+#[path = "v120_source_lifecycle_telemetry.rs"]
+mod v120_source_lifecycle_telemetry;
+
+#[path = "v121_telemetry_delivery_health.rs"]
+mod v121_telemetry_delivery_health;
+
+#[path = "v122_dreaming_evidence_retry.rs"]
+mod v122_dreaming_evidence_retry;
+
+#[path = "v123_embedding_index_failures.rs"]
+mod v123_embedding_index_failures;
+
+#[path = "v124_import_derived_lifecycle.rs"]
+mod v124_import_derived_lifecycle;
+
+#[path = "v125_memory_content_safety.rs"]
+mod v125_memory_content_safety;
+
 pub(super) static MIGRATIONS: &[Migration] = &[
     Migration {
         version: 96,
@@ -276,6 +321,290 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         version: 110,
         name: "memory-mention-join-index",
         up: v110_memory_mention_join_index::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 111,
+        name: "telemetry-first-use",
+        up: v111_telemetry_first_use::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "telemetry_install",
+                    column: "first_remember_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "telemetry_install",
+                    column: "first_recall_at",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 112,
+        name: "telemetry-queue-ownership",
+        up: v112_telemetry_queue_ownership::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "telemetry_events",
+                    column: "source",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "telemetry_events",
+                    column: "claim_token",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "telemetry_events",
+                    column: "claimed_at",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 113,
+        name: "session-claims",
+        up: v113_session_claims::up,
+        artifacts: Some(Artifacts {
+            tables: &["session_claims"],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "session_claims",
+                    column: "agent_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_claims",
+                    column: "harness",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_claims",
+                    column: "expires_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_claims",
+                    column: "end_marker",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 114,
+        name: "memory-traversal-hydration-index",
+        up: v114_memory_traversal_hydration_index::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 115,
+        name: "cross-agent-message-notifications",
+        up: v115_cross_agent_message_notifications::up,
+        artifacts: Some(Artifacts {
+            tables: &["cross_agent_messages", "cross_agent_message_receipts"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 116,
+        name: "acp-delivery-reconciliation",
+        up: v116_acp_delivery_reconciliation::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "cross_agent_messages",
+                    column: "delivery_state",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "cross_agent_messages",
+                    column: "delivery_attempt_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "cross_agent_messages",
+                    column: "delivery_lease_expires_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "cross_agent_messages",
+                    column: "acp_base_url",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "cross_agent_messages",
+                    column: "acp_target_agent_name",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 117,
+        name: "retire-summary-worker",
+        up: v117_retire_summary_worker::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "session_transcripts",
+                    column: "completed_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_transcripts",
+                    column: "content_hash",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 118,
+        name: "queue-pressure-indices",
+        up: v118_queue_pressure_indices::up,
+        artifacts: None,
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 119,
+        name: "telemetry-version-observation",
+        up: v119_telemetry_version_observation::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "telemetry_install",
+                column: "last_seen_version",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 120,
+        name: "source-lifecycle-telemetry",
+        up: v120_source_lifecycle_telemetry::up,
+        artifacts: Some(Artifacts {
+            tables: &["source_lifecycle_state"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 121,
+        name: "telemetry-delivery-health",
+        up: v121_telemetry_delivery_health::up,
+        artifacts: Some(Artifacts {
+            tables: &["telemetry_delivery_state"],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "telemetry_events",
+                    column: "delivery_attempts",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "telemetry_events",
+                    column: "last_attempt_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "telemetry_events",
+                    column: "sent_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "telemetry_events",
+                    column: "last_failure_code",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 122,
+        name: "dreaming-evidence-retry",
+        up: v122_dreaming_evidence_retry::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "dreaming_evidence_exclusions",
+                    column: "failure_class",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "dreaming_evidence_exclusions",
+                    column: "source_fingerprint",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "dreaming_evidence_exclusions",
+                    column: "retry_count",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "dreaming_evidence_exclusions",
+                    column: "last_requeued_at",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 123,
+        name: "embedding-index-failures",
+        up: v123_embedding_index_failures::up,
+        artifacts: Some(Artifacts {
+            tables: &["embedding_index_failures"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 124,
+        name: "import-derived-lifecycle",
+        up: v124_import_derived_lifecycle::up,
+        artifacts: Some(Artifacts {
+            tables: &["imported_source_lifecycle"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 125,
+        name: "memory-content-safety",
+        up: v125_memory_content_safety::up,
         artifacts: None,
         foreign_keys_off: false,
     },
