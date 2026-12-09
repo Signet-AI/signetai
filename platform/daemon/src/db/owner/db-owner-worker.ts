@@ -238,7 +238,7 @@ export function runDbOwnerWorker(): void {
 		coreConnection = open(dbPath, {
 			networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,
 			now: new Date().toISOString(),
-			repair: true,
+			deferMigrations: true,
 		}).connection();
 		db = coreConnection;
 	} catch (error) {

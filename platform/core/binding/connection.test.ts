@@ -383,6 +383,48 @@ describe("core workspace lifecycle", () => {
 		}
 	});
 });
+it("stages migration without releasing ownership or skipping connection policy", () => {
+	const directory = mkdtempSync(join(tmpdir(), "signet-staged-migration-"));
+	const path = join(directory, "memory.db");
+	const now = "2026-12-09T00:00:00.000Z";
+	const db = openConnection(path, { networkFilesystem: false, now, deferMigrations: true });
+	try {
+		assert.equal(db.epoch, 0);
+		assert.throws(() => {
+			const invalid = openConnection(path, { networkFilesystem: false, now, deferMigrations: true, lock: "external" });
+			invalid.close();
+		}, /file lock/i);
+		assert.equal(db.query("SELECT name FROM sqlite_schema WHERE name='schema_migrations'").get(), null);
+		assert.deepEqual(db.query("PRAGMA journal_mode").get(), { journal_mode: "wal" });
+		assert.deepEqual(db.query("PRAGMA auto_vacuum").get(), { auto_vacuum: 2 });
+		assert.deepEqual(db.query("PRAGMA recursive_triggers").get(), { recursive_triggers: 1 });
+		const locked = () => openConnection(path, { networkFilesystem: false, now, repair: true });
+		assert.throws(locked, /lock/i);
+		const completed: number[] = [];
+		const result = db.migrate({ now }, (event) => {
+			if (event.phase === "complete") completed.push(event.version);
+		});
+		assert.equal(result.fromVersion, 0);
+		assert.equal(result.toVersion, LATEST_SCHEMA_VERSION);
+		assert.deepEqual(completed, result.applied);
+		assert.ok(db.epoch > 0);
+		assert.throws(locked, /lock/i);
+		const epoch = db.epoch;
+		assert.deepEqual(db.migrate({ now }).applied, []);
+		assert.equal(db.epoch, epoch);
+		const reader = openConnection(path, { networkFilesystem: false, now, readonly: true });
+		try {
+			assert.deepEqual(reader.query("PRAGMA query_only").get(), { query_only: 1 });
+			assert.throws(() => reader.migrate({ now }), /readonly/i);
+		} finally {
+			reader.close();
+		}
+	} finally {
+		db.close();
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
 it("core helpers share SQL transactions and nested rollback", () => {
 	const db = openConnection(":memory:", { networkFilesystem: false, repair: true, now: new Date().toISOString() });
 	try {

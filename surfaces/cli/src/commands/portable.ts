@@ -52,8 +52,6 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 			let db: ReturnType<typeof Database> | null = null;
 			try {
 				db = Database(dbPath, { readonly: true });
-				try {
-				} catch {}
 
 				const data = collectExportData(agentsDir, db, {
 					includeEmbeddings: options.includeEmbeddings,
@@ -133,8 +131,6 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 			let result: ReturnType<typeof importBundle>;
 			try {
 				db = Database(dbPath);
-				try {
-				} catch {}
 				runMigrations(db);
 				result = importBundle(
 					db,

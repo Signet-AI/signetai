@@ -1419,7 +1419,7 @@ function openDbAccessorConnection(
 			open(path, {
 				networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(path) }).networkFilesystem,
 				now: new Date().toISOString(),
-				repair: true,
+				deferMigrations: true,
 			}).connection(),
 	);
 	loadVecExtension(writeConn);
@@ -1553,7 +1553,6 @@ export function initDbAccessorReadOnly(
 			networkFilesystem: false,
 			now: new Date().toISOString(),
 			readonly: true,
-			repair: true,
 		}),
 	);
 	loadVecExtension(readConn);

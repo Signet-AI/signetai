@@ -13,7 +13,6 @@ type WorkerMessage = {
 function quickCheck(dbPath: string): IntegrityCheckStatus {
 	const db = openConnection(dbPath, {
 		readonly: true,
-		repair: true,
 		networkFilesystem: false,
 		now: new Date().toISOString(),
 	});

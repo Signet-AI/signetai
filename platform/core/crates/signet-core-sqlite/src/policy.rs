@@ -10,6 +10,7 @@ pub fn configure(
         return Ok(());
     }
     if !readonly {
+        signet_core::migrations::configure_evidence_purge_connection(conn)?;
         conn.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
         conn.execute_batch(if network_filesystem {
             "PRAGMA journal_mode=DELETE"

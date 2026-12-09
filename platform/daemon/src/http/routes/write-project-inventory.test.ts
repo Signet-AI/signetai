@@ -33,9 +33,9 @@ const memoryInsertSites: Readonly<Record<string, { readonly count: number; reado
 		count: 1,
 		reason: "commitCompactionSummaryInTx revalidates the WriteProject message the owner receives",
 	},
-	"platform/core/src/database.ts": {
+	"platform/core/src/memory-store.ts": {
 		count: 1,
-		reason: "offline Database.addMemory for signet import without a daemon; writes no project",
+		reason: "offline MemoryStore.addMemory for signet import without a daemon; writes no project",
 	},
 	"platform/core/src/export.ts": {
 		count: 1,

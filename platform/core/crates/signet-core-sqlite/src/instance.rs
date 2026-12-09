@@ -11,6 +11,8 @@ pub struct OpenOptions {
     pub readonly: bool,
     #[serde(default)]
     pub repair: bool,
+    #[serde(default)]
+    pub defer_migrations: bool,
     pub target_version: Option<u32>,
     pub now: String,
     pub create: Option<bool>,
@@ -40,6 +42,8 @@ pub struct Instance {
     pub epoch: u64,
     checked: bool,
     maintenance_allowed: bool,
+    network_filesystem: bool,
+    readonly: bool,
 }
 
 pub fn latest_version() -> u32 {
@@ -50,11 +54,16 @@ pub fn latest_version() -> u32 {
 
 impl Instance {
     pub fn open(path: &str, options: OpenOptions) -> Result<Self> {
+        if options.defer_migrations && options.lock == Some(Lock::External) {
+            return Err(signet_core::Error::Invalid(
+                "Deferred migration opens require the workspace file lock".into(),
+            ));
+        }
         let (mut conn, _, now) = prepare(path, &options)?;
-        if !options.repair && !options.readonly {
+        if !options.repair && !options.readonly && !options.defer_migrations {
             policy::install_authority_epoch(&mut conn)?;
         }
-        let epoch = if options.repair || options.readonly {
+        let epoch = if options.repair || options.readonly || options.defer_migrations {
             0
         } else {
             signet_core::ordering::acquire_epoch(&mut conn, "native", &now)?
@@ -64,6 +73,8 @@ impl Instance {
             epoch,
             checked: false,
             maintenance_allowed: options.lock != Some(Lock::External) || options.maintenance,
+            network_filesystem: options.network_filesystem,
+            readonly: options.readonly,
         })
     }
 
@@ -135,6 +146,15 @@ impl Instance {
         now: &str,
         progress: &mut dyn FnMut(signet_core::migrations::runner::Progress),
     ) -> Result<signet_core::migrations::runner::Outcome> {
+        if self.readonly {
+            return Err(signet_core::Error::Sqlite {
+                code: 8,
+                message: "attempt to write a readonly database".into(),
+            });
+        }
+        if self.epoch == 0 && target.is_none() {
+            policy::configure(&mut self.conn, false, self.network_filesystem, false)?;
+        }
         if self.epoch != 0 {
             signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
         }
@@ -366,7 +386,7 @@ fn prepare(
     let now = options.now.as_str();
     time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339)
         .map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
-    let migration = if options.repair || options.readonly {
+    let migration = if options.repair || options.readonly || options.defer_migrations {
         signet_core::migrations::runner::Outcome {
             from_version: 0,
             to_version: 0,

@@ -15,6 +15,7 @@ export interface OpenOptions {
 	readonly networkFilesystem: boolean;
 	readonly readonly?: boolean;
 	readonly repair?: boolean;
+	readonly deferMigrations?: boolean;
 	readonly targetVersion?: number;
 	readonly now: string;
 	readonly lock?: "file" | "external";
