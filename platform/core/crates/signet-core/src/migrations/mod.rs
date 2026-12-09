@@ -4,6 +4,8 @@ use crate::storage::Connection;
 mod range_a;
 mod range_b;
 mod range_c;
+mod range_d;
+mod v197_workspace_ordering;
 
 pub type Up = fn(&mut dyn Connection) -> Result<()>;
 
@@ -35,4 +37,5 @@ pub fn registry() -> impl Iterator<Item = &'static Migration> {
         .iter()
         .chain(range_b::MIGRATIONS)
         .chain(range_c::MIGRATIONS)
+        .chain(range_d::MIGRATIONS)
 }

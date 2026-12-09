@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod executor;
 pub mod migrations;
+pub mod ordering;
 pub mod storage;
 
 pub use error::{Error, Result};

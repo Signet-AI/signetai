@@ -1,0 +1,26 @@
+use super::Artifacts;
+use crate::{Connection, Result};
+
+pub(super) const ARTIFACTS: Artifacts = Artifacts {
+    tables: &["core_owner", "core_request_results"],
+    indexes: &[],
+    columns: &[],
+};
+
+pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE core_owner (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            epoch INTEGER NOT NULL CHECK (epoch > 0),
+            owner TEXT NOT NULL,
+            acquired_at TEXT NOT NULL
+        );
+        CREATE TABLE core_request_results (
+            request_id TEXT PRIMARY KEY NOT NULL,
+            op TEXT NOT NULL,
+            result BLOB NOT NULL,
+            epoch INTEGER NOT NULL CHECK (epoch > 0),
+            committed_at TEXT
+        );",
+    )
+}
