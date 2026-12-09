@@ -1771,8 +1771,9 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		const blocker = new Database(database.path);
-		blocker.exec("BEGIN IMMEDIATE");
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
+		blocker.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 		const write = client.submit<{ readonly changes: number }>(
 			{
 				kind: "query",
@@ -2263,7 +2264,7 @@ process.stdin.on("data", (chunk) => {
 		).result;
 		const blocker = new Database(database.path);
 		let blockerReleased = false;
-		blocker.exec("BEGIN IMMEDIATE");
+		blocker.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 		try {
 			const write = client.submit<{ readonly changes: number }>(
 				{
@@ -2346,8 +2347,9 @@ process.stdin.on("data", (chunk) => {
 		directory = database.directory;
 		const blocker = new Database(database.path);
 		let blockerReleased = false;
-		blocker.exec("BEGIN IMMEDIATE");
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
+		blocker.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 		try {
 			const owner = client;
 			if (owner === null) throw new Error("owner client not created");
@@ -2435,8 +2437,9 @@ process.stdin.on("data", (chunk) => {
 		directory = database.directory;
 		const blocker = new Database(database.path);
 		let blockerReleased = false;
-		blocker.exec("BEGIN IMMEDIATE");
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
+		blocker.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 		try {
 			const write = client.submit<{ readonly changes: number }>(
 				{
