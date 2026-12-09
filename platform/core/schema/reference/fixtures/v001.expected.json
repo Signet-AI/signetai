@@ -8141,11 +8141,11 @@
 					},
 					{
 						"type": "real",
-						"value": "0.75"
+						"value": "3fe8000000000000"
 					},
 					{
 						"type": "real",
-						"value": "0.25"
+						"value": "3fd0000000000000"
 					},
 					{
 						"type": "text",
@@ -8323,11 +8323,11 @@
 					},
 					{
 						"type": "real",
-						"value": "0.75"
+						"value": "3fe8000000000000"
 					},
 					{
 						"type": "real",
-						"value": "0.35"
+						"value": "3fd6666666666666"
 					},
 					{
 						"type": "text",
@@ -8505,11 +8505,11 @@
 					},
 					{
 						"type": "real",
-						"value": "0.75"
+						"value": "3fe8000000000000"
 					},
 					{
 						"type": "real",
-						"value": "0.45"
+						"value": "3fdccccccccccccd"
 					},
 					{
 						"type": "text",

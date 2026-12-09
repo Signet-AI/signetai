@@ -15,7 +15,7 @@ import {
 const require = createRequire(new URL("../../package.json", import.meta.url));
 const extension: { getLoadablePath(): string } = require("sqlite-vec");
 
-function binding(value: unknown): SQLQueryBindings {
+function scalar(value: unknown): string | bigint | Uint8Array | number | boolean | null {
 	if (
 		value === null ||
 		typeof value === "string" ||
@@ -25,9 +25,13 @@ function binding(value: unknown): SQLQueryBindings {
 		value instanceof Uint8Array
 	)
 		return value;
-	if (typeof value === "object" && !Array.isArray(value))
-		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, binding(item)]));
 	throw new Error("Unsupported SQLite binding");
+}
+
+function binding(value: unknown): SQLQueryBindings {
+	if (typeof value === "object" && value !== null && !(value instanceof Uint8Array) && !Array.isArray(value))
+		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, scalar(item)]));
+	return scalar(value);
 }
 
 export interface ReferenceConnection extends CatalogDb {
@@ -37,7 +41,9 @@ export interface ReferenceConnection extends CatalogDb {
 export function openReference(path: string): ReferenceConnection {
 	const db = new Database(path);
 	db.loadExtension(extension.getLoadablePath());
-	db.exec("PRAGMA foreign_keys=OFF; PRAGMA recursive_triggers=ON");
+	db.exec(
+		"PRAGMA foreign_keys=OFF; PRAGMA recursive_triggers=ON; PRAGMA busy_timeout=5000; PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY",
+	);
 	return {
 		exec: (sql) => db.exec(sql),
 		prepare: (sql) => {

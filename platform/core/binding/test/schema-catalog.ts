@@ -113,11 +113,17 @@ export function contentTables(db: CatalogDb): string[] {
 		.map((row) => row.name);
 }
 
+function realBits(value: number): string {
+	const bytes = Buffer.alloc(8);
+	bytes.writeDoubleBE(value);
+	return bytes.toString("hex");
+}
+
 function tableData(db: CatalogDb, table: string, volatile: Readonly<Record<string, readonly string[]>>): TableData {
 	const names = columns(db, table);
 	const projection = names.flatMap((name, index) => [
 		`typeof(${identifier(name)}) AS t${index}`,
-		`CASE typeof(${identifier(name)}) WHEN 'blob' THEN lower(hex(${identifier(name)})) ELSE CAST(${identifier(name)} AS TEXT) END AS v${index}`,
+		`CASE typeof(${identifier(name)}) WHEN 'blob' THEN lower(hex(${identifier(name)})) WHEN 'real' THEN ${identifier(name)} ELSE CAST(${identifier(name)} AS TEXT) END AS v${index}`,
 	]);
 	const rows = db
 		.prepare(`SELECT ${projection.join(",")} FROM ${identifier(table)} ORDER BY ${names.map(identifier).join(",")}`)
@@ -128,7 +134,8 @@ function tableData(db: CatalogDb, table: string, volatile: Readonly<Record<strin
 			.map((row) =>
 				names.map((name, index) => {
 					const type = row[`t${index}`];
-					const value = row[`v${index}`];
+					const raw = row[`v${index}`];
+					const value = type === "real" && typeof raw === "number" ? realBits(raw) : raw;
 					if (typeof type !== "string" || !(value === null || typeof value === "string"))
 						throw new Error(`Invalid ${table}.${name}`);
 					const rootTable =

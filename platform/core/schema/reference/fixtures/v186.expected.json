@@ -7707,7 +7707,7 @@
 					},
 					{
 						"type": "real",
-						"value": "0.5"
+						"value": "3fe0000000000000"
 					},
 					{
 						"type": "text",
@@ -7769,7 +7769,7 @@
 					},
 					{
 						"type": "real",
-						"value": "0.5"
+						"value": "3fe0000000000000"
 					},
 					{
 						"type": "text",
@@ -7831,7 +7831,7 @@
 					},
 					{
 						"type": "real",
-						"value": "0.5"
+						"value": "3fe0000000000000"
 					},
 					{
 						"type": "text",
@@ -7940,11 +7940,11 @@
 					},
 					{
 						"type": "real",
-						"value": "0.8"
+						"value": "3fe999999999999a"
 					},
 					{
 						"type": "real",
-						"value": "0.5"
+						"value": "3fe0000000000000"
 					},
 					{
 						"type": "text",
@@ -8074,11 +8074,11 @@
 					},
 					{
 						"type": "real",
-						"value": "0.8"
+						"value": "3fe999999999999a"
 					},
 					{
 						"type": "real",
-						"value": "0.5"
+						"value": "3fe0000000000000"
 					},
 					{
 						"type": "text",
@@ -8208,11 +8208,11 @@
 					},
 					{
 						"type": "real",
-						"value": "0.8"
+						"value": "3fe999999999999a"
 					},
 					{
 						"type": "real",
-						"value": "0.5"
+						"value": "3fe0000000000000"
 					},
 					{
 						"type": "text",
@@ -10263,11 +10263,11 @@
 					},
 					{
 						"type": "real",
-						"value": "0.75"
+						"value": "3fe8000000000000"
 					},
 					{
 						"type": "real",
-						"value": "0.25"
+						"value": "3fd0000000000000"
 					},
 					{
 						"type": "text",
@@ -10445,11 +10445,11 @@
 					},
 					{
 						"type": "real",
-						"value": "0.75"
+						"value": "3fe8000000000000"
 					},
 					{
 						"type": "real",
-						"value": "0.35"
+						"value": "3fd6666666666666"
 					},
 					{
 						"type": "text",
@@ -10627,11 +10627,11 @@
 					},
 					{
 						"type": "real",
-						"value": "0.75"
+						"value": "3fe8000000000000"
 					},
 					{
 						"type": "real",
-						"value": "0.45"
+						"value": "3fdccccccccccccd"
 					},
 					{
 						"type": "text",
@@ -12080,7 +12080,7 @@
 					},
 					{
 						"type": "real",
-						"value": "1.0"
+						"value": "3ff0000000000000"
 					},
 					{
 						"type": "null",
@@ -12096,7 +12096,7 @@
 					},
 					{
 						"type": "real",
-						"value": "0.5"
+						"value": "3fe0000000000000"
 					},
 					{
 						"type": "null",
