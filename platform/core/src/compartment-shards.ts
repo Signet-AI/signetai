@@ -94,7 +94,6 @@ export function assertLocalBundleRestore(db: Pick<MigrationDb, "prepare">): void
 interface ShardSchema {
 	version: unknown;
 	tables: Map<string, string>;
-	columns: Map<string, ReadonlySet<string>>;
 }
 const shardSchemas = new WeakMap<Pick<MigrationDb, "prepare">, ShardSchema>();
 function shardSchema(db: Pick<MigrationDb, "prepare">): ShardSchema {
@@ -104,7 +103,7 @@ function shardSchema(db: Pick<MigrationDb, "prepare">): ShardSchema {
 	const tables = new Map<string, string>();
 	for (const row of db.prepare("SELECT name,sql FROM sqlite_master WHERE type='table'").all())
 		if (typeof row.name === "string" && typeof row.sql === "string") tables.set(row.name, row.sql);
-	const schema = { version, tables, columns: new Map<string, ReadonlySet<string>>() };
+	const schema = { version, tables };
 	shardSchemas.set(db, schema);
 	return schema;
 }
