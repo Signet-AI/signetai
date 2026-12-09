@@ -174,6 +174,51 @@ mod v139_native_source_sync_state;
 #[path = "v140_transcript_recovery_frontier.rs"]
 mod v140_transcript_recovery_frontier;
 
+#[path = "v141_source_sync_checkpoints.rs"]
+mod v141_source_sync_checkpoints;
+
+#[path = "v142_source_sync_frontier.rs"]
+mod v142_source_sync_frontier;
+
+#[path = "v143_embedding_index_progress.rs"]
+mod v143_embedding_index_progress;
+
+#[path = "v144_memory_job_lease_token.rs"]
+mod v144_memory_job_lease_token;
+
+#[path = "v145_dreaming_evidence_reviews.rs"]
+mod v145_dreaming_evidence_reviews;
+
+#[path = "v146_source_transcript_import.rs"]
+mod v146_source_transcript_import;
+
+#[path = "v147_source_import_replay_file_slots.rs"]
+mod v147_source_import_replay_file_slots;
+
+#[path = "v148_source_import_attempt_provenance.rs"]
+mod v148_source_import_attempt_provenance;
+
+#[path = "v149_transcript_import_state_machine.rs"]
+mod v149_transcript_import_state_machine;
+
+#[path = "v150_memory_head_freshness.rs"]
+mod v150_memory_head_freshness;
+
+#[path = "v151_transcript_import_bytes.rs"]
+mod v151_transcript_import_bytes;
+
+#[path = "v152_memory_artifact_sha_index.rs"]
+mod v152_memory_artifact_sha_index;
+
+#[path = "v153_vector_repair_checkpoints.rs"]
+mod v153_vector_repair_checkpoints;
+
+#[path = "v154_transcript_capture_source_identity.rs"]
+mod v154_transcript_capture_source_identity;
+
+#[path = "v155_source_sync_failures.rs"]
+mod v155_source_sync_failures;
+
 pub(super) static MIGRATIONS: &[Migration] = &[
     Migration {
         version: 96,
@@ -825,6 +870,366 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["transcript_recovery_frontiers"],
             indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 141,
+        name: "source-sync-checkpoints",
+        up: v141_source_sync_checkpoints::up,
+        artifacts: Some(Artifacts {
+            tables: &["source_sync_checkpoints"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 142,
+        name: "source-sync-frontier",
+        up: v142_source_sync_frontier::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "source_sync_checkpoints",
+                column: "frontier",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 143,
+        name: "embedding-index-progress",
+        up: v143_embedding_index_progress::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "embedding_index_state",
+                    column: "migration_phase",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "embedding_index_state",
+                    column: "progress_staged",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "embedding_index_state",
+                    column: "progress_total",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "embedding_index_state",
+                    column: "projection_cursor_last_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "embedding_index_state",
+                    column: "projection_cursor_slot",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "embedding_index_state",
+                    column: "no_progress_ticks",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "embedding_index_state",
+                    column: "provider_endpoint",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 144,
+        name: "memory-job-lease-token",
+        up: v144_memory_job_lease_token::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "memory_jobs",
+                column: "lease_token",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 145,
+        name: "dreaming-evidence-reviews",
+        up: v145_dreaming_evidence_reviews::up,
+        artifacts: Some(Artifacts {
+            tables: &["dreaming_evidence_reviews"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 146,
+        name: "source-transcript-import",
+        up: v146_source_transcript_import::up,
+        artifacts: Some(Artifacts {
+            tables: &[
+                "source_import_jobs",
+                "source_import_files",
+                "source_import_records",
+                "transcript_import_conversations",
+                "source_import_record_attempts",
+            ],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "session_transcripts",
+                    column: "source_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_transcripts",
+                    column: "source_record_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "session_transcripts",
+                    column: "source_meta_json",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 147,
+        name: "source-import-replay-file-slots",
+        up: v147_source_import_replay_file_slots::up,
+        artifacts: Some(Artifacts {
+            tables: &["source_import_files"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 148,
+        name: "source-import-attempt-provenance",
+        up: v148_source_import_attempt_provenance::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "source_import_record_attempts",
+                column: "source_id",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 149,
+        name: "transcript-import-state-machine",
+        up: v149_transcript_import_state_machine::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "source_import_jobs",
+                    column: "duplicate_mode",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_jobs",
+                    column: "next_attempt_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_files",
+                    column: "error",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 150,
+        name: "memory-head-freshness",
+        up: v150_memory_head_freshness::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "memory_md_heads",
+                    column: "is_current",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "dreaming_passes",
+                    column: "head_base_revision",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 151,
+        name: "transcript-import-bytes",
+        up: v151_transcript_import_bytes::up,
+        artifacts: Some(Artifacts {
+            tables: &[
+                "source_import_chunks",
+                "source_import_capacity",
+                "source_import_migrations",
+                "source_import_migration_streams",
+                "source_import_migration_counts",
+            ],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "source_import_files",
+                    column: "storage_state",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_files",
+                    column: "upload_generation",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_files",
+                    column: "upload_offset",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_files",
+                    column: "upload_size",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_files",
+                    column: "upload_digest",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_files",
+                    column: "checkpoint_line_number",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_files",
+                    column: "reserved_bytes",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_files",
+                    column: "original_path",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_jobs",
+                    column: "retry_count",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_jobs",
+                    column: "cleanup_state",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_jobs",
+                    column: "retry_cursor",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "source_import_jobs",
+                    column: "retry_requested",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 152,
+        name: "memory-artifact-sha-index",
+        up: v152_memory_artifact_sha_index::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &["idx_memory_artifacts_agent_sha"],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 153,
+        name: "vector-repair-checkpoints",
+        up: v153_vector_repair_checkpoints::up,
+        artifacts: Some(Artifacts {
+            tables: &["vector_repair_checkpoints"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 154,
+        name: "transcript-capture-source-identity",
+        up: v154_transcript_capture_source_identity::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "transcript_capture_jobs",
+                    column: "source_identity",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "transcript_capture_jobs",
+                    column: "source_sha256",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "transcript_capture_jobs",
+                    column: "source_size_bytes",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "transcript_capture_jobs",
+                    column: "source_mtime_ms",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "transcript_capture_jobs",
+                    column: "source_format",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "transcript_capture_jobs",
+                    column: "audit_path",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 155,
+        name: "source-sync-failures",
+        up: v155_source_sync_failures::up,
+        artifacts: Some(Artifacts {
+            tables: &["source_sync_failures"],
+            indexes: &["idx_source_sync_failures_active"],
             columns: &[],
         }),
         foreign_keys_off: false,
