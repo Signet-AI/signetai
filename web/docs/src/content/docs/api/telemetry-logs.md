@@ -569,11 +569,10 @@ In an organization, both log routes need `admin` and `diagnostics` from a
 signed-in session without agent or project restrictions. API keys get `403`.
 Events the caller cannot read are left out. Each returned log entry has
 `message` set to `[content omitted in organization mode]` and `redacted: true`.
-The stream first sends a `connected` event with `maxDurationMs` and `maxEvents`,
-and closes after 60 seconds or after `limit` entries (default 100, at most
-500), even if the client stays connected. Reconnect to keep reading. If your
-access changes while the stream is open, it sends an `error` event with
-`reason: "scope_changed"` and stops. These control events have no `message`. See
+The stream first sends a `connected` event with `maxDurationMs` and `maxEvents`.
+It closes after 60 seconds, after `limit` entries (default 100, at most 500),
+when your session expires, or after an `error` event, which carries a `reason`
+and no `message`. Reconnect to keep reading. See
 [Organization administration](/organization/administration/).
 
 
