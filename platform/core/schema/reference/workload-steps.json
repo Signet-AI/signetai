@@ -1,0 +1,79 @@
+[
+	{
+		"op": "exec",
+		"sql": "INSERT INTO agents(id,name,created_at,updated_at) VALUES('agent_alpha','Alpha','2026-01-02T03:04:05.000Z','2026-01-02T03:04:05.000Z'),('agent_beta','Beta','2026-01-02T03:04:05.000Z','2026-01-02T03:04:05.000Z'); INSERT INTO classifications(id,name,created_at,updated_at) VALUES('cls_alpha','Alpha','2026-01-02T03:04:05.000Z','2026-01-02T03:04:05.000Z'),('cls_beta','Beta','2026-01-02T03:04:05.000Z','2026-01-02T03:04:05.000Z'); INSERT INTO compartments(id,key,created_at) VALUES(1,'cls_alpha','2026-01-02T03:04:05.000Z'),(2,'cls_beta','2026-01-02T03:04:05.000Z'); INSERT INTO compartment_members VALUES(1,'cls_alpha'),(2,'cls_beta');"
+	},
+	{
+		"op": "compartments.ensureShards",
+		"compartment": 1,
+		"dimensions": 3
+	},
+	{
+		"op": "compartments.ensureShards",
+		"compartment": 2,
+		"dimensions": 5
+	},
+	{
+		"op": "exec",
+		"sql": "DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine); CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[5] distance_metric=cosine);"
+	},
+	{
+		"op": "compartments.prepareVectorAdmissionWriter",
+		"projection": "vec_embeddings",
+		"store": "embeddings"
+	},
+	{
+		"op": "compartments.prepareVectorAdmissionWriter",
+		"projection": "vec_embeddings_staging",
+		"store": "embeddings_staging"
+	},
+	{
+		"op": "compartments.prepareFtsAdmissionWriter"
+	},
+	{
+		"op": "exec",
+		"sql": "INSERT INTO memories(id,content,agent_id,visibility,compartment_id,created_at,updated_at) VALUES('workload_memory_0','Workload evidence 0','default','global',NULL,'2026-01-02T03:04:05.000Z','2026-01-02T03:04:05.000Z'); INSERT INTO memory_hints(id,memory_id,hint,agent_id,compartment_id,created_at) VALUES('workload_hint_0','workload_memory_0','Hint 0','default',NULL,'2026-01-02T03:04:05.000Z'); INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,compartment_id,created_at,updated_at) VALUES('workload_entity_0','Workload Entity 0','workload entity 0','concept','default',NULL,'2026-01-02T03:04:05.000Z','2026-01-02T03:04:05.000Z'); INSERT INTO session_transcripts(session_key,content,agent_id,compartment_id,created_at) VALUES('workload_session_0','User: source 0','default',NULL,'2026-01-02T03:04:05.000Z'); INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,captured_at,content,updated_at,compartment_id) VALUES('default','/workload/0.md','hash_0','source','workload_session_0','session_token_0','2026-01-02T03:04:05.000Z','Artifact 0','2026-01-02T03:04:05.000Z',NULL);"
+	},
+	{
+		"op": "exec",
+		"sql": "INSERT INTO memories(id,content,agent_id,visibility,compartment_id,created_at,updated_at) VALUES('workload_memory_1','Workload evidence 1','agent_alpha','private',1,'2026-01-02T03:04:05.000Z','2026-01-02T03:04:05.000Z'); INSERT INTO memory_hints(id,memory_id,hint,agent_id,compartment_id,created_at) VALUES('workload_hint_1','workload_memory_1','Hint 1','agent_alpha',1,'2026-01-02T03:04:05.000Z'); INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,compartment_id,created_at,updated_at) VALUES('workload_entity_1','Workload Entity 1','workload entity 1','concept','agent_alpha',1,'2026-01-02T03:04:05.000Z','2026-01-02T03:04:05.000Z'); INSERT INTO session_transcripts(session_key,content,agent_id,compartment_id,created_at) VALUES('workload_session_1','User: source 1','agent_alpha',1,'2026-01-02T03:04:05.000Z'); INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,captured_at,content,updated_at,compartment_id) VALUES('agent_alpha','/workload/1.md','hash_1','source','workload_session_1','session_token_1','2026-01-02T03:04:05.000Z','Artifact 1','2026-01-02T03:04:05.000Z',1);"
+	},
+	{
+		"op": "exec",
+		"sql": "INSERT INTO memories(id,content,agent_id,visibility,compartment_id,created_at,updated_at) VALUES('workload_memory_2','Workload evidence 2','agent_beta','global',2,'2026-01-02T03:04:05.000Z','2026-01-02T03:04:05.000Z'); INSERT INTO memory_hints(id,memory_id,hint,agent_id,compartment_id,created_at) VALUES('workload_hint_2','workload_memory_2','Hint 2','agent_beta',2,'2026-01-02T03:04:05.000Z'); INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,compartment_id,created_at,updated_at) VALUES('workload_entity_2','Workload Entity 2','workload entity 2','concept','agent_beta',2,'2026-01-02T03:04:05.000Z','2026-01-02T03:04:05.000Z'); INSERT INTO session_transcripts(session_key,content,agent_id,compartment_id,created_at) VALUES('workload_session_2','User: source 2','agent_beta',2,'2026-01-02T03:04:05.000Z'); INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,captured_at,content,updated_at,compartment_id) VALUES('agent_beta','/workload/2.md','hash_2','source','workload_session_2','session_token_2','2026-01-02T03:04:05.000Z','Artifact 2','2026-01-02T03:04:05.000Z',2);"
+	},
+	{
+		"op": "exec",
+		"sql": "INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id) VALUES('workload_embedding_0','vector_0',X'0000803f0000000000000000',3,'memory','workload_memory_0','Evidence','2026-01-02T03:04:05.000Z','default',NULL),('workload_embedding_1','vector_1',X'000000000000803f00000000',3,'memory','workload_memory_1','Evidence','2026-01-02T03:04:05.000Z','agent_alpha',1); INSERT INTO embeddings_staging(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id) VALUES('workload_embedding_2','vector_2',X'0000803f00000000000000000000000000000000',5,'memory','workload_memory_2','Evidence','2026-01-02T03:04:05.000Z','agent_beta',2);"
+	},
+	{
+		"op": "compartments.repairFtsAdmission",
+		"base": "memories_fts"
+	},
+	{
+		"op": "compartments.repairFtsAdmission",
+		"base": "memory_hints_fts"
+	},
+	{
+		"op": "compartments.repairFtsAdmission",
+		"base": "session_transcripts_fts"
+	},
+	{
+		"op": "compartments.repairFtsAdmission",
+		"base": "memory_artifacts_fts"
+	},
+	{
+		"op": "compartments.repairFtsAdmission",
+		"base": "entities_fts"
+	},
+	{
+		"op": "compartments.repairVectorAdmission",
+		"projection": "vec_embeddings",
+		"store": "embeddings"
+	},
+	{
+		"op": "compartments.repairVectorAdmission",
+		"projection": "vec_embeddings_staging",
+		"store": "embeddings_staging"
+	}
+]
