@@ -504,6 +504,9 @@ fn prepare(
         options.network_filesystem,
         options.repair,
     )?;
+    if options.join_epoch.is_some() && !options.network_filesystem {
+        conn.execute_batch("PRAGMA synchronous=NORMAL")?;
+    }
     let start = Instant::now();
     let now = options.now.as_str();
     time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339)
