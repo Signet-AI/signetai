@@ -122,7 +122,7 @@ test("partial checkpoint upgrades require one authoritative session owner", () =
 	}
 });
 
-test("partial schemas never erase a label when its membership table is missing", () => {
+test("phantom membership repair precedes legacy child scope repair", () => {
 	const db = createMigrationDb(":memory:");
 	try {
 		db.migrate({ targetVersion: 182, now: new Date().toISOString() });
@@ -131,11 +131,19 @@ test("partial schemas never erase a label when its membership table is missing",
             INSERT INTO memories(id,content,created_at,updated_at,agent_id,compartment_id) VALUES('private','private','now','now','owner',7);
             INSERT INTO memory_history(id,memory_id,event,changed_by,agent_id,compartment_id,created_at) VALUES('history','private','created','fixture',NULL,NULL,'now');
             DROP TABLE compartment_members;`);
-		expect(() => up(db)).toThrow("legacy_scope_members_missing");
+		expect(() => up(db)).not.toThrow();
+		expect(db.query("SELECT compartment_id,classification_id FROM compartment_members").all()).toEqual([]);
+		expect(db.query("SELECT agent_id,compartment_id FROM memories WHERE id='private'").get()).toEqual({
+			agent_id: "owner",
+			compartment_id: 7,
+		});
 		expect(db.query("SELECT agent_id,compartment_id FROM memory_history").get()).toEqual({
-			agent_id: null,
+			agent_id: "owner",
 			compartment_id: null,
 		});
+		expect(
+			db.query("SELECT examined,repaired,unresolved FROM legacy_child_scope_repairs WHERE table_name='memory_history'").get(),
+		).toEqual({ examined: 1, repaired: 1, unresolved: 0 });
 	} finally {
 		db.close();
 	}
