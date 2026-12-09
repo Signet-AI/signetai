@@ -1,5 +1,5 @@
 ---
-title: "Set Up an Organization"
+title: "Set up an organization"
 description: "Host a new organization instance, convert a personal workspace, upgrade a team workspace, or join an existing organization."
 ---
 

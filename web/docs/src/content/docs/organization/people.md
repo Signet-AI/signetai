@@ -1,5 +1,5 @@
 ---
-title: "Manage People"
+title: "Manage people"
 description: "Invite people, set up email, manage roles, teams, and agent access, issue keys, connect harnesses, configure SSO, and offboard people."
 ---
 
