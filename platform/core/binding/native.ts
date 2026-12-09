@@ -29,6 +29,13 @@ export interface NativeHandle {
 	readonly epoch: number;
 	readonly inTransaction: boolean;
 	call(request: Uint8Array): Uint8Array;
+	pendingMigrations(): boolean;
+	legacySchema(operation: string, now: string): Uint8Array;
+	migrateConnection(
+		now: string,
+		target?: number,
+		progress?: (event: import("./index.js").MigrationProgress) => void,
+	): Uint8Array;
 	core(request: Uint8Array): Uint8Array;
 	prepare(sql: string): NativeStatement;
 	exec(sql: string): void;
@@ -40,6 +47,8 @@ export interface NativeHandle {
 interface Addon {
 	readonly NativeHandle: new (request: Uint8Array) => NativeHandle;
 	latestSchemaVersion(): number;
+	migrationCatalog(): Uint8Array;
+	detectSchemaType(columns: readonly string[]): Uint8Array;
 	migrate(request: Uint8Array): Uint8Array;
 	pure(request: Uint8Array): Uint8Array;
 }

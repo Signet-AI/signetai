@@ -18,7 +18,7 @@ function bindings(args: readonly unknown[]): SQLQueryBindings[] {
 	});
 }
 import { expect, test } from "bun:test";
-import { findSqliteVecExtension } from "./database";
+import { findSqliteVecExtension } from "./__tests__/sqlite-vec";
 import { vectorSearchWithMetadata } from "./search";
 
 test("exact scoped KNN bounds oversampling before selective admission", () => {

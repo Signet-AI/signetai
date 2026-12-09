@@ -1,5 +1,6 @@
 import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { Database } from "bun:sqlite";
+import { migrate } from "@signet/core-binding";
 import { afterEach, describe, expect, test, setSystemTime, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
@@ -29,7 +30,8 @@ import {
 import type { DbOwnerRequest } from "./protocol";
 import { getDreamingCapability } from "../../dreaming/operations/capabilities";
 import { shouldRecordDbOwnerCancellation } from "./db-owner-worker";
-import { findSqliteVecExtension, runMigrations, vectorSearchWithMetadata } from "@signet/core";
+import { runMigrations, vectorSearchWithMetadata } from "@signet/core";
+import { findSqliteVecExtension } from "../../../../core/src/__tests__/sqlite-vec";
 import { startEmbeddingIndexMigration } from "../../embeddings/index/migration";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./accessor";
 import { closeDbOwnerDuringShutdown } from "../../runtime/shutdown/shutdown";
@@ -47,9 +49,12 @@ import { MigrationControlBoundary, WorkspaceMigrationRetryableError } from "../m
 function makeDb(): { readonly directory: string; readonly path: string } {
 	const directory = mkdtempSync(join(tmpdir(), "signet-db-owner-"));
 	const path = join(directory, "memory.db");
+	migrate(path, { networkFilesystem: false, now: new Date().toISOString() });
 	const db = new Database(path);
-	db.exec("CREATE TABLE memories (id TEXT PRIMARY KEY, content TEXT NOT NULL)");
-	db.prepare("INSERT INTO memories (id, content) VALUES (?, ?)").run("m1", "owner-routed recall");
+	db.prepare("INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')").run(
+		"m1",
+		"owner-routed recall",
+	);
 	db.close(true);
 	return { directory, path };
 }

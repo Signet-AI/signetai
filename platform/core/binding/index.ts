@@ -18,11 +18,14 @@ export * from "./evidence";
 export * from "./write-principal";
 export { SQLiteError } from "./native";
 export type { RunResult } from "./native";
+export { detectSchema, ensureUnifiedSchema, initializeDatabaseSchema } from "./schema.js";
+export type { SchemaInfo, SchemaType, MigrationResult } from "./schema.js";
 
 export interface OpenOptions {
 	readonly networkFilesystem: boolean;
 	readonly readonly?: boolean;
 	readonly repair?: boolean;
+	readonly deferMigrations?: boolean;
 	readonly targetVersion?: number;
 	readonly now: string;
 	readonly lock?: "file" | "external";
@@ -31,13 +34,57 @@ export interface OpenOptions {
 	readonly safeIntegers?: boolean;
 	readonly create?: boolean;
 }
+export interface MigrationProgress {
+	readonly version: number;
+	readonly name: string;
+	readonly completedOperations: number;
+	readonly phase: "running" | "complete";
+}
 export interface Status {
 	readonly schemaVersion: number;
 	readonly latestVersion: number;
 	readonly epoch: number;
 	readonly sqliteVersion: string;
 }
+export interface Migration {
+	readonly version: number;
+	readonly name: string;
+	readonly artifacts?: {
+		readonly tables?: readonly string[];
+		readonly indexes?: readonly string[];
+		readonly columns?: readonly { readonly table: string; readonly column: string; readonly optional?: boolean }[];
+	};
+}
+export function detectSchemaType(columns: readonly string[]): import("./schema.js").SchemaType {
+	return decode(native.detectSchemaType(columns));
+}
 export const LATEST_SCHEMA_VERSION = native.latestSchemaVersion();
+export const MIGRATIONS: readonly Migration[] = decode(native.migrationCatalog());
+export function runMigrations(connection: Connection, progress?: (event: MigrationProgress) => void): void {
+	connection.migrate({ now: new Date().toISOString() }, progress);
+}
+export function hasPendingMigrations(connection: Connection): boolean {
+	return connection.hasPendingMigrations();
+}
+
+export function pure<T>(op: string, payload: unknown): T {
+	return decode(invoke(() => native.pure(pack({ op, payload }))));
+}
+
+export function coreOperationMutates(op: string): boolean {
+	return pure("core.mutates", { op });
+}
+
+export interface CoreConnection {
+	core<T>(op: string, payload: unknown): T;
+}
+function isCoreConnection(db: object): db is CoreConnection {
+	return "core" in db && typeof db.core === "function";
+}
+export function coreCall<T>(db: object, op: string, payload: unknown): T {
+	if (!isCoreConnection(db)) throw new Error("Core connection required");
+	return db.core<T>(op, payload);
+}
 
 function wirePayload(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(wirePayload);
@@ -204,7 +251,8 @@ export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] =
 			return values;
 		}
 		this.bound = Array.from({ length: this.paramsCount }, (_, index) => {
-			const value = values[index] ?? null;
+			const raw = values[index] ?? null;
+			const value = ArrayBuffer.isView(raw) ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) : raw;
 			if (!isValue(value))
 				throw new TypeError("SQLite parameter must be a number, string, bigint, boolean, null, or Uint8Array");
 			return value;
@@ -281,6 +329,21 @@ export class Connection {
 		this.strict = strict;
 		this.safe = safe;
 	}
+	get epoch(): number {
+		return invoke(() => this.native.epoch);
+	}
+	legacySchema<T>(operation: "detect" | "ensure" | "initialize", now: string): T {
+		return decode(invoke(() => this.native.legacySchema(operation, now)));
+	}
+	hasPendingMigrations(): boolean {
+		return invoke(() => this.native.pendingMigrations());
+	}
+	migrate(
+		options: { readonly now: string; readonly targetVersion?: number },
+		progress?: (event: MigrationProgress) => void,
+	): MigrateResult {
+		return decode(invoke(() => this.native.migrateConnection(options.now, options.targetVersion, progress)));
+	}
 	core<T>(op: string, payload: unknown): T {
 		return decode(invoke(() => this.native.core(pack({ op, payload: wirePayload(payload) }))));
 	}
@@ -314,7 +377,9 @@ export class Connection {
 		if (args.length > 0) statement.bind(...args);
 		return statement;
 	}
-	query<ResultRow = Row, P extends readonly unknown[] = readonly unknown[]>(sql: string): Statement<ResultRow, P> {
+	query<ResultRow = Row, P extends readonly unknown[] = readonly unknown[]>(
+		sql: string,
+	): Statement<NoInfer<ResultRow>, P> {
 		const existing = this.cache.get(sql);
 		if (existing !== undefined && !existing.isFinalized) return existing;
 		const statement = this.prepare(sql);

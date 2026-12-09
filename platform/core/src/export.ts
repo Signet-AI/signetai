@@ -52,7 +52,7 @@ export interface ExportImportResult {
 interface ExportDb {
 	prepare(sql: string): {
 		all(...args: unknown[]): Record<string, unknown>[];
-		get(...args: unknown[]): Record<string, unknown> | undefined;
+		get(...args: unknown[]): Record<string, unknown> | undefined | null;
 	};
 }
 
@@ -60,7 +60,7 @@ interface ImportDb {
 	prepare(sql: string): {
 		all(...args: unknown[]): Record<string, unknown>[];
 		run(...args: unknown[]): void;
-		get(...args: unknown[]): Record<string, unknown> | undefined;
+		get(...args: unknown[]): Record<string, unknown> | undefined | null;
 	};
 	exec(sql: string): void;
 }

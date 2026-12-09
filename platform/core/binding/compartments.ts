@@ -75,7 +75,16 @@ export function vectorAdmissionRowsSql(
 export function vectorAdmissionFingerprint(alias: string): string {
 	return pure("compartments.admission_fingerprint", { alias });
 }
-
+export function vectorRecallRowsSql(
+	base: VectorProjectionBase,
+	store: "embeddings" | "embeddings_staging",
+	condition: string,
+): string {
+	return pure("compartments.vector_recall_rows_sql", { base, store, condition });
+}
+export function vectorAdmissionRemoveSql(base: VectorProjectionBase, ids: string): string {
+	return pure("compartments.vector_admission_remove_sql", { base, ids });
+}
 export function vectorAdmissionMoveSql(
 	base: VectorProjectionBase,
 	store: "embeddings" | "embeddings_staging",
@@ -108,7 +117,9 @@ export function prepareVectorAdmissionWriter(
 export function ftsPendingRowsSql(db: object, base: FtsBase, condition: string): string {
 	return compartmentCall(db, "fts_pending_rows_sql", { base, condition });
 }
-
+export function ftsSourceReady(db: object, base: FtsBase): boolean {
+	return compartmentCall(db, "fts_source_ready", { base });
+}
 export function initializeFtsPartitionRepairs(db: object): void {
 	compartmentCall<void>(db, "initialize_fts_partition_repairs", {});
 }

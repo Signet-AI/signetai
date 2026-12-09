@@ -1,5 +1,30 @@
 [
 	{
+		"path": "platform/core/src/database.ts",
+		"reason": "The SQLite adapter and dynamic extension search are replaced by core binding connections; remaining domain methods live in memory-store.ts.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/daemon/src/db/owner/db.ts",
+		"reason": "The runtime constructor shim is replaced by the core binding; do not revive a second SQLite engine opener.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/migrate.ts",
+		"reason": "Retire the unused external-conversation import stub; SQLite schema upgrades use the native core binding.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/classification-schema.ts",
+		"reason": "Do not duplicate migration constants in a second TypeScript definition; migrate their canonical owner to Rust.",
+		"retiredIn": "2026-12-09"
+	},
+	{
+		"path": "platform/core/src/sqlite-types.ts",
+		"reason": "Do not duplicate the transitional SQL interface under a second TypeScript name; the native Connection is the destination.",
+		"retiredIn": "2026-12-09"
+	},
+	{
 		"path": "platform/daemon/src/agents/cross-agent/subagent-context.ts#searchSessionTranscripts",
 		"reason": "Retire the uncalled base-FTS reader; transcript keyword reads belong to the scoped content-read shard owner.",
 		"retiredIn": "2026-11-29"

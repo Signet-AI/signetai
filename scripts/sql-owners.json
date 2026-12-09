@@ -1,5 +1,5 @@
 [
-	"platform/core/src/database.ts",
+	"platform/core/src/memory-store.ts",
 	"platform/core/src/fts-schema.ts",
 	"platform/core/src/search.ts",
 	"platform/daemon/src/db/owner/db-owner-worker.ts",

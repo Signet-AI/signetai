@@ -4,15 +4,19 @@ use super::{
 };
 use crate::{Connection, Error, Params, Result, Rows, Value};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SchemaType {
     Python,
+    #[serde(rename = "cli-v1")]
     CliV1,
     Core,
     Unknown,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SchemaInfo {
+    #[serde(rename = "type")]
     pub schema_type: SchemaType,
     pub version: i64,
     pub has_memories: bool,
@@ -22,7 +26,8 @@ pub struct SchemaInfo {
     pub memory_count: i64,
     pub columns: Vec<String>,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MigrationResult {
     pub migrated: bool,
     pub from_schema: SchemaType,

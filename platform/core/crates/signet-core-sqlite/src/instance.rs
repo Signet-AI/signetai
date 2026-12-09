@@ -11,6 +11,8 @@ pub struct OpenOptions {
     pub readonly: bool,
     #[serde(default)]
     pub repair: bool,
+    #[serde(default)]
+    pub defer_migrations: bool,
     pub target_version: Option<u32>,
     pub now: String,
     pub create: Option<bool>,
@@ -41,6 +43,8 @@ pub struct Instance {
     checked: bool,
     maintenance_allowed: bool,
     queue: signet_core::queue::Queue,
+    network_filesystem: bool,
+    readonly: bool,
 }
 
 pub fn latest_version() -> u32 {
@@ -52,11 +56,18 @@ impl Instance {
         if options.target_version.is_some() {
             return Err(signet_core::Error::TargetVersion);
         }
+        if options.defer_migrations && options.lock == Some(Lock::External) {
+            return Err(signet_core::Error::Invalid(
+                "Deferred migration opens require the workspace file lock".into(),
+            ));
+        }
         let (mut conn, _, now) = prepare(path, &options)?;
-        if !options.repair && !options.readonly {
+        if !options.repair && !options.readonly && !options.defer_migrations {
             policy::install_authority_epoch(&mut conn)?;
         }
-        let epoch = if options.readonly || (options.repair && options.lock != Some(Lock::External))
+        let epoch = if options.readonly
+            || options.defer_migrations
+            || (options.repair && options.lock != Some(Lock::External))
         {
             0
         } else {
@@ -68,6 +79,8 @@ impl Instance {
             checked: false,
             maintenance_allowed: options.lock != Some(Lock::External) || options.maintenance,
             queue: signet_core::queue::Queue::new(epoch.to_string(), 0)?,
+            network_filesystem: options.network_filesystem,
+            readonly: options.readonly,
         })
     }
 
@@ -142,6 +155,77 @@ impl Instance {
             epoch: self.epoch,
             sqlite_version: Sqlite::sqlite_version(),
         })
+    }
+
+    pub fn legacy_schema(&mut self, operation: &str, now: &str) -> Result<Vec<u8>> {
+        use signet_core::migrations::legacy;
+        if operation == "detect" {
+            return Ok(crate::dispatch::encode(Ok(legacy::detect_schema(
+                &mut self.conn,
+            ))));
+        }
+        if self.epoch != 0 {
+            return Err(signet_core::Error::Invalid(
+                "Schema migration requires a staged or repair-open connection".into(),
+            ));
+        }
+        match operation {
+            "ensure" => Ok(crate::dispatch::encode(Ok(legacy::ensure_unified_schema(
+                &mut self.conn,
+                now,
+            )))),
+            "initialize" => {
+                let start = Instant::now();
+                let result =
+                    legacy::initialize_database_schema(&mut self.conn, None, &mut |_| (), &|| {
+                        signet_core::migrations::runner::Instant {
+                            timestamp: now.to_owned(),
+                            monotonic_ms: start.elapsed().as_millis() as i64,
+                        }
+                    });
+                Ok(crate::dispatch::encode(result))
+            }
+            _ => Err(signet_core::Error::Invalid(
+                "Unknown legacy schema operation".into(),
+            )),
+        }
+    }
+
+    pub fn pending_migrations(&mut self) -> Result<bool> {
+        signet_core::migrations::runner::has_pending(&mut self.conn)
+    }
+
+    pub fn migrate_connection(
+        &mut self,
+        target: Option<u32>,
+        now: &str,
+        progress: &mut dyn FnMut(signet_core::migrations::runner::Progress),
+    ) -> Result<signet_core::migrations::runner::Outcome> {
+        if self.readonly {
+            return Err(signet_core::Error::Sqlite {
+                code: 8,
+                message: "attempt to write a readonly database".into(),
+            });
+        }
+        if self.epoch == 0 && target.is_none() {
+            policy::configure(&mut self.conn, false, self.network_filesystem, false)?;
+        }
+        if self.epoch != 0 {
+            signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
+        }
+        let start = Instant::now();
+        let outcome =
+            signet_core::migrations::runner::run(&mut self.conn, target, progress, &|| {
+                signet_core::migrations::runner::Instant {
+                    timestamp: now.to_owned(),
+                    monotonic_ms: start.elapsed().as_millis() as i64,
+                }
+            })?;
+        if target.is_none() && self.epoch == 0 {
+            policy::install_authority_epoch(&mut self.conn)?;
+            self.epoch = signet_core::ordering::acquire_epoch(&mut self.conn, "native", now)?;
+        }
+        Ok(outcome)
     }
 
     pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u64> {
@@ -376,7 +460,7 @@ fn prepare(
     let now = options.now.as_str();
     time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339)
         .map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
-    let migration = if options.repair || options.readonly {
+    let migration = if options.repair || options.readonly || options.defer_migrations {
         signet_core::migrations::runner::Outcome {
             from_version: 0,
             to_version: 0,

@@ -1,5 +1,6 @@
 import { expect, test, spyOn } from "bun:test";
-import { findSqliteVecExtension, repairVectorAdmissionStepInTx, syncEmbeddingCompartment } from "@signet/core";
+import { repairVectorAdmissionStepInTx, syncEmbeddingCompartment } from "@signet/core";
+import { findSqliteVecExtension } from "../../../../core/src/__tests__/sqlite-vec";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

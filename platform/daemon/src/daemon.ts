@@ -24,7 +24,6 @@ import {
 	buildArchitectureDoc,
 	configuredRoutingTargetRefs,
 	DAEMON_RUNTIME_ENV,
-	findSqliteVecExtension,
 	formatWorkspacePreflightError,
 	identityModeManagesFiles,
 	loadConfiguredHarnesses,
@@ -89,7 +88,6 @@ import {
 	isVectorRuntimeUsable,
 	pendingMigrationBackupPath,
 	pruneMigrationBackupsAfterIntegrity,
-	resolveSqliteRuntimeConfig,
 	setDatabaseIntegrityWritesBlocked,
 	VEC_EMBEDDING_POST_READY_BUDGET_MS,
 } from "./db/owner/accessor";
@@ -117,6 +115,7 @@ import {
 	dbOwnerQuery,
 	dbOwnerTransaction,
 	getDbOwnerForAccessor,
+	registerDbOwnerClient,
 	ownerStatement,
 } from "./db/owner/runtime";
 import { ownerReadOne } from "./db/owner/sql";
@@ -553,7 +552,6 @@ app.use("*", async (c, next) => {
 		503,
 	);
 });
-const sqliteRuntime = resolveSqliteRuntimeConfig({ agentsDir: AGENTS_DIR });
 
 export function createRecallDbOwnerOptions(
 	sqlitePath: string | undefined,
@@ -561,7 +559,7 @@ export function createRecallDbOwnerOptions(
 ): DbOwnerClientOptions {
 	return { dbPath: MEMORY_DB, sqlitePath, migrationControl };
 }
-const recallOwner = createDbOwnerClient(createRecallDbOwnerOptions(sqliteRuntime.choice?.path, daemonMigrationControl));
+const recallOwner = createDbOwnerClient(createRecallDbOwnerOptions(undefined, daemonMigrationControl));
 recallDbOwner = recallOwner;
 
 registerGlobalMiddleware(app);
@@ -2573,6 +2571,7 @@ async function main() {
 	const startupMemoryConfig = loadMemoryConfig(AGENTS_DIR);
 	reloadAuthState(AGENTS_DIR);
 	dbOwnerClient = recallOwner;
+	await registerDbOwnerClient(MEMORY_DB, dbOwnerClient);
 	await dbOwnerClient.start();
 	const owner = dbOwnerClient;
 	const { createServer: nodeCreateServer } = await import("node:http");
@@ -2688,8 +2687,7 @@ async function main() {
 
 	const initResult =
 		retainedMigrationCorrupt || retainedMigrationReadFailed ? null : await owner.initialize(AGENTS_DIR);
-	const initExtensionPath =
-		initResult?.extensionPath ?? getVectorRuntimeStatus().extensionPath ?? findSqliteVecExtension() ?? "";
+	const initExtensionPath = initResult?.extensionPath ?? getVectorRuntimeStatus().extensionPath ?? "builtin:sqlite-vec";
 	const deferredMigrationVerification = initResult?.deferredMigrationVerification === true;
 	if (retainedMigrationCorrupt) {
 		armMigrationIntegrityWriteBlock();

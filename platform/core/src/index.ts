@@ -41,7 +41,7 @@ export {
 	spawnSyncHidden,
 } from "./child-process";
 export type { ChildProcess, ChildProcessWithoutNullStreams, SpawnSyncReturns } from "./child-process";
-export { Database, configureSqliteJournalConnection, findSqliteVecExtension, loadSqliteVec } from "./database";
+export { MemoryStore } from "./memory-store";
 export {
 	__setSecretStoreLockHookForTests,
 	__setSecretStoreWriteHookForTests,
@@ -377,21 +377,8 @@ export {
 	recreateMemoriesFts,
 	recreateMemoriesFtsSchema,
 } from "./fts-schema";
-export { migrate } from "./migrate";
-export type { MigrationSource } from "./migrate";
-export {
-	detectSchema,
-	detectSchemaType,
-	ensureUnifiedSchema,
-	initializeDatabaseSchema,
-	ensureMigrationsTableSchema,
-	UNIFIED_SCHEMA,
-} from "./migration";
-export type {
-	SchemaType,
-	SchemaInfo,
-	MigrationResult,
-} from "./migration";
+export { detectSchema, detectSchemaType, ensureUnifiedSchema, initializeDatabaseSchema } from "@signet/core-binding";
+export type { SchemaType, SchemaInfo, MigrationResult } from "@signet/core-binding";
 export * from "./constants";
 export {
 	readScopeSql,
@@ -546,9 +533,10 @@ export type {
 	ImportInput,
 	ExportImportResult,
 } from "./export";
-export { runMigrations, hasPendingMigrations, MIGRATIONS, LATEST_SCHEMA_VERSION } from "./migrations/index";
+export { runMigrations, hasPendingMigrations, MIGRATIONS, LATEST_SCHEMA_VERSION } from "@signet/core-binding";
 export { EVERYONE_GROUP_ID } from "./migrations/194-everyone-team";
-export type { MigrationDb, Migration, MigrationProgress } from "./migrations/index";
+export type { MigrationDb } from "./migrations/contract";
+export type { Migration, MigrationProgress } from "@signet/core-binding";
 export {
 	IDENTITY_FILES,
 	IDENTITY_PRESETS,

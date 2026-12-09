@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspaceSocketPath } from "../../../platform/core/src/local-endpoint";
 import { socketFetch } from "../../../surfaces/cli/src/lib/socket-transport";
-import { findSqliteVecExtension } from "../../../platform/core/src/database";
+import { findSqliteVecExtension } from "../../../platform/core/src/__tests__/sqlite-vec";
 import { admittedFtsShardTables, compartmentForWrite } from "../../../platform/core/src/compartment-shards";
 import { OrgDaemon } from "./daemon";
 import { browser, id, record, request, success, text, type Credential, until } from "./http";

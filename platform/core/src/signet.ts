@@ -1,5 +1,5 @@
-import { Database } from "./database";
-import { Agent, AgentConfig, AgentManifest } from "./types";
+import { MemoryStore } from "./memory-store";
+import type { Agent, AgentConfig, AgentManifest } from "./types";
 import { parseManifest, generateManifest } from "./manifest";
 import { parseSoul, generateSoul } from "./soul";
 import { parseMemory, generateMemory } from "./memory";
@@ -9,7 +9,7 @@ import { join } from "path";
 
 export class Signet {
 	private config: AgentConfig;
-	private db: Database | null = null;
+	private db: MemoryStore | null = null;
 	private agent: Agent | null = null;
 
 	constructor(config: AgentConfig = {}) {
@@ -41,7 +41,7 @@ export class Signet {
 		writeFileSync(join(basePath, "agent.yaml"), generateManifest(manifest));
 		writeFileSync(join(basePath, "soul.md"), generateSoul(name));
 		writeFileSync(join(basePath, "memory.md"), generateMemory());
-		this.db = new Database(join(basePath, "agent.db"));
+		this.db = new MemoryStore(join(basePath, "agent.db"));
 		await this.db.init();
 
 		this.agent = {
@@ -63,7 +63,7 @@ export class Signet {
 		const manifestYaml = readFileSync(join(basePath, "agent.yaml"), "utf-8");
 		const manifest = parseManifest(manifestYaml);
 
-		this.db = new Database(join(basePath, "agent.db"));
+		this.db = new MemoryStore(join(basePath, "agent.db"));
 		await this.db.init();
 
 		this.agent = {
@@ -78,7 +78,7 @@ export class Signet {
 	getAgent(): Agent | null {
 		return this.agent;
 	}
-	getDatabase(): Database | null {
+	getMemoryStore(): MemoryStore | null {
 		return this.db;
 	}
 
