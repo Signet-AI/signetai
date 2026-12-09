@@ -15,7 +15,7 @@ import { up as dreamingPartitionMigration } from "../../../../core/src/migration
 import type { ClassificationActor } from "./classifications";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
 
-const CLASSIFICATION_CRASH_CHILD = `import{openConnection}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};const e=process.env;const{bindVectorAdmissionWriters}=await import(e.CRASH_CORE);const{executeClassification}=await import(e.CRASH_OWNER);const statement=e.CRASH_STATEMENT;const raw=openConnection(e.CRASH_DB,{networkFilesystem:false,repair:true,lock:"external",now:new Date().toISOString()});raw.prepare("SELECT vec_version()").get();raw.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(raw);const db={core:(...a)=>raw.core(...a),exec:s=>raw.exec(s),prepare:s=>{const q=raw.prepare(s);return{run:(...a)=>{if(statement&&s.startsWith(statement))process.kill(process.pid,'SIGKILL');return q.run(...a)},get:(...a)=>q.get(...a),all:(...a)=>q.all(...a)}}};executeClassification(db,{op:'execute',jobId:e.CRASH_JOB});if(statement)throw Error('crash_boundary_not_reached');process.kill(process.pid,'SIGKILL');`;
+const CLASSIFICATION_CRASH_CHILD = `import{openConnection}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};const e=process.env;const{bindVectorAdmissionWriters}=await import(e.CRASH_CORE);const{executeClassification}=await import(e.CRASH_OWNER);const statement=e.CRASH_STATEMENT;const raw=openConnection(e.CRASH_DB,{networkFilesystem:false,repair:true,lock:"file",now:new Date().toISOString()});raw.prepare("SELECT vec_version()").get();raw.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(raw);const db={core:(...a)=>raw.core(...a),exec:s=>raw.exec(s),prepare:s=>{const q=raw.prepare(s);return{run:(...a)=>{if(statement&&s.startsWith(statement))process.kill(process.pid,'SIGKILL');return q.run(...a)},get:(...a)=>q.get(...a),all:(...a)=>q.all(...a)}}};executeClassification(db,{op:'execute',jobId:e.CRASH_JOB});if(statement)throw Error('crash_boundary_not_reached');process.kill(process.pid,'SIGKILL');`;
 
 const compliance: ClassificationActor = {
 	userId: "carol",
@@ -613,7 +613,7 @@ describe("classification cancellation durability", () => {
 		const initial = openConnection(path, {
 			networkFilesystem: false,
 			repair: true,
-			lock: "external",
+			lock: "file",
 			now: new Date().toISOString(),
 		});
 		let initialClosed = false;
@@ -639,14 +639,14 @@ describe("classification cancellation durability", () => {
 				? openConnection(path, {
 						networkFilesystem: false,
 						repair: true,
-						lock: "external",
+						lock: "file",
 						now: new Date().toISOString(),
 						...{ readonly: true },
 					})
 				: openConnection(path, {
 						networkFilesystem: false,
 						repair: true,
-						lock: "external",
+						lock: "file",
 						now: new Date().toISOString(),
 					});
 			db.prepare("SELECT vec_version()").get();
@@ -765,7 +765,7 @@ describe("classification cancellation durability", () => {
 			expect(read(reader)).toEqual(["m"]);
 			expect(reader.query("SELECT COUNT(*) n FROM vector_shard_members WHERE generation>1").get()).toEqual({ n: 1 });
 			reader.close();
-			const db = open();
+			let db = open();
 			try {
 				finish(db, jobId, "cancelled");
 				expect(membership(db)).toEqual(before);
@@ -792,6 +792,7 @@ describe("classification cancellation durability", () => {
 				executeClassification(db, { op: "cancel", actor: compliance, jobId: applied });
 				expect(read(db)).toEqual([]);
 				expect(db.query("SELECT COUNT(*) n FROM classification_assignments").get()).toEqual({ n: 1 });
+				db.close();
 				await crash(applied, "UPDATE org_jobs SET params_json=");
 				const recovered = open(true);
 				try {
@@ -801,6 +802,7 @@ describe("classification cancellation durability", () => {
 				} finally {
 					recovered.close();
 				}
+				db = open();
 				finish(db, applied, "cancelled");
 				expect(db.query("SELECT COUNT(*) n FROM classification_assignments").get()).toEqual({ n: 0 });
 				expect(db.query("SELECT COUNT(*) n FROM memories").get()).toEqual({ n: 101 });
@@ -1099,7 +1101,7 @@ test("labeling several agents of an unprojected corpus completes every job", () 
 	}
 }, 120_000);
 
-test("only the owner of an owner-private label may remove it from their own personal agent", () => {
+test("only the owner of an owner-private label may remove it from their own personal agent", async () => {
 	const db = classificationFixture();
 	try {
 		db.exec("UPDATE agents SET kind='personal',owner_user_id='alice' WHERE id='default'");
@@ -1113,7 +1115,7 @@ test("only the owner of an owner-private label may remove it from their own pers
 			});
 			if (typeof queued !== "object" || queued === null || !("jobId" in queued) || typeof queued.jobId !== "string")
 				throw new Error("Job fixture failed");
-			executeClassification(db, { op: "execute", jobId: queued.jobId });
+			return executeClassificationJob(queued.jobId, async (request) => executeClassification(db, request));
 		};
 		const create = (name: string) => {
 			const created = executeClassification(db, {
@@ -1132,11 +1134,11 @@ test("only the owner of an owner-private label may remove it from their own pers
 		const owned = create("Private (Alice)");
 		db.prepare("UPDATE classifications SET owner_user_id='alice' WHERE id=?").run(owned);
 		const shared = create("HR");
-		job(alice, owned, false);
-		job(alice, shared, false);
+		await job(alice, owned, false);
+		await job(alice, shared, false);
 		expect(() => job(bob, owned, true)).toThrow("not_found");
 		expect(() => job(alice, shared, true)).toThrow("permission");
-		job(alice, owned, true);
+		await job(alice, owned, true);
 		expect(
 			db.prepare("SELECT classification_id FROM classification_assignments WHERE target_kind='agent' ORDER BY 1").all(),
 		).toEqual([{ classification_id: shared }]);
