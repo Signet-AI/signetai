@@ -38,7 +38,7 @@ The workspace screen shows your organization name and when your session expires,
 | Approve this device | Approve the code in your browser. |
 | Session expired | Choose **Sign in again**. |
 | Instance unreachable | Restore the connection, then choose **Retry connection**. |
-| Access not permitted (403) | Get the missing access named in the message, then choose **Retry connection**. |
+| Access not permitted (403) | If the message names the missing access, get it. If it only says "Signed in, but not permitted (403)", ask an administrator what you need. Then choose **Retry connection**. |
 | Workspace unavailable | Check the instance URL and that the instance runs in `team` mode. |
 
 When the expiry time shown is no longer confirmed by the instance, it is labeled **Last session expiry**. A network failure never switches you to local mode silently.

@@ -103,8 +103,7 @@ been, and labeling is done. Otherwise it returns `409 conversion_has_members` or
 | Status | Reason | Meaning |
 |---|---|---|
 | `503` | `remote_teardown_failed` | Signet could not remove its remote access. Nothing changed. |
-| `503` | `authority_busy` | Requests in flight did not finish within 30 seconds. Nothing changed. |
-| `503` | `revert_incomplete` | The switch happened but restoring files, settings, or the mode failed. Fix the cause and run revert again. |
+| `503` | `revert_incomplete` | Revert did not finish. The message gives the reason, for example `authority_busy` when harness turns were still running after 30 seconds. Remote access and private labels may already be removed, and the mode may or may not have switched. Fix the cause and run revert again. |
 
 A successful revert returns `{ phase, mode, modeApplied, changedFiles }`.
 
@@ -449,17 +448,41 @@ session. API keys, sessions made from keys, compliance-only callers, and
 requests with query parameters or `x-signet-agent-id` get `403`.
 
 GET returns `{ inference, embedding, sourcesDefaults, instructions, complete,
-trustedProxies }`. PATCH takes one section per request and returns the same
-shape:
+trustedProxies }`. PATCH changes one section per request. The body is
+`{ section, value }`, and the response has the same shape as GET:
 
-| Section | Value |
-|---|---|
-| `inference` | `{ provider, model, endpoint, credentialRef, allowRemote }`. Providers: `none`, `openai-compatible`, `openai`, `anthropic`, `google`, `openrouter`. |
-| `embedding` | `{ provider, model, dimensions, endpoint, credentialRef }`. Providers: `none`, `native`, `ollama`, `llama-cpp`, `openai`. `dimensions` is 1 to 65,536. |
-| `sourcesDefaults` | `{ agentId, classificationId }`. |
-| `instructions` | A string up to 65,536 bytes, saved as the instance's `AGENTS.md`. |
-| `complete` | `true`. Marks operator setup done. |
-| `trustedProxies` | Up to 256 IP addresses or CIDRs, written to `auth.trustedProxies` (`400 invalid_trusted_proxies`). |
+```json
+{ "section": "complete", "value": true }
+```
+
+Sections and their `value`:
+
+- `inference` object
+
+  `{ provider, model, endpoint, credentialRef, allowRemote }`. Providers:
+  `none`, `openai-compatible`, `openai`, `anthropic`, `google`, `openrouter`.
+
+- `embedding` object
+
+  `{ provider, model, dimensions, endpoint, credentialRef }`. Providers: `none`,
+  `native`, `ollama`, `llama-cpp`, `openai`. `dimensions` is 1 to 65,536.
+
+- `sourcesDefaults` object
+
+  `{ agentId, classificationId }`.
+
+- `instructions` string
+
+  Up to 65,536 characters, saved as the instance's `AGENTS.md`.
+
+- `complete` `true`
+
+  Marks operator setup done.
+
+- `trustedProxies` string array
+
+  Up to 256 IP addresses or CIDRs, written to `auth.trustedProxies`
+  (`400 invalid_trusted_proxies`).
 
 Rules:
 

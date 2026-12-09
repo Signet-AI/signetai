@@ -96,7 +96,7 @@ Lifecycle hooks do not extract memories from transcripts. Dreaming does that wor
 
 ### Turn and final boundaries
 
-Each connector maps its harness's own events to two kinds of boundary. A turn boundary records the latest transcript snapshot and keeps the session open. A final boundary records the snapshot and closes the session. In the table, the CLI session-end event is the event `signet hook session-end` assumes when the harness payload names none.
+Each connector maps its harness's own events to two kinds of boundary. A turn boundary keeps the session open. When the connector targets a remote instance, it also uploads the latest transcript snapshot. On a local connection, a turn boundary records no snapshot (for example, OpenCode's `session.idle`); live turns keep the evidence current instead. A final boundary records the snapshot and closes the session. In the table, the CLI session-end event is the event `signet hook session-end` assumes when the harness payload names none.
 
 Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-session-sweep` for lifecycle-capable connectors; these are not claims of native callbacks.
 
@@ -123,7 +123,7 @@ Notes:
 
 When a connector targets a remote instance, it reads the transcript file on your machine and uploads the bytes; the instance never reads a path on your machine. Later turns upload only the new bytes, and an interrupted upload resumes instead of duplicating evidence. See [Remote harness connectors](/remote-connectors/).
 
-A transcript snapshot is evidence, not memory. Automatic context still comes only from claims that Dreaming derives. Explicit recall can search readable transcript evidence directly.
+A transcript snapshot is evidence, not memory. Memory derived from snapshots comes only from Dreaming, and only that memory reaches automatic context. Explicit recall can search readable transcript evidence directly.
 
 ## Cross-agent notifications
 

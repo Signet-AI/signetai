@@ -24,7 +24,7 @@ Commands that only make sense on the host, such as `signet daemon start`, stop w
 
 ### Commands that work against a remote organization
 
-From another device, after `signet login`, these organization commands work: `org users list|invite|role|reactivate|deactivate`, `org teams ...`, `org access <user>`, `org jobs`, `org agents list`, `org remote-features ...`, `audit`, `classification ...`, `classify`, `agent ...`, and `auth sso set|devices|sessions`.
+From another device, after `signet login`, these organization commands work: `org users list|invite|role|reactivate|deactivate`, `org teams ...`, `org access <user>`, `org jobs`, `org agents list`, `org remote-features ...`, `audit`, `classification ...`, `classify`, `agent ...`, `auth sso set`, `auth devices`, and `auth sessions`.
 
 The other organization and account commands on this page currently run only on the instance host: `org users invites|uninvite`, `org access explain|grant|revoke`, `org settings`, `org invites`, `org keys`, `org upgrade`, `org agents show|create`, `org email`, and `auth approve|profile|password`. Against a remote target they stop with "This manages a local daemon" ([#2405](https://github.com/Signet-AI/signetai/issues/2405)).
 
@@ -36,12 +36,17 @@ On Linux and macOS the daemon listens on a private Unix socket for its own works
 - The CLI uses the socket only if you own it, its mode is `0600`, and its directory is a real directory with mode `0700`. Otherwise the command fails with `local_socket_unsafe`.
 - `--socket <path>` selects a socket. If that socket is missing or unsafe, the command fails. It does not fall back to TCP.
 - `--no-socket` forces TCP.
+- `org convert` and `org password reset` ignore `--socket` and `--no-socket`. They use the default workspace's socket when it exists, and TCP otherwise. ([#2417](https://github.com/Signet-AI/signetai/issues/2417))
 - Windows has no socket. `--socket` fails there with `local_socket_unavailable`.
 
 ```bash
 signet --local daemon status --json
-signet --local --socket /run/user/1000/signet/<hash>.sock git status
 signet --local org remote-features list
+
+# Pick a socket explicitly (Linux, default workspace at ~/.agents).
+# The file name is the first 24 hex characters of the SHA-256 of the workspace path.
+HASH=$(printf '%s' "$HOME/.agents" | sha256sum | cut -c1-24)
+signet --local --socket "$XDG_RUNTIME_DIR/signet/$HASH.sock" git status
 ```
 
 `org password reset` and changing remote features need the socket. Over TCP the daemon refuses them with `host_operation_local_only`.
@@ -83,7 +88,7 @@ signet org convert --revert
 | `--legacy-keys <action>` | `assign` | `assign` or `revoke` existing API keys. |
 | `--host-feature <features...>` | none | Host features to keep available in the dashboard. |
 | `--backup-root <path>` | daemon default | Where the daemon writes the snapshot taken before conversion. |
-| `--path <path>` | active workspace | Workspace path. |
+| `--path <path>` | active workspace | Where the CLI keeps conversion state. It does not choose the daemon: the command always talks to the [default workspace's](/configuration/workspace-identity/#workspace-selection) daemon. ([#2418](https://github.com/Signet-AI/signetai/issues/2418)) |
 | `--status` | | Show conversion and labeling progress, then exit. |
 | `--revert` | | Return to personal mode while you are the only user. |
 | `--no-wait` | | Return when the mode switches, without waiting for private labeling. |

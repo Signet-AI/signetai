@@ -50,7 +50,8 @@ consumers that require Dreaming must observe this signal on the new daemon PID.
 
 `localEndpoint` is `{ status: "available", path }` for the private Unix socket,
 or `{ status: "unavailable", reason }`. Windows has no socket.
-`GET /api/status` reports the same `binding`.
+`GET /api/status` reports the same `binding`, except in organization mode, where
+it omits `binding`. Use `/health` there.
 
 **Response**
 

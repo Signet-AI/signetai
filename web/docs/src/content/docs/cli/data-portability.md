@@ -66,7 +66,7 @@ Uploads source evidence. It never restores memories, entities, or relations as a
 | `--as-evidence` | Required for `.json`, `.jsonl`, and `.ndjson` files. Stores them as evidence. |
 | `--json` | Print a JSON acknowledgment. |
 
-- Pass `--classification` or `--unclassified`. In a terminal the command asks if you pass neither; otherwise it fails with `classification_required`.
+- Pass `--classification` or `--unclassified`. If you pass neither, the command asks in a terminal. With `--json`, `--non-interactive`, or no terminal, it fails with `classification_required` instead.
 - The input must be a regular file of at most 16 MiB. Directories are refused.
 
 Treat every export as sensitive. It can contain private identity and memory data. Encrypt it at rest.

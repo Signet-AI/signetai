@@ -274,16 +274,16 @@ signet org users deactivate usr_bob --mode transfer --transfer-to usr_alice --co
 signet org users reactivate usr_bob
 ```
 
-- The plan counts the memories, transcripts, documents, keys, sessions, and agents you can read. It never counts material hidden from you. A plan larger than 1,000 items fails with `plan_limit`; narrow it to an agent.
+- The plan counts the memories, transcripts, documents, keys, sessions, and agents you can read. It never counts material hidden from you. A plan larger than 1,000 items fails with `plan_limit`. The error asks you to narrow the plan to an agent, but `deactivate` has no option to do that. ([#2419](https://github.com/Signet-AI/signetai/issues/2419))
 - Deactivation revokes the person's credentials before it returns. Their next request fails, including from a connector.
 - `--wait` follows the job for up to five minutes. A timeout does not cancel the job. Check it with `signet org jobs <id>` before you retry.
 - A purge can end `incomplete`, for example with `hidden_material_remains` when some of their material is in a classification you are not in. Ask someone in that audience to purge it from the classification's page.
 - Reactivation does not restore revoked sessions or keys.
 
-Offboarding and credential changes appear in the audit log:
+Offboarding and credential changes appear in the audit log. `--actor` filters by the administrator who acted, not by the person offboarded. With `--json`, each event's `target_id` is the person who was offboarded:
 
 ```bash
-signet audit --actor usr_bob --action user.deactivated --since 2026-11-01T00:00:00Z
+signet audit --action user.deactivated --since 2026-11-01T00:00:00Z --json
 ```
 
-See [Administer an instance](/organization/administration/) for audit retention and exports.
+To set how long audit events are kept, see [`signet org settings`](/cli/organization/#signet-org-settings). To export the log, see [`signet audit`](/cli/organization/#signet-audit).
