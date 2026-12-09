@@ -32,8 +32,11 @@ jobs:
               per_page: 100,
             });
 
+            const isMigration = (path) =>
+              /^platform\/core\/crates\/signet-core\/src\/migrations\/.+\.rs$/i.test(path) ||
+              /^platform\/core\/src\/migrations\/.+\.ts$/i.test(path);
             const touchesMigration = files.some((f) =>
-              /^platform\/core\/src\/migrations\/.+\.ts$/i.test(f.filename),
+              isMigration(f.filename) || (f.previous_filename && isMigration(f.previous_filename)),
             );
 
             if (!touchesMigration) {
