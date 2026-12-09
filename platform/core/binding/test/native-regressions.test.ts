@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, linkSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pack, unpack } from "msgpackr";
+import { pack } from "msgpackr";
 import { open, openConnection, migrate, LATEST_SCHEMA_VERSION, type Status } from "../index.ts";
 import { native } from "../native.ts";
 
@@ -109,6 +108,8 @@ test("dangling aliases share the canonical target lock", () => {
     assert.throws(() => open(right,OPTIONS), { code: "WORKSPACE_LOCK" });
     assert.throws(() => open(file,OPTIONS), { code: "WORKSPACE_LOCK" });
     first.close(); owner(right);
+    linkSync(file,`${file}.hard`);
+    assert.throws(() => open(`${file}.hard`,OPTIONS), { code: "WORKSPACE_LOCK" });
 });
 
 test("external repair is epoch fenced and maintenance requires authorization", () => {

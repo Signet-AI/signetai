@@ -36,9 +36,14 @@ pub fn bind(statement: &mut Statement<'_>, params: Params<'_>) -> Result<()> {
         Params::None => (),
         Params::Positional(values) => {
             if values.len() > statement.parameter_count() {
-                return Err(Error::Invalid(
-                    "Too many parameter values were provided".into(),
-                ));
+                return Err(Error::Sqlite {
+                    code: rusqlite::ffi::SQLITE_RANGE,
+                    message: format!(
+                        "SQLite query expected {} values, received {}",
+                        statement.parameter_count(),
+                        values.len()
+                    ),
+                });
             }
             for (i, value) in values.iter().enumerate() {
                 statement
@@ -155,6 +160,15 @@ impl Sqlite {
                 .to_owned();
             &resolved
         };
+        #[cfg(unix)]
+        if !readonly && !external_lock {
+            use std::os::unix::fs::MetadataExt;
+            if std::fs::metadata(path).is_ok_and(|metadata| metadata.nlink() > 1) {
+                return Err(Error::WorkspaceLock(
+                    "Hard-linked workspace databases are unsupported".into(),
+                ));
+            }
+        }
         let lock = if readonly || external_lock || path == ":memory:" {
             None
         } else {
@@ -317,7 +331,8 @@ impl Sqlite {
             rusqlite::ffi::sqlite3_prepare_v3(
                 self.db.handle(),
                 pointer,
-                -1,
+                i32::try_from(source.as_bytes_with_nul().len() - offset)
+                    .map_err(|_| Error::Invalid("SQL script exceeds byte limit".into()))?,
                 0,
                 &mut statement,
                 &mut tail,

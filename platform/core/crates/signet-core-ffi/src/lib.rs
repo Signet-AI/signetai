@@ -126,12 +126,12 @@ pub unsafe extern "C" fn signet_core_buffer_free(buffer: SignetCoreBuffer) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn signet_core_close(handle: *mut SignetCoreHandle) {
-    if let Ok(mut registry) = handles().lock() {
-        if let Some(shared) = registry.remove(&(handle as usize)) {
-            drop(registry);
-            if let Ok(mut instance) = shared.lock() {
-                instance.take();
-            }
+    if let Ok(mut registry) = handles().lock()
+        && let Some(shared) = registry.remove(&(handle as usize))
+    {
+        drop(registry);
+        if let Ok(mut instance) = shared.lock() {
+            instance.take();
         }
     }
 }

@@ -44,9 +44,7 @@ pub struct Instance {
 }
 
 pub fn latest_version() -> u32 {
-    signet_core::migrations::registry()
-        .last()
-        .map_or(0, |migration| migration.version)
+    signet_core::migrations::runner::latest_version()
 }
 
 impl Instance {
@@ -267,42 +265,42 @@ impl Instance {
         if !self.checked {
             if let Err(error) = signet_core::ordering::check_epoch(&mut self.conn, self.epoch) {
                 self.checked = false;
-                if own && !self.conn.is_autocommit() {
-                    if let Err(rollback) = self.conn.execute_batch("ROLLBACK") {
-                        return Err(signet_core::Error::Rollback {
-                            cause: Box::new(error),
-                            rollback: Box::new(rollback),
-                        });
-                    }
-                }
-                return Err(error);
+                return Err(if own {
+                    self.rollback_error(error)
+                } else {
+                    error
+                });
             }
             self.checked = true;
         }
         Ok(own)
     }
 
-    fn finish<T>(&mut self, own: bool, result: Result<T>) -> Result<T> {
-        if own {
-            if result.is_ok() {
-                if let Err(error) = self.conn.execute_batch("COMMIT") {
-                    if !self.conn.is_autocommit() {
-                        self.conn.execute_batch("ROLLBACK")?;
-                    }
-                    self.checked = false;
-                    return Err(error);
-                }
-            } else if !self.conn.is_autocommit() {
-                let rollback = self.conn.execute_batch("ROLLBACK");
-                self.checked = false;
-                if let Err(rollback) = rollback {
-                    return Err(signet_core::Error::Rollback {
-                        cause: Box::new(result.err().expect("failed operation")),
-                        rollback: Box::new(rollback),
-                    });
-                }
-            }
+    fn rollback_error(&mut self, cause: signet_core::Error) -> signet_core::Error {
+        self.checked = false;
+        if !self.conn.is_autocommit()
+            && let Err(rollback) = self.conn.execute_batch("ROLLBACK")
+        {
+            return signet_core::Error::Rollback {
+                cause: Box::new(cause),
+                rollback: Box::new(rollback),
+            };
         }
+        cause
+    }
+
+    fn finish<T>(&mut self, own: bool, result: Result<T>) -> Result<T> {
+        let result = if own {
+            match result {
+                Ok(value) => match self.conn.execute_batch("COMMIT") {
+                    Ok(()) => Ok(value),
+                    Err(error) => Err(self.rollback_error(error)),
+                },
+                Err(error) => Err(self.rollback_error(error)),
+            }
+        } else {
+            result
+        };
         if self.conn.is_autocommit() {
             self.checked = false;
         }
