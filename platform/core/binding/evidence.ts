@@ -1,4 +1,4 @@
-import { coreCall } from "./index";
+import { coreCall } from "./index.ts";
 export function configureEvidencePurgeConnection(db: object): void {
 	coreCall<void>(db, "migrations.configure_evidence_purge_connection", {});
 }

@@ -1,4 +1,4 @@
-import type { Connection } from "./index.js";
+import type { Connection } from "./index.ts";
 import type { SchemaInfo, MigrationResult } from "./generated/index.ts";
 export type { SchemaType, SchemaInfo, MigrationResult } from "./generated/index.ts";
 export function detectSchema(connection: Connection): SchemaInfo {

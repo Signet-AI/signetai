@@ -1,4 +1,4 @@
-import { coreCall, pure } from "./index";
+import { coreCall, pure } from "./index.ts";
 export interface FtsSchemaExecDb {
 	exec(sql: string): void;
 	prepare?(sql: string): {

@@ -1,4 +1,4 @@
-import { pure } from "./index";
+import { pure } from "./index.ts";
 export function identifier(value: string): string {
 	return pure("read_scope.identifier", { value });
 }

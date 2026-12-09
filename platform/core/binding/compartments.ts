@@ -1,4 +1,4 @@
-import { compartmentCall, pure } from "./helpers";
+import { compartmentCall, pure } from "./helpers.ts";
 export const FTS_BASES = [
 	"memories_fts",
 	"memory_hints_fts",

@@ -1,6 +1,6 @@
 import type { MigrateResult } from "./generated/index.ts";
 export type * from "./generated/index.ts";
-import { ClassifiedDestinationError } from "./write-principal";
+import { ClassifiedDestinationError } from "./write-principal.ts";
 import { pack, unpack } from "msgpackr";
 import {
 	invoke,
@@ -10,16 +10,16 @@ import {
 	type NativeStatement,
 	type RunResult,
 	SQLiteError,
-} from "./native";
-export * from "./compartments";
-export * from "./read-scope";
-export * from "./fts";
-export * from "./evidence";
-export * from "./write-principal";
-export { SQLiteError } from "./native";
-export type { RunResult } from "./native";
-export { detectSchema, ensureUnifiedSchema, initializeDatabaseSchema } from "./schema.js";
-export type { SchemaInfo, SchemaType, MigrationResult } from "./schema.js";
+} from "./native.ts";
+export * from "./compartments.ts";
+export * from "./read-scope.ts";
+export * from "./fts.ts";
+export * from "./evidence.ts";
+export * from "./write-principal.ts";
+export { SQLiteError } from "./native.ts";
+export type { RunResult } from "./native.ts";
+export { detectSchema, ensureUnifiedSchema, initializeDatabaseSchema } from "./schema.ts";
+export type { SchemaInfo, SchemaType, MigrationResult } from "./schema.ts";
 
 export interface OpenOptions {
 	readonly networkFilesystem: boolean;
@@ -55,7 +55,7 @@ export interface Migration {
 		readonly columns?: readonly { readonly table: string; readonly column: string; readonly optional?: boolean }[];
 	};
 }
-export function detectSchemaType(columns: readonly string[]): import("./schema.js").SchemaType {
+export function detectSchemaType(columns: readonly string[]): import("./schema.ts").SchemaType {
 	return decode(native.detectSchemaType(columns));
 }
 export const LATEST_SCHEMA_VERSION = native.latestSchemaVersion();

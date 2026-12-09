@@ -34,7 +34,7 @@ export interface NativeHandle {
 	migrateConnection(
 		now: string,
 		target?: number,
-		progress?: (event: import("./index.js").MigrationProgress) => void,
+		progress?: (event: import("./index.ts").MigrationProgress) => void,
 	): Uint8Array;
 	core(request: Uint8Array): Uint8Array;
 	prepare(sql: string): NativeStatement;
