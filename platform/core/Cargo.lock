@@ -201,6 +201,7 @@ dependencies = [
 name = "signet-core-sqlite"
 version = "1.0.1"
 dependencies = [
+ "fallible-iterator",
  "rmp-serde",
  "rusqlite",
  "serde",

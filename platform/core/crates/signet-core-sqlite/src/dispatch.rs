@@ -1,0 +1,86 @@
+use crate::instance::{Instance, OpenOptions};
+use serde::{Deserialize, Serialize};
+use signet_core::{Error, Result};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenRequest {
+    pub path: String,
+    pub options: OpenOptions,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Envelope {
+    op: String,
+    request_id: Option<String>,
+    #[serde(default)]
+    payload: serde::de::IgnoredAny,
+}
+
+#[derive(Serialize)]
+pub struct WireError {
+    pub code: String,
+    pub message: String,
+}
+
+impl From<Error> for WireError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Sqlite { code, message } => Self {
+                code: format!("SQLITE_{code}"),
+                message,
+            },
+            error => {
+                let message = error.to_string();
+                let code = if message.starts_with("STALE_EPOCH:") {
+                    "STALE_EPOCH"
+                } else if message.starts_with("WORKSPACE_LOCK:") {
+                    "WORKSPACE_LOCK"
+                } else {
+                    "INVALID_REQUEST"
+                };
+                Self {
+                    code: code.into(),
+                    message,
+                }
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Response<T> {
+    Ok { ok: T },
+    Error { error: WireError },
+}
+
+pub fn encode<T: Serialize>(result: Result<T>) -> Vec<u8> {
+    let response = match result {
+        Ok(ok) => Response::Ok { ok },
+        Err(error) => Response::Error {
+            error: error.into(),
+        },
+    };
+    rmp_serde::to_vec_named(&response).expect("serializable core response")
+}
+
+pub fn open(request: &[u8]) -> Result<Instance> {
+    let request: OpenRequest =
+        rmp_serde::from_slice(request).map_err(|error| Error::Invalid(error.to_string()))?;
+    Instance::open(&request.path, request.options)
+}
+
+pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
+    let result = (|| {
+        let envelope: Envelope =
+            rmp_serde::from_slice(request).map_err(|error| Error::Invalid(error.to_string()))?;
+        let _ = (&envelope.payload, &envelope.request_id);
+        match envelope.op.as_str() {
+            "status" => instance.status(),
+            op => Err(Error::Invalid(format!("Unknown core operation: {op}"))),
+        }
+    })();
+    encode(result)
+}

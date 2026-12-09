@@ -120,6 +120,44 @@ impl Sqlite {
         Ok(Self { db, _lock: lock })
     }
 
+    pub fn statement_prefix(&mut self, sql: &str) -> Result<usize> {
+        let source =
+            std::ffi::CString::new(sql).map_err(|error| Error::Invalid(error.to_string()))?;
+        let mut statement = std::ptr::null_mut();
+        let mut tail = std::ptr::null();
+        let code = unsafe {
+            rusqlite::ffi::sqlite3_prepare_v3(
+                self.db.handle(),
+                source.as_ptr(),
+                -1,
+                0,
+                &mut statement,
+                &mut tail,
+            )
+        };
+        let length = if tail.is_null() {
+            0
+        } else {
+            (unsafe { tail.offset_from(source.as_ptr()) }) as usize
+        };
+        if !statement.is_null() {
+            unsafe { rusqlite::ffi::sqlite3_finalize(statement) };
+        }
+        if code != rusqlite::ffi::SQLITE_OK {
+            return Err(sqlite_error(unsafe {
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(code),
+                    Some(
+                        std::ffi::CStr::from_ptr(rusqlite::ffi::sqlite3_errmsg(self.db.handle()))
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                )
+            }));
+        }
+        Ok(length)
+    }
+
     pub fn sqlite_version() -> &'static str {
         rusqlite::version()
     }

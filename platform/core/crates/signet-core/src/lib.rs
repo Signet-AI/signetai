@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod migrations;
+pub mod ordering;
 pub mod storage;
 
 pub use error::{Error, Result};
