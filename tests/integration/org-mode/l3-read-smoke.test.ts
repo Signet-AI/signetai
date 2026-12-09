@@ -1,23 +1,21 @@
-import { Database } from "bun:sqlite";
+import { openConnection } from "../../../platform/core/binding";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { OrgDaemon } from "./daemon";
 import { ensureCompartmentShards } from "../../../platform/core/src/compartment-shards";
-import { findSqliteVecExtension } from "../../../platform/core/binding/test/sqlite-vec";
 import { browser, record, request, success, text, type Credential } from "./http";
 
-function parameter(value: unknown): string | number | null {
-	if (typeof value === "string" || typeof value === "number" || value === null) return value;
-	throw new Error("Invalid fixture parameter");
+function fixtureConnection(daemon: OrgDaemon) {
+	if (daemon.child) throw new Error("Offline fixture requires a stopped daemon");
+	return openConnection(join(daemon.workspace, "data/signet.db"), {
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+	});
 }
 
 function seed(daemon: OrgDaemon, hidden: boolean): void {
-	if (daemon.child) throw new Error("Offline fixture requires a stopped daemon");
-	const db = new Database(join(daemon.workspace, "data/signet.db"));
+	const db = fixtureConnection(daemon);
 	try {
-		const extension = findSqliteVecExtension();
-		if (!extension) throw new Error("fixture sqlite-vec unavailable");
-		db.loadExtension(extension);
 		const label = hidden ? 1 : null;
 		const id = hidden ? "hidden" : "public";
 		const now = hidden ? "2090-01-02T00:00:00.000Z" : "2090-01-01T00:00:00.000Z";
@@ -26,23 +24,7 @@ function seed(daemon: OrgDaemon, hidden: boolean): void {
 				db.exec(
 					"INSERT INTO classifications(id,name) VALUES('cls_hr','HR'); INSERT INTO compartments(id,key) VALUES(1,'cls_hr'); INSERT INTO compartment_members VALUES(1,'cls_hr')",
 				);
-				ensureCompartmentShards(
-					{
-						exec: (sql) => db.exec(sql),
-						prepare: (sql) => {
-							const statement = db.prepare<Record<string, unknown>, (string | number | null)[]>(sql);
-							return {
-								run: (...args) => {
-									statement.run(...args.map(parameter));
-								},
-								get: (...args) => statement.get(...args.map(parameter)) ?? undefined,
-								all: (...args) => statement.all(...args.map(parameter)),
-							};
-						},
-					},
-					1,
-					0,
-				);
+				ensureCompartmentShards(db, 1, 0);
 			}
 			db.prepare(
 				"INSERT INTO daily_reflections(id,agent_id,date,summary,patterns,memory_ids,summary_ids,created_at,compartment_id) VALUES(?,'default',? ,?,'[]','[]','[]',?,?)",
@@ -122,7 +104,7 @@ test("real organization reads and MCP preserve hidden-row noninterference across
 		await daemon.start();
 		expect(await snapshot()).toBe(before);
 		await daemon.stop();
-		const db = new Database(join(daemon.workspace, "data/signet.db"));
+		const db = fixtureConnection(daemon);
 		try {
 			db.exec(
 				"UPDATE daily_reflections SET summary='hidden edited' WHERE id='hidden'; UPDATE entities SET description='hidden edited' WHERE id='hidden-entity'; UPDATE entity_attributes SET content='hidden edited' WHERE id='hidden-attribute'; UPDATE dreaming_passes SET tokens_consumed=99999 WHERE id='hidden-pass'",
@@ -137,7 +119,7 @@ test("real organization reads and MCP preserve hidden-row noninterference across
 		expect(hidden.status).toBe(404);
 		expect(hidden.body).toEqual(missing.body);
 		await daemon.stop();
-		const audience = new Database(join(daemon.workspace, "data/signet.db"));
+		const audience = fixtureConnection(daemon);
 		try {
 			audience.prepare("INSERT INTO classification_audience VALUES('cls_hr','user',?)").run(userId);
 		} finally {
