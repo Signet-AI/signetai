@@ -1,5 +1,5 @@
 import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { migrate } from "@signet/core-binding";
 
@@ -27,7 +27,7 @@ async function setupDb(): Promise<Database> {
 	}
 
 	migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
-	const db = new Database(dbPath);
+	const db = openConnection(dbPath, { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 	db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000");
 
 	const now = new Date().toISOString();
@@ -41,14 +41,19 @@ async function setupDb(): Promise<Database> {
 	stmt.run("mem-bbb-222", "Project uses TypeScript", now, now);
 	stmt.run("mem-ccc-333", "Bun is the package manager", now, now);
 
+	db.close();
 	await closeDbAccessor();
 	await initDbAccessor(dbPath);
 
-	return db;
+	return openTestDb();
 }
 
 function openTestDb(): Database {
-	return new Database(join(TEST_DIR, "memory", "memories.db"));
+	return openConnection(join(TEST_DIR, "memory", "memories.db"), {
+		readonly: true,
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+	});
 }
 
 function getSessionMemoryRows(
