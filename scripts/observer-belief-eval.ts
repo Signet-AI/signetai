@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LlmProvider } from "@signet/core";
 import { Hono } from "hono";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../platform/daemon/src/db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, initDbAccessorLite } from "../platform/daemon/src/db/owner/accessor";
+import { createDbOwnerClient } from "../platform/daemon/src/db/owner/client";
+import { registerDbOwnerClient } from "../platform/daemon/src/db/owner/runtime";
 import { createEpistemicAssertion } from "../platform/daemon/src/ontology/claims/assertions";
 import { extractOntologyProposals } from "../platform/daemon/src/ontology/extraction/source-extraction";
 import { registerOntologyRoutes } from "../platform/daemon/src/http/routes/ontology-routes";
@@ -110,9 +112,18 @@ async function queryAssertions(app: Hono, agentId: string): Promise<AssertionApi
 export async function runObserverBeliefEval(): Promise<ObserverBeliefEvalResult> {
 	const dir = mkdtempSync(join(tmpdir(), "signet-observer-belief-eval-"));
 	mkdirSync(join(dir, "memory"), { recursive: true });
-	initDbAccessor(join(dir, "memory", "memories.db"));
+	const dbPath = join(dir, "memory", "memories.db");
+	const owner = createDbOwnerClient({ dbPath });
 	const results: EvalResult[] = [];
 	try {
+		await owner.initialize(dir);
+		await registerDbOwnerClient(dbPath, owner);
+		initDbAccessorLite(
+			dbPath,
+			"builtin:sqlite-vec",
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
 		seedSubject("subject-a", AGENT_A);
 		seedSubject("subject-b", AGENT_B);
 		seedInterleavedTranscript(AGENT_A, "conversation-a");
@@ -200,8 +211,12 @@ export async function runObserverBeliefEval(): Promise<ObserverBeliefEvalResult>
 		const passed = results.filter((result) => result.passed).length;
 		return { eval: "observer-belief", passed, total: results.length, results };
 	} finally {
-		closeDbAccessor();
-		rmSync(dir, { recursive: true, force: true });
+		try {
+			await closeDbAccessor();
+		} finally {
+			await owner.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
 	}
 }
 
