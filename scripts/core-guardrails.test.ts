@@ -80,3 +80,16 @@ test("generated mutating requests require a nonoptional request id", async () =>
 	expect(checkGeneratedFiles("old", "new", "index.ts")).toEqual(["Generated core type drift: index.ts"]);
 	expect(checkGeneratedFiles("same", "same", "index.ts")).toEqual([]);
 });
+
+test("required CI rejects a missing Rust gate and a skipped dependency", async () => {
+	const { auditCoreCi } = await import("./check-core-ci.ts");
+	const { auditRequiredJobs, requiredJobs } = await import("./check-required-jobs.ts");
+	const names = ["pr-baseline", "core-rust", "core-asan", "core-ordering"];
+	const sources = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await Bun.file(new URL(`../.github/workflows/${name}.yml`, import.meta.url)).text()])));
+	expect(auditCoreCi(sources)).toEqual([]);
+	expect(auditCoreCi({ ...sources, "core-rust": (sources["core-rust"] ?? "").replace("bun scripts/check-core-header.ts", "echo removed") })).toContain("core-rust omits gate bun scripts/check-core-header.ts");
+	const successful = Object.fromEntries(requiredJobs.map((name) => [name, { result: "success" }]));
+	expect(auditRequiredJobs(successful)).toEqual([]);
+	for (const result of ["skipped", "failure", "cancelled"])
+		expect(auditRequiredJobs({ ...successful, "core-asan": { result } })).toEqual(["Required job did not succeed: core-asan"]);
+});
