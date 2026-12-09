@@ -2,7 +2,7 @@ fn main() {
     let crate_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let config = cbindgen::Config {
         language: cbindgen::Language::C,
-        include_guard: Some("SIGNET_CORE_H".into()),
+        pragma_once: true,
         documentation: false,
         autogen_warning: None,
         ..Default::default()

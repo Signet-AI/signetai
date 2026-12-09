@@ -49,8 +49,8 @@ pub unsafe extern "C" fn signet_core_open(
     }))
     .unwrap_or_else(|_| Err(Error::Invalid("Core panicked".into())));
     match opened {
-        Ok(mut instance) => {
-            unsafe { *out = SignetCoreBuffer::new(dispatch::encode(instance.status())) };
+        Ok(instance) => {
+            unsafe { *out = SignetCoreBuffer::new(dispatch::encode(Ok(instance.epoch))) };
             Box::into_raw(Box::new(Handle {
                 instance: Mutex::new(instance),
             }))

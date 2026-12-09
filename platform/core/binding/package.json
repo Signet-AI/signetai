@@ -2,6 +2,10 @@
 	"name": "@signet/core-binding",
 	"version": "1.0.1",
 	"type": "module",
+	"license": "Apache-2.0",
+	"publishConfig": {
+		"access": "public"
+	},
 	"main": "./dist/index.js",
 	"types": "./index.ts",
 	"exports": {
@@ -11,7 +15,8 @@
 		}
 	},
 	"files": [
-		"*.ts",
+		"index.ts",
+		"native.ts",
 		"*.node",
 		"dist"
 	],

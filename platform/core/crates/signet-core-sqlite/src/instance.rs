@@ -1,6 +1,6 @@
 use crate::{Sqlite, policy, storage::sqlite_error};
 use serde::{Deserialize, Serialize};
-use signet_core::{Changes, Connection, Params, Result, Rows};
+use signet_core::{Changes, Connection, Params, Result};
 use std::time::Instant;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -13,6 +13,7 @@ pub struct OpenOptions {
     pub repair: bool,
     pub target_version: Option<u32>,
     pub now: Option<String>,
+    pub create: Option<bool>,
     pub lock: Option<Lock>,
 }
 
@@ -35,7 +36,6 @@ pub struct Status {
 pub struct Instance {
     conn: Sqlite,
     pub epoch: u64,
-    pub migration: signet_core::migrations::runner::Outcome,
     checked: bool,
 }
 
@@ -47,38 +47,18 @@ pub fn latest_version() -> u32 {
 
 impl Instance {
     pub fn open(path: &str, options: OpenOptions) -> Result<Self> {
-        let mut conn = Sqlite::open(path, options.readonly, options.lock == Some(Lock::External))?;
-        policy::configure(
-            &mut conn,
-            options.readonly,
-            options.network_filesystem,
-            options.repair,
-        )?;
-        let start = Instant::now();
-        let now = options.now.as_deref().unwrap_or("1970-01-01T00:00:00.000Z");
-        let migration = if options.repair || options.readonly {
-            signet_core::migrations::runner::Outcome {
-                from_version: 0,
-                to_version: 0,
-                applied: Vec::new(),
-            }
-        } else {
-            signet_core::migrations::runner::run(
-                &mut conn,
-                options.target_version,
-                |_| (),
-                || (now.to_owned(), start.elapsed().as_millis() as u64),
-            )?
-        };
+        let (mut conn, _, now) = prepare(path, &options)?;
+        if !options.repair && !options.readonly {
+            policy::install_authority_epoch(&mut conn)?;
+        }
         let epoch = if options.repair || options.readonly {
             0
         } else {
-            signet_core::ordering::acquire_epoch(&mut conn, "native", now)?
+            signet_core::ordering::acquire_epoch(&mut conn, "native", &now)?
         };
         Ok(Self {
             conn,
             epoch,
-            migration,
             checked: false,
         })
     }
@@ -97,6 +77,86 @@ impl Instance {
         })
     }
 
+    pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u32> {
+        self.conn.cursor(sql, params)
+    }
+    pub fn cursor_next<R>(
+        &mut self,
+        id: u32,
+        visit: impl FnOnce(Option<crate::storage::RowView<'_>>) -> Result<R>,
+    ) -> Result<R> {
+        self.conn.cursor_next(id, visit)
+    }
+    pub fn cursor_close(&mut self, id: u32) {
+        self.conn.cursor_close(id);
+    }
+
+    pub fn retain(&mut self, sql: &str) -> Result<u32> {
+        self.conn.retain(sql)
+    }
+    pub fn retained_metadata(&self, id: u32) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
+        self.conn.retained_metadata(id)
+    }
+    pub fn finalize(&mut self, id: u32) {
+        self.conn.finalize(id);
+    }
+
+    pub fn retained_execute(
+        &mut self,
+        id: u32,
+        sql: &str,
+        params: Params<'_>,
+        readonly: bool,
+    ) -> Result<Changes> {
+        let own = self.start(sql, readonly)?;
+        let result = self.conn.retained_execute(id, params);
+        self.finish(own, result)
+    }
+
+    pub fn retained_each(
+        &mut self,
+        id: u32,
+        sql: &str,
+        params: Params<'_>,
+        readonly: bool,
+        visit: impl FnMut(crate::storage::RowView<'_>) -> Result<bool>,
+    ) -> Result<()> {
+        let own = self.start(sql, readonly)?;
+        let result = self.conn.retained_each(id, params, visit);
+        self.finish(own, result)
+    }
+
+    pub fn begin(&mut self, mode: &str) -> Result<u32> {
+        if !matches!(mode, "DEFERRED" | "IMMEDIATE" | "EXCLUSIVE") {
+            return Err(signet_core::Error::Invalid(
+                "Invalid transaction mode".into(),
+            ));
+        }
+        if self.conn.is_autocommit() {
+            self.conn.execute_batch(&format!("BEGIN {mode}"))?;
+            self.checked = false;
+            Ok(0)
+        } else {
+            self.conn
+                .execute_batch("SAVEPOINT signet_nested_transaction")?;
+            Ok(1)
+        }
+    }
+    pub fn end(&mut self, nested: bool, commit: bool) -> Result<()> {
+        self.conn.execute_batch(match (nested, commit) {
+            (true, true) => "RELEASE signet_nested_transaction",
+            (true, false) => {
+                "ROLLBACK TO signet_nested_transaction; RELEASE signet_nested_transaction"
+            }
+            (false, true) => "COMMIT",
+            (false, false) => "ROLLBACK",
+        })?;
+        if self.conn.is_autocommit() {
+            self.checked = false;
+        }
+        Ok(())
+    }
+
     pub fn metadata(&mut self, sql: &str) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
         let statement = self.conn.db.prepare_cached(sql).map_err(sqlite_error)?;
         Ok((
@@ -112,17 +172,17 @@ impl Instance {
         if self.conn.is_autocommit() {
             self.checked = false;
         }
-        let keyword = first_keyword(sql);
-        if readonly
-            || self.epoch == 0
-            || matches!(
-                keyword.as_str(),
-                "BEGIN" | "COMMIT" | "END" | "ROLLBACK" | "SAVEPOINT" | "RELEASE"
-            )
-        {
+        if readonly || self.epoch == 0 || self.checked {
             return Ok(false);
         }
-        if matches!(keyword.as_str(), "VACUUM" | "PRAGMA") {
+        let keyword = first_keyword(sql);
+        if matches!(
+            keyword.as_str(),
+            "BEGIN" | "COMMIT" | "END" | "ROLLBACK" | "SAVEPOINT" | "RELEASE"
+        ) {
+            return Ok(false);
+        }
+        if keyword == "VACUUM" || (keyword == "PRAGMA" && nontransactional_pragma(sql)) {
             signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
             return Ok(false);
         }
@@ -144,8 +204,17 @@ impl Instance {
 
     fn finish<T>(&mut self, own: bool, result: Result<T>) -> Result<T> {
         if own {
-            self.conn
-                .execute_batch(if result.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+            if result.is_ok() {
+                if let Err(error) = self.conn.execute_batch("COMMIT") {
+                    if !self.conn.is_autocommit() {
+                        self.conn.execute_batch("ROLLBACK")?;
+                    }
+                    self.checked = false;
+                    return Err(error);
+                }
+            } else {
+                self.conn.execute_batch("ROLLBACK")?;
+            }
         }
         if self.conn.is_autocommit() {
             self.checked = false;
@@ -157,25 +226,6 @@ impl Instance {
         let own = self.start(sql, readonly)?;
         let result = self.conn.execute(sql, params);
         self.finish(own, result)
-    }
-
-    pub fn query(
-        &mut self,
-        sql: &str,
-        params: Params<'_>,
-        readonly: bool,
-        first: bool,
-    ) -> Result<Rows> {
-        let own = self.start(sql, readonly)?;
-        let mut result = Rows::default();
-        let queried = self.conn.query_each(sql, params, &mut |columns, row| {
-            if result.columns.is_empty() {
-                result.columns = columns.to_vec();
-            }
-            result.rows.push(row.to_vec());
-            Ok(!first)
-        });
-        self.finish(own, queried.map(|()| result))
     }
 
     pub fn exec(&mut self, sql: &str) -> Result<()> {
@@ -198,7 +248,82 @@ impl Instance {
     }
 }
 
-fn first_keyword(mut sql: &str) -> String {
+fn first_keyword(sql: &str) -> String {
+    sql_head(sql)
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .collect::<String>()
+        .to_ascii_uppercase()
+}
+
+fn prepare(
+    path: &str,
+    options: &OpenOptions,
+) -> Result<(Sqlite, signet_core::migrations::runner::Outcome, String)> {
+    let mut conn = Sqlite::open(
+        path,
+        options.readonly,
+        options.lock == Some(Lock::External),
+        options.create.unwrap_or(true),
+    )?;
+    policy::configure(
+        &mut conn,
+        options.readonly,
+        options.network_filesystem,
+        options.repair,
+    )?;
+    let start = Instant::now();
+    let current = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
+    let now = options.now.as_deref().unwrap_or(&current);
+    time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339)
+        .map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
+    let migration = if options.repair || options.readonly {
+        signet_core::migrations::runner::Outcome {
+            from_version: 0,
+            to_version: 0,
+            applied: Vec::new(),
+        }
+    } else {
+        signet_core::migrations::runner::run(
+            &mut conn,
+            options.target_version,
+            |_| (),
+            || (now.to_owned(), start.elapsed().as_millis() as u64),
+        )?
+    };
+    Ok((conn, migration, now.to_owned()))
+}
+
+pub fn migrate(
+    path: &str,
+    options: OpenOptions,
+) -> Result<signet_core::migrations::runner::Outcome> {
+    let (conn, outcome, _) = prepare(path, &options)?;
+    drop(conn);
+    Ok(outcome)
+}
+fn nontransactional_pragma(sql: &str) -> bool {
+    let remaining = sql_head(sql).get(6..).unwrap_or("");
+    fn word(sql: &str) -> (&str, &str) {
+        let sql = sql_head(sql);
+        let length = sql
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            .count();
+        (&sql[..length], &sql[length..])
+    }
+    let (name, remaining) = word(remaining);
+    let name = if let Some(remaining) = sql_head(remaining).strip_prefix('.') {
+        word(remaining).0
+    } else {
+        name
+    };
+    name.eq_ignore_ascii_case("journal_mode") || name.eq_ignore_ascii_case("wal_checkpoint")
+}
+
+fn sql_head(mut sql: &str) -> &str {
     loop {
         sql = sql.trim_start();
         if let Some(rest) = sql.strip_prefix("--") {
@@ -206,11 +331,7 @@ fn first_keyword(mut sql: &str) -> String {
         } else if let Some(rest) = sql.strip_prefix("/*") {
             sql = rest.split_once("*/").map_or("", |(_, tail)| tail);
         } else {
-            return sql
-                .chars()
-                .take_while(char::is_ascii_alphabetic)
-                .collect::<String>()
-                .to_ascii_uppercase();
+            return sql;
         }
     }
 }

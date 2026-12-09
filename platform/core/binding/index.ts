@@ -1,5 +1,4 @@
 import { pack, unpack } from "msgpackr";
-import { existsSync } from "node:fs";
 import { invoke, native, type InputValue, type NativeHandle, type NativeStatement, type RunResult } from "./native.ts";
 export { SQLiteError } from "./native.ts";
 export type { RunResult } from "./native.ts";
@@ -40,14 +39,8 @@ export class CoreHandle {
 	private readonly native: NativeHandle;
 	private readonly sql: Connection;
 	constructor(path: string, options: OpenOptions) {
-		const { strict, safeIntegers, create, ...storage } = options;
-		if (create === false && path !== ":memory:") {
-			if (!existsSync(path)) throw new Error(`Database does not exist: ${path}`);
-		}
-		this.native = invoke(
-			() =>
-				new native.NativeHandle(pack({ path, options: { ...storage, now: storage.now ?? new Date().toISOString() } })),
-		);
+		this.native = invoke(() => new native.NativeHandle(openRequest(path, options)));
+		const { strict, safeIntegers } = options;
 		this.sql = new Connection(this.native, path, strict ?? false, safeIntegers ?? false);
 	}
 	get epoch(): number {
@@ -61,9 +54,6 @@ export class CoreHandle {
 			invoke(() => this.native.call(pack({ op, payload, ...(requestId === undefined ? {} : { requestId }) }))),
 		);
 	}
-	migration(): MigrateResult {
-		return decode(invoke(() => this.native.migration()));
-	}
 	close(): void {
 		this.sql.close();
 	}
@@ -76,12 +66,17 @@ export function openConnection(path: string, options: OpenOptions): Connection {
 	return open(path, options).connection();
 }
 export function migrate(path: string, options: OpenOptions): MigrateResult {
-	const handle = open(path, options);
-	try {
-		return handle.migration();
-	} finally {
-		handle.close();
-	}
+	return decode(invoke(() => native.migrate(openRequest(path, options))));
+}
+
+function openRequest(path: string, options: OpenOptions): Uint8Array {
+	const { strict: _strict, safeIntegers: _safeIntegers, ...storage } = options;
+	const normalized = Object.fromEntries(
+		Object.entries({ ...storage, now: storage.now ?? new Date().toISOString() }).filter(
+			([, value]) => value !== undefined,
+		),
+	);
+	return pack({ path, options: normalized });
 }
 
 type Row = Record<string, null | number | bigint | string | Uint8Array>;
@@ -96,7 +91,7 @@ function isValue(value: unknown): value is InputValue {
 	);
 }
 
-export class Statement {
+export class Statement<ResultRow = Row, BoundParams extends readonly unknown[] = readonly unknown[]> {
 	readonly columnNames: readonly string[];
 	readonly paramsCount: number;
 	readonly readonly: boolean;
@@ -135,6 +130,10 @@ export class Statement {
 		}
 		if (values.length > this.paramsCount) throw new Error("Too many parameter values were provided");
 		if (values.length !== this.paramsCount) throw new Error("Not enough parameter values were provided");
+		if (values.every(isValue)) {
+			this.bound = values;
+			return values;
+		}
 		this.bound = Array.from({ length: this.paramsCount }, (_, index) => {
 			const value = values[index] ?? null;
 			if (!isValue(value))
@@ -143,7 +142,7 @@ export class Statement {
 		});
 		return this.bound;
 	}
-	bind(...args: readonly unknown[]): this {
+	bind(...args: BoundParams): this {
 		this.args(args);
 		return this;
 	}
@@ -154,17 +153,30 @@ export class Statement {
 	run(...args: readonly unknown[]): RunResult {
 		return invoke(() => this.native.run(this.args(args), this.safe));
 	}
-	all<T = Row>(...args: readonly unknown[]): T[] {
+	all<T = ResultRow>(...args: readonly unknown[]): T[] {
 		return invoke(() => this.native.rows<T>(this.args(args), this.safe, false, false));
 	}
-	get<T = Row>(...args: readonly unknown[]): T | null {
-		return invoke(() => this.native.rows<T>(this.args(args), this.safe, true, false)[0] ?? null);
+	get<T = ResultRow>(...args: readonly unknown[]): T | null {
+		return invoke(() => this.native.get<T>(this.args(args), this.safe));
 	}
 	values<T = Row[keyof Row][]>(...args: readonly unknown[]): T[] {
 		return invoke(() => this.native.rows<T>(this.args(args), this.safe, false, true));
 	}
-	*iterate<T = Row>(...args: readonly unknown[]): IterableIterator<T> {
-		yield* this.all<T>(...args);
+	*iterate<T = ResultRow>(...args: readonly unknown[]): IterableIterator<T> {
+		if (!this.readonly) {
+			yield* this.all<T>(...args);
+			return;
+		}
+		const cursor = invoke(() => this.native.cursor(this.args(args), this.safe));
+		try {
+			while (true) {
+				const row = invoke(() => cursor.next<T>());
+				if (row === null) break;
+				yield row;
+			}
+		} finally {
+			invoke(() => cursor.close());
+		}
 	}
 	finalize(): void {
 		invoke(() => this.native.finalize());
@@ -185,7 +197,6 @@ export class Connection {
 	private readonly strict: boolean;
 	private readonly safe: boolean;
 	private readonly cache = new Map<string, Statement>();
-	private savepoint = 0;
 	constructor(native: NativeHandle, filename: string, strict: boolean, safe: boolean) {
 		this.native = native;
 		this.filename = filename;
@@ -201,7 +212,10 @@ export class Connection {
 	run(sql: string, ...args: readonly unknown[]): RunResult {
 		return this.query(sql).run(...args);
 	}
-	prepare(sql: string, ...args: readonly unknown[]): Statement {
+	prepare<ResultRow = Row, P extends readonly unknown[] = readonly unknown[]>(
+		sql: string,
+		...args: P
+	): Statement<ResultRow> {
 		const statement = new Statement(
 			invoke(() => this.native.prepare(sql)),
 			this.strict,
@@ -210,7 +224,7 @@ export class Connection {
 		if (args.length > 0) statement.bind(...args);
 		return statement;
 	}
-	query(sql: string): Statement {
+	query<ResultRow = Row, P extends readonly unknown[] = readonly unknown[]>(sql: string): Statement<ResultRow, P> {
 		const existing = this.cache.get(sql);
 		if (existing !== undefined && !existing.isFinalized) return existing;
 		const statement = this.prepare(sql);
@@ -222,28 +236,37 @@ export class Connection {
 		return statement;
 	}
 	pragma(sql: string): Row[] {
-		return this.query(`PRAGMA ${sql}`).all();
+		return invoke(() => this.native.pragma<Row>(sql, this.safe));
 	}
 	transaction<A extends readonly unknown[], R>(operation: (...args: A) => R): Transaction<A, R> {
-		const execute = (mode: string, args: A): R => {
-			const nested = this.inTransaction;
-			const savepoint = `signet_transaction_${++this.savepoint}`;
-			this.exec(nested ? `SAVEPOINT ${savepoint}` : `BEGIN ${mode}`);
+		const execute = (mode: string, receiver: unknown, args: A): R => {
+			const nested = invoke(() => this.native.begin(mode)) !== 0;
 			try {
-				const result = operation(...args);
+				const result = operation.call(receiver, ...args);
 				if (result instanceof Promise) throw new TypeError("SQLite transactions must be synchronous");
-				this.exec(nested ? `RELEASE ${savepoint}` : "COMMIT");
+				invoke(() => this.native.end(nested, true));
 				return result;
 			} catch (error) {
-				if (this.inTransaction) this.exec(nested ? `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}` : "ROLLBACK");
+				if (this.inTransaction) invoke(() => this.native.end(nested, false));
 				throw error;
 			}
 		};
-		return Object.assign((...args: A) => execute("DEFERRED", args), {
-			deferred: (...args: A) => execute("DEFERRED", args),
-			immediate: (...args: A) => execute("IMMEDIATE", args),
-			exclusive: (...args: A) => execute("EXCLUSIVE", args),
-		});
+		return Object.assign(
+			function (this: unknown, ...args: A): R {
+				return execute("DEFERRED", this, args);
+			},
+			{
+				deferred: function (this: unknown, ...args: A): R {
+					return execute("DEFERRED", this, args);
+				},
+				immediate: function (this: unknown, ...args: A): R {
+					return execute("IMMEDIATE", this, args);
+				},
+				exclusive: function (this: unknown, ...args: A): R {
+					return execute("EXCLUSIVE", this, args);
+				},
+			},
+		);
 	}
 	close(_throwOnError?: boolean): void {
 		invoke(() => this.native.close());

@@ -1,5 +1,4 @@
-#ifndef SIGNET_CORE_H
-#define SIGNET_CORE_H
+#pragma once
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -25,5 +24,3 @@ int32_t signet_core_call(struct Handle *handle,
 void signet_core_buffer_free(struct SignetCoreBuffer buffer);
 
 void signet_core_close(struct Handle *handle);
-
-#endif  /* SIGNET_CORE_H */

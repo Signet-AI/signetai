@@ -66,14 +66,30 @@ pub fn encode<T: Serialize>(result: Result<T>) -> Vec<u8> {
     rmp_serde::to_vec_named(&response).expect("serializable core response")
 }
 
+fn open_request(request: &[u8]) -> Result<OpenRequest> {
+    if request.len() > 16 * 1024 * 1024 {
+        return Err(Error::Invalid("Core request exceeds byte limit".into()));
+    }
+    rmp_serde::from_slice(request).map_err(|error| Error::Invalid(error.to_string()))
+}
+
 pub fn open(request: &[u8]) -> Result<Instance> {
-    let request: OpenRequest =
-        rmp_serde::from_slice(request).map_err(|error| Error::Invalid(error.to_string()))?;
+    let request = open_request(request)?;
     Instance::open(&request.path, request.options)
+}
+
+pub fn migrate(request: &[u8]) -> Vec<u8> {
+    encode(
+        open_request(request)
+            .and_then(|request| crate::instance::migrate(&request.path, request.options)),
+    )
 }
 
 pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
     let result = (|| {
+        if request.len() > 16 * 1024 * 1024 {
+            return Err(Error::Invalid("Core request exceeds byte limit".into()));
+        }
         let envelope: Envelope =
             rmp_serde::from_slice(request).map_err(|error| Error::Invalid(error.to_string()))?;
         let _ = (&envelope.payload, &envelope.request_id);

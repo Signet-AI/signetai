@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -103,6 +103,43 @@ for (const factory of factories) {
 				assert.equal(initial.isFinalized, true);
 				assert.throws(() => initial.get());
 				assert.throws(() => db.prepare("SELECT no_such_column"));
+			} finally {
+				db.close();
+			}
+		});
+		it("streams reads and releases a cursor on early return or error", () => {
+			const db = factory.create({});
+			try {
+				const cursor = db
+					.query(
+						"WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<4) SELECT CASE WHEN x=3 THEN json('invalid') ELSE x END x FROM n",
+					)
+					.iterate();
+				assert.deepEqual(cursor.next(), { done: false, value: { x: 1 } });
+				assert.deepEqual(cursor.next(), { done: false, value: { x: 2 } });
+				assert.throws(() => cursor.next(), /malformed JSON/);
+				cursor.return?.();
+				assert.deepEqual(db.query("SELECT 9 x").get(), { x: 9 });
+				const finite = db.query("SELECT 1 x UNION ALL SELECT 2").iterate();
+				assert.deepEqual(finite.next().value, { x: 1 });
+				finite.return?.();
+				db.exec("CREATE TABLE after_cursor(x)");
+				assert.equal(db.inTransaction, false);
+			} finally {
+				db.close();
+			}
+		});
+		it("preserves cached row shape and safe column names", () => {
+			const db = factory.create({});
+			try {
+				db.exec("CREATE TABLE t(x); INSERT INTO t VALUES(1)");
+				const statement = db.query("SELECT * FROM t");
+				assert.deepEqual(statement.get(), { x: 1 });
+				db.exec("ALTER TABLE t ADD COLUMN y TEXT DEFAULT 'added'");
+				assert.deepEqual(statement.get(), { x: 1 });
+				assert.deepEqual(db.prepare("SELECT * FROM t").get(), { x: 1, y: "added" });
+				const row = db.query("SELECT 3 AS '__proto__'").get();
+				assert.equal(Object.hasOwn(Object(row), "__proto__"), true);
 			} finally {
 				db.close();
 			}
@@ -234,6 +271,12 @@ describe("core workspace lifecycle", () => {
 		fixture((path) => {
 			const result = migrate(path, { networkFilesystem: false, targetVersion: 0 });
 			assert.deepEqual(result, { fromVersion: 0, toVersion: 0, applied: [] });
+			const probe = openConnection(path, { networkFilesystem: false, readonly: true });
+			try {
+				assert.equal(probe.query("SELECT name FROM sqlite_schema WHERE name='core_owner'").get(), null);
+			} finally {
+				probe.close();
+			}
 			const owner = open(path, { networkFilesystem: false });
 			try {
 				const status = owner.call<Status>("status", {});
@@ -250,7 +293,7 @@ describe("core workspace lifecycle", () => {
 			const writer = openConnection(path, { networkFilesystem: true });
 			assert.deepEqual(writer.query("PRAGMA journal_mode").get(), { journal_mode: "delete" });
 			assert.deepEqual(writer.query("PRAGMA recursive_triggers").get(), { recursive_triggers: 1 });
-			assert.deepEqual(writer.query("PRAGMA synchronous").get(), { synchronous: 2 });
+			assert.deepEqual(writer.pragma("synchronous"), [{ synchronous: 2 }]);
 			assert.deepEqual(writer.query("PRAGMA busy_timeout").get(), { timeout: 5000 });
 			writer.exec("CREATE TABLE t(x)");
 			writer.close();
@@ -261,6 +304,35 @@ describe("core workspace lifecycle", () => {
 			} finally {
 				reader.close();
 			}
+		}));
+	it("installs authority epoch triggers and excludes observational updates", () =>
+		fixture((path) => {
+			const seed = openConnection(path, { networkFilesystem: false });
+			seed.exec("CREATE TABLE users(id TEXT PRIMARY KEY,name TEXT,last_used_at TEXT,updated_at TEXT)");
+			seed.close();
+			const db = openConnection(path, { networkFilesystem: false });
+			try {
+				const epoch = () => db.query("SELECT epoch FROM temp.signet_authority_epoch").get();
+				assert.deepEqual(epoch(), { epoch: 0 });
+				db.exec("INSERT INTO users VALUES('u','one',NULL,NULL)");
+				assert.deepEqual(epoch(), { epoch: 1 });
+				db.exec("UPDATE users SET last_used_at='observed',updated_at='observed'");
+				assert.deepEqual(epoch(), { epoch: 1 });
+				db.exec("UPDATE users SET name='two'");
+				assert.deepEqual(epoch(), { epoch: 2 });
+				db.exec("DELETE FROM users");
+				assert.deepEqual(epoch(), { epoch: 3 });
+			} finally {
+				db.close();
+			}
+		}));
+	it("enforces create:false without creating a database", () =>
+		fixture((path) => {
+			assert.throws(
+				() => openConnection(path, { networkFilesystem: false, create: false }),
+				(error: unknown) => error instanceof Error && "code" in error && error.code === "SQLITE_CANTOPEN",
+			);
+			assert.equal(existsSync(path), false);
 		}));
 	it("statically registers vec0 and FTS5, JSON, math and required compiled features", () => {
 		const db = openConnection(":memory:", { networkFilesystem: false });

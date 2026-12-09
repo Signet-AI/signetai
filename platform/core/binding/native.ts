@@ -13,8 +13,14 @@ export interface RunResult {
 	readonly lastInsertRowid: number | bigint;
 }
 export type InputValue = null | number | string | Uint8Array | bigint | boolean;
+export interface NativeCursor {
+	next<T>(): T | null;
+	close(): void;
+}
 export interface NativeStatement {
+	cursor(params: readonly InputValue[], safe: boolean): NativeCursor;
 	metadata(): NativeMetadata;
+	get<T>(params: readonly InputValue[], safe: boolean): T | null;
 	run(params: readonly InputValue[], safe: boolean): RunResult;
 	rows<T>(params: readonly InputValue[], safe: boolean, first: boolean, arrays: boolean): T[];
 	finalize(): void;
@@ -23,14 +29,17 @@ export interface NativeHandle {
 	readonly epoch: number;
 	readonly inTransaction: boolean;
 	call(request: Uint8Array): Uint8Array;
-	migration(): Uint8Array;
 	prepare(sql: string): NativeStatement;
 	exec(sql: string): void;
+	pragma<T>(sql: string, safe: boolean): T[];
+	begin(mode: string): number;
+	end(nested: boolean, commit: boolean): void;
 	close(): void;
 }
 interface Addon {
 	readonly NativeHandle: new (request: Uint8Array) => NativeHandle;
 	latestSchemaVersion(): number;
+	migrate(request: Uint8Array): Uint8Array;
 }
 function isAddon(value: unknown): value is Addon {
 	return (
@@ -39,7 +48,9 @@ function isAddon(value: unknown): value is Addon {
 		"NativeHandle" in value &&
 		typeof value.NativeHandle === "function" &&
 		"latestSchemaVersion" in value &&
-		typeof value.latestSchemaVersion === "function"
+		typeof value.latestSchemaVersion === "function" &&
+		"migrate" in value &&
+		typeof value.migrate === "function"
 	);
 }
 const suffix =
