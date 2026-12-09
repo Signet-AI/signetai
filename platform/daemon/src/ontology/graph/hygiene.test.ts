@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import {
 	ZERO_ACTIVE_ATTRIBUTE_ENTITIES_SQL,
 	getDreamingHygieneCandidatesInDb,
@@ -54,7 +55,7 @@ describe("knowledge graph hygiene report", () => {
 
 	test("reports suspicious entities and safe mention candidates without mutating", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity("entity-signet", "Signet", 5);
 		seedEntity("entity-the", "The", 1);
 		seedMemory("mem-1", "Signet should keep graph repair mechanical.");
@@ -82,9 +83,9 @@ describe("knowledge graph hygiene report", () => {
 		expect(mentions.count).toBe(0);
 	});
 
-	test("finds bounded, source-topology-free cleanup candidates for Dreaming attention", () => {
+	test("finds bounded, source-topology-free cleanup candidates for Dreaming attention", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity("husk", "Legacy Husk", 5);
 		seedEntity("pinned-husk", "Pinned legacy husk", 5);
 		seedEntity("source-doc", "README", 0, "source_document");
@@ -137,9 +138,9 @@ describe("knowledge graph hygiene report", () => {
 		expect(candidates.some((candidate) => candidate.subjectRef === "entity:pinned-husk")).toBe(false);
 	});
 
-	test("zero-active-attribute detector probes per-entity aspects, not an agent-wide attribute scan (#1094)", () => {
+	test("zero-active-attribute detector probes per-entity aspects, not an agent-wide attribute scan (#1094)", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity("husk", "Legacy Husk", 5);
 
 		const plan = getDbAccessor().withReadDb((db) => {
@@ -170,9 +171,9 @@ describe("knowledge graph hygiene report", () => {
 		});
 	}
 
-	test("flags aspects over the attribute cap and entities over the aspect cap", () => {
+	test("flags aspects over the attribute cap and entities over the aspect cap", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity("fat-entity", "Fat Entity", 5);
 		seedEntity("lean-entity", "Lean Entity", 5);
 		seedAspectWithAttributes("fat-aspect", "fat-entity", "status_history", 7);
@@ -208,9 +209,9 @@ describe("knowledge graph hygiene report", () => {
 		expect(candidates.some((candidate) => candidate.subjectRef === "entity:lean-entity")).toBe(false);
 	});
 
-	test("does not emit over-cap candidates when caps are omitted (backward compat)", () => {
+	test("does not emit over-cap candidates when caps are omitted (backward compat)", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		seedEntity("fat-entity", "Fat Entity", 5);
 		seedAspectWithAttributes("fat-aspect", "fat-entity", "status_history", 7);
 
@@ -223,7 +224,7 @@ describe("knowledge graph hygiene report", () => {
 });
 
 describe("Dreaming hygiene exact compartments", () => {
-	test("preserves structural people while ordinary external people remain hygiene candidates", () => {
+	test("preserves structural people while ordinary external people remain hygiene candidates", async () => {
 		const db = createMigrationDb(":memory:");
 		try {
 			runMigrations(db);
@@ -238,7 +239,7 @@ describe("Dreaming hygiene exact compartments", () => {
 		}
 	});
 
-	test("hidden rows cannot change candidates, caps, duplicate membership or bounded selection", () => {
+	test("hidden rows cannot change candidates, caps, duplicate membership or bounded selection", async () => {
 		const db = createMigrationDb(":memory:");
 		try {
 			runMigrations(db);

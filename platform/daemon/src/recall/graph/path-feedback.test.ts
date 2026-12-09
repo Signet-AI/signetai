@@ -28,7 +28,7 @@ async function setupDb(): Promise<Database> {
 		operation: "test.feedback.ready",
 		lane: "read",
 	});
-	return createMigrationDb(dbPath);
+	return createMigrationDb(dbPath, { readonly: true });
 }
 
 function seedGraph(db: WriteDb): void {
