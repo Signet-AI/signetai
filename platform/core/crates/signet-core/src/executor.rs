@@ -3,6 +3,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::storage::RowVisitor;
 use crate::{Changes, Connection, Error, Params, Result, Rows, Value};
 
+#[path = "fts_writer.rs"]
+mod fts_writer;
+
 pub struct Tx<'c> {
     conn: &'c mut dyn Connection,
 }
@@ -13,10 +16,30 @@ impl Tx<'_> {
         op: &str,
         request: &crate::shard_ops::Request,
     ) -> Result<serde_json::Value> {
-        crate::shard_ops::apply(self.conn, op, request)
+        crate::shard_ops::apply(self, op, request)
     }
     pub fn vector_state(&mut self, projection: &str) -> Result<serde_json::Value> {
-        crate::shard_ops::vector_state(self.conn, projection)
+        crate::shard_ops::vector_state(self, projection)
+    }
+
+    pub(crate) fn prepare_fts_writer(&mut self) -> Result<()> {
+        fts_writer::prepare(self)
+    }
+
+    pub(crate) fn repair_fts_writer(&mut self, base: &str) -> Result<crate::shard_ops::Step> {
+        fts_writer::repair(self, base)
+    }
+
+    pub(crate) fn ensure_compartment_shards(
+        &mut self,
+        compartment: i64,
+        dimensions: i64,
+    ) -> Result<()> {
+        crate::compartments::ensure_compartment_shards(self.conn, compartment, dimensions)
+    }
+
+    pub(crate) fn prepare_vector_writer(&mut self, projection: &str, store: &str) -> Result<bool> {
+        crate::compartments::prepare_vector_admission_writer(self.conn, projection, store, true)
     }
 
     pub fn execute(&mut self, sql: &str, params: Params<'_>) -> Result<Changes> {
