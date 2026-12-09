@@ -2122,6 +2122,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			if (e instanceof Error && e.message.startsWith("supersedes target rejected:")) {
 				return c.json({ error: e.message }, 400);
 			}
+			if (e instanceof Error && "code" in e && e.code === "STALE_EPOCH")
+				return c.json({ error: "Database owner epoch is stale", code: "STALE_EPOCH" }, 503);
 			return c.json({ error: "Failed to save memory" }, 500);
 		}
 		let embedded = false;

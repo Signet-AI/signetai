@@ -1,5 +1,5 @@
 import { parentPort } from "node:worker_threads";
-import { initDbAccessorLite } from "../../db/owner/accessor";
+import { initDbAccessorReadOnly } from "../../db/owner/accessor";
 import { renderMemoryProjection } from "../../sources/lifecycle/memory-lineage";
 import {
 	type ReadyResponse,
@@ -58,7 +58,7 @@ port.on("message", (msg: unknown) => {
 	if (request === null) return;
 
 	if (request.type === "init") {
-		initDbAccessorLite(request.dbPath, request.vecExtensionPath);
+		initDbAccessorReadOnly(request.dbPath, request.vecExtensionPath);
 		postMessage({ type: "ready" } satisfies ReadyResponse);
 		return;
 	}

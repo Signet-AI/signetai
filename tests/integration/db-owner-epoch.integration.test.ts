@@ -89,11 +89,13 @@ test("real daemon permanently retires stale writes while reads remain available"
 	let ownerPid: number | null = null;
 	try {
 		let ready = false;
+		let lastHealth: unknown;
 		const deadline = Date.now() + 30000;
 		while (Date.now() < deadline && alive(pid)) {
 			try {
 				const response = await fetch(`${endpoint}/health`, { signal: AbortSignal.timeout(1000) });
-				const health = healthSchema.parse(await response.json());
+				lastHealth = await response.json();
+				const health = healthSchema.parse(lastHealth);
 				expect(health.pid).toBe(pid);
 				expect(health.agentsDir).toBe(workspace);
 				ownerPid = health.dbOwner?.pid ?? null;
@@ -106,7 +108,7 @@ test("real daemon permanently retires stale writes while reads remain available"
 			}
 			await Bun.sleep(50);
 		}
-		expect(ready, output).toBe(true);
+		expect(ready, `${JSON.stringify(lastHealth)}\n${output}`).toBe(true);
 		expect(ownerPid).not.toBeNull();
 		const before = await fetch(`${endpoint}/api/memory/remember`, {
 			method: "POST",
@@ -124,7 +126,7 @@ test("real daemon permanently retires stale writes while reads remain available"
 		});
 		const failure = await failed.text();
 		expect(failed.ok, failure).toBe(false);
-		expect(failure).toMatch(/stale|epoch/i);
+		expect(failure, output).toMatch(/stale|epoch/i);
 		const read = await fetch(`${endpoint}/api/memory/${id}?agentId=default`);
 		expect(read.ok, await read.clone().text()).toBe(true);
 		expect(await read.text()).toContain("epoch handoff keeps durable evidence");
