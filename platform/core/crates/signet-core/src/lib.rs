@@ -2,6 +2,7 @@
 
 pub mod compartments;
 pub mod error;
+pub mod fts;
 pub mod migrations;
 pub mod read_scope;
 pub mod storage;

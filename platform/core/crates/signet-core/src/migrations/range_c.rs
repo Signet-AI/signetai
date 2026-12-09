@@ -1,5 +1,11 @@
 use super::{Artifacts, ColumnArtifact, Migration};
 
+#[path = "v177_classifications.rs"]
+mod v177_classifications;
+#[path = "v178_write_inheritance.rs"]
+mod v178_write_inheritance;
+#[path = "v179_dreaming_evidence_leases.rs"]
+mod v179_dreaming_evidence_leases;
 #[path = "v180_hook_transcript_uploads.rs"]
 mod v180_hook_transcript_uploads;
 #[path = "v181_key_session_binding.rs"]
@@ -30,6 +36,27 @@ mod v195_organization_email;
 mod v196_invite_mail_token;
 
 pub(super) static MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 177,
+        name: "classifications",
+        up: v177_classifications::up,
+        artifacts: Some(v177_classifications::ARTIFACTS),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 178,
+        name: "write-inheritance",
+        up: v178_write_inheritance::up,
+        artifacts: Some(v178_write_inheritance::ARTIFACTS),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 179,
+        name: "dreaming-evidence-leases",
+        up: v179_dreaming_evidence_leases::up,
+        artifacts: Some(v179_dreaming_evidence_leases::ARTIFACTS),
+        foreign_keys_off: true,
+    },
     Migration {
         version: 180,
         name: "hook-transcript-uploads",
