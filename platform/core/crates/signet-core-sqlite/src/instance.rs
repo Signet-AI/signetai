@@ -296,6 +296,19 @@ fn prepare(
             repaired_versions: Vec::new(),
         }
     } else {
+        use signet_core::migrations::legacy::{self, SchemaType};
+        if matches!(
+            legacy::detect_schema(&mut conn).schema_type,
+            SchemaType::Python | SchemaType::CliV1
+        ) {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            let converted = legacy::ensure_unified_schema(&mut conn, now);
+            if !converted.errors.is_empty() {
+                conn.execute_batch("ROLLBACK")?;
+                return Err(signet_core::Error::Invalid(converted.errors.join("; ")));
+            }
+            conn.execute_batch("COMMIT")?;
+        }
         signet_core::migrations::runner::run(
             &mut conn,
             options.target_version,
