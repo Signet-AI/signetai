@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
+import { migrate } from "@signet/core-binding";
+import { getDbOwner } from "../../db/owner/runtime";
 import { recordEmbeddingUsage } from "./usage";
 import { type TelemetryCollector, createTelemetryCollector, setActiveTelemetry } from "../../telemetry/usage/telemetry";
 import { cleanupTestTempDir, createTestTempDir } from "../../runtime/testing/test-temp-dir";
@@ -22,7 +24,16 @@ async function resetWorkspace(): Promise<void> {
 	await closeDbAccessor();
 	rmSync(join(dir, "memory"), { recursive: true, force: true });
 	mkdirSync(join(dir, "memory"), { recursive: true });
-	initDbAccessor(join(dir, "memory", "memories.db"));
+	const path = join(dir, "memory", "memories.db");
+	migrate(path, { networkFilesystem: false, now: new Date().toISOString() });
+	const owner = await getDbOwner(path);
+	await owner.initialize(dir);
+	initDbAccessorLite(
+		path,
+		"builtin:sqlite-vec",
+		() => owner.health(),
+		() => owner.retireWrites(),
+	);
 }
 
 describe("embedding telemetry (issue #1181)", () => {
@@ -31,9 +42,9 @@ describe("embedding telemetry (issue #1181)", () => {
 		await resetWorkspace();
 	});
 
-	afterAll(() => {
+	afterAll(async () => {
 		setActiveTelemetry(undefined);
-		closeDbAccessor();
+		await closeDbAccessor();
 		cleanupTestTempDir(dir);
 	});
 
