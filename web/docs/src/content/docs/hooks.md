@@ -96,7 +96,7 @@ Lifecycle hooks do not extract memories from transcripts. Dreaming does that wor
 
 ### Turn and final boundaries
 
-Each connector maps its harness's own events to two kinds of boundary. A turn boundary keeps the session open. When the connector targets a remote instance, it also uploads the latest transcript snapshot. On a local connection, a turn boundary records no snapshot (for example, OpenCode's `session.idle`); live turns keep the evidence current instead. A final boundary records the snapshot and closes the session. In the table, the CLI session-end event is the event `signet hook session-end` assumes when the harness payload names none.
+Each connector maps its harness's own events to two kinds of boundary. A turn boundary keeps the session open. When the connector targets a remote instance, it also uploads the latest transcript snapshot. On a local connection, a turn boundary records no snapshot (for example, OpenCode's `session.idle`); live turns keep the evidence current instead. A final boundary records the snapshot and closes the session. On a local connection, `clear` is the exception: it resets the session without recording a snapshot (see [Session end](#session-end)). In the table, the CLI session-end event is the event `signet hook session-end` assumes when the harness payload names none.
 
 Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-session-sweep` for lifecycle-capable connectors; these are not claims of native callbacks.
 

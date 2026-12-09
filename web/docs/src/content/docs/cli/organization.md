@@ -24,9 +24,9 @@ Commands that only make sense on the host, such as `signet daemon start`, stop w
 
 ### Commands that work against a remote organization
 
-From another device, after `signet login`, these organization commands work: `org users list|invite|role|reactivate|deactivate`, `org teams ...`, `org access <user>`, `org jobs`, `org agents list`, `org remote-features ...`, `audit`, `classification ...`, `classify`, `agent ...`, `auth sso set`, `auth devices`, and `auth sessions`.
+From another device, after `signet login`, these organization commands work: `org users list|invite|role|reactivate|deactivate`, `org teams ...`, `org access <user>`, `org jobs`, `org agents list`, `org remote-features list`, `audit`, `classification ...`, `classify`, `agent ...`, `auth sso set`, `auth devices`, and `auth sessions`.
 
-The other organization and account commands on this page currently run only on the instance host: `org users invites|uninvite`, `org access explain|grant|revoke`, `org settings`, `org invites`, `org keys`, `org upgrade`, `org agents show|create`, `org email`, and `auth approve|profile|password`. Against a remote target they stop with "This manages a local daemon" ([#2405](https://github.com/Signet-AI/signetai/issues/2405)).
+The other organization and account commands on this page currently run only on the instance host: `org users invites|uninvite`, `org access explain|grant|revoke`, `org settings`, `org invites`, `org keys`, `org upgrade`, `org agents show|create`, `org email`, and `auth approve|profile|password`. Against a remote target they stop with "This manages a local daemon" ([#2405](https://github.com/Signet-AI/signetai/issues/2405)). `org remote-features allow|deny` reach a remote daemon, but it refuses them with `host_operation_local_only`; run them on the host.
 
 ## Private host socket
 
@@ -46,7 +46,8 @@ signet --local org remote-features list
 # Pick a socket explicitly (Linux, default workspace at ~/.agents).
 # The file name is the first 24 hex characters of the SHA-256 of the workspace path.
 HASH=$(printf '%s' "$HOME/.agents" | sha256sum | cut -c1-24)
-signet --local --socket "$XDG_RUNTIME_DIR/signet/$HASH.sock" git status
+if [ -n "$XDG_RUNTIME_DIR" ]; then DIR="$XDG_RUNTIME_DIR/signet"; else DIR="${TMPDIR:-/tmp}/signet-$(id -u)"; fi
+signet --local --socket "$DIR/$HASH.sock" git status
 ```
 
 `org password reset` and changing remote features need the socket. Over TCP the daemon refuses them with `host_operation_local_only`.

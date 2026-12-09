@@ -27,7 +27,7 @@ Use one installation route per machine. Each route installs the same compiled Si
 
 ### macOS Gatekeeper
 
-The macOS binaries are not signed, so macOS may block one downloaded through a browser. See [macOS Gatekeeper](/getting-started/install/#macos-gatekeeper) on the install page.
+The macOS binaries are signed but not notarized, so macOS may block one downloaded through a browser. See [macOS Gatekeeper](/getting-started/install/#macos-gatekeeper) on the install page.
 
 ## `signet install`
 

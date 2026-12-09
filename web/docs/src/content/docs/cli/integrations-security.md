@@ -66,7 +66,7 @@ What `enable` does:
 
 1. On a personal workspace, it offers to run [`signet org convert`](/cli/organization/#signet-org-convert) first. If you decline, or run without a terminal and without `--yes`, it prints `signet org convert` and exits `2`.
 2. With Tailscale, it adds `tailscale serve --bg --https=443 http://127.0.0.1:<port>` and trusts loopback as a proxy.
-3. It checks the HTTPS URL with a one-time code before it reports success. If the check fails, it undoes its remote-access changes. A conversion from step 1 stays; undo it with `signet org convert --revert` if you need to.
+3. It checks the HTTPS URL with a one-time code before it reports success. If the check fails, it undoes its remote-access changes. If that undo also fails, the daemon returns `remote_enable_rollback_failed`; run `signet remote disable`, then check `signet remote status`. A conversion from step 1 stays; undo it with `signet org convert --revert` if you need to.
 
 It refuses while Tailscale Funnel forwards to Signet, and it never replaces another app's serve handler. `status` and `disable` also work on a personal workspace, where they clean up anything left from an earlier organization. All three are safe to repeat.
 

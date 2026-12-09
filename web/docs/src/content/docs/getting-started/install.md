@@ -23,7 +23,7 @@ Add the same export to your shell's startup file to keep it in future sessions. 
 
 ### macOS Gatekeeper
 
-The macOS CLI binaries (`signet-darwin-x64` and `signet-darwin-arm64`) are not signed. macOS may block a binary downloaded through a browser. Verify it first:
+The macOS CLI binaries (`signet-darwin-x64` and `signet-darwin-arm64`) are signed with a Developer ID but are not notarized. macOS may block a binary downloaded through a browser. Verify it first:
 
 1. Download the binary and its `.sha256` file from the same release on [GitHub Releases](https://github.com/Signet-AI/signetai/releases), for example `signet-darwin-arm64` and `signet-darwin-arm64.sha256`.
 2. Compare the checksums. The two lines must be identical:

@@ -94,7 +94,8 @@ The conversion view has `jobId`, `phase`, `status`, `mode`, `modeApplied`,
 `credentials_stored`, `files_relocated`, `cutover`, `labeling`, `complete`,
 `reverting`, `reverted`. `modeApplied` is `false` when the running daemon's
 mode does not match the phase. `error` is `labeling_failed` after a failed
-labeling run, or `revert_incomplete: <reason>` until a revert rerun completes.
+labeling run, `unlabeling_incomplete` when private labels were not all
+removed, or `revert_incomplete: <reason>` until a revert rerun completes.
 
 Revert works only while the person who converted is the only user there has ever
 been, and labeling is done. Otherwise it returns `409 conversion_has_members` or
@@ -103,6 +104,7 @@ been, and labeling is done. Otherwise it returns `409 conversion_has_members` or
 | Status | Reason | Meaning |
 |---|---|---|
 | `503` | `remote_teardown_failed` | Signet could not remove its remote access. Nothing changed. |
+| `503` | `conversion_unlabeling` | Removing private labels did not finish. The mode has not switched. Run revert again. |
 | `503` | `revert_incomplete` | Revert did not finish. The message gives the reason, for example `authority_busy` when harness turns were still running after 30 seconds. Remote access and private labels may already be removed, and the mode may or may not have switched. Fix the cause and run revert again. |
 
 A successful revert returns `{ phase, mode, modeApplied, changedFiles }`.
@@ -330,7 +332,7 @@ Definitions are visible to their audience. Compliance officers with the
 | POST | `/api/classifications/:id/remove` | `classify` | `{ target }`. Returns `202 { jobId }`. |
 | POST | `/api/classifications/jobs/:jobId/cancel` | `classify`, with no project restriction | Agent-bound credentials can cancel only jobs for their agent. Returns `202 { jobId, status }`, or `200` with `?wait=1`. |
 | GET | `/api/classifications/:id/items` | Member | `{ items, nextCursor }`, up to 100 assignments you can read. |
-| POST | `/api/classifications/:id/purge-author` | Compliance with `classify`, in the audience | `{ userId, dryRun? }` for a deactivated author. Previews counts by default. Running it returns `202 { jobId }`. |
+| POST | `/api/classifications/:id/purge-author` | Compliance with `classify`, in the audience | `{ userId, dryRun? }` for a deactivated author. Previews counts by default. Running it returns `202 { jobId }`. Preview and purge cover only material the caller can read; if other material remains, the job finishes `incomplete`. |
 
 A target is `{ kind: "memory" | "session" | "source" | "agent", id, agentId }`.
 For an agent target, `id` and `agentId` must match.
@@ -473,7 +475,8 @@ Sections and their `value`:
 
 - `instructions` string
 
-  Up to 65,536 characters, saved as the instance's `AGENTS.md`.
+  Up to 65,536 bytes of UTF-8, saved as the instance's `AGENTS.md`. Longer
+  text returns `413 instructions_too_large`.
 
 - `complete` `true`
 
