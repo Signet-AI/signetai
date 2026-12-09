@@ -50,11 +50,15 @@ pub fn latest_version() -> u32 {
 
 impl Instance {
     pub fn open(path: &str, options: OpenOptions) -> Result<Self> {
+        if options.target_version.is_some() {
+            return Err(signet_core::Error::TargetVersion);
+        }
         let (mut conn, _, now) = prepare(path, &options)?;
         if !options.repair && !options.readonly {
             policy::install_authority_epoch(&mut conn)?;
         }
-        let epoch = if options.repair || options.readonly {
+        let epoch = if options.readonly || (options.repair && options.lock != Some(Lock::External))
+        {
             0
         } else {
             signet_core::ordering::acquire_epoch(&mut conn, "native", &now)?
