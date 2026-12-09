@@ -1,3 +1,9 @@
+import {
+	compartmentForWrite,
+	configureEvidencePurgeConnection,
+	syncEmbeddingCompartment,
+	inFlightClassificationSql,
+} from "@signet/core-binding";
 import { executeEmbeddingProjectionInTx } from "../../embeddings/vectors/projection-owner";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
 import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
@@ -11,13 +17,9 @@ import { ownerAdmittedScan } from "./native";
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { dirname, resolve } from "node:path";
 import {
-	compartmentForWrite,
-	configureEvidencePurgeConnection,
 	withWritePrincipal,
-	syncEmbeddingCompartment,
 	deleteCompartmentVectors,
 	activeVectorProjectionTable,
-	inFlightClassificationSql,
 	activeVectorSearchTables,
 	findSqliteVecExtension,
 	requireReadScope,
