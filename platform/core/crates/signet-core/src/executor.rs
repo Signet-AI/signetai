@@ -1,0 +1,186 @@
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::storage::RowVisitor;
+use crate::{Changes, Connection, Error, Params, Result, Rows, Value};
+
+pub struct Tx<'c> {
+    conn: &'c mut dyn Connection,
+}
+
+impl Tx<'_> {
+    pub fn execute(&mut self, sql: &str, params: Params<'_>) -> Result<Changes> {
+        operation_sql(sql)?;
+        self.conn.execute(sql, params)
+    }
+
+    pub fn query(&mut self, sql: &str, params: Params<'_>) -> Result<Rows> {
+        operation_sql(sql)?;
+        self.conn.query(sql, params)
+    }
+
+    pub fn query_each(
+        &mut self,
+        sql: &str,
+        params: Params<'_>,
+        visit: &mut RowVisitor<'_>,
+    ) -> Result<()> {
+        operation_sql(sql)?;
+        self.conn.query_each(sql, params, visit)
+    }
+}
+
+fn operation_sql(sql: &str) -> Result<()> {
+    let verb = sql
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    match verb.as_str() {
+        "SELECT" | "WITH" | "INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "CREATE" | "DROP"
+        | "ALTER" | "ANALYZE" | "REINDEX" | "EXPLAIN" => Ok(()),
+        _ => Err(Error::Invalid(
+            "transaction and connection control belong to the executor".into(),
+        )),
+    }
+}
+
+struct Transaction<'c> {
+    conn: &'c mut dyn Connection,
+    finished: bool,
+}
+
+impl Drop for Transaction<'_> {
+    fn drop(&mut self) {
+        if !self.finished && !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+pub(crate) fn transaction<R>(
+    conn: &mut dyn Connection,
+    begin: &str,
+    f: impl FnOnce(&mut dyn Connection) -> Result<R>,
+) -> Result<R> {
+    if !conn.is_autocommit() {
+        return Err(Error::Invalid("nested core transaction".into()));
+    }
+    conn.execute_batch(begin)?;
+    let mut tx = Transaction {
+        conn,
+        finished: false,
+    };
+    let result = f(tx.conn).and_then(|value| {
+        tx.conn.execute_batch("COMMIT")?;
+        Ok(value)
+    });
+    match result {
+        Ok(value) => {
+            tx.finished = true;
+            Ok(value)
+        }
+        Err(cause) => {
+            if tx.conn.is_autocommit() {
+                tx.finished = true;
+                return Err(cause);
+            }
+            match tx.conn.execute_batch("ROLLBACK") {
+                Ok(()) => {
+                    tx.finished = true;
+                    Err(cause)
+                }
+                Err(rollback) => Err(Error::Rollback {
+                    cause: Box::new(cause),
+                    rollback: Box::new(rollback),
+                }),
+            }
+        }
+    }
+}
+
+pub fn run_write<R: Serialize + DeserializeOwned>(
+    conn: &mut dyn Connection,
+    epoch: u64,
+    request_id: Option<&str>,
+    op: &str,
+    f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
+) -> Result<R> {
+    if op.is_empty() || request_id.is_some_and(str::is_empty) {
+        return Err(Error::Invalid(
+            "operation and request id must not be empty".into(),
+        ));
+    }
+    transaction(conn, "BEGIN IMMEDIATE", |conn| {
+        crate::ordering::check_epoch(conn, epoch)?;
+        if let Some(id) = request_id {
+            let rows = conn.query(
+                "SELECT op, result FROM core_request_results WHERE request_id = ?",
+                Params::Positional(&[Value::from(id)]),
+            )?;
+            if !rows.is_empty() {
+                let stored_op = rows
+                    .first("op")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::Invalid("invalid replay operation".into()))?;
+                if stored_op != op {
+                    return Err(Error::RequestIdConflict {
+                        request_id: id.into(),
+                        stored_op: stored_op.into(),
+                        op: op.into(),
+                    });
+                }
+                let Some(Value::Blob(encoded)) = rows.first("result") else {
+                    return Err(Error::Invalid("invalid replay result".into()));
+                };
+                return rmp_serde::from_slice(encoded).map_err(|e| Error::Invalid(e.to_string()));
+            }
+        }
+        let result = f(&mut Tx { conn })?;
+        if let Some(id) = request_id {
+            let encoded =
+                rmp_serde::to_vec_named(&result).map_err(|e| Error::Invalid(e.to_string()))?;
+            let epoch = i64::try_from(epoch).map_err(|e| Error::Invalid(e.to_string()))?;
+            conn.execute(
+                "INSERT INTO core_request_results(request_id, op, result, epoch, committed_at) VALUES(?, ?, ?, ?, NULL)",
+                Params::Positional(&[Value::from(id), Value::from(op), Value::Blob(encoded), Value::Integer(epoch)]),
+            )?;
+        }
+        Ok(result)
+    })
+}
+
+struct ReadPolicy<'c> {
+    conn: &'c mut dyn Connection,
+    restore: bool,
+}
+
+impl Drop for ReadPolicy<'_> {
+    fn drop(&mut self) {
+        if self.restore {
+            let _ = self.conn.execute_batch("PRAGMA query_only = OFF");
+        }
+    }
+}
+
+pub fn run_read<R>(
+    conn: &mut dyn Connection,
+    f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
+) -> Result<R> {
+    if !conn.is_autocommit() {
+        return Err(Error::Invalid("nested core transaction".into()));
+    }
+    let policy = conn.query("PRAGMA query_only", Params::None)?;
+    let restore = match policy.first("query_only").and_then(Value::as_i64) {
+        Some(0) => true,
+        Some(1) => false,
+        _ => return Err(Error::Invalid("invalid query_only policy".into())),
+    };
+    conn.execute_batch("PRAGMA query_only = ON")?;
+    let mut policy = ReadPolicy { conn, restore };
+    let result = transaction(policy.conn, "BEGIN", |conn| f(&mut Tx { conn }));
+    if policy.restore {
+        policy.conn.execute_batch("PRAGMA query_only = OFF")?;
+        policy.restore = false;
+    }
+    result
+}
