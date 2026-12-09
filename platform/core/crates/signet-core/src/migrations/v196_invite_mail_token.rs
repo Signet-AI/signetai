@@ -10,7 +10,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     }],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     let fields = columns(conn, "user_invites")?;
     if fields.is_empty() {
         return Ok(());

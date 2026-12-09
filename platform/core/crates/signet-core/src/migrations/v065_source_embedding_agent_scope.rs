@@ -1,5 +1,5 @@
 use crate::{Connection, Result};
-pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(db: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     if !super::helpers::has_table(db, "embeddings")? {
         return Ok(());
     }

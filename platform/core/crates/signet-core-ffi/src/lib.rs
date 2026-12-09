@@ -1,10 +1,29 @@
 use signet_core::Error;
 use signet_core_sqlite::{dispatch, instance::Instance};
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
-pub struct Handle {
-    instance: Mutex<Instance>,
+pub struct SignetCoreHandle {
+    _private: [u8; 0],
+}
+
+type Shared = Arc<Mutex<Option<Instance>>>;
+static HANDLES: OnceLock<Mutex<HashMap<usize, Shared>>> = OnceLock::new();
+static NEXT: AtomicUsize = AtomicUsize::new(1);
+fn handles() -> &'static Mutex<HashMap<usize, Shared>> {
+    HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn register(instance: Instance) -> Result<*mut SignetCoreHandle, Error> {
+    let id = NEXT
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_err(|_| Error::Invalid("Core handle limit exceeded".into()))?;
+    handles()
+        .lock()
+        .map_err(|_| Error::Invalid("Core registry is poisoned".into()))?
+        .insert(id, Arc::new(Mutex::new(Some(instance))));
+    Ok(std::ptr::without_provenance_mut(id))
 }
 
 #[repr(C)]
@@ -39,21 +58,22 @@ pub unsafe extern "C" fn signet_core_open(
     request: *const u8,
     len: usize,
     out: *mut SignetCoreBuffer,
-) -> *mut Handle {
+) -> *mut SignetCoreHandle {
     if out.is_null() {
         return std::ptr::null_mut();
     }
     let opened = catch_unwind(AssertUnwindSafe(|| {
         let request = unsafe { input(request, len) }?;
-        dispatch::open(request)
+        let instance = dispatch::open(request)?;
+        let epoch = instance.epoch;
+        let handle = register(instance)?;
+        Ok((handle, dispatch::encode(Ok(epoch))))
     }))
     .unwrap_or_else(|_| Err(Error::Invalid("Core panicked".into())));
     match opened {
-        Ok(instance) => {
-            unsafe { *out = SignetCoreBuffer::new(dispatch::encode(Ok(instance.epoch))) };
-            Box::into_raw(Box::new(Handle {
-                instance: Mutex::new(instance),
-            }))
+        Ok((handle, bytes)) => {
+            unsafe { *out = SignetCoreBuffer::new(bytes) };
+            handle
         }
         Err(error) => {
             unsafe { *out = SignetCoreBuffer::new(dispatch::encode::<()>(Err(error))) };
@@ -64,7 +84,7 @@ pub unsafe extern "C" fn signet_core_open(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn signet_core_call(
-    handle: *mut Handle,
+    handle: *mut SignetCoreHandle,
     request: *const u8,
     len: usize,
     out: *mut SignetCoreBuffer,
@@ -73,14 +93,20 @@ pub unsafe extern "C" fn signet_core_call(
         return -1;
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let handle = unsafe { handle.as_ref() }
-            .ok_or_else(|| Error::Invalid("Core handle is null".into()))?;
+        let shared = handles()
+            .lock()
+            .map_err(|_| Error::Invalid("Core registry is poisoned".into()))?
+            .get(&(handle as usize))
+            .cloned()
+            .ok_or_else(|| Error::Invalid("Core handle has closed".into()))?;
         let request = unsafe { input(request, len) }?;
-        let mut instance = handle
-            .instance
+        let mut instance = shared
             .lock()
             .map_err(|_| Error::Invalid("Core handle is poisoned".into()))?;
-        Ok(dispatch::call(&mut instance, request))
+        let instance = instance
+            .as_mut()
+            .ok_or_else(|| Error::Invalid("Core handle has closed".into()))?;
+        Ok(dispatch::call(instance, request))
     }))
     .unwrap_or_else(|_| Err(Error::Invalid("Core panicked".into())));
     let (bytes, code) = match result {
@@ -99,8 +125,13 @@ pub unsafe extern "C" fn signet_core_buffer_free(buffer: SignetCoreBuffer) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn signet_core_close(handle: *mut Handle) {
-    if !handle.is_null() {
-        drop(unsafe { Box::from_raw(handle) });
+pub unsafe extern "C" fn signet_core_close(handle: *mut SignetCoreHandle) {
+    if let Ok(mut registry) = handles().lock()
+        && let Some(shared) = registry.remove(&(handle as usize))
+    {
+        drop(registry);
+        if let Ok(mut instance) = shared.lock() {
+            instance.take();
+        }
     }
 }

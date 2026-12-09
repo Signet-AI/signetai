@@ -3,7 +3,7 @@ use crate::error::Result;
 use crate::storage::Connection;
 use crate::storage::{Params, Value};
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     conn.execute_batch(r###"
 		CREATE TABLE IF NOT EXISTS import_admission_ledger (
 			key TEXT NOT NULL, agent_id TEXT NOT NULL, workspace_id TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL,

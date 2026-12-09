@@ -3,7 +3,9 @@ use crate::storage::RowVisitor;
 use crate::{Changes, Connection, Error, Params, Result, Rows, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const LATEST_VERSION: u32 = 196;
+pub fn latest_version() -> u32 {
+    registry().last().map_or(0, |m| m.version)
+}
 pub type Clock<'a> = dyn Fn() -> Instant + 'a;
 #[derive(Debug, Clone)]
 pub struct Instant {
@@ -48,7 +50,7 @@ fn ensure_meta(db: &mut dyn Connection) -> Result<()> {
  id INTEGER PRIMARY KEY AUTOINCREMENT, version INTEGER NOT NULL, applied_at TEXT NOT NULL, duration_ms INTEGER, checksum TEXT
  );")
 }
-fn current_version(db: &mut dyn Connection) -> Result<u32> {
+pub fn current_version(db: &mut dyn Connection) -> Result<u32> {
     Ok(db
         .query(
             "SELECT MAX(version) as version FROM schema_migrations",
@@ -223,12 +225,15 @@ fn apply(
     let mut observed = Observed {
         db,
         progress,
-        clock,
         m,
         completed: 0,
     };
     observed.report(Phase::Running);
-    let start = clock().monotonic_ms;
+    let instant = clock();
+    let start = instant.monotonic_ms;
+    let ctx = super::Context {
+        now: instant.timestamp,
+    };
     let cs = checksum(m.version, m.name);
     let foreign_keys = observed
         .db
@@ -254,7 +259,7 @@ fn apply(
         .db
         .execute_batch(&format!("SAVEPOINT migration_{}", m.version))?;
     let result = (|| -> Result<()> {
-        (m.up)(&mut observed)?;
+        (m.up)(&mut observed, &ctx)?;
         if applied.contains(&177) && m.version < 177 {
             crate::compartments::rebuild_base_compartment_fts(observed.db)?;
             crate::compartments::rebuild_compartment_fts_shards(observed.db)?;
@@ -278,8 +283,8 @@ fn apply(
                 )));
             }
         }
-        observed.db.execute("INSERT OR REPLACE INTO schema_migrations\n (version, applied_at, checksum)\n VALUES (?, ?, ?)",Params::Positional(&[i64::from(m.version).into(),clock().timestamp.into(),cs.clone().into()]))?;
-        observed.db.execute("INSERT INTO schema_migrations_audit\n (version, applied_at, duration_ms, checksum)\n VALUES (?, ?, ?, ?)",Params::Positional(&[i64::from(m.version).into(),clock().timestamp.into(),(clock().monotonic_ms-start).into(),cs.into()]))?;
+        observed.db.execute("INSERT OR REPLACE INTO schema_migrations\n (version, applied_at, checksum)\n VALUES (?, ?, ?)",Params::Positional(&[i64::from(m.version).into(),ctx.now.clone().into(),cs.clone().into()]))?;
+        observed.db.execute("INSERT INTO schema_migrations_audit\n (version, applied_at, duration_ms, checksum)\n VALUES (?, ?, ?, ?)",Params::Positional(&[i64::from(m.version).into(),ctx.now.clone().into(),(clock().monotonic_ms-start).into(),cs.into()]))?;
         observed
             .db
             .execute_batch(&format!("RELEASE migration_{}", m.version))
@@ -307,17 +312,9 @@ fn apply(
     observed.report(Phase::Complete);
     Ok(())
 }
-pub(super) fn migration_timestamp(db: &mut dyn Connection) -> Result<String> {
-    db.query("SELECT signet_migration_timestamp()", Params::None)?
-        .first("timestamp")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| Error::Invalid("Migration clock not supplied".into()))
-}
 struct Observed<'a> {
     db: &'a mut dyn Connection,
     progress: &'a mut dyn FnMut(Progress),
-    clock: &'a Clock<'a>,
     m: &'a Migration,
     completed: usize,
 }
@@ -347,12 +344,6 @@ impl Connection for Observed<'_> {
         Ok(result)
     }
     fn query(&mut self, sql: &str, params: Params<'_>) -> Result<Rows> {
-        if sql == "SELECT signet_migration_timestamp()" {
-            return Ok(Rows {
-                columns: vec!["timestamp".into()],
-                rows: vec![vec![(self.clock)().timestamp.into()]],
-            });
-        }
         let rows = self.db.query(sql, params)?;
         self.completed();
         Ok(rows)

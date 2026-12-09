@@ -12,7 +12,7 @@ fn sequence(value: &Value) -> Option<f64> {
     (number.is_finite() && number.fract() == 0.0 && number > 0.0).then_some(number)
 }
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     conn.execute_batch(
         r###"
 		CREATE TABLE IF NOT EXISTS cross_agent_message_wakes (

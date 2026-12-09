@@ -7,7 +7,7 @@ pub(super) const ARTIFACTS: Artifacts = Artifacts {
     columns: &[],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE core_owner (
             id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -18,9 +18,10 @@ pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
         CREATE TABLE core_request_results (
             request_id TEXT PRIMARY KEY NOT NULL,
             op TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
             result BLOB NOT NULL,
             epoch INTEGER NOT NULL CHECK (epoch > 0),
-            committed_at TEXT
+            committed_at TEXT NOT NULL
         );",
     )
 }

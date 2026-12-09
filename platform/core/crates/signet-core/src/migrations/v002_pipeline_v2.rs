@@ -1,5 +1,5 @@
 use crate::{Connection, Result};
-pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(db: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     super::helpers::add_column(db, "memories", "content_hash", "TEXT")?;
     super::helpers::add_column(db, "memories", "normalized_content", "TEXT")?;
     super::helpers::add_column(db, "memories", "is_deleted", "INTEGER DEFAULT 0")?;

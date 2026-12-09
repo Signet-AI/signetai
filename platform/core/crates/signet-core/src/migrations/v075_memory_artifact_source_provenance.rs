@@ -1,5 +1,5 @@
 use crate::{Connection, Result};
-pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(db: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     super::helpers::add_column(db, "memory_artifacts", "source_id", "TEXT")?;
     super::helpers::add_column(db, "memory_artifacts", "source_root", "TEXT")?;
     super::helpers::add_column(db, "memory_artifacts", "source_external_id", "TEXT")?;

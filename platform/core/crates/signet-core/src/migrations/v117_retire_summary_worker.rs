@@ -271,7 +271,7 @@ fn backfill_jobs(conn: &mut dyn Connection) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     if !has_table(conn, "session_transcripts")? {
         return Ok(());
     }

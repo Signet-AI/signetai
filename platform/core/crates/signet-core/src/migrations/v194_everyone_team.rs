@@ -6,7 +6,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     columns: &[],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     for table in ["groups", "group_members", "users"] {
         if !exists(conn, table)? {
             return Err(crate::Error::Invalid(format!(
@@ -14,7 +14,7 @@ pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
             )));
         }
     }
-    let now = crate::Value::Text(crate::migrations::migration_now()?);
+    let now = crate::Value::Text(_ctx.now.clone());
     let taken = query(
         conn,
         "SELECT id FROM groups WHERE name=? AND id<>?",

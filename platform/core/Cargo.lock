@@ -682,9 +682,12 @@ dependencies = [
 name = "signet-core-sqlite"
 version = "1.0.1"
 dependencies = [
+ "regex",
  "rmp-serde",
  "rusqlite",
  "serde",
+ "serde_json",
+ "sha2",
  "signet-core",
  "sqlite-vec",
  "time",

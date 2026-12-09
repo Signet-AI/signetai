@@ -7,6 +7,9 @@ pub fn configure(
     repair: bool,
 ) -> Result<()> {
     if repair {
+        if readonly {
+            conn.execute_batch("PRAGMA query_only=ON")?;
+        }
         return Ok(());
     }
     if !readonly {

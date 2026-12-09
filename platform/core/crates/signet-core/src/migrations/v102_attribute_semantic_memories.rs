@@ -2,7 +2,7 @@ use super::has_column;
 use crate::error::Result;
 use crate::storage::Connection;
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     if !has_column(conn, "entity_attributes", "memory_id")? {
         return Ok(());
     }

@@ -38,11 +38,11 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     ],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     conn.execute_batch(r###"CREATE TABLE IF NOT EXISTS legacy_child_scope_repairs (
 		table_name TEXT PRIMARY KEY, examined INTEGER NOT NULL, repaired INTEGER NOT NULL, unresolved INTEGER NOT NULL
 	)"###)?;
-    let now = Value::Text(crate::migrations::migration_now()?);
+    let now = Value::Text(_ctx.now.clone());
     let mut totals: BTreeMap<&str, (i64, i64, i64)> = BTreeMap::new();
     let children: &[(&str, Option<&str>, &[Parent])] = &[
         (

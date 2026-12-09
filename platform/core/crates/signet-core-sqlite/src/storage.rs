@@ -36,9 +36,14 @@ pub fn bind(statement: &mut Statement<'_>, params: Params<'_>) -> Result<()> {
         Params::None => (),
         Params::Positional(values) => {
             if values.len() > statement.parameter_count() {
-                return Err(Error::Invalid(
-                    "Too many parameter values were provided".into(),
-                ));
+                return Err(Error::Sqlite {
+                    code: rusqlite::ffi::SQLITE_RANGE,
+                    message: format!(
+                        "SQLite query expected {} values, received {}",
+                        statement.parameter_count(),
+                        values.len()
+                    ),
+                });
             }
             for (i, value) in values.iter().enumerate() {
                 statement
@@ -72,9 +77,9 @@ pub fn value(value: ValueRef<'_>) -> Result<Value> {
 }
 
 pub struct Sqlite {
-    cursors: HashMap<u32, Cursor>,
-    retained: HashMap<u32, Statement<'static>>,
-    next_statement: u32,
+    cursors: HashMap<u64, Cursor>,
+    retained: HashMap<u64, Statement<'static>>,
+    next_statement: u64,
     pub(crate) db: Box<rusqlite::Connection>,
     _lock: Option<File>,
 }
@@ -104,7 +109,33 @@ impl Sqlite {
         let path = if path == ":memory:" {
             path
         } else {
-            let source = Path::new(path);
+            let mut source = Path::new(path).to_path_buf();
+            for depth in 0..=40 {
+                match std::fs::read_link(&source) {
+                    Ok(target) => {
+                        if depth == 40 {
+                            return Err(Error::WorkspaceLock("symlink depth exceeded".into()));
+                        }
+                        source = if target.is_absolute() {
+                            target
+                        } else {
+                            source
+                                .parent()
+                                .unwrap_or_else(|| Path::new("."))
+                                .join(target)
+                        };
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotFound
+                        ) =>
+                    {
+                        break;
+                    }
+                    Err(error) => return Err(Error::WorkspaceLock(error.to_string())),
+                }
+            }
             let canonical = match source.canonicalize() {
                 Ok(path) => path,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -114,14 +145,14 @@ impl Sqlite {
                         .unwrap_or_else(|| Path::new("."));
                     let parent = parent
                         .canonicalize()
-                        .map_err(|error| Error::Invalid(format!("WORKSPACE_LOCK: {error}")))?;
+                        .map_err(|error| Error::WorkspaceLock(error.to_string()))?;
                     parent.join(
                         source
                             .file_name()
                             .ok_or_else(|| Error::Invalid("Invalid database path".into()))?,
                     )
                 }
-                Err(error) => return Err(Error::Invalid(format!("WORKSPACE_LOCK: {error}"))),
+                Err(error) => return Err(Error::WorkspaceLock(error.to_string())),
             };
             resolved = canonical
                 .to_str()
@@ -129,7 +160,16 @@ impl Sqlite {
                 .to_owned();
             &resolved
         };
-        let lock = if external_lock || path == ":memory:" {
+        #[cfg(unix)]
+        if !readonly && !external_lock {
+            use std::os::unix::fs::MetadataExt;
+            if std::fs::metadata(path).is_ok_and(|metadata| metadata.nlink() > 1) {
+                return Err(Error::WorkspaceLock(
+                    "Hard-linked workspace databases are unsupported".into(),
+                ));
+            }
+        }
+        let lock = if readonly || external_lock || path == ":memory:" {
             None
         } else {
             let mut lock_path = Path::new(path).as_os_str().to_os_string();
@@ -140,9 +180,9 @@ impl Sqlite {
                 .create(true)
                 .truncate(false)
                 .open(lock_path)
-                .map_err(|error| Error::Invalid(format!("WORKSPACE_LOCK: {error}")))?;
+                .map_err(|error| Error::WorkspaceLock(error.to_string()))?;
             file.try_lock()
-                .map_err(|error| Error::Invalid(format!("WORKSPACE_LOCK: {error}")))?;
+                .map_err(|error| Error::WorkspaceLock(error.to_string()))?;
             Some(file)
         };
         let flags = if readonly {
@@ -166,7 +206,7 @@ impl Sqlite {
         })
     }
 
-    pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u32> {
+    pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u64> {
         let statement = self.db.prepare(sql).map_err(sqlite_error)?;
         if !statement.readonly() {
             return Err(Error::Invalid(
@@ -196,7 +236,7 @@ impl Sqlite {
 
     pub fn cursor_next<R>(
         &mut self,
-        id: u32,
+        id: u64,
         visit: impl FnOnce(Option<RowView<'_>>) -> Result<R>,
     ) -> Result<R> {
         let cursor = self
@@ -210,11 +250,11 @@ impl Sqlite {
             .map(|row| RowView { row });
         visit(row)
     }
-    pub fn cursor_close(&mut self, id: u32) {
+    pub fn cursor_close(&mut self, id: u64) {
         self.cursors.remove(&id);
     }
 
-    pub fn retain(&mut self, sql: &str) -> Result<u32> {
+    pub fn retain(&mut self, sql: &str) -> Result<u64> {
         let statement = self.db.prepare(sql).map_err(sqlite_error)?;
         let statement =
             unsafe { std::mem::transmute::<Statement<'_>, Statement<'static>>(statement) };
@@ -226,7 +266,7 @@ impl Sqlite {
         Ok(self.next_statement)
     }
 
-    pub fn retained_metadata(&self, id: u32) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
+    pub fn retained_metadata(&self, id: u64) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
         let statement = self
             .retained
             .get(&id)
@@ -240,11 +280,11 @@ impl Sqlite {
         ))
     }
 
-    pub fn finalize(&mut self, id: u32) {
+    pub fn finalize(&mut self, id: u64) {
         self.retained.remove(&id);
     }
 
-    pub fn retained_execute(&mut self, id: u32, params: Params<'_>) -> Result<Changes> {
+    pub fn retained_execute(&mut self, id: u64, params: Params<'_>) -> Result<Changes> {
         let statement = self
             .retained
             .get_mut(&id)
@@ -265,7 +305,7 @@ impl Sqlite {
 
     pub fn retained_each(
         &mut self,
-        id: u32,
+        id: u64,
         params: Params<'_>,
         mut visit: impl FnMut(RowView<'_>) -> Result<bool>,
     ) -> Result<()> {
@@ -283,16 +323,16 @@ impl Sqlite {
         Ok(())
     }
 
-    pub fn statement_prefix(&mut self, sql: &str) -> Result<usize> {
-        let source =
-            std::ffi::CString::new(sql).map_err(|error| Error::Invalid(error.to_string()))?;
+    pub fn statement_prefix(&mut self, source: &std::ffi::CString, offset: usize) -> Result<usize> {
+        let pointer = unsafe { source.as_ptr().add(offset) };
         let mut statement = std::ptr::null_mut();
         let mut tail = std::ptr::null();
         let code = unsafe {
             rusqlite::ffi::sqlite3_prepare_v3(
                 self.db.handle(),
-                source.as_ptr(),
-                -1,
+                pointer,
+                i32::try_from(source.as_bytes_with_nul().len() - offset)
+                    .map_err(|_| Error::Invalid("SQL script exceeds byte limit".into()))?,
                 0,
                 &mut statement,
                 &mut tail,
@@ -301,7 +341,7 @@ impl Sqlite {
         let length = if tail.is_null() {
             0
         } else {
-            (unsafe { tail.offset_from(source.as_ptr()) }) as usize
+            (unsafe { tail.offset_from(pointer) }) as usize
         };
         if !statement.is_null() {
             unsafe { rusqlite::ffi::sqlite3_finalize(statement) };

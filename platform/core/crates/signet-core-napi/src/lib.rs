@@ -7,9 +7,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 fn error(error: signet_core::Error) -> napi::Error {
     let (code, errno, message) = match error {
-        signet_core::Error::Sqlite { code, message } => {
-            (sqlite_code(code).to_owned(), code, message)
-        }
+        signet_core::Error::Sqlite { code, message } => (
+            signet_core_sqlite::sqlite_codes::name(code).to_owned(),
+            code,
+            message,
+        ),
         error => {
             let wire: dispatch::WireError = error.into();
             (wire.code, 0, wire.message)
@@ -18,26 +20,6 @@ fn error(error: signet_core::Error) -> napi::Error {
     napi::Error::from_reason(
         serde_json::json!({ "code": code, "errno": errno, "message": message }).to_string(),
     )
-}
-
-fn sqlite_code(code: i32) -> &'static str {
-    match code {
-        5 => "SQLITE_BUSY",
-        517 => "SQLITE_BUSY_SNAPSHOT",
-        6 => "SQLITE_LOCKED",
-        8 => "SQLITE_READONLY",
-        11 => "SQLITE_CORRUPT",
-        14 => "SQLITE_CANTOPEN",
-        19 => "SQLITE_CONSTRAINT",
-        26 => "SQLITE_NOTADB",
-        1555 => "SQLITE_CONSTRAINT_PRIMARYKEY",
-        2067 => "SQLITE_CONSTRAINT_UNIQUE",
-        1299 => "SQLITE_CONSTRAINT_NOTNULL",
-        787 => "SQLITE_CONSTRAINT_FOREIGNKEY",
-        275 => "SQLITE_CONSTRAINT_CHECK",
-        1811 => "SQLITE_CONSTRAINT_TRIGGER",
-        _ => "SQLITE_ERROR",
-    }
 }
 
 type Shared = Arc<Mutex<Option<Instance>>>;
@@ -74,8 +56,8 @@ impl FromNapiValue for Input {
                 let value = unsafe { f64::from_napi_value(env, raw)? };
                 if value.is_finite()
                     && value.fract() == 0.0
-                    && value >= i64::MIN as f64
-                    && value < -(i64::MIN as f64)
+                    && value.abs() < 2_f64.powi(51)
+                    && !(value == 0.0 && value.is_sign_negative())
                 {
                     Value::Integer(value as i64)
                 } else {
@@ -175,6 +157,7 @@ impl NativeHandle {
 
     #[napi]
     pub fn pragma(&self, env: Env, pragma: String, safe: bool) -> napi::Result<Array> {
+        signet_core_sqlite::instance::validate_pragma(&pragma).map_err(error)?;
         self.prepare(format!("PRAGMA {pragma}"))?
             .rows(env, Vec::new(), safe, false, false)
     }
@@ -210,7 +193,7 @@ impl NativeHandle {
 #[napi]
 pub struct NativeStatement {
     names: Vec<std::ffi::CString>,
-    id: u32,
+    id: u64,
     shared: Shared,
     sql: String,
     readonly: bool,
@@ -449,7 +432,7 @@ pub fn latest_schema_version() -> u32 {
 #[napi]
 pub struct NativeCursor {
     shared: Shared,
-    id: u32,
+    id: u64,
     names: Vec<std::ffi::CString>,
     safe: bool,
     closed: bool,

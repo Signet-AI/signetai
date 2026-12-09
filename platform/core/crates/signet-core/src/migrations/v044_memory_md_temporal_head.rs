@@ -1,5 +1,5 @@
 use crate::{Connection, Result};
-pub(super) fn up(db: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(db: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     super::helpers::add_column(db, "session_summaries", "source_type", "TEXT")?;
     super::helpers::add_column(db, "session_summaries", "source_ref", "TEXT")?;
     super::helpers::add_column(db, "session_summaries", "meta_json", "TEXT")?;

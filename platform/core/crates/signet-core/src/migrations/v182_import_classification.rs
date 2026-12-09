@@ -10,7 +10,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     }],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     if !columns(conn, "source_import_jobs")?.contains("labels_json") {
         conn.execute_batch(r###"ALTER TABLE source_import_jobs ADD COLUMN labels_json TEXT CHECK(labels_json IS NULL OR (json_valid(labels_json) AND json_type(labels_json)='array'))"###)?;
     }

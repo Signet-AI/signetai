@@ -9,7 +9,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     columns: &[],
 };
 
-pub(super) fn up(conn: &mut dyn Connection) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
     if columns(conn, "memory_history")?.is_empty() {
         return Ok(());
     }
