@@ -624,18 +624,6 @@ if (process.env.SIGNET_KEYRING_HELPER) {
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}
-} else if (process.env.SIGNET_CORE_STORAGE_SMOKE) {
-    const { open } = await import("../platform/core/binding/index");
-    const { mkdtempSync, rmSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const scratch = mkdtempSync(join(tmpdir(), "signet-core-storage-"));
-    const handle = open(join(scratch, "signet.db"), { networkFilesystem: false });
-    try {
-        const db = handle.connection();
-        db.exec("CREATE TABLE smoke(value TEXT)");
-        db.prepare("INSERT INTO smoke VALUES(?)").run("durable");
-        process.stdout.write(JSON.stringify({ type: "core-storage", status: handle.call("status", {}), row: db.prepare("SELECT value FROM smoke").get() }) + "\\n");
-    } finally { handle.close(); rmSync(scratch, { recursive: true, force: true }); }
 } else if (process.env.SIGNET_RUNTIME_VERSION_SMOKE) {
 	process.stdout.write(JSON.stringify({ type: "runtime-version", bun: Bun.version }) + "\\n");
 } else if (process.env.SIGNET_NATIVE_WORKER_THREAD_SMOKE) {

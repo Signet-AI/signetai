@@ -105,3 +105,47 @@ console.log(JSON.stringify(result));process.exit(0);`,
 		rmSync(directory, { recursive: true, force: true });
 	}
 });
+
+test("compiled core storage loads through the runtime addon bootstrap", () => {
+	const root = resolve(import.meta.dir, "..");
+	const directory = mkdtempSync(join(tmpdir(), "signet-core-compiled-"));
+	try {
+		const suffix = `${process.platform}-${process.arch}${process.platform === "linux" ? "-gnu" : process.platform === "win32" ? "-msvc" : ""}`;
+		const addon = join(root, "platform/core/binding", `signet-core.${suffix}.node`);
+		const entry = join(directory, "core.ts");
+		writeFileSync(
+			entry,
+			`import {open} from ${JSON.stringify(join(root, "platform/core/binding/index.ts"))};
+const handle=open(${JSON.stringify(join(directory, "core.db"))},{networkFilesystem:false});
+try {
+const db=handle.connection();db.exec("CREATE TABLE smoke(value TEXT)");db.prepare("INSERT INTO smoke VALUES(?)").run("durable");
+const status=handle.call<{readonly epoch:number;readonly sqliteVersion:string}>("status",{});
+console.log(JSON.stringify({row:db.prepare("SELECT value FROM smoke").get(),epoch:status.epoch>0,engine:status.sqliteVersion}));
+} finally {handle.close();}
+`,
+		);
+		const bootstrap = join(directory, "bootstrap.ts");
+		writeFileSync(
+			bootstrap,
+			nativeWorkerBootstrap(entry, join(root, "platform/daemon/src/runtime/update/native-runtime-assets.ts"), [
+				{ name: "signet-core", contentBase64: readFileSync(addon).toString("base64") },
+			]),
+		);
+		const binary = join(directory, process.platform === "win32" ? "core.exe" : "core");
+		const build = spawnSync(process.execPath, ["build", "--compile", "--outfile", binary, bootstrap], {
+			encoding: "utf8",
+		});
+		expect(build.status).toBe(0);
+		if (build.status !== 0) throw new Error(build.stderr);
+		const result = spawnSync(binary, [], {
+			encoding: "utf8",
+			cwd: directory,
+			env: { ...process.env, TMPDIR: directory },
+		});
+		expect(result.status).toBe(0);
+		expect(result.stderr).toBe("");
+		expect(JSON.parse(result.stdout)).toEqual({ row: { value: "durable" }, epoch: true, engine: "3.54.1" });
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});

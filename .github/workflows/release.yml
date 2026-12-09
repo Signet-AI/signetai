@@ -123,11 +123,8 @@ jobs:
           path: platform/core/binding/*.node
           if-no-files-found: error
 
-      - name: Verify embedded core storage
-        shell: bash
-        env:
-          SIGNET_CORE_STORAGE_SMOKE: "1"
-        run: ./dist/native/"$RELEASE_ASSET"
+      - name: Verify compiled core storage
+        run: bun scripts/run-hermetic-tests.ts ./scripts/build-native-bun-owner.test.ts
 
       - name: Audit shipped dependencies
         if: matrix.platform == 'linux-x64'
