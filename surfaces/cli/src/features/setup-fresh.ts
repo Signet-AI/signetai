@@ -6,7 +6,6 @@ import {
 	addObsidianSource,
 	buildAgentMemoryConfig,
 	disableGraphiqState,
-	initializeDatabaseSchema,
 	formatYaml,
 	resolvePrimaryPackageManager,
 	createFreshWorkspaceV2,
@@ -14,12 +13,13 @@ import {
 	resolveWorkspaceLayoutAs,
 	WORKSPACE_LAYOUT_V2,
 } from "@signet/core";
+import { initializeDatabaseSchema } from "@signet/core-binding";
 import chalk from "chalk";
 import ora from "ora";
 import { daemonAccessLines } from "../lib/network.js";
 import { openDashboardWithDesktopFallback, openUrlWithFallback } from "../lib/open-url.js";
 import { isDesktopWorkspacePath } from "../lib/workspace.js";
-import Database from "../sqlite.js";
+import { createCoreDatabase as Database } from "../sqlite.js";
 import { installGraphiqPlugin } from "./graphiq.js";
 import {
 	applyAggregateRecallRoute,

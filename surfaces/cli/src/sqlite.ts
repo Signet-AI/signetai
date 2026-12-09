@@ -1,4 +1,14 @@
-import { configureEvidencePurgeConnection, configureSqliteJournalConnection } from "@signet/core";
+import { configureEvidencePurgeConnection, resolveSqliteJournalConfig } from "@signet/core";
+import { openConnection } from "@signet/core-binding";
+
+export function createCoreDatabase(path: string, options?: { readonly readonly?: boolean }) {
+	return openConnection(path, {
+		networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(path) }).networkFilesystem,
+		now: new Date().toISOString(),
+		repair: true,
+		readonly: options?.readonly,
+	});
+}
 import { dirname } from "node:path";
 
 interface SQLiteDatabase {
@@ -17,7 +27,11 @@ const createDatabase = (dbPath: string, options?: { readonly?: boolean }): SQLit
 	const db: SQLiteDatabase = isBun
 		? new (require("bun:sqlite").Database)(dbPath, options)
 		: new (require("better-sqlite3"))(dbPath, options);
-	if (!options?.readonly) configureSqliteJournalConnection(db, dirname(dbPath));
+	if (!options?.readonly) {
+		const journal = resolveSqliteJournalConfig({ directory: dirname(dbPath) });
+		db.exec(`PRAGMA journal_mode = ${journal.journalMode}`);
+		if (journal.networkFilesystem) db.exec("PRAGMA synchronous = FULL");
+	}
 	configureEvidencePurgeConnection(db);
 	return db;
 };

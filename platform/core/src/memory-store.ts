@@ -1,235 +1,26 @@
-import { existsSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { arch, platform } from "node:process";
-import { fileURLToPath } from "node:url";
-import { execFileSyncHidden } from "./child-process";
+import { dirname } from "node:path";
+import { openConnection, type Connection } from "@signet/core-binding";
 import { compartmentForWrite, withFtsAdmissionWrites } from "./compartment-shards";
 import { isDaemonDerivedMemorySourceType } from "./memory-provenance";
-import { runMigrations } from "./migrations/index";
-import { configureEvidencePurgeConnection } from "./migrations/177-classifications";
 import { resolveSqliteJournalConfig } from "./sqlite-journal";
-import type { Memory } from "./types";
-import type { MemoryHistory, MemoryJob } from "./types";
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-function getExtensionSuffix(): string {
-	if (platform === "win32") return "dll";
-	if (platform === "darwin") return "dylib";
-	return "so";
-}
-function getPlatformPackageName(): string {
-	const os = platform === "win32" ? "windows" : platform;
-	return `sqlite-vec-${os}-${arch === "x64" ? "x64" : arch}`;
-}
-let cachedNpmGlobalRoot: string | null | undefined;
+import type { Memory, MemoryHistory, MemoryJob } from "./types";
 
-function findNpmGlobalRoot(): string | null {
-	if (cachedNpmGlobalRoot !== undefined) return cachedNpmGlobalRoot;
-
-	try {
-		const command = platform === "win32" ? "npm.cmd" : "npm";
-		const root = (
-			execFileSyncHidden(command, ["root", "-g"], {
-				encoding: "utf8",
-				timeout: 3000,
-			}) as string
-		).trim();
-		cachedNpmGlobalRoot = root || null;
-	} catch {
-		cachedNpmGlobalRoot = null;
-	}
-
-	return cachedNpmGlobalRoot;
-}
-
-function findSqliteVecExtension(): string | null {
-	const envPath = process.env.SIGNET_VEC_PATH;
-	if (envPath && existsSync(envPath)) return envPath;
-
-	const platformPkg = getPlatformPackageName();
-	const extFile = `vec0.${getExtensionSuffix()}`;
-	const daemonEntrypoint = process.env.SIGNET_DAEMON_JS_PATH;
-	if (daemonEntrypoint) {
-		const daemonRoot = dirname(dirname(resolve(daemonEntrypoint)));
-		const bundledExtension = join(daemonRoot, "node_modules", platformPkg, extFile);
-		if (existsSync(bundledExtension)) return bundledExtension;
-	}
-	const npmRoot = findNpmGlobalRoot();
-	if (npmRoot) {
-		const direct = join(npmRoot, platformPkg, extFile);
-		if (existsSync(direct)) return direct;
-		const nested = join(npmRoot, "signetai", "node_modules", platformPkg, extFile);
-		if (existsSync(nested)) return nested;
-	}
-	const searchPaths = [
-		join(dirname(dirname(dirname(process.execPath))), platformPkg, extFile),
-		join(dirname(dirname(process.execPath)), "node_modules", platformPkg, extFile),
-		join(process.env.BUN_INSTALL || join(homedir(), ".bun"), "install", "global", "node_modules", platformPkg, extFile),
-		join(
-			process.env.BUN_INSTALL || join(homedir(), ".bun"),
-			"install",
-			"global",
-			"node_modules",
-			"signetai",
-			"node_modules",
-			platformPkg,
-			extFile,
-		),
-		join(__dirname, "..", "..", platformPkg, extFile),
-		join(__dirname, "..", "node_modules", platformPkg, extFile),
-		join(__dirname, "..", "..", "..", ".bun", `${platformPkg}@*`, "node_modules", platformPkg, extFile),
-		join(__dirname, "node_modules", platformPkg, extFile),
-		join(__dirname, "..", "..", "..", "node_modules", platformPkg, extFile),
-		join(__dirname, "..", "..", "..", "node_modules", ".bun", `${platformPkg}@*`, "node_modules", platformPkg, extFile),
-		join(dirname(dirname(process.execPath)), "lib", "node_modules", platformPkg, extFile),
-		join(dirname(dirname(process.execPath)), "lib", "node_modules", "signetai", "node_modules", platformPkg, extFile),
-		...(platform !== "win32"
-			? [
-					join("/opt/homebrew/lib/node_modules", platformPkg, extFile),
-					join("/opt/homebrew/lib/node_modules", "signetai", "node_modules", platformPkg, extFile),
-					join("/usr/local/lib/node_modules", platformPkg, extFile),
-					join("/usr/local/lib/node_modules", "signetai", "node_modules", platformPkg, extFile),
-					join("/usr/lib/node_modules", platformPkg, extFile),
-					join("/usr/lib/node_modules", "signetai", "node_modules", platformPkg, extFile),
-				]
-			: [
-					join(
-						process.env.APPDATA || join(homedir(), "AppData", "Roaming"),
-						"npm",
-						"node_modules",
-						platformPkg,
-						extFile,
-					),
-					join(
-						process.env.APPDATA || join(homedir(), "AppData", "Roaming"),
-						"npm",
-						"node_modules",
-						"signetai",
-						"node_modules",
-						platformPkg,
-						extFile,
-					),
-				]),
-		join(homedir(), ".nvm", "versions", "node", "*", "lib", "node_modules", platformPkg, extFile),
-		join(
-			homedir(),
-			".nvm",
-			"versions",
-			"node",
-			"*",
-			"lib",
-			"node_modules",
-			"signetai",
-			"node_modules",
-			platformPkg,
-			extFile,
-		),
-	];
-
-	for (const searchPath of searchPaths) {
-		if (searchPath.includes("*")) {
-			const baseDir = dirname(searchPath.replace(/\*.*$/, ""));
-			const pattern = searchPath.split("*")[1];
-			try {
-				const entries = existsSync(baseDir) ? readdirSync(baseDir) : [];
-				for (const entry of entries) {
-					const candidate = join(baseDir, entry, pattern?.replace(/^\//, "") || "");
-					if (existsSync(candidate)) {
-						return candidate;
-					}
-				}
-			} catch {}
-		} else if (existsSync(searchPath)) {
-			return searchPath;
-		}
-	}
-
-	return null;
-}
-export { findSqliteVecExtension };
-export function loadSqliteVec(db: unknown): boolean {
-	const extPath = findSqliteVecExtension();
-	if (!extPath) {
-		console.warn("sqlite-vec extension not found - vector search will be disabled");
-		return false;
-	}
-
-	try {
-		(db as { loadExtension(p: string): void }).loadExtension(extPath);
-		return true;
-	} catch (e) {
-		console.warn("Failed to load sqlite-vec extension:", e);
-		return false;
-	}
-}
-interface SQLiteDatabase {
-	pragma(pragma: string): void;
-	exec(sql: string): void;
-	prepare(sql: string): {
-		run(...args: unknown[]): void;
-		get(...args: unknown[]): Record<string, unknown> | undefined;
-		all(...args: unknown[]): Record<string, unknown>[];
-	};
-	close(throwOnError?: boolean): void;
-}
-
-export function configureSqliteJournalConnection(db: Pick<SQLiteDatabase, "exec">, directory: string): void {
-	const journal = resolveSqliteJournalConfig({ directory });
-	db.exec(`PRAGMA journal_mode = ${journal.journalMode}`);
-	if (journal.networkFilesystem) db.exec("PRAGMA synchronous = FULL");
-}
-
-export class Database {
-	private dbPath: string;
-	private db: SQLiteDatabase | null = null;
-	private options?: { readonly?: boolean };
-
-	constructor(dbPath: string, options?: { readonly?: boolean }) {
-		this.dbPath = dbPath;
-		this.options = options;
-	}
-
+export class MemoryStore {
+	private db: Connection | null = null;
+	constructor(
+		private readonly dbPath: string,
+		private readonly options?: { readonly readonly?: boolean },
+	) {}
 	async init(): Promise<void> {
-		const isBun = typeof (globalThis as Record<string, unknown>).Bun !== "undefined";
-
-		if (isBun) {
-			const { Database: BunDatabase } = await import("bun:sqlite");
-			const bunOpts = this.options?.readonly ? { readonly: true } : { readwrite: true, create: true };
-			this.db = new BunDatabase(this.dbPath, bunOpts) as unknown as SQLiteDatabase;
-		} else {
-			let BetterSqlite3: new (path: string, options?: { readonly?: boolean }) => SQLiteDatabase;
-			try {
-				BetterSqlite3 = (await import("better-sqlite3")).default as new (
-					path: string,
-					options?: { readonly?: boolean },
-				) => SQLiteDatabase;
-			} catch {
-				throw new Error(
-					`Signet requires Bun (recommended) or the better-sqlite3 npm package. ${
-						platform === "win32"
-							? 'Install Bun: powershell -c "irm bun.sh/install.ps1 | iex"\n'
-							: "Install Bun: curl -fsSL https://bun.sh/install | bash\n"
-					}Or install better-sqlite3: npm install -g better-sqlite3`,
-				);
-			}
-			this.db = new BetterSqlite3(this.dbPath, {
-				readonly: this.options?.readonly,
-			}) as SQLiteDatabase;
-		}
-		loadSqliteVec(this.db);
-		if (!this.options?.readonly) {
-			this.getDb().exec("PRAGMA auto_vacuum = INCREMENTAL");
-			configureSqliteJournalConnection(this.getDb(), dirname(this.dbPath));
-		}
-		configureEvidencePurgeConnection(this.getDb());
-		runMigrations(this.getDb());
-		if (!this.options?.readonly) this.db = withFtsAdmissionWrites(this.getDb());
+		const connection = openConnection(this.dbPath, {
+			networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(this.dbPath) }).networkFilesystem,
+			now: new Date().toISOString(),
+			readonly: this.options?.readonly,
+		});
+		this.db = this.options?.readonly ? connection : withFtsAdmissionWrites(connection);
 	}
-	private getDb(): SQLiteDatabase {
-		if (this.db === null) {
-			throw new Error("Database not initialized — call init() first");
-		}
+	private getDb(): Connection {
+		if (this.db === null) throw new Error("Database not initialized — call init() first");
 		return this.db;
 	}
 

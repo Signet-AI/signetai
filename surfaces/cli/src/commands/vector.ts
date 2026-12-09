@@ -4,15 +4,14 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
 	activeVectorSearchTables,
-	loadSqliteVec,
 	repairVectorAdmissionStepInTx,
 	resolveWorkspaceLayout,
-	runMigrations,
 	type MigrationDb,
 } from "@signet/core";
+import { runMigrations } from "@signet/core-binding";
 import chalk from "chalk";
 import type { Command } from "commander";
-import Database from "../sqlite.js";
+import { createCoreDatabase as Database } from "../sqlite.js";
 import { cliTarget } from "../lib/organization-target.js";
 
 interface VectorDeps {
@@ -112,7 +111,6 @@ export function registerVectorCommands(program: Command, deps: VectorDeps): void
 				try {
 					const db = Database(layout.database);
 					try {
-						if (!loadSqliteVec(db)) throw new Error("sqlite-vec extension unavailable");
 						await migrateOffline(db);
 						if (opts.removeZvec) {
 							const zvec = join(layout.data, "vectors.zvec");

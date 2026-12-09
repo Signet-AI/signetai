@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { findSqliteVecExtension } from "./database";
+import { findSqliteVecExtension } from "./__tests__/sqlite-vec";
 import { vectorSearchWithMetadata } from "./search";
 
 test("selective indexed KNN remains exact beyond vec0's maximum k without raw vector blobs", () => {

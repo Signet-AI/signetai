@@ -3,7 +3,6 @@ import { OpenClawConnector, type OpenClawRuntimeState } from "@signet/connector-
 import {
 	type SignetInstallationReport,
 	type SchemaType,
-	detectSchema,
 	detectSignetInstallations,
 	getMissingIdentityFiles,
 	hasValidIdentity,
@@ -11,12 +10,13 @@ import {
 	loadIdentityMode,
 	resolveWorkspaceLayout,
 } from "@signet/core";
+import { detectSchema } from "@signet/core-binding";
 import { join } from "node:path";
 import chalk from "chalk";
 import { daemonAccessLines } from "../lib/network.js";
 import type { DaemonLastExit, DaemonResourceUsage } from "../lib/runtime.js";
 import { getGitRemoteState, getSnapshotProtection, hasOpenClawWorkspaceLink } from "../lib/workspace-protection.js";
-import Database from "../sqlite.js";
+import { createCoreDatabase as Database } from "../sqlite.js";
 
 import { getDaemonBaseUrl } from "./repair-queue.js";
 

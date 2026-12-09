@@ -40,6 +40,18 @@ fn sqlite_code(code: i32) -> &'static str {
     }
 }
 
+#[napi]
+pub fn migration_catalog() -> Uint8Array {
+    let rows: Vec<_> = signet_core::migrations::registry().map(|migration| {
+        let artifacts = migration.artifacts.map(|a| serde_json::json!({
+            "tables": a.tables, "indexes": a.indexes,
+            "columns": a.columns.iter().map(|c| serde_json::json!({"table": c.table, "column": c.column, "optional": c.optional})).collect::<Vec<_>>(),
+        }));
+        serde_json::json!({"version": migration.version, "name": migration.name, "artifacts": artifacts})
+    }).collect();
+    Uint8Array::new(dispatch::encode(Ok(rows)))
+}
+
 type Shared = Arc<Mutex<Option<Instance>>>;
 fn lock(shared: &Shared) -> napi::Result<MutexGuard<'_, Option<Instance>>> {
     shared
@@ -146,6 +158,11 @@ impl NativeHandle {
             live(&mut *lock(&self.shared)?)?,
             &request,
         )))
+    }
+
+    #[napi]
+    pub fn legacy_schema(&self, operation: String, now: String) -> napi::Result<Uint8Array> {
+        Ok(Uint8Array::new(live(&mut *lock(&self.shared)?)?.legacy_schema(&operation, &now).map_err(error)?))
     }
 
     #[napi]

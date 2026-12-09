@@ -1,7 +1,9 @@
 import { pack, unpack } from "msgpackr";
-import { invoke, native, type InputValue, type NativeHandle, type NativeStatement, type RunResult } from "./native.ts";
-export { SQLiteError } from "./native.ts";
-export type { RunResult } from "./native.ts";
+import { invoke, native, type InputValue, type NativeHandle, type NativeStatement, type RunResult } from "./native.js";
+export { detectSchema, ensureUnifiedSchema, initializeDatabaseSchema } from "./schema.js";
+export type { SchemaInfo, SchemaType, MigrationResult } from "./schema.js";
+export { SQLiteError } from "./native.js";
+export type { RunResult } from "./native.js";
 
 export interface OpenOptions {
 	readonly networkFilesystem: boolean;
@@ -16,10 +18,10 @@ export interface OpenOptions {
 	readonly create?: boolean;
 }
 export interface MigrationProgress {
-    readonly version: number;
-    readonly name: string;
-    readonly completedOperations: number;
-    readonly phase: "running" | "complete";
+	readonly version: number;
+	readonly name: string;
+	readonly completedOperations: number;
+	readonly phase: "running" | "complete";
 }
 export interface MigrateResult {
 	readonly fromVersion: number;
@@ -32,7 +34,23 @@ export interface Status {
 	readonly epoch: number;
 	readonly sqliteVersion: string;
 }
+export interface Migration {
+	readonly version: number;
+	readonly name: string;
+	readonly artifacts?: {
+		readonly tables?: readonly string[];
+		readonly indexes?: readonly string[];
+		readonly columns?: readonly { readonly table: string; readonly column: string; readonly optional?: boolean }[];
+	};
+}
 export const LATEST_SCHEMA_VERSION = native.latestSchemaVersion();
+export const MIGRATIONS: readonly Migration[] = decode(native.migrationCatalog());
+export function runMigrations(connection: Connection, progress?: (event: MigrationProgress) => void): void {
+	connection.migrate({ now: new Date().toISOString() }, progress);
+}
+export function hasPendingMigrations(connection: Connection): boolean {
+	return connection.hasPendingMigrations();
+}
 
 function decode<T>(bytes: Uint8Array): T {
 	const response: { readonly ok: T; readonly error?: { readonly code: string; readonly message: string } } =
@@ -78,11 +96,7 @@ export function migrate(path: string, options: OpenOptions): MigrateResult {
 
 function openRequest(path: string, options: OpenOptions): Uint8Array {
 	const { strict: _strict, safeIntegers: _safeIntegers, ...storage } = options;
-	const normalized = Object.fromEntries(
-		Object.entries(storage).filter(
-			([, value]) => value !== undefined,
-		),
-	);
+	const normalized = Object.fromEntries(Object.entries(storage).filter(([, value]) => value !== undefined));
 	return pack({ path, options: normalized });
 }
 
@@ -210,16 +224,22 @@ export class Connection {
 		this.strict = strict;
 		this.safe = safe;
 	}
-    get epoch(): number {
-        return invoke(() => this.native.epoch);
-    }
-    hasPendingMigrations(): boolean {
-        return invoke(() => this.native.pendingMigrations());
-    }
-    migrate(options: { readonly now: string; readonly targetVersion?: number }, progress?: (event: MigrationProgress) => void): MigrateResult {
-        return decode(invoke(() => this.native.migrateConnection(options.now, options.targetVersion, progress)));
-    }
-    get inTransaction(): boolean {
+	get epoch(): number {
+		return invoke(() => this.native.epoch);
+	}
+	legacySchema<T>(operation: "detect" | "ensure" | "initialize", now: string): T {
+		return decode(invoke(() => this.native.legacySchema(operation, now)));
+	}
+	hasPendingMigrations(): boolean {
+		return invoke(() => this.native.pendingMigrations());
+	}
+	migrate(
+		options: { readonly now: string; readonly targetVersion?: number },
+		progress?: (event: MigrationProgress) => void,
+	): MigrateResult {
+		return decode(invoke(() => this.native.migrateConnection(options.now, options.targetVersion, progress)));
+	}
+	get inTransaction(): boolean {
 		return invoke(() => this.native.inTransaction);
 	}
 	exec(sql: string): void {

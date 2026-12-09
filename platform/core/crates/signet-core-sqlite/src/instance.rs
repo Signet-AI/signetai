@@ -81,6 +81,27 @@ impl Instance {
         })
     }
 
+    pub fn legacy_schema(&mut self, operation: &str, now: &str) -> Result<Vec<u8>> {
+        use signet_core::migrations::legacy;
+        if operation == "detect" {
+            return Ok(crate::dispatch::encode(Ok(legacy::detect_schema(&mut self.conn))));
+        }
+        if self.epoch != 0 {
+            return Err(signet_core::Error::Invalid("Schema migration requires a repair-open connection".into()));
+        }
+        match operation {
+            "ensure" => Ok(crate::dispatch::encode(Ok(legacy::ensure_unified_schema(&mut self.conn, now)))),
+            "initialize" => {
+                let start = Instant::now();
+                let result = legacy::initialize_database_schema(&mut self.conn, None, &mut |_| (), &|| signet_core::migrations::runner::Instant {
+                    timestamp: now.to_owned(), monotonic_ms: start.elapsed().as_millis() as i64,
+                });
+                Ok(crate::dispatch::encode(result))
+            }
+            _ => Err(signet_core::Error::Invalid("Unknown legacy schema operation".into())),
+        }
+    }
+
     pub fn pending_migrations(&mut self) -> Result<bool> {
         signet_core::migrations::runner::has_pending(&mut self.conn)
     }

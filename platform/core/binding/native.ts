@@ -30,7 +30,12 @@ export interface NativeHandle {
 	readonly inTransaction: boolean;
 	call(request: Uint8Array): Uint8Array;
 	pendingMigrations(): boolean;
-	migrateConnection(now: string, target?: number, progress?: (event: import("./index.ts").MigrationProgress) => void): Uint8Array;
+	legacySchema(operation: string, now: string): Uint8Array;
+	migrateConnection(
+		now: string,
+		target?: number,
+		progress?: (event: import("./index.js").MigrationProgress) => void,
+	): Uint8Array;
 	prepare(sql: string): NativeStatement;
 	exec(sql: string): void;
 	pragma<T>(sql: string, safe: boolean): T[];
@@ -41,6 +46,7 @@ export interface NativeHandle {
 interface Addon {
 	readonly NativeHandle: new (request: Uint8Array) => NativeHandle;
 	latestSchemaVersion(): number;
+	migrationCatalog(): Uint8Array;
 	migrate(request: Uint8Array): Uint8Array;
 }
 function isAddon(value: unknown): value is Addon {

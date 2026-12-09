@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Database } from "./database";
+import { MemoryStore as Database } from "./memory-store";
 
 describe("Database memory CRUD", () => {
 	let dir: string | null = null;

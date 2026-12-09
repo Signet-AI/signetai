@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { findSqliteVecExtension } from "./database";
+import { findSqliteVecExtension } from "./__tests__/sqlite-vec";
 import { up as writeMigration } from "./migrations/178-write-inheritance";
 import { classificationsForWrite } from "./compartment-shards";
 import {

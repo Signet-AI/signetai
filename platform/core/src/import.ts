@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Database } from "./database";
+import type { MemoryStore } from "./memory-store";
 export interface ChunkResult {
 	text: string;
 	tokenCount: number;
@@ -210,7 +210,7 @@ function extractDateFromFilename(filename: string): string | null {
 }
 export function importMemoryLogs(
 	basePath: string,
-	db: Database,
+	db: MemoryStore,
 	identity: { readonly agentId: string; readonly authorUserId: string | null },
 ): ImportResult {
 	const result: ImportResult = {

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
 import { ensureCompartmentShards, rebuildBaseCompartmentFts } from "./compartment-shards";
-import { findSqliteVecExtension } from "./database";
+import { findSqliteVecExtension } from "./__tests__/sqlite-vec";
 import { keywordSearch, vectorSearchWithMetadata } from "./search";
 
 function fixture() {

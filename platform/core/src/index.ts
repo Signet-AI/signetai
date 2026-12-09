@@ -41,7 +41,7 @@ export {
 	spawnSyncHidden,
 } from "./child-process";
 export type { ChildProcess, ChildProcessWithoutNullStreams, SpawnSyncReturns } from "./child-process";
-export { Database, configureSqliteJournalConnection, findSqliteVecExtension, loadSqliteVec } from "./database";
+export { MemoryStore } from "./memory-store";
 export {
 	__setSecretStoreLockHookForTests,
 	__setSecretStoreWriteHookForTests,

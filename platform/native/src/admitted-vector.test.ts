@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import * as native from "../index.js";
-import { findSqliteVecExtension } from "../../core/src/database";
+import { findSqliteVecExtension } from "../../core/src/__tests__/sqlite-vec";
 
 test.each([false, true])(
 	"one admitted native scan applies eligibility before bounded exact top-k; dedupe=%s",
