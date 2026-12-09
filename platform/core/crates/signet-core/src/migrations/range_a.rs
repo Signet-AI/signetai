@@ -1094,4 +1094,229 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         }),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 76,
+        name: "temporal-edges",
+        up: super::v076_temporal_edges::up,
+        artifacts: Some(Artifacts {
+            tables: &["temporal_edges"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 77,
+        name: "entity-aliases",
+        up: super::v077_entity_aliases::up,
+        artifacts: Some(Artifacts {
+            tables: &["entity_aliases"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 78,
+        name: "api-keys",
+        up: super::v078_api_keys::up,
+        artifacts: Some(Artifacts {
+            tables: &["api_keys"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 79,
+        name: "transcript-capture-jobs",
+        up: super::v079_transcript_capture_jobs::up,
+        artifacts: Some(Artifacts {
+            tables: &["transcript_capture_jobs"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 80,
+        name: "document-scope-columns",
+        up: super::v080_document_scope_columns::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "documents",
+                    column: "agent_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "documents",
+                    column: "project",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 81,
+        name: "aggregate-evidence-sources",
+        up: super::v081_aggregate_evidence_sources::up,
+        artifacts: Some(Artifacts {
+            tables: &["aggregate_evidence_sources"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 82,
+        name: "skill-invocations-harness",
+        up: super::v082_skill_invocations_harness::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "skill_invocations",
+                    column: "harness",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "skill_invocations",
+                    column: "tool_use_id",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 83,
+        name: "memory-lifecycle-repair",
+        up: super::v083_memory_lifecycle_repair::up,
+        artifacts: Some(Artifacts {
+            tables: &[
+                "transcript_capture_jobs",
+                "aggregate_evidence_sources",
+                "entity_dependencies",
+            ],
+            indexes: &[],
+            columns: &[
+                ColumnArtifact {
+                    table: "documents",
+                    column: "agent_id",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "documents",
+                    column: "project",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memories",
+                    column: "superseded_by",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memories",
+                    column: "superseded_at",
+                    optional: false,
+                },
+                ColumnArtifact {
+                    table: "memories",
+                    column: "superseded_reason",
+                    optional: false,
+                },
+            ],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 84,
+        name: "legacy-markdown-import-state",
+        up: super::v084_legacy_markdown_import_state::up,
+        artifacts: Some(Artifacts {
+            tables: &["legacy_markdown_imports", "legacy_markdown_chunks"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 85,
+        name: "backfill-relations-to-dependencies",
+        up: super::v085_backfill_relations_to_dependencies::up,
+        artifacts: Some(Artifacts {
+            tables: &["entity_dependencies"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 86,
+        name: "summary-jobs-content-hash",
+        up: super::v086_summary_jobs_content_hash::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "summary_jobs",
+                column: "content_hash",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 87,
+        name: "summary-jobs-boundary-reason",
+        up: super::v087_summary_jobs_boundary_reason::up,
+        artifacts: Some(Artifacts {
+            tables: &[],
+            indexes: &[],
+            columns: &[ColumnArtifact {
+                table: "summary_jobs",
+                column: "boundary_reason",
+                optional: false,
+            }],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 88,
+        name: "transcript-recovery-files",
+        up: super::v088_transcript_recovery_files::up,
+        artifacts: Some(Artifacts {
+            tables: &["transcript_recovery_files"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 89,
+        name: "job-cancellations",
+        up: super::v089_job_cancellations::up,
+        artifacts: Some(Artifacts {
+            tables: &["job_cancellations"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 90,
+        name: "job-archive",
+        up: super::v090_job_archive::up,
+        artifacts: Some(Artifacts {
+            tables: &["job_archive"],
+            indexes: &[],
+            columns: &[],
+        }),
+        foreign_keys_off: false,
+    },
 ];
