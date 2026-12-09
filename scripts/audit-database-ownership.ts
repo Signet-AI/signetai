@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import ts from "typescript";
+import { checkLedger, closure, command, finish, frozenCoreBase, metadata, readLedger, type Metadata } from "./core-guardrails.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
 const SOURCE_EXTENSIONS = [".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx"] as const;
@@ -27,17 +28,7 @@ const EXCLUDED_PARTS = new Set([
 	"tests",
 ]);
 const FORBIDDEN_MODULES = new Set(["better-sqlite3", "bun:sqlite", "node:sqlite"]);
-const DATABASE_OWNERS = new Set([
-	"memorybench/src/server/db/index.ts",
-	"platform/core/src/database.ts",
-	"platform/core/src/signet.ts",
-	"platform/daemon/src/db/integrity/database-integrity-worker.ts",
-	"platform/daemon/src/db/integrity/integrity.ts",
-	"platform/daemon/src/db/owner/accessor.ts",
-	"platform/daemon/src/db/owner/db-owner-worker.ts",
-	"platform/daemon/src/db/owner/db.ts",
-	"surfaces/cli/src/sqlite.ts",
-]);
+const DATABASE_OWNERS = new Set(Object.keys(readLedger("database-openers-ledger.json")));
 
 export interface DatabaseSource {
 	readonly content: string;
@@ -153,6 +144,11 @@ function gitTrackedSources(): readonly DatabaseSource[] {
 }
 
 function main(): void {
+	const data = metadata();
+	const frozenSource = command(["git", "show", `${frozenCoreBase}:scripts/audit-database-ownership.ts`]);
+	const frozenOwners = new Set([...frozenSource.matchAll(/"([^"\n]+\.(?:ts|js))"/g)].map((match) => match[1] ?? ""));
+	const rustViolations = [...auditRustDatabaseOwnership(data), ...checkLedger(readLedger("database-openers-ledger.json"), frozenOwners)];
+	finish(rustViolations);
 	const violations = auditDatabaseOwnership(gitTrackedSources());
 	if (violations.length === 0) {
 		console.log("Database ownership audit passed");
@@ -167,3 +163,10 @@ function main(): void {
 }
 
 if (import.meta.main) main();
+export function auditRustDatabaseOwnership(data: Metadata): readonly string[] {
+	const sqliteCrates = new Set(["rusqlite", "libsqlite3-sys", "sqlite-vec"]);
+	const allowed = new Set(["signet-core-sqlite", "signet-core-ffi", "signet-core-napi"]);
+	return data.packages.filter((pkg) => data.workspace_members.includes(pkg.id) && !allowed.has(pkg.name))
+		.filter((pkg) => data.packages.some((dependency) => sqliteCrates.has(dependency.name) && closure(data, pkg.id).has(dependency.id)))
+		.map((pkg) => `${pkg.name} depends on SQLite outside signet-core-sqlite`);
+}

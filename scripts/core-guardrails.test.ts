@@ -1,0 +1,31 @@
+import { expect, test } from "bun:test";
+import { auditRustDatabaseOwnership } from "./audit-database-ownership.ts";
+import { checkLedger, metadataSchema } from "./core-guardrails.ts";
+
+function cargoFixture(owner: string, dependency: string, features: readonly string[] = []) {
+	return metadataSchema.parse({
+		packages: [
+			{ id: owner, name: owner, manifest_path: `${owner}/Cargo.toml` },
+			{ id: dependency, name: dependency, manifest_path: `${dependency}/Cargo.toml` },
+		],
+		workspace_members: [owner],
+		resolve: { nodes: [
+			{ id: owner, dependencies: [dependency], features: [] },
+			{ id: dependency, dependencies: [], features },
+		] },
+	});
+}
+
+test("SQLite dependency ownership rejects a foreign workspace crate", () => {
+	expect(auditRustDatabaseOwnership(cargoFixture("signet-core-sqlite", "rusqlite"))).toEqual([]);
+	expect(auditRustDatabaseOwnership(cargoFixture("signet-core", "rusqlite"))).toEqual([
+		"signet-core depends on SQLite outside signet-core-sqlite",
+	]);
+});
+
+test("exception ledgers allow removal but reject new exemptions", () => {
+	const frozen = new Set(["old.ts"]);
+	expect(checkLedger({}, frozen)).toEqual([]);
+	expect(checkLedger({ "old.ts": "2.1" }, frozen)).toEqual([]);
+	expect(checkLedger({ "new.ts": "2.1" }, frozen)).toEqual(["Exception ledger grew: new.ts"]);
+});
