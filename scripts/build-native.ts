@@ -1,8 +1,10 @@
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 const nativeDir = join(import.meta.dir, "..", "platform", "native");
+const coreBinding = spawnSync(process.execPath, [join(import.meta.dir, "build-core-binding.ts")], { stdio: "inherit" });
+if (coreBinding.status !== 0) process.exit(coreBinding.status ?? 1);
 
 if (process.env.SIGNET_SKIP_NATIVE_BUILD === "1") {
 	console.log("[signet] skipping native build (SIGNET_SKIP_NATIVE_BUILD=1)");
