@@ -33,9 +33,15 @@ test("write classification lookups stay bounded by their indexed targets", () =>
 	const expected = ["cls_agent", "cls_job", "cls_session", "cls_source"];
 	const populate = (start: number, end: number) => {
 		db.prepare(`WITH RECURSIVE n(x) AS(SELECT ? UNION ALL SELECT x+1 FROM n WHERE x<?)
-			INSERT INTO classification_assignments SELECT CASE WHEN x%2=0 THEN 'agent' ELSE 'session' END,'other-'||x,CASE WHEN x%2=0 THEN 'other-'||x ELSE 'default' END,'irrelevant' FROM n`).run(start, end);
+			INSERT INTO classification_assignments SELECT CASE WHEN x%2=0 THEN 'agent' ELSE 'session' END,'other-'||x,CASE WHEN x%2=0 THEN 'other-'||x ELSE 'default' END,'irrelevant' FROM n`).run(
+			start,
+			end,
+		);
 		db.prepare(`WITH RECURSIVE n(x) AS(SELECT ? UNION ALL SELECT x+1 FROM n WHERE x<?)
-			INSERT INTO org_jobs SELECT 'other-'||x,'classify','running',json_object('id','irrelevant','target',json_object('kind','session','id','other-'||x,'agentId','default')) FROM n`).run(start, end);
+			INSERT INTO org_jobs SELECT 'other-'||x,'classify','running',json_object('id','irrelevant','target',json_object('kind','session','id','other-'||x,'agentId','default')) FROM n`).run(
+			start,
+			end,
+		);
 	};
 	const cost = () => {
 		for (let i = 0; i < 30; i++) classificationsForWrite(db, input);
@@ -79,12 +85,12 @@ test("warm vector writes touch only the previous shard without catalog work", ()
 	const move = db.prepare("UPDATE embeddings SET compartment_id=? WHERE id='hot'");
 	const cost = () => {
 		for (let i = 0; i < 20; i++) {
-			move.run(i % 2 + 1);
+			move.run((i % 2) + 1);
 			syncEmbeddingCompartment(db, "embeddings", "hot");
 		}
 		const before = process.cpuUsage();
 		for (let i = 0; i < 300; i++) {
-			move.run(i % 2 + 1);
+			move.run((i % 2) + 1);
 			syncEmbeddingCompartment(db, "embeddings", "hot");
 		}
 		const elapsed = process.cpuUsage(before);
@@ -92,7 +98,9 @@ test("warm vector writes touch only the previous shard without catalog work", ()
 	};
 	const before = cost();
 	for (let c = 13; c <= 1200; c++)
-		db.exec(`CREATE TABLE vec_embeddings__c${c}(id TEXT PRIMARY KEY,embedding BLOB);INSERT INTO vec_embeddings__c${c} VALUES('hot',zeroblob(12))`);
+		db.exec(
+			`CREATE TABLE vec_embeddings__c${c}(id TEXT PRIMARY KEY,embedding BLOB);INSERT INTO vec_embeddings__c${c} VALUES('hot',zeroblob(12))`,
+		);
 	const schemaVersion = db.prepare("PRAGMA schema_version").get();
 	expect(cost() / before).toBeLessThan(6);
 	expect(db.prepare("PRAGMA schema_version").get()).toEqual(schemaVersion);

@@ -4,7 +4,17 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classificationFixture as legacyClassificationFixture } from "./test-support/classification-fixture.test";
-import { bindVectorAdmissionWriters, compartmentFor, syncEmbeddingCompartment, repairVectorAdmissionStepInTx, resetVectorAdmissionProjection, vectorSearchWithMetadata, FTS_BASES, repairFtsAdmissionStepInTx, withFtsAdmissionWrites } from "@signet/core";
+import {
+	bindVectorAdmissionWriters,
+	compartmentFor,
+	syncEmbeddingCompartment,
+	repairVectorAdmissionStepInTx,
+	resetVectorAdmissionProjection,
+	vectorSearchWithMetadata,
+	FTS_BASES,
+	repairFtsAdmissionStepInTx,
+	withFtsAdmissionWrites,
+} from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { executeClassificationJob, resumeClassificationJobs } from "./classifications";
 import { currentClassificationFixture as classificationFixture } from "./test-support/classification-fixture.test";
@@ -178,7 +188,9 @@ test("audit failure rolls back assignments, derived rows and FTS and leaves a fa
 	db.exec(
 		"CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events WHEN new.action='classification.apply' BEGIN SELECT RAISE(ABORT,'crash'); END",
 	);
-	await expect(executeClassificationJob(jobId, async (request) => executeClassification(db, request))).rejects.toThrow("crash");
+	await expect(executeClassificationJob(jobId, async (request) => executeClassification(db, request))).rejects.toThrow(
+		"crash",
+	);
 	expect(db.prepare("SELECT count(*) n FROM classification_assignments").get()).toEqual({ n: 0 });
 	expect(db.prepare("SELECT compartment_id FROM memories WHERE id=?").get("m")).toEqual({ compartment_id: null });
 	expect(db.prepare("SELECT compartment_id FROM entities WHERE id=?").get("e")).toEqual({ compartment_id: null });

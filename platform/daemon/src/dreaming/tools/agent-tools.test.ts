@@ -475,7 +475,12 @@ describe("dreaming-agent-tools", () => {
 			[],
 			{ operation: "test.capability.writer-boundary", deadlineMs: 5000 },
 		);
-		const tools = createDreamingAgentTools({ accessor: base, agentId: "owner", allowedAgentIds: ["owner"], actor: "owner" });
+		const tools = createDreamingAgentTools({
+			accessor: base,
+			agentId: "owner",
+			allowedAgentIds: ["owner"],
+			actor: "owner",
+		});
 		const result = readResult(
 			await findTool(tools, "apply_ontology_ops").execute(
 				"call",

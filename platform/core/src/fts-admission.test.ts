@@ -840,7 +840,8 @@ test("a writer compiles keyword triggers after another connection adds a column"
 		db.prepare("INSERT INTO entities VALUES('owned','alice','alpha owned','alpha owned',NULL)").run();
 		const fixtureMigration = {
 			version: 10_000,
-			up: (target: Pick<SqliteDatabase, "exec">) => target.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER"),
+			up: (target: Pick<SqliteDatabase, "exec">) =>
+				target.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER"),
 		};
 		fixtureMigration.up(migrator);
 		db.prepare("DELETE FROM transcript_owners WHERE session_key='alice'").run();
