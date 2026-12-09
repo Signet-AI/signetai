@@ -18,6 +18,7 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -
         CREATE TABLE core_request_results (
             request_id TEXT PRIMARY KEY NOT NULL,
             op TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
             result BLOB NOT NULL,
             epoch INTEGER NOT NULL CHECK (epoch > 0),
             committed_at TEXT NOT NULL

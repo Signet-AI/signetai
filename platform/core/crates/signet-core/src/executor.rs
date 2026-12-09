@@ -103,6 +103,7 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
     epoch: u64,
     request_id: Option<&str>,
     op: &str,
+    fingerprint: &str,
     now: &str,
     f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
 ) -> Result<R> {
@@ -115,7 +116,7 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
         crate::ordering::check_epoch(conn, epoch)?;
         if let Some(id) = request_id {
             let rows = conn.query(
-                "SELECT op, result FROM core_request_results WHERE request_id = ?",
+                "SELECT op, fingerprint, result FROM core_request_results WHERE request_id = ?",
                 Params::Positional(&[Value::from(id)]),
             )?;
             if !rows.is_empty() {
@@ -123,7 +124,9 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
                     .first("op")
                     .and_then(Value::as_str)
                     .ok_or_else(|| Error::Invalid("invalid replay operation".into()))?;
-                if stored_op != op {
+                if stored_op != op
+                    || rows.first("fingerprint").and_then(Value::as_str) != Some(fingerprint)
+                {
                     return Err(Error::RequestIdConflict {
                         request_id: id.into(),
                         stored_op: stored_op.into(),
@@ -142,8 +145,8 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
                 rmp_serde::to_vec_named(&result).map_err(|e| Error::Invalid(e.to_string()))?;
             let epoch = i64::try_from(epoch).map_err(|e| Error::Invalid(e.to_string()))?;
             conn.execute(
-                "INSERT INTO core_request_results(request_id, op, result, epoch, committed_at) VALUES(?, ?, ?, ?, ?)",
-                Params::Positional(&[Value::from(id), Value::from(op), Value::Blob(encoded), Value::Integer(epoch), Value::from(now)]),
+                "INSERT INTO core_request_results(request_id, op, fingerprint, result, epoch, committed_at) VALUES(?, ?, ?, ?, ?, ?)",
+                Params::Positional(&[Value::from(id), Value::from(op), Value::from(fingerprint), Value::Blob(encoded), Value::Integer(epoch), Value::from(now)]),
             )?;
         }
         Ok(result)
