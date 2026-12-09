@@ -62,7 +62,6 @@ async function fixture(
 	const database = join(root, "memory", "memories.db");
 	await initTestDbAccessor(database, { agentsDir: root });
 	const owner = await startDbOwner(database);
-	await owner.initialize(root);
 	registerDbOwnerMaintenance(createDbOwnerMaintenance({ owner, dbPath: database }));
 	await ownerRun(
 		owner,
