@@ -820,7 +820,7 @@ export {
 	type WritePrincipal,
 } from "./write-principal";
 import { COMPARTMENT_TABLES as HISTORICAL_COMPARTMENT_TABLES } from "./migrations/177-classifications";
-export { backfillEvidenceCitations, configureEvidencePurgeConnection } from "./migrations/177-classifications";
+export { backfillEvidenceCitations, configureEvidencePurgeConnection } from "@signet/core-binding";
 export const COMPARTMENT_TABLES = [
 	...HISTORICAL_COMPARTMENT_TABLES,
 	"import_content_registry",

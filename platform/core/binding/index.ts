@@ -9,6 +9,7 @@ export * from "./compartments.js";
 export * from "./write-principal.js";
 export * from "./read-scope.js";
 export * from "./fts.js";
+export * from "./evidence.js";
 
 export interface OpenOptions {
 	readonly networkFilesystem: boolean;
@@ -59,6 +60,10 @@ export function hasPendingMigrations(connection: Connection): boolean {
 
 export function pure<T>(op: string, payload: unknown): T {
 	return decode(invoke(() => native.pure(pack({ op, payload }))));
+}
+
+export function coreOperationMutates(op: string): boolean {
+	return pure("core.mutates", { op });
 }
 
 export interface CoreConnection {

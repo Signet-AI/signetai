@@ -44,6 +44,7 @@
 	},
 	"homepage": "https://signetai.sh",
 	"dependencies": {
+		"@signet/core-binding": "workspace:*",
 		"@clack/prompts": "1.7.0",
 		"@modelcontextprotocol/sdk": "^1.32.2",
 		"@signet/core": "workspace:*",
