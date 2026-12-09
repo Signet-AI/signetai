@@ -1,6 +1,5 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { Database } from "bun:sqlite";
-import { migrate } from "@signet/core-binding";
+import { migrate, openConnection } from "@signet/core-binding";
 import { afterEach, describe, expect, test, setSystemTime, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
@@ -30,10 +29,10 @@ import {
 import type { DbOwnerRequest } from "./protocol";
 import { getDreamingCapability } from "../../dreaming/operations/capabilities";
 import { shouldRecordDbOwnerCancellation } from "./db-owner-worker";
-import { runMigrations, vectorSearchWithMetadata } from "@signet/core";
+import { vectorSearchWithMetadata } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/src/__tests__/sqlite-vec";
 import { startEmbeddingIndexMigration } from "../../embeddings/index/migration";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./accessor";
+import { closeDbAccessor, getDbAccessor, initDbAccessor, initDbAccessorLite } from "./accessor";
 import { closeDbOwnerDuringShutdown } from "../../runtime/shutdown/shutdown";
 import {
 	closeRegisteredDbOwnerMaintenance,
@@ -57,6 +56,17 @@ function makeDb(): { readonly directory: string; readonly path: string } {
 	);
 	db.close(true);
 	return { directory, path };
+}
+
+function makeLegacyVacuumDb(): { readonly directory: string; readonly path: string } {
+	const fixture = makeDb();
+	const db = openConnection(fixture.path, { networkFilesystem: false, now: new Date().toISOString() });
+	try {
+		db.exec("PRAGMA auto_vacuum=NONE; VACUUM");
+	} finally {
+		db.close();
+	}
+	return fixture;
 }
 
 async function makeMigratedDb(): Promise<{ readonly directory: string; readonly path: string }> {
@@ -124,12 +134,21 @@ describe("DB owner client", () => {
 		setup.prepare("INSERT INTO vec_embeddings(id,embedding) VALUES('paused-vector',?)").run(vector);
 		setup.exec("UPDATE vector_shard_repairs SET phase='pending',active_generation=0 WHERE projection='vec_embeddings'");
 		setup.close();
-		initDbAccessor(fixture.path);
-		const accessor = getDbAccessor();
 		const owned = createDbOwnerClient({ dbPath: fixture.path });
+		await owned.initialize(fixture.directory);
+		initDbAccessorLite(
+			fixture.path,
+			"builtin:sqlite-vec",
+			() => owned.health(),
+			() => owned.retireWrites(),
+		);
+		const accessor = getDbAccessor();
 		try {
-			const db = new Database(fixture.path, { readonly: true });
-			db.loadExtension(extension);
+			const db = openConnection(fixture.path, {
+				readonly: true,
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+			});
 			try {
 				const before = db.query("SELECT * FROM embedding_index_state").all();
 				const handle = await startEmbeddingIndexMigration({
@@ -176,7 +195,6 @@ describe("DB owner client", () => {
 	test("routes imported-source attention through the explicit agent and effective source label", async () => {
 		const fixture = await makeMigratedDb();
 		const setup = new Database(fixture.path);
-		upgradeDreamingPartitions(setup);
 		setup.exec(
 			"INSERT INTO agents(id,name,kind,created_at,updated_at) VALUES('attention-agent','Attention agent','legacy','now','now'); INSERT INTO classifications(id,name) VALUES('cls_import_secret','Import secret'); INSERT INTO compartments(id,key) VALUES(17,'cls_import_secret'); INSERT INTO compartment_members(compartment_id,classification_id) VALUES(17,'cls_import_secret'); INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('source','source-note','attention-agent','cls_import_secret'); INSERT INTO session_transcripts(agent_id,session_key,source_id,content,compartment_id,created_at,completed_at) VALUES('attention-agent','imported-session','source-note','Imported evidence',17,'now','now')",
 		);
@@ -348,8 +366,8 @@ describe("DB owner client", () => {
 			"INSERT INTO memories(id,content,memory_kind,agent_id,created_at,updated_at) VALUES('read-evidence','read lane evidence','episodic','default',datetime('now'),datetime('now'))",
 		);
 		client = createDbOwnerClient({ dbPath: database.path });
-		await client.start();
-		db.exec("BEGIN IMMEDIATE");
+		await client.initialize(database.directory);
+		db.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 		let ticks = 0;
 		const timer = setInterval(() => ticks++, 5);
 		try {
@@ -377,7 +395,6 @@ describe("DB owner client", () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
 		const db = new Database(database.path);
-		upgradeDreamingPartitions(db);
 		db.exec(
 			"INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status) VALUES('prepare-pass','default','default','incremental-content','running')",
 		);
@@ -443,7 +460,6 @@ describe("DB owner client", () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
 		const db = new Database(database.path);
-		upgradeDreamingPartitions(db);
 		db.exec(
 			"INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status) VALUES('capability-pass','default','default','incremental-hygiene','running')",
 		);
@@ -451,9 +467,15 @@ describe("DB owner client", () => {
 			"INSERT INTO memories(id,content,memory_kind,agent_id,created_at,updated_at) VALUES('capability-evidence','capability evidence','episodic','default',datetime('now'),datetime('now'))",
 		);
 		db.close();
-		initDbAccessor(database.path);
 		client = createDbOwnerClient({ dbPath: database.path });
 		const owner = client;
+		await owner.initialize(database.directory);
+		initDbAccessorLite(
+			database.path,
+			"builtin:sqlite-vec",
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
 		const jobs: Array<{ readonly kind: string; readonly lane: string }> = [];
 		registerDbOwnerMaintenance(
 			createDbOwnerMaintenance({
@@ -554,7 +576,6 @@ describe("DB owner client", () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
 		const db = new Database(database.path);
-		upgradeDreamingPartitions(db);
 		db.exec("INSERT INTO classifications(id,name) VALUES('secret-read','Secret')");
 		db.exec("INSERT INTO compartments(id,key) VALUES(92,'secret-read')");
 		db.exec("INSERT INTO compartment_members(compartment_id,classification_id) VALUES(92,'secret-read')");
@@ -638,9 +659,7 @@ describe("DB owner client", () => {
 		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-classified-head-"));
 		mkdirSync(join(directory, "data"));
 		const path = join(directory, "data", "signet.db");
-		const db = new Database(path);
-		runMigrations(db);
-		upgradeDreamingPartitions(db);
+		const db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
 		db.exec("INSERT OR IGNORE INTO agents(id,name) VALUES('ant','Ant')");
 		db.exec("INSERT INTO classifications(id,name) VALUES('private','Private')");
 		db.exec("INSERT INTO compartments(id,key) VALUES(9,'private')");
@@ -706,7 +725,7 @@ describe("DB owner client", () => {
 
 	test("closes the owner during maintenance drain without waiting for the job deadline", async () => {
 		if (process.platform === "win32") return;
-		const database = makeDb();
+		const database = makeLegacyVacuumDb();
 		directory = database.directory;
 		const activeFile = join(database.directory, "vacuum-active");
 		const previousPause = process.env.SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS;
@@ -773,13 +792,15 @@ describe("DB owner client", () => {
 	test("classified vectors stop reporting pending backfill once every row has its shard vector", async () => {
 		const database = makeDb();
 		directory = database.directory;
-		const fixture = new Database(database.path);
+		const fixture = openConnection(database.path, { networkFilesystem: false, now: new Date().toISOString() });
 		fixture.exec(
-			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB, compartment_id INTEGER); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY); CREATE TABLE vec_embeddings__c1 (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_quarantine (rowid TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, reason TEXT, quarantinedAt TEXT)",
+			"DROP TABLE vec_embeddings; CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY); CREATE TABLE vec_embeddings__c1 (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_quarantine (rowid TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, reason TEXT, quarantinedAt TEXT); INSERT INTO classifications(id,name) VALUES('cls_vector_scope','Vector scope'); INSERT INTO compartments(id,key) VALUES(1,'cls_vector_scope'); INSERT INTO compartment_members(compartment_id,classification_id) VALUES(1,'cls_vector_scope'); UPDATE memories SET compartment_id=1 WHERE id='m1'",
 		);
 		const vector = Buffer.from(new Float32Array([1, 2]).buffer);
 		fixture
-			.prepare("INSERT INTO embeddings (id, dimensions, vector, compartment_id) VALUES ('labeled', 2, ?, 1)")
+			.prepare(
+				"INSERT INTO embeddings (id, dimensions, vector, compartment_id, content_hash, source_type, source_id, created_at, chunk_text) VALUES ('labeled', 2, ?, 1, 'labeled-hash', 'memory', 'm1', '2020', '')",
+			)
 			.run(vector);
 		fixture.prepare("INSERT INTO vec_embeddings__c1 (id, embedding) VALUES ('labeled', ?)").run(vector);
 		fixture.close(true);
@@ -790,7 +811,7 @@ describe("DB owner client", () => {
 			{
 				kind: "query",
 				statement: {
-					sql: "INSERT INTO embeddings (id, dimensions, vector, compartment_id) VALUES ('unprojected', 2, x'0000803f00000040', 1)",
+					sql: "INSERT INTO embeddings (id, dimensions, vector, compartment_id, content_hash, source_type, source_id, created_at, chunk_text) VALUES ('unprojected', 2, x'0000803f00000040', 1, 'unprojected-hash', 'memory', 'm1', '2020', '')",
 					result: "run",
 				},
 			},
@@ -828,12 +849,14 @@ describe("DB owner client", () => {
 	test("keeps owner IPC clean while running vector backfill slices", async () => {
 		const database = makeDb();
 		directory = database.directory;
-		const fixture = new Database(database.path);
+		const fixture = openConnection(database.path, { networkFilesystem: false, now: new Date().toISOString() });
 		fixture.exec(
-			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY); CREATE TRIGGER vec_embeddings_rowids_after_insert AFTER INSERT ON vec_embeddings BEGIN INSERT OR REPLACE INTO vec_embeddings_rowids (id) VALUES (NEW.id); END",
+			"DROP TABLE vec_embeddings; CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY); CREATE TRIGGER vec_embeddings_rowids_after_insert AFTER INSERT ON vec_embeddings BEGIN INSERT OR REPLACE INTO vec_embeddings_rowids (id) VALUES (NEW.id); END",
 		);
 		const vector = Buffer.from(new Float32Array([1, 2]).buffer);
-		const insert = fixture.prepare("INSERT INTO embeddings (id, dimensions, vector) VALUES (?, 2, ?)");
+		const insert = fixture.prepare(
+			"INSERT INTO embeddings (id, dimensions, vector, content_hash, source_type, source_id, created_at, chunk_text) VALUES (?, 2, ?, hex(randomblob(16)), 'memory', 'm1', '2020', '')",
+		);
 		fixture.exec("BEGIN");
 		for (let index = 0; index < 1_201; index += 1) {
 			insert.run(`embedding-${String(index).padStart(4, "0")}`, index === 600 ? Buffer.from([1]) : vector);
@@ -2654,7 +2677,7 @@ process.stdin.on("data", (chunk) => {
 	});
 
 	test("reports completion when cancellation lands during vacuum conversion", async () => {
-		const database = makeDb();
+		const database = makeLegacyVacuumDb();
 		directory = database.directory;
 		const activeFile = join(database.directory, "vacuum-conversion-active");
 		const previousPause = process.env.SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS;
@@ -2817,7 +2840,7 @@ process.stdin.on("data", (chunk) => {
 		expect(await client.initialize(database.directory)).toEqual({
 			initialized: true,
 			pendingVecBackfill: false,
-			extensionPath: findSqliteVecExtension(),
+			extensionPath: "builtin:sqlite-vec",
 		});
 	});
 
@@ -2847,7 +2870,7 @@ process.stdin.on("data", (chunk) => {
 		expect(await client.initialize(database.directory)).toEqual({
 			initialized: true,
 			pendingVecBackfill: true,
-			extensionPath: findSqliteVecExtension(),
+			extensionPath: "builtin:sqlite-vec",
 		});
 	});
 

@@ -41,7 +41,6 @@ const memoryInsertSites: Readonly<Record<string, { readonly count: number; reado
 		count: 1,
 		reason: "offline importBundle, refused while a daemon runs; restores bundle rows as exported",
 	},
-	"platform/core/src/migration.ts": { count: 2, reason: "legacy schema migrations; write no project" },
 	"platform/core/src/migrations/102-attribute-semantic-memories.ts": {
 		count: 1,
 		reason: "numbered migration projecting attribute rows with a NULL project",
