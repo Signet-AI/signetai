@@ -207,6 +207,16 @@ test("required CI rejects a missing Rust gate and a skipped dependency", async (
 			"core-rust": (sources["core-rust"] ?? "").replace("bun scripts/check-core-header.ts", "echo removed"),
 		}),
 	).toContain("core-rust omits gate bun scripts/check-core-header.ts");
+	for (const gate of [
+		"-p signet-core-ffi",
+		"SIGNET_CORE_FFI_PATH",
+		"platform/core/binding/connection.test.ts",
+		"build --release",
+	]) {
+		expect(auditCoreCi({ ...sources, "core-asan": (sources["core-asan"] ?? "").replace(gate, "removed") })).toContain(
+			`core-asan omits gate ${gate}`,
+		);
+	}
 	const successful = Object.fromEntries(requiredJobs.map((name) => [name, { result: "success" }]));
 	expect(auditRequiredJobs(successful)).toEqual([]);
 	for (const result of ["skipped", "failure", "cancelled"])
