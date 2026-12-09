@@ -29,7 +29,18 @@ fn column<'a>(p: &'a Value, key: &str) -> Result<Option<Option<&'a str>>> {
 }
 fn integer(p: &Value, key: &str) -> Result<i64> {
     field(p, key)
-        .and_then(Value::as_i64)
+        .and_then(|value| {
+            value.as_i64().or_else(|| match value {
+                Value::F64(number)
+                    if number.is_finite()
+                        && number.fract() == 0.0
+                        && number.abs() <= 9_007_199_254_740_991.0 =>
+                {
+                    Some(*number as i64)
+                }
+                _ => None,
+            })
+        })
         .ok_or_else(|| invalid(format!("Missing integer: {key}")))
 }
 fn optional_integer(p: &Value, key: &str) -> Result<Option<i64>> {

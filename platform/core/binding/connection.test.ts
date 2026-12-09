@@ -442,6 +442,34 @@ it("stages migration without releasing ownership or skipping connection policy",
 	}
 });
 
+it("core helpers preserve safe integers across MessagePack numeric encodings", () => {
+	const db = openConnection(":memory:", { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
+	try {
+		for (const id of [2 ** 32, 2 ** 53 - 1]) {
+			const classification = `cls_large_${id}`;
+			db.prepare("INSERT INTO classifications(id,name) VALUES(?,?)").run(classification, classification);
+			db.prepare("INSERT INTO compartments(id,key) VALUES(?,?)").run(id, classification);
+			db.prepare("INSERT INTO compartment_members(compartment_id,classification_id) VALUES(?,?)").run(
+				id,
+				classification,
+			);
+			assert.equal(db.core("compartments.validate_compartment", { c: id }), id);
+			assert.deepEqual(
+				db.core("compartments.classifications_for_write", { input: { agentId: "default", parentCompartment: id } }),
+				[classification],
+			);
+		}
+		for (const id of [1.5, 2 ** 53, Infinity, NaN]) {
+			assert.throws(() => db.core("compartments.validate_compartment", { c: id }));
+			assert.throws(() =>
+				db.core("compartments.classifications_for_write", { input: { agentId: "default", parentCompartment: id } }),
+			);
+		}
+	} finally {
+		db.close();
+	}
+});
+
 it("core helpers share SQL transactions and nested rollback", () => {
 	const db = openConnection(":memory:", { networkFilesystem: false, repair: true, now: new Date().toISOString() });
 	try {

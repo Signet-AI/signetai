@@ -109,11 +109,22 @@ export function coreCall<T>(db: object, op: string, payload: unknown): T {
 	return db.core<T>(op, payload);
 }
 
+function normalizeWireNumbers(value: object): void {
+	if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return;
+	for (const [key, entry] of Object.entries(value)) {
+		if (typeof entry === "bigint" && entry >= -9007199254740991n && entry <= 9007199254740991n) {
+			Reflect.set(value, key, Number(entry));
+		} else if (typeof entry === "object" && entry !== null) {
+			normalizeWireNumbers(entry);
+		}
+	}
+}
 function decode<T>(bytes: Uint8Array): T {
 	const response: {
 		readonly ok: T;
 		readonly error?: { readonly code: string; readonly message: string; readonly errno?: number };
 	} = unpack(bytes);
+	normalizeWireNumbers(response);
 	if (response.error !== undefined) {
 		if (response.error.code === "classified_destination") throw new ClassifiedDestinationError();
 		if (response.error.errno !== undefined)
