@@ -20,7 +20,7 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -
             op TEXT NOT NULL,
             result BLOB NOT NULL,
             epoch INTEGER NOT NULL CHECK (epoch > 0),
-            committed_at TEXT
+            committed_at TEXT NOT NULL
         );",
     )
 }
