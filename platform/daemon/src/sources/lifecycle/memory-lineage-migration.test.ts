@@ -1,7 +1,8 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 
 async function closeTestDatabase(): Promise<void> {
 	await (await import("../../db/owner/runtime")).closeDbOwner();
@@ -23,7 +24,7 @@ test("v2 resolves and reindexes migrated v1 manifest links without duplicating a
 	process.env.SIGNET_PATH = dir;
 	mkdirSync(join(dir, "memory"), { recursive: true });
 	writeFileSync(join(dir, "agent.yaml"), "memory:\n  pipelineV2:\n    enabled: false\n");
-	initDbAccessor(join(dir, "memory", "memories.db"));
+	await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	try {
 		const capturedAt = new Date().toISOString();
 		const seed = {
@@ -102,7 +103,7 @@ test("v2 reindex rejects a legacy path collision without changing either artifac
 	process.env.SIGNET_PATH = dir;
 	mkdirSync(join(dir, "memory"), { recursive: true });
 	writeFileSync(join(dir, "agent.yaml"), "memory:\n  pipelineV2:\n    enabled: false\n");
-	initDbAccessor(join(dir, "memory", "memories.db"));
+	await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	try {
 		const capturedAt = new Date().toISOString();
 		const original = await writeSummaryArtifact({
@@ -161,7 +162,7 @@ test("v2 removes migrated artifact files when legacy database paths are tombston
 	process.env.SIGNET_PATH = dir;
 	mkdirSync(join(dir, "memory"), { recursive: true });
 	writeFileSync(join(dir, "agent.yaml"), "memory:\n  pipelineV2:\n    enabled: false\n");
-	initDbAccessor(join(dir, "memory", "memories.db"));
+	await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	try {
 		const capturedAt = new Date().toISOString();
 		const original = await writeSummaryArtifact({

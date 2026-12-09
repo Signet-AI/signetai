@@ -1,6 +1,8 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { localPrincipal } from "../../auth/principal";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { Database } from "bun:sqlite";
+import { openConnection } from "@signet/core-binding";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -23,7 +25,7 @@ const PREV_SIGNET_AGENT_ID_FOR_HOOKS = process.env.SIGNET_AGENT_ID;
 process.env.SIGNET_AGENT_ID = "default";
 process.env.SIGNET_PATH = TEST_DIR;
 
-const { initDbAccessor, closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor");
+const { closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor");
 const { loadMemoryConfig } = await import("../../config/memory-config");
 const hooks = await import("./hooks");
 const { startTranscriptCaptureWorker, waitForPendingPromptCaptures } = await import("../../transcripts/capture/worker");
@@ -164,7 +166,7 @@ function ensureTelemetryTables(): void {
 		).run();
 	});
 }
-function createMemoryDb(
+async function createMemoryDb(
 	memories: Array<{
 		content: string;
 		type?: string;
@@ -177,7 +179,7 @@ function createMemoryDb(
 		agent_id?: string;
 		visibility?: string;
 	}> = [],
-): void {
+): Promise<void> {
 	const dbPath = join(TEST_DIR, "memory", "memories.db");
 	ensureDir(join(TEST_DIR, "memory"));
 
@@ -533,12 +535,27 @@ function createMemoryDb(
 	}
 
 	db.close();
-	closeDbAccessor();
-	initDbAccessor(dbPath);
+	await closeDbAccessor();
+	await initTestDbAccessor(dbPath);
 }
-function openTestDb(): Database {
-	const dbPath = join(TEST_DIR, "memory", "memories.db");
-	return new Database(dbPath);
+function openTestDb() {
+	const observer = openConnection(join(TEST_DIR, "memory", "memories.db"), {
+		readonly: true,
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+	});
+	return {
+		prepare(sql: string) {
+			const statement = observer.prepare(sql);
+			return {
+				get: (...args: unknown[]) => statement.get(...args),
+				all: (...args: unknown[]) => statement.all(...args),
+				run: (...args: unknown[]) => getSyncDbAccessor().withWriteTx((db) => db.prepare(sql).run(...args)),
+			};
+		},
+		exec: (sql: string) => getSyncDbAccessor().withWriteTx((db) => db.exec(sql)),
+		close: () => observer.close(),
+	};
 }
 function canonicalSessionRecords(harness: string, sessionKey: string): Record<string, unknown>[] {
 	const path = join(TEST_DIR, "memory", harness, "transcripts", "transcript.jsonl");
@@ -551,7 +568,7 @@ function canonicalSessionRecords(harness: string, sessionKey: string): Record<st
 }
 
 function insertCompletedTranscript(
-	db: Database,
+	db: ReturnType<typeof openTestDb>,
 	options: { sessionKey: string; content: string; agentId?: string; harness?: string; project?: string },
 ): void {
 	const agentId = options.agentId ?? "default";
@@ -636,10 +653,10 @@ afterEach(async () => {
 });
 
 describe("db accessor pragmas", () => {
-	test.serial("openDb path sets busy_timeout", () => {
-		createMemoryDb();
-		closeDbAccessor();
-		initDbAccessor(join(TEST_DIR, "memory", "memories.db"));
+	test.serial("openDb path sets busy_timeout", async () => {
+		await createMemoryDb();
+		await closeDbAccessor();
+		await initTestDbAccessor(join(TEST_DIR, "memory", "memories.db"));
 		const timeout = getSyncDbAccessor().withReadDb((db) => {
 			const row = db.prepare("PRAGMA busy_timeout").get() as { timeout?: number } | undefined;
 			return row?.timeout ?? 0;
@@ -696,7 +713,7 @@ describe("selectWithBudget", () => {
 
 describe("isDuplicate", () => {
 	test.serial("detects high overlap as duplicate", async () => {
-		createMemoryDb([
+		await createMemoryDb([
 			{
 				content: "The user prefers dark mode and vim keybindings always",
 			},
@@ -710,7 +727,7 @@ describe("isDuplicate", () => {
 	});
 
 	test.serial("unrelated content is not duplicate", async () => {
-		createMemoryDb([{ content: "Project uses TypeScript and Bun" }]);
+		await createMemoryDb([{ content: "Project uses TypeScript and Bun" }]);
 
 		const db = openTestDb();
 		const result = isDuplicate(db, "The weather is sunny and warm today", "default");
@@ -720,7 +737,7 @@ describe("isDuplicate", () => {
 	});
 
 	test.serial("empty database returns false", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const db = openTestDb();
 		const result = isDuplicate(db, "Some new content here", "default");
@@ -730,7 +747,7 @@ describe("isDuplicate", () => {
 	});
 
 	test.serial("short words are filtered out", async () => {
-		createMemoryDb([{ content: "is an a to or" }]);
+		await createMemoryDb([{ content: "is an a to or" }]);
 
 		const db = openTestDb();
 		const result = isDuplicate(db, "is an a to or", "default");
@@ -773,7 +790,7 @@ describe("inferType", () => {
 
 describe("handleSessionStart", () => {
 	test.serial("does not inject a pinned superseded memory", async () => {
-		createMemoryDb();
+		await createMemoryDb();
 		const db = openTestDb();
 		const oldId = "hook-superseded-tuesday";
 		const currentId = "hook-current-thursday";
@@ -794,7 +811,7 @@ describe("handleSessionStart", () => {
 	});
 
 	test.serial("marks recovered checkpoint content as historical, not current instructions", async () => {
-		createMemoryDb();
+		await createMemoryDb();
 		const project = "/tmp/session-recovery-history";
 		const db = openTestDb();
 		db.prepare(
@@ -829,7 +846,7 @@ describe("handleSessionStart", () => {
 	});
 
 	test.serial("tells tool-equipped harnesses about agent messaging and the board without peers present", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const claude = await handleSessionStart({
 			author: { userId: null, credential: "local" },
 			harness: "claude-code",
@@ -873,7 +890,7 @@ describe("handleSessionStart", () => {
    sessionStart:
      maxInjectTokens: 1
 `);
-		createMemoryDb([{ content: "This record must not bypass the aggregate budget.", importance: 0.9 }]);
+		await createMemoryDb([{ content: "This record must not bypass the aggregate budget.", importance: 0.9 }]);
 
 		const result = await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "test" });
 
@@ -888,7 +905,7 @@ describe("handleSessionStart", () => {
    sessionStart:
      maxInjectTokens: 40
 `);
-		createMemoryDb([
+		await createMemoryDb([
 			{ content: "A continuity record that should be omitted when the aggregate is tight.", importance: 0.9 },
 		]);
 
@@ -903,7 +920,7 @@ describe("handleSessionStart", () => {
 	});
 
 	test.serial("keeps session-start context free of wall-clock metadata", async () => {
-		createMemoryDb();
+		await createMemoryDb();
 		const db = openTestDb();
 		insertCompletedTranscript(db, { sessionKey: "cache-stable-session", content: "previous session" });
 		db.close();
@@ -948,7 +965,7 @@ describe("handleSessionStart", () => {
 	});
 
 	test.serial("keeps tokenizer encodes off the event loop for a populated recall pool (#1114)", async () => {
-		createMemoryDb(
+		await createMemoryDb(
 			Array.from({ length: 60 }, (_, i) => ({
 				content: `Memory ${i}: ${"the quick brown fox jumps over the lazy dog and keeps running. ".repeat(6)}`,
 				importance: 0.5 + (i % 5) / 10,
@@ -962,7 +979,7 @@ describe("handleSessionStart", () => {
 	});
 
 	test.serial("deduplicates resumed Codex session-start after normal session-end", async () => {
-		createMemoryDb([{ content: "Large startup memory", importance: 0.9 }]);
+		await createMemoryDb([{ content: "Large startup memory", importance: 0.9 }]);
 		const sessionKey = "codex-resume-dedup-session";
 
 		const first = await handleSessionStart({
@@ -991,7 +1008,7 @@ describe("handleSessionStart", () => {
 	});
 
 	test.serial("clear session-end allows a future session-start full inject for same key", async () => {
-		createMemoryDb([{ content: "Fresh startup memory", importance: 0.9 }]);
+		await createMemoryDb([{ content: "Fresh startup memory", importance: 0.9 }]);
 		const sessionKey = "codex-clear-redo-session";
 
 		await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "codex", sessionKey });
@@ -1012,7 +1029,7 @@ describe("handleSessionStart", () => {
 	});
 
 	test.serial("deduplicates session-start by agent and harness scope", async () => {
-		createMemoryDb([{ content: "Scoped startup memory", importance: 0.9 }]);
+		await createMemoryDb([{ content: "Scoped startup memory", importance: 0.9 }]);
 		const sessionKey = "shared-session-key";
 
 		await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "codex", sessionKey });
@@ -1070,7 +1087,7 @@ creature: digital assistant
 	});
 
 	test.serial("returns memories from database", async () => {
-		createMemoryDb([
+		await createMemoryDb([
 			{ content: "User prefers dark mode", importance: 0.9 },
 			{ content: "Project uses TypeScript", importance: 0.7 },
 		]);
@@ -1092,7 +1109,7 @@ hooks:
     sessionContinuityEntryMaxTokens: 400
 `);
 		const tailMarker = "TAIL_ONLY_AVAILABLE_FROM_FULL_MEMORY";
-		createMemoryDb([
+		await createMemoryDb([
 			{
 				content: `Important preview prefix. ${"filler ".repeat(300)} ${tailMarker}`,
 				importance: 0.95,
@@ -1134,7 +1151,7 @@ hooks:
 		expect(rows.filter((row) => row.was_injected === 1).map((row) => row.memory_id)).toEqual([memory?.id]);
 	});
 	test.serial("session-start injection does not advance access_count/last_accessed", async () => {
-		createMemoryDb([{ content: "Injected startup memory", importance: 0.9 }]);
+		await createMemoryDb([{ content: "Injected startup memory", importance: 0.9 }]);
 		const injectedId = getSyncDbAccessor().withReadDb(
 			(db) =>
 				(db.prepare("SELECT id FROM memories WHERE content = ?").get("Injected startup memory") as { id: string }).id,
@@ -1170,7 +1187,7 @@ hooks:
 	});
 
 	test.serial("withholds an invalidated generated head from ordinary and profiled startup", async () => {
-		createMemoryDb([{ content: "Planning meeting is Tuesday." }]);
+		await createMemoryDb([{ content: "Planning meeting is Tuesday." }]);
 		const { getDbOwnerForAccessor } = await import("../../db/owner/runtime");
 		const { ownerRun } = await import("../../db/owner/sql");
 		const { commitCuratedMemoryHead } = await import("../../dreaming/head/head");
@@ -1229,7 +1246,7 @@ hooks:
 	});
 
 	test.serial("includes MEMORY.md as working memory", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		writeMemoryMd("# Working Memory\n\nCurrently working on hooks migration.");
 
 		const result = await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "claude-code" });
@@ -1258,7 +1275,7 @@ hooks:
 		writeAgentsMd("alpha beta gamma delta epsilon zeta");
 		writeFileSync(join(TEST_DIR, "USER.md"), "User prefers concise coding context.");
 		writeMemoryMd("# Working Memory\n\nThis should be excluded by the coding profile.");
-		createMemoryDb([
+		await createMemoryDb([
 			{ content: "First profile memory", importance: 0.9 },
 			{ content: "Second profile memory", importance: 0.8 },
 		]);
@@ -1285,7 +1302,7 @@ hooks:
     pi: noIdentity
 `);
 		writeAgentsMd("Do not include this identity file.");
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		writeMemoryMd("# Working Memory\n\nKeep this recent context.");
 
 		const result = await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "pi" });
@@ -1296,7 +1313,7 @@ hooks:
 
 	test.serial("loads AGENTS.md before MEMORY.md in inject context", async () => {
 		writeAgentsMd("# AGENTS\n\nFollow AGENTS instructions first.");
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		writeMemoryMd("# Working Memory\n\nThis is working memory context.");
 
 		const result = await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "claude-code" });
@@ -1331,7 +1348,7 @@ hooks:
   sessionStart:
     includeIdentity: false
 `);
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		writeMemoryMd("# Working Memory\n\nMemory remains available.");
 
 		const result = await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "test" });
@@ -1431,7 +1448,7 @@ identity:
 
 	test.serial("filters out low-score memories", async () => {
 		const veryOld = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString();
-		createMemoryDb([
+		await createMemoryDb([
 			{
 				content: "Ancient low-importance fact",
 				importance: 0.1,
@@ -1445,7 +1462,7 @@ identity:
 
 	test.serial("pinned memories are always included", async () => {
 		const veryOld = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString();
-		createMemoryDb([
+		await createMemoryDb([
 			{
 				content: "Critical pinned memory",
 				importance: 0.1,
@@ -1461,7 +1478,7 @@ identity:
 	});
 
 	test.serial("project-scoped memories sort first", async () => {
-		createMemoryDb([
+		await createMemoryDb([
 			{
 				content: "General memory",
 				importance: 0.9,
@@ -1487,7 +1504,7 @@ identity:
 	test.serial(
 		"inherits parent transcript for Claude Code sub-agent sessions without changing Signet scope",
 		async () => {
-			createMemoryDb([]);
+			await createMemoryDb([]);
 			const db = openTestDb();
 			db.prepare(
 				`INSERT INTO session_transcripts
@@ -1519,7 +1536,7 @@ identity:
 	);
 
 	test.serial("inherits parent transcript from OpenClaw lineage session keys", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const db = openTestDb();
 		db.prepare(
 			`INSERT INTO session_transcripts
@@ -1553,7 +1570,7 @@ memory:
     subagents:
       inheritContext: false
 `);
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const db = openTestDb();
 		db.prepare(
 			`INSERT INTO session_transcripts
@@ -1583,7 +1600,7 @@ memory:
 	});
 
 	test.serial("respects shared visibility at session start", async () => {
-		createMemoryDb([
+		await createMemoryDb([
 			{
 				content: "Shared release checklist",
 				importance: 0.9,
@@ -1610,7 +1627,7 @@ memory:
 	});
 
 	test.serial("isolates agents first registered by session-end", async () => {
-		createMemoryDb([
+		await createMemoryDb([
 			{ content: "Agent A release note", importance: 0.9, agent_id: "agent-a", visibility: "global" },
 			{ content: "Agent B dreaming note", importance: 0.9, agent_id: "agent-b", visibility: "global" },
 		]);
@@ -1674,7 +1691,7 @@ hooks:
 	});
 
 	test.serial("includes recent memories in summary prompt", async () => {
-		createMemoryDb([{ content: "Important decision about auth", importance: 0.9 }]);
+		await createMemoryDb([{ content: "Important decision about auth", importance: 0.9 }]);
 
 		const result = await handlePreCompaction({ author: { userId: null, credential: "local" }, harness: "test" });
 
@@ -1689,7 +1706,7 @@ hooks:
     includeRecentMemories: false
 `);
 
-		createMemoryDb([{ content: "Should not appear", importance: 0.9 }]);
+		await createMemoryDb([{ content: "Should not appear", importance: 0.9 }]);
 
 		const result = await handlePreCompaction({ author: { userId: null, credential: "local" }, harness: "test" });
 
@@ -1699,7 +1716,7 @@ hooks:
 
 describe("direct transcript regressions", () => {
 	test.serial("clear session-start completes the stored prompt transcript directly", async () => {
-		createMemoryDb([{ content: "Reset startup memory", importance: 0.9 }]);
+		await createMemoryDb([{ content: "Reset startup memory", importance: 0.9 }]);
 		const sessionKey = "claude-reset-recovery-session";
 		const transcript =
 			"User: please preserve this reset session transcript.\nAssistant: the prompt-submit snapshot must survive clear recovery.\n".repeat(
@@ -1749,7 +1766,7 @@ describe("direct transcript regressions", () => {
 	test.serial(
 		"clear waits only for the session it completes, not a stalled prompt elsewhere in the project",
 		async () => {
-			createMemoryDb([]);
+			await createMemoryDb([]);
 			const author = { userId: null, credential: "local" } as const;
 			const project = "/home/user/clear-scope";
 			const open = async (sessionKey: string) => {
@@ -1811,7 +1828,7 @@ describe("direct transcript regressions", () => {
 
 	test.serial("predictive context honors shared visibility from completed transcripts", async () => {
 		const project = "/tmp/shared-prediction";
-		createMemoryDb([
+		await createMemoryDb([
 			...Array.from({ length: 51 }, (_, i) => ({
 				content: `Noise memory ${i}`,
 				importance: 0.95,
@@ -1853,7 +1870,7 @@ describe("direct transcript regressions", () => {
 
 	test.serial("predictive context ignores recurring stopwords in completed transcripts", async () => {
 		const project = "/tmp/stopword-prediction";
-		createMemoryDb([{ content: "user path issue check this that with only", importance: 0.1, project }]);
+		await createMemoryDb([{ content: "user path issue check this that with only", importance: 0.1, project }]);
 		const db = openTestDb();
 		insertCompletedTranscript(db, {
 			sessionKey: "stopword-sess-1",
@@ -1880,7 +1897,7 @@ describe("direct transcript regressions", () => {
 	test.serial("predictive context is scoped to the active project", async () => {
 		const projectA = "/tmp/prediction-a";
 		const projectB = "/tmp/prediction-b";
-		createMemoryDb([
+		await createMemoryDb([
 			...Array.from({ length: 51 }, (_, i) => ({ content: `High priority noise ${i}`, importance: 0.95 })),
 			{ content: "Project A shardaware rollout memory", importance: 0.1, project: projectA },
 			{ content: "Project B shardaware rollout memory", importance: 0.1, project: projectB },
@@ -1908,7 +1925,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("does not read or queue the growing source on an ordinary stop", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const transcriptPath = join(TEST_DIR, "ordinary-stop.jsonl");
 		writeFileSync(transcriptPath, "User: this source must not be read by Stop\\n".repeat(10_000));
 
@@ -1931,7 +1948,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("records the final assistant reply when a harness has no transcript source", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const result = await handleSessionEnd({
 			author: { userId: null, credential: "local" },
@@ -1965,7 +1982,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("leaves the assistant reply to the transcript source when one is supplied", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const transcriptPath = join(TEST_DIR, "stop-with-source.jsonl");
 		writeFileSync(transcriptPath, "User: hi\nAssistant: from the source file\n");
 
@@ -1990,7 +2007,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("records a turn-end assistant reply as a live turn", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const result = await handleStop({
 			author: { userId: null, credential: "local" },
@@ -2022,7 +2039,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("preserves a Stop reply missing from a source snapshot until a later snapshot matches it", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const { writeCanonicalTranscriptFromSnapshot } = await import("../../transcripts/capture/capture");
 		const sessionKey = "claude-stop-source-snapshot";
 		const message = "Stop-only reply.\n\nKeep its paragraph spacing.";
@@ -2099,7 +2116,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("records nothing for a turn-end reply without text", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const result = await handleStop({
 			author: { userId: null, credential: "local" },
@@ -2124,7 +2141,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("records a repeated turn-end reply once and the same reply again after a new prompt", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const sessionKey = "claude-repeated-stop-session";
 		const stop = (lastAssistantMessage: string) =>
 			handleStop({
@@ -2178,7 +2195,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("keeps a Stop reply whose serialized text is only a suffix of the previous turn", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const sessionKey = "claude-stop-suffix-reply";
 		for (const lastAssistantMessage of ["Mention\nAssistant: done", "done"]) {
 			expect(
@@ -2208,7 +2225,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("keeps every line when turn-end replies and a prompt overlap on one session", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const sessionKey = "claude-overlapping-stop-session";
 		const replies = ["Overlap reply one.", "Overlap reply two.", "Overlap reply three."];
 
@@ -2245,7 +2262,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("records the first prompt and reply of a new agent as live turns", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		await handleUserPromptSubmit({
 			author: { userId: null, credential: "local" },
@@ -2294,7 +2311,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("writes full canonical transcript content without a summary input copy", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const transcriptPath = join(TEST_DIR, "long-transcript.txt");
 		const tailMarker = "LOSSLESS_RETENTION_TAIL_MARKER";
 		const longTranscript = `User: ${"a".repeat(101_000)} ${tailMarker}\nAssistant: retained the full canonical transcript.\n`;
@@ -2333,7 +2350,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("keeps immutable transcript artifacts distinct when a harness reuses its session ID", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const transcriptAPath = join(TEST_DIR, "resumed-claude-a.txt");
 		const transcriptBPath = join(TEST_DIR, "resumed-claude-b.txt");
 		writeFileSync(
@@ -2392,7 +2409,7 @@ describe("direct transcript regressions", () => {
 	});
 
 	test.serial("creates distinct transcript artifacts when session-end events reuse a session key", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const transcriptAPath = join(TEST_DIR, "transcript-a.txt");
 		const transcriptBPath = join(TEST_DIR, "transcript-b.txt");
 		writeFileSync(
@@ -2455,7 +2472,7 @@ describe("direct transcript regressions", () => {
 
 describe("handleUserPromptSubmit", () => {
 	test.serial("returns before a real slow provider settles and records the bounded outcome", async () => {
-		createMemoryDb();
+		await createMemoryDb();
 		const { upsertSessionTranscriptAsync } = await import("../../transcripts/store/session-transcripts");
 		expect(await upsertSessionTranscriptAsync("slow-provider", "User: prior turn", "test", null, "default")).toBe(true);
 		const providerWindows: Array<{
@@ -2511,7 +2528,7 @@ describe("handleUserPromptSubmit", () => {
 	});
 
 	test.serial("returns empty inject when no known entity or alias is mentioned", async () => {
-		createMemoryDb([{ content: "Use TypeScript as the preferred language for this project", importance: 0.8 }]);
+		await createMemoryDb([{ content: "Use TypeScript as the preferred language for this project", importance: 0.8 }]);
 
 		const result = await handleUserPromptSubmit({
 			author: { userId: null, credential: "local" },
@@ -2526,7 +2543,7 @@ describe("handleUserPromptSubmit", () => {
 	});
 
 	test.serial("strips untrusted metadata block before entity matching and telemetry", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const result = await handleUserPromptSubmit({
 			author: { userId: null, credential: "local" },
@@ -2542,7 +2559,7 @@ describe("handleUserPromptSubmit", () => {
 	});
 
 	test.serial("prefers adapter-provided userMessage over raw prompt envelope", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const result = await handleUserPromptSubmit({
 			author: { userId: null, credential: "local" },
@@ -2561,7 +2578,7 @@ describe("handleUserPromptSubmit", () => {
 	});
 
 	test.serial("upserts session transcript during prompt flow even when no context is injected", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const transcriptPath = join(TEST_DIR, "prompt-transcript.txt");
 		writeFileSync(transcriptPath, "User: review the release checklist\nAssistant: here's the checklist");
 
@@ -2631,7 +2648,7 @@ describe("handleSessionEnd", () => {
 			const transcriptPath = join(TEST_DIR, "transcript.txt");
 			writeFileSync(transcriptPath, "x".repeat(1000));
 
-			createMemoryDb([]);
+			await createMemoryDb([]);
 			const result = await handleSessionEnd({
 				author: { userId: null, credential: "local" },
 				harness: "test",
@@ -2643,7 +2660,7 @@ describe("handleSessionEnd", () => {
 	);
 
 	test.serial("writes the canonical JSONL transcript without Markdown copies on session end", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const transcriptPath = join(TEST_DIR, "transcript.txt");
 		writeFileSync(
 			transcriptPath,
@@ -2692,7 +2709,7 @@ describe("handleSessionEnd", () => {
 	});
 
 	test.serial("makes session-end completion and content hashing idempotent without a summary job", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const firstTranscript =
 			"User: inspect the release boundary and preserve the original transcript.\nAssistant: the direct Dreaming path is ready.\n".repeat(
 				8,
@@ -2765,7 +2782,7 @@ describe("handleSessionEnd", () => {
 	});
 
 	test.serial("preserves an imported session's capture time across canonical episodic records", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const capturedAt = "2023-05-20T10:20:00.000Z";
 		const transcript =
 			"User: retain the original session date for temporal reasoning.\nAssistant: the transcript remains immutable evidence.\n".repeat(
@@ -2810,7 +2827,7 @@ describe("handleSessionEnd", () => {
 	});
 
 	test.serial("defers canonical JSONL rewrite until after session-end response", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const transcriptPath = join(TEST_DIR, "deferred-canonical-transcript.txt");
 		writeFileSync(
 			transcriptPath,
@@ -2844,7 +2861,7 @@ memory:
     enabled: false
     shadowMode: false
 `);
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const transcriptPath = join(TEST_DIR, "pipeline-disabled-transcript.txt");
 		writeFileSync(
 			transcriptPath,
@@ -2934,7 +2951,7 @@ memory:
 	});
 
 	test.serial("falls back to the stored live transcript when session-end input is missing", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const db = openTestDb();
 		try {
 			const now = new Date().toISOString();
@@ -2976,7 +2993,7 @@ memory:
 	});
 
 	test.serial("appends prompt-submit turns to canonical JSONL before session end", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		await handleUserPromptSubmit({
 			author: { userId: null, credential: "local" },
@@ -3007,7 +3024,7 @@ memory:
 	});
 
 	test.serial("appends shorter live prompt-submit fallback instead of preserving stale stored content", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const sessionKey = "sess-live-shorter-latest";
 
 		await handleUserPromptSubmit({
@@ -3043,7 +3060,7 @@ memory:
 	});
 
 	test.serial("writes source audit references while keeping the canonical transcript conversation-only", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const transcriptPath = join(TEST_DIR, "codex-transcript.jsonl");
 		writeFileSync(
 			transcriptPath,
@@ -3162,7 +3179,7 @@ memory:
 	});
 
 	test.serial("non-boundary session-end calls emit session.turn (#1212/#1231)", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		ensureTelemetryTables();
 		const collector = createTelemetryCollector(getDbAccessor(), TEST_TELEMETRY_CONFIG, "0.0.0-test");
 		setActiveTelemetry(collector);
@@ -3198,7 +3215,7 @@ memory:
 	});
 
 	test.serial("explicit lifecycle reasons emit one session.end per boundary (#1231)", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		ensureTelemetryTables();
 		const collector = createTelemetryCollector(getDbAccessor(), TEST_TELEMETRY_CONFIG, "0.0.0-test");
 		setActiveTelemetry(collector);
@@ -3240,7 +3257,7 @@ memory:
 	});
 
 	test.serial("explicit clear emits session.end once per session lifetime (#1212)", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		ensureTelemetryTables();
 		const collector = createTelemetryCollector(getDbAccessor(), TEST_TELEMETRY_CONFIG, "0.0.0-test");
 		setActiveTelemetry(collector);
@@ -3290,7 +3307,7 @@ memory:
 
 describe("handleSynthesisRequest", () => {
 	test.serial("returns prompt with database-backed temporal sources", async () => {
-		createMemoryDb([{ content: "User likes Bun and prefers dark mode.", importance: 0.9 }]);
+		await createMemoryDb([{ content: "User likes Bun and prefers dark mode.", importance: 0.9 }]);
 		const db = openTestDb();
 		db.prepare(
 			`INSERT INTO session_summaries (
@@ -3329,7 +3346,7 @@ describe("handleSynthesisRequest", () => {
 	});
 
 	test.serial("includes persisted thread heads in rendered projection", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const db = openTestDb();
 		db.prepare(
 			`INSERT INTO memory_thread_heads (
@@ -3361,7 +3378,7 @@ describe("handleSynthesisRequest", () => {
 	});
 
 	test.serial("surfaces persisted thread heads and temporal index entries together", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const db = openTestDb();
 		db.prepare(
 			`INSERT INTO memory_thread_heads (
@@ -3414,7 +3431,7 @@ describe("handleSynthesisRequest", () => {
 	});
 
 	test.serial("renders deterministic projection with required sections", async () => {
-		createMemoryDb([{ content: "Test session summary content", importance: 0.9 }]);
+		await createMemoryDb([{ content: "Test session summary content", importance: 0.9 }]);
 
 		const result = await handleSynthesisRequest({ trigger: "scheduled" });
 
@@ -3431,7 +3448,7 @@ describe("handleSynthesisRequest", () => {
 	});
 
 	test.serial("uses shared-visible memories when synthesizing for shared agents", async () => {
-		createMemoryDb([
+		await createMemoryDb([
 			{
 				content: "Shared synthesis memory",
 				importance: 0.9,
@@ -3449,7 +3466,7 @@ describe("handleSynthesisRequest", () => {
 	test.serial(
 		"renders rolling session ledger rows from artifact frontmatter and honors tombstones on reindex",
 		async () => {
-			createMemoryDb([]);
+			await createMemoryDb([]);
 			const transcriptPath = join(TEST_DIR, "transcript.txt");
 			writeFileSync(
 				transcriptPath,
@@ -3531,7 +3548,7 @@ describe("memory-lineage", () => {
 	test.serial(
 		"ensureCanonicalManifest returns existing manifest for pre-fix rows where session_id equals session_key",
 		async () => {
-			createMemoryDb([]);
+			await createMemoryDb([]);
 			const capturedAt = "2026-04-03T10:00:00.000Z";
 			const sharedKey = "agent:main:main";
 			const manifest = await ensureCanonicalManifest({
@@ -3561,7 +3578,7 @@ describe("memory-lineage", () => {
 	);
 
 	test.serial("ensureCanonicalManifest creates fresh manifest when sessionId differs from sessionKey", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const capturedAt = "2026-04-03T11:00:00.000Z";
 		const sharedKey = "agent:main:main";
 		const legacy = await ensureCanonicalManifest({
@@ -3617,7 +3634,7 @@ describe("memory-lineage", () => {
 	});
 
 	test.serial("preserves terminal historical summary status when writing direct transcript evidence", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const params = {
 			agentId: "default",
 			sessionId: "historical-status-session",
@@ -3644,7 +3661,7 @@ describe("memory-lineage", () => {
 	test.serial(
 		"summary artifacts are idempotent for identical content and reject mutation for different content",
 		async () => {
-			createMemoryDb([]);
+			await createMemoryDb([]);
 
 			const first = await writeSummaryArtifact({
 				agentId: "default",
@@ -3692,7 +3709,7 @@ describe("memory-lineage", () => {
 	);
 
 	test.serial("compaction backfills only the manifest and keeps immutable transcript content unchanged", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const transcript = await writeTranscriptArtifact({
 			agentId: "default",
@@ -3752,7 +3769,7 @@ describe("memory-lineage", () => {
 	});
 
 	test.serial("projection uses artifact frontmatter sentence and rejects low-signal frontmatter", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const now = new Date().toISOString();
 
 		const written = await writeSummaryArtifact({
@@ -3795,7 +3812,7 @@ describe("memory-lineage", () => {
 	});
 
 	test.serial("reindex skips checksum-mismatched artifacts and preserves runtime temporal telemetry", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const written = await writeSummaryArtifact({
 			agentId: "default",
@@ -3844,9 +3861,10 @@ describe("memory-lineage", () => {
 		await reindexMemoryArtifacts("default");
 
 		const dbAfter = openTestDb();
-		const artifact = dbAfter
-			.prepare("SELECT source_path FROM memory_artifacts WHERE agent_id = ? AND source_kind = 'summary'")
-			.get("default");
+		const artifact =
+			dbAfter
+				.prepare("SELECT source_path FROM memory_artifacts WHERE agent_id = ? AND source_kind = 'summary'")
+				.get("default") ?? null;
 		const telemetry = dbAfter.prepare("SELECT id, content FROM session_summaries WHERE id = ?").get("telemetry-node") as
 			| { id: string; content: string }
 			| undefined;
@@ -3857,7 +3875,7 @@ describe("memory-lineage", () => {
 	});
 
 	test.serial("warm reindex yields while skipping unchanged cached artifacts", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const base = Date.parse("2026-03-28T22:34:06.792Z");
 
 		for (let idx = 0; idx < 55; idx++) {
@@ -3896,7 +3914,7 @@ describe("memory-lineage", () => {
 	test.serial(
 		"projection clips older in-window sessions once the ledger exceeds the projection budget",
 		async () => {
-			createMemoryDb([]);
+			await createMemoryDb([]);
 
 			const now = Date.now() - 60_000;
 			const transcript =
@@ -3934,7 +3952,7 @@ describe("memory-lineage", () => {
 	);
 
 	test.serial("multi-agent projection and reindex stay scoped without cross-agent bleed", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		upsertAgent("agent-b", "isolated");
 		const defaultStamp = new Date(Date.now() - 1_000).toISOString();
 		const agentStamp = new Date().toISOString();
@@ -3979,7 +3997,7 @@ describe("memory-lineage", () => {
 	});
 
 	test.serial("projection emits workspace-root-relative wikilinks", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const now = new Date().toISOString();
 
 		await writeSummaryArtifact({
@@ -4016,15 +4034,15 @@ describe("handleSessionStart multi-agent identity", () => {
 		rmSync(agentsDir, { recursive: true, force: true });
 		mkdirSync(join(agentsDir, "agents", "dot"), { recursive: true });
 		process.env.SIGNET_PATH = agentsDir;
-		initDbAccessor(join(agentsDir, "memory", "memories.db"), { agentsDir });
+		await initTestDbAccessor(join(agentsDir, "memory", "memories.db"), { agentsDir });
 		writeFileSync(join(agentsDir, "AGENTS.md"), "You are Rose.");
 		writeFileSync(join(agentsDir, "IDENTITY.md"), "name: Rose\nrole: Solvr Assistant\n");
 		writeFileSync(join(agentsDir, "agents", "dot", "AGENTS.md"), "You are Dot.");
 		writeFileSync(join(agentsDir, "agents", "dot", "IDENTITY.md"), 'You are Dorothy "Dot" Ashby.\n');
 	});
 
-	afterEach(() => {
-		closeDbAccessor();
+	afterEach(async () => {
+		await closeDbAccessor();
 	});
 
 	describe("stale session-end sweep (#1172)", () => {
@@ -4139,7 +4157,7 @@ describe("handleSessionStart multi-agent identity", () => {
 
 describe("writeMemoryMd", () => {
 	test.serial("records MEMORY.md head metadata in the database", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const result = synthWriteMemoryMd("# Working Memory\n\nTemporal head content.");
 		expect(result).toEqual({
@@ -4149,22 +4167,16 @@ describe("writeMemoryMd", () => {
 		});
 
 		const db = openTestDb();
-		const row = db
-			.prepare("SELECT revision, content_hash, content FROM memory_md_heads WHERE agent_id = ?")
-			.get("default") as
-			| {
-					revision: number;
-					content_hash: string;
-					content: string;
-			  }
-			| undefined;
+		const row =
+			db.prepare("SELECT revision, content_hash, content FROM memory_md_heads WHERE agent_id = ?").get("default") ??
+			null;
 		db.close();
 
 		expect(row).toBeNull();
 	});
 
 	test.serial("refuses writes when another MEMORY.md lease is active", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const db = openTestDb();
 		db.prepare(
 			`INSERT INTO memory_md_heads
@@ -4194,7 +4206,7 @@ describe("writeMemoryMd", () => {
 			await closeDbAccessor();
 			rmSync(agentsDir, { recursive: true, force: true });
 			mkdirSync(agentsDir, { recursive: true });
-			initDbAccessor(join(agentsDir, "memory", "memories.db"), { agentsDir });
+			await initTestDbAccessor(join(agentsDir, "memory", "memories.db"), { agentsDir });
 		});
 
 		afterEach(async () => {
@@ -4272,7 +4284,7 @@ describe("error handling", () => {
 
 describe("schema", () => {
 	test.serial("FTS5 table exists and works", async () => {
-		createMemoryDb([{ content: "FTS test memory about TypeScript" }]);
+		await createMemoryDb([{ content: "FTS test memory about TypeScript" }]);
 
 		const db = openTestDb();
 		const rows = db.prepare("SELECT content FROM memories_fts WHERE memories_fts MATCH ?").all("TypeScript") as Array<{
@@ -4285,7 +4297,7 @@ describe("schema", () => {
 	});
 
 	test.serial("insert trigger populates FTS", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const db = openTestDb();
 
 		db.prepare("INSERT INTO memories (id, content, who, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(
@@ -4313,7 +4325,7 @@ agent:
   description: tests all the things
 `);
 
-		createMemoryDb([{ content: "Remember to test", importance: 0.8 }]);
+		await createMemoryDb([{ content: "Remember to test", importance: 0.8 }]);
 
 		writeMemoryMd("# Context\nSome context here.");
 
@@ -4329,7 +4341,7 @@ agent:
 	});
 
 	test.serial("memories show as bullet points", async () => {
-		createMemoryDb([
+		await createMemoryDb([
 			{ content: "First fact", importance: 0.8 },
 			{ content: "Second fact", importance: 0.8 },
 		]);
@@ -4358,7 +4370,7 @@ const defaultScope = { reach: { kind: "own", agentId: "default" }, compartments:
 
 describe("getAllScoredCandidates", () => {
 	test.serial("returns scored memories without budget truncation", async () => {
-		createMemoryDb([
+		await createMemoryDb([
 			{ content: "Memory A", importance: 0.9 },
 			{ content: "Memory B", importance: 0.8 },
 			{ content: "Memory C", importance: 0.7 },
@@ -4375,7 +4387,7 @@ describe("getAllScoredCandidates", () => {
 
 	test.serial("filters out low-score memories below 0.2 threshold", async () => {
 		const veryOld = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString();
-		createMemoryDb([
+		await createMemoryDb([
 			{
 				content: "Ancient low-importance fact",
 				importance: 0.1,
@@ -4390,7 +4402,7 @@ describe("getAllScoredCandidates", () => {
 	});
 
 	test.serial("sorts project matches first", async () => {
-		createMemoryDb([
+		await createMemoryDb([
 			{
 				content: "General memory",
 				importance: 0.9,
@@ -4418,7 +4430,7 @@ describe("getAllScoredCandidates", () => {
 
 describe("session memory recording integration", () => {
 	test.serial("handleSessionStart records candidates to session_memories table", async () => {
-		createMemoryDb([
+		await createMemoryDb([
 			{ content: "User prefers dark mode", importance: 0.9 },
 			{ content: "Project uses TypeScript", importance: 0.7 },
 		]);
@@ -4451,7 +4463,7 @@ describe("session memory recording integration", () => {
 	});
 
 	test.serial("handleSessionStart does not record when sessionKey is missing", async () => {
-		createMemoryDb([{ content: "Some memory", importance: 0.9 }]);
+		await createMemoryDb([{ content: "Some memory", importance: 0.9 }]);
 
 		await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "test" });
 
@@ -4463,7 +4475,7 @@ describe("session memory recording integration", () => {
 	});
 
 	test.serial("handleUserPromptSubmit does not track FTS hits without entity context", async () => {
-		createMemoryDb([
+		await createMemoryDb([
 			{
 				content: "TypeScript is the preferred language for this project",
 				importance: 0.8,
@@ -4499,7 +4511,7 @@ describe("session memory recording integration", () => {
 
 describe("handleCheckpointExtract", () => {
 	test.serial("returns skipped when no transcript available", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const result = await handleCheckpointExtract({
 			author: { userId: null, credential: "local" },
@@ -4512,7 +4524,7 @@ describe("handleCheckpointExtract", () => {
 	});
 
 	test.serial("returns skipped when delta is below 500 chars", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const result = await handleCheckpointExtract({
 			author: { userId: null, credential: "local" },
@@ -4526,7 +4538,7 @@ describe("handleCheckpointExtract", () => {
 	});
 
 	test.serial("truncated inline transcript does not overwrite stored lossless transcript", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 		const full = "x".repeat(600);
 		await handleCheckpointExtract({
 			author: { userId: null, credential: "local" },
@@ -4551,7 +4563,7 @@ describe("handleCheckpointExtract", () => {
 	});
 
 	test.serial("skips when transcriptPath does not exist", async () => {
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const result = await handleCheckpointExtract({
 			author: { userId: null, credential: "local" },
@@ -4568,7 +4580,7 @@ describe("handleCheckpointExtract", () => {
   pipelineV2:
     enabled: false
 `);
-		createMemoryDb([]);
+		await createMemoryDb([]);
 
 		const result = await handleCheckpointExtract({
 			author: { userId: null, credential: "local" },

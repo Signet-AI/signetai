@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import {
 	resetVectorAdmissionProjection,
 	type ReadScope,
 } from "@signet/core";
-import { type WriteDb, closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { type WriteDb, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { buildSourceChunkVectorHits } from "../../recall/search/memory-search";
@@ -108,7 +109,7 @@ describe("source chunk exact KNN oversampling", () => {
 		writeFileSync(join(dir, "agent.yaml"), "name: SourceKnn\n");
 		previous = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		const embedding = loadMemoryConfig(dir).embedding;
 		await getDbAccessor().withWriteTxAsync((db) => ensureEmbeddingIndexState(db, embedding));
 	});

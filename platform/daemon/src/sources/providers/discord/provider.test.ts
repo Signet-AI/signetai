@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import {
 	chmodSync,
@@ -12,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type SecretKeyringAdapter, addDiscordSource } from "@signet/core";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../../db/owner/accessor";
 import { DISCORD_CHANNEL_TYPES } from "./fetch";
 import { syncDiscordGatewayTail } from "./gateway-tail";
 import { discordSourceProvider, setDiscordGatewaySocketFactoryForTest } from "./provider";
@@ -51,8 +52,8 @@ describe("discord-source-provider", () => {
 		previousSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await closeDbAccessor();
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		setSecretKeyringAdapterForTests(memoryKeyring());
 		await putSecret("DISCORD_BOT_TOKEN", "bot-token");
 	});

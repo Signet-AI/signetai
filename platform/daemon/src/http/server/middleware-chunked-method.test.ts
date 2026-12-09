@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -65,7 +66,7 @@ function mint(role: "admin" | "operator" | "readonly"): string {
 beforeAll(async () => {
 	const accessor = await import("../../db/owner/accessor");
 	closeDbAccessor = accessor.closeDbAccessor;
-	accessor.initDbAccessor(join(agentsDir, "memory", "memories.db"));
+	await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 	writeFileSync(
 		join(agentsDir, "agent.yaml"),
 		"auth:\n  mode: team\n  rateLimits:\n    forget:\n      windowMs: 60000\n      max: 30\n    modify:\n      windowMs: 60000\n      max: 60\n    batchForget:\n      windowMs: 60000\n      max: 5\n    admin:\n      windowMs: 60000\n      max: 10\n    recallLlm:\n      windowMs: 60000\n      max: 60\n",
