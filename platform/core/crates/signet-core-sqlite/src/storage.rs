@@ -112,11 +112,13 @@ impl Sqlite {
         } else {
             let mut source = Path::new(path).to_path_buf();
             for depth in 0..=40 {
-                match std::fs::read_link(&source) {
-                    Ok(target) => {
+                match std::fs::symlink_metadata(&source) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => {
                         if depth == 40 {
                             return Err(Error::WorkspaceLock("symlink depth exceeded".into()));
                         }
+                        let target = std::fs::read_link(&source)
+                            .map_err(|error| Error::WorkspaceLock(error.to_string()))?;
                         source = if target.is_absolute() {
                             target
                         } else {
@@ -126,14 +128,8 @@ impl Sqlite {
                                 .join(target)
                         };
                     }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotFound
-                        ) =>
-                    {
-                        break;
-                    }
+                    Ok(_) => break,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
                     Err(error) => return Err(Error::WorkspaceLock(error.to_string())),
                 }
             }
@@ -155,10 +151,18 @@ impl Sqlite {
                 }
                 Err(error) => return Err(Error::WorkspaceLock(error.to_string())),
             };
-            resolved = canonical
+            let canonical = canonical
                 .to_str()
-                .ok_or_else(|| Error::Invalid("Database path must be UTF-8".into()))?
-                .to_owned();
+                .ok_or_else(|| Error::Invalid("Database path must be UTF-8".into()))?;
+            resolved = if cfg!(windows) {
+                match canonical.strip_prefix(r"\\?\") {
+                    Some(rest) if rest.starts_with(r"UNC\") => format!(r"\\{}", &rest[4..]),
+                    Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
+                    _ => canonical.to_owned(),
+                }
+            } else {
+                canonical.to_owned()
+            };
             &resolved
         };
         #[cfg(unix)]
