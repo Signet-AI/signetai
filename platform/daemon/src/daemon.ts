@@ -234,6 +234,7 @@ import { configureLlmConcurrency } from "./inference/router/provider";
 import { type ReflectionWorkerHandle, startReflectionWorker } from "./workers/reflection";
 import { startReconciler } from "./workers/skills/reconciler";
 import { mountProtectionRoutes } from "./workspace/protection.js";
+import { ensureRuntimeDirectory } from "./workspace/runtime-dir";
 import {
 	getResourceSnapshot,
 	logFdSnapshot,
@@ -2520,7 +2521,7 @@ async function main() {
 		return;
 	}
 
-	mkdirSync(DAEMON_DIR, { recursive: true });
+	await ensureRuntimeDirectory(DAEMON_DIR);
 	mkdirSync(LOG_DIR, { recursive: true });
 	mkdirSync(dirname(MEMORY_DB), { recursive: true });
 
