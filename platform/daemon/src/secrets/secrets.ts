@@ -12,32 +12,8 @@ import {
 	readBitwardenReference,
 } from "./bitwarden.js";
 import { logger } from "../runtime/logging/logger.js";
-import {
-	deleteLocalSecret as deleteLocalSecretCore,
-	execWithSecrets,
-	getLocalSecretProviderHealth,
-	getLocalSecretValue,
-	hasLocalSecret,
-	listLocalSecretNames,
-	localSecretProvider,
-	normalizeSecretExecTimeoutMs,
-	parseLocalSecretName,
-	putLocalSecret,
-	SecretKeyringError,
-	setMachineIdResolverForTests,
-	setSecretEventRecorder,
-	setSecretKeyringAdapterForTests,
-	__setSecretStoreWriteHookForTests,
-	type ExecResult,
-	type SecretContextV1,
-	type SecretDescriptorV1,
-	type SecretExecOptions,
-	type SecretProviderHealthV1,
-	type SecretProviderV1,
-	type ResolvedSecretV1,
-	type SecretKeyringAdapter,
-	type SecretKeyringAccessOptions,
-} from "@signet/core";
+import { deleteLocalSecret as deleteLocalSecretCore, execWithSecrets, getLocalSecretProviderHealth, getLocalSecretValue, hasLocalSecret, listLocalSecretNames, localSecretProvider, normalizeSecretExecTimeoutMs, parseLocalSecretName, putLocalSecret, SecretKeyringError, setMachineIdResolverForTests, setSecretEventRecorder, setSecretKeyringAdapterForTests, __setSecretStoreWriteHookForTests, type ExecResult, type SecretContextV1, type SecretDescriptorV1, type SecretExecOptions, type SecretProviderHealthV1, type SecretProviderV1, type ResolvedSecretV1 } from "@signet/core/secrets";
+import { type SecretKeyringAdapter, type SecretKeyringAccessOptions } from "@signet/core/secrets-keyring";
 import { ONEPASSWORD_SERVICE_ACCOUNT_SECRET, isOnePasswordReference, readOnePasswordReference } from "./onepassword.js";
 import { recordPluginAuditEvent } from "../plugins/audit.js";
 import { SIGNET_SECRETS_PLUGIN_ID } from "../plugins/bundled/secrets.js";

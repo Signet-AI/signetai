@@ -1,7 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { probeDaemonHealth } from "@signet/core";
+import { probeDaemonHealth } from "@signet/core/daemon-health";
 import { createDreamingMcpServer } from "../../dreaming/tools/mcp-tools.js";
 import { createMcpServer } from "./tools.js";
 import { resolveMcpDaemonUrl } from "./stdio-url.js";
@@ -43,7 +43,7 @@ export async function runMcpStdio(): Promise<void> {
 	const dreamingAgentId = process.env.SIGNET_DREAMING_AGENT_ID?.trim();
 	const dreamingPassId = process.env.SIGNET_DREAMING_PASS_ID?.trim();
 	const server = dreamingAgentId
-		? createDreamingMcpServer({
+		? await createDreamingMcpServer({
 				daemonUrl,
 				agentId: dreamingAgentId,
 				passId: dreamingPassId,

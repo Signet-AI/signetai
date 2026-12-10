@@ -2,15 +2,10 @@ import { registerOrganizationUpgradeTools } from "./organization-upgrade-tools";
 import { operatorSettingsInputSchema } from "../../runtime/operator/settings-contract";
 import { operatorInputSchema } from "../../runtime/operator/job-contract";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import {
-	SIGNET_GRAPHIQ_PLUGIN_ID,
-	applyRecallScoreThreshold,
-	buildRecallRequestBody,
-	buildRememberRequestBody,
-	formatRecallText,
-	redactCredentialsDeep,
-	resolveSignetDaemonUrl,
-} from "@signet/core";
+import { SIGNET_GRAPHIQ_PLUGIN_ID } from "@signet/core/plugins";
+import { applyRecallScoreThreshold, buildRecallRequestBody, buildRememberRequestBody, formatRecallText } from "@signet/core/recall";
+import { redactCredentialsDeep } from "@signet/core/credential-detection";
+import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import { z } from "zod";
 import { PRESENCE_CONTEXT_LIMITS } from "../../agents/cross-agent/context.js";
 import { getActiveGraphiqDbPath, runGraphiqCli } from "../../harness/identity/graphiq.js";

@@ -3,7 +3,7 @@ import { currentLogSubject, type LogSubject } from "./subject";
 import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { resolveWorkspaceLayout } from "@signet/core";
+import { resolveWorkspaceLayout } from "@signet/core/workspace-layout";
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export type LogCategory =

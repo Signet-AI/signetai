@@ -1,5 +1,4 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { getDreamingCapabilityManifest } from "../operations/capabilities.js";
 import { z } from "zod";
 import { daemonFetch, errorResult, textResult } from "../../http/mcp/tools.js";
 
@@ -9,9 +8,22 @@ export interface DreamingMcpServerOptions {
 	readonly passId?: string;
 	readonly version: string;
 }
-export function createDreamingMcpServer(options: DreamingMcpServerOptions): McpServer {
+const manifestSchema = z.object({
+	items: z.array(z.object({
+		id: z.string().min(1),
+		title: z.string(),
+		description: z.string(),
+		readOnly: z.boolean(),
+		inputSchema: z.record(z.string(), z.unknown()),
+	})),
+});
+
+export async function createDreamingMcpServer(options: DreamingMcpServerOptions): Promise<McpServer> {
+	const response = await daemonFetch<unknown>(options.daemonUrl, "/api/dream/tools");
+	if (!response.ok) throw new Error(`Dreaming capability manifest failed: ${response.error}`);
+	const manifest = manifestSchema.parse(response.data);
 	const server = new McpServer({ name: "signet-dreaming", version: options.version });
-	for (const capability of getDreamingCapabilityManifest()) {
+	for (const capability of manifest.items) {
 		server.registerTool(
 			capability.id,
 			{

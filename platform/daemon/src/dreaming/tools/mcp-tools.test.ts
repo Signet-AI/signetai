@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { DREAMING_CAPABILITY_IDS } from "../operations/capabilities";
+import { DREAMING_CAPABILITY_IDS, getDreamingCapabilityManifest } from "../operations/capabilities";
 import { createDreamingMcpServer } from "./mcp-tools";
 
 interface RegisteredTool {
@@ -23,7 +23,9 @@ function tool(server: McpServer, name: string): RegisteredTool {
 
 function mockFetch(capture: { url?: string; method?: string; body?: string }): void {
 	globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
-		capture.url = typeof input === "string" ? input : input.toString();
+		const url = typeof input === "string" ? input : input.toString();
+		if (url.endsWith("/api/dream/tools")) return Response.json({ items: getDreamingCapabilityManifest() });
+		capture.url = url;
 		capture.method = init?.method ?? "GET";
 		capture.body = init?.body as string;
 		return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -32,13 +34,14 @@ function mockFetch(capture: { url?: string; method?: string; body?: string }): v
 
 describe("Dreaming MCP tools", () => {
 	const originalFetch = globalThis.fetch;
+	beforeEach(() => mockFetch({}));
 
 	afterEach(() => {
 		globalThis.fetch = originalFetch;
 	});
 
-	it("exposes only the scoped conceptual Dreaming surface", () => {
-		const server = createDreamingMcpServer({
+	it("exposes only the scoped conceptual Dreaming surface", async () => {
+		const server = await createDreamingMcpServer({
 			daemonUrl: "http://localhost:3850",
 			agentId: "agent-a",
 			passId: "pass-a",
@@ -48,7 +51,7 @@ describe("Dreaming MCP tools", () => {
 	});
 
 	it("pins all reads and writes to the configured agent rather than accepting an agent id from the model", async () => {
-		const server = createDreamingMcpServer({
+		const server = await createDreamingMcpServer({
 			daemonUrl: "http://localhost:3850",
 			agentId: "agent-a",
 			passId: "pass-a",
@@ -74,6 +77,7 @@ describe("Dreaming MCP tools", () => {
 	});
 
 	it("preserves a retryable capability response for an ACPX caller", async () => {
+		const server = await createDreamingMcpServer({ daemonUrl: "http://localhost:3850", agentId: "agent-a", version: "test" });
 		globalThis.fetch = mock(
 			async () =>
 				new Response(JSON.stringify({ ok: false, retryable: true, retryFrom: 20, error: "writer failed" }), {
@@ -81,8 +85,6 @@ describe("Dreaming MCP tools", () => {
 					headers: { "Content-Type": "application/json" },
 				}),
 		) as unknown as typeof fetch;
-		const server = createDreamingMcpServer({ daemonUrl: "http://localhost:3850", agentId: "agent-a", version: "test" });
-
 		const result = await tool(server, "apply_ontology_ops").handler({ operations: [] });
 
 		expect(result.isError).toBe(true);
