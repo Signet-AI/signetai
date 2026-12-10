@@ -556,7 +556,7 @@ export async function runTranscriptRecoveryScanWithStore(
 			continue;
 		}
 
-		const sessionId = deriveSessionEndFallbackId(metadata.sessionKey, candidate.path, "");
+		const sessionId = await deriveSessionEndFallbackId(metadata.sessionKey, candidate.path, "");
 		const existingCapture = await store.captureReceipt(candidate.path);
 		const jobId = await store.enqueue(candidate, metadata, sessionId);
 		if (!jobId) {

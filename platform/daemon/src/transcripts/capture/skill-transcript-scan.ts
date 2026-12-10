@@ -1,43 +1,37 @@
-import { stat } from "node:fs/promises";
-import { attemptAsync } from "@signet/core";
 import type { TranscriptSkillScan } from "../content/compute";
 import { computeContent } from "../content/client";
+import { CLIENT_TRANSCRIPT_MAX_BYTES, ClientTranscriptRefusedError } from "./client-file";
 import { logger } from "../../runtime/logging/logger.js";
 import { recordSkillInvocation } from "./skill-invocations";
-
-export const MAX_TRANSCRIPT_SCAN_BYTES = 50 * 1024 * 1024;
 
 export async function recordSkillsFromTranscript(args: {
 	readonly transcriptPath: string;
 	readonly harness: string;
 	readonly agentId: string;
+	readonly agentsDir: string;
 	readonly origin?: string;
 	readonly expectedSessionId?: string;
 }): Promise<void> {
 	if (args.transcriptPath.trim().length === 0) return;
 
-	const expectedBytes = (await attemptAsync(() => stat(args.transcriptPath)))?.size ?? null;
 	let scan: TranscriptSkillScan;
 	try {
 		scan = await computeContent({
 			op: "skills",
 			path: args.transcriptPath,
-			maxBytes: MAX_TRANSCRIPT_SCAN_BYTES,
-			expectedBytes,
+			agentsDir: args.agentsDir,
+			maxBytes: CLIENT_TRANSCRIPT_MAX_BYTES,
+			expectedBytes: null,
 		});
 	} catch (err) {
-		logger.warn("skills", "Transcript skill scan failed (non-fatal)", err instanceof Error ? err : undefined);
-		return;
-	}
-	if (scan.status === "skipped") {
-		if (scan.reason === "not_file")
-			logger.debug("skills", "Transcript scan skipped for non-file path", { path: args.transcriptPath });
-		else
+		if (err instanceof ClientTranscriptRefusedError && err.code === "too_large")
 			logger.warn("skills", "Transcript scan skipped for oversized file", {
 				path: args.transcriptPath,
-				size: scan.size,
-				maxSize: MAX_TRANSCRIPT_SCAN_BYTES,
+				maxSize: CLIENT_TRANSCRIPT_MAX_BYTES,
 			});
+		else if (err instanceof ClientTranscriptRefusedError)
+			logger.debug("skills", "Transcript scan skipped", { path: args.transcriptPath, code: err.code });
+		else logger.warn("skills", "Transcript skill scan failed (non-fatal)", err instanceof Error ? err : undefined);
 		return;
 	}
 	if (scan.status === "unreadable") {

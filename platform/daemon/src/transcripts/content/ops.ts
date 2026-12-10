@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
 import { parseTranscriptSkills, stripInternalMemoryContext } from "@signet/core";
 import { fallbackSentence, hashNormalizedBody, normalizeMarkdownBody } from "../../sources/lifecycle/artifact-body";
 import type {
@@ -10,6 +9,7 @@ import type {
 	TranscriptSkillScan,
 	TranscriptSourceRead,
 } from "./compute";
+import { ClientTranscriptRefusedError, readClientTranscriptFile } from "../capture/client-file";
 import { normalizeSessionTranscript } from "../store/normalization";
 import { canonicalSessionText, inferTranscriptSourceFormat, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
 
@@ -27,30 +27,27 @@ function normalizeTranscript(harness: string, raw: string, transcript?: string):
 	};
 }
 
-async function readTranscriptSource(path: string, harness: string): Promise<TranscriptSourceRead> {
-	const resolvedPath = await realpath(path);
-	const before = await stat(resolvedPath);
-	const bytes = await readFile(resolvedPath);
-	const after = await stat(resolvedPath);
-	if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || bytes.byteLength !== after.size) {
-		throw new Error(`transcript source changed while reading: ${resolvedPath}`);
-	}
-	const raw = bytes.toString("utf8");
+async function readTranscriptSource(path: string, agentsDir: string, harness: string): Promise<TranscriptSourceRead> {
+	const file = await readClientTranscriptFile(path, { agentsDir });
+	if (file.changed) throw new Error(`transcript source changed while reading: ${file.realPath}`);
 	return {
-		...normalizeTranscript(harness, raw),
-		raw,
-		fingerprint: { path: resolvedPath, sha256: sha256(bytes), sizeBytes: bytes.byteLength, mtimeMs: after.mtimeMs },
+		...normalizeTranscript(harness, file.content),
+		raw: file.content,
+		fingerprint: {
+			path: file.realPath,
+			sha256: sha256(file.bytes),
+			sizeBytes: file.afterRead.sizeBytes,
+			mtimeMs: file.afterRead.mtimeMs,
+		},
 	};
 }
 
-async function scanTranscriptSkills(path: string, maxBytes: number): Promise<TranscriptSkillScan> {
+async function scanTranscriptSkills(path: string, agentsDir: string, maxBytes: number): Promise<TranscriptSkillScan> {
 	let content: string;
 	try {
-		const metadata = await stat(path);
-		if (!metadata.isFile()) return { status: "skipped", reason: "not_file" };
-		if (metadata.size > maxBytes) return { status: "skipped", reason: "oversized", size: metadata.size };
-		content = await readFile(path, "utf8");
+		content = (await readClientTranscriptFile(path, { agentsDir, maxBytes })).content;
 	} catch (error) {
+		if (error instanceof ClientTranscriptRefusedError) throw error;
 		return { status: "unreadable", error: error instanceof Error ? error.message : String(error) };
 	}
 	try {
@@ -70,7 +67,7 @@ export async function runContentOperation(
 ): Promise<ContentComputeResults[ContentComputeRequest["op"]]> {
 	switch (request.op) {
 		case "source":
-			return readTranscriptSource(request.path, request.harness);
+			return readTranscriptSource(request.path, request.agentsDir, request.harness);
 		case "normalize":
 			return normalizeTranscript(request.harness, request.raw, request.transcript);
 		case "snapshot":
@@ -89,7 +86,7 @@ export async function runContentOperation(
 			};
 		}
 		case "skills":
-			return scanTranscriptSkills(request.path, request.maxBytes);
+			return scanTranscriptSkills(request.path, request.agentsDir, request.maxBytes);
 		case "json":
 			return new TextEncoder().encode(JSON.stringify(request.value));
 	}

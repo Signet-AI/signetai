@@ -6,6 +6,7 @@ import { openConnection } from "@signet/core-binding";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -14,13 +15,15 @@ import {
 	realpathSync,
 	rmSync,
 	symlinkSync,
+	truncateSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { attempt, createPromptContext } from "@signet/core";
 
 const TEST_DIR = join(tmpdir(), `signet-hooks-test-${Date.now()}`);
+const SOURCES_DIR = join(tmpdir(), `signet-hooks-sources-${Date.now()}`);
 const PREV_SIGNET_AGENT_ID_FOR_HOOKS = process.env.SIGNET_AGENT_ID;
 process.env.SIGNET_AGENT_ID = "default";
 process.env.SIGNET_PATH = TEST_DIR;
@@ -134,6 +137,10 @@ const {
 	writeTranscriptArtifact,
 } = lineage;
 const { writeTranscriptAudit } = transcriptAudit;
+
+function jsonlTranscript(turns: ReadonlyArray<readonly [role: "user" | "assistant", text: string]>): string {
+	return turns.map(([role, text]) => JSON.stringify({ role, content: text })).join("\n");
+}
 
 function ensureDir(path: string): void {
 	mkdirSync(path, { recursive: true });
@@ -638,6 +645,8 @@ beforeEach(() => {
 		rmSync(TEST_DIR, { recursive: true, force: true });
 	}
 	ensureDir(TEST_DIR);
+	rmSync(SOURCES_DIR, { recursive: true, force: true });
+	ensureDir(SOURCES_DIR);
 });
 
 afterEach(async () => {
@@ -650,6 +659,7 @@ afterEach(async () => {
 	if (existsSync(TEST_DIR)) {
 		rmSync(TEST_DIR, { recursive: true, force: true });
 	}
+	rmSync(SOURCES_DIR, { recursive: true, force: true });
 });
 
 describe("db accessor pragmas", () => {
@@ -1926,8 +1936,11 @@ describe("direct transcript regressions", () => {
 
 	test.serial("does not read or queue the growing source on an ordinary stop", async () => {
 		await createMemoryDb([]);
-		const transcriptPath = join(TEST_DIR, "ordinary-stop.jsonl");
-		writeFileSync(transcriptPath, "User: this source must not be read by Stop\\n".repeat(10_000));
+		const transcriptPath = join(SOURCES_DIR, "ordinary-stop.jsonl");
+		writeFileSync(
+			transcriptPath,
+			jsonlTranscript(Array.from({ length: 10_000 }, () => ["user", "this source must not be read by Stop"] as const)),
+		);
 
 		const result = await handleSessionEnd({
 			author: { userId: null, credential: "local" },
@@ -1983,8 +1996,14 @@ describe("direct transcript regressions", () => {
 
 	test.serial("leaves the assistant reply to the transcript source when one is supplied", async () => {
 		await createMemoryDb([]);
-		const transcriptPath = join(TEST_DIR, "stop-with-source.jsonl");
-		writeFileSync(transcriptPath, "User: hi\nAssistant: from the source file\n");
+		const transcriptPath = join(SOURCES_DIR, "stop-with-source.jsonl");
+		writeFileSync(
+			transcriptPath,
+			`${jsonlTranscript([
+				["user", "hi"],
+				["assistant", "from the source file"],
+			])}\n`,
+		);
 
 		await handleSessionEnd({
 			author: { userId: null, credential: "local" },
@@ -2055,9 +2074,17 @@ describe("direct transcript regressions", () => {
 			}),
 		).toEqual({ recorded: true });
 		const original = canonicalSessionRecords("claude-code", sessionKey)[0];
-		const transcriptPath = join(TEST_DIR, "stop-source.jsonl");
+		const transcriptPath = join(SOURCES_DIR, "stop-source.jsonl");
 		const snapshot = async (transcript: string) => {
-			writeFileSync(transcriptPath, transcript);
+			writeFileSync(
+				transcriptPath,
+				`${jsonlTranscript(
+					transcript.split("\n").map((line) => {
+						if (line.startsWith("User: ")) return ["user", line.slice("User: ".length)] as const;
+						return ["assistant", line.slice("Assistant: ".length)] as const;
+					}),
+				)}\n`,
+			);
 			return await writeCanonicalTranscriptFromSnapshot({
 				basePath: TEST_DIR,
 				agentId: "default",
@@ -2312,9 +2339,12 @@ describe("direct transcript regressions", () => {
 
 	test.serial("writes full canonical transcript content without a summary input copy", async () => {
 		await createMemoryDb([]);
-		const transcriptPath = join(TEST_DIR, "long-transcript.txt");
+		const transcriptPath = join(SOURCES_DIR, "long-transcript.jsonl");
 		const tailMarker = "LOSSLESS_RETENTION_TAIL_MARKER";
-		const longTranscript = `User: ${"a".repeat(101_000)} ${tailMarker}\nAssistant: retained the full canonical transcript.\n`;
+		const longTranscript = `${jsonlTranscript([
+			["user", `${"a".repeat(101_000)} ${tailMarker}`],
+			["assistant", "retained the full canonical transcript."],
+		])}\n`;
 		writeFileSync(transcriptPath, longTranscript);
 
 		const result = await handleSessionEnd({
@@ -2351,18 +2381,30 @@ describe("direct transcript regressions", () => {
 
 	test.serial("keeps immutable transcript artifacts distinct when a harness reuses its session ID", async () => {
 		await createMemoryDb([]);
-		const transcriptAPath = join(TEST_DIR, "resumed-claude-a.txt");
-		const transcriptBPath = join(TEST_DIR, "resumed-claude-b.txt");
+		const transcriptAPath = join(SOURCES_DIR, "resumed-claude-a.jsonl");
+		const transcriptBPath = join(SOURCES_DIR, "resumed-claude-b.jsonl");
 		writeFileSync(
 			transcriptAPath,
-			"User: first close asked about release channels.\nAssistant: first close retained release-channel evidence.\n".repeat(
-				8,
+			jsonlTranscript(
+				Array.from({ length: 8 }).flatMap(
+					() =>
+						[
+							["user", "first close asked about release channels."],
+							["assistant", "first close retained release-channel evidence."],
+						] as const,
+				),
 			),
 		);
 		writeFileSync(
 			transcriptBPath,
-			"User: resumed close investigated daemon startup failures.\nAssistant: resumed close retained daemon evidence.\n".repeat(
-				8,
+			jsonlTranscript(
+				Array.from({ length: 8 }).flatMap(
+					() =>
+						[
+							["user", "resumed close investigated daemon startup failures."],
+							["assistant", "resumed close retained daemon evidence."],
+						] as const,
+				),
 			),
 		);
 
@@ -2410,18 +2452,30 @@ describe("direct transcript regressions", () => {
 
 	test.serial("creates distinct transcript artifacts when session-end events reuse a session key", async () => {
 		await createMemoryDb([]);
-		const transcriptAPath = join(TEST_DIR, "transcript-a.txt");
-		const transcriptBPath = join(TEST_DIR, "transcript-b.txt");
+		const transcriptAPath = join(SOURCES_DIR, "transcript-a.jsonl");
+		const transcriptBPath = join(SOURCES_DIR, "transcript-b.jsonl");
 		writeFileSync(
 			transcriptAPath,
-			"User: keep the periodic heartbeat transcript separate from prior runs.\nAssistant: confirmed the first heartbeat evidence.\n".repeat(
-				8,
+			jsonlTranscript(
+				Array.from({ length: 8 }).flatMap(
+					() =>
+						[
+							["user", "keep the periodic heartbeat transcript separate from prior runs."],
+							["assistant", "confirmed the first heartbeat evidence."],
+						] as const,
+				),
 			),
 		);
 		writeFileSync(
 			transcriptBPath,
-			"User: make sure the second heartbeat session does not overwrite the first one.\nAssistant: confirmed the second heartbeat evidence.\n".repeat(
-				8,
+			jsonlTranscript(
+				Array.from({ length: 8 }).flatMap(
+					() =>
+						[
+							["user", "make sure the second heartbeat session does not overwrite the first one."],
+							["assistant", "confirmed the second heartbeat evidence."],
+						] as const,
+				),
 			),
 		);
 
@@ -2579,8 +2633,14 @@ describe("handleUserPromptSubmit", () => {
 
 	test.serial("upserts session transcript during prompt flow even when no context is injected", async () => {
 		await createMemoryDb([]);
-		const transcriptPath = join(TEST_DIR, "prompt-transcript.txt");
-		writeFileSync(transcriptPath, "User: review the release checklist\nAssistant: here's the checklist");
+		const transcriptPath = join(SOURCES_DIR, "prompt-transcript.jsonl");
+		writeFileSync(
+			transcriptPath,
+			jsonlTranscript([
+				["user", "review the release checklist"],
+				["assistant", "here's the checklist"],
+			]),
+		);
 
 		const result = await handleUserPromptSubmit({
 			author: { userId: null, credential: "local" },
@@ -2614,8 +2674,8 @@ describe("handleSessionEnd", () => {
 	});
 
 	test.serial("skips on short transcript", async () => {
-		const transcriptPath = join(TEST_DIR, "transcript.txt");
-		writeFileSync(transcriptPath, "Hello world");
+		const transcriptPath = join(SOURCES_DIR, "transcript.jsonl");
+		writeFileSync(transcriptPath, jsonlTranscript([["user", "Hello world"]]));
 
 		const result = await handleSessionEnd({
 			author: { userId: null, credential: "local" },
@@ -2630,7 +2690,7 @@ describe("handleSessionEnd", () => {
 		const result = await handleSessionEnd({
 			author: { userId: null, credential: "local" },
 			harness: "test",
-			transcriptPath: "/nonexistent/path.txt",
+			transcriptPath: "/nonexistent/path.jsonl",
 		});
 
 		expect(result.memoriesSaved).toBe(0);
@@ -2645,8 +2705,8 @@ describe("handleSessionEnd", () => {
 	test(
 		"handles missing ollama gracefully",
 		async () => {
-			const transcriptPath = join(TEST_DIR, "transcript.txt");
-			writeFileSync(transcriptPath, "x".repeat(1000));
+			const transcriptPath = join(SOURCES_DIR, "transcript.jsonl");
+			writeFileSync(transcriptPath, jsonlTranscript([["user", "x".repeat(1000)]]));
 
 			await createMemoryDb([]);
 			const result = await handleSessionEnd({
@@ -2661,11 +2721,17 @@ describe("handleSessionEnd", () => {
 
 	test.serial("writes the canonical JSONL transcript without Markdown copies on session end", async () => {
 		await createMemoryDb([]);
-		const transcriptPath = join(TEST_DIR, "transcript.txt");
+		const transcriptPath = join(SOURCES_DIR, "transcript.jsonl");
 		writeFileSync(
 			transcriptPath,
-			"User: please update packages/daemon/src/hooks.ts and keep the rolling ledger strict.\nAssistant: i updated packages/daemon/src/hooks.ts and documented the session ledger contract.\n".repeat(
-				8,
+			jsonlTranscript(
+				Array.from({ length: 8 }).flatMap(
+					() =>
+						[
+							["user", "please update packages/daemon/src/hooks.ts and keep the rolling ledger strict."],
+							["assistant", "i updated packages/daemon/src/hooks.ts and documented the session ledger contract."],
+						] as const,
+				),
 			),
 		);
 
@@ -2828,11 +2894,17 @@ describe("handleSessionEnd", () => {
 
 	test.serial("defers canonical JSONL rewrite until after session-end response", async () => {
 		await createMemoryDb([]);
-		const transcriptPath = join(TEST_DIR, "deferred-canonical-transcript.txt");
+		const transcriptPath = join(SOURCES_DIR, "deferred-canonical-transcript.jsonl");
 		writeFileSync(
 			transcriptPath,
-			"User: ensure the session-end handler returns before canonical transcript rewriting.\nAssistant: canonical JSONL should be written only by deferred work.\n".repeat(
-				8,
+			jsonlTranscript(
+				Array.from({ length: 8 }).flatMap(
+					() =>
+						[
+							["user", "ensure the session-end handler returns before canonical transcript rewriting."],
+							["assistant", "canonical JSONL should be written only by deferred work."],
+						] as const,
+				),
 			),
 		);
 		const canonicalPath = join(TEST_DIR, "memory", "test", "transcripts", "transcript.jsonl");
@@ -2862,11 +2934,17 @@ memory:
     shadowMode: false
 `);
 		await createMemoryDb([]);
-		const transcriptPath = join(TEST_DIR, "pipeline-disabled-transcript.txt");
+		const transcriptPath = join(SOURCES_DIR, "pipeline-disabled-transcript.jsonl");
 		writeFileSync(
 			transcriptPath,
-			"User: keep transcript retention active while the memory pipeline is disabled.\nAssistant: feedback graph state must not change in disabled mode.\n".repeat(
-				8,
+			jsonlTranscript(
+				Array.from({ length: 8 }).flatMap(
+					() =>
+						[
+							["user", "keep transcript retention active while the memory pipeline is disabled."],
+							["assistant", "feedback graph state must not change in disabled mode."],
+						] as const,
+				),
 			),
 		);
 
@@ -2977,7 +3055,7 @@ memory:
 		const result = await handleSessionEnd({
 			author: { userId: null, credential: "local" },
 			harness: "test",
-			transcriptPath: "/nonexistent/path.txt",
+			transcriptPath: "/nonexistent/path.jsonl",
 			sessionKey: "sess-live-fallback",
 			sessionId: "sess-live-fallback",
 			cwd: "/home/user/signetai",
@@ -2991,6 +3069,111 @@ memory:
 		expect(transcript).toContain("keep the live transcript if session-end falls over");
 		expect(transcript).toContain("using the stored live transcript avoids losing the session");
 	});
+
+	test.serial("queues the stored transcript instead of a transcriptPath inside the workspace", async () => {
+		await createMemoryDb([]);
+		const db = openTestDb();
+		try {
+			const now = new Date().toISOString();
+			db.prepare(
+				`INSERT INTO session_transcripts (
+					session_key, content, harness, project, agent_id, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			).run(
+				"sess-workspace-path",
+				"User: keep the stored transcript for a workspace path.\nAssistant: the workspace file stays unread.\n".repeat(
+					8,
+				),
+				"test",
+				"/home/user/signetai",
+				"default",
+				now,
+				now,
+			);
+		} finally {
+			db.close();
+		}
+		const transcriptPath = join(TEST_DIR, "memory", "workspace-transcript.jsonl");
+		writeFileSync(
+			transcriptPath,
+			`${jsonlTranscript(Array.from({ length: 8 }, () => ["user", "private workspace file content"] as const))}\n`,
+		);
+
+		const result = await handleSessionEnd({
+			author: { userId: null, credential: "local" },
+			harness: "test",
+			transcriptPath,
+			sessionKey: "sess-workspace-path",
+			sessionId: "sess-workspace-path",
+			cwd: "/home/user/signetai",
+			reason: "session_shutdown",
+		});
+
+		expect(result.queued).toBe(true);
+		await flushSessionEndDeferredWork();
+		const transcript = readFileSync(join(TEST_DIR, "memory", "test", "transcripts", "transcript.jsonl"), "utf-8");
+		expect(transcript).toContain("the workspace file stays unread");
+		expect(transcript).not.toContain("private workspace file content");
+	});
+
+	test.serial.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"queues the stored transcript when transcriptPath cannot be resolved",
+		async () => {
+			await createMemoryDb([]);
+			const db = openTestDb();
+			try {
+				const now = new Date().toISOString();
+				db.prepare(
+					`INSERT INTO session_transcripts (
+						session_key, content, harness, project, agent_id, created_at, updated_at
+					) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				).run(
+					"sess-unresolved-path",
+					"User: keep the stored transcript when the path cannot be resolved.\nAssistant: the stored copy is queued.\n".repeat(
+						8,
+					),
+					"test",
+					"/home/user/signetai",
+					"default",
+					now,
+					now,
+				);
+			} finally {
+				db.close();
+			}
+			const closed = mkdtempSync(join(tmpdir(), "signet-session-end-closed-"));
+			const transcriptPath = join(closed, "transcript.jsonl");
+			writeFileSync(transcriptPath, jsonlTranscript([["user", "x".repeat(1000)]]));
+			chmodSync(closed, 0o000);
+			try {
+				const result = await handleSessionEnd({
+					author: { userId: null, credential: "local" },
+					harness: "test",
+					transcriptPath,
+					sessionKey: "sess-unresolved-path",
+					sessionId: "sess-unresolved-path",
+					cwd: "/home/user/signetai",
+					reason: "session_shutdown",
+				});
+
+				expect(result.queued).toBe(true);
+				const verify = openTestDb();
+				try {
+					expect(
+						verify
+							.prepare("SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE session_key = ?")
+							.get("sess-unresolved-path"),
+					).toEqual({ count: 1 });
+				} finally {
+					verify.close();
+				}
+				await flushSessionEndDeferredWork();
+			} finally {
+				chmodSync(closed, 0o700);
+				rmSync(closed, { recursive: true, force: true });
+			}
+		},
+	);
 
 	test.serial("appends prompt-submit turns to canonical JSONL before session end", async () => {
 		await createMemoryDb([]);
@@ -3061,7 +3244,7 @@ memory:
 
 	test.serial("writes source audit references while keeping the canonical transcript conversation-only", async () => {
 		await createMemoryDb([]);
-		const transcriptPath = join(TEST_DIR, "codex-transcript.jsonl");
+		const transcriptPath = join(SOURCES_DIR, "codex-transcript.jsonl");
 		writeFileSync(
 			transcriptPath,
 			[
@@ -3155,24 +3338,53 @@ memory:
 		expect(latestName).toBe(`${expectedToken}.json`);
 	});
 
-	test("uses a stable fallback identity when transcript context is unavailable", () => {
-		const first = deriveSessionEndFallbackId("agent:main:main", undefined, "");
-		const second = deriveSessionEndFallbackId("agent:main:main", undefined, "");
+	test("uses a stable fallback identity when transcript context is unavailable", async () => {
+		const first = await deriveSessionEndFallbackId("agent:main:main", undefined, "");
+		const second = await deriveSessionEndFallbackId("agent:main:main", undefined, "");
 
 		expect(first).toBe("session-end:agent:main:main");
 		expect(second).toBe(first);
 	});
 
-	test("canonicalizes symlinked transcript fallback identities", () => {
+	test("canonicalizes symlinked transcript fallback identities", async () => {
 		const root = mkdtempSync(join(tmpdir(), "signet-session-id-"));
 		const realPath = join(root, "real.jsonl");
 		const symlinkPath = join(root, "link.jsonl");
 		try {
 			writeFileSync(realPath, "{}\n", "utf8");
 			symlinkSync(realPath, symlinkPath);
-			expect(deriveSessionEndFallbackId("session-a", realPath, "")).toBe(
-				deriveSessionEndFallbackId("session-a", symlinkPath, ""),
+			expect(await deriveSessionEndFallbackId("session-a", realPath, "")).toBe(
+				await deriveSessionEndFallbackId("session-a", symlinkPath, ""),
 			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("keeps network transcript fallback identities lexical", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-session-id-"));
+		const realPath = join(root, "real.jsonl");
+		const symlinkPath = join(root, "link.jsonl");
+		const networkPath = `//${symlinkPath.replace(/^\/+/, "")}`;
+		try {
+			writeFileSync(realPath, "{}\n", "utf8");
+			symlinkSync(realPath, symlinkPath);
+			expect(await deriveSessionEndFallbackId("session-a", networkPath, "", "win32")).toBe(
+				`session-end:path:${resolve(networkPath)}`,
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("keeps missing and looped transcript fallback identities lexical", async () => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "signet-session-id-")));
+		const missing = join(root, "missing.jsonl");
+		const looped = join(root, "looped.jsonl");
+		try {
+			symlinkSync(looped, looped);
+			expect(await deriveSessionEndFallbackId("session-a", missing, "")).toBe(`session-end:path:${missing}`);
+			expect(await deriveSessionEndFallbackId("session-a", looped, "")).toBe(`session-end:path:${looped}`);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
@@ -3467,11 +3679,17 @@ describe("handleSynthesisRequest", () => {
 		"renders rolling session ledger rows from artifact frontmatter and honors tombstones on reindex",
 		async () => {
 			await createMemoryDb([]);
-			const transcriptPath = join(TEST_DIR, "transcript.txt");
+			const transcriptPath = join(SOURCES_DIR, "transcript.jsonl");
 			writeFileSync(
 				transcriptPath,
-				"User: keep packages/daemon/src/hooks.ts aligned with PR#390 and preserve memory artifact lineage.\nAssistant: packages/daemon/src/hooks.ts now preserves PR#390 lineage and rolling ledger links.\n".repeat(
-					8,
+				jsonlTranscript(
+					Array.from({ length: 8 }).flatMap(
+						() =>
+							[
+								["user", "keep packages/daemon/src/hooks.ts aligned with PR#390 and preserve memory artifact lineage."],
+								["assistant", "packages/daemon/src/hooks.ts now preserves PR#390 lineage and rolling ledger links."],
+							] as const,
+					),
 				),
 			);
 
@@ -4573,6 +4791,70 @@ describe("handleCheckpointExtract", () => {
 		});
 		expect(result.skipped).toBe(true);
 		expect(result.queued).toBeUndefined();
+	});
+
+	test.serial("ignores a refused transcriptPath and keeps the stored transcript", async () => {
+		await createMemoryDb([]);
+		const stored = "stored transcript line\n".repeat(30);
+		await handleCheckpointExtract({
+			author: { userId: null, credential: "local" },
+			harness: "test",
+			sessionKey: "ckpt-refused-path",
+			transcript: stored,
+		});
+		const txtPath = join(SOURCES_DIR, "notes.txt");
+		writeFileSync(
+			txtPath,
+			`${jsonlTranscript(Array.from({ length: 60 }, () => ["user", "text file line"] as const))}\n`,
+		);
+		const workspacePath = join(TEST_DIR, "inside.jsonl");
+		writeFileSync(
+			workspacePath,
+			`${jsonlTranscript(Array.from({ length: 60 }, () => ["user", "workspace file line"] as const))}\n`,
+		);
+
+		for (const transcriptPath of [txtPath, workspacePath]) {
+			await handleCheckpointExtract({
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				sessionKey: "ckpt-refused-path",
+				transcriptPath,
+			});
+		}
+
+		const db = openTestDb();
+		const row = db
+			.prepare("SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
+			.get("ckpt-refused-path", "default") as { content: string } | undefined;
+		db.close();
+		expect(row?.content).toContain("stored transcript line");
+		expect(row?.content).not.toContain("text file line");
+		expect(row?.content).not.toContain("workspace file line");
+	});
+
+	test.serial("refuses a transcriptPath over the transcript size limit", async () => {
+		await createMemoryDb([]);
+		const path = join(SOURCES_DIR, "large.jsonl");
+		writeFileSync(
+			path,
+			`${jsonlTranscript(Array.from({ length: 60 }, () => ["user", "oversized checkpoint transcript"] as const))}\n`,
+		);
+		truncateSync(path, 50 * 1024 * 1024 + 1);
+
+		const result = await handleCheckpointExtract({
+			author: { userId: null, credential: "local" },
+			harness: "test",
+			sessionKey: "ckpt-large-path",
+			transcriptPath: path,
+		});
+
+		expect(result.skipped).toBe(true);
+		const db = openTestDb();
+		const row = db
+			.prepare("SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
+			.get("ckpt-large-path", "default");
+		db.close();
+		expect(row).toBeNull();
 	});
 
 	test.serial("skips checkpoint when pipelineV2 is disabled", async () => {
