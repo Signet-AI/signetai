@@ -1,7 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnHidden, spawnSyncHidden, type SpawnSyncReturns } from "./child-process";
-import { resolveWorkspaceLayout } from "./workspace-layout";
+import { PRIVATE_DIRECTORY_MODE, resolveWorkspaceLayout } from "./workspace-layout";
 
 export const SIGNET_SOURCE_CHECKOUT_DIRNAME = "signetai";
 export const SIGNET_SOURCE_REMOTE_URL = "https://github.com/Signet-AI/signetai.git";
@@ -828,7 +828,7 @@ function sourceRepoSyncLockErrorResult(repoPath: string, detail: string): Worksp
 
 function ensureDaemonDir(workspaceDir: string): WorkspaceDirEnsureResult {
 	try {
-		mkdirSync(resolveWorkspaceLayout(workspaceDir).runtime, { recursive: true });
+		mkdirSync(resolveWorkspaceLayout(workspaceDir).runtime, { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
 		return { ok: true };
 	} catch (err) {
 		return {
