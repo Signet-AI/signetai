@@ -20,6 +20,20 @@ test("joined HTTP writer fails during owner loss and rejoins the replacement bef
 			() => owner.retireWrites(),
 		);
 		const accessor = getDbAccessor();
+		let cleanupAfterClose = 0;
+		await runWriteTxAsync(accessor, (db) => {
+			let closed = false;
+			const close = Reflect.get(db, "close");
+			const clear = Reflect.get(db, "clearQueryCache");
+			Reflect.set(db, "close", (...args: unknown[]) => {
+				Reflect.apply(close, db, args);
+				closed = true;
+			});
+			Reflect.set(db, "clearQueryCache", () => {
+				if (closed) cleanupAfterClose++;
+				if (typeof clear === "function") Reflect.apply(clear, db, []);
+			});
+		});
 		await runWriteTxAsync(accessor, (db) =>
 			db.exec("CREATE TABLE joined_restart(value TEXT); INSERT INTO joined_restart VALUES('before')"),
 		);
@@ -29,9 +43,12 @@ test("joined HTTP writer fails during owner loss and rejoins the replacement bef
 		const deadline = Date.now() + 5000;
 		while (owner.health().state === "ready" && Date.now() < deadline) await Bun.sleep(10);
 		expect(owner.health().state).not.toBe("ready");
+		expect(() => Reflect.apply(Reflect.get(accessor, "withWriteTx"), accessor, [() => { throw new Error("Unavailable writer ran a job"); }])).toThrow("DB owner is unavailable");
+		expect(cleanupAfterClose).toBe(0);
 		await expect(
 			runWriteTxAsync(accessor, (db) => db.exec("INSERT INTO joined_restart VALUES('gap')")),
 		).rejects.toThrow("DB owner is unavailable");
+		expect(cleanupAfterClose).toBe(0);
 		await owner.initialize(directory);
 		expect(owner.health().coreEpoch).toBeGreaterThan(first.coreEpoch ?? 0);
 		await Promise.race([

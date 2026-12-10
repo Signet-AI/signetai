@@ -2184,13 +2184,17 @@ function createAccessor(
 		let outcome: DbOperationOutcome = "completed";
 		try {
 			refreshJoinedWriter();
-			return fn();
+			const jobConnection = writeConn;
+			try {
+				return fn();
+			} finally {
+				releaseConnectionStatements(jobConnection);
+			}
 		} catch (error) {
 			retireStaleWriter(error);
 			outcome = "failed";
 			throw error;
 		} finally {
-			releaseConnectionStatements(writeConn);
 			lastWriteDurationMs = performance.now() - startedAt;
 			lastWriteQueueWaitMs = meta.queuedAt === undefined ? 0 : Math.max(0, startedAt - meta.queuedAt);
 			observeDbLatency(lastWriteDurationMs);
