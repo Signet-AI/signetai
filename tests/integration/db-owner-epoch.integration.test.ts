@@ -148,7 +148,7 @@ test("real daemon permanently retires stale writes while reads remain available"
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ agentId: "default", query: "epoch handoff", limit: 5 }),
 		});
-		expect(recall.status, await recall.clone().text()).toBe(200);
+		expect(recall.status, `${await recall.clone().text()}\n${output}`).toBe(200);
 		const integrity = z.object({
 			databaseIntegrity: z.object({ state: z.string(), repairGuidance: z.string().nullable() }),
 		});

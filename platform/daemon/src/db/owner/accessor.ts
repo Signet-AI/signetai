@@ -1947,14 +1947,16 @@ function createAccessor(
 			writerAvailable = true;
 		}
 	}
-	function retireStaleWriter(error: unknown): void {
-		if (!(error instanceof Error) || !("code" in error) || error.code !== "STALE_EPOCH" || !retireWrites) return;
+	function retireStaleWriter(error: unknown): unknown {
+		if (!(error instanceof Error) || !("code" in error) || error.code !== "STALE_EPOCH") return error;
+		if (!retireWrites) return new DbOwnerEpochRetiredError();
 		retireWrites();
 		if (writerAvailable) {
 			releaseConnectionStatements(writeConn);
 			writeConn.close(true);
 			writerAvailable = false;
 		}
+		return new DbOwnerEpochRetiredError();
 	}
 	connectionStatementOwners.set(writeConn, owner);
 	let closed = false;
@@ -2160,9 +2162,8 @@ function createAccessor(
 				releaseConnectionStatements(jobConnection);
 			}
 		} catch (error) {
-			retireStaleWriter(error);
 			outcome = "failed";
-			throw error;
+			throw retireStaleWriter(error);
 		} finally {
 			lastWriteDurationMs = performance.now() - startedAt;
 			lastWriteQueueWaitMs = meta.queuedAt === undefined ? 0 : Math.max(0, startedAt - meta.queuedAt);
@@ -2371,8 +2372,7 @@ function createAccessor(
 							}),
 				);
 			} catch (err) {
-				retireStaleWriter(err);
-				job.reject(err);
+				job.reject(retireStaleWriter(err));
 			} finally {
 				if (busyTimeout !== null && writerAvailable) writeConn.exec(`PRAGMA busy_timeout = ${busyTimeout}`);
 				writeActive = false;
