@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDbOwnerClient } from "./client";
+import { readRetainedMigrationVerifyStatus } from "../integrity/migration-startup";
 
 test("uninitialized owner rejects reads without migrating evidence", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "owner-preinit-"));
@@ -12,6 +13,7 @@ test("uninitialized owner rejects reads without migrating evidence", async () =>
 	const owner = createDbOwnerClient({ dbPath: path });
 	try {
 		await owner.start();
+		expect(await readRetainedMigrationVerifyStatus(owner, "retained-backup", join(directory, "backup"))).toBeNull();
 		await expect(
 			owner.submit(
 				{
