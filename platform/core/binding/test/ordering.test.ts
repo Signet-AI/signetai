@@ -397,7 +397,9 @@ test("replay receipts expire after one hour in bounded transactional batches", (
 	const insert = db.prepare(
 		"INSERT INTO core_request_results SELECT ?, op, fingerprint, result, epoch, committed_at FROM core_request_results WHERE request_id='expired'",
 	);
+	db.exec("BEGIN");
 	for (let i = 0; i < 600; i++) insert.run(`old-${i}`);
+	db.exec("COMMIT");
 	mutate(handle, "queue.expire", "fresh", { now: 3600000 });
 	assert.deepEqual(db.prepare("SELECT count(*) n FROM core_request_results").get(), { n: 346 });
 	assert.deepEqual(db.prepare("SELECT count(*) n FROM core_request_results WHERE request_id='fresh'").get(), { n: 1 });
