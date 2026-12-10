@@ -6,6 +6,7 @@ import { command, finish, historicalContent, removalStep, root } from "./core-gu
 
 const siteSchema = z.object({ path: z.string(), call: z.string(), step: removalStep });
 const ledgerSchema = z.object({ sites: z.array(siteSchema) });
+const seedSchema = z.array(z.object({ path: z.string(), call: z.string(), count: z.number().int().positive() }));
 type Site = z.infer<typeof siteSchema>;
 interface Source {
 	readonly path: string;
@@ -78,12 +79,9 @@ if (import.meta.main) {
 	const history = historicalContent(path);
 	const baseline =
 		history === undefined
-			? scanParentWrites(
-					[...new Set(ledger.map((site) => site.path))].flatMap((path) => {
-						const content = historicalContent(path);
-						return content === undefined ? [] : [{ path, content }];
-					}),
-				)
+			? seedSchema
+					.parse(JSON.parse(readFileSync(resolve(root, "scripts/database-parent-writes-seed.json"), "utf8")))
+					.flatMap(({ path, call, count }) => Array.from({ length: count }, () => ({ path, call })))
 			: ledgerSchema.parse(JSON.parse(history)).sites;
 	finish(auditParentWrites(sources, ledger, baseline));
 }
