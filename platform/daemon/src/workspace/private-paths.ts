@@ -1,26 +1,36 @@
-import { realpathSync } from "node:fs";
+import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { resolveWorkspaceLayout } from "@signet/core";
+import { type WorkspaceLayout, workspaceLayoutFilePath, workspaceLayoutFromContent } from "@signet/core";
 
-function canonical(path: string): string {
-	const absolute = resolve(path.trim().replace(/^~(?=$|\/|\\)/, homedir()));
+function absolutePath(path: string): string {
+	return resolve(path.trim().replace(/^~(?=$|\/|\\)/, homedir()));
+}
+
+function privateRootsOf(layout: WorkspaceLayout): readonly string[] {
+	return [layout.runtime, join(layout.root, ".daemon"), layout.secrets, dirname(layout.database), layout.transcripts];
+}
+
+async function unlessMissing<T>(operation: () => Promise<T>): Promise<T | undefined> {
 	try {
-		return realpathSync(absolute);
-	} catch {
-		return absolute;
+		return await operation();
+	} catch (error) {
+		if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") return undefined;
+		throw error;
 	}
 }
 
-function privatePaths(agentsDir: string): readonly string[] {
-	const layout = resolveWorkspaceLayout(agentsDir);
-	return [
-		layout.runtime,
-		join(layout.root, ".daemon"),
-		layout.secrets,
-		dirname(layout.database),
-		layout.transcripts,
-	].map(canonical);
+async function canonicalRoots(
+	agentsDir: string,
+	rootsOf: (layout: WorkspaceLayout) => readonly string[],
+): Promise<readonly string[]> {
+	const content = (await unlessMissing(() => readFile(workspaceLayoutFilePath(agentsDir), "utf8"))) ?? null;
+	return Promise.all(rootsOf(workspaceLayoutFromContent(agentsDir, content)).map(resolvedPath));
+}
+
+export async function resolvedPath(path: string): Promise<string> {
+	const absolute = absolutePath(path);
+	return (await unlessMissing(() => realpath(absolute))) ?? absolute;
 }
 
 function isWithin(path: string, parent: string): boolean {
@@ -34,18 +44,30 @@ function isHiddenBelow(path: string, root: string): boolean {
 		.some((part) => part.startsWith("."));
 }
 
-export function isWorkspacePrivatePath(path: string, agentsDir: string): boolean {
-	const target = canonical(path);
-	return privatePaths(agentsDir).some((entry) => isWithin(target, entry));
+async function isUnderRoots(
+	realPath: string,
+	agentsDir: string,
+	rootsOf: (layout: WorkspaceLayout) => readonly string[],
+): Promise<boolean> {
+	const roots = await canonicalRoots(agentsDir, rootsOf);
+	return roots.some((entry) => isWithin(realPath, entry));
 }
 
-export function exposesWorkspacePrivatePath(
+export function isWorkspacePrivatePath(realPath: string, agentsDir: string): Promise<boolean> {
+	return isUnderRoots(realPath, agentsDir, privateRootsOf);
+}
+
+export function isWorkspacePath(realPath: string, agentsDir: string): Promise<boolean> {
+	return isUnderRoots(realPath, agentsDir, (layout) => [layout.root, ...privateRootsOf(layout)]);
+}
+
+export async function exposesWorkspacePrivatePath(
 	root: string,
 	agentsDir: string,
 	options: { readonly skipsHiddenPaths: boolean },
-): boolean {
-	const target = canonical(root);
-	return privatePaths(agentsDir).some(
+): Promise<boolean> {
+	const [target, roots] = await Promise.all([resolvedPath(root), canonicalRoots(agentsDir, privateRootsOf)]);
+	return roots.some(
 		(entry) =>
 			isWithin(target, entry) ||
 			(isWithin(entry, target) && !(options.skipsHiddenPaths && isHiddenBelow(entry, target))),

@@ -360,7 +360,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		if (
 			typeof root === "string" &&
 			root.trim() &&
-			exposesWorkspacePrivatePath(root, agentsDir, { skipsHiddenPaths: true })
+			(await exposesWorkspacePrivatePath(root, agentsDir, { skipsHiddenPaths: true }))
 		) {
 			recordSourceConnectionFailure("obsidian", "private workspace path");
 			return c.json({ error: "Folder includes Signet's private workspace data" }, 400);
@@ -423,7 +423,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		}
 		if (
 			desktopCachePath !== undefined &&
-			exposesWorkspacePrivatePath(desktopCachePath, agentsDir, { skipsHiddenPaths: false })
+			(await exposesWorkspacePrivatePath(desktopCachePath, agentsDir, { skipsHiddenPaths: false }))
 		) {
 			recordSourceConnectionFailure("discord", "private workspace path");
 			return c.json({ error: "Folder includes Signet's private workspace data" }, 400);
