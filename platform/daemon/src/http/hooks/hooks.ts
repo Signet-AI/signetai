@@ -12,7 +12,7 @@ import { requestMemoryHead } from "../../dreaming/head/head";
 import { buildCrossAgentSessionSection } from "../../agents/cross-agent/session-section";
 import { budgetIdentityContent } from "../../harness/identity/context";
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import {
 	type PROMPT_CONTEXT_VERSION,
 	type ReadScope,
@@ -28,6 +28,7 @@ import {
 	readScopeSql,
 } from "@signet/core";
 import { emitLifecycleProvider } from "@signet/lifecycle-proof";
+import { CLIENT_TRANSCRIPT_MAX_BYTES, readClientTranscriptFile } from "../../transcripts/capture/client-file";
 import { ensureAgentRegistered, getAgentScope, resolveAgentId } from "../../agents/identity/agent-id";
 import { applyTokenBudget, selectWithEstimatedTokenBudget } from "../../recall/context/budget";
 import {
@@ -2106,7 +2107,11 @@ async function captureSessionEndEvidence(
 	await ensureAgentRegistered(agentId);
 	const rawTranscript = req.transcriptPath ? "" : (req.transcript ?? "");
 	const transcript = rawTranscript ? normalizeSessionTranscript(req.harness, rawTranscript) : "";
-	const sessionId = deriveSessionEndFallbackId(req.sessionId?.trim() || sessionKey, req.transcriptPath, transcript);
+	const sessionId = await deriveSessionEndFallbackId(
+		req.sessionId?.trim() || sessionKey,
+		req.transcriptPath,
+		transcript,
+	);
 
 	let transcriptCaptureJobId: string | null = null;
 	if (upload || req.transcriptPath || transcript.trim().length > 0 || sessionKey !== null) {
@@ -2413,13 +2418,19 @@ export async function handleCheckpointExtract(req: CheckpointExtractRequest): Pr
 	let fromStore = false;
 	if (req.transcript) {
 		transcript = normalizeSessionTranscript(req.harness, req.transcript);
-	} else if (req.transcriptPath && existsSync(req.transcriptPath)) {
+	} else if (req.transcriptPath) {
 		try {
-			rawTranscript = readFileSync(req.transcriptPath, "utf-8");
+			rawTranscript = (
+				await readClientTranscriptFile(req.transcriptPath, {
+					agentsDir: getAgentsDir(),
+					maxBytes: CLIENT_TRANSCRIPT_MAX_BYTES,
+				})
+			).content;
 			transcript = normalizeSessionTranscript(req.harness, rawTranscript);
-		} catch {
+		} catch (err) {
 			logger.warn("hooks", "Could not read checkpoint transcript", {
 				path: req.transcriptPath,
+				error: err instanceof Error ? err.message : String(err),
 			});
 		}
 	}

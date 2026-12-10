@@ -13,6 +13,7 @@ import {
 	type ContentComputeResult,
 } from "./compute";
 import { resolveEmbeddedWorkerPath } from "../../runtime/update/native-runtime-assets";
+import { type ClientTranscriptRefusal, ClientTranscriptRefusedError } from "../capture/client-file";
 
 const IDLE_TERMINATE_MS = 5_000;
 const MEMORY_SAMPLE_MS = 25;
@@ -22,7 +23,12 @@ const DEFAULT_MEMORY_LIMIT_BYTES = Math.min(8 * 1024 * MEBIBYTE, Math.floor(tota
 type Reply<Value> =
 	| ({ readonly id: number; readonly kind: "strings"; readonly count: number } & Readonly<Record<string, unknown>>)
 	| { readonly id: number; readonly kind: "done"; readonly token: string; readonly holder: { result: Value } }
-	| { readonly id: number; readonly kind: "error"; readonly error: string };
+	| {
+			readonly id: number;
+			readonly kind: "error";
+			readonly error: string;
+			readonly refusal?: ClientTranscriptRefusal;
+	  };
 
 interface ComputeJob {
 	readonly id: number;
@@ -191,7 +197,8 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 						return;
 					}
 					finish(job);
-					if (reply.kind === "error") reject(new Error(reply.error));
+					if (reply.kind === "error")
+						reject(reply.refusal ? new ClientTranscriptRefusedError(reply.refusal) : new Error(reply.error));
 					else {
 						try {
 							attachLargeStrings(reply.holder, reply.token, strings);

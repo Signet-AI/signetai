@@ -162,6 +162,7 @@ import {
 	authConfig,
 	authCrossAgentMessageLimiter,
 	authRecallLlmLimiter,
+	getCurrentAgentsDir,
 	getCurrentMemoryDbPath,
 	harnessLastSeen,
 } from "./state";
@@ -1097,6 +1098,7 @@ function registerSessionEnd(app: Hono): void {
 								transcriptPath,
 								harness: body.harness,
 								agentId,
+								agentsDir: getCurrentAgentsDir(),
 								origin: "scan",
 								expectedSessionId: sessionKey,
 							}),
@@ -1539,6 +1541,7 @@ function registerPreCompaction(app: Hono): void {
 							transcriptPath,
 							harness: body.harness,
 							agentId,
+							agentsDir: getCurrentAgentsDir(),
 							origin: "scan",
 							expectedSessionId: body.sessionKey,
 						}),

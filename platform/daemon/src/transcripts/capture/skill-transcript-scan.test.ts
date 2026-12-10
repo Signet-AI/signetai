@@ -2,12 +2,14 @@ import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { openConnection } from "@signet/core-binding";
 
 import type { Connection as Database } from "@signet/core-binding";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor } from "../../db/owner/accessor";
-import { MAX_TRANSCRIPT_SCAN_BYTES, recordSkillsFromTranscript } from "./skill-transcript-scan";
+import { logger } from "../../runtime/logging/logger.js";
+import { CLIENT_TRANSCRIPT_MAX_BYTES } from "./client-file";
+import { recordSkillsFromTranscript } from "./skill-transcript-scan";
 const FIXTURE_JSONL = [
 	JSON.stringify({
 		sessionId: "sess-scan-1",
@@ -45,6 +47,7 @@ describe("recordSkillsFromTranscript", () => {
 	let db: Database;
 	let dbPath: string;
 	let fixturePath: string;
+	let agentsDir: string;
 
 	beforeEach(async () => {
 		dbPath = join(tmpdir(), `signet-transcript-scan-${crypto.randomUUID()}.db`);
@@ -56,6 +59,8 @@ describe("recordSkillsFromTranscript", () => {
 			now: new Date().toISOString(),
 		});
 
+		agentsDir = join(tmpdir(), `signet-agents-${crypto.randomUUID()}`);
+		mkdirSync(join(agentsDir, "memory"), { recursive: true });
 		fixturePath = join(tmpdir(), `transcript-fixture-${crypto.randomUUID()}.jsonl`);
 		writeFileSync(fixturePath, FIXTURE_JSONL);
 	});
@@ -65,11 +70,13 @@ describe("recordSkillsFromTranscript", () => {
 		await closeDbAccessor();
 		rmSync(dbPath, { force: true });
 		rmSync(fixturePath, { force: true });
+		rmSync(agentsDir, { recursive: true, force: true });
 	});
 
 	it("inserts exactly 2 resolved invocations and skips the unresolved one", async () => {
 		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
+			agentsDir,
 			harness: "claude-code",
 			agentId: "default",
 			origin: "scan",
@@ -97,6 +104,7 @@ describe("recordSkillsFromTranscript", () => {
 	it("skips records from transcripts that do not match the expected session", async () => {
 		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
+			agentsDir,
 			harness: "claude-code",
 			agentId: "default",
 			origin: "scan",
@@ -129,6 +137,7 @@ describe("recordSkillsFromTranscript", () => {
 			);
 			await recordSkillsFromTranscript({
 				transcriptPath: missingSessionPath,
+				agentsDir,
 				harness: "claude-code",
 				agentId: "default",
 				origin: "scan",
@@ -143,11 +152,12 @@ describe("recordSkillsFromTranscript", () => {
 	});
 
 	it("skips non-file transcript paths", async () => {
-		const dirPath = join(tmpdir(), `transcript-dir-${crypto.randomUUID()}`);
+		const dirPath = join(tmpdir(), `transcript-dir-${crypto.randomUUID()}.jsonl`);
 		mkdirSync(dirPath);
 		try {
 			await recordSkillsFromTranscript({
 				transcriptPath: dirPath,
+				agentsDir,
 				harness: "claude-code",
 				agentId: "default",
 				origin: "scan",
@@ -163,13 +173,24 @@ describe("recordSkillsFromTranscript", () => {
 		const oversizedPath = join(tmpdir(), `transcript-oversized-${crypto.randomUUID()}.jsonl`);
 		try {
 			writeFileSync(oversizedPath, "");
-			truncateSync(oversizedPath, MAX_TRANSCRIPT_SCAN_BYTES + 1);
-			await recordSkillsFromTranscript({
-				transcriptPath: oversizedPath,
-				harness: "claude-code",
-				agentId: "default",
-				origin: "scan",
-			});
+			truncateSync(oversizedPath, CLIENT_TRANSCRIPT_MAX_BYTES + 1);
+			const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
+			try {
+				await recordSkillsFromTranscript({
+					transcriptPath: oversizedPath,
+					agentsDir,
+					harness: "claude-code",
+					agentId: "default",
+					origin: "scan",
+				});
+				expect(warn).toHaveBeenCalledWith(
+					"skills",
+					"Transcript scan skipped for oversized file",
+					expect.objectContaining({ path: oversizedPath, maxSize: CLIENT_TRANSCRIPT_MAX_BYTES }),
+				);
+			} finally {
+				warn.mockRestore();
+			}
 			const { n } = db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get() as { n: number };
 			expect(n).toBe(0);
 		} finally {
@@ -179,7 +200,7 @@ describe("recordSkillsFromTranscript", () => {
 
 	it("scans a large transcript without blocking the event loop", async () => {
 		const largePath = join(tmpdir(), `transcript-large-${crypto.randomUUID()}.jsonl`);
-		writeFileSync(largePath, `${"<\n".repeat(4 * 1024 * 1024)}${FIXTURE_JSONL}`);
+		writeFileSync(largePath, `${FIXTURE_JSONL}\n${"<\n".repeat(4 * 1024 * 1024)}`);
 		let worst = 0;
 		let last = performance.now();
 		const timer = setInterval(() => {
@@ -190,6 +211,7 @@ describe("recordSkillsFromTranscript", () => {
 		try {
 			await recordSkillsFromTranscript({
 				transcriptPath: largePath,
+				agentsDir,
 				harness: "claude-code",
 				agentId: "default",
 				origin: "scan",
@@ -209,12 +231,14 @@ describe("recordSkillsFromTranscript", () => {
 	it("deduplicates on second scan: row count stays 2", async () => {
 		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
+			agentsDir,
 			harness: "claude-code",
 			agentId: "default",
 			origin: "scan",
 		});
 		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
+			agentsDir,
 			harness: "claude-code",
 			agentId: "default",
 			origin: "scan",
@@ -224,5 +248,37 @@ describe("recordSkillsFromTranscript", () => {
 			n: number;
 		};
 		expect(n).toBe(2);
+	});
+
+	it("skips a .txt transcript and records nothing", async () => {
+		const txtPath = join(tmpdir(), `transcript-fixture-${crypto.randomUUID()}.txt`);
+		try {
+			writeFileSync(txtPath, FIXTURE_JSONL);
+			await recordSkillsFromTranscript({
+				transcriptPath: txtPath,
+				agentsDir,
+				harness: "claude-code",
+				agentId: "default",
+				origin: "scan",
+			});
+			const { n } = db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get() as { n: number };
+			expect(n).toBe(0);
+		} finally {
+			rmSync(txtPath, { force: true });
+		}
+	});
+
+	it("skips a transcript inside the workspace private dirs", async () => {
+		const privatePath = join(agentsDir, "memory", "transcript.jsonl");
+		writeFileSync(privatePath, FIXTURE_JSONL);
+		await recordSkillsFromTranscript({
+			transcriptPath: privatePath,
+			agentsDir,
+			harness: "claude-code",
+			agentId: "default",
+			origin: "scan",
+		});
+		const { n } = db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get() as { n: number };
+		expect(n).toBe(0);
 	});
 });
