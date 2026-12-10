@@ -10,21 +10,6 @@
 		"retiredIn": "2026-12-09"
 	},
 	{
-		"path": "tests/native/migration-driver.rs",
-		"reason": "Migration tests exercise the native binding and production runner; do not restore a test-only Rust execution path.",
-		"retiredIn": "2026-12-09"
-	},
-	{
-		"path": "platform/core/binding/test/migrations/rust-driver.ts",
-		"reason": "Native migration tests run through the binding, not a cargo-built stdio SQL adapter.",
-		"retiredIn": "2026-12-09"
-	},
-	{
-		"path": "platform/daemon/src/memory/classifications/test-support/classification-fence.ts",
-		"reason": "Non-vector classification fixtures preserve the base schema; vector preparation uses explicit projection fixtures and the canonical job driver.",
-		"retiredIn": "2026-12-09"
-	},
-	{
 		"path": "platform/core/src/migrations/001-baseline.ts",
 		"reason": "Numbered migrations and the runner are Rust-owned; do not restore a TypeScript migration implementation.",
 		"retiredIn": "2026-12-09"
@@ -1015,18 +1000,8 @@
 		"retiredIn": "2026-12-09"
 	},
 	{
-		"path": "platform/core/src/memory-store.ts",
-		"reason": "Offline memory, history and job transitions execute in the Rust core transaction owner; the binding only adapts the public API.",
-		"retiredIn": "2026-12-09"
-	},
-	{
 		"path": "platform/core/src/migration.ts",
 		"reason": "Legacy schema detection and conversion run through core binding schema operations; do not restore a TypeScript migration runner.",
-		"retiredIn": "2026-12-09"
-	},
-	{
-		"path": "platform/core/src/__tests__/sqlite-vec.ts",
-		"reason": "Test-only SQLite extension loading lives in binding/test/sqlite-vec.ts; no new TypeScript paths belong outside the binding.",
 		"retiredIn": "2026-12-09"
 	},
 	{
@@ -1042,16 +1017,6 @@
 	{
 		"path": "platform/core/src/migrate.ts",
 		"reason": "Retire the unused external-conversation import stub; SQLite schema upgrades use the native core binding.",
-		"retiredIn": "2026-12-09"
-	},
-	{
-		"path": "platform/core/src/classification-schema.ts",
-		"reason": "Do not duplicate migration constants in a second TypeScript definition; migrate their canonical owner to Rust.",
-		"retiredIn": "2026-12-09"
-	},
-	{
-		"path": "platform/core/src/sqlite-types.ts",
-		"reason": "Do not duplicate the transitional SQL interface under a second TypeScript name; the native Connection is the destination.",
 		"retiredIn": "2026-12-09"
 	},
 	{
