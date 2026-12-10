@@ -9,8 +9,14 @@ import { pack, unpack } from "msgpackr";
 test("C handle close is idempotent and concurrent calls never use freed memory", () => {
 	const core = resolve(import.meta.dir, "../..");
 	const configured = process.env.CARGO_TARGET_DIR;
-	const target = configured === undefined ? join(core, "target") : isAbsolute(configured) ? configured : resolve(core, configured);
-	const name = process.platform === "win32" ? "signet_core_ffi.dll" : process.platform === "darwin" ? "libsignet_core_ffi.dylib" : "libsignet_core_ffi.so";
+	const target =
+		configured === undefined ? join(core, "target") : isAbsolute(configured) ? configured : resolve(core, configured);
+	const name =
+		process.platform === "win32"
+			? "signet_core_ffi.dll"
+			: process.platform === "darwin"
+				? "libsignet_core_ffi.dylib"
+				: "libsignet_core_ffi.so";
 	const library = process.env.SIGNET_CORE_FFI_PATH ?? join(target, "release", name);
 	const directory = mkdtempSync(join(tmpdir(), "core-ffi-"));
 	const request = Buffer.from(

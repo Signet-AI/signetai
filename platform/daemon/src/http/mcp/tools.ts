@@ -3,7 +3,12 @@ import { operatorSettingsInputSchema } from "../../runtime/operator/settings-con
 import { operatorInputSchema } from "../../runtime/operator/job-contract";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SIGNET_GRAPHIQ_PLUGIN_ID } from "@signet/core/plugins";
-import { applyRecallScoreThreshold, buildRecallRequestBody, buildRememberRequestBody, formatRecallText } from "@signet/core/recall";
+import {
+	applyRecallScoreThreshold,
+	buildRecallRequestBody,
+	buildRememberRequestBody,
+	formatRecallText,
+} from "@signet/core/recall";
 import { redactCredentialsDeep } from "@signet/core/credential-detection";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import { z } from "zod";

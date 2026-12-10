@@ -9,13 +9,15 @@ export interface DreamingMcpServerOptions {
 	readonly version: string;
 }
 const manifestSchema = z.object({
-	items: z.array(z.object({
-		id: z.string().min(1),
-		title: z.string(),
-		description: z.string(),
-		readOnly: z.boolean(),
-		inputSchema: z.record(z.string(), z.unknown()),
-	})),
+	items: z.array(
+		z.object({
+			id: z.string().min(1),
+			title: z.string(),
+			description: z.string(),
+			readOnly: z.boolean(),
+			inputSchema: z.record(z.string(), z.unknown()),
+		}),
+	),
 });
 
 export async function createDreamingMcpServer(options: DreamingMcpServerOptions): Promise<McpServer> {

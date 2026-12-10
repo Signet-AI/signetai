@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { DREAMING_CAPABILITY_IDS, getDreamingCapabilityManifest } from "../operations/capabilities";
 import { createDreamingMcpServer } from "./mcp-tools";
@@ -76,8 +76,28 @@ describe("Dreaming MCP tools", () => {
 		expect(JSON.parse(capture.body ?? "{}")).toMatchObject({ agentId: "agent-a", actor: "dreaming-acpx" });
 	});
 
+	it("rejects an unavailable or malformed daemon manifest before exposing tools", async () => {
+		for (const response of [
+			() => new Response("unavailable", { status: 503 }),
+			() => Response.json({ items: [{ id: "invalid" }] }),
+		]) {
+			const request = spyOn(globalThis, "fetch").mockImplementation(async () => response());
+			try {
+				await expect(
+					createDreamingMcpServer({ daemonUrl: "http://localhost:3850", agentId: "agent-a", version: "test" }),
+				).rejects.toThrow();
+			} finally {
+				request.mockRestore();
+			}
+		}
+	});
+
 	it("preserves a retryable capability response for an ACPX caller", async () => {
-		const server = await createDreamingMcpServer({ daemonUrl: "http://localhost:3850", agentId: "agent-a", version: "test" });
+		const server = await createDreamingMcpServer({
+			daemonUrl: "http://localhost:3850",
+			agentId: "agent-a",
+			version: "test",
+		});
 		globalThis.fetch = mock(
 			async () =>
 				new Response(JSON.stringify({ ok: false, retryable: true, retryFrom: 20, error: "writer failed" }), {

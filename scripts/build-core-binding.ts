@@ -7,7 +7,16 @@ const core = join(root, "platform/core");
 const target = process.env.SIGNET_CORE_TARGET;
 const result = spawnSync(
 	"cargo",
-	["build", "--release", "--locked", "-p", "signet-core-napi", "-p", "signet-core-ffi", ...(target === undefined ? [] : ["--target", target])],
+	[
+		"build",
+		"--release",
+		"--locked",
+		"-p",
+		"signet-core-napi",
+		"-p",
+		"signet-core-ffi",
+		...(target === undefined ? [] : ["--target", target]),
+	],
 	{ cwd: core, stdio: "inherit" },
 );
 if (result.status !== 0) process.exit(result.status ?? 1);
