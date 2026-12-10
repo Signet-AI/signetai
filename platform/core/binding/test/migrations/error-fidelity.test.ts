@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { createMigrationDb } from "./fixture.ts";
 
-const guidance = "\n\nYour data is safe — the failed migration was rolled back.\nPlease report this at https://github.com/Signet-AI/signetai/issues\nwith the error message above and your signetai version.";
+const guidance =
+	"\n\nYour data is safe — the failed migration was rolled back.\nPlease report this at https://github.com/Signet-AI/signetai/issues\nwith the error message above and your signetai version.";
 
 for (const fixture of [
 	{
@@ -27,7 +28,9 @@ for (const fixture of [
 		try {
 			db.migrate({ targetVersion: fixture.version - 1, now: "now" });
 			if (fixture.version === 183) {
-				for (const row of db.query<{ name: string }, []>("SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='embeddings'").all())
+				for (const row of db
+					.query<{ name: string }, []>("SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='embeddings'")
+					.all())
 					db.exec(`DROP TRIGGER "${row.name.replaceAll('"', '""')}"`);
 			}
 			db.exec(fixture.seed);
