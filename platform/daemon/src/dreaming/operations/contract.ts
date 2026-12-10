@@ -1,4 +1,10 @@
-import { ATTRIBUTE_KINDS, CLAIM_TIME_PRECISIONS, DEPENDENCY_TYPES, ENTITY_TYPES, ONTOLOGY_PROPOSAL_OPERATIONS } from "@signet/core/types";
+import {
+	ATTRIBUTE_KINDS,
+	CLAIM_TIME_PRECISIONS,
+	DEPENDENCY_TYPES,
+	ENTITY_TYPES,
+	ONTOLOGY_PROPOSAL_OPERATIONS,
+} from "@signet/core/types";
 import { z } from "zod";
 
 const text = z.string().min(1);
