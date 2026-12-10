@@ -22,6 +22,7 @@ pub struct Progress {
     pub version: u32,
     pub name: &'static str,
     pub completed_operations: usize,
+    pub max_query_rows: usize,
     pub phase: Phase,
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -228,6 +229,7 @@ fn apply(
         progress,
         m,
         completed: 0,
+        max_query_rows: 0,
     };
     observed.report(Phase::Running);
     let instant = clock();
@@ -318,6 +320,7 @@ struct Observed<'a> {
     progress: &'a mut dyn FnMut(Progress),
     m: &'a Migration,
     completed: usize,
+    max_query_rows: usize,
 }
 impl Observed<'_> {
     fn report(&mut self, phase: Phase) {
@@ -325,6 +328,7 @@ impl Observed<'_> {
             version: self.m.version,
             name: self.m.name,
             completed_operations: self.completed,
+            max_query_rows: self.max_query_rows,
             phase,
         });
     }
@@ -346,6 +350,7 @@ impl Connection for Observed<'_> {
     }
     fn query(&mut self, sql: &str, params: Params<'_>) -> Result<Rows> {
         let rows = self.db.query(sql, params)?;
+        self.max_query_rows = self.max_query_rows.max(rows.len());
         self.completed();
         Ok(rows)
     }

@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { assertCatalog, catalogSchema, snapshot, type Catalog } from "./schema-catalog.ts";
+import { assertCatalog, snapshot } from "./schema-catalog.ts";
+import { readReferenceCatalog } from "./reference-catalog.ts";
 import { referenceCatalog, loadDriver } from "./schema-parity-driver.ts";
 import { workloadStep } from "./reference-workload.ts";
 
@@ -26,8 +27,7 @@ const names = [
 	"v186",
 	"v195",
 ] as const;
-const readCatalog = (name: string): Catalog =>
-	catalogSchema.parse(JSON.parse(readFileSync(join(reference, name), "utf8")));
+const readCatalog = (name: string) => readReferenceCatalog(reference, name);
 
 after(() => rmSync(scratch, { recursive: true, force: true }));
 

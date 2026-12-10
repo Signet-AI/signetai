@@ -1,4 +1,5 @@
 use crate::compartments::{columns, definition, exists, query, run};
+use crate::migrations::helpers::js_trim;
 use crate::{Connection, Result};
 use crate::{Error, Rows, Value};
 pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
@@ -642,7 +643,4 @@ pub fn install_evidence_purge_lifecycle(conn: &mut dyn Connection) -> Result<()>
 }
 pub fn configure_evidence_purge_connection(conn: &mut dyn Connection) -> Result<()> {
     conn.execute_batch("PRAGMA recursive_triggers=ON")
-}
-fn js_trim(value: &str) -> &str {
-    value.trim_matches(|c| matches!(c, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'))
 }

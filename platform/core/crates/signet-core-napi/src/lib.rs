@@ -180,6 +180,7 @@ impl NativeHandle {
                         let mut value = env.create_object()?;
                         value.set_named_property("version", event.version)?;
                         value.set_named_property("name", event.name)?;
+                        value.set_named_property("maxQueryRows", event.max_query_rows as f64)?;
                         value.set_named_property(
                             "completedOperations",
                             event.completed_operations as u32,

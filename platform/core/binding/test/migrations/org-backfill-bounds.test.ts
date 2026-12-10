@@ -20,7 +20,7 @@ for (const [version, seed] of [
 		"INSERT INTO memory_artifacts(agent_id,source_id,source_kind,source_external_id,source_path,source_sha256,session_id,session_token,captured_at,updated_at) VALUES('default',?,'source_import_text',printf('%064d',1),?,'hash','unbound','unbound','now','now')",
 	],
 ] as const) {
-	test(`migration ${version} retains every backfilled row through native progress`, () => {
+	test(`migration ${version} bounds materialized reads while retaining every backfilled row`, () => {
 		const db = createMigrationDb(":memory:");
 		try {
 			db.migrate({ targetVersion: version - 1, now: new Date().toISOString() });
@@ -36,10 +36,17 @@ for (const [version, seed] of [
 				}
 			})();
 			const completed: number[] = [];
+			const materialized: (number | undefined)[] = [];
 			db.migrate({ targetVersion: version, now: new Date().toISOString() }, (event) => {
-				if (event.phase === "complete") completed.push(event.version);
+				if (event.phase === "complete") {
+					completed.push(event.version);
+					materialized.push(event.maxQueryRows);
+				}
 			});
 			expect(completed).toContain(version);
+			expect(materialized).toHaveLength(1);
+			expect(materialized[0]).toBeGreaterThan(0);
+			expect(materialized[0]).toBeLessThanOrEqual(256);
 			const table =
 				version === 177 ? "evidence_citations" : version === 179 ? "memory_history" : "import_content_registry";
 			expect(db.query(`SELECT COUNT(*) n FROM ${table}`).get()).toEqual({ n: 513 });
