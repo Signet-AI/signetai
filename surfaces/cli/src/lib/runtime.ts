@@ -9,6 +9,7 @@ import {
 	launchdDaemonLegacyPlistPath,
 	launchdDaemonPlistPath,
 	resolveWorkspaceLayout,
+	PRIVATE_DIRECTORY_MODE,
 	spawnHidden as spawn,
 	spawnSyncHidden as spawnSync,
 	type SpawnSyncReturns,
@@ -2177,7 +2178,7 @@ export async function startDaemon(
 	const net = resolveDaemonNetwork(agentsDir, process.env);
 	const inspectorForwarding = await resolveDaemonInspectorForwarding();
 
-	mkdirSync(resolveWorkspaceLayout(agentsDir).runtime, { recursive: true });
+	mkdirSync(resolveWorkspaceLayout(agentsDir).runtime, { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
 
 	const attributionNotice = macOSLaunchAgentAttributionNotice(daemonPath);
 	if (attributionNotice) {
