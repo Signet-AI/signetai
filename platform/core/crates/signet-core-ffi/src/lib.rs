@@ -17,7 +17,7 @@ fn handles() -> &'static Mutex<HashMap<usize, Shared>> {
 }
 fn register(instance: Instance) -> Result<*mut SignetCoreHandle, Error> {
     let id = NEXT
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .map_err(|_| Error::Invalid("Core handle limit exceeded".into()))?;
     handles()
         .lock()

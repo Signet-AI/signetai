@@ -95,7 +95,9 @@ jobs:
       - name: Install dependencies
         run: bun install
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
 
       - name: Build workspace dependencies
         run: bun run build
@@ -250,7 +252,9 @@ jobs:
       - name: Install dependencies
         run: bun install
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
 
       - name: Build
         run: bun run build

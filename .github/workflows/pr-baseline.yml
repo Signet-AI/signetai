@@ -57,6 +57,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
       - name: Install zsh for the installer shell compatibility tests
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y zsh
       - name: Install dependencies
