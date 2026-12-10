@@ -2514,7 +2514,7 @@ process.stdin.on("data", (chunk) => {
 	test("reports the durable result when cancellation lands inside SQLite COMMIT", async () => {
 		const database = makeDb();
 		directory = database.directory;
-		const blocker = new Database(database.path);
+		let blocker: Database | undefined;
 		const commitStarted = join(database.directory, "commit-started");
 		const previousCommitMarker = process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED;
 		process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = commitStarted;
@@ -2523,8 +2523,13 @@ process.stdin.on("data", (chunk) => {
 			client = createDbOwnerClient({ dbPath: database.path });
 			await client.initialize();
 			await client.start();
-			blocker.exec("PRAGMA journal_mode=DELETE; BEGIN");
-			expect(blocker.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
+			const journal = await client.submit<{ readonly journal_mode: string }>(
+				{ kind: "query", statement: { sql: "PRAGMA journal_mode=DELETE", result: "get" } },
+				{ operation: "test.commit-window-journal", lane: "maintenance", deadlineMs: 1000 },
+			).result;
+			expect(journal).toEqual({ journal_mode: "delete" });
+			blocker = new Database(database.path);
+			blocker.exec("BEGIN");
 			blocker.prepare("SELECT id FROM memories").all();
 			const write = client.submit<{ readonly changes: number }>(
 				{
@@ -2549,8 +2554,8 @@ process.stdin.on("data", (chunk) => {
 			).result;
 			expect(rows).toContainEqual({ id: "commit-window-write" });
 		} finally {
-			if (!blockerReleased) blocker.exec("ROLLBACK");
-			blocker.close(true);
+			if (blocker !== undefined && !blockerReleased) blocker.exec("ROLLBACK");
+			blocker?.close(true);
 			if (previousCommitMarker === undefined)
 				Reflect.deleteProperty(process.env, "SIGNET_DB_OWNER_TEST_COMMIT_STARTED");
 			else process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = previousCommitMarker;
