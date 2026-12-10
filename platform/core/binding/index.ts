@@ -50,7 +50,7 @@ export interface MigrationProgress {
 	readonly version: number;
 	readonly name: string;
 	readonly completedOperations: number;
-	readonly maxQueryRows: number;
+	readonly maxQueryRows?: number;
 	readonly phase: "running" | "complete";
 }
 export interface Status {

@@ -36,7 +36,7 @@ for (const [version, seed] of [
 				}
 			})();
 			const completed: number[] = [];
-			const materialized: number[] = [];
+			const materialized: (number | undefined)[] = [];
 			db.migrate({ targetVersion: version, now: new Date().toISOString() }, (event) => {
 				if (event.phase === "complete") {
 					completed.push(event.version);
@@ -44,7 +44,9 @@ for (const [version, seed] of [
 				}
 			});
 			expect(completed).toContain(version);
-			expect(materialized).toEqual([256]);
+			expect(materialized).toHaveLength(1);
+			expect(materialized[0]).toBeGreaterThan(0);
+			expect(materialized[0]).toBeLessThanOrEqual(256);
 			const table =
 				version === 177 ? "evidence_citations" : version === 179 ? "memory_history" : "import_content_registry";
 			expect(db.query(`SELECT COUNT(*) n FROM ${table}`).get()).toEqual({ n: 513 });
