@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { test } from "node:test";
 import { pack, unpack } from "msgpackr";
 
 test("C handle close is idempotent and concurrent calls never use freed memory", () => {
-	const library = process.env.SIGNET_CORE_FFI_PATH;
-	assert.ok(library, "Build signet-core-ffi and set SIGNET_CORE_FFI_PATH");
+	const core = resolve(import.meta.dir, "../..");
+	const configured = process.env.CARGO_TARGET_DIR;
+	const target = configured === undefined ? join(core, "target") : isAbsolute(configured) ? configured : resolve(core, configured);
+	const name = process.platform === "win32" ? "signet_core_ffi.dll" : process.platform === "darwin" ? "libsignet_core_ffi.dylib" : "libsignet_core_ffi.so";
+	const library = process.env.SIGNET_CORE_FFI_PATH ?? join(target, "release", name);
 	const directory = mkdtempSync(join(tmpdir(), "core-ffi-"));
 	const request = Buffer.from(
 		pack({
