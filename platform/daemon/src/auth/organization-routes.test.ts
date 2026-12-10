@@ -1,4 +1,4 @@
-import { initTestDbAccessor } from "../../test-support/joined-accessor";
+import { initTestDbAccessor, restartTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -537,7 +537,7 @@ describe("organization HTTP flows", () => {
 		const warm: unknown = JSON.parse(second.headers.get("x-signet-owner-profile") ?? "null");
 		expect(cold).toEqual(expect.arrayContaining([expect.objectContaining({ operation: "organization.read" })]));
 		expect(warm).toEqual([]);
-		await (await import("../db/owner/runtime")).closeDbOwner();
+		await restartTestDbAccessor(dir);
 		const restarted = await call("/api/cache-proof");
 		expect(restarted.status).toBe(200);
 		expect(JSON.parse(restarted.headers.get("x-signet-owner-profile") ?? "null")).toEqual(
@@ -1409,7 +1409,7 @@ describe("organization HTTP flows", () => {
 		expect((await call("/api/auth/onboarding", "GET", undefined, "")).status).toBe(401);
 		expect((await call("/api/auth/onboarding?userId=" + bob.userId, "GET", undefined, alice.token)).status).toBe(400);
 		expect((await call("/api/auth/onboarding", "POST", { action: "complete" }, alice.token)).status).toBe(200);
-		await (await import("../db/owner/runtime")).closeDbOwner();
+		await restartTestDbAccessor(dir);
 		expect((await (await call("/api/auth/onboarding", "GET", undefined, alice.token)).json()).complete).toBe(true);
 		const audit = await (await call("/api/org/audit?action=user.visibility_acknowledged")).json();
 		expect(
@@ -3416,7 +3416,7 @@ describe("organization HTTP flows", () => {
 		const later = clock() + 61_000;
 		try {
 			Date.now = () => later;
-			await (await import("../db/owner/runtime")).closeDbOwner();
+			await restartTestDbAccessor(dir);
 			const retry = await call("/api/auth/refresh", "POST", { refreshToken: session.refreshToken }, "");
 			expect(retry.status).toBe(200);
 			const same = await retry.json();

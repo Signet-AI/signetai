@@ -1,4 +1,4 @@
-import { initTestDbAccessor } from "../../test-support/joined-accessor";
+import { initTestDbAccessor, restartTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -139,7 +139,7 @@ describe("constrained operator settings", () => {
 		const audit = await (await call("/api/org/audit?action=operator.settings_updated")).json();
 		expect(audit.events).toHaveLength(5);
 		expect(JSON.stringify(audit)).not.toContain("Use reproducible examples.");
-		await (await import("../db/owner/runtime")).closeDbOwner();
+		await restartTestDbAccessor(dir);
 		expect(await (await call("/api/org/operator/settings")).json()).toEqual(result);
 	});
 	test("members, compliance and agent keys cannot read or change instance settings", async () => {

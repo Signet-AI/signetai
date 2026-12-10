@@ -1,4 +1,4 @@
-import { initTestDbAccessor } from "../../test-support/joined-accessor";
+import { initTestDbAccessor, restartTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -117,7 +117,7 @@ test("upgrade preview is durable, reversible and has no ownership side effects u
 		await call(`/api/org/upgrade/${draft.id}`, "PUT", { revision: revised.revision, plan: input() })
 	).json();
 	expect(restored.preview).toEqual(draft.preview);
-	await closeDbOwner();
+	await restartTestDbAccessor(dir);
 	const recovered = await (await call(`/api/org/upgrade/${draft.id}`)).json();
 	expect(recovered.revision).toBe(restored.revision);
 	expect(recovered.preview).toEqual(draft.preview);
@@ -261,7 +261,7 @@ test("upgrade resumes its committed batch cursor after owner restart without dup
 	expect(checkpoint.completedSteps).toBeGreaterThan(0);
 	expect(checkpoint.status).toBe("running");
 	await (await import("./organization-upgrade")).stopOrganizationUpgradeRuntime();
-	await closeDbOwner();
+	await restartTestDbAccessor(dir);
 	const recovered = await (await call(`/api/org/upgrade/${draft.id}`)).json();
 	expect(recovered.completedSteps).toBeGreaterThanOrEqual(checkpoint.completedSteps);
 	expect(recovered.status).toBe("running");

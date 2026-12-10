@@ -1,10 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { migrate } from "@signet/core-binding";
 import { dirname } from "node:path";
-import { closeDbAccessor, initDbAccessorLite } from "../src/db/owner/accessor";
+import { closeDbAccessor, getDbAccessorPath, initDbAccessorLite } from "../src/db/owner/accessor";
 import { closeDbOwner, startDbOwner } from "../src/db/owner/runtime";
 
 let migratedSchema: Buffer | undefined;
+
+export async function restartTestDbAccessor(agentsDir: string): Promise<number> {
+	return await initTestDbAccessor(getDbAccessorPath(), { agentsDir });
+}
 
 export async function initTestDbAccessor(path: string, opts?: { readonly agentsDir?: string }): Promise<number> {
 	await closeDbAccessor();
