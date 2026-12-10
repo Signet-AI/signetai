@@ -1,4 +1,4 @@
-import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { test, expect } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

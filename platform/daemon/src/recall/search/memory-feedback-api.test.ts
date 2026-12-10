@@ -1,4 +1,4 @@
-import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Hono } from "hono";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";

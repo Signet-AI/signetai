@@ -1,4 +1,4 @@
-import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import * as contentReads from "../../recall/scope/content-read";
 import { getDreamingReviewedEvidence } from "./reviews";
 import { getDreamingEvidenceExclusions } from "../passes/dreaming";

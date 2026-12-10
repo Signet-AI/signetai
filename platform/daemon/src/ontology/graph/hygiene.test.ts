@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
-import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import {
 	ZERO_ACTIVE_ATTRIBUTE_ENTITIES_SQL,

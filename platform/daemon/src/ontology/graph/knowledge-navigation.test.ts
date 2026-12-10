@@ -1,4 +1,4 @@
-import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { getDbOwner } from "../../db/owner/runtime";
 import { afterEach, describe, expect, test, spyOn } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";

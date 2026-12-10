@@ -1,4 +1,4 @@
-import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { localPrincipal } from "../../auth/principal";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { Database } from "bun:sqlite";

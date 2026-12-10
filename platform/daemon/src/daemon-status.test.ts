@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Hono } from "hono";
 import { cleanupTestTempDir, createTestTempDir } from "./runtime/testing/test-temp-dir";
-import { initTestDbAccessor } from "./runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../test-support/joined-accessor";
 import { createDbOwnerClient, type DbOwnerClient } from "./db/owner/client";
 
 let app: Hono;

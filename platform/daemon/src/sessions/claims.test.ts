@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
-import { initTestDbAccessor } from "../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { createSessionClaimStore } from "./claims";
 import {
 	_expireSessionForTest,

@@ -1,4 +1,4 @@
-import { initTestDbAccessor } from "../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { COMPARTMENT_TABLES } from "@signet/core";
 import ts from "typescript";

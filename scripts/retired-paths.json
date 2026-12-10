@@ -1148,5 +1148,15 @@
 		"path": "platform/daemon/src/pipeline/dreaming-graph-owner.ts",
 		"reason": "Keep Dreaming graph SQL in its existing capability owner, not a separate ownership exception.",
 		"retiredIn": "2026-11-25"
+	},
+	{
+		"path": "platform/daemon/src/runtime/testing/db-owner-fixture.ts",
+		"reason": "Merged into platform/daemon/test-support/joined-accessor.ts outside the production import graph.",
+		"retiredIn": "2026-12-10"
+	},
+	{
+		"path": "platform/daemon/src/db/owner/test-support/joined-accessor.ts",
+		"reason": "Merged into platform/daemon/test-support/joined-accessor.ts outside the production import graph.",
+		"retiredIn": "2026-12-10"
 	}
 ]

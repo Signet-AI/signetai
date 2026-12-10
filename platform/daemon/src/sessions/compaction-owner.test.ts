@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Hono } from "hono";
 import { createDbOwnerClient } from "../db/owner/client";
 import { closeDbAccessor, getDbAccessor, prepareTypedStatement } from "../db/owner/accessor";
-import { initTestDbAccessor } from "../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "../transcripts/store/lifecycle";
 import { upsertSessionTranscriptAsync } from "../transcripts/store/session-transcripts";
 import { WriteProject } from "../memory/write-project";

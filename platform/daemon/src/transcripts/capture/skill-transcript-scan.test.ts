@@ -1,4 +1,4 @@
-import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { openConnection } from "@signet/core-binding";
 
 import type { Connection as Database } from "@signet/core-binding";

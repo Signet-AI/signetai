@@ -1,5 +1,5 @@
 import { closeDbOwner } from "../../db/owner/runtime";
-import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import {

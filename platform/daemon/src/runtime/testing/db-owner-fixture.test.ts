@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwner, registerDbOwnerIsolatedTestAccessor } from "../../db/owner/runtime";
-import { initTestDbAccessor } from "./db-owner-fixture";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 
 const directory = mkdtempSync(join(tmpdir(), "signet-owner-fixture-"));
 
