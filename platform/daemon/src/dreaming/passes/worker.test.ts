@@ -313,8 +313,7 @@ async function createRealOwnerTriggerFixture(
 		const scopeDelay = createScopeDelayOwner(owner);
 		const maintenance = createDbOwnerMaintenance({ dbPath, owner: scopeDelay.client });
 		await owner.start();
-		if (options.commitPauseMs === undefined && options.commitResultPauseMs === undefined)
-			await owner.initialize(agentsDir);
+		await owner.initialize(agentsDir);
 		registerDbOwnerMaintenance(maintenance);
 		registered = true;
 		worker = startDreamingWorker(accessor, defaultCfg(), agentsDir, "default", {
