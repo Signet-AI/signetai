@@ -187,7 +187,7 @@ fn migrate_python(db: &mut dyn Connection, now: &str) -> Result<usize> {
         let mut tags = match row_value(&rows, i, "tags") {
             Value::Text(s) if !s.is_empty() => s
                 .split(',')
-                .map(|s| s.trim().to_owned())
+                .map(|s| helpers::js_trim(s).to_owned())
                 .collect::<Vec<_>>(),
             _ => Vec::new(),
         };
