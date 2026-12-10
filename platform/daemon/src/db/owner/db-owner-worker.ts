@@ -1395,10 +1395,9 @@ export function runDbOwnerWorker(): void {
 		if (staleEpoch && job.lane !== "read" && job.lane !== "verify")
 			throw Object.assign(new Error("DB owner has retired after an epoch takeover"), { code: "STALE_EPOCH" });
 		if (job.request.kind !== "initialize" && job.lane !== "verify" && coreConnection.epoch === 0) {
-			coreConnection.migrate({ now: new Date().toISOString() });
-			db = withFtsAdmissionWrites(coreConnection);
-			installAuthorityEpoch();
-			installHeadInvalidation();
+			throw Object.assign(new Error("DB owner must initialize before serving jobs"), {
+				code: "DB_OWNER_NOT_INITIALIZED",
+			});
 		}
 		if (job.request.kind === "session_start_candidates") {
 			if (job.lane !== "read") throw new Error("Candidate pools require the read lane");
