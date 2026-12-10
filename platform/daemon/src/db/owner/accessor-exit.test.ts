@@ -9,7 +9,11 @@ test("offline accessor init and close releases the process", async () => {
 	const child = Bun.spawn([process.execPath, "--eval", script], { stdout: "pipe", stderr: "pipe" });
 	const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
 	try {
-		const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+		const [code, output, error] = await Promise.all([
+			child.exited,
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+		]);
 		expect(output, error).toContain("closed");
 		expect(code, error).toBe(0);
 	} finally {

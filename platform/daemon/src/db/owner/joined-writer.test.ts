@@ -81,9 +81,16 @@ test("joined writer exposes takeover as a typed retirement on its first failed w
 	let next: ReturnType<typeof open> | undefined;
 	try {
 		await owner.initialize(directory);
-		initDbAccessorLite(path, "builtin:sqlite-vec", () => owner.health(), () => owner.retireWrites());
+		initDbAccessorLite(
+			path,
+			"builtin:sqlite-vec",
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
 		next = open(path, { lock: "external", networkFilesystem: false, now: new Date().toISOString() });
-		await expect(runWriteTxAsync(getDbAccessor(), (db) => db.exec("CREATE TABLE must_not_commit(value TEXT)"))).rejects.toBeInstanceOf(DbOwnerEpochRetiredError);
+		await expect(
+			runWriteTxAsync(getDbAccessor(), (db) => db.exec("CREATE TABLE must_not_commit(value TEXT)")),
+		).rejects.toBeInstanceOf(DbOwnerEpochRetiredError);
 		expect(owner.health().state).toBe("retired");
 		expect(next.connection().prepare("SELECT name FROM sqlite_schema WHERE name='must_not_commit'").all()).toEqual([]);
 	} finally {

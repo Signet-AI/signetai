@@ -93,7 +93,7 @@ describe("dependency history compaction", () => {
 
 	async function startOwner(): Promise<DbOwnerClient> {
 		owner ??= createDbOwnerClient({ dbPath: path });
-		await owner.start();
+		if (owner.health().initialization !== "ready") await owner.initialize();
 		return owner;
 	}
 

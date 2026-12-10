@@ -879,6 +879,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			return await start();
 		}
 		const timeoutMs = resolveStartupTimeoutMs(options);
+		const reinitialize = initialization === "ready";
+		if (reinitialize) initialization = "not_started";
 		state = "starting";
 		coreEpoch = undefined;
 		lastError = null;
@@ -933,11 +935,18 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				rejectStartup?.(error);
 			};
 		});
+		if (reinitialize) {
+			startPromise = startPromise.then(async () => {
+				await initialize(initializationAgentsDir);
+			});
+			recovery = startPromise;
+		}
 		const currentStartPromise = startPromise;
 		try {
 			await currentStartPromise;
 		} finally {
 			if (startPromise === currentStartPromise) startPromise = null;
+			if (recovery === currentStartPromise) recovery = null;
 		}
 	}
 
@@ -948,6 +957,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			async () => {
 				const entry = pending.get(jobId);
 				if (entry === undefined || entry.settled) return;
+				if (recovery !== null && entry.job.request.kind !== "initialize") {
+					dispatch(jobId);
+					return;
+				}
 				const owner = child;
 				if (owner === null || state !== "ready") {
 					dispatch(jobId);

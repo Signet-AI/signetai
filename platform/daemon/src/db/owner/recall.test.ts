@@ -122,6 +122,7 @@ describe("DB owner recall lane", () => {
 		await closeDbAccessor();
 
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		await client.initialize(directory ?? undefined);
 		try {
 			const routed = await hybridRecallThroughDbOwner(
 				client,
@@ -169,7 +170,7 @@ describe("DB owner recall lane", () => {
 		await closeDbAccessor();
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
 		try {
-			await client.initialize(directory);
+			await client.initialize(directory ?? undefined);
 			await registerDbOwnerClient(databasePath, client);
 			initDbAccessorLite(
 				databasePath,
@@ -204,6 +205,7 @@ describe("DB owner recall lane", () => {
 				events.push({ event, properties: { ...properties } }),
 		} as never);
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		await client.initialize(directory ?? undefined);
 		try {
 			const routed = await hybridRecallThroughDbOwner(
 				client,
@@ -259,6 +261,7 @@ describe("DB owner recall lane", () => {
 			},
 		} as never);
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		await client.initialize(directory ?? undefined);
 		try {
 			const response = await hybridRecallThroughDbOwner(
 				client,
@@ -296,7 +299,7 @@ describe("DB owner recall lane", () => {
 
 		const client = createDbOwnerClient({ dbPath: databasePath });
 		try {
-			await client.initialize(directory);
+			await client.initialize(directory ?? undefined);
 			const cfg = testConfig(directory);
 			const result = await hybridRecallThroughDbOwner(
 				client,
@@ -342,6 +345,7 @@ describe("DB owner recall lane", () => {
 		await closeDbAccessor();
 
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		await client.initialize(directory ?? undefined);
 		try {
 			const result = await vectorSearchThroughDbOwner(client, Array.from(ownerVectorFixture), {
 				limit: 1,
@@ -407,6 +411,7 @@ describe("DB owner recall lane", () => {
 				}
 				await closeDbAccessor();
 				const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+				await client.initialize(directory ?? undefined);
 				try {
 					return await vectorSearchThroughDbOwner(client, Array.from(ownerVectorFixture), {
 						limit: 5,
@@ -549,6 +554,7 @@ inference:
 		};
 		await closeDbAccessor();
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		await client.initialize(directory ?? undefined);
 		try {
 			const routed = await hybridRecallThroughDbOwner(
 				client,
@@ -640,6 +646,7 @@ inference:
 		};
 		await closeDbAccessor();
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		await client.initialize(directory ?? undefined);
 		try {
 			let failure: unknown;
 			try {

@@ -7,7 +7,8 @@ import { repairVectorAdmissionStepInTx } from "@signet/core";
 import { Hono } from "hono";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { syncVecInsert, vectorToBlob } from "../../db/owner/helpers";
-import { createDbOwnerClient, type DbOwnerClient } from "../../db/owner/client";
+import type { DbOwnerClient } from "../../db/owner/client";
+import { getDbOwner } from "../../db/owner/runtime";
 
 const DIMENSIONS = 768;
 function vec(signal: number[]): number[] {
@@ -105,7 +106,7 @@ memory:
 		resetDbFiles();
 		const dbPath = join(agentsDir, "memory", "memories.db");
 		await initDbAccessor(dbPath);
-		recallOwner = createDbOwnerClient({ dbPath, workerRole: "recall" });
+		recallOwner = await getDbOwner();
 		app = new Hono();
 		registerMemoryRoutes(app, { recallOwner });
 	});

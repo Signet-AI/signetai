@@ -5,13 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { createDbOwnerClient } from "../../db/owner/client";
+import { repairVectorAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { executeClassificationJob, type ClassificationRequest, type ClassificationActor } from "./classifications";
 
 test("real DB owner commits classifications and exposes terminal durable job state through IPC", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "signet-classification-owner-"));
 	const dbPath = join(directory, "signet.db");
 	const db = currentClassificationFixture();
-	db.exec("UPDATE organization SET claimed_at='now',agent_model='single' WHERE id=1");
+	db.exec(
+		"UPDATE organization SET claimed_at='now',agent_model='single' WHERE id=1; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine)",
+	);
 	db.prepare(
 		"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,agent_id,chunk_text,created_at) VALUES('v','v',?,3,'memory','m','default','secret','now')",
 	).run(new Uint8Array(12));
@@ -50,7 +53,8 @@ test("real DB owner commits classifications and exposes terminal durable job sta
 		throw new Error("invalid owner result");
 	};
 	try {
-		await owner.start();
+		await owner.initialize(directory);
+		await repairVectorAdmissionThroughOwner(owner);
 		const id = field(
 			await request({
 				op: "create",

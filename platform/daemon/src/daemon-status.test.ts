@@ -323,7 +323,7 @@ describe("daemon status contract", () => {
 		process.env.SIGNET_TEST_DB_OWNER_VACUUM_ACTIVE_FILE = activeFile;
 		const server = Bun.serve({ port: 0, fetch: app.fetch });
 		try {
-			await owner.start();
+			await owner.initialize(dir);
 			const { registerDbOwnerClient } = await import("./db/owner/runtime");
 			await registerDbOwnerClient(dbPath, owner);
 			initDbAccessorReadOnly(dbPath, "builtin:sqlite-vec", { agentsDir: dir });
