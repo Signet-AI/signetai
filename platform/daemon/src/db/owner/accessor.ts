@@ -47,6 +47,7 @@ import {
 	resolveWorkspacePath,
 	missingCompartmentVectorSql,
 } from "@signet/core";
+import { DbOwnerEpochRetiredError } from "./client";
 import { closeDbAccessorParticipants } from "./accessor-lifecycle";
 import {
 	type DbOperationOutcome,
@@ -1563,7 +1564,7 @@ export function initDbAccessorLite(
 		false,
 		() => {
 			const health = ownerHealth();
-			if (health.staleEpoch) throw Object.assign(new Error("DB owner epoch is stale"), { code: "STALE_EPOCH" });
+			if (health.staleEpoch) throw new DbOwnerEpochRetiredError();
 			return health.state === "ready" && health.databaseReady ? health.coreEpoch : undefined;
 		},
 		openJoinedWriter,

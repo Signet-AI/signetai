@@ -11,7 +11,14 @@ const healthSchema = z.object({
 	pid: z.number(),
 	agentsDir: z.string(),
 	status: z.string(),
-	dbOwner: z.object({ pid: z.number().nullable(), staleEpoch: z.boolean().optional() }).nullable(),
+	dbOwner: z
+		.object({
+			pid: z.number().nullable(),
+			state: z.string(),
+			lastError: z.string().nullable(),
+			staleEpoch: z.boolean().optional(),
+		})
+		.nullable(),
 });
 function alive(pid: number): boolean {
 	try {
@@ -134,6 +141,39 @@ test("real daemon permanently retires stale writes while reads remain available"
 		expect(health.dbOwner?.pid).toBe(ownerPid);
 		expect(health.dbOwner?.staleEpoch).toBe(true);
 		expect(health.status).toBe("degraded");
+		expect(health.dbOwner?.state).toBe("retired");
+		expect(health.dbOwner?.lastError).toBe("another owner took over this workspace");
+		const recall = await fetch(`${endpoint}/api/memory/recall`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ agentId: "default", query: "epoch handoff", limit: 5 }),
+		});
+		expect(recall.status, await recall.clone().text()).toBe(200);
+		const integrity = z.object({
+			databaseIntegrity: z.object({ state: z.string(), repairGuidance: z.string().nullable() }),
+		});
+		const status = integrity.parse(await (await fetch(`${endpoint}/health`)).json());
+		expect(status.databaseIntegrity.state).not.toBe("unavailable");
+		expect(status.databaseIntegrity.repairGuidance).toBeNull();
+		if (ownerPid === null) throw new Error("Missing retired owner PID");
+		process.kill(ownerPid, "SIGKILL");
+		await Bun.sleep(500);
+		for (const [route, body] of [
+			["/api/memory/recall", { agentId: "default", query: "epoch handoff" }],
+			["/api/hooks/session-start", { agentId: "default", sessionKey: "retired-session", harness: "claude-code" }],
+			["/api/hooks/session-end", { agentId: "default", sessionKey: "retired-session", harness: "claude-code" }],
+		] as const) {
+			const response = await fetch(`${endpoint}${route}`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(body),
+			});
+			expect(response.status, await response.clone().text()).toBe(503);
+			expect(await response.text()).toContain("another owner took over this workspace");
+		}
+		const after = healthSchema.parse(await (await fetch(`${endpoint}/health`)).json());
+		expect(after.dbOwner?.state).toBe("retired");
+		expect(after.dbOwner?.pid).toBeNull();
 		const rows = next.connection().query("SELECT content FROM memories ORDER BY rowid").all();
 		expect(rows).toEqual([{ content: "epoch handoff keeps durable evidence" }]);
 		kill("SIGTERM");

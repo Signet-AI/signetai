@@ -223,6 +223,7 @@ export function updateDatabaseIntegrityStatus(
 ): void {
 	const health = owner?.health();
 	const failed = progress.failedObjects > 0 || errors.length > 0;
+	if (health?.staleEpoch) return;
 	const operationalFailure = progress.phase === "unavailable" || progress.phase === "timed_out";
 	const degraded = progress.phase === "degraded" || progress.degradationReason !== null;
 	const ftsVerification: FtsVerificationStatus =
@@ -681,6 +682,7 @@ async function runOwnerDeferredIntegrityCheck(
 		return latestStatus;
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
+		if (owner.health().staleEpoch) return latestStatus;
 		const timedOut = error instanceof DbOwnerDeadlineError || error instanceof IntegrityCheckTimeoutError;
 		latestStatus = statusWith(
 			"unavailable",

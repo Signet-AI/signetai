@@ -1393,7 +1393,7 @@ export function runDbOwnerWorker(): void {
 
 	async function execute(job: DbOwnerJob, context: JobExecutionContext): Promise<unknown> {
 		if (staleEpoch && job.lane !== "read" && job.lane !== "verify")
-			throw Object.assign(new Error("DB owner has retired after an epoch takeover"), { code: "STALE_EPOCH" });
+			throw Object.assign(new Error("another owner took over this workspace"), { code: "STALE_EPOCH" });
 		if (job.request.kind !== "initialize" && job.lane !== "verify" && coreConnection.epoch === 0) {
 			throw Object.assign(new Error("DB owner must initialize before serving jobs"), {
 				code: "DB_OWNER_NOT_INITIALIZED",
@@ -2043,7 +2043,6 @@ export function runDbOwnerWorker(): void {
 			} catch (error) {
 				if (typeof error === "object" && error !== null && "code" in error && error.code === "STALE_EPOCH") {
 					staleEpoch = true;
-					writeBlocked = true;
 				}
 				if (error instanceof DbOwnerCancellationRequested) {
 					result(job.id, "cancelled", undefined, { startedAt, finishedAt: Date.now() });
@@ -2078,7 +2077,6 @@ export function runDbOwnerWorker(): void {
 		}
 		if (command.type === "retire_writes") {
 			staleEpoch = true;
-			writeBlocked = true;
 			return;
 		}
 		if (command.type === "set_write_blocked") {

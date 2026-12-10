@@ -1,5 +1,6 @@
 import "./request-read";
-import { isDbOwnerUnavailable } from "../../db/owner/client";
+import { isDbOwnerUnavailable, DbOwnerEpochRetiredError } from "../../db/owner/client";
+import { getDbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { ownerRequestProfiling } from "../../db/observability/request-profile";
 import { isIP } from "node:net";
 import type { Context, Hono } from "hono";
@@ -41,7 +42,10 @@ export function registerGlobalMiddleware(app: Hono): void {
 		if (pending) return pending;
 		if (isDbOwnerUnavailable(error)) {
 			context.header("Retry-After", "1");
-			return context.json({ error: "DB owner unavailable", code: String(error.code), retryable: true }, 503);
+			return context.json(
+				{ error: error.message, code: String(error.code), retryable: error.code !== "STALE_EPOCH" },
+				503,
+			);
 		}
 		if (error instanceof HTTPException) return error.getResponse();
 		logger.error("daemon", "HTTP request failed", error);
@@ -56,6 +60,14 @@ export function registerGlobalMiddleware(app: Hono): void {
 		}),
 	);
 	app.use("*", async (c, next) => {
+		const ownerHealth = getDbOwnerMaintenance()?.health();
+		if (
+			!c.req.path.startsWith("/health") &&
+			c.req.path !== "/api/status" &&
+			ownerHealth?.state === "retired" &&
+			ownerHealth.pid === null
+		)
+			throw new DbOwnerEpochRetiredError();
 		if (shuttingDown && !c.req.path.startsWith("/health")) {
 			c.status(503);
 			return c.json({ error: "shutting down" });
