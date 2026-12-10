@@ -1,3 +1,4 @@
+import { DbOwnerError, DbOwnerEpochRetiredError } from "./errors";
 import { observeRequestOwnerJob } from "../observability/request-profile";
 import { randomUUID } from "node:crypto";
 import {
@@ -138,25 +139,7 @@ export interface DbOwnerClient {
 	migrationControl(): MigrationControlBoundary;
 }
 
-export class DbOwnerError extends Error {
-	readonly code: string | number;
-	readonly sqliteCode?: string | number;
-	readonly causeFamily?: DbOwnerFailureCause;
-
-	constructor(code: string | number, message: string, causeFamily?: DbOwnerFailureCause, sqliteCode?: string | number) {
-		super(message);
-		this.name = "DbOwnerError";
-		this.code = code;
-		this.sqliteCode = sqliteCode;
-		this.causeFamily = causeFamily;
-	}
-}
-
-export class DbOwnerEpochRetiredError extends DbOwnerError {
-	constructor() {
-		super("STALE_EPOCH", "another owner took over this workspace");
-	}
-}
+export { DbOwnerError, DbOwnerEpochRetiredError } from "./errors";
 
 export class DbOwnerDeadlineError extends DbOwnerError {
 	constructor(jobId: string) {

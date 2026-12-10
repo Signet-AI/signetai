@@ -48,7 +48,7 @@ import {
 	resolveWorkspacePath,
 	missingCompartmentVectorSql,
 } from "@signet/core";
-import { DbOwnerEpochRetiredError } from "./client";
+import { DbOwnerEpochRetiredError } from "./errors";
 import { closeDbAccessorParticipants } from "./accessor-lifecycle";
 import {
 	type DbOperationOutcome,
