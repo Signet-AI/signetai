@@ -399,3 +399,9 @@ test("replay identity still rejects a changed semantic payload", () => {
 	mutate(handle, "queue.admit", "identity", { generation: String(handle.epoch), now: 1000, job: job("original") });
 	assert.throws(() => mutate(handle, "queue.admit", "identity", { generation: String(handle.epoch), now: 1001, job: job("different") }), { code: "REQUEST_ID_CONFLICT" });
 });
+test("core status reports statically linked vector support", () => {
+	const handle = owner(workspace());
+	const status = handle.call<{ readonly sqliteVecVersion?: string }>("status", {});
+	assert.equal(typeof status.sqliteVecVersion, "string");
+	assert.deepEqual(handle.connection().prepare("SELECT vec_version() version").get(), { version: status.sqliteVecVersion });
+});

@@ -57,6 +57,7 @@ export interface Status {
 	readonly latestVersion: number;
 	readonly epoch: number;
 	readonly sqliteVersion: string;
+	readonly sqliteVecVersion: string;
 }
 export interface Migration {
 	readonly version: number;
@@ -332,6 +333,9 @@ export class Connection {
 		this.filename = filename;
 		this.strict = strict;
 		this.safe = safe;
+	}
+	status(): Status {
+		return decode(invoke(() => this.native.call(pack({ op: "status", payload: {} }))));
 	}
 	get epoch(): number {
 		return invoke(() => this.native.epoch);

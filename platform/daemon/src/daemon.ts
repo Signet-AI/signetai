@@ -85,7 +85,6 @@ import {
 	getVectorRuntimeStatus,
 	initDbAccessorLite,
 	initDbAccessorReadOnly,
-	isVectorRuntimeUsable,
 	pendingMigrationBackupPath,
 	pruneMigrationBackupsAfterIntegrity,
 	setDatabaseIntegrityWritesBlocked,
@@ -2984,10 +2983,6 @@ async function main() {
 							"maintenance.vec-backfill-config",
 						);
 						if (migrationIntegrityWritesBlocked) return;
-						if (!isVectorRuntimeUsable()) {
-							logger.warn("startup-recovery", "Skipping vector backfill slice because sqlite-vec is unavailable");
-							return;
-						}
 						const deadlineAt = Date.now() + VEC_EMBEDDING_POST_READY_BUDGET_MS;
 						let cursor = "";
 						for (;;) {

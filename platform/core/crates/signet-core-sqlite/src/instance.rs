@@ -36,6 +36,7 @@ pub struct Status {
     pub latest_version: u32,
     pub epoch: u64,
     pub sqlite_version: &'static str,
+    pub sqlite_vec_version: String,
 }
 
 enum StatementStart {
@@ -192,6 +193,15 @@ impl Instance {
             latest_version: latest_version(),
             epoch: self.epoch,
             sqlite_version: Sqlite::sqlite_version(),
+            sqlite_vec_version: self
+                .conn
+                .query("SELECT vec_version() version", signet_core::Params::None)?
+                .first("version")
+                .and_then(signet_core::Value::as_str)
+                .ok_or_else(|| {
+                    signet_core::Error::Invalid("Bundled sqlite-vec is unavailable".into())
+                })?
+                .to_owned(),
         })
     }
 

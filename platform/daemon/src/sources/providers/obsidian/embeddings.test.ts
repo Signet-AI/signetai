@@ -378,7 +378,7 @@ describe("Obsidian source embeddings", () => {
 		});
 
 		const runtime = getVectorRuntimeStatus();
-		if (!runtime.extensionLoaded) return;
+		expect(runtime.sqliteVecVersion).toBeString();
 		const mirroredRows = getDbAccessor().withReadDb(
 			(db) => (db.prepare("SELECT COUNT(*) AS count FROM vec_embeddings_rowids").get() as { count: number }).count,
 		);
