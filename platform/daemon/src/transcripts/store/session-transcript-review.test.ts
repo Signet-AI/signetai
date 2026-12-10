@@ -443,7 +443,7 @@ test("journaled lifecycle intent survives restart and a backward clock", () => {
 	const module = (path: string): string => new URL(`${path}.ts`, import.meta.url).href;
 	const setup = `
 		import { closeDbAccessor, getDbAccessor } from ${JSON.stringify(module("../../db/owner/accessor"))};
-		import { initTestDbAccessor } from ${JSON.stringify(module("../../runtime/testing/db-owner-fixture"))};
+		import { initTestDbAccessor } from ${JSON.stringify(module("../../../test-support/joined-accessor"))};
 		import { deleteSessionTranscript, updateTranscriptLifecycle } from ${JSON.stringify(module("./lifecycle"))};
 		import { upsertSessionTranscriptAsync } from ${JSON.stringify(module("./session-transcripts"))};
 		import { withTranscriptLifecycleIntents } from ${JSON.stringify(module("./lifecycle-intents"))};
