@@ -26,8 +26,6 @@
 	"platform/core/src/daemon-runtime.ts": "2.9",
 	"platform/core/src/daemon-url.test.ts": "2.9",
 	"platform/core/src/daemon-url.ts": "2.9",
-	"platform/core/src/database-npm-root.test.ts": "2.1",
-	"platform/core/src/database-vec-path.test.ts": "2.1",
 	"platform/core/src/export.ts": "2.9",
 	"platform/core/src/fts-schema.test.ts": "2.2",
 	"platform/core/src/fts-schema.ts": "2.2",
