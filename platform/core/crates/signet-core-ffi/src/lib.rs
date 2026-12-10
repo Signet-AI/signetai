@@ -16,9 +16,16 @@ fn handles() -> &'static Mutex<HashMap<usize, Shared>> {
     HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 fn register(instance: Instance) -> Result<*mut SignetCoreHandle, Error> {
-    let id = NEXT
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-        .map_err(|_| Error::Invalid("Core handle limit exceeded".into()))?;
+    let mut id = NEXT.load(Ordering::Relaxed);
+    loop {
+        let next = id
+            .checked_add(1)
+            .ok_or_else(|| Error::Invalid("Core handle limit exceeded".into()))?;
+        match NEXT.compare_exchange_weak(id, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(current) => id = current,
+        }
+    }
     handles()
         .lock()
         .map_err(|_| Error::Invalid("Core registry is poisoned".into()))?
