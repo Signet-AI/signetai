@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -11,6 +11,8 @@ import {
 	resolveWorkspaceLayout,
 	serializeWorkspaceLayout,
 	type WorkspaceLayoutOverrides,
+	workspaceLayoutFilePath,
+	workspaceLayoutFromContent,
 } from "./workspace-layout";
 
 const env = (configHome: string): NodeJS.ProcessEnv => ({ XDG_CONFIG_HOME: configHome });
@@ -108,6 +110,22 @@ describe("canonical workspace layout resolver", () => {
 		}
 	});
 
+	it("resolves the same layout from file content as from disk", () => {
+		const root = mkdtempSync(join(tmpdir(), "layout-content-"));
+		try {
+			expect(workspaceLayoutFromContent(root, null)).toEqual(resolveWorkspaceLayout(root));
+			persistWorkspaceLayout(root, { version: 2, overrides: overrides(root) });
+			const content = readFileSync(workspaceLayoutFilePath(root), "utf8");
+			expect(workspaceLayoutFromContent(root, content)).toEqual(resolveWorkspaceLayout(root));
+			expect(() => workspaceLayoutFromContent(root, "{")).toThrow(/Invalid workspace layout state/);
+			expect(() => workspaceLayoutFromContent(root, JSON.stringify({ version: 9 }))).toThrow(
+				/unsupported workspace layout version/,
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("refuses unknown layout versions instead of falling back", () => {
 		const root = mkdtempSync(join(tmpdir(), "layout-unknown-"));
 		try {
@@ -131,6 +149,16 @@ describe("canonical workspace layout resolver", () => {
 			}
 			expect(existsSync(join(root, "files", "sources.json"))).toBe(false);
 			expect(JSON.parse(readFileSync(join(root, "workspace-layout.json"), "utf8")).version).toBe(2);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it.skipIf(process.platform === "win32")("creates the runtime directory readable by its owner only", () => {
+		const root = mkdtempSync(join(tmpdir(), "layout-runtime-mode-"));
+		try {
+			const result = createFreshWorkspaceV2(root, { env: env(join(root, "config")) });
+			expect(statSync(result.runtime).mode & 0o777).toBe(0o700);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
