@@ -224,15 +224,6 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
         "compartments.admission_fingerprint" => {
             value(c::admission_fingerprint(r::identifier(text(p, "alias")?)?))
         }
-        "compartments.vector_recall_rows_sql" => value(c::vector_recall_rows_sql(
-            text(p, "base")?,
-            text(p, "store")?,
-            text(p, "condition")?,
-        )?),
-        "compartments.vector_admission_remove_sql" => value(c::vector_admission_remove_sql(
-            text(p, "base")?,
-            text(p, "ids")?,
-        )?),
         "compartments.vector_admission_move_sql" => {
             value(c::vector_admission_move_sql(&c::VectorAdmissionMove {
                 base: text(p, "base")?,
@@ -257,7 +248,6 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             text(p, "base")?,
             text(p, "condition")?,
         )?),
-        "compartments.fts_source_ready" => value(c::fts_source_ready(db(conn)?, text(p, "base")?)?),
         "read_scope.identifier" => value(r::identifier(text(p, "value")?)?),
         "read_scope.missing_classification_audience_sql" => value(
             r::missing_classification_audience_sql(text(p, "classification")?),

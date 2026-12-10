@@ -49,6 +49,7 @@ export function auditCoreCi(sources: Readonly<Record<string, string>>): readonly
 				"bun scripts/check-core-header.ts",
 				"bun scripts/check-core-types.ts",
 				"bun scripts/audit-core-transactions.ts",
+				"bun scripts/audit-parent-writes.ts",
 			],
 			"core-asan": [
 				"build --release",

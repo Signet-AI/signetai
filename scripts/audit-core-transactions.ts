@@ -6,8 +6,7 @@ import {
 	checkLedger,
 	command,
 	finish,
-	frozenCoreBase,
-	frozenFiles,
+	ledgerSchema,
 	readLedger,
 	root,
 	type Ledger,
@@ -61,16 +60,15 @@ function auditInspection(inspection: Inspection, ledger: Ledger): readonly strin
 if (import.meta.main) {
 	const prefix = "platform/core/crates/signet-core/src";
 	const ledger = readLedger("core-connection-ledger.json");
-	const frozen = allowedLedgerEntries("core-connection-ledger.json", () => {
-		const historical = frozenFiles(prefix)
-			.filter((path) => path.endsWith(".rs") && !infrastructure(path))
-			.map((path) => ({ path, content: command(["git", "show", `${frozenCoreBase}:${path}`]) }));
-		return new Set(
-			inspectConnections(historical).flatMap((inspection) =>
-				inspection.signatures.map((name) => `${inspection.path}::${name}`),
+	const frozen = allowedLedgerEntries(
+		"core-connection-ledger.json",
+		() =>
+			new Set(
+				Object.keys(
+					ledgerSchema.parse(JSON.parse(readFileSync(resolve(root, "scripts/core-connection-seed.json"), "utf8"))),
+				),
 			),
-		);
-	});
+	);
 	const paths = command([
 		"git",
 		"ls-files",
