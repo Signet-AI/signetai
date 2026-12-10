@@ -71,7 +71,6 @@
 	},
 	"files": [
 		"dist",
-		"binding/*.node",
 		"!dist/**/*.test.*",
 		"!dist/**/__tests__/**"
 	],
