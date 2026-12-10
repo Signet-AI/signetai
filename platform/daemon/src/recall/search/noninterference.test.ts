@@ -1,4 +1,4 @@
-import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { expect, test, beforeAll, afterAll } from "bun:test";
 import { compartmentFor, ensureCompartmentShards } from "@signet/core";

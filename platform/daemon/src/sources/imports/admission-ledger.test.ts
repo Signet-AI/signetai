@@ -1,4 +1,4 @@
-import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { createMigrationDb, migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
 const admissionMigration = migrationAt(160);
 import { afterEach, beforeEach, expect, test } from "bun:test";

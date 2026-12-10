@@ -1,4 +1,4 @@
-import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

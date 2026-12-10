@@ -37,7 +37,7 @@ mock.module("node:fs/promises", () => ({
 	},
 }));
 
-import { initTestDbAccessor } from "../../../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../../../test-support/joined-accessor";
 import { closeDbAccessor } from "../../../db/owner/accessor";
 import { logger } from "../../../runtime/logging/logger";
 import {

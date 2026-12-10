@@ -1,9 +1,7 @@
-import { spawnHidden as spawn, type ChildProcess, resolveSqliteJournalConfig } from "@signet/core";
+import { spawnHidden as spawn, type ChildProcess } from "@signet/core";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tmpdir } from "node:os";
 import type { DbAccessor, ReadDb, WriteDb } from "../owner/accessor";
 import { DbOwnerDeadlineError, type DbOwnerClient, type DbOwnerHealth } from "../owner/client";
 import { ownerQueryAll, ownerRunStatement, ownerTransaction } from "../maintenance/maintenance";
@@ -223,6 +221,7 @@ export function updateDatabaseIntegrityStatus(
 ): void {
 	const health = owner?.health();
 	const failed = progress.failedObjects > 0 || errors.length > 0;
+	if (health?.staleEpoch) return;
 	const operationalFailure = progress.phase === "unavailable" || progress.phase === "timed_out";
 	const degraded = progress.phase === "degraded" || progress.degradationReason !== null;
 	const ftsVerification: FtsVerificationStatus =
@@ -361,15 +360,6 @@ export interface DeferredIntegrityCheckOptions {
 
 const DEFAULT_INTEGRITY_TIMEOUT_MS = 30_000;
 let deferredIntegrityRun: Promise<DatabaseIntegrityStatus> | null = null;
-
-class IntegrityRepairTimeoutError extends Error {
-	readonly timedOut = true;
-
-	constructor(timeoutMs: number) {
-		super(`telemetry index repair exceeded ${timeoutMs}ms`);
-		this.name = "IntegrityRepairTimeoutError";
-	}
-}
 
 class IntegrityCheckTimeoutError extends Error {
 	readonly timedOut = true;
@@ -513,58 +503,6 @@ async function runIntegrityWorkerCheck(
 	});
 }
 
-const REPAIR_BUSY_TIMEOUT_MS = 5_000;
-const REPAIR_BUSY_RETRIES = 3;
-const REPAIR_BUSY_BACKOFF_MS = 50;
-
-const REPAIR_WORKER_SOURCE = `
-const { openConnection } = await import(process.env.SIGNET_DATABASE_INTEGRITY_BINDING_URL);
-const dbPath = process.env.SIGNET_DATABASE_INTEGRITY_DB_PATH;
-const indexes = JSON.parse(process.env.SIGNET_DATABASE_INTEGRITY_INDEXES || "[]");
-if (typeof dbPath !== "string" || !Array.isArray(indexes)) throw new Error("invalid integrity repair arguments");
-const escaped = (name) => '"' + String(name).replaceAll('"', '""') + '"';
-const database = openConnection(dbPath, {
-  networkFilesystem: process.env.SIGNET_DATABASE_INTEGRITY_NETWORK_FILESYSTEM === "1",
-  repair: true,
-  now: process.env.SIGNET_DATABASE_INTEGRITY_NOW,
-});
-database.exec("PRAGMA recursive_triggers=ON");
-database.exec("PRAGMA busy_timeout = ${REPAIR_BUSY_TIMEOUT_MS}");
-const isBusyError = (error) => {
-  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-  const message = error instanceof Error ? error.message : String(error);
-  return code === "SQLITE_BUSY" || message.includes("SQLITE_BUSY") || message.includes("database is locked");
-};
-const wait = (milliseconds) => {
-  const signal = new Int32Array(new SharedArrayBuffer(4));
-  Atomics.wait(signal, 0, 0, milliseconds);
-};
-const repair = () => {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      database.exec("BEGIN IMMEDIATE");
-      for (const index of indexes) database.exec("REINDEX " + escaped(index));
-      database.exec("COMMIT");
-      return;
-    } catch (error) {
-      try { database.exec("ROLLBACK"); } catch {}
-      if (!isBusyError(error) || attempt >= ${REPAIR_BUSY_RETRIES}) throw error;
-      wait(${REPAIR_BUSY_BACKOFF_MS} * 2 ** attempt);
-    }
-  }
-};
-try {
-  repair();
-  process.stdout.write(JSON.stringify({ ok: true }) + "\\n");
-} catch (error) {
-  try { database.exec("ROLLBACK"); } catch {}
-  process.stderr.write(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
-} finally {
-  database.close(true);
-}
-`;
-
 function workerPathFromModule(): string {
 	const moduleDir = dirname(fileURLToPath(import.meta.url));
 	const bundled = join(moduleDir, "database-integrity-worker.js");
@@ -580,46 +518,6 @@ async function runOwnerIntegrityCheck(
 		deadlineMs,
 	});
 	return { quickCheck: ownerCheck(rows, "quick_check") };
-}
-
-async function runKillableTelemetryRepair(
-	dbPath: string,
-	indexes: readonly string[],
-	timeoutMs: number,
-	workerPath?: string,
-	runtimePath?: string,
-): Promise<void> {
-	return await withIntegrityChildSlot(async () => {
-		const dir = workerPath === undefined ? await mkdtemp(join(tmpdir(), "signet-integrity-repair-")) : null;
-		const scriptPath = workerPath ?? join(dir ?? tmpdir(), "repair.mjs");
-		try {
-			if (workerPath === undefined) await writeFile(scriptPath, REPAIR_WORKER_SOURCE, "utf8");
-			const output = await runKillableChild({
-				executable: runtimePath ?? process.execPath,
-				args: [scriptPath],
-				env: integrityChildEnv({
-					SIGNET_DATABASE_INTEGRITY_DB_PATH: dbPath,
-					SIGNET_DATABASE_INTEGRITY_NOW: new Date().toISOString(),
-					SIGNET_DATABASE_INTEGRITY_NETWORK_FILESYSTEM: resolveSqliteJournalConfig({ directory: dirname(dbPath) })
-						.networkFilesystem
-						? "1"
-						: "0",
-					SIGNET_DATABASE_INTEGRITY_INDEXES: JSON.stringify(indexes),
-					SIGNET_DATABASE_INTEGRITY_BINDING_URL: import.meta.resolve("@signet/core-binding"),
-				}),
-				timeoutMs,
-				timeoutError: () => new IntegrityRepairTimeoutError(timeoutMs),
-				errorMessage: (code, stderr) => {
-					const detail = stderr.trim();
-					return `telemetry index repair worker exited with code ${code ?? "unknown"}${detail.length > 0 ? `: ${detail}` : ""}`;
-				},
-			});
-			const result = JSON.parse(output.stdout.trim()) as { ok?: unknown };
-			if (result.ok !== true) throw new Error("telemetry index repair worker returned an invalid result");
-		} finally {
-			if (dir !== null) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
-		}
-	});
 }
 
 async function writeAsync<Result>(accessor: DbAccessor, processBatch: (db: WriteDb) => Result): Promise<Result> {
@@ -681,6 +579,7 @@ async function runOwnerDeferredIntegrityCheck(
 		return latestStatus;
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
+		if (owner.health().staleEpoch) return latestStatus;
 		const timedOut = error instanceof DbOwnerDeadlineError || error instanceof IntegrityCheckTimeoutError;
 		latestStatus = statusWith(
 			"unavailable",
@@ -717,7 +616,6 @@ async function runDeferredIntegrityCheckInternal(
 		const result = await runIntegrityWorkerCheck(dbPath, timeoutMs, options);
 		const databaseIntegrity = await repairTelemetryIndexes(accessor, options.audit, {
 			quickCheck: result.quickCheck,
-			dbPath,
 			repairTimeoutMs: timeoutMs,
 		});
 		latestStatus = { ...databaseIntegrity, durationMs: Date.now() - startedAt };
@@ -745,10 +643,7 @@ async function runDeferredIntegrityCheckInternal(
 }
 export interface IntegrityRepairOptions {
 	readonly quickCheck?: IntegrityCheckStatus;
-	readonly dbPath?: string;
 	readonly repairTimeoutMs?: number;
-	readonly repairWorkerPath?: string;
-	readonly repairRuntimePath?: string;
 	readonly owner?: DbOwnerClient;
 	readonly ownerAudit?: (
 		indexes: readonly string[],
@@ -810,6 +705,8 @@ export async function repairTelemetryIndexes(
 	audit?: TelemetryIndexRepairAudit,
 	options?: IntegrityRepairOptions,
 ): Promise<DatabaseIntegrityStatus> {
+	if (options && ("dbPath" in options || "repairWorkerPath" in options || "repairRuntimePath" in options))
+		throw new TypeError("Repair children are retired; use the DB owner");
 	let quickCheck: IntegrityCheckStatus;
 	let telemetryCheck: IntegrityCheckStatus;
 	let telemetryIndexes: readonly string[];
@@ -862,14 +759,6 @@ export async function repairTelemetryIndexes(
 					deadlineMs: options.repairTimeoutMs ?? DEFAULT_INTEGRITY_TIMEOUT_MS,
 					estimatedWorkUnits: Math.max(1, statements.length),
 				});
-			} else if (options?.dbPath !== undefined) {
-				await runKillableTelemetryRepair(
-					options.dbPath,
-					telemetryIndexes,
-					options.repairTimeoutMs ?? DEFAULT_INTEGRITY_TIMEOUT_MS,
-					options.repairWorkerPath,
-					options.repairRuntimePath,
-				);
 			} else {
 				await writeAsync(accessor, (db) => {
 					for (const index of telemetryIndexes) db.exec(`REINDEX ${escapedIdentifier(index)}`);
@@ -893,9 +782,6 @@ export async function repairTelemetryIndexes(
 							"integrity_check",
 						);
 			if (verifiedTelemetry.ok) {
-				if (options?.dbPath !== undefined && audit !== undefined) {
-					await writeAsync(accessor, (db) => audit(db, telemetryIndexes, telemetryCheck.messages));
-				}
 				latestStatus = statusWith(
 					"repaired",
 					quickCheck,
@@ -912,17 +798,13 @@ export async function repairTelemetryIndexes(
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			telemetryCheck = { ok: false, messages: [...telemetryCheck.messages, message] };
-			if (
-				error instanceof IntegrityRepairTimeoutError ||
-				error instanceof DbOwnerDeadlineError ||
-				error instanceof IntegrityChildAdmissionError
-			) {
+			if (error instanceof DbOwnerDeadlineError) {
 				latestStatus = statusWith(
 					"unavailable",
 					quickCheck,
 					telemetryCheck,
 					[],
-					error instanceof IntegrityRepairTimeoutError ? "timed_out" : "complete",
+					"timed_out",
 					0,
 					REPAIR_GUIDANCE,
 					options?.owner,

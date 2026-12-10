@@ -1,4 +1,4 @@
-import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { createMigrationDb, migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
 const upgradeDreamingPartitions = migrationAt(179);
 

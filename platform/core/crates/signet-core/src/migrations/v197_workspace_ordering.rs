@@ -3,7 +3,7 @@ use crate::{Connection, Result};
 
 pub(super) const ARTIFACTS: Artifacts = Artifacts {
     tables: &["core_owner", "core_request_results"],
-    indexes: &[],
+    indexes: &["idx_core_request_results_committed_at"],
     columns: &[],
 };
 
@@ -22,6 +22,7 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -
             result BLOB NOT NULL,
             epoch INTEGER NOT NULL CHECK (epoch > 0),
             committed_at TEXT NOT NULL
-        );",
+        );
+        CREATE INDEX IF NOT EXISTS idx_core_request_results_committed_at ON core_request_results(committed_at);",
     )
 }

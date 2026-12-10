@@ -155,9 +155,21 @@ pub const OPERATIONS: &[Operation] = &[
     },
 ];
 
+fn request_fingerprint(op: &str, payload: &serde_json::Value) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut identity = payload.clone();
+    if let Some(fields) = identity.as_object_mut() {
+        fields.remove("now");
+    }
+    let encoded = rmp_serde::to_vec_named(&identity).map_err(|e| Error::Invalid(e.to_string()))?;
+    let mut hash = Sha256::new();
+    hash.update(op.as_bytes());
+    hash.update(encoded);
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
     let result = (|| -> Result<rmpv::Value> {
-        use sha2::{Digest, Sha256};
         if request.len() > 16 * 1024 * 1024 {
             return Err(Error::Invalid("Core request exceeds byte limit".into()));
         }
@@ -212,12 +224,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                     .ok_or_else(|| Error::Invalid("Projection required".into()))?,
             ),
             op if op.starts_with("offline_store.") => {
-                let encoded =
-                    rmp_serde::to_vec_named(&payload).map_err(|e| Error::Invalid(e.to_string()))?;
-                let mut hash = Sha256::new();
-                hash.update(op.as_bytes());
-                hash.update(encoded);
-                let fingerprint = format!("{:x}", hash.finalize());
+                let fingerprint = request_fingerprint(op, &payload)?;
                 let request: signet_core::offline_store::OfflineStoreRequest =
                     serde_json::from_value(payload).map_err(|e| Error::Invalid(e.to_string()))?;
                 if Some(request.request_id.as_str()) != envelope.request_id.as_deref() {
@@ -226,12 +233,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                 instance.offline_store(&op["offline_store.".len()..], &request, &fingerprint)
             }
             op if signet_core::shard_ops::MUTATING.contains(&op) => {
-                let encoded =
-                    rmp_serde::to_vec_named(&payload).map_err(|e| Error::Invalid(e.to_string()))?;
-                let mut hash = Sha256::new();
-                hash.update(op.as_bytes());
-                hash.update(encoded);
-                let fingerprint = format!("{:x}", hash.finalize());
+                let fingerprint = request_fingerprint(op, &payload)?;
                 let request: signet_core::shard_ops::Request =
                     serde_json::from_value(payload).map_err(|e| Error::Invalid(e.to_string()))?;
                 if Some(request.request_id.as_str()) != envelope.request_id.as_deref() {
@@ -250,12 +252,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                         "Operation or request id disagrees with payload".into(),
                     ));
                 }
-                let encoded =
-                    rmp_serde::to_vec_named(&payload).map_err(|e| Error::Invalid(e.to_string()))?;
-                let mut hash = Sha256::new();
-                hash.update(op.as_bytes());
-                hash.update(encoded);
-                let fingerprint = format!("{:x}", hash.finalize());
+                let fingerprint = request_fingerprint(op, &payload)?;
                 let milliseconds = payload
                     .get("now")
                     .and_then(serde_json::Value::as_i64)

@@ -1,3 +1,4 @@
+import { DbOwnerError, DbOwnerEpochRetiredError } from "./errors";
 import { observeRequestOwnerJob } from "../observability/request-profile";
 import { randomUUID } from "node:crypto";
 import {
@@ -48,7 +49,7 @@ function serializeSubmission(job: DbOwnerJob): string | Promise<Uint8Array> {
 	return computeContent({ op: "json", value: submission });
 }
 
-export type DbOwnerHealthState = "starting" | "ready" | "dead" | "failed" | "closed";
+export type DbOwnerHealthState = "starting" | "ready" | "dead" | "failed" | "closed" | "retired";
 export type DbOwnerInitializationState = "not_started" | "running" | "migrating" | "ready" | "failed";
 export const MAX_DB_OWNER_PENDING_JOBS = DB_OWNER_MAX_QUEUE_DEPTH;
 export const MAX_DB_OWNER_FOREGROUND_JOBS = DB_OWNER_MAX_QUEUE_DEPTH;
@@ -138,19 +139,7 @@ export interface DbOwnerClient {
 	migrationControl(): MigrationControlBoundary;
 }
 
-export class DbOwnerError extends Error {
-	readonly code: string | number;
-	readonly sqliteCode?: string | number;
-	readonly causeFamily?: DbOwnerFailureCause;
-
-	constructor(code: string | number, message: string, causeFamily?: DbOwnerFailureCause, sqliteCode?: string | number) {
-		super(message);
-		this.name = "DbOwnerError";
-		this.code = code;
-		this.sqliteCode = sqliteCode;
-		this.causeFamily = causeFamily;
-	}
-}
+export { DbOwnerError, DbOwnerEpochRetiredError } from "./errors";
 
 export class DbOwnerDeadlineError extends DbOwnerError {
 	constructor(jobId: string) {
@@ -223,6 +212,8 @@ const DB_OWNER_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
 	"DB_OWNER_CLOSED",
 	"DB_OWNER_WRITES_BLOCKED",
 	"DB_OWNER_MIGRATION_STALLED",
+	"DB_OWNER_NOT_INITIALIZED",
+	"STALE_EPOCH",
 ]);
 
 export function isDbOwnerUnavailable(error: unknown): error is DbOwnerError {
@@ -313,6 +304,7 @@ function ownerIsDead(owner: ChildProcess): boolean {
 }
 
 function messageFromError(error: DbOwnerSerializedError): DbOwnerError {
+	if (error.code === "STALE_EPOCH") return new DbOwnerEpochRetiredError();
 	return new DbOwnerError(error.code ?? error.name, error.message, error.causeFamily, error.sqliteCode);
 }
 
@@ -389,7 +381,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			return oldest === null ? null : Math.max(0, now - oldest);
 		};
 		return {
-			state,
+			state: staleEpoch ? "retired" : state,
 			initialization,
 			migration,
 			lastMeasuredAtMs,
@@ -405,7 +397,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			activeWorkloadClass: activeJobId === null ? null : (pending.get(activeJobId)?.job.workloadClass ?? null),
 			foregroundOldestAgeMs: oldestAge("foreground"),
 			maintenanceOldestAgeMs: oldestAge("maintenance"),
-			lastError,
+			lastError: staleEpoch ? "another owner took over this workspace" : lastError,
 		};
 	}
 
@@ -766,8 +758,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		}
 		if (event.outcome === "failed" && event.error?.code === "STALE_EPOCH") {
 			staleEpoch = true;
-			writeBlocked = true;
-			lastError = event.error.message;
+			lastError = "another owner took over this workspace";
 		}
 		const hardTimer = hardDeadlineTimers.get(event.jobId);
 		if (hardTimer !== undefined) clearTimeout(hardTimer);
@@ -879,7 +870,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			if (child !== owner || state !== "ready") return await start();
 			return;
 		}
-		if (staleEpoch) throw new DbOwnerError("STALE_EPOCH", "DB owner has retired after an epoch takeover");
+		if (staleEpoch) throw new DbOwnerEpochRetiredError();
 		if (startPromise !== null) return await startPromise;
 		const retiredClose = retiredChildClose;
 		if (retiredClose !== null) {
@@ -888,6 +879,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			return await start();
 		}
 		const timeoutMs = resolveStartupTimeoutMs(options);
+		const reinitialize = initialization === "ready";
+		if (reinitialize) initialization = "not_started";
 		state = "starting";
 		coreEpoch = undefined;
 		lastError = null;
@@ -942,11 +935,18 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				rejectStartup?.(error);
 			};
 		});
+		if (reinitialize) {
+			startPromise = startPromise.then(async () => {
+				await initialize(initializationAgentsDir);
+			});
+			recovery = startPromise;
+		}
 		const currentStartPromise = startPromise;
 		try {
 			await currentStartPromise;
 		} finally {
 			if (startPromise === currentStartPromise) startPromise = null;
+			if (recovery === currentStartPromise) recovery = null;
 		}
 	}
 
@@ -957,6 +957,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			async () => {
 				const entry = pending.get(jobId);
 				if (entry === undefined || entry.settled) return;
+				if (recovery !== null && entry.job.request.kind !== "initialize") {
+					dispatch(jobId);
+					return;
+				}
 				const owner = child;
 				if (owner === null || state !== "ready") {
 					dispatch(jobId);
@@ -1053,7 +1057,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 
 	function submit<Result>(request: DbOwnerRequest, submitOptions: DbOwnerSubmitOptions): DbOwnerJobHandle<Result> {
 		if (staleEpoch && submitOptions.lane !== "read" && submitOptions.lane !== "verify")
-			throw new DbOwnerError("STALE_EPOCH", "DB owner has retired after an epoch takeover");
+			throw new DbOwnerEpochRetiredError();
 		if (writeBlocked && submitOptions.lane !== "read" && submitOptions.lane !== "verify")
 			throw new DbOwnerWritesBlockedError();
 		if (!Number.isFinite(submitOptions.deadlineMs) || submitOptions.deadlineMs <= 0) {
@@ -1200,7 +1204,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	}
 
 	function setWriteBlocked(blocked: boolean): void {
-		writeBlocked = staleEpoch || blocked;
+		writeBlocked = blocked;
 		if (blocked) {
 			for (const entry of [...pending.values()]) {
 				if (entry.job.lane !== "read" && entry.job.lane !== "verify") cancel(entry.job.id);
@@ -1319,7 +1323,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		retireWrites() {
 			if (staleEpoch) return;
 			staleEpoch = true;
-			lastError = "DB owner has retired after an epoch takeover";
+			lastError = "another owner took over this workspace";
 			if (child !== null) {
 				const owner = child;
 				void write(owner, { type: "retire_writes" }).catch((error: unknown) => {

@@ -29,6 +29,22 @@ import { isFtsIndexIncomplete, setFtsIndexIncomplete } from "../integrity/fts-in
 import { completeFtsStartupRecovery } from "../integrity/fts-startup-recovery";
 import { getDbOwner } from "../owner/runtime";
 
+async function createInitializedMaintenance(
+	options: Parameters<typeof createDbOwnerMaintenance>[0],
+): Promise<DbOwnerMaintenance> {
+	if (options.owner) return createDbOwnerMaintenance(options);
+	const owner = createDbOwnerClient({ dbPath: options.dbPath });
+	await owner.initialize();
+	const maintenance = createDbOwnerMaintenance({ ...options, owner });
+	return {
+		...maintenance,
+		close: async () => {
+			await maintenance.close();
+			await owner.close();
+		},
+	};
+}
+
 function makeDatabase(memoryCount = 7): { readonly directory: string; readonly path: string } {
 	const directory = mkdtempSync(join(tmpdir(), "signet-fts-owner-"));
 	const path = join(directory, "memory.db");
@@ -111,7 +127,7 @@ describe("DB owner FTS maintenance", () => {
 		} finally {
 			db.close();
 		}
-		maintenance = createDbOwnerMaintenance({ dbPath: path });
+		maintenance = await createInitializedMaintenance({ dbPath: path });
 	}
 
 	test("recomputes the remaining run budget after an owner retry", async () => {
@@ -285,7 +301,7 @@ describe("DB owner FTS maintenance", () => {
 	test("backfills in bounded owner transactions and persists completion", async () => {
 		const database = makeDatabase();
 		directory = database.directory;
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
+		maintenance = await createInitializedMaintenance({ dbPath: database.path });
 
 		const progress: number[] = [];
 		const result = await maintenance.backfillFts({
@@ -306,7 +322,7 @@ describe("DB owner FTS maintenance", () => {
 	test("updates the cached completeness signal as backfill completes", async () => {
 		const database = makeDatabase();
 		directory = database.directory;
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
+		maintenance = await createInitializedMaintenance({ dbPath: database.path });
 		setFtsIndexIncomplete(false);
 
 		const partial = await maintenance.backfillFts({ checkpointKey: "fts.cache", chunkSize: 2, maxChunks: 1 });
@@ -321,7 +337,7 @@ describe("DB owner FTS maintenance", () => {
 	test("resumes startup FTS recovery after the 10,000-unit cap (#1631)", async () => {
 		const database = makeDatabase(10_001);
 		directory = database.directory;
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
+		maintenance = await createInitializedMaintenance({ dbPath: database.path });
 		setFtsIndexIncomplete(false);
 		const passes: Array<{ readonly status: string; readonly processed: number; readonly incomplete: boolean }> = [];
 
@@ -346,7 +362,7 @@ describe("DB owner FTS maintenance", () => {
 	test("converges after deleting a row below the active backfill cursor", async () => {
 		const database = makeDatabase();
 		directory = database.directory;
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
+		maintenance = await createInitializedMaintenance({ dbPath: database.path });
 
 		await maintenance.backfillFts({ checkpointKey: "fts.delete-unindexed", chunkSize: 2, maxChunks: 1 });
 		await writeWithOwnerStopped(database.path, (db) => {
@@ -362,7 +378,7 @@ describe("DB owner FTS maintenance", () => {
 	test("indexes new content and converges after updating a row below the active backfill cursor", async () => {
 		const database = makeDatabase();
 		directory = database.directory;
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
+		maintenance = await createInitializedMaintenance({ dbPath: database.path });
 
 		await maintenance.backfillFts({ checkpointKey: "fts.update-unindexed", chunkSize: 2, maxChunks: 1 });
 		await writeWithOwnerStopped(database.path, (db) => {
@@ -380,7 +396,7 @@ describe("DB owner FTS maintenance", () => {
 	test("invalidates a completed checkpoint after the FTS index is lost", async () => {
 		const database = makeDatabase();
 		directory = database.directory;
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
+		maintenance = await createInitializedMaintenance({ dbPath: database.path });
 
 		await maintenance.backfillFts({ checkpointKey: "fts.checkpoint-poisoning", chunkSize: 2 });
 		await writeWithOwnerStopped(database.path, (db) => {
@@ -399,7 +415,7 @@ describe("DB owner FTS maintenance", () => {
 	test("resets a running checkpoint after the index is recreated", async () => {
 		const database = makeDatabase();
 		directory = database.directory;
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
+		maintenance = await createInitializedMaintenance({ dbPath: database.path });
 
 		await expect(
 			maintenance.backfillFts({ checkpointKey: "fts.running-reset", chunkSize: 2, maxChunks: 1 }),
@@ -420,7 +436,7 @@ describe("DB owner FTS maintenance", () => {
 	test("stops a backfill at the run-level work budget and resumes later", async () => {
 		const database = makeDatabase();
 		directory = database.directory;
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
+		maintenance = await createInitializedMaintenance({ dbPath: database.path });
 
 		const bounded = await maintenance.backfillFts({
 			checkpointKey: "fts.run-budget",
@@ -448,7 +464,6 @@ describe("DB owner FTS maintenance", () => {
 	test("reads queue pressure through the owner with age and liveness thresholds", async () => {
 		const database = makeDatabase();
 		directory = database.directory;
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
 		const db = createMigrationDb(database.path);
 		const old = new Date(Date.now() - 301_000).toISOString();
 		db.prepare("INSERT INTO memory_jobs (status, job_type, created_at, updated_at) VALUES (?, ?, ?, ?)").run(
@@ -458,6 +473,7 @@ describe("DB owner FTS maintenance", () => {
 			old,
 		);
 		db.close();
+		maintenance = await createInitializedMaintenance({ dbPath: database.path });
 
 		expect(await maintenance.queueIsHealthy()).toBe(false);
 	});
@@ -466,7 +482,8 @@ describe("DB owner FTS maintenance", () => {
 		const database = makeDatabase();
 		directory = database.directory;
 		const owner = createDbOwnerClient({ dbPath: database.path });
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path, owner });
+		await owner.initialize(database.directory);
+		maintenance = await createInitializedMaintenance({ dbPath: database.path, owner });
 		let killed = false;
 
 		await expect(
@@ -494,7 +511,7 @@ describe("DB owner FTS maintenance", () => {
 	test("rebuilds tokenizer state through the owner before chunking", async () => {
 		const database = makeDatabase();
 		directory = database.directory;
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
+		maintenance = await createInitializedMaintenance({ dbPath: database.path });
 
 		const partial = await maintenance.rebuildFts({ chunkSize: 3, maxChunks: 1 });
 		expect(partial).toMatchObject({ status: "running", processed: 3 });
@@ -739,7 +756,9 @@ function makeVectorRepairDatabase(rowCount: number): { readonly directory: strin
 	db.exec("PRAGMA journal_mode = WAL");
 	runMigrations(db as never);
 	db.exec("DROP TABLE IF EXISTS vec_embeddings");
-	db.exec("CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL)");
+	db.exec(
+		"CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine)",
+	);
 	const now = new Date().toISOString();
 	const insertMemory = db.prepare(
 		`INSERT INTO memories (id, content, content_hash, agent_id, type, created_at, updated_at, updated_by)
@@ -798,7 +817,7 @@ describe("DB owner vector repair", () => {
 				actorType: "operator",
 			},
 		};
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
+		maintenance = await createInitializedMaintenance({ dbPath: database.path });
 		const latencies: number[] = [];
 		let measuring = true;
 		const measureLoop = async (): Promise<void> => {
@@ -815,7 +834,7 @@ describe("DB owner vector repair", () => {
 		expect(result.batchBytes).toBeLessThanOrEqual(256 * 1024);
 		await maintenance.close();
 		maintenance = null;
-		maintenance = createDbOwnerMaintenance({ dbPath: database.path });
+		maintenance = await createInitializedMaintenance({ dbPath: database.path });
 		let batches = 1;
 		while (result.status !== "complete") {
 			result = await maintenance.vectorRepair(request);

@@ -1,4 +1,4 @@
-import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { expect, test } from "bun:test";
 import { compartmentFor, repairVectorAdmissionStepInTx } from "@signet/core";

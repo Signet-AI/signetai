@@ -151,7 +151,7 @@ runDbOwnerWorker();
 			);
 		}
 		owner = createDbOwnerClient({ dbPath: path, workerPath });
-		await owner.start();
+		await owner.initialize(rawDirectory);
 	}
 
 	for (const transient of [true, false]) {
@@ -498,6 +498,7 @@ runDbOwnerWorker();
 		raw.close();
 
 		owner = createDbOwnerClient({ dbPath: path });
+		await owner.initialize();
 		const handle = await startEmbeddingIndexMigration({
 			accessor: ownerAccessor(),
 			configured: currentConfig,
@@ -537,6 +538,7 @@ runDbOwnerWorker();
 		raw.close();
 
 		owner = createDbOwnerClient({ dbPath: path });
+		await owner.initialize();
 		let providerChecks = 0;
 		const handle = await startEmbeddingIndexMigration({
 			accessor: ownerAccessor(),

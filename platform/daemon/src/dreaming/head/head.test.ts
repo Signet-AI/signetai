@@ -221,6 +221,7 @@ describe("memory head owner runtime", () => {
 			if (authored) writeFileSync(target, "My authored memory.");
 			await client.close();
 			client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
+			await client.initialize(root);
 			const jobs = await observeHeadRequests();
 			const result = await readCuratedMemoryHead("default");
 			expect(result).toMatchObject({ status: "current", revision: 1, content: "- Meeting is Tuesday." });
@@ -564,6 +565,7 @@ describe("memory head owner runtime", () => {
 		expect(await submitEntries("loser", [entry])).toMatchObject({ ok: false, code: "STALE_HEAD" });
 		await client.close();
 		client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
+		await client.initialize(root);
 		await pass("later", "default", 1);
 		expect(await head({ action: "read", agentId: "default", passId: "later" })).toMatchObject({
 			content: "- Meeting",
@@ -617,6 +619,7 @@ describe("memory head owner runtime", () => {
 			db.close();
 		}
 		client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
+		await client.initialize(root);
 		const entries = [
 			{ entryId: "scoped", text: "Changed", support: [{ source_ref: "memory:scoped", quote: "Changed evidence" }] },
 		];
@@ -663,6 +666,7 @@ describe("memory head owner runtime", () => {
 		});
 		await client.close();
 		client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
+		await client.initialize(root);
 		expect(await snapshot()).toMatchObject({ status: "stale", revision: 2 });
 		expect(await commit("regenerate", "Meeting is Thursday.", "default")).toMatchObject({
 			ok: true,

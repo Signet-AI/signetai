@@ -1,4 +1,4 @@
-import { initJoinedDbAccessor as initDbAccessor } from "../../db/owner/test-support/joined-accessor";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { expect, test } from "bun:test";
 import { repairVectorAdmissionStepInTx } from "@signet/core";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";

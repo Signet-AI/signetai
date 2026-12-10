@@ -1,4 +1,4 @@
-import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
 import type { Connection as Database } from "@signet/core-binding";

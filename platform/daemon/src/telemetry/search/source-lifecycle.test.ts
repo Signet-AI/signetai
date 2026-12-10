@@ -6,7 +6,7 @@ import type { SignetSourceEntry } from "@signet/core";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { getDbOwner } from "../../db/owner/runtime";
-import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import {
 	closeRegisteredDbOwnerMaintenance,
 	createDbOwnerMaintenance,

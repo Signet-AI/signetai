@@ -1,4 +1,4 @@
-import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { compartmentForWrite } from "../../../../core/src/compartment-shards";
 import { openConnection } from "@signet/core-binding";
 import type { ReadScope } from "../../recall/scope/read-scope";

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test";
-import { initTestDbAccessor } from "./runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../test-support/joined-accessor";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

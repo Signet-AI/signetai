@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Hono } from "hono";
 import { cleanupTestTempDir, createTestTempDir } from "./runtime/testing/test-temp-dir";
-import { initTestDbAccessor } from "./runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../test-support/joined-accessor";
 import { createDbOwnerClient, type DbOwnerClient } from "./db/owner/client";
 
 let app: Hono;
@@ -323,7 +323,7 @@ describe("daemon status contract", () => {
 		process.env.SIGNET_TEST_DB_OWNER_VACUUM_ACTIVE_FILE = activeFile;
 		const server = Bun.serve({ port: 0, fetch: app.fetch });
 		try {
-			await owner.start();
+			await owner.initialize(dir);
 			const { registerDbOwnerClient } = await import("./db/owner/runtime");
 			await registerDbOwnerClient(dbPath, owner);
 			initDbAccessorReadOnly(dbPath, "builtin:sqlite-vec", { agentsDir: dir });

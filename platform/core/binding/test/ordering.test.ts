@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { migrate, open } from "@signet/core-binding";
+import { open } from "@signet/core-binding";
 
 const directories: string[] = [];
 const handles: ReturnType<typeof open>[] = [];
@@ -372,15 +372,54 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 				.get(requestId),
 			{ n: 1 },
 		);
+		assert.deepEqual(
+			handle.call(
+				operation.name,
+				{ ...payload, now: operation.name.startsWith("queue.") ? 2000 : "2026-12-09T00:00:01.000Z" },
+				requestId,
+			),
+			first,
+		);
 		assert.throws(
 			() =>
-				handle.call(
-					operation.name,
-					{ ...payload, now: operation.name.startsWith("queue.") ? 2000 : "2026-12-09T00:00:01.000Z" },
-					requestId,
-				),
+				mutate(handle, operation.name === "queue.expire" ? "queue.begin_drain" : "queue.expire", requestId, {
+					now: 2000,
+				}),
 			{ code: "REQUEST_ID_CONFLICT" },
 		);
 		assert.deepEqual(db.query("SELECT total_changes() n").get(), changes);
 	}
+});
+test("replay receipts expire after one hour in bounded transactional batches", () => {
+	const handle = owner(workspace());
+	const db = handle.connection();
+	mutate(handle, "queue.expire", "expired", { now: 0 });
+	const insert = db.prepare(
+		"INSERT INTO core_request_results SELECT ?, op, fingerprint, result, epoch, committed_at FROM core_request_results WHERE request_id='expired'",
+	);
+	for (let i = 0; i < 600; i++) insert.run(`old-${i}`);
+	mutate(handle, "queue.expire", "fresh", { now: 3600000 });
+	assert.deepEqual(db.prepare("SELECT count(*) n FROM core_request_results").get(), { n: 346 });
+	assert.deepEqual(db.prepare("SELECT count(*) n FROM core_request_results WHERE request_id='fresh'").get(), { n: 1 });
+	mutate(handle, "queue.expire", "next", { now: 3600001 });
+	mutate(handle, "queue.expire", "last", { now: 3600002 });
+	assert.deepEqual(db.prepare("SELECT count(*) n FROM core_request_results").get(), { n: 3 });
+	assert.ok(db.prepare("SELECT name FROM sqlite_schema WHERE name='idx_core_request_results_committed_at'").get());
+});
+test("replay identity still rejects a changed semantic payload", () => {
+	const handle = owner(workspace());
+	mutate(handle, "queue.admit", "identity", { generation: String(handle.epoch), now: 1000, job: job("original") });
+	assert.throws(
+		() =>
+			mutate(handle, "queue.admit", "identity", { generation: String(handle.epoch), now: 1001, job: job("different") }),
+		{ code: "REQUEST_ID_CONFLICT" },
+	);
+});
+test("core status reports statically linked vector support", () => {
+	const handle = owner(workspace());
+	const status = handle.call<{ readonly sqliteVecVersion?: string }>("status", {});
+	assert.equal(typeof status.sqliteVecVersion, "string");
+	assert.deepEqual(handle.connection().prepare("SELECT vec_version() version").get(), {
+		version: status.sqliteVecVersion,
+	});
 });

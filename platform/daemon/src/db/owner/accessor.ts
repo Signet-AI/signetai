@@ -35,6 +35,7 @@ import {
 	open,
 	openConnection,
 	type Connection,
+	type Status,
 	LATEST_SCHEMA_VERSION,
 	type MigrationProgress,
 } from "@signet/core-binding";
@@ -47,6 +48,7 @@ import {
 	resolveWorkspacePath,
 	missingCompartmentVectorSql,
 } from "@signet/core";
+import { DbOwnerEpochRetiredError } from "./errors";
 import { closeDbAccessorParticipants } from "./accessor-lifecycle";
 import {
 	type DbOperationOutcome,
@@ -159,7 +161,7 @@ type SqliteDatabase = {
 	exec(sql: string): void;
 	clearQueryCache?(): void;
 	close(throwOnError?: boolean): void;
-	loadExtension?(path: string): void;
+	status(): Status;
 };
 
 type SqliteWriteSurface = Pick<SqliteDatabase, "prepare" | "exec">;
@@ -178,8 +180,7 @@ export interface VectorRuntimeStatus {
 	readonly sqliteAttempt: string | null;
 	readonly sqliteWarning: string | null;
 	readonly extensionPath: string | null;
-	readonly extensionLoaded: boolean;
-	readonly extensionLoadError: string | null;
+	readonly sqliteVecVersion: string | null;
 }
 
 export interface WriteDb {
@@ -335,8 +336,7 @@ let dbPath: string | null = null;
 let sqliteChoice: SqliteChoice | null = null;
 let sqliteAttempt: string | null = null;
 let sqliteWarning: string | null = null;
-let vecLoaded = false;
-let vecLoadError: string | null = null;
+let coreStatus: Status | null = null;
 let databaseIntegrityWritesBlocked = false;
 
 export class DatabaseIntegrityCorruptError extends Error {
@@ -411,7 +411,6 @@ export function toFtsSchemaQueryDb(db: { prepare(sql: string): SqliteStatement }
 		},
 	};
 }
-let vecExtPath: string | null | undefined;
 
 export function resolveSqliteAgentsDir(opts?: {
 	readonly env?: NodeJS.ProcessEnv;
@@ -421,25 +420,14 @@ export function resolveSqliteAgentsDir(opts?: {
 	return resolveWorkspacePath({ env, home: (opts?.home ?? homedir)() }).path;
 }
 
-function loadVecExtension(_db: SqliteDatabase): void {
-	vecExtPath = "builtin:sqlite-vec";
-	vecLoaded = true;
-	vecLoadError = null;
-}
-
 export function getVectorRuntimeStatus(): VectorRuntimeStatus {
 	return {
 		sqlite: sqliteChoice,
 		sqliteAttempt,
 		sqliteWarning,
-		extensionPath: vecExtPath ?? null,
-		extensionLoaded: vecLoaded,
-		extensionLoadError: vecLoadError,
+		extensionPath: coreStatus === null ? null : "builtin:sqlite-vec",
+		sqliteVecVersion: coreStatus?.sqliteVecVersion ?? null,
 	};
-}
-
-export function isVectorRuntimeUsable(): boolean {
-	return vecLoaded && vecLoadError === null;
 }
 
 const MAX_MIGRATION_BACKUPS = 1;
@@ -1356,7 +1344,7 @@ export function initDbAccessor(path: string, opts?: { readonly agentsDir?: strin
 	const deferMigrations = shouldDeferPendingMigration(path, writeConn, migrationBackupDeps);
 	if (deferMigrations) {
 		writeConn.close();
-		initDbAccessorReadOnly(path, vecExtPath ?? "", opts);
+		initDbAccessorReadOnly(path, "builtin:sqlite-vec", opts);
 		return;
 	}
 	const migrationBackup = deferMigrations ? null : backupBeforePendingMigrations(writeConn, path);
@@ -1385,10 +1373,10 @@ export async function initDbAccessorAsync(
 	const deferMigrations = shouldDeferPendingMigration(path, writeConn, migrationBackupDeps);
 	if (deferMigrations) {
 		writeConn.close();
-		initDbAccessorReadOnly(path, vecExtPath ?? "", opts);
+		initDbAccessorReadOnly(path, "builtin:sqlite-vec", opts);
 		return {
 			pendingVecBackfill: false,
-			extensionPath: vecExtPath ?? null,
+			extensionPath: "builtin:sqlite-vec",
 			deferredMigrationVerification: true,
 		};
 	}
@@ -1427,7 +1415,6 @@ function openDbAccessorConnection(
 				deferMigrations: true,
 			}).connection(),
 	);
-	loadVecExtension(writeConn);
 	return writeConn;
 }
 
@@ -1506,30 +1493,17 @@ function finishDbAccessorInit(
 		writeConn,
 		legacyDimensions === null ? configuredEmbedding : { ...configuredEmbedding, dimensions: legacyDimensions },
 	);
-	if (vecExtPath) {
-		assertMigrationStartupBudget(deadlineAt, "vector setup");
-		const vecDimensions = embeddingIndexState.active.dimensions;
-		try {
-			ensureVecTable(writeConn, vecDimensions);
-		} catch (err) {
-			vecLoaded = false;
-			vecLoadError = err instanceof Error ? err.message : String(err);
-			console.warn("[db-accessor] vec0 unavailable after extension load:", vecLoadError);
-		}
-		if (vecLoaded) {
-			const pendingVecBackfill = hasMissingVecEmbeddings(writeConn, vecDimensions);
-			accessor = createAccessor(writeConn);
-			return { pendingVecBackfill, extensionPath: vecExtPath ?? null, deferredMigrationVerification: false };
-		}
-	}
-
+	assertMigrationStartupBudget(deadlineAt, "vector setup");
+	const vecDimensions = embeddingIndexState.active.dimensions;
+	ensureVecTable(writeConn, vecDimensions);
+	const pendingVecBackfill = hasMissingVecEmbeddings(writeConn, vecDimensions);
 	accessor = createAccessor(writeConn);
-	return { pendingVecBackfill: false, extensionPath: vecExtPath ?? null, deferredMigrationVerification: false };
+	return { pendingVecBackfill, extensionPath: "builtin:sqlite-vec", deferredMigrationVerification: false };
 }
 
 export function initDbAccessorLite(
 	dbPathParam: string,
-	vecExtensionPath: string,
+	_vecExtensionPath: string,
 	ownerHealth: () => {
 		readonly state: string;
 		readonly databaseReady: boolean;
@@ -1541,7 +1515,6 @@ export function initDbAccessorLite(
 	if (accessor !== null) throw new Error("DbAccessor already initialised");
 
 	dbPath = dbPathParam;
-	vecExtPath = vecExtensionPath;
 
 	function openJoinedWriter(): Connection {
 		const health = ownerHealth();
@@ -1557,13 +1530,12 @@ export function initDbAccessorLite(
 		);
 	}
 	const writeConn = openJoinedWriter();
-	loadVecExtension(writeConn);
 	accessor = createAccessor(
 		writeConn,
 		false,
 		() => {
 			const health = ownerHealth();
-			if (health.staleEpoch) throw Object.assign(new Error("DB owner epoch is stale"), { code: "STALE_EPOCH" });
+			if (health.staleEpoch) throw new DbOwnerEpochRetiredError();
 			return health.state === "ready" && health.databaseReady ? health.coreEpoch : undefined;
 		},
 		openJoinedWriter,
@@ -1572,13 +1544,12 @@ export function initDbAccessorLite(
 }
 export function initDbAccessorReadOnly(
 	dbPathParam: string,
-	vecExtensionPath: string,
+	_vecExtensionPath: string,
 	opts?: { readonly agentsDir?: string },
 ): void {
 	if (accessor !== null) throw new Error("DbAccessor already initialised");
 
 	dbPath = dbPathParam;
-	vecExtPath = vecExtensionPath;
 	const readConn = ownSqliteStatements(
 		openConnection(dbPathParam, {
 			networkFilesystem: false,
@@ -1586,7 +1557,6 @@ export function initDbAccessorReadOnly(
 			readonly: true,
 		}),
 	);
-	loadVecExtension(readConn);
 	accessor = createAccessor(readConn, true);
 }
 export function ensureFtsTable(db: SqliteDatabase, options: { readonly deferBackfill?: boolean } = {}): void {
@@ -1954,6 +1924,7 @@ function createAccessor(
 	rejoin?: () => Connection,
 	retireWrites?: () => void,
 ): RuntimeDbAccessor {
+	coreStatus = rawWriteConn.status();
 	let owner = statementOwner(rawWriteConn);
 	let writeConn = readonly ? rawWriteConn : withFtsAdmissionWrites(rawWriteConn, owner);
 	let joinedEpoch = ownerEpoch?.();
@@ -1976,14 +1947,16 @@ function createAccessor(
 			writerAvailable = true;
 		}
 	}
-	function retireStaleWriter(error: unknown): void {
-		if (!(error instanceof Error) || !("code" in error) || error.code !== "STALE_EPOCH" || !retireWrites) return;
+	function retireStaleWriter(error: unknown): unknown {
+		if (!(error instanceof Error) || !("code" in error) || error.code !== "STALE_EPOCH") return error;
+		if (!retireWrites) return new DbOwnerEpochRetiredError();
 		retireWrites();
 		if (writerAvailable) {
 			releaseConnectionStatements(writeConn);
 			writeConn.close(true);
 			writerAvailable = false;
 		}
+		return new DbOwnerEpochRetiredError();
 	}
 	connectionStatementOwners.set(writeConn, owner);
 	let closed = false;
@@ -2029,7 +2002,6 @@ function createAccessor(
 			}),
 		);
 		conn.exec("PRAGMA busy_timeout = 5000");
-		loadVecExtension(conn);
 		readInUse.add(conn);
 		updateQueueTelemetry();
 		return conn;
@@ -2183,13 +2155,16 @@ function createAccessor(
 		let outcome: DbOperationOutcome = "completed";
 		try {
 			refreshJoinedWriter();
-			return fn();
+			const jobConnection = writeConn;
+			try {
+				return fn();
+			} finally {
+				releaseConnectionStatements(jobConnection);
+			}
 		} catch (error) {
-			retireStaleWriter(error);
 			outcome = "failed";
-			throw error;
+			throw retireStaleWriter(error);
 		} finally {
-			releaseConnectionStatements(writeConn);
 			lastWriteDurationMs = performance.now() - startedAt;
 			lastWriteQueueWaitMs = meta.queuedAt === undefined ? 0 : Math.max(0, startedAt - meta.queuedAt);
 			observeDbLatency(lastWriteDurationMs);
@@ -2397,8 +2372,7 @@ function createAccessor(
 							}),
 				);
 			} catch (err) {
-				retireStaleWriter(err);
-				job.reject(err);
+				job.reject(retireStaleWriter(err));
 			} finally {
 				if (busyTimeout !== null && writerAvailable) writeConn.exec(`PRAGMA busy_timeout = ${busyTimeout}`);
 				writeActive = false;
@@ -2687,9 +2661,7 @@ export async function closeDbAccessor(): Promise<void> {
 	sqliteChoice = null;
 	sqliteAttempt = null;
 	sqliteWarning = null;
-	vecLoaded = false;
-	vecLoadError = null;
-	vecExtPath = undefined;
+	coreStatus = null;
 	resetDbObservability();
 	await closeDbAccessorParticipants(closingDbPath ?? undefined);
 }

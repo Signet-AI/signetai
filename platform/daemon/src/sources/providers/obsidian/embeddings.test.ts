@@ -1,4 +1,4 @@
-import { initTestDbAccessor } from "../../../runtime/testing/db-owner-fixture";
+import { initTestDbAccessor } from "../../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -378,7 +378,7 @@ describe("Obsidian source embeddings", () => {
 		});
 
 		const runtime = getVectorRuntimeStatus();
-		if (!runtime.extensionLoaded) return;
+		expect(runtime.sqliteVecVersion).toBeString();
 		const mirroredRows = getDbAccessor().withReadDb(
 			(db) => (db.prepare("SELECT COUNT(*) AS count FROM vec_embeddings_rowids").get() as { count: number }).count,
 		);

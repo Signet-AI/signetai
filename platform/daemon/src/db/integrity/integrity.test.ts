@@ -1,5 +1,5 @@
 import "../../../../../tests/support/connector-safety.js";
-import { migrate } from "@signet/core-binding";
+import { migrate, openConnection } from "@signet/core-binding";
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -105,6 +105,26 @@ function fakeAccessor(options: {
 	return { accessor, reindexed };
 }
 
+async function withCorruptTelemetry(
+	run: (owner: ReturnType<typeof createDbOwnerClient>, path: string) => Promise<void>,
+): Promise<void> {
+	const directory = mkdtempSync(join(tmpdir(), "owner-telemetry-repair-"));
+	const path = join(directory, "signet.db");
+	const db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+	db.exec(
+		"INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) VALUES('fixture','event','timestamp','{}','fixed'); CREATE INDEX fixture_telemetry_mismatch ON telemetry_events(event); PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE INDEX fixture_telemetry_mismatch ON telemetry_events(timestamp)' WHERE name='fixture_telemetry_mismatch'; PRAGMA writable_schema=OFF",
+	);
+	db.close();
+	const owner = createDbOwnerClient({ dbPath: path });
+	try {
+		await owner.initialize(directory);
+		await run(owner, path);
+	} finally {
+		await owner.close();
+		rmSync(directory, { recursive: true, force: true });
+	}
+}
+
 function incrementalProgress(overrides: Partial<DatabaseIntegrityProgress> = {}): DatabaseIntegrityProgress {
 	return {
 		checkpointKey: "database.quick-check",
@@ -136,6 +156,7 @@ describe("telemetry database integrity recovery (#1360)", () => {
 		migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
 		const owner = createDbOwnerClient({ dbPath });
 		try {
+			await owner.initialize(dir);
 			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
 				owner,
 				repairTimeoutMs: 5_000,
@@ -169,89 +190,57 @@ describe("telemetry database integrity recovery (#1360)", () => {
 		]);
 	});
 
-	it("runs a Node ESM repair child and verifies its committed indexes", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-repair-success-"));
-		const dbPath = join(dir, "memory.db");
-		const database = new Database(dbPath);
-		database.exec(
-			"CREATE TABLE telemetry_events (event TEXT, queue TEXT, timestamp TEXT, unsent INTEGER); CREATE INDEX idx_telemetry_events_event ON telemetry_events(event); CREATE INDEX idx_telemetry_events_queue ON telemetry_events(queue); CREATE INDEX idx_telemetry_events_timestamp ON telemetry_events(timestamp); CREATE INDEX idx_telemetry_events_unsent ON telemetry_events(unsent)",
-		);
-		database.close();
-		const { accessor } = fakeAccessor({ telemetryMessage: "index mismatch", repairAfterFirstTelemetryCheck: true });
-		let auditCalls = 0;
-
-		const result = await repairTelemetryIndexes(
-			accessor,
-			(db) => {
-				auditCalls += 1;
-				db.exec("INSERT INTO repair_audit VALUES (1)");
-			},
-			{
-				dbPath,
-				repairTimeoutMs: 5_000,
-				repairRuntimePath: "node",
-			},
-		);
-
-		expect(result.state).toBe("repaired");
-		expect(result.rebuiltIndexes).toHaveLength(4);
-		expect(auditCalls).toBe(1);
-		const verification = new Database(dbPath);
-		const verificationStatement = verification.prepare("PRAGMA integrity_check(telemetry_events)");
-		expect(verificationStatement.all()).toEqual([{ integrity_check: "ok" }]);
-		verificationStatement.finalize();
-		verification.close();
-		await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
+	it("repairs through the owner and verifies committed indexes", async () => {
+		await withCorruptTelemetry(async (owner) => {
+			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+				owner,
+				repairTimeoutMs: 5000,
+				ownerAudit: () => [
+					{
+						sql: "INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) VALUES('audit','audit','fixed','{}','fixed')",
+						result: "run",
+					},
+				],
+			});
+			expect(result.state).toBe("repaired");
+			expect(result.rebuiltIndexes).toContain("fixture_telemetry_mismatch");
+			const rows = await owner.submit(
+				{
+					kind: "query",
+					statement: { sql: "SELECT count(*) n FROM telemetry_events WHERE id='audit'", result: "get", readonly: true },
+				},
+				{ lane: "read", operation: "test.audit", deadlineMs: 5000 },
+			).result;
+			expect(rows).toEqual({ n: 1 });
+			expect((await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner })).state).toBe("healthy");
+		});
 	});
 
-	it("waits for a concurrent writer before repairing telemetry indexes", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-repair-busy-"));
-		const dbPath = join(dir, "memory.db");
-		const database = new Database(dbPath);
-		database.exec(
-			"PRAGMA journal_mode = WAL; CREATE TABLE telemetry_events (event TEXT, queue TEXT, timestamp TEXT, unsent INTEGER); CREATE INDEX idx_telemetry_events_event ON telemetry_events(event); CREATE INDEX idx_telemetry_events_queue ON telemetry_events(queue); CREATE INDEX idx_telemetry_events_timestamp ON telemetry_events(timestamp); CREATE INDEX idx_telemetry_events_unsent ON telemetry_events(unsent); BEGIN IMMEDIATE",
-		);
-		const insert = database.prepare("INSERT INTO telemetry_events VALUES (?, ?, ?, ?)");
-		insert.run("held", "queue", "now", 0);
-		insert.finalize();
-		const holdMs = 400;
-		const startedAt = Date.now();
-		const releaseTimer = setTimeout(() => {
-			database.exec("COMMIT");
-			database.close();
-		}, holdMs);
-
-		try {
-			const result = await repairTelemetryIndexes(
-				fakeAccessor({ telemetryMessage: "index mismatch", repairAfterFirstTelemetryCheck: true }).accessor,
-				(db) => {
-					db.exec("INSERT INTO repair_audit VALUES (1)");
-				},
-				{
-					dbPath,
-					repairTimeoutMs: 5_000,
-					repairRuntimePath: "node",
-				},
-			);
-
-			expect(result.state).toBe("repaired");
-			expect(result.rebuiltIndexes).toHaveLength(4);
-			expect(Date.now() - startedAt).toBeGreaterThanOrEqual(holdMs - 50);
-			const verification = new Database(dbPath, { readonly: true });
-			const verificationStatement = verification.prepare("PRAGMA integrity_check(telemetry_events)");
-			expect(verificationStatement.all()).toEqual([{ integrity_check: "ok" }]);
-			verificationStatement.finalize();
-			verification.close();
-		} finally {
-			clearTimeout(releaseTimer);
+	it("waits for a concurrent writer before owner repair", async () => {
+		await withCorruptTelemetry(async (owner, path) => {
+			const writer = openConnection(path, {
+				lock: "external",
+				joinEpoch: owner.health().coreEpoch,
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+			});
+			writer.exec("BEGIN IMMEDIATE");
+			const started = Date.now();
+			const timer = setTimeout(() => writer.exec("COMMIT"), 400);
 			try {
-				database.exec("ROLLBACK");
-			} catch {}
-			try {
-				database.close();
-			} catch {}
-			rmSync(dir, { recursive: true, force: true });
-		}
+				const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+					owner,
+					repairTimeoutMs: 5000,
+				});
+				expect(result.state).toBe("repaired");
+				expect(result.rebuiltIndexes).toContain("fixture_telemetry_mismatch");
+				expect(Date.now() - started).toBeGreaterThanOrEqual(350);
+			} finally {
+				clearTimeout(timer);
+				if (writer.inTransaction) writer.exec("ROLLBACK");
+				writer.close();
+			}
+		});
 	});
 
 	it("audits the repair inside the write transaction", async () => {
@@ -286,59 +275,42 @@ describe("telemetry database integrity recovery (#1360)", () => {
 		expect(result.telemetryCheck.messages).toContain("memory_history unavailable");
 	});
 
-	it("fails closed when a production repair audit fails after verification", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-repair-audit-failure-"));
-		const dbPath = join(dir, "memory.db");
-		const markerPath = join(dir, "child-started");
-		const workerPath = join(dir, "marker-worker.mjs");
-		const database = new Database(dbPath);
-		database.exec(
-			"CREATE TABLE telemetry_events (event TEXT); CREATE INDEX idx_telemetry_events_event ON telemetry_events(event)",
-		);
-		database.close();
-		writeFileSync(
-			workerPath,
-			`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(markerPath)}, "started"); process.stdout.write(JSON.stringify({ ok: true }) + "\\n");\n`,
-		);
-
-		const result = await repairTelemetryIndexes(
-			fakeAccessor({ telemetryMessage: "index mismatch", repairAfterFirstTelemetryCheck: true }).accessor,
-			() => {
-				throw new Error("audit unavailable");
-			},
-			{ dbPath, repairWorkerPath: workerPath, repairRuntimePath: "node", repairTimeoutMs: 5_000 },
-		);
-
-		expect(result.state).toBe("corrupt");
-		expect(result.telemetryCheck.messages).toContain("audit unavailable");
-		expect(existsSync(markerPath)).toBe(true);
-		rmSync(dir, { recursive: true, force: true });
+	it("rolls back owner repair when its audit fails", async () => {
+		await withCorruptTelemetry(async (owner) => {
+			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+				owner,
+				ownerAudit: () => [{ sql: "INSERT INTO missing_repair_audit VALUES(1)", result: "run" }],
+			});
+			expect(result.state).toBe("corrupt");
+			expect(result.rebuiltIndexes).toEqual([]);
+			expect(result.telemetryCheck.messages.join(" ")).toContain("missing_repair_audit");
+		});
 	});
 
-	it("does not audit a failed production repair child", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-repair-child-failure-"));
-		const dbPath = join(dir, "memory.db");
-		const workerPath = join(dir, "failed-repair-worker.mjs");
-		const database = new Database(dbPath);
-		database.exec(
-			"CREATE TABLE telemetry_events (event TEXT); CREATE INDEX idx_telemetry_events_event ON telemetry_events(event)",
-		);
-		database.close();
-		writeFileSync(workerPath, 'process.stderr.write("repair failed"); process.exitCode = 1;\n');
-		let auditCalls = 0;
-
-		const result = await repairTelemetryIndexes(
-			fakeAccessor({ telemetryMessage: "index mismatch" }).accessor,
-			() => {
-				auditCalls += 1;
-			},
-			{ dbPath, repairWorkerPath: workerPath, repairRuntimePath: "node", repairTimeoutMs: 5_000 },
-		);
-
-		expect(result.state).toBe("corrupt");
-		expect(result.telemetryCheck.messages).toContain("telemetry index repair worker exited with code 1: repair failed");
-		expect(auditCalls).toBe(0);
-		rmSync(dir, { recursive: true, force: true });
+	it("does not commit audit for a failed owner repair", async () => {
+		await withCorruptTelemetry(async (owner) => {
+			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+				owner,
+				ownerAudit: () => [
+					{ sql: "CREATE TABLE rollback_repair_audit(value TEXT)", result: "run" },
+					{ sql: "INSERT INTO nonexistent_repair_target VALUES(1)", result: "run" },
+				],
+			});
+			expect(result.state).toBe("corrupt");
+			expect(result.telemetryCheck.messages.join(" ")).toContain("nonexistent_repair_target");
+			const audit = await owner.submit(
+				{
+					kind: "query",
+					statement: {
+						sql: "SELECT name FROM sqlite_schema WHERE name='rollback_repair_audit'",
+						result: "all",
+						readonly: true,
+					},
+				},
+				{ lane: "read", operation: "test.rollback", deadlineMs: 5000 },
+			).result;
+			expect(audit).toEqual([]);
+		});
 	});
 
 	it("does not rewrite an unrelated database when quick_check fails", async () => {
@@ -469,57 +441,16 @@ describe("deferred database integrity recovery (#1513)", () => {
 		}
 	});
 
-	it("does not pass profiler or inspector env to the telemetry repair child", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-repair-worker-env-"));
-		const dbPath = join(dir, "memory.db");
-		const markerPath = join(dir, "worker-env.json");
-		const workerPath = join(dir, "env-repair-worker.mjs");
-		const database = new Database(dbPath);
-		database.exec(
-			"CREATE TABLE telemetry_events (event TEXT); CREATE INDEX idx_telemetry_events_event ON telemetry_events(event)",
-		);
-		database.close();
-		writeFileSync(
-			workerPath,
-			[
-				'import { writeFileSync } from "node:fs";',
-				`const keys = ["BUN_INSPECT", "BUN_OPTIONS", "NODE_OPTIONS", "SIGNET_INSPECTOR_HANDOFF", "SIGNET_INSPECTOR_PUBLIC", "SIGNET_INSPECTOR_PROXY_PUBLIC", "SIGNET_INSPECTOR_PROXY_TARGET"]; writeFileSync(${JSON.stringify(markerPath)}, JSON.stringify(Object.fromEntries(keys.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]))));`,
-				'process.stdout.write(JSON.stringify({ ok: true }) + "\\n");',
-			].join("\n"),
-		);
-		const keys = [
-			"BUN_INSPECT",
-			"BUN_OPTIONS",
-			"NODE_OPTIONS",
-			"SIGNET_INSPECTOR_HANDOFF",
-			"SIGNET_INSPECTOR_PUBLIC",
-			"SIGNET_INSPECTOR_PROXY_PUBLIC",
-			"SIGNET_INSPECTOR_PROXY_TARGET",
-		] as const;
-		const previous = keys.map((key) => [key, process.env[key]] as const);
-		for (const key of keys) process.env[key] = `test-${key}`;
-		try {
-			const result = await repairTelemetryIndexes(
-				fakeAccessor({ telemetryMessage: "index mismatch", repairAfterFirstTelemetryCheck: true }).accessor,
-				(db) => db.exec("audit"),
-				{
-					dbPath,
-					repairWorkerPath: workerPath,
-					repairRuntimePath: "node",
-					repairTimeoutMs: 5_000,
-				},
+	it("rejects retired repair runtime and worker overrides", async () => {
+		for (const options of [
+			{ repairRuntimePath: "node" },
+			{ repairWorkerPath: "do-not-launch.mjs" },
+			{ dbPath: "do-not-open.db" },
+		]) {
+			const retired = { quickCheck: { ok: true, messages: [] }, ...options };
+			await expect(repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, retired)).rejects.toThrow(
+				"Repair children are retired; use the DB owner",
 			);
-			expect(result.state).toBe("repaired");
-			expect(JSON.parse(readFileSync(markerPath, "utf8"))).toEqual({
-				BUN_OPTIONS: `--preload=${fileURLToPath(new URL("../../../../../tests/support/block-live-daemon.cjs", import.meta.url))} `,
-				NODE_OPTIONS: `--require ${fileURLToPath(new URL("../../../../../tests/support/block-live-daemon.cjs", import.meta.url))} `,
-			});
-		} finally {
-			for (const [key, value] of previous) {
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			}
-			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
@@ -575,80 +506,38 @@ describe("deferred database integrity recovery (#1513)", () => {
 		expect(result.repairGuidance).toContain("back up the database");
 	});
 
-	it("kills a telemetry repair child at its deadline without corrupting the database", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-repair-timeout-"));
-		const dbPath = join(dir, "memory.db");
-		const workerPath = join(dir, "blocking-repair-worker.mjs");
-		const database = new Database(dbPath);
-		database.exec("CREATE TABLE repair_fixture (value TEXT)");
-		database.close();
-		writeFileSync(workerPath, 'process.stdout.write("started\\n"); setTimeout(() => {}, 1000);\n');
-
-		const result = await repairTelemetryIndexes(
-			fakeAccessor({ telemetryMessage: "index mismatch" }).accessor,
-			undefined,
-			{
-				dbPath,
-				repairWorkerPath: workerPath,
-				repairTimeoutMs: 25,
-			},
-		);
-
-		expect(result.state).toBe("unavailable");
-		expect(result.phase).toBe("timed_out");
-		const verified = new Database(dbPath, { readonly: true });
-		const verificationStatement = verified.prepare("SELECT COUNT(*) AS n FROM repair_fixture");
-		expect(verificationStatement.get()).toEqual({ n: 0 });
-		verificationStatement.finalize();
-		verified.close();
-		await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
+	it("bounds owner repair at its deadline without corrupting the database", async () => {
+		await withCorruptTelemetry(async (owner, path) => {
+			const writer = openConnection(path, {
+				lock: "external",
+				joinEpoch: owner.health().coreEpoch,
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+			});
+			writer.exec("BEGIN IMMEDIATE");
+			try {
+				const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+					owner,
+					repairTimeoutMs: 100,
+				});
+				expect(result.state).toBe("unavailable");
+				expect(result.phase).toBe("timed_out");
+			} finally {
+				writer.exec("ROLLBACK");
+				writer.close();
+			}
+		});
 	});
 
-	it("rejects a concurrent direct-DB child instead of spawning another one", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-admission-"));
-		const dbPath = join(dir, "memory.db");
-		const workerPath = join(dir, "blocking-repair-worker.mjs");
-		const markerPath = join(dir, "started");
-		const database = new Database(dbPath);
-		database.exec(
-			"CREATE TABLE telemetry_events (event TEXT); CREATE INDEX telemetry_event_idx ON telemetry_events(event)",
-		);
-		database.close();
-		writeFileSync(
-			workerPath,
-			`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(markerPath)}, "started"); setTimeout(() => {}, 1000);\n`,
-		);
-
-		const options = {
-			dbPath,
-			repairWorkerPath: workerPath,
-			repairRuntimePath: "node",
-			repairTimeoutMs: 250,
-		} as const;
-		const firstRun = repairTelemetryIndexes(
-			fakeAccessor({ telemetryMessage: "index mismatch" }).accessor,
-			undefined,
-			options,
-		);
-		try {
-			for (let attempt = 0; attempt < 40 && !existsSync(markerPath); attempt += 1) await Bun.sleep(5);
-			expect(existsSync(markerPath)).toBe(true);
-
-			const secondResult = await repairTelemetryIndexes(
-				fakeAccessor({ telemetryMessage: "index mismatch" }).accessor,
-				undefined,
-				options,
-			);
-			expect(secondResult.state).toBe("unavailable");
-			expect(secondResult.telemetryCheck.messages).toContain("database integrity child is already running");
-
-			const firstResult = await firstRun;
-			expect(firstResult.state).toBe("unavailable");
-			expect(firstResult.phase).toBe("timed_out");
-		} finally {
-			await firstRun;
-			rmSync(dir, { recursive: true, force: true });
-		}
+	it("serializes concurrent repair requests on the same owner", async () => {
+		await withCorruptTelemetry(async (owner) => {
+			const results = await Promise.all([
+				repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner }),
+				repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner }),
+			]);
+			for (const result of results) expect(["healthy", "repaired"]).toContain(result.state);
+			expect((await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner })).state).toBe("healthy");
+		});
 	});
 });
 
@@ -710,4 +599,26 @@ describe("integrity state severity merge", () => {
 		publishDatabaseIntegrityStatus("healthy");
 		expect(getDatabaseIntegrityStatus().state).toBe("healthy");
 	});
+});
+it("rejects retired repair child options before launching code", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "retired-repair-"));
+	const workerPath = join(directory, "must-not-run.mjs");
+	const marker = join(directory, "started");
+	writeFileSync(
+		workerPath,
+		`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "started"); process.stdout.write(JSON.stringify({ ok: true }) + "\\n");`,
+	);
+	try {
+		const retired = {
+			quickCheck: { ok: true, messages: [] },
+			dbPath: join(directory, "unused.db"),
+			repairWorkerPath: workerPath,
+		};
+		await expect(
+			repairTelemetryIndexes(fakeAccessor({ telemetryMessage: "index mismatch" }).accessor, undefined, retired),
+		).rejects.toThrow("Repair children are retired; use the DB owner");
+		expect(existsSync(marker)).toBe(false);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
 });

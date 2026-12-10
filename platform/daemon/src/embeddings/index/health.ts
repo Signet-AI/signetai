@@ -197,8 +197,7 @@ function vecDetail(runtime: VectorRuntimeStatus, error?: string): Record<string,
 		sqliteAttempt: runtime.sqliteAttempt,
 		sqliteWarning: runtime.sqliteWarning,
 		extensionPath: runtime.extensionPath,
-		extensionLoaded: runtime.extensionLoaded,
-		extensionLoadError: runtime.extensionLoadError,
+		sqliteVecVersion: runtime.sqliteVecVersion,
 		error,
 	};
 }
@@ -249,10 +248,6 @@ function checkNullVectors(db: ReadDb, runtime: VectorRuntimeStatus): EmbeddingCh
 }
 
 function vecFix(runtime: VectorRuntimeStatus): string {
-	if (runtime.extensionLoadError) {
-		return `Vector extension failed to load: ${runtime.extensionLoadError}`;
-	}
-
 	if (runtime.extensionPath === null) {
 		return "Restart daemon; if the bundled vector extension remains unavailable, reinstall Signet";
 	}

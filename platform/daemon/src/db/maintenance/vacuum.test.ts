@@ -449,7 +449,7 @@ describe("integrated incremental reclaim resume (#1667)", () => {
 		const checkpoints: Array<{ reclaimed: number; remaining: number }> = [];
 		let killed = false;
 		try {
-			await owner.start();
+			await owner.initialize();
 			await reclaimIncrementalVacuum(owner, {
 				batchPages: 1,
 				checkpointKey: "test.integrated-reclaim",
@@ -479,7 +479,7 @@ describe("integrated incremental reclaim resume (#1667)", () => {
 
 		const resumedOwner = createDbOwnerClient({ dbPath });
 		try {
-			await resumedOwner.start();
+			await resumedOwner.initialize();
 			const resumed = await reclaimIncrementalVacuum(resumedOwner, {
 				batchPages: 1,
 				checkpointKey: "test.integrated-reclaim",

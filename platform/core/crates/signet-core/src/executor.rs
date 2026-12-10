@@ -162,8 +162,24 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
             "operation and request id must not be empty".into(),
         ));
     }
+    let timestamp = chrono::DateTime::parse_from_rfc3339(now)
+        .map_err(|e| Error::Invalid(e.to_string()))?
+        .with_timezone(&chrono::Utc);
+    let now = timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let cutoff = (timestamp - chrono::Duration::hours(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     transaction(conn, "BEGIN IMMEDIATE", |conn| {
         crate::ordering::check_epoch(conn, epoch)?;
+        conn.execute(
+            "DELETE FROM core_request_results WHERE request_id IN (SELECT request_id FROM core_request_results WHERE committed_at <= ? ORDER BY committed_at LIMIT 256)",
+            Params::Positional(&[Value::from(cutoff.as_str())]),
+        )?;
+        if let Some(id) = request_id {
+            conn.execute(
+                "DELETE FROM core_request_results WHERE request_id = ? AND committed_at <= ?",
+                Params::Positional(&[Value::from(id), Value::from(cutoff.as_str())]),
+            )?;
+        }
         if let Some(id) = request_id {
             let rows = conn.query(
                 "SELECT op, fingerprint, result FROM core_request_results WHERE request_id = ?",
@@ -196,7 +212,7 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
             let epoch = i64::try_from(epoch).map_err(|e| Error::Invalid(e.to_string()))?;
             conn.execute(
                 "INSERT INTO core_request_results(request_id, op, fingerprint, result, epoch, committed_at) VALUES(?, ?, ?, ?, ?, ?)",
-                Params::Positional(&[Value::from(id), Value::from(op), Value::from(fingerprint), Value::Blob(encoded), Value::Integer(epoch), Value::from(now)]),
+                Params::Positional(&[Value::from(id), Value::from(op), Value::from(fingerprint), Value::Blob(encoded), Value::Integer(epoch), Value::from(now.as_str())]),
             )?;
         }
         Ok(result)

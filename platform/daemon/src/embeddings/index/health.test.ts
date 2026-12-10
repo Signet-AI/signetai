@@ -41,21 +41,19 @@ describe("buildEmbeddingHealth", () => {
 				sqliteAttempt: "/tmp/bad-sqlite.dylib",
 				sqliteWarning: "custom sqlite not configured",
 				extensionPath: "/tmp/vec0.dylib",
-				extensionLoaded: false,
-				extensionLoadError: "loadExtension blocked",
+				sqliteVecVersion: "v0.1.9",
 			},
 		);
 
 		const vec = report.checks.find((check) => check.name === "vec-table-sync");
 		expect(vec?.status).toBe("warn");
-		expect(vec?.fix).toBe("Vector extension failed to load: loadExtension blocked");
+		expect(vec?.fix).toBe("Restart daemon to initialize the vector table");
 		expect(vec?.detail).toEqual({
 			sqlite: null,
 			sqliteAttempt: "/tmp/bad-sqlite.dylib",
 			sqliteWarning: "custom sqlite not configured",
 			extensionPath: "/tmp/vec0.dylib",
-			extensionLoaded: false,
-			extensionLoadError: "loadExtension blocked",
+			sqliteVecVersion: "v0.1.9",
 			error: "no such table: vec_embeddings",
 		});
 
@@ -74,8 +72,7 @@ describe("buildEmbeddingHealth", () => {
 				sqliteAttempt: null,
 				sqliteWarning: null,
 				extensionPath: null,
-				extensionLoaded: false,
-				extensionLoadError: null,
+				sqliteVecVersion: null,
 			},
 		);
 		expect(missingBundle.checks.find((check) => check.name === "vec-table-sync")?.fix).toBe(
@@ -123,8 +120,7 @@ describe("buildEmbeddingHealth", () => {
 				sqliteAttempt: null,
 				sqliteWarning: null,
 				extensionPath: "/tmp/vec0.dylib",
-				extensionLoaded: true,
-				extensionLoadError: null,
+				sqliteVecVersion: "v0.1.9",
 			},
 		);
 
@@ -136,8 +132,7 @@ describe("buildEmbeddingHealth", () => {
 			sqliteAttempt: null,
 			sqliteWarning: null,
 			extensionPath: "/tmp/vec0.dylib",
-			extensionLoaded: true,
-			extensionLoadError: null,
+			sqliteVecVersion: "v0.1.9",
 			error: "no such table: main.broken_source",
 		});
 
@@ -149,8 +144,7 @@ describe("buildEmbeddingHealth", () => {
 			sqliteAttempt: null,
 			sqliteWarning: null,
 			extensionPath: "/tmp/vec0.dylib",
-			extensionLoaded: true,
-			extensionLoadError: null,
+			sqliteVecVersion: "v0.1.9",
 			error: "no such table: main.broken_source",
 		});
 

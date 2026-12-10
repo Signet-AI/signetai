@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDbOwnerClient } from "../../db/owner/client";
+import { repairVectorAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { executeClassificationJob, type ClassificationRequest } from "./classifications";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { executeClassification } from "./owner";
@@ -262,7 +263,8 @@ test("a polling reader never observes unlabelled classified content between owne
 	let completed = false;
 	let samples = 0;
 	try {
-		await owner.start();
+		await owner.initialize(directory);
+		await repairVectorAdmissionThroughOwner(owner);
 		const job = executeClassificationJob(value.jobId, request).finally(() => {
 			completed = true;
 		});

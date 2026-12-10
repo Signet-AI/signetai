@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { migrate } from "@signet/core-binding";
 import { dirname } from "node:path";
-import { closeDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
-import { closeDbOwner, startDbOwner } from "../../db/owner/runtime";
+import { closeDbAccessor, initDbAccessorLite } from "../src/db/owner/accessor";
+import { closeDbOwner, startDbOwner } from "../src/db/owner/runtime";
 
 let migratedSchema: Buffer | undefined;
 

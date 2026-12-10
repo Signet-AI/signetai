@@ -58,7 +58,7 @@ for (const dimensions of [3, 4])
 		db.close();
 		const owner = createDbOwnerClient({ dbPath: path });
 		try {
-			await owner.start();
+			await owner.initialize();
 			const result = owner.submit(
 				{
 					kind: "batch",

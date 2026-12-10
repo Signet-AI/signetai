@@ -200,6 +200,7 @@ describe("DB owner client", () => {
 		);
 		setup.close(true);
 		const owned = createDbOwnerClient({ dbPath: fixture.path });
+		await owned.initialize();
 		try {
 			await owned.ready;
 			const result = await owned.submit(
@@ -276,6 +277,7 @@ describe("DB owner client", () => {
 		const fixture = makeDb();
 		directory = fixture.directory;
 		const owned = createDbOwnerClient({ dbPath: fixture.path });
+		await owned.initialize();
 		client = owned;
 		const query = (sql: string) =>
 			owned.submit<readonly Record<string, unknown>[]>(
@@ -339,6 +341,7 @@ describe("DB owner client", () => {
 		);
 		db.close();
 		client = createDbOwnerClient({ dbPath: database.path, workerRole: "recall" });
+		await client.initialize();
 		const result = await client.submit<{
 			readonly ok: boolean;
 			readonly items: readonly { readonly sourceRef: string }[];
@@ -403,6 +406,7 @@ describe("DB owner client", () => {
 		);
 		db.close();
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const owner = client;
 		const input = {
 			agentId: "default",
@@ -593,6 +597,7 @@ describe("DB owner client", () => {
 		);
 		db.close();
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const read = { operation: "dreaming.scope-limit-proof", lane: "read", deadlineMs: 10_000 } as const;
 		expect(
 			await client.submit(
@@ -669,6 +674,7 @@ describe("DB owner client", () => {
 		);
 		db.close();
 		client = createDbOwnerClient({ dbPath: path });
+		await client.initialize();
 		const metadata = {
 			operation: "classified-head-fixture",
 			lane: "write",
@@ -742,6 +748,7 @@ describe("DB owner client", () => {
 				else process.env.SIGNET_TEST_DB_OWNER_VACUUM_ACTIVE_FILE = previousActiveFile;
 			};
 			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
 			const ownerClient = client;
 			await ownerClient.start();
 			const ownerPid = ownerClient.health().pid;
@@ -773,6 +780,7 @@ describe("DB owner client", () => {
 			}
 
 			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
 			await client.start();
 			const integrity = await client.submit<readonly { readonly integrity_check: string }[]>(
 				{ kind: "query", statement: { sql: "PRAGMA integrity_check", result: "all" } },
@@ -794,7 +802,7 @@ describe("DB owner client", () => {
 		directory = database.directory;
 		const fixture = openConnection(database.path, { networkFilesystem: false, now: new Date().toISOString() });
 		fixture.exec(
-			"DROP TABLE vec_embeddings; CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY); CREATE TABLE vec_embeddings__c1 (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_quarantine (rowid TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, reason TEXT, quarantinedAt TEXT); INSERT INTO classifications(id,name) VALUES('cls_vector_scope','Vector scope'); INSERT INTO compartments(id,key) VALUES(1,'cls_vector_scope'); INSERT INTO compartment_members(compartment_id,classification_id) VALUES(1,'cls_vector_scope'); UPDATE memories SET compartment_id=1 WHERE id='m1'",
+			"DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding float[2] distance_metric=cosine); CREATE VIRTUAL TABLE vec_embeddings__c1 USING vec0(id TEXT PRIMARY KEY, embedding float[2] distance_metric=cosine); CREATE TABLE vec_embeddings_quarantine (rowid TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, reason TEXT, quarantinedAt TEXT); INSERT INTO classifications(id,name) VALUES('cls_vector_scope','Vector scope'); INSERT INTO compartments(id,key) VALUES(1,'cls_vector_scope'); INSERT INTO compartment_members(compartment_id,classification_id) VALUES(1,'cls_vector_scope'); UPDATE memories SET compartment_id=1 WHERE id='m1'",
 		);
 		const vector = Buffer.from(new Float32Array([1, 2]).buffer);
 		fixture
@@ -805,6 +813,7 @@ describe("DB owner client", () => {
 		fixture.prepare("INSERT INTO vec_embeddings__c1 (id, embedding) VALUES ('labeled', ?)").run(vector);
 		fixture.close(true);
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		expect(await ownerHasPendingVecBackfill(client, 2)).toBe(false);
 		await client.submit(
@@ -851,7 +860,7 @@ describe("DB owner client", () => {
 		directory = database.directory;
 		const fixture = openConnection(database.path, { networkFilesystem: false, now: new Date().toISOString() });
 		fixture.exec(
-			"DROP TABLE vec_embeddings; CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY); CREATE TRIGGER vec_embeddings_rowids_after_insert AFTER INSERT ON vec_embeddings BEGIN INSERT OR REPLACE INTO vec_embeddings_rowids (id) VALUES (NEW.id); END",
+			"DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding float[2] distance_metric=cosine)",
 		);
 		const vector = Buffer.from(new Float32Array([1, 2]).buffer);
 		const insert = fixture.prepare(
@@ -865,6 +874,7 @@ describe("DB owner client", () => {
 		fixture.close(true);
 
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const maintenanceBefore = client.health();
 		if (maintenanceBefore === undefined || maintenanceBefore.pid === null) {
@@ -910,6 +920,7 @@ describe("DB owner client", () => {
 		process.env.SIGNET_VEC_PATH = extensionOverride;
 		try {
 			client = createDbOwnerClient({ dbPath: database.path, workerPath: join(import.meta.dir, "db-owner-worker.ts") });
+			await client.initialize();
 			await client.start();
 			expect(
 				await client.submit<readonly { readonly value: number }[]>(
@@ -940,6 +951,7 @@ describe("DB owner client", () => {
 			await waitFor(() => existsSync(startupStarted));
 			expect(await start).toBeUndefined();
 			writeFileSync(startupRelease, "release\n");
+			await client.initialize();
 			expect(
 				await client.submit<readonly { readonly value: number }[]>(
 					{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
@@ -959,6 +971,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		await client.submit(
 			{ kind: "query", statement: { sql: "SELECT 1 AS warm", result: "get" } },
@@ -989,6 +1002,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const handle = client.submit(
 			{ kind: "query", statement: { sql: "SELECT content FROM memories WHERE id='m1'", result: "get" } },
@@ -1006,6 +1020,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: database.path, owner: client }));
 		const owner = await getDbOwner();
 		await owner.start();
@@ -1033,6 +1048,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const before = client.health();
 		const payload = `${"Σ".repeat(40 * 1024 * 1024)}😀tail`;
@@ -1051,6 +1067,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const payload = "x".repeat(160 * 1024 * 1024);
 		let worst = 0;
@@ -1253,7 +1270,7 @@ describe("DB owner client", () => {
 				}
 			}
 		})();
-		const submit = (id: string, params: readonly string[]) => {
+		const submit = (id: string, params: readonly string[], initialization = false) => {
 			const now = Date.now();
 			owner.stdin.write(
 				`${JSON.stringify({
@@ -1261,16 +1278,18 @@ describe("DB owner client", () => {
 					job: {
 						id,
 						operation: "oversized-frame",
-						lane: "read",
-						workloadClass: "foreground",
+						lane: initialization ? "maintenance" : "read",
+						workloadClass: initialization ? "maintenance" : "foreground",
 						enqueuedAt: now,
 						deadlineAt: now + 10_000,
 						estimatedWorkUnits: 1,
 						cancellation: "pending",
-						request: {
-							kind: "query",
-							statement: { sql: "SELECT length(?) AS bytes", params, result: "get" },
-						},
+						request: initialization
+							? { kind: "initialize", agentsDir: database.directory }
+							: {
+									kind: "query",
+									statement: { sql: "SELECT length(?) AS bytes", params, result: "get" },
+								},
 					},
 				})}\n`,
 			);
@@ -1282,6 +1301,8 @@ describe("DB owner client", () => {
 		};
 		try {
 			await waitFor(() => events.some((event) => event.type === "ready"), 30_000);
+			submit("initialize", [], true);
+			expect(await resultFor("initialize")).toMatchObject({ outcome: "completed" });
 			submit("oversized", ["x".repeat(65 * 1024 * 1024)]);
 			expect(await resultFor("oversized")).toMatchObject({
 				outcome: "failed",
@@ -1471,6 +1492,7 @@ describe("DB owner client", () => {
 			.run("owner-dreaming-source", "owner-routed episodic evidence", "default", timestamp, timestamp, timestamp);
 		fixture.close(true);
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 
 		const exists = await client.submit<boolean>(
@@ -1523,6 +1545,7 @@ describe("DB owner client", () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const vectorValues = new Float32Array(768);
 		vectorValues[0] = 1;
 		const vector = Buffer.from(vectorValues.buffer);
@@ -1598,6 +1621,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const rows = await recallThroughDbOwner<{ id: string; content: string }>(
 			client,
 			"SELECT id, content FROM memories WHERE content = ?",
@@ -1613,6 +1637,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const pid = client.health().pid;
 		for (let i = 0; i < 5; i++) {
@@ -1634,6 +1659,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const owner = client;
 		await owner.start();
 		const blocker = owner.submit(
@@ -1673,6 +1699,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const owner = client;
 		await owner.start();
 		const blocker = owner.submit(
@@ -1711,6 +1738,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path, workerRole: "recall" });
+		await client.initialize();
 		const slow = client.submit(
 			{ kind: "sleep", durationMs: 250 },
 			{ operation: "recall.slow-read-deadline", lane: "read", deadlineMs: 40 },
@@ -1727,6 +1755,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const write = client.submit<{ readonly changes: number }>(
 			{
 				kind: "query",
@@ -1747,6 +1776,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const update = client.submit<{ readonly id: string; readonly content: string }>(
 			{
 				kind: "query",
@@ -1795,6 +1825,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const batch = client.submit(
 			{
 				kind: "batch",
@@ -1823,6 +1854,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const transaction = client.submit(
 			{
 				kind: "transaction",
@@ -1853,6 +1885,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const active = client.submit(
 			{
@@ -1978,6 +2011,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const pid = client.health().pid;
 		if (pid === null) throw new Error("owner did not publish a pid");
@@ -1995,6 +2029,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const slow = client.submit(
 			{ kind: "sleep", durationMs: 250 },
@@ -2015,6 +2050,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const slow = client.submit(
 			{ kind: "sleep", durationMs: 250 },
@@ -2036,6 +2072,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const slow = client.submit(
 			{ kind: "sleep", durationMs: 250 },
 			{ operation: "maintenance.immediate-deadline-test", lane: "maintenance", deadlineMs: 40 },
@@ -2053,6 +2090,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const pid = client.health().pid;
 		if (pid === null) throw new Error("owner did not publish a pid");
@@ -2070,6 +2108,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const pid = client.health().pid;
 		if (pid === null) throw new Error("owner did not publish a pid");
@@ -2191,6 +2230,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const first = client.submit(
 			{ kind: "sleep", durationMs: 100 },
 			{ operation: "maintenance.sleep", lane: "maintenance", deadlineMs: 1_000 },
@@ -2213,6 +2253,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const active = client.submit(
 			{ kind: "sleep", durationMs: 250 },
@@ -2257,6 +2298,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		await client.submit<readonly { readonly value: number }[]>(
 			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
@@ -2301,6 +2343,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		await client.submit<readonly { readonly value: number }[]>(
 			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
@@ -2480,6 +2523,7 @@ process.stdin.on("data", (chunk) => {
 		let blockerReleased = false;
 		try {
 			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
 			await client.start();
 			const write = client.submit<{ readonly changes: number }>(
 				{
@@ -2526,6 +2570,7 @@ process.stdin.on("data", (chunk) => {
 		let blockerReleased = false;
 		try {
 			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
 			await client.start();
 			const write = client.submit<{ readonly changes: number }>(
 				{
@@ -2583,6 +2628,7 @@ process.stdin.on("data", (chunk) => {
 		let blockerReleased = false;
 		try {
 			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
 			const owner = client;
 			if (owner === null) throw new Error("owner client not created");
 			await owner.start();
@@ -2657,6 +2703,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const originalClient = client;
 		await client.start();
 		const first = client.submit(
@@ -2680,6 +2727,7 @@ process.stdin.on("data", (chunk) => {
 		await waitFor(() => client?.health().state === "dead");
 		await firstResult;
 		const nextClient = createDbOwnerClient({ dbPath: database.path });
+		await nextClient.initialize();
 		client = nextClient;
 		try {
 			await nextClient.start();
@@ -2698,6 +2746,7 @@ process.stdin.on("data", (chunk) => {
 		process.env.SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS = "250";
 		process.env.SIGNET_TEST_DB_OWNER_VACUUM_ACTIVE_FILE = activeFile;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		try {
 			await client.start();
 			const conversion = client.submit<{ readonly converted: boolean }>(
@@ -2741,6 +2790,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: database.path, owner: client }));
 		const slow = client.submit(
 			{ kind: "sleep", durationMs: 250 },
@@ -2827,6 +2877,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		client.setWriteBlocked(true);
 
@@ -2891,6 +2942,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const handle = client.submit(
 			{
 				kind: "query",
@@ -2927,6 +2979,7 @@ test("readonly single-row owner queries finalize before closing their connection
 	db.exec("CREATE TABLE items (value TEXT); INSERT INTO items VALUES ('first'), ('second')");
 	db.close(true);
 	const owner = createDbOwnerClient({ dbPath: path });
+	await owner.initialize();
 	try {
 		await owner.start();
 		for (let index = 0; index < 3; index++) {
