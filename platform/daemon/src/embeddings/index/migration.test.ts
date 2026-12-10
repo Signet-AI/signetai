@@ -400,11 +400,8 @@ describe("staging promotion", () => {
 		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
-				DROP TABLE IF EXISTS memories;
 				DROP TABLE IF EXISTS embeddings;
-			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
-			DROP TABLE IF EXISTS embeddings_staging;
 			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT UNIQUE, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
 			DROP TABLE IF EXISTS vec_embeddings;
@@ -443,11 +440,8 @@ describe("staging promotion", () => {
 		raw.prepare("SELECT vec_version()").get();
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
-			DROP TABLE IF EXISTS memories;
-			DROP TABLE IF EXISTS embeddings;
 			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
-			DROP TABLE IF EXISTS embeddings_staging;
 			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
 			DROP TABLE IF EXISTS vec_embeddings;
@@ -499,9 +493,7 @@ describe("staging promotion", () => {
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 			DROP TABLE IF EXISTS embeddings;
-			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
-			DROP TABLE IF EXISTS embeddings_staging;
 			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
 			DROP TABLE IF EXISTS vec_embeddings;
@@ -561,9 +553,7 @@ describe("staging promotion", () => {
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
 			DROP TABLE IF EXISTS embeddings;
-			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
-			DROP TABLE IF EXISTS embeddings_staging;
 			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
 			DROP TABLE IF EXISTS vec_embeddings;
@@ -630,11 +620,8 @@ describe("staging promotion", () => {
 		raw.prepare("SELECT vec_version()").get();
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
-			DROP TABLE IF EXISTS memories;
-			DROP TABLE IF EXISTS embeddings;
 			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
-			DROP TABLE IF EXISTS embeddings_staging;
 			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, created_at TEXT);
 			DROP TABLE IF EXISTS vec_embeddings;

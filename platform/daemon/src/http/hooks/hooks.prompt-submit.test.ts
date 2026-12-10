@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { audienceSubjectFromPrincipal, resolveReadScope } from "../../recall/scope/read-scope";
 import { localPrincipal } from "../../auth/principal";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
@@ -5,7 +6,7 @@ import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { formatPromptClockContext, handleSessionEnd, handleUserPromptSubmit } from "./hooks";
 import { hybridRecall } from "../../recall/search/memory-search";
 import { SIGNET_SECRETS_PLUGIN_ID, getDefaultPluginHost, resetDefaultPluginHostForTests } from "../../plugins/index";
@@ -53,7 +54,7 @@ async function resetDb(): Promise<void> {
 	for (const file of readdirSync(memoryDir)) {
 		if (file.startsWith("memories.db")) rmSync(join(memoryDir, file), { force: true });
 	}
-	initDbAccessor(memoryDbPath, { agentsDir });
+	await initTestDbAccessor(memoryDbPath, { agentsDir });
 }
 
 function makeDeps(overrides: Partial<PromptDeps> = {}): PromptDeps {

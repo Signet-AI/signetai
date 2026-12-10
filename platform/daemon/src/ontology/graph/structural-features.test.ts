@@ -1,5 +1,4 @@
 import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
-import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +15,7 @@ function ensureDir(path: string): void {
 	mkdirSync(path, { recursive: true });
 }
 
-async function setupDb(): Promise<Database> {
+async function setupDb(): Promise<void> {
 	const dbPath = join(TEST_DIR, "memory", "memories.db");
 	ensureDir(join(TEST_DIR, "memory"));
 	for (const file of readdirSync(join(TEST_DIR, "memory"))) {
@@ -24,75 +23,70 @@ async function setupDb(): Promise<Database> {
 	}
 
 	await initTestDbAccessor(dbPath, { agentsDir: TEST_DIR });
-	const db = new Database(dbPath);
-
-	const now = new Date().toISOString();
-	db.prepare(
-		`INSERT INTO entities
+	getDbAccessor().withWriteTx((db) => {
+		const now = new Date().toISOString();
+		db.prepare(
+			`INSERT INTO entities
 		 (id, name, entity_type, canonical_name, mentions, created_at, updated_at, agent_id)
 		 VALUES (?, ?, 'project', ?, 1, ?, ?, 'default')`,
-	).run("entity-1", "Signet", "signet", now, now);
+		).run("entity-1", "Signet", "signet", now, now);
 
-	db.prepare(
-		`INSERT INTO entity_aspects
+		db.prepare(
+			`INSERT INTO entity_aspects
 		 (id, entity_id, agent_id, name, canonical_name, weight, created_at, updated_at)
 		 VALUES (?, ?, 'default', ?, ?, 0.8, ?, ?)`,
-	).run("aspect-1", "entity-1", "Auth", "auth", now, now);
+		).run("aspect-1", "entity-1", "Auth", "auth", now, now);
 
-	db.prepare(
-		`INSERT INTO memories
+		db.prepare(
+			`INSERT INTO memories
 		 (id, agent_id, type, content, confidence, importance, created_at, updated_at,
 		  updated_by, vector_clock, is_deleted, access_count)
 		 VALUES (?, 'default', 'fact', ?, 1.0, ?, ?, ?, 'test', '{}', 0, ?)`,
-	).run("mem-1", "Auth uses WorkOS", 0.9, now, now, 3);
-	db.prepare(
-		`INSERT INTO memories
+		).run("mem-1", "Auth uses WorkOS", 0.9, now, now, 3);
+		db.prepare(
+			`INSERT INTO memories
 		 (id, agent_id, type, content, confidence, importance, created_at, updated_at,
 		  updated_by, vector_clock, is_deleted, access_count)
 		 VALUES (?, 'default', 'fact', ?, 1.0, ?, ?, ?, 'test', '{}', 0, ?)`,
-	).run("mem-2", "Constraints matter", 0.7, now, now, 1);
-	db.prepare(
-		`INSERT INTO memories
+		).run("mem-2", "Constraints matter", 0.7, now, now, 1);
+		db.prepare(
+			`INSERT INTO memories
 		 (id, agent_id, type, content, confidence, importance, created_at, updated_at,
 		  updated_by, vector_clock, is_deleted, access_count)
 		 VALUES (?, 'default', 'fact', ?, 1.0, ?, ?, ?, 'test', '{}', 0, ?)`,
-	).run("mem-3", "Unassigned memory", 0.5, now, now, 0);
+		).run("mem-3", "Unassigned memory", 0.5, now, now, 0);
 
-	db.prepare(
-		`INSERT INTO entity_attributes
+		db.prepare(
+			`INSERT INTO entity_attributes
 		 (id, aspect_id, agent_id, memory_id, kind, content, normalized_content,
 		  confidence, importance, status, created_at, updated_at)
 		 VALUES (?, ?, 'default', ?, 'attribute', ?, ?, 1.0, 0.9, 'active', ?, ?)`,
-	).run("attr-1", "aspect-1", "mem-1", "Auth uses WorkOS", "auth uses workos", now, now);
-	db.prepare(
-		`INSERT INTO entity_attributes
+		).run("attr-1", "aspect-1", "mem-1", "Auth uses WorkOS", "auth uses workos", now, now);
+		db.prepare(
+			`INSERT INTO entity_attributes
 		 (id, aspect_id, agent_id, memory_id, kind, content, normalized_content,
 		  confidence, importance, status, created_at, updated_at)
 		 VALUES (?, ?, 'default', ?, 'constraint', ?, ?, 1.0, 0.8, 'active', ?, ?)`,
-	).run("attr-2", "aspect-1", "mem-2", "Never bypass auth review", "never bypass auth review", now, now);
+		).run("attr-2", "aspect-1", "mem-2", "Never bypass auth review", "never bypass auth review", now, now);
 
-	db.prepare(
-		`INSERT INTO embeddings
+		db.prepare(
+			`INSERT INTO embeddings
 		 (id, agent_id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at)
 		 VALUES (?, 'default', ?, ?, 3, 'memory', ?, ?, ?)`,
-	).run("emb-1", "hash-mem-1", new Uint8Array(12), "mem-1", "Auth uses WorkOS", now);
-
-	return db;
+		).run("emb-1", "hash-mem-1", new Uint8Array(12), "mem-1", "Auth uses WorkOS", now);
+	});
 }
-
-let db: Database;
 
 beforeEach(async () => {
 	await closeDbAccessor();
 	process.env.SIGNET_PATH = TEST_DIR;
 	if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
 	ensureDir(TEST_DIR);
-	db = await setupDb();
+	await setupDb();
 });
 
 afterEach(async () => {
 	await closeDbAccessor();
-	if (db) db.close();
 	if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
 });
 

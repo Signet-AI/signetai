@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { resolveWorkspaceLayout, runMigrations } from "@signet/core";
 import { Database } from "bun:sqlite";
+import { openConnection } from "@signet/core-binding";
 import { logger } from "../../runtime/logging/logger";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import * as runtime from "../../db/owner/runtime";
@@ -280,10 +281,9 @@ test("completing deletion invalidates only DB-registered pending temps for the s
 });
 
 test("an intent at or behind the owner high-water logs the hashed key and both sequences", () => {
-	const db = new Database(":memory:");
+	const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 	const warn = spyOn(logger, "warn").mockImplementation(() => {});
 	try {
-		runMigrations(db);
 		db.prepare(
 			"INSERT INTO session_transcript_deletions (agent_id,session_key,watermark,lifecycle_intent_seq) VALUES ('review','skip-intent','2020-01-01',42)",
 		).run();

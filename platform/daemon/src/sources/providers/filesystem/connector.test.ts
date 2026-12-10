@@ -1,8 +1,9 @@
+import { initTestDbAccessor } from "../../../runtime/testing/db-owner-fixture";
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../../db/owner/accessor";
 import {
 	createFilesystemConnector,
 	discoverFiles,
@@ -240,7 +241,7 @@ describe("filesystem document scope", () => {
 	for (const storedAgent of ["stored-agent", "", null]) {
 		test(`requires stored connector agent identity: ${storedAgent ?? "missing"}`, async () => {
 			const root = mkdtempSync(join(tmpdir(), "signet-fs-write-"));
-			initDbAccessor(join(root, "signet.db"));
+			await initTestDbAccessor(join(root, "signet.db"));
 			const accessor = getDbAccessor();
 			writeFileSync(join(root, "evidence.md"), "Connector evidence");
 			const config = {

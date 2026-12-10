@@ -71,7 +71,7 @@ describe("transcript capture worker", () => {
 		const { localPrincipal } = await import("../../auth/principal");
 		const first = { ...localPrincipal(), credential: { kind: "local" as const, id: "first" } };
 		const second = { ...localPrincipal(), credential: { kind: "local" as const, id: "second" } };
-		await getDbAccessor().withWriteDbAsync((db) => {
+		await getDbAccessor().withWriteTxAsync((db) => {
 			db.prepare(
 				"INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed) VALUES (?,?,?,?,?,?,?,?,?)",
 			).run(
@@ -694,7 +694,7 @@ describe("transcript capture worker", () => {
 
 	it("terminal capture rows keep their payload outside the live byte budget", async () => {
 		const now = new Date().toISOString();
-		await getDbAccessor().withWriteDbAsync((db) => {
+		await getDbAccessor().withWriteTxAsync((db) => {
 			const insert = db.prepare(
 				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, error, created_at, updated_at)
 				 VALUES (?, 'agent-a', 'codex', 'stuck', 'stuck', ?, ?, 'stuck', ?, 'not_requested', ?, ?, 5, 'stuck', ?, ?)`,
@@ -723,7 +723,7 @@ describe("transcript capture worker", () => {
 
 	it("promotes another agent's deferred turns while one agent's deferred backlog is blocked", async () => {
 		const at = (offset: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, 0, offset)).toISOString();
-		await getDbAccessor().withWriteDbAsync((db) => {
+		await getDbAccessor().withWriteTxAsync((db) => {
 			const insert = db.prepare(
 				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, raw_transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
 				 VALUES (?, ?, 'codex', ?, ?, 'User: queued', NULL, ?, 'sha', ?, 'not_requested', ?, 0, 5, ?, ?)`,
@@ -739,7 +739,7 @@ describe("transcript capture worker", () => {
 			for (let index = 0; index < 3; index++) row("agent-b", "patient", "deferred");
 			for (let index = 0; index < 3; index++) row("agent-a", "quiet", "deferred");
 		});
-		await getDbAccessor().withWriteDbAsync((db) => {
+		await getDbAccessor().withWriteTxAsync((db) => {
 			transitionTranscriptCaptureInTx(db, { action: "promote", at: new Date().toISOString() });
 		});
 		const statuses = getDbAccessor().withReadDb(
@@ -759,7 +759,7 @@ describe("transcript capture worker", () => {
 	});
 
 	it("drops a turn whose author conflicts with its session's speaker as a counted gap", async () => {
-		await getDbAccessor().withWriteDbAsync((db) => {
+		await getDbAccessor().withWriteTxAsync((db) => {
 			db.prepare(
 				"INSERT INTO session_transcripts (session_key, content, harness, project, agent_id, created_at, speaker_user_id) VALUES (?, '', 'codex', '/repo', 'agent-a', ?, 'usr_other')",
 			).run("bound", new Date().toISOString());
@@ -796,7 +796,7 @@ describe("transcript capture worker", () => {
 		]);
 		expect(storedTranscript("bound")).toEqual({ content: "" });
 		expect(
-			await getDbAccessor().withWriteDbAsync((db) =>
+			await getDbAccessor().withWriteTxAsync((db) =>
 				transitionTranscriptCaptureInTx(db, { action: "dropped", agentId: "agent-a" }),
 			),
 		).toBe(2);

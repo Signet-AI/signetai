@@ -192,7 +192,9 @@ describe("agent authorization for embedding repair routes", () => {
 
 describe("scoped vector repair routes", () => {
 	it("repairs only the resolved agent and rejects implicit global intent", async () => {
-		environment.db.exec("CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL)");
+		environment.db.exec(
+			"DROP TABLE IF EXISTS vec_embeddings; CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL)",
+		);
 		const now = new Date().toISOString();
 		environment.db
 			.prepare(

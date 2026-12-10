@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type SignetSourceEntry, addGitHubSource } from "@signet/core";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../../db/owner/accessor";
 import { githubSourceProvider } from "./provider";
 import { indexExternalMemoryArtifact } from "../../lifecycle/memory-lineage";
 
@@ -13,13 +14,13 @@ describe("github-source-provider", () => {
 	let dir = "";
 	let previousSignetPath: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-github-source-"));
 		previousSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await closeDbAccessor();
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {

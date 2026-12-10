@@ -36,13 +36,25 @@ const memoryInsertSites: Readonly<Record<string, { readonly count: number; reado
 		reason: "commitCompactionSummaryInTx revalidates the WriteProject message the owner receives",
 	},
 
+	"platform/core/crates/signet-core/src/migrations/legacy.rs": {
+		count: 2,
+		reason: "faithful Rust port of the legacy schema import writers",
+	},
+	"platform/core/crates/signet-core/src/migrations/v102_attribute_semantic_memories.rs": {
+		count: 1,
+		reason: "faithful numbered migration projecting attributes with a NULL project",
+	},
+	"platform/core/crates/signet-core/src/offline_store.rs": {
+		count: 1,
+		reason: "Rust owner of the retired offline Database.addMemory transition",
+	},
 	"platform/core/src/export.ts": {
 		count: 1,
 		reason: "offline importBundle, refused while a daemon runs; restores bundle rows as exported",
 	},
 
 	"platform/core/src/compartment-shards.ts": {
-		count: 4,
+		count: 1,
 		reason: "dynamic FTS and vector shard targets and a trigger-matching RegExp; never the memories table",
 	},
 	"platform/daemon/src/memory/classifications/owner.ts": {
@@ -105,7 +117,12 @@ async function productionFiles(): Promise<readonly string[]> {
 		for (const entry of entries) {
 			const path = join(directory, entry.name);
 			if (entry.isDirectory()) {
-				if (!skippedDirectories.has(entry.name) && !entry.name.startsWith(".")) await walk(path);
+				if (
+					path !== join("platform", "core", "schema", "reference") &&
+					!skippedDirectories.has(entry.name) &&
+					!entry.name.startsWith(".")
+				)
+					await walk(path);
 				continue;
 			}
 			const extension = extname(entry.name);
@@ -167,6 +184,12 @@ function foldString(
 }
 
 function sqlTexts(file: string, text: string): readonly SqlText[] {
+	if (extname(file) === ".rs")
+		return [...normalizeSql(text).matchAll(new RegExp(lexicalMemoryInsert.source, "gi"))].map((match) => ({
+			line: 1,
+			prepared: match[0],
+			lexical: match[0],
+		}));
 	if (textExtensions.has(extname(file))) return [{ line: 1, prepared: text, lexical: text }];
 	const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
 	const constants = constantStrings(source);
@@ -348,6 +371,11 @@ describe("memory-creating write route inventory", () => {
 				].join("\n"),
 			);
 			expect(built.filter((sql) => createsMemory(schema, sql)).map((sql) => sql.line)).toEqual([2, 3, 4]);
+			const rust = sqlTexts(
+				"probe.rs",
+				'db.exec("INSERT INTO memories(id) VALUES (?)"); db.exec(r#"REPLACE INTO memories(id) VALUES (?)"#);',
+			);
+			expect(rust.filter((sql) => createsMemory(schema, sql))).toHaveLength(2);
 		} finally {
 			schema.close();
 		}

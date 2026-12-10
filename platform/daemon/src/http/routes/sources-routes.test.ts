@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +14,7 @@ import {
 import { Hono } from "hono";
 import { localPrincipal } from "../../auth/principal";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { dbOwnerBatch, ownerStatement } from "../../db/owner/runtime";
 import { hashNormalizedBody } from "../../sources/lifecycle/artifact-body";
 import type {
@@ -66,7 +67,7 @@ describe("Sources routes", () => {
 		Reflect.deleteProperty(process.env, "SIGNET_AGENT_ID");
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
@@ -1112,21 +1113,26 @@ describe("Sources routes", () => {
 		);
 
 		const accessor = getDbAccessor();
-		const originalAsync = accessor.withWriteTxAsync;
-		if (!originalAsync) throw new Error("async write API is unavailable");
-		const injectable = accessor as {
-			withWriteTxAsync: <T>(fn: (db: import("../../db/owner/accessor").WriteDb) => T) => Promise<T>;
-		};
 		let releaseWriter = () => {};
 		const writerGate = new Promise<void>((resolve) => {
 			releaseWriter = resolve;
 		});
+		let enteredWriter = () => {};
+		const writerEntered = new Promise<void>((resolve) => {
+			enteredWriter = resolve;
+		});
+		const blockedWriter = accessor.withWriteDbAsync(async (db) => {
+			db.exec("BEGIN IMMEDIATE");
+			enteredWriter();
+			try {
+				await writerGate;
+			} finally {
+				db.exec("COMMIT");
+			}
+		});
+		await writerEntered;
 		let purges = 0;
 		let settled = false;
-		injectable.withWriteTxAsync = async (fn) => {
-			await writerGate;
-			return originalAsync(fn);
-		};
 
 		try {
 			const cleanup = cleanupSourceDeletionTombstones(dir, () => {
@@ -1148,7 +1154,8 @@ describe("Sources routes", () => {
 			expect(purges).toBe(1);
 			expect(JSON.parse(readFileSync(tombstonePath, "utf8"))).toHaveLength(0);
 		} finally {
-			injectable.withWriteTxAsync = originalAsync;
+			releaseWriter();
+			await blockedWriter;
 		}
 	});
 	it("reports source chunk stats using source-owned chunk id prefixes", async () => {
@@ -1927,7 +1934,7 @@ describe("Sources routes", () => {
 		});
 
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		expect((await readHealth())?.importExtraction).toEqual(first);
 	});
 

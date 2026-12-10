@@ -265,7 +265,7 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 		"offline_store.addMemory",
 		{
 			id: offlineMemory,
-            requestId: offlineMemory,
+			requestId: offlineMemory,
 			now: seedTime,
 			input: {
 				memory: {
@@ -291,7 +291,7 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			"offline_store.enqueueJob",
 			{
 				id,
-                requestId: id,
+				requestId: id,
 				now: seedTime,
 				input: { memoryId: offlineMemory, jobType, status, maxAttempts: 1 },
 			},
@@ -356,10 +356,10 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			: operation.name.startsWith("offline_store.")
 				? { id: requestId, requestId, now: "2026-12-09T00:00:00.000Z", ...fixture() }
 				: { requestId, now: "2026-12-09T00:00:00.000Z", ...fixture() };
-        const before = db.query("SELECT total_changes() n").get();
-        const withoutRequestId = Object.fromEntries(Object.entries(payload).filter(([name]) => name !== "requestId"));
-        assert.throws(() => handle.call(operation.name, withoutRequestId, requestId));
-        assert.deepEqual(db.query("SELECT total_changes() n").get(), before);
+		const before = db.query("SELECT total_changes() n").get();
+		const withoutRequestId = Object.fromEntries(Object.entries(payload).filter(([name]) => name !== "requestId"));
+		assert.throws(() => handle.call(operation.name, withoutRequestId, requestId));
+		assert.deepEqual(db.query("SELECT total_changes() n").get(), before);
 		const first = handle.call(operation.name, payload, requestId);
 		const changes = db.query("SELECT total_changes() n").get();
 		assert.deepEqual(handle.call(operation.name, payload, requestId), first);

@@ -60,7 +60,12 @@ beforeEach(async () => {
 	const path = join(root, "test.db");
 	owner = createDbOwnerClient({ dbPath: path });
 	await owner.initialize(root);
-	initDbAccessorLite(path, "builtin:sqlite-vec", () => owner.health(), () => owner.retireWrites());
+	initDbAccessorLite(
+		path,
+		"builtin:sqlite-vec",
+		() => owner.health(),
+		() => owner.retireWrites(),
+	);
 	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: path, owner }));
 	await createJob({
 		author: SYSTEM_AUTHOR,

@@ -2,7 +2,7 @@ import { createMigrationDb } from "../../../../core/binding/test/migrations/fixt
 
 import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { compartmentFor, findSqliteVecExtension } from "@signet/core";
+import { compartmentFor } from "@signet/core";
 import { currentClassificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 import { readMemoriesFtsSql } from "../../../../core/src/fts-schema";
 import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
@@ -1290,9 +1290,7 @@ describe("reembedMissingMemories", () => {
 
 	for (const migration of [false, true]) {
 		it(`inherits stored memory compartments during ${migration ? "model migration" : "missing embedding repair"}`, async () => {
-			const extension = findSqliteVecExtension();
-			if (!extension) throw new Error("sqlite-vec required");
-			db.loadExtension(extension);
+			db.prepare("SELECT vec_version()").get();
 			db.exec(
 				"DROP TABLE IF EXISTS vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine)",
 			);

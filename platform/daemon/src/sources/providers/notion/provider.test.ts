@@ -1,10 +1,11 @@
+import { initTestDbAccessor } from "../../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type SignetSourceEntry, addNotionSource } from "@signet/core";
 import type { SecretKeyringAdapter } from "@signet/core";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../../db/owner/accessor";
 import { NOTION_API_VERSION, NOTION_MAX_RESPONSE_BYTES, parseNotionPage, setNotionSleepForTest } from "./fetch";
 import { NOTION_MAX_PAGE_CHARS, notionSourceProvider, propertiesHash, setNotionSyncDeadlineForTest } from "./provider";
 import { putSecret, setSecretKeyringAdapterForTests } from "../../../secrets/secrets";
@@ -99,8 +100,8 @@ describe("notion-source-provider", () => {
 		previousSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await closeDbAccessor();
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		setSecretKeyringAdapterForTests(memoryKeyring());
 		await putSecret("NOTION_TOKEN", TOKEN);
 		sleeps = [];

@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +26,7 @@ import {
 } from "./board";
 import { resetCrossAgentStateForTest } from "../cross-agent/messages";
 import { buildCrossAgentSessionSection } from "../cross-agent/session-section";
-import { getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { getDbAccessor } from "../../db/owner/accessor";
 import { dbOwnerBatch, dbOwnerQuery, ownerStatement } from "../../db/owner/runtime";
 import { readRecentEpisodicSources } from "../../dreaming/evidence/episodic-sources";
 
@@ -41,9 +42,9 @@ function agent(
 	return { kind: "agent" as const, agentId, readPolicy, policyGroup };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
 	tempDir = mkdtempSync(join(tmpdir(), "signet-board-"));
-	initDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
+	await initTestDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
 });
 
 afterEach(async () => {

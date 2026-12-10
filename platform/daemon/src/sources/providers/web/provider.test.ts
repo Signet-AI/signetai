@@ -1,10 +1,11 @@
+import { initTestDbAccessor } from "../../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addWebSource } from "@signet/core";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../../db/owner/accessor";
 import {
 	WEB_MAX_RESPONSE_BYTES,
 	fetchPublicWebPage,
@@ -24,7 +25,7 @@ describe("web-source-provider", () => {
 		process.env.SIGNET_PATH = dir;
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		setWebDnsLookupForTest((async () => [
 			{ address: "93.184.216.34", family: 4 },
 		]) as typeof import("node:dns/promises").lookup);

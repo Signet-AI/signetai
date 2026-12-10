@@ -7,6 +7,7 @@ import {
 	readMemoriesFtsSql,
 	recreateMemoriesFts,
 	recreateMemoriesFtsSchema,
+	coreCall,
 	refreshMemoriesFtsState,
 	syncEmbeddingCompartment,
 } from "@signet/core-binding";
@@ -393,11 +394,13 @@ function toMigrationDb(db: SqliteDatabase): {
 }
 
 export function toFtsSchemaQueryDb(db: { prepare(sql: string): SqliteStatement }): {
+	core(op: string, payload: unknown): unknown;
 	prepare(sql: string): {
 		get(...args: SQLQueryBindings[]): Record<string, unknown> | undefined;
 	};
 } {
 	return {
+		core: (op, payload) => coreCall(db, op, payload),
 		prepare(sql: string) {
 			const stmt = db.prepare(sql);
 			return {

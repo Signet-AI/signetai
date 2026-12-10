@@ -1,8 +1,9 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { get_encoding } from "tiktoken/init";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 
 async function closeTestDatabase(): Promise<void> {
 	await (await import("../../db/owner/runtime")).closeDbOwner();
@@ -43,7 +44,7 @@ async function resetWorkspace(): Promise<void> {
 	resetProjectionPurgeState();
 	rmSync(join(dir, "memory"), { recursive: true, force: true });
 	mkdirSync(join(dir, "memory"), { recursive: true });
-	initDbAccessor(join(dir, "memory", "memories.db"));
+	await initTestDbAccessor(join(dir, "memory", "memories.db"));
 }
 
 async function addSummary(input: {

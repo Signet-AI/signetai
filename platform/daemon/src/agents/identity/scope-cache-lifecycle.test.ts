@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAgentScope, ensureAgentRegistered, invalidateAgentScopeCache } from "./agent-id";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 
 function makeDbPath(tag: string): string {
 	const dir = join(tmpdir(), `signet-agent-scope-cache-${tag}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -16,11 +17,11 @@ describe("agent-scope cache lifecycle", () => {
 		const pathA = makeDbPath("a");
 		const pathB = makeDbPath("b");
 		try {
-			initDbAccessor(pathA);
+			await initTestDbAccessor(pathA);
 			await ensureAgentRegistered("reinit-agent");
 			expect((await getAgentScope("reinit-agent")).readPolicy).toBe("isolated");
 			await closeDbAccessor();
-			initDbAccessor(pathB);
+			await initTestDbAccessor(pathB);
 			await getDbAccessor().withWriteTxAsync(
 				(db) => {
 					db.prepare(

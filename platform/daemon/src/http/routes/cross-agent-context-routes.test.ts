@@ -354,7 +354,7 @@ describe("session inspection", () => {
 				"System: HIDDEN-SYSTEM",
 				"Assistant: <thinking>HIDDEN-REASONING</thinking>",
 				'{"type":"tool_result","content":"RAW-JSON-BLOB"}',
-				"User: please use token «redacted:sk-…» and train",
+				"User: please use token sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 and train",
 				"Assistant: starting the run",
 				"Tool: more tool output",
 				"User: how is it going",
@@ -375,7 +375,7 @@ describe("session inspection", () => {
 		for (const hidden of ["HIDDEN-TOOL-BLOB", "HIDDEN-SYSTEM", "RAW-JSON-BLOB", "more tool output", "first question"]) {
 			expect(text).not.toContain(hidden);
 		}
-		expect(text).not.toContain("«redacted:sk-…»");
+		expect(text).not.toContain("sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789");
 		expect(body.truncated).toBe(true);
 		expect(body.provenance).toMatchObject({
 			presence: "self-reported",
@@ -781,7 +781,7 @@ describe("session identity and request handling", () => {
 	});
 
 	it("redacts credential-shaped context values and project defaults", async () => {
-		const secret = "«redacted:sk-…»";
+		const secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
 		const first = await updatePresence({
 			harness: "pi",
 			sessionKey: "cred-1",

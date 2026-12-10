@@ -1,17 +1,18 @@
+import { initTestDbAccessor } from "../../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resetCrossAgentStateForTest } from "../messages";
-import { initDbAccessor } from "../../../db/owner/accessor";
+
 import { dbOwnerQuery, dbOwnerTransaction, ownerStatement } from "../../../db/owner/runtime";
 import { closeCrossAgentFixture, createAgentMessage } from "./cross-agent-fixture";
 
 let tempDir = "";
 
-beforeEach(() => {
+beforeEach(async () => {
 	tempDir = mkdtempSync(join(tmpdir(), "signet-cross-agent-fixture-"));
-	initDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
+	await initTestDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
 });
 
 afterEach(async () => {

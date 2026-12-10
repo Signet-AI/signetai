@@ -385,7 +385,7 @@ describe("document routes", () => {
 		});
 		const app = await makeApp("team");
 		const headers = {
-			authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}`,
+			authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}`,
 			"content-type": "application/json",
 		};
 
@@ -404,7 +404,7 @@ describe("document routes", () => {
 	it("deduplicates URL documents within the same scoped agent and project", async () => {
 		const app = await makeApp("team");
 		const headers = {
-			authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}`,
+			authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}`,
 			"content-type": "application/json",
 		};
 		const first = await app.request("/api/documents", {
@@ -428,7 +428,7 @@ describe("document routes", () => {
 	it("lets scoped callers delete their own queued document before chunks exist", async () => {
 		const app = await makeApp("team");
 		const headers = {
-			authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}`,
+			authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}`,
 			"content-type": "application/json",
 		};
 		const create = await app.request("/api/documents", {
@@ -462,7 +462,7 @@ describe("document routes", () => {
 
 	it("does not resurrect documents deleted while the worker is in flight", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}` };
+		const headers = { authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}` };
 		const create = await app.request("/api/documents", {
 			method: "POST",
 			headers: { ...headers, "content-type": "application/json" },
@@ -513,7 +513,7 @@ describe("document routes", () => {
 			).run(now, now);
 		});
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}` };
+		const headers = { authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}` };
 
 		const chunks = await app.request("/api/documents/doc-shared/chunks", { headers });
 		expect(chunks.status).toBe(200);
@@ -530,7 +530,7 @@ describe("document routes", () => {
 
 	it("links duplicate chunks within the same agent and project instead of failing ingest", async () => {
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}` };
+		const headers = { authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}` };
 		const documentIds: string[] = [];
 		for (const title of ["first", "second"]) {
 			const create = await app.request("/api/documents", {
@@ -574,7 +574,7 @@ describe("document routes", () => {
 			project: "/repo/b",
 		});
 		const app = await makeApp("team");
-		const headers = { authorization: `Bearer *** agent: "agent-a", project: "/repo/a" })}` };
+		const headers = { authorization: `Bearer ${teamToken({ agent: "agent-a", project: "/repo/a" })}` };
 		const create = await app.request("/api/documents", {
 			method: "POST",
 			headers: { ...headers, "content-type": "application/json" },

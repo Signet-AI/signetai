@@ -62,35 +62,29 @@ export async function loadDriver() {
 						continue;
 					}
 					if (step.op === "compartments.ensureShards") {
-						handle
-							.connection()
-							.core("compartments.ensure_compartment_shards", {
-								c: step.compartment,
-								dims: step.dimensions,
-								now: OPTIONS.now,
-							});
+						handle.connection().core("compartments.ensure_compartment_shards", {
+							c: step.compartment,
+							dims: step.dimensions,
+							now: OPTIONS.now,
+						});
 						continue;
 					}
 					if (step.op === "compartments.prepareVectorAdmissionWriter") {
-						handle
-							.connection()
-							.core("compartments.prepare_vector_admission_writer", {
-								base: step.projection,
-								store: step.store,
-								initialize: true,
-								now: OPTIONS.now,
-							});
+						handle.connection().core("compartments.prepare_vector_admission_writer", {
+							base: step.projection,
+							store: step.store,
+							initialize: true,
+							now: OPTIONS.now,
+						});
 						continue;
 					}
 					if (step.op === "compartments.repairVectorAdmission") {
-						handle
-							.connection()
-							.core("compartments.prepare_vector_admission_writer", {
-								base: step.projection,
-								store: step.store,
-								initialize: true,
-								now: OPTIONS.now,
-							});
+						handle.connection().core("compartments.prepare_vector_admission_writer", {
+							base: step.projection,
+							store: step.store,
+							initialize: true,
+							now: OPTIONS.now,
+						});
 						const result = handle.call<{ readonly phase: string }>("compartments.vector_admission_state", {
 							projection: step.projection,
 						});

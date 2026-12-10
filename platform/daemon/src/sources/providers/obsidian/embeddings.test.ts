@@ -1,8 +1,9 @@
+import { initTestDbAccessor } from "../../../runtime/testing/db-owner-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, getVectorRuntimeStatus, initDbAccessor } from "../../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, getVectorRuntimeStatus } from "../../../db/owner/accessor";
 import { type EmbeddingConfig, loadMemoryConfig } from "../../../config/memory-config";
 import { hybridRecall as scopedHybridRecall } from "../../../recall/search/memory-search";
 import {
@@ -56,7 +57,7 @@ describe("Obsidian source embeddings", () => {
 		prevAgentId = process.env.SIGNET_AGENT_ID;
 		process.env.SIGNET_PATH = dir;
 		process.env.SIGNET_AGENT_ID = "obsidian-embedding-agent";
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		await repairVectorAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()));
 	});
 

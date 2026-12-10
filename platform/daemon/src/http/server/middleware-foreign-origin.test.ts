@@ -1,10 +1,11 @@
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { closeDbOwner } from "../../db/owner/runtime";
 
 const previousSignetPath = process.env.SIGNET_PATH;
@@ -55,7 +56,7 @@ function send(method: string, headers: Record<string, string>, path = "/api/secr
 }
 
 beforeAll(async () => {
-	initDbAccessor(resolveWorkspaceLayout(agentsDir).database);
+	await initTestDbAccessor(resolveWorkspaceLayout(agentsDir).database);
 	state = await import("../routes/state.js");
 	({ createToken } = await import("../../auth"));
 	const { Hono } = await import("hono");

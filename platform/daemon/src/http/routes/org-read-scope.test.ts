@@ -457,7 +457,7 @@ test("A15 serialized content has no internal columns and export redacts credenti
 	getDbAccessor().withWriteTx((db) =>
 		db
 			.prepare(
-				"INSERT INTO session_transcripts(session_key,agent_id,content,harness,created_at,updated_at,speaker_user_id) VALUES ('export-hygiene','beta','Authorization: Bearer ***','test',?,?,'bob')",
+				"INSERT INTO session_transcripts(session_key,agent_id,content,harness,created_at,updated_at,speaker_user_id) VALUES ('export-hygiene','beta','Authorization: Bearer sk-proj-a15secretcredentialabcdefghijklmnop','test',?,?,'bob')",
 			)
 			.run(at, at),
 	);

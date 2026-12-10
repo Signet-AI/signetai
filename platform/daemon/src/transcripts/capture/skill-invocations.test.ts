@@ -30,7 +30,12 @@ describe("recordSkillInvocation", () => {
 	beforeEach(async () => {
 		path = join(tmpdir(), `signet-skill-invocations-${crypto.randomUUID()}.db`);
 		const epoch = await initTestDbAccessor(path);
-		db = openConnection(path, { networkFilesystem: false, lock: "external", joinEpoch: epoch, now: new Date().toISOString() });
+		db = openConnection(path, {
+			networkFilesystem: false,
+			lock: "external",
+			joinEpoch: epoch,
+			now: new Date().toISOString(),
+		});
 	});
 
 	afterEach(async () => {

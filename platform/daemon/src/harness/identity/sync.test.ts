@@ -1,4 +1,5 @@
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { initTestDbAccessor } from "../../runtime/testing/db-owner-fixture";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,7 +29,7 @@ describe("syncAgentWorkspaces", () => {
 	it("writes composed workspace AGENTS.md using agent overrides and shared identity", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-identity-sync-"));
 		try {
-			initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+			await initTestDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 			mkdirSync(join(dir, "agents", "writer", "workspace"), { recursive: true });
 			writeFileSync(join(dir, "AGENTS.md"), "# Root Agent\n", "utf-8");
 			writeFileSync(join(dir, "SOUL.md"), "root soul", "utf-8");

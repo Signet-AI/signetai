@@ -38,31 +38,33 @@ describe("dependency history compaction", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	function append(events: readonly HistoryEvent[]): void {
-		const db = createMigrationDb(path);
-		try {
-			const insert = db.prepare(
-				`INSERT INTO entity_dependency_history
+	async function append(events: readonly HistoryEvent[]): Promise<void> {
+		const client = await startOwner();
+		const handle = client.submit(
+			{
+				kind: "batch",
+				statements: events.map((e) => ({
+					result: "run" as const,
+					sql: `INSERT INTO entity_dependency_history
 				 (id, dependency_id, source_entity_id, target_entity_id, agent_id, dependency_type, event,
 				  changed_by, reason, previous_reason, metadata, created_at)
 				 VALUES (lower(hex(randomblob(16))), ?, ?, ?, ?, 'wiki_link', ?, ?, ?, ?, '{}', ?)`,
-			);
-			for (const e of events) {
-				insert.run(
-					e.dep,
-					`source-${e.dep}`,
-					e.target ?? `target-${e.dep}`,
-					e.agentId ?? "default",
-					e.event,
-					e.changedBy ?? "db-trigger",
-					e.reason ?? `link in ${e.dep}`,
-					e.previousReason ?? null,
-					e.at,
-				);
-			}
-		} finally {
-			db.close();
-		}
+					params: [
+						e.dep,
+						`source-${e.dep}`,
+						e.target ?? `target-${e.dep}`,
+						e.agentId ?? "default",
+						e.event,
+						e.changedBy ?? "db-trigger",
+						e.reason ?? `link in ${e.dep}`,
+						e.previousReason ?? null,
+						e.at,
+					],
+				})),
+			},
+			{ operation: "test.append-history", lane: "write", deadlineMs: 1000 },
+		);
+		await handle.result;
 	}
 
 	function remaining(): string[] {
@@ -90,7 +92,7 @@ describe("dependency history compaction", () => {
 	}
 
 	async function startOwner(): Promise<DbOwnerClient> {
-		owner = createDbOwnerClient({ dbPath: path });
+		owner ??= createDbOwnerClient({ dbPath: path });
 		await owner.start();
 		return owner;
 	}
@@ -100,7 +102,7 @@ describe("dependency history compaction", () => {
 	const t2 = "2026-10-05 07:25:02";
 
 	it("removes only delete-then-create pairs that record no change and keeps every meaningful event", async () => {
-		append([
+		await append([
 			{ dep: "rebuilt", event: "created", at: t0 },
 			{ dep: "reason-changed", event: "created", at: t0 },
 			{ dep: "really-deleted", event: "created", at: t0 },
@@ -178,8 +180,8 @@ describe("dependency history compaction", () => {
 			{ dep, event: "created", at },
 		];
 		const deps = Array.from({ length: 6 }, (_, i) => `dep-${i}`);
-		append(deps.map((dep) => ({ dep, event: "created" as const, at: t0 })));
-		append(deps.flatMap((dep) => rebuild(dep, t1)));
+		await append(deps.map((dep) => ({ dep, event: "created" as const, at: t0 })));
+		await append(deps.flatMap((dep) => rebuild(dep, t1)));
 		const client = await startOwner();
 		const worker = startDependencyHistoryCompaction(client, {
 			windowRows: 3,
@@ -205,8 +207,8 @@ describe("dependency history compaction", () => {
 			const idle = await worker.runCycle();
 			expect(idle).toMatchObject({ batches: 1, pruned: 0, caughtUp: true });
 
-			append(rebuild("dep-0", t2));
-			append([{ dep: "dep-1", event: "deleted", at: t2 }]);
+			await append(rebuild("dep-0", t2));
+			await append([{ dep: "dep-1", event: "deleted", at: t2 }]);
 			const resumed = await worker.runCycle();
 			expect(resumed).toMatchObject({ pruned: 2, caughtUp: true });
 			expect(remaining()).toEqual([
