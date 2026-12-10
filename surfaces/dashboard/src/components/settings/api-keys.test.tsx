@@ -85,13 +85,43 @@ if (!process.env.SIGNET_API_KEYS_SECTION_CHILD) {
 		await settle();
 		expect(rows("alice-laptop")).toBe(1);
 
-		const name = document.querySelector<HTMLInputElement>("#api-key-name");
-		if (!name) throw new Error("name field missing");
+		const setInput = async (selector: string, value: string) => {
+			const input = document.querySelector<HTMLInputElement>(selector);
+			if (!input) throw new Error(`${selector} field missing`);
+			await act(async () => {
+				const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+				setter?.call(input, value);
+				input.dispatchEvent(new window.Event("input", { bubbles: true }));
+			});
+			return input;
+		};
+
+		await setInput("#api-key-name", "bob-desktop");
+		// Non-admin role (default "agent") requires an agent before submission.
+		expect(button("Create key")?.disabled).toBe(true);
+		expect(document.querySelector<HTMLInputElement>("#api-key-agent")?.required).toBe(true);
+
+		// Switching to admin makes agent optional and enables submission without an agent.
+		const role = document.querySelector<HTMLSelectElement>("#api-key-role");
+		if (!role) throw new Error("role field missing");
 		await act(async () => {
-			const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-			setter?.call(name, "bob-desktop");
-			name.dispatchEvent(new window.Event("input", { bubbles: true }));
+			const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")?.set;
+			setter?.call(role, "admin");
+			role.dispatchEvent(new window.Event("change", { bubbles: true }));
 		});
+		expect(document.querySelector<HTMLInputElement>("#api-key-agent")?.required).toBe(false);
+		expect(button("Create key")?.disabled).toBe(false);
+
+		// Switching back to agent re-enables the requirement until an agent is provided.
+		await act(async () => {
+			const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")?.set;
+			setter?.call(role, "agent");
+			role.dispatchEvent(new window.Event("change", { bubbles: true }));
+		});
+		expect(button("Create key")?.disabled).toBe(true);
+
+		await setInput("#api-key-agent", "default");
+		expect(button("Create key")?.disabled).toBe(false);
 		await act(async () => button("Create key")?.click());
 		await settle();
 
