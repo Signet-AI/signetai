@@ -2515,8 +2515,6 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		const blocker = new Database(database.path);
-		blocker.exec("BEGIN");
-		blocker.prepare("SELECT id FROM memories").all();
 		const commitStarted = join(database.directory, "commit-started");
 		const previousCommitMarker = process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED;
 		process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = commitStarted;
@@ -2525,6 +2523,9 @@ process.stdin.on("data", (chunk) => {
 			client = createDbOwnerClient({ dbPath: database.path });
 			await client.initialize();
 			await client.start();
+			blocker.exec("PRAGMA journal_mode=DELETE; BEGIN");
+			expect(blocker.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
+			blocker.prepare("SELECT id FROM memories").all();
 			const write = client.submit<{ readonly changes: number }>(
 				{
 					kind: "query",

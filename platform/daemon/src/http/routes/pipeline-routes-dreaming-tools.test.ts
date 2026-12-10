@@ -1,5 +1,5 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,7 +51,14 @@ describe("POST /api/dream/tools/apply_ontology_ops", () => {
 			);
 			if (typeof progress === "object" && progress !== null && "count" in progress && progress.count === 20)
 				return Promise.reject(new Error("injected route writer rejection"));
-			return enqueue(fn);
+			return enqueue((db) => {
+				const clock = spyOn(performance, "now").mockReturnValue(0);
+				try {
+					return fn(db);
+				} finally {
+					clock.mockRestore();
+				}
+			});
 		};
 		const app = new Hono();
 		app.use("*", async (c, next) => {
