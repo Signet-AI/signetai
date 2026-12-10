@@ -307,6 +307,7 @@ export class Logger extends EventEmitter {
 
 	private startFlushTimer() {
 		this.flushTimer = setInterval(() => this.flush(), 1000);
+		this.flushTimer.unref();
 	}
 
 	private checkRotation() {
@@ -499,5 +500,6 @@ export class Logger extends EventEmitter {
 	}
 }
 export const logger = new Logger(resolveLoggerConfig());
+process.once("exit", () => logger.shutdown());
 
 export default logger;
