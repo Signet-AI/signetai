@@ -492,6 +492,24 @@ it("core helpers preserve safe integers across MessagePack numeric encodings", (
 	}
 });
 
+it("retired helper operations are not exposed", () => {
+	const db = openConnection(":memory:", { repair: true, networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
+	try {
+		for (const op of ["vector_recall_rows_sql", "vector_admission_remove_sql", "fts_source_ready"]) {
+			assert.throws(() =>
+				db.core(`compartments.${op}`, {
+					base: "vec_embeddings",
+					store: "embeddings",
+					condition: "e.id=?",
+					ids: "SELECT ?",
+				}),
+			);
+		}
+	} finally {
+		db.close();
+	}
+});
+
 it("core vector SQL builders reject untrusted identifiers", () => {
 	const db = openConnection(":memory:", { repair: true, networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
 	try {
@@ -500,16 +518,6 @@ it("core vector SQL builders reject untrusted identifiers", () => {
 				op: "compartments.vector_admission_rows_sql",
 				payload: { store: "embeddings", wanted: "?", preparingBase: "vec_embeddings" },
 				fields: ["store", "preparingBase"],
-			},
-			{
-				op: "compartments.vector_recall_rows_sql",
-				payload: { base: "vec_embeddings", store: "embeddings", condition: "e.id=?" },
-				fields: ["base", "store"],
-			},
-			{
-				op: "compartments.vector_admission_remove_sql",
-				payload: { base: "vec_embeddings", ids: "SELECT ?" },
-				fields: ["base"],
 			},
 			{
 				op: "compartments.vector_admission_move_sql",
