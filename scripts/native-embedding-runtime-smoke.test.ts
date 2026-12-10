@@ -386,6 +386,27 @@ describe("compiled native embedding runtime", () => {
 			child.stderr.resume();
 
 			await waitForJsonEvent(outputText, (event) => event.type === "ready");
+			const initializedAt = Date.now();
+			child.stdin.write(
+				`${JSON.stringify({
+					type: "submit",
+					job: {
+						id: "native-db-owner-initialize",
+						operation: "db.initialize",
+						lane: "maintenance",
+						enqueuedAt: initializedAt,
+						deadlineAt: initializedAt + DB_OWNER_SMOKE_TIMEOUT_MS,
+						estimatedWorkUnits: 10_000,
+						cancellation: "pending",
+						request: { kind: "initialize", agentsDir: directory },
+					},
+				})}\n`,
+			);
+			const initialized = await waitForJsonEvent(
+				outputText,
+				(event) => event.type === "result" && event.jobId === "native-db-owner-initialize",
+			);
+			expect(initialized).toMatchObject({ outcome: "completed", result: { initialized: true } });
 			const now = Date.now();
 			child.stdin.write(
 				`${JSON.stringify({

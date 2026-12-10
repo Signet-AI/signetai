@@ -116,7 +116,7 @@ describe("compiled native Dreaming finalization", () => {
 
 			await waitForJsonEvent(outputText, stderrText, child, processErrorText, (event) => event.type === "ready");
 
-			const submit = (id: string, lane: "read" | "write", request: unknown): void => {
+			const submit = (id: string, lane: "read" | "write" | "maintenance", request: unknown): void => {
 				const now = Date.now();
 				child.stdin.write(
 					`${JSON.stringify({
@@ -135,6 +135,16 @@ describe("compiled native Dreaming finalization", () => {
 					})}\n`,
 				);
 			};
+
+			submit("native-dreaming-initialize", "maintenance", { kind: "initialize", agentsDir: directory });
+			const initialized = await waitForJsonEvent(
+				outputText,
+				stderrText,
+				child,
+				processErrorText,
+				(event) => event.type === "result" && event.jobId === "native-dreaming-initialize",
+			);
+			expect(initialized).toMatchObject({ outcome: "completed", result: { initialized: true } });
 
 			submit("native-dreaming-finalize", "write", {
 				kind: "dreaming_pass_finalize",

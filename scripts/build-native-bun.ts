@@ -687,6 +687,7 @@ if (process.env.SIGNET_KEYRING_HELPER) {
 	const { createDbOwnerClient } = await import("../platform/daemon/src/db/owner/client");
 	const client = createDbOwnerClient({ dbPath });
 	try {
+		await client.initialize();
 		const handle = client.submit<readonly { readonly value: number }[]>(
 			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
 			// The compiled client launches a nested copy of this binary as its
