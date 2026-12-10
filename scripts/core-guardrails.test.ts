@@ -26,6 +26,17 @@ function cargoFixture(owner: string, dependency: string, features: readonly stri
 	});
 }
 
+test("parent write ledger rejects added sites and growth", async () => {
+	const { auditParentWrites } = await import("./audit-parent-writes.ts");
+	const old = [{ path: "platform/daemon/src/a.ts", call: "db.withWriteTx", step: "2.3" }];
+	const source = [{ path: "platform/daemon/src/a.ts", content: "db.withWriteTx(() => {});" }];
+	expect(auditParentWrites(source, old, old)).toEqual([]);
+	expect(
+		auditParentWrites([{ ...source[0], content: `${source[0]?.content}\ndb.withWriteTx(() => {});` }], old, old).length,
+	).toBeGreaterThan(0);
+	expect(auditParentWrites(source, [...old, ...old], old).length).toBeGreaterThan(0);
+});
+
 test("SQLite dependency ownership rejects a foreign workspace crate", () => {
 	expect(auditRustDatabaseOwnership(cargoFixture("signet-core-sqlite", "rusqlite"))).toEqual([]);
 	expect(auditRustDatabaseOwnership(cargoFixture("signet-core-napi", "rusqlite"))).toEqual([

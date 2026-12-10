@@ -30,6 +30,7 @@ jobs:
       - run: bun scripts/audit-core-network.ts
       - run: bun scripts/audit-rust-tests.ts
       - run: bun scripts/audit-core-transactions.ts
+      - run: bun scripts/audit-parent-writes.ts
       - run: bun scripts/check-core-header.ts
       - run: bun scripts/check-core-types.ts
       - run: bun scripts/audit-core-rust-bar.ts
