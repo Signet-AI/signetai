@@ -26,6 +26,11 @@ function cargoFixture(owner: string, dependency: string, features: readonly stri
 	});
 }
 
+test("frozen core base is the mainline anchor", async () => {
+	const { frozenCoreBase } = await import("./core-guardrails.ts");
+	expect(frozenCoreBase).toBe("54d5c526b");
+});
+
 test("parent write ledger rejects added sites and growth", async () => {
 	const { auditParentWrites } = await import("./audit-parent-writes.ts");
 	const old = [{ path: "platform/daemon/src/a.ts", call: "db.withWriteTx", step: "2.3" }];

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 
 export const root = resolve(import.meta.dir, "..");
-export const frozenCoreBase = "da4988dac617f5fd06c3658527d5be7b7e52aec9";
+export const frozenCoreBase = "54d5c526b";
 export const removalStep = z.enum(["2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "2.7", "2.8", "2.9", "2.10"]);
 export const ledgerSchema = z.record(z.string(), removalStep);
 export type Ledger = z.infer<typeof ledgerSchema>;
