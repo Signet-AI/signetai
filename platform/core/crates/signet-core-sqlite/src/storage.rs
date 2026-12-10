@@ -11,6 +11,7 @@ pub fn sqlite_error(error: rusqlite::Error) -> Error {
     let code = error.sqlite_error().map_or(1, |error| error.extended_code);
     let message = match error {
         rusqlite::Error::SqliteFailure(_, Some(message)) => message,
+        rusqlite::Error::SqlInputError { msg, .. } => msg,
         error => error.to_string(),
     };
     Error::Sqlite { code, message }
