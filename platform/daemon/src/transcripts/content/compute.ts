@@ -45,6 +45,7 @@ export type ContentComputeRequest =
 			readonly harness: string;
 	  }
 	| { readonly op: "skills"; readonly path: string; readonly maxBytes: number; readonly expectedBytes: number | null }
+	| { readonly op: "skills-content"; readonly raw: string }
 	| { readonly op: "json"; readonly value: unknown };
 
 export interface ContentComputeResults {
@@ -54,6 +55,7 @@ export interface ContentComputeResults {
 	readonly "write-snapshot": { readonly text: string | null };
 	readonly artifact: { readonly content: string; readonly contentSha256: string; readonly memorySentence: string };
 	readonly skills: TranscriptSkillScan;
+	readonly "skills-content": TranscriptSkillScan;
 	readonly json: Uint8Array;
 }
 
@@ -109,6 +111,8 @@ export function contentComputeChars(request: ContentComputeRequest): number {
 			return request.transcript.length;
 		case "skills":
 			return request.expectedBytes ?? Number.POSITIVE_INFINITY;
+		case "skills-content":
+			return request.raw.length;
 		case "json":
 			return plainValueChars(request.value, CONTENT_COMPUTE_INLINE_CHARS) ?? 0;
 	}

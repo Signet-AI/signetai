@@ -14,6 +14,7 @@ import {
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-uploads";
+import { recordSkillsFromContent } from "./skill-transcript-scan";
 export { TranscriptCaptureBacklogFullError } from "./owner";
 import {
 	type CaptureAuthor,
@@ -679,6 +680,16 @@ async function processTranscriptCaptureJob(
 		return captureResult(await writeCaptureAudit(basePath, job, resolved), resolved);
 	}
 	const auditPath = await writeCaptureAudit(basePath, job, resolved);
+	if (uploadedSnapshot && job.transcriptPath && job.endedAt !== null)
+		await recordSkillsFromContent({
+			raw: resolved.raw,
+			size: resolved.sourceSizeBytes ?? Buffer.byteLength(resolved.raw),
+			source: job.transcriptPath,
+			harness: job.harness,
+			agentId: job.agentId,
+			origin: "scan",
+			expectedSessionId: job.sessionKey ?? undefined,
+		});
 	logger.debug("transcripts", "Transcript capture job completed", {
 		jobId: job.id,
 		harness: job.harness,
