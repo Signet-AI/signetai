@@ -388,7 +388,10 @@ than `clear`, such as `session_shutdown`.
 
 `transcriptPath` is an absolute path to a regular `.jsonl` file whose first
 non-empty line starts in the first 1 MiB and is a JSON object, outside the
-Signet workspace and any directory Signet uses for its own data.
+Signet workspace and any directory Signet uses for its own data. The daemon
+resolves symlinks first, so the resolved file must pass the same checks.
+The daemon also scans the file for skill invocations; that scan skips files
+larger than 50 MiB.
 
 The daemon checks `transcriptPath` when it accepts the request. If the check
 fails and the request has a `sessionKey`, the daemon captures the stored
@@ -686,6 +689,9 @@ This endpoint does not advance the recall context epoch; only
 ```
 
 `harness` is required. `sessionContext` and `messageCount` are optional.
+`transcriptPath` (or `transcript_path`) is optional. The daemon only scans it
+for skill invocations, with the same file rules as `session-end`, and skips
+files larger than 50 MiB. A refused file does not change the response.
 
 **Response**
 
