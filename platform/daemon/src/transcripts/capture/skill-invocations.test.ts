@@ -6,7 +6,14 @@ import { runMigrations } from "../../../../core/src/migrations";
 import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
 import { recordSkillInvocation } from "./skill-invocations";
 
+function seedAgent(db: Database, agentId: string): void {
+	db.prepare(
+		"INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))",
+	).run(agentId, agentId);
+}
+
 function seedSkill(db: Database, input: { id: string; name: string; agentId: string }): void {
+	seedAgent(db, input.agentId);
 	db.prepare(
 		`INSERT INTO entities
 		 (id, name, canonical_name, entity_type, agent_id, mentions, created_at, updated_at)
@@ -85,6 +92,8 @@ describe("recordSkillInvocation", () => {
 			toolUseId: "tool-use-shared",
 		};
 
+		seedAgent(db, "agent-one");
+		seedAgent(db, "agent-two");
 		recordSkillInvocation({ ...base, agentId: "agent-one" });
 		recordSkillInvocation({ ...base, agentId: "agent-two" });
 
@@ -94,5 +103,49 @@ describe("recordSkillInvocation", () => {
 				.get("sess-shared", "tool-use-shared") as { cnt: number }
 		).cnt;
 		expect(invCount).toBe(2);
+	});
+	it("keeps the latest last_used_at when an older invocation arrives later", () => {
+		seedSkill(db, { id: "skill-ws", name: "web-search", agentId: "agent-scan" });
+		const base = {
+			skillName: "web-search",
+			agentId: "agent-scan",
+			source: "agent" as const,
+			latencyMs: 0,
+			success: true,
+			harness: "claude-code",
+		};
+
+		recordSkillInvocation({ ...base, sessionId: "sess-b", toolUseId: "tool-b", createdAt: "2026-01-01T10:05:00Z" });
+		recordSkillInvocation({ ...base, sessionId: "sess-a", toolUseId: "tool-a", createdAt: "2026-01-01T09:10:00.000Z" });
+
+		expect(db.prepare("SELECT use_count, last_used_at FROM skill_meta WHERE agent_id = ?").get("agent-scan")).toEqual({
+			use_count: 2,
+			last_used_at: "2026-01-01T10:05:00Z",
+		});
+	});
+
+	it("records nothing for an agent removed before the write", () => {
+		seedSkill(db, { id: "skill-ws", name: "web-search", agentId: "agent-gone" });
+		db.prepare("DELETE FROM agents WHERE id = ?").run("agent-gone");
+
+		recordSkillInvocation({
+			skillName: "web-search",
+			agentId: "agent-gone",
+			source: "agent",
+			latencyMs: 0,
+			success: true,
+			harness: "claude-code",
+			sessionId: "sess-gone",
+			toolUseId: "tool-gone",
+			args: "secret query",
+			cwd: "/repo",
+		});
+
+		expect(db.prepare("SELECT COUNT(*) AS cnt FROM skill_invocations WHERE agent_id = ?").get("agent-gone")).toEqual({
+			cnt: 0,
+		});
+		expect(db.prepare("SELECT use_count FROM skill_meta WHERE agent_id = ?").get("agent-gone")).toEqual({
+			use_count: 0,
+		});
 	});
 });

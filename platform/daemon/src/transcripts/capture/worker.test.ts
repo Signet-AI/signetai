@@ -3001,6 +3001,9 @@ describe("transcript capture worker", () => {
 		};
 		await getDbAccessor().withWriteTxAsync((db) => {
 			db.prepare(
+				"INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))",
+			).run(upload.agentId, upload.agentId);
+			db.prepare(
 				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,boundary,base_offset,base_sha256,upload_size,upload_offset,storage_state,reserved_bytes) VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?,'sealed',?)",
 			).run(
 				upload.fileId,
