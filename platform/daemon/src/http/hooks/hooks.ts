@@ -328,6 +328,7 @@ export interface PreCompactionRequest {
 	messageCount?: number;
 	sessionKey?: string;
 	agentId?: string;
+	transcriptOmitted?: "inline_limit";
 	runtimePath?: "plugin" | "legacy";
 }
 
@@ -453,6 +454,7 @@ export interface CheckpointExtractRequest {
 	project?: string;
 	transcript?: string;
 	transcriptPath?: string;
+	transcriptOmitted?: "inline_limit";
 	runtimePath?: "plugin" | "legacy";
 }
 

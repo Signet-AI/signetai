@@ -126,7 +126,8 @@ context epoch. Prompts without an entity hit get no memory context.
 `harness` is required.
 `userMessage` is preferred when the harness can provide a cleaned user turn.
 `userPrompt`, `lastAssistantMessage`, `transcriptPath`, and inline `transcript`
-are optional.
+are optional. A remote client leaves out a transcript file above its 4 MiB
+inline limit and sets `transcriptOmitted: "inline_limit"`.
 
 Prompt-submit runs recall only after a direct entity hit and has no fallback
 injection. A prompt that names a known person or project triggers the normal
@@ -673,6 +674,10 @@ This endpoint does not advance the recall context epoch; only
 
 `harness` is required. `sessionContext` and `messageCount` are optional.
 
+`transcriptOmitted: "inline_limit"` marks a request from a remote client whose
+transcript file was larger than its 4 MiB inline limit. The client sends the
+hook without the transcript, and the daemon logs the omission.
+
 **Response**
 
 ```json
@@ -775,7 +780,11 @@ precedence over `transcriptPath`; both fall back to the stored session
 transcript from a prior `session-end` or `user-prompt-submit` call. Native
 daemon file-backed transcript reads require `transcriptPath` to resolve under
 the connector staging root `/tmp/signet`, point to a regular file, and fit
-within the transcript size limit.
+within the transcript size limit. A remote client whose transcript file is
+larger than its 4 MiB inline limit sends neither field and sets
+`transcriptOmitted: "inline_limit"`; the daemon logs the omission and uses the
+stored transcript. That stored copy is only as current as the last
+`session-end` capture.
 
 The endpoint skips silently when:
 - The delta since the last extraction cursor is < 500 characters
