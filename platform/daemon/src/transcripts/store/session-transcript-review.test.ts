@@ -278,6 +278,30 @@ test("completing deletion invalidates only DB-registered pending temps for the s
 	expect(readFileSync(path, "utf8")).toBe("");
 });
 
+test("deletion removes the hook upload head of the session", async () => {
+	const key = "uploaded-session";
+	const sha = "a".repeat(64);
+	await getDbAccessor().withWriteTxAsync((db) => {
+		for (const [id, sessionKey] of [
+			["upload-plain", key],
+			["upload-prefixed", `session:${key}`],
+			["upload-other", "other-session"],
+		]) {
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,storage_state) VALUES (?,'review','alice','connector_key','key-a','claude-code',?,?,0,0,'consumed')",
+			).run(id, sessionKey, sha);
+			db.prepare(
+				"INSERT INTO hook_transcript_heads (agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,closed) VALUES ('review',?,'alice','claude-code',?,0,?,1)",
+			).run(sessionKey, id, sha);
+		}
+	});
+	await deleted(key);
+	const heads = await getDbAccessor().withReadDbAsync((db) =>
+		db.prepare("SELECT session_key FROM hook_transcript_heads WHERE agent_id = 'review' ORDER BY session_key").all(),
+	);
+	expect(heads).toEqual([{ session_key: "other-session" }]);
+});
+
 test("an intent at or behind the owner high-water logs the hashed key and both sequences", () => {
 	const db = new Database(":memory:");
 	const warn = spyOn(logger, "warn").mockImplementation(() => {});
