@@ -38,7 +38,15 @@ jobs:
           export SIGNET_CORE_FFI_PATH="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/libsignet_core_ffi.so"
           export ASAN_OPTIONS="detect_leaks=0:abort_on_error=1:log_path=$RUNNER_TEMP/signet-core-asan"
           export LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
-          bun scripts/run-hermetic-tests.ts --timeout 120000 scripts/core-asan-smoke.test.ts platform/core/binding/connection.test.ts platform/core/binding/test platform/daemon/src/db/owner
+          files=(scripts/core-asan-smoke.test.ts platform/core/binding/connection.test.ts)
+          while IFS= read -r -d '' file; do
+            files+=("$file")
+          done < <(find platform/core/binding/test platform/daemon/src/db/owner -type f -name '*.test.ts' -print0 | sort -z)
+          status=0
+          for file in "${files[@]}"; do
+            bun scripts/run-hermetic-tests.ts --timeout 120000 "./$file" || status=1
+          done
+          exit "$status"
       - name: Reject reports from every process
         if: always()
         run: bun scripts/check-asan-reports.ts "$RUNNER_TEMP"
