@@ -6,6 +6,7 @@ mod range_b;
 mod range_c;
 mod range_d;
 mod v197_workspace_ordering;
+mod v198_telemetry_export_keysets;
 
 #[derive(serde::Serialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]

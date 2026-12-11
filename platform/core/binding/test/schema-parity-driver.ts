@@ -21,12 +21,17 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const artifacts = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
-	"schema.migration_artifacts",
-	{ version: 197 },
-);
+const addedVersions = [197, 198] as const;
+const artifacts = addedVersions.flatMap((version) => {
+	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
+		"schema.migration_artifacts",
+		{ version },
+	);
+	return [...migration.tables, ...migration.indexes];
+});
 inspector.close();
-const owned = new Set([...artifacts.tables, ...artifacts.indexes]);
+const owned = new Set(artifacts);
+const addedVersionValues = new Set<string>(addedVersions.map(String));
 export function referenceCatalog(actual: Catalog): Catalog {
 	const data =
 		actual.data === undefined
@@ -37,7 +42,10 @@ export function referenceCatalog(actual: Catalog): Catalog {
 						.map(([name, table]) => {
 							if (name !== "schema_migrations" && name !== "schema_migrations_audit") return [name, table];
 							const version = table.columns.indexOf("version");
-							return [name, { ...table, rows: table.rows.filter((row) => row[version]?.value !== "197") }];
+							return [
+								name,
+								{ ...table, rows: table.rows.filter((row) => !addedVersionValues.has(String(row[version]?.value))) },
+							];
 						}),
 				);
 	return {
