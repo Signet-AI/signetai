@@ -2,7 +2,7 @@ import type { TranscriptSkillScan } from "../content/compute";
 import { computeContent } from "../content/client";
 import { CLIENT_TRANSCRIPT_MAX_BYTES, ClientTranscriptRefusedError } from "./client-file";
 import { logger } from "../../runtime/logging/logger.js";
-import { recordSkillInvocation } from "./skill-invocations";
+import { type CaptureJobRef, recordSkillInvocation } from "./skill-invocations";
 
 export const MAX_TRANSCRIPT_SCAN_BYTES = 50 * 1024 * 1024;
 
@@ -12,7 +12,7 @@ interface SkillScanTarget {
 	readonly agentsDir: readonly string[];
 	readonly origin?: string;
 	readonly expectedSessionId?: string;
-	readonly captureJobId?: string;
+	readonly captureJob?: CaptureJobRef;
 }
 
 export async function recordSkillsFromTranscript(
@@ -93,7 +93,7 @@ async function recordScan(args: SkillScanTarget, path: string, run: () => Promis
 				args: rec.args,
 				origin,
 				createdAt: rec.createdAtMs > 0 ? new Date(rec.createdAtMs).toISOString() : undefined,
-				captureJobId: args.captureJobId,
+				captureJob: args.captureJob,
 			});
 		}
 
