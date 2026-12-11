@@ -18,6 +18,7 @@ export interface SkillInvocationRecord {
 	readonly origin?: string;
 	readonly args?: string;
 	readonly createdAt?: string;
+	readonly captureJobId?: string;
 }
 
 function optionalText(value: string | undefined): string | null {
@@ -42,18 +43,18 @@ export function recordSkillInvocation(record: SkillInvocationRecord): boolean {
 	const now = optionalText(record.createdAt) ?? new Date().toISOString();
 	const id = crypto.randomUUID();
 	const latency = clampLatency(record.latencyMs);
-	let live = false;
+	let changed = 0;
 
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 		getDbAccessor().withWriteTx((db: import("../../db/owner/accessor").WriteDb) => {
-			live = Boolean(db.prepare("SELECT 1 FROM agents WHERE id = ? AND archived_at IS NULL").get(record.agentId));
-			if (!live) return;
 			db.prepare(
 				`INSERT OR IGNORE INTO skill_invocations
 					 (id, skill_name, agent_id, source, latency_ms, success, error_text, created_at,
 					  harness, session_id, tool_use_id, cwd, origin, args)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+					 WHERE EXISTS (SELECT 1 FROM agents WHERE id = ?3 AND archived_at IS NULL)
+					   AND (?15 IS NULL OR EXISTS (SELECT 1 FROM transcript_capture_jobs WHERE id = ?15 AND agent_id = ?3))`,
 			).run(
 				id,
 				skill,
@@ -69,8 +70,9 @@ export function recordSkillInvocation(record: SkillInvocationRecord): boolean {
 				optionalText(record.cwd),
 				optionalText(record.origin),
 				optionalText(record.args),
+				record.captureJobId ?? null,
 			);
-			const changed = countChanges(db.prepare("SELECT changes() AS changes").get());
+			changed = countChanges(db.prepare("SELECT changes() AS changes").get());
 			if (changed > 0) {
 				db.prepare(
 					`UPDATE skill_meta
@@ -84,11 +86,10 @@ export function recordSkillInvocation(record: SkillInvocationRecord): boolean {
 					   )`,
 				).run(now, now, now, record.agentId, record.agentId, skill);
 			}
-		}, "transcripts/capture/skill-invocations.ts:49");
-		if (!live) logger.warn("skills", "Skipped skill invocation for an inactive agent", { agentId: record.agentId });
-		return live;
+		}, "transcripts/capture/skill-invocations.ts:50");
 	} catch (err) {
 		logger.warn("skills", "Failed to record skill invocation", err instanceof Error ? err : undefined);
-		return false;
+		throw err;
 	}
+	return changed > 0;
 }

@@ -722,6 +722,7 @@ async function processTranscriptCaptureJob(
 			agentId: job.agentId,
 			origin: "scan",
 			expectedSessionId: job.sessionKey ?? undefined,
+			captureJobId: job.id,
 		});
 	logger.debug("transcripts", "Transcript capture job completed", {
 		jobId: job.id,
