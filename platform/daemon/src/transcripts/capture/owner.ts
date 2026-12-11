@@ -512,10 +512,15 @@ export function purgeHookUploadSessionBatchInTx(db: WriteDb, agentId: string, se
 		`DELETE FROM hook_transcript_chunks WHERE (agent_id,file_id,generation,byte_offset) IN (SELECT c.agent_id,c.file_id,c.generation,c.byte_offset FROM hook_transcript_chunks c JOIN hook_transcript_uploads f ON f.agent_id = c.agent_id AND f.id = c.file_id WHERE f.agent_id = ? AND f.session_key IN (?,?) LIMIT 16) RETURNING file_id`,
 	).all(agentId, sessionKey, `session:${sessionKey}`);
 	if (rows.length) return rows.length;
-	const removed = prepareTypedStatement<{ id: string }>(
-		db,
-		`DELETE FROM hook_transcript_uploads WHERE id IN (SELECT id FROM hook_transcript_uploads WHERE agent_id = ? AND session_key IN (?,?) LIMIT 16) RETURNING id`,
-	).all(agentId, sessionKey, `session:${sessionKey}`).length;
+	const removed =
+		prepareTypedStatement<{ upload_id: string }>(
+			db,
+			"DELETE FROM hook_transcript_heads WHERE agent_id = ? AND session_key IN (?,?) RETURNING upload_id",
+		).all(agentId, sessionKey, `session:${sessionKey}`).length +
+		prepareTypedStatement<{ id: string }>(
+			db,
+			`DELETE FROM hook_transcript_uploads WHERE id IN (SELECT id FROM hook_transcript_uploads WHERE agent_id = ? AND session_key IN (?,?) LIMIT 16) RETURNING id`,
+		).all(agentId, sessionKey, `session:${sessionKey}`).length;
 	if (removed) return removed;
 	return prepareTypedStatement<{ id: string }>(
 		db,
