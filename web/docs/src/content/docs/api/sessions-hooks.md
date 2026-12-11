@@ -40,10 +40,13 @@ A hook request may name a transcript file with `transcriptPath` or
 - a request without an `Authorization` header in `hybrid` mode from a loopback
   address, with no forwarding header such as `X-Forwarded-For`.
 
-Every other caller gets `403` with reason `host_operation_local_only`, even
-from a loopback address when the request carries an `Authorization` header,
-valid or not. Send the transcript
-inline in `transcript`, or stage it with `transcriptUpload` for `session-end`.
+Authentication runs first. In `hybrid` mode a request without a token gets
+`401` with reason `missing_credential` when it comes from a remote address or
+carries a forwarding header. Every other caller that names a transcript file
+gets `403` with reason `host_operation_local_only`, even from a loopback
+address when the request carries an `Authorization` header, valid or not.
+Send the transcript inline in `transcript`, or stage it with
+`transcriptUpload` for `session-end`.
 In `local` mode the daemon trusts every caller that reaches its port. A TCP
 tunnel that ends on the host without adding a forwarding header, such as
 `ssh -L`, makes a remote caller look like a loopback caller.
