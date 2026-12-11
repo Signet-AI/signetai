@@ -19,13 +19,17 @@ class FixtureDatabase extends Database {
 import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	statfsSync,
 	symlinkSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1847,6 +1851,44 @@ describe("DbAccessor", () => {
 		const backupPath = await backupBeforeMigrationAsync({ exec: () => {} }, dbPath, 71);
 		expect(backupPath).not.toBe(resumablePath);
 		expect(readFileSync(backupPath)).toEqual(source);
+		expect(existsSync(oldBackupPath)).toBe(false);
+	});
+	test("keeps the newest backup when backup mtimes tie", async () => {
+		const dbPath = tmpDbPath();
+		cleanupDirs.push(join(dbPath, ".."));
+		const source = Buffer.from("same tick fixture");
+		writeFileSync(dbPath, source);
+		const sourceStat = statSync(dbPath);
+		const oldBackupPath = `${dbPath}.bak-v70-7000`;
+		writeFileSync(oldBackupPath, source);
+		writeFileSync(
+			`${oldBackupPath}.cursor.json`,
+			JSON.stringify({
+				sourcePath: dbPath,
+				sourceSize: sourceStat.size,
+				sourceMtimeMs: sourceStat.mtimeMs,
+				destination: oldBackupPath,
+				offset: source.length,
+			}),
+		);
+		writeFileSync(`${oldBackupPath}.verdict.json`, JSON.stringify({ status: "complete" }));
+		const deps = {
+			copyFileSync,
+			readdirSync: (path: string) => readdirSync(path).sort(),
+			statSync,
+			lstatSync: (path: string) => {
+				const stat = lstatSync(path);
+				return { mtimeMs: 1, size: stat.size, isFile: () => stat.isFile() };
+			},
+			statfsSync,
+			unlinkSync,
+			now: () => 9000,
+			log: () => {},
+		};
+
+		const backupPath = await backupBeforeMigrationAsync({ exec: () => {} }, dbPath, 71, deps);
+		expect(backupPath).toBe(`${dbPath}.bak-v71-9000`);
+		expect(existsSync(backupPath)).toBe(true);
 		expect(existsSync(oldBackupPath)).toBe(false);
 	});
 	test("prunes the retained migration backup only after integrity passes", () => {

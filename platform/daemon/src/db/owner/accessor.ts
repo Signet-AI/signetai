@@ -554,7 +554,10 @@ function migrationBackups(
 				throw err;
 			}
 		})
-		.sort((a, b) => b.mtime - a.mtime);
+		.sort((a, b) => b.mtime - a.mtime || backupStamp(b.name) - backupStamp(a.name));
+}
+function backupStamp(name: string): number {
+	return Number(name.slice(name.lastIndexOf("-") + 1));
 }
 export function readMigrationBackupVerdictStatus(backupPath: string): string | undefined {
 	try {
