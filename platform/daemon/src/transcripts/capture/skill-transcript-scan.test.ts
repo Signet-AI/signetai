@@ -76,7 +76,7 @@ describe("recordSkillsFromTranscript", () => {
 	it("inserts exactly 2 resolved invocations and skips the unresolved one", async () => {
 		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
-			agentsDir,
+			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
 			origin: "scan",
@@ -104,7 +104,7 @@ describe("recordSkillsFromTranscript", () => {
 	it("skips records from transcripts that do not match the expected session", async () => {
 		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
-			agentsDir,
+			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
 			origin: "scan",
@@ -137,7 +137,7 @@ describe("recordSkillsFromTranscript", () => {
 			);
 			await recordSkillsFromTranscript({
 				transcriptPath: missingSessionPath,
-				agentsDir,
+				agentsDir: [agentsDir],
 				harness: "claude-code",
 				agentId: "default",
 				origin: "scan",
@@ -157,7 +157,7 @@ describe("recordSkillsFromTranscript", () => {
 		try {
 			await recordSkillsFromTranscript({
 				transcriptPath: dirPath,
-				agentsDir,
+				agentsDir: [agentsDir],
 				harness: "claude-code",
 				agentId: "default",
 				origin: "scan",
@@ -178,7 +178,7 @@ describe("recordSkillsFromTranscript", () => {
 			try {
 				await recordSkillsFromTranscript({
 					transcriptPath: oversizedPath,
-					agentsDir,
+					agentsDir: [agentsDir],
 					harness: "claude-code",
 					agentId: "default",
 					origin: "scan",
@@ -211,7 +211,7 @@ describe("recordSkillsFromTranscript", () => {
 		try {
 			await recordSkillsFromTranscript({
 				transcriptPath: largePath,
-				agentsDir,
+				agentsDir: [agentsDir],
 				harness: "claude-code",
 				agentId: "default",
 				origin: "scan",
@@ -231,14 +231,14 @@ describe("recordSkillsFromTranscript", () => {
 	it("deduplicates on second scan: row count stays 2", async () => {
 		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
-			agentsDir,
+			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
 			origin: "scan",
 		});
 		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
-			agentsDir,
+			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
 			origin: "scan",
@@ -256,7 +256,7 @@ describe("recordSkillsFromTranscript", () => {
 			writeFileSync(txtPath, FIXTURE_JSONL);
 			await recordSkillsFromTranscript({
 				transcriptPath: txtPath,
-				agentsDir,
+				agentsDir: [agentsDir],
 				harness: "claude-code",
 				agentId: "default",
 				origin: "scan",
@@ -273,7 +273,7 @@ describe("recordSkillsFromTranscript", () => {
 		writeFileSync(privatePath, FIXTURE_JSONL);
 		await recordSkillsFromTranscript({
 			transcriptPath: privatePath,
-			agentsDir,
+			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
 			origin: "scan",

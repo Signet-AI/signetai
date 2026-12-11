@@ -104,9 +104,9 @@ test("content compute returns the inline result from the worker for every captur
 			{ op: "normalize", harness, raw },
 			{ op: "normalize", harness, raw, transcript: raw.slice(0, raw.length / 2) },
 			{ op: "snapshot", raw, transcript: normalized.snapshot },
-			{ op: "source", path, agentsDir, harness, expectedBytes: null },
+			{ op: "source", path, agentsDir: [agentsDir], harness, expectedBytes: null },
 			{ op: "artifact", transcript: text, project: null, harness },
-			{ op: "skills", path, agentsDir, maxBytes: 64 * 1024 * 1024, expectedBytes: null },
+			{ op: "skills", path, agentsDir: [agentsDir], maxBytes: 64 * 1024 * 1024, expectedBytes: null },
 			{ op: "json", value: { type: "submit", job: { request: { transcript: text, list: [raw, { raw }], n: seed } } } },
 		];
 		for (const request of requests) {
@@ -121,8 +121,8 @@ test("content compute refuses source and skill reads inside the workspace", asyn
 	const path = join(agentsDir, "inside.jsonl");
 	writeFileSync(path, `${JSON.stringify({ role: "user", content: "inside" })}\n`);
 	const requests: ContentComputeRequest[] = [
-		{ op: "source", path, agentsDir, harness: "codex", expectedBytes: null },
-		{ op: "skills", path, agentsDir, maxBytes: 1024, expectedBytes: null },
+		{ op: "source", path, agentsDir: [agentsDir], harness: "codex", expectedBytes: null },
+		{ op: "skills", path, agentsDir: [agentsDir], maxBytes: 1024, expectedBytes: null },
 	];
 	for (const request of requests) {
 		for (const run of [runContentCompute, computeContent]) {
@@ -137,7 +137,13 @@ test("content compute refuses source and skill reads inside the workspace", asyn
 	const outside = join(dir, "outside.jsonl");
 	writeFileSync(outside, `${JSON.stringify({ role: "user", content: "outside" })}\n`);
 	expect(
-		await computeContent({ op: "source", path: outside, agentsDir, harness: "codex", expectedBytes: null }),
+		await computeContent({
+			op: "source",
+			path: outside,
+			agentsDir: [agentsDir],
+			harness: "codex",
+			expectedBytes: null,
+		}),
 	).toMatchObject({ raw: expect.stringContaining("outside") });
 });
 

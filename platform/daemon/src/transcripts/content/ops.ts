@@ -27,12 +27,17 @@ function normalizeTranscript(harness: string, raw: string, transcript?: string):
 	};
 }
 
-async function readTranscriptSource(path: string, agentsDir: string, harness: string): Promise<TranscriptSourceRead> {
+async function readTranscriptSource(
+	path: string,
+	agentsDir: readonly string[],
+	harness: string,
+): Promise<TranscriptSourceRead> {
 	const file = await readClientTranscriptFile(path, { agentsDir });
 	if (file.changed) throw new Error(`transcript source changed while reading: ${file.realPath}`);
 	return {
 		...normalizeTranscript(harness, file.content),
 		raw: file.content,
+		links: file.links,
 		fingerprint: {
 			path: file.realPath,
 			sha256: sha256(file.bytes),
@@ -42,7 +47,11 @@ async function readTranscriptSource(path: string, agentsDir: string, harness: st
 	};
 }
 
-async function scanTranscriptSkills(path: string, agentsDir: string, maxBytes: number): Promise<TranscriptSkillScan> {
+async function scanTranscriptSkills(
+	path: string,
+	agentsDir: readonly string[],
+	maxBytes: number,
+): Promise<TranscriptSkillScan> {
 	let content: string;
 	try {
 		content = (await readClientTranscriptFile(path, { agentsDir, maxBytes })).content;

@@ -162,9 +162,9 @@ import {
 	authConfig,
 	authCrossAgentMessageLimiter,
 	authRecallLlmLimiter,
-	getCurrentAgentsDir,
 	getCurrentMemoryDbPath,
 	harnessLastSeen,
+	workspaceRoots,
 } from "./state";
 import {
 	parseOptionalBoolean,
@@ -1098,7 +1098,7 @@ function registerSessionEnd(app: Hono): void {
 								transcriptPath,
 								harness: body.harness,
 								agentId,
-								agentsDir: getCurrentAgentsDir(),
+								agentsDir: workspaceRoots(),
 								origin: "scan",
 								expectedSessionId: sessionKey,
 							}),
@@ -1258,7 +1258,7 @@ function registerCheckpointExtract(app: Hono): void {
 
 			renewSession(body.sessionKey, agentId);
 
-			const result = await handleCheckpointExtract({ ...body, author: c.get("author") });
+			const result = await handleCheckpointExtract({ ...body, author: c.get("author") }, workspaceRoots());
 			return c.json(result);
 		} catch (e) {
 			logger.error("hooks", "Checkpoint extract hook failed", e as Error);
@@ -1541,7 +1541,7 @@ function registerPreCompaction(app: Hono): void {
 							transcriptPath,
 							harness: body.harness,
 							agentId,
-							agentsDir: getCurrentAgentsDir(),
+							agentsDir: workspaceRoots(),
 							origin: "scan",
 							expectedSessionId: body.sessionKey,
 						}),

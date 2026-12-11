@@ -2404,7 +2404,10 @@ async function deferSessionEndWork(params: {
 	}
 }
 
-export async function handleCheckpointExtract(req: CheckpointExtractRequest): Promise<CheckpointExtractResponse> {
+export async function handleCheckpointExtract(
+	req: CheckpointExtractRequest,
+	workspaces: readonly string[],
+): Promise<CheckpointExtractResponse> {
 	requireWriteAuthor(req.author);
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey: req.sessionKey });
 	await ensureAgentRegistered(agentId);
@@ -2422,7 +2425,7 @@ export async function handleCheckpointExtract(req: CheckpointExtractRequest): Pr
 		try {
 			rawTranscript = (
 				await readClientTranscriptFile(req.transcriptPath, {
-					agentsDir: getAgentsDir(),
+					agentsDir: workspaces,
 					maxBytes: CLIENT_TRANSCRIPT_MAX_BYTES,
 				})
 			).content;

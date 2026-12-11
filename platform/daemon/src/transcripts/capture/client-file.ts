@@ -2,7 +2,6 @@ import { constants } from "node:fs";
 import { type FileHandle, lstat, open, readlink, realpath } from "node:fs/promises";
 import { dirname, extname, isAbsolute, posix, win32 } from "node:path";
 import { attempt, attemptAsync } from "@signet/core";
-import { logger } from "../../runtime/logging/logger";
 import { isWorkspacePath } from "../../workspace/private-paths";
 
 export type ClientTranscriptRefusal =
@@ -51,8 +50,15 @@ export interface ClientTranscriptFile extends ClientTranscriptFileInfo {
 }
 
 export interface ClientTranscriptReadOptions {
-	readonly agentsDir: string;
+	readonly agentsDir: readonly string[];
 	readonly maxBytes?: number;
+}
+
+async function isInsideWorkspace(path: string, agentsDir: readonly string[]): Promise<boolean> {
+	for (const dir of agentsDir) {
+		if (await isWorkspacePath(path, dir)) return true;
+	}
+	return false;
 }
 
 interface CheckedFile {
@@ -181,12 +187,12 @@ async function openedLocationRefusal(
 	handle: FileHandle,
 	realPath: string,
 	opened: { readonly dev: number; readonly ino: number },
-	agentsDir: string,
+	agentsDir: readonly string[],
 ): Promise<ClientTranscriptRefusal | undefined> {
 	if (process.platform === "darwin") return undefined;
 	if (process.platform === "linux") {
 		const path = await attemptAsync(() => readlink(`/proc/self/fd/${handle.fd}`));
-		if (path === undefined || (await isWorkspacePath(path, agentsDir))) return "workspace_path";
+		if (path === undefined || (await isInsideWorkspace(path, agentsDir))) return "workspace_path";
 		return path === realPath ? undefined : "missing";
 	}
 	return mapFileErrors(() => walkedPathRefusal(realPath, opened, process.platform, lstat));
@@ -203,7 +209,7 @@ async function withCheckedFile<T>(
 	const realPath = await mapFileErrors(() => realpath(path));
 	if (isNetworkTranscriptPath(realPath, process.platform)) throw new ClientTranscriptRefusedError("network_path");
 	if (extname(realPath) !== TRANSCRIPT_EXTENSION) throw new ClientTranscriptRefusedError("unsupported_format");
-	if (await isWorkspacePath(realPath, options.agentsDir)) {
+	if (await isInsideWorkspace(realPath, options.agentsDir)) {
 		throw new ClientTranscriptRefusedError("workspace_path");
 	}
 	const handle = await mapFileErrors(() => open(realPath, openFlags(process.platform)));
@@ -215,7 +221,6 @@ async function withCheckedFile<T>(
 		if (stats.nlink > 1) {
 			const linkDirectory = await mapFileErrors(() => lstat(dirname(realPath)));
 			if (isForeignTranscriptLink(stats, linkDirectory)) throw new ClientTranscriptRefusedError("foreign_link");
-			logger.debug("transcripts", "Transcript file has more than one link", { path: realPath, links: stats.nlink });
 		}
 		if (options.maxBytes !== undefined && stats.size > options.maxBytes) {
 			throw new ClientTranscriptRefusedError("too_large");

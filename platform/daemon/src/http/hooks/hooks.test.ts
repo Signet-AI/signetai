@@ -3,7 +3,8 @@ import { localPrincipal } from "../../auth/principal";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { Database } from "bun:sqlite";
 import { openConnection } from "@signet/core-binding";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { createHash } from "node:crypto";
 import {
 	chmodSync,
@@ -3390,6 +3391,36 @@ memory:
 		}
 	});
 
+	test("resolves transcript fallback identities without sync file calls", async () => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "signet-session-id-")));
+		const path = join(root, "real.jsonl");
+		writeFileSync(path, "{}\n", "utf8");
+		const realpath = spyOn(fs, "realpathSync");
+		try {
+			expect(await deriveSessionEndFallbackId("session-a", path, "")).toBe(`session-end:path:${path}`);
+			expect(realpath).not.toHaveBeenCalled();
+		} finally {
+			realpath.mockRestore();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("keeps relative transcript fallback identities lexical", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-session-id-"));
+		const previousCwd = process.cwd();
+		try {
+			writeFileSync(join(root, "real.jsonl"), "{}\n", "utf8");
+			symlinkSync(join(root, "real.jsonl"), join(root, "link.jsonl"));
+			process.chdir(root);
+			expect(await deriveSessionEndFallbackId("session-a", "link.jsonl", "")).toBe(
+				`session-end:path:${resolve("link.jsonl")}`,
+			);
+		} finally {
+			process.chdir(previousCwd);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	test.serial("non-boundary session-end calls emit session.turn (#1212/#1231)", async () => {
 		await createMemoryDb([]);
 		ensureTelemetryTables();
@@ -4731,11 +4762,14 @@ describe("handleCheckpointExtract", () => {
 	test.serial("returns skipped when no transcript available", async () => {
 		await createMemoryDb([]);
 
-		const result = await handleCheckpointExtract({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			sessionKey: "ckpt-no-transcript",
-		});
+		const result = await handleCheckpointExtract(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				sessionKey: "ckpt-no-transcript",
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.skipped).toBe(true);
 		expect(result.queued).toBeUndefined();
@@ -4744,12 +4778,15 @@ describe("handleCheckpointExtract", () => {
 	test.serial("returns skipped when delta is below 500 chars", async () => {
 		await createMemoryDb([]);
 
-		const result = await handleCheckpointExtract({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			sessionKey: "ckpt-short",
-			transcript: "x".repeat(400),
-		});
+		const result = await handleCheckpointExtract(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				sessionKey: "ckpt-short",
+				transcript: "x".repeat(400),
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.skipped).toBe(true);
 		expect(result.queued).toBeUndefined();
@@ -4758,19 +4795,25 @@ describe("handleCheckpointExtract", () => {
 	test.serial("truncated inline transcript does not overwrite stored lossless transcript", async () => {
 		await createMemoryDb([]);
 		const full = "x".repeat(600);
-		await handleCheckpointExtract({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			sessionKey: "ckpt-truncation",
-			transcript: full,
-		});
+		await handleCheckpointExtract(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				sessionKey: "ckpt-truncation",
+				transcript: full,
+			},
+			[TEST_DIR],
+		);
 		const truncated = "x".repeat(200);
-		const result = await handleCheckpointExtract({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			sessionKey: "ckpt-truncation",
-			transcript: truncated,
-		});
+		const result = await handleCheckpointExtract(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				sessionKey: "ckpt-truncation",
+				transcript: truncated,
+			},
+			[TEST_DIR],
+		);
 		expect(result.skipped).toBe(true);
 		const db = openTestDb();
 		const row = db
@@ -4783,12 +4826,15 @@ describe("handleCheckpointExtract", () => {
 	test.serial("skips when transcriptPath does not exist", async () => {
 		await createMemoryDb([]);
 
-		const result = await handleCheckpointExtract({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			sessionKey: "ckpt-nopath",
-			transcriptPath: "/nonexistent/path/transcript.jsonl",
-		});
+		const result = await handleCheckpointExtract(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				sessionKey: "ckpt-nopath",
+				transcriptPath: "/nonexistent/path/transcript.jsonl",
+			},
+			[TEST_DIR],
+		);
 		expect(result.skipped).toBe(true);
 		expect(result.queued).toBeUndefined();
 	});
@@ -4796,12 +4842,15 @@ describe("handleCheckpointExtract", () => {
 	test.serial("ignores a refused transcriptPath and keeps the stored transcript", async () => {
 		await createMemoryDb([]);
 		const stored = "stored transcript line\n".repeat(30);
-		await handleCheckpointExtract({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			sessionKey: "ckpt-refused-path",
-			transcript: stored,
-		});
+		await handleCheckpointExtract(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				sessionKey: "ckpt-refused-path",
+				transcript: stored,
+			},
+			[TEST_DIR],
+		);
 		const txtPath = join(SOURCES_DIR, "notes.txt");
 		writeFileSync(
 			txtPath,
@@ -4812,14 +4861,27 @@ describe("handleCheckpointExtract", () => {
 			workspacePath,
 			`${jsonlTranscript(Array.from({ length: 60 }, () => ["user", "workspace file line"] as const))}\n`,
 		);
+		const startupWorkspace = mkdtempSync(join(tmpdir(), "signet-hooks-startup-"));
+		const startupPath = join(startupWorkspace, "inside.jsonl");
+		writeFileSync(
+			startupPath,
+			`${jsonlTranscript(Array.from({ length: 60 }, () => ["user", "startup workspace line"] as const))}\n`,
+		);
 
-		for (const transcriptPath of [txtPath, workspacePath]) {
-			await handleCheckpointExtract({
-				author: { userId: null, credential: "local" },
-				harness: "test",
-				sessionKey: "ckpt-refused-path",
-				transcriptPath,
-			});
+		try {
+			for (const transcriptPath of [txtPath, workspacePath, startupPath]) {
+				await handleCheckpointExtract(
+					{
+						author: { userId: null, credential: "local" },
+						harness: "test",
+						sessionKey: "ckpt-refused-path",
+						transcriptPath,
+					},
+					[startupWorkspace, TEST_DIR],
+				);
+			}
+		} finally {
+			rmSync(startupWorkspace, { recursive: true, force: true });
 		}
 
 		const db = openTestDb();
@@ -4830,6 +4892,7 @@ describe("handleCheckpointExtract", () => {
 		expect(row?.content).toContain("stored transcript line");
 		expect(row?.content).not.toContain("text file line");
 		expect(row?.content).not.toContain("workspace file line");
+		expect(row?.content).not.toContain("startup workspace line");
 	});
 
 	test.serial("refuses a transcriptPath over the transcript size limit", async () => {
@@ -4841,12 +4904,15 @@ describe("handleCheckpointExtract", () => {
 		);
 		truncateSync(path, 50 * 1024 * 1024 + 1);
 
-		const result = await handleCheckpointExtract({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			sessionKey: "ckpt-large-path",
-			transcriptPath: path,
-		});
+		const result = await handleCheckpointExtract(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				sessionKey: "ckpt-large-path",
+				transcriptPath: path,
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.skipped).toBe(true);
 		const db = openTestDb();
@@ -4864,12 +4930,15 @@ describe("handleCheckpointExtract", () => {
 `);
 		await createMemoryDb([]);
 
-		const result = await handleCheckpointExtract({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			sessionKey: "ckpt-both-disabled",
-			transcript: "x".repeat(600),
-		});
+		const result = await handleCheckpointExtract(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				sessionKey: "ckpt-both-disabled",
+				transcript: "x".repeat(600),
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.skipped).toBe(true);
 	});

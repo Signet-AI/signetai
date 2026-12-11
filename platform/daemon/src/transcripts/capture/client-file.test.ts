@@ -27,7 +27,6 @@ import {
 	transcriptFileErrorRefusal,
 	walkedPathRefusal,
 } from "./client-file";
-import { logger } from "../../runtime/logging/logger";
 
 const CLAUDE_LINE = '{"type":"user","sessionId":"s1","message":{"role":"user","content":"hi"}}';
 
@@ -65,26 +64,28 @@ function file(name: string, content: string): string {
 
 describe("readClientTranscriptFile", () => {
 	it("refuses a relative path", async () => {
-		expect(await refusal(readClientTranscriptFile("transcript.jsonl", { agentsDir }))).toBe("not_absolute");
+		expect(await refusal(readClientTranscriptFile("transcript.jsonl", { agentsDir: [agentsDir] }))).toBe(
+			"not_absolute",
+		);
 	});
 
 	it("refuses a .txt file", async () => {
 		const path = file("transcript.txt", `${CLAUDE_LINE}\n`);
-		expect(await refusal(readClientTranscriptFile(path, { agentsDir }))).toBe("unsupported_format");
+		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("unsupported_format");
 	});
 
 	it("refuses a .jsonl symlink to a .txt file", async () => {
 		const target = file("notes.txt", `${CLAUDE_LINE}\n`);
 		const link = join(dir, "link.jsonl");
 		symlinkSync(target, link);
-		expect(await refusal(readClientTranscriptFile(link, { agentsDir }))).toBe("unsupported_format");
+		expect(await refusal(readClientTranscriptFile(link, { agentsDir: [agentsDir] }))).toBe("unsupported_format");
 	});
 
 	it("accepts a .jsonl symlink to a .jsonl file", async () => {
 		const target = file("real.jsonl", `${CLAUDE_LINE}\n`);
 		const link = join(dir, "link.jsonl");
 		symlinkSync(target, link);
-		const result = await readClientTranscriptFile(link, { agentsDir });
+		const result = await readClientTranscriptFile(link, { agentsDir: [agentsDir] });
 		expect(result.realPath).toBe(target);
 		expect(result.content).toBe(`${CLAUDE_LINE}\n`);
 	});
@@ -92,14 +93,14 @@ describe("readClientTranscriptFile", () => {
 	it("refuses a directory named x.jsonl", async () => {
 		const path = join(dir, "x.jsonl");
 		mkdirSync(path);
-		expect(await refusal(readClientTranscriptFile(path, { agentsDir }))).toBe("not_regular_file");
+		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_regular_file");
 	});
 
 	it.skipIf(process.platform === "win32")("refuses a FIFO named x.jsonl without blocking", async () => {
 		const path = join(dir, "x.jsonl");
 		const made = Bun.spawnSync(["mkfifo", path]);
 		expect(made.exitCode).toBe(0);
-		expect(await refusal(readClientTranscriptFile(path, { agentsDir }))).toBe("not_regular_file");
+		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_regular_file");
 	});
 
 	it.skipIf(process.platform === "win32")("refuses a socket named x.jsonl", async () => {
@@ -108,8 +109,8 @@ describe("readClientTranscriptFile", () => {
 		const server = createServer();
 		await new Promise<void>((resolve) => server.listen(path, resolve));
 		try {
-			expect(await refusal(readClientTranscriptFile(path, { agentsDir }))).toBe("not_regular_file");
-			expect(await refusal(statClientTranscriptFile(path, { agentsDir }))).toBe("not_regular_file");
+			expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_regular_file");
+			expect(await refusal(statClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_regular_file");
 		} finally {
 			await new Promise<void>((resolve) => server.close(() => resolve()));
 			rmSync(socketDir, { recursive: true, force: true });
@@ -118,25 +119,28 @@ describe("readClientTranscriptFile", () => {
 
 	it("refuses a .jsonl name longer than the file system allows", async () => {
 		const path = join(dir, `${"a".repeat(300)}.jsonl`);
-		expect(await refusal(readClientTranscriptFile(path, { agentsDir }))).toBe("not_regular_file");
+		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_regular_file");
 	});
 
 	it("refuses a file over maxBytes", async () => {
 		const path = file("big.jsonl", "{}\n".padEnd(17, " "));
-		expect(await refusal(readClientTranscriptFile(path, { agentsDir, maxBytes: 16 }))).toBe("too_large");
+		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir], maxBytes: 16 }))).toBe("too_large");
 	});
 
 	it("reads a small file under a large maxBytes", async () => {
 		const content = `${CLAUDE_LINE}\n`;
 		const path = file("small.jsonl", content);
-		const result = await readClientTranscriptFile(path, { agentsDir, maxBytes: 50 * 1024 * 1024 });
+		const result = await readClientTranscriptFile(path, { agentsDir: [agentsDir], maxBytes: 50 * 1024 * 1024 });
 		expect(result.content).toBe(content);
 	});
 
 	it("reads a file of exactly maxBytes", async () => {
 		const content = `${CLAUDE_LINE}\n`;
 		const path = file("exact.jsonl", content);
-		const result = await readClientTranscriptFile(path, { agentsDir, maxBytes: Buffer.byteLength(content) });
+		const result = await readClientTranscriptFile(path, {
+			agentsDir: [agentsDir],
+			maxBytes: Buffer.byteLength(content),
+		});
 		expect(result.content).toBe(content);
 	});
 
@@ -144,15 +148,15 @@ describe("readClientTranscriptFile", () => {
 		const line = `${JSON.stringify({ type: "user", text: "x".repeat(1000) })}\n`;
 		const content = line.repeat(Math.ceil((3 * 1024 * 1024) / line.length));
 		const path = file("large.jsonl", content);
-		const result = await readClientTranscriptFile(path, { agentsDir });
+		const result = await readClientTranscriptFile(path, { agentsDir: [agentsDir] });
 		expect(result.content.length).toBe(content.length);
 	});
 
 	it("refuses a .jsonl whose first line is not a JSON object", async () => {
 		const key = file("key.jsonl", "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n");
 		const array = file("array.jsonl", "[1,2]\n");
-		expect(await refusal(readClientTranscriptFile(key, { agentsDir }))).toBe("not_transcript");
-		expect(await refusal(readClientTranscriptFile(array, { agentsDir }))).toBe("not_transcript");
+		expect(await refusal(readClientTranscriptFile(key, { agentsDir: [agentsDir] }))).toBe("not_transcript");
+		expect(await refusal(readClientTranscriptFile(array, { agentsDir: [agentsDir] }))).toBe("not_transcript");
 	});
 
 	it("refuses a .jsonl inside the workspace private dirs", async () => {
@@ -160,7 +164,7 @@ describe("readClientTranscriptFile", () => {
 		mkdirSync(secrets, { recursive: true });
 		const path = join(secrets, "x.jsonl");
 		writeFileSync(path, `${CLAUDE_LINE}\n`);
-		expect(await refusal(readClientTranscriptFile(path, { agentsDir }))).toBe("workspace_path");
+		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("workspace_path");
 	});
 
 	it("refuses a .jsonl symlink to a file inside the workspace private dirs", async () => {
@@ -170,8 +174,8 @@ describe("readClientTranscriptFile", () => {
 		writeFileSync(target, `${CLAUDE_LINE}\n`);
 		const link = join(dir, "outside.jsonl");
 		symlinkSync(target, link);
-		expect(await refusal(readClientTranscriptFile(link, { agentsDir }))).toBe("workspace_path");
-		expect(await refusal(statClientTranscriptFile(link, { agentsDir }))).toBe("workspace_path");
+		expect(await refusal(readClientTranscriptFile(link, { agentsDir: [agentsDir] }))).toBe("workspace_path");
+		expect(await refusal(statClientTranscriptFile(link, { agentsDir: [agentsDir] }))).toBe("workspace_path");
 	});
 
 	it("refuses private files when agentsDir is not canonical", async () => {
@@ -183,9 +187,9 @@ describe("readClientTranscriptFile", () => {
 		symlinkSync(agentsDir, aliasDir);
 		const spellings = [`${dir}/./.agents`, `${agentsDir}/memory/..`, `${agentsDir}/`, aliasDir];
 		for (const spelling of spellings) {
-			expect(await refusal(readClientTranscriptFile(path, { agentsDir: spelling }))).toBe("workspace_path");
+			expect(await refusal(readClientTranscriptFile(path, { agentsDir: [spelling] }))).toBe("workspace_path");
 			expect(
-				await refusal(readClientTranscriptFile(join(aliasDir, ".secrets", "x.jsonl"), { agentsDir: spelling })),
+				await refusal(readClientTranscriptFile(join(aliasDir, ".secrets", "x.jsonl"), { agentsDir: [spelling] })),
 			).toBe("workspace_path");
 		}
 	});
@@ -196,37 +200,27 @@ describe("readClientTranscriptFile", () => {
 		writeFileSync(path, `${CLAUDE_LINE}\n`);
 		const link = join(dir, "outside.jsonl");
 		symlinkSync(path, link);
-		expect(await refusal(readClientTranscriptFile(path, { agentsDir }))).toBe("workspace_path");
-		expect(await refusal(statClientTranscriptFile(path, { agentsDir }))).toBe("workspace_path");
-		expect(await refusal(readClientTranscriptFile(link, { agentsDir }))).toBe("workspace_path");
+		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("workspace_path");
+		expect(await refusal(statClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("workspace_path");
+		expect(await refusal(readClientTranscriptFile(link, { agentsDir: [agentsDir] }))).toBe("workspace_path");
 	});
 
 	it("refuses a .jsonl whose parent is a regular file", async () => {
 		const parent = file("file.txt", "x");
-		expect(await refusal(readClientTranscriptFile(join(parent, "x.jsonl"), { agentsDir }))).toBe("not_regular_file");
+		expect(await refusal(readClientTranscriptFile(join(parent, "x.jsonl"), { agentsDir: [agentsDir] }))).toBe(
+			"not_regular_file",
+		);
 	});
 
-	it("reads a hard-linked file and reports its link count at debug", async () => {
+	it("reads a hard-linked file and reports its link count", async () => {
 		const content = `${CLAUDE_LINE}\n`;
 		const target = file("target.jsonl", content);
 		const link = join(dir, "linked.jsonl");
 		linkSync(target, link);
-		const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
-		const debug = spyOn(logger, "debug").mockImplementation(() => undefined);
-		try {
-			const result = await readClientTranscriptFile(link, { agentsDir });
-			expect(result.content).toBe(content);
-			expect(result.links).toBe(2);
-			expect((await statClientTranscriptFile(link, { agentsDir })).links).toBe(2);
-			expect(debug).toHaveBeenCalledWith("transcripts", "Transcript file has more than one link", {
-				path: link,
-				links: 2,
-			});
-			expect(warn).not.toHaveBeenCalled();
-		} finally {
-			warn.mockRestore();
-			debug.mockRestore();
-		}
+		const result = await readClientTranscriptFile(link, { agentsDir: [agentsDir] });
+		expect(result.content).toBe(content);
+		expect(result.links).toBe(2);
+		expect((await statClientTranscriptFile(link, { agentsDir: [agentsDir] })).links).toBe(2);
 	});
 
 	it("reports the size after the read from the open handle", async () => {
@@ -242,7 +236,7 @@ describe("readClientTranscriptFile", () => {
 			return bytes;
 		});
 		try {
-			const result = await readClientTranscriptFile(path, { agentsDir });
+			const result = await readClientTranscriptFile(path, { agentsDir: [agentsDir] });
 			expect(result.content).toBe(content);
 			expect(result.sizeBytes).toBe(Buffer.byteLength(content));
 			expect(result.afterRead.sizeBytes).toBe(Buffer.byteLength(content) * 2);
@@ -264,7 +258,7 @@ describe("readClientTranscriptFile", () => {
 			return (await original.call(this)).subarray(0, CLAUDE_LINE.length + 1);
 		});
 		try {
-			const result = await readClientTranscriptFile(path, { agentsDir });
+			const result = await readClientTranscriptFile(path, { agentsDir: [agentsDir] });
 			expect(result.sizeBytes).toBe(result.afterRead.sizeBytes);
 			expect(result.changed).toBe(true);
 		} finally {
@@ -274,7 +268,7 @@ describe("readClientTranscriptFile", () => {
 
 	it("reports no change for a file that stays the same", async () => {
 		const path = file("same.jsonl", `${CLAUDE_LINE}\n`);
-		expect((await readClientTranscriptFile(path, { agentsDir })).changed).toBe(false);
+		expect((await readClientTranscriptFile(path, { agentsDir: [agentsDir] })).changed).toBe(false);
 	});
 
 	it.skipIf(process.platform === "win32")(
@@ -284,7 +278,7 @@ describe("readClientTranscriptFile", () => {
 			writeFileSync(join(agentsDir, "workspace-layout.json"), JSON.stringify({ version: 2 }));
 			chmodSync(agentsDir, 0o000);
 			try {
-				const outcome = await readClientTranscriptFile(path, { agentsDir }).then(
+				const outcome = await readClientTranscriptFile(path, { agentsDir: [agentsDir] }).then(
 					() => "read",
 					(error: unknown) => (error instanceof ClientTranscriptRefusedError ? error.code : "error"),
 				);
@@ -296,19 +290,21 @@ describe("readClientTranscriptFile", () => {
 	);
 
 	it("refuses a missing file", async () => {
-		expect(await refusal(readClientTranscriptFile(join(dir, "missing.jsonl"), { agentsDir }))).toBe("missing");
+		expect(await refusal(readClientTranscriptFile(join(dir, "missing.jsonl"), { agentsDir: [agentsDir] }))).toBe(
+			"missing",
+		);
 	});
 
 	it("accepts an empty file", async () => {
 		const path = file("empty.jsonl", "");
-		const result = await readClientTranscriptFile(path, { agentsDir });
+		const result = await readClientTranscriptFile(path, { agentsDir: [agentsDir] });
 		expect(result.content).toBe("");
 	});
 
 	it("accepts a Claude Code line", async () => {
 		const content = `${CLAUDE_LINE}\n`;
 		const path = file("claude.jsonl", content);
-		const result = await readClientTranscriptFile(path, { agentsDir });
+		const result = await readClientTranscriptFile(path, { agentsDir: [agentsDir] });
 		const stats = statSync(path);
 		expect(result.realPath).toBe(path);
 		expect(result.content).toBe(content);
@@ -340,7 +336,7 @@ describe("opened file location", () => {
 			return original(target, flags, mode);
 		});
 		try {
-			expect(await refusal(readClientTranscriptFile(path, { agentsDir }))).toBe(swappedParentRefusal);
+			expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe(swappedParentRefusal);
 		} finally {
 			swap.mockRestore();
 		}
@@ -375,7 +371,7 @@ describe("opened file location", () => {
 			return resolved;
 		});
 		try {
-			const outcome = await readClientTranscriptFile(path, { agentsDir }).then(
+			const outcome = await readClientTranscriptFile(path, { agentsDir: [agentsDir] }).then(
 				(result) => result.content,
 				(error: unknown) => (error instanceof ClientTranscriptRefusedError ? error.code : String(error)),
 			);
@@ -398,7 +394,7 @@ describe("opened file location", () => {
 			return original(target, flags, mode);
 		});
 		try {
-			expect(await refusal(readClientTranscriptFile(path, { agentsDir }))).toBe(
+			expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe(
 				process.platform === "linux" ? "missing" : "symlink",
 			);
 		} finally {
@@ -412,7 +408,7 @@ describe("opened file location", () => {
 			throw Object.assign(new Error("EACCES"), { code: "EACCES" });
 		});
 		try {
-			expect(await refusal(readClientTranscriptFile(path, { agentsDir }))).toBe("workspace_path");
+			expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("workspace_path");
 		} finally {
 			failing.mockRestore();
 		}
@@ -438,8 +434,8 @@ describe("linked transcript owner", () => {
 		linkSync(target, link);
 		const foreign = withForeignParent(parent);
 		try {
-			expect(await refusal(readClientTranscriptFile(link, { agentsDir }))).toBe("foreign_link");
-			expect(await refusal(statClientTranscriptFile(link, { agentsDir }))).toBe("foreign_link");
+			expect(await refusal(readClientTranscriptFile(link, { agentsDir: [agentsDir] }))).toBe("foreign_link");
+			expect(await refusal(statClientTranscriptFile(link, { agentsDir: [agentsDir] }))).toBe("foreign_link");
 		} finally {
 			foreign.restore();
 		}
@@ -452,7 +448,7 @@ describe("linked transcript owner", () => {
 		writeFileSync(path, `${CLAUDE_LINE}\n`);
 		const foreign = withForeignParent(parent);
 		try {
-			expect((await readClientTranscriptFile(path, { agentsDir })).content).toBe(`${CLAUDE_LINE}\n`);
+			expect((await readClientTranscriptFile(path, { agentsDir: [agentsDir] })).content).toBe(`${CLAUDE_LINE}\n`);
 		} finally {
 			foreign.restore();
 		}
@@ -578,7 +574,7 @@ describe("isNetworkTranscriptPath", () => {
 				? "/net/host/x.jsonl"
 				: "";
 	it.skipIf(networkPath === "")("refuses a network path before touching the file system", async () => {
-		expect(await refusal(readClientTranscriptFile(networkPath, { agentsDir }))).toBe("network_path");
+		expect(await refusal(readClientTranscriptFile(networkPath, { agentsDir: [agentsDir] }))).toBe("network_path");
 	});
 
 	it.skipIf(networkPath === "")("refuses a .jsonl link that resolves to a network path before open", async () => {
@@ -590,8 +586,8 @@ describe("isNetworkTranscriptPath", () => {
 		);
 		const opened = spyOn(fsPromises, "open").mockRejectedValue(new Error("opened"));
 		try {
-			expect(await refusal(readClientTranscriptFile(link, { agentsDir }))).toBe("network_path");
-			expect(await refusal(statClientTranscriptFile(link, { agentsDir }))).toBe("network_path");
+			expect(await refusal(readClientTranscriptFile(link, { agentsDir: [agentsDir] }))).toBe("network_path");
+			expect(await refusal(statClientTranscriptFile(link, { agentsDir: [agentsDir] }))).toBe("network_path");
 			expect(opened).not.toHaveBeenCalled();
 		} finally {
 			realpath.mockRestore();
@@ -602,8 +598,8 @@ describe("isNetworkTranscriptPath", () => {
 
 describe("transcript first line", () => {
 	const variants = [
-		{ name: "read", check: (path: string) => readClientTranscriptFile(path, { agentsDir }) },
-		{ name: "stat", check: (path: string) => statClientTranscriptFile(path, { agentsDir }) },
+		{ name: "read", check: (path: string) => readClientTranscriptFile(path, { agentsDir: [agentsDir] }) },
+		{ name: "stat", check: (path: string) => statClientTranscriptFile(path, { agentsDir: [agentsDir] }) },
 	];
 	const midLength = 200 * 1024;
 
@@ -648,7 +644,7 @@ describe("transcript first line", () => {
 
 	it("read variant refuses a first line over 1 MiB that is not a JSON object", async () => {
 		const path = file("long-bad.jsonl", `{"text":"${"x".repeat(2 * 1024 * 1024)}\n${CLAUDE_LINE}\n`);
-		expect(await refusal(readClientTranscriptFile(path, { agentsDir }))).toBe("not_transcript");
+		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_transcript");
 	});
 
 	it("read variant checks the first line before reading the whole file", async () => {
@@ -658,7 +654,7 @@ describe("transcript first line", () => {
 		await probe.close();
 		const readFile = spyOn(proto, "readFile");
 		try {
-			expect(await refusal(readClientTranscriptFile(path, { agentsDir }))).toBe("not_transcript");
+			expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_transcript");
 			expect(readFile).not.toHaveBeenCalled();
 		} finally {
 			readFile.mockRestore();
@@ -670,20 +666,20 @@ describe("statClientTranscriptFile", () => {
 	it("stat variant accepts a first line over 1 MiB that starts with {", async () => {
 		const line = JSON.stringify({ type: "user", text: "x".repeat(2 * 1024 * 1024) });
 		const path = file("long.jsonl", `${line}\n${CLAUDE_LINE}\n`);
-		const result = await statClientTranscriptFile(path, { agentsDir });
+		const result = await statClientTranscriptFile(path, { agentsDir: [agentsDir] });
 		expect(result.realPath).toBe(path);
 		expect(result.sizeBytes).toBe(statSync(path).size);
 	});
 
 	it("stat variant reads no content", async () => {
 		const path = file("claude.jsonl", `${CLAUDE_LINE}\n`);
-		const result = await statClientTranscriptFile(path, { agentsDir });
+		const result = await statClientTranscriptFile(path, { agentsDir: [agentsDir] });
 		expect("content" in result).toBe(false);
 		expect(result.mtimeMs).toBe(statSync(path).mtimeMs);
 	});
 
 	it("stat variant refuses a first line that is not a JSON object", async () => {
 		const path = file("key.jsonl", "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n");
-		expect(await refusal(statClientTranscriptFile(path, { agentsDir }))).toBe("not_transcript");
+		expect(await refusal(statClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_transcript");
 	});
 });
