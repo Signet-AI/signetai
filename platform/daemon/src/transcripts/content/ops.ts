@@ -59,6 +59,10 @@ async function scanTranscriptSkills(
 		if (error instanceof ClientTranscriptRefusedError) throw error;
 		return { status: "unreadable", error: error instanceof Error ? error.message : String(error) };
 	}
+	return parseSkills(content);
+}
+
+function parseSkills(content: string): TranscriptSkillScan {
 	try {
 		return { status: "parsed", ...parseTranscriptSkills(content) };
 	} catch (error) {
@@ -95,7 +99,9 @@ export async function runContentOperation(
 			};
 		}
 		case "skills":
-			return scanTranscriptSkills(request.path, request.agentsDir, request.maxBytes);
+			return scanTranscriptSkills(request.path, request.maxBytes);
+		case "skills-content":
+			return parseSkills(request.raw);
 		case "json":
 			return new TextEncoder().encode(JSON.stringify(request.value));
 	}

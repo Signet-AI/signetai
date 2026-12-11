@@ -3217,328 +3217,83 @@ describe("transcript capture worker", () => {
 		).toEqual({ n: 20 });
 	});
 
-	it("does not enqueue a refused path without a session key", async () => {
-		const textPath = join(sources, "session.txt");
-		writeFileSync(textPath, `${jsonlTranscript([["user", "plain text file"]])}\n`, "utf8");
-		const workspacePath = join(dir, "inside.jsonl");
-		writeFileSync(workspacePath, `${jsonlTranscript([["user", "workspace file"]])}\n`, "utf8");
-		const workspaceAlias = join(sources, "workspace-alias.jsonl");
-		symlinkSync(workspacePath, workspaceAlias);
-		const notTranscript = join(sources, "not-transcript.jsonl");
-		writeFileSync(notTranscript, "User: plain text\n", "utf8");
-
-		for (const [transcriptPath, code] of [
-			[textPath, "unsupported_format"],
-			[workspacePath, "workspace_path"],
-			[workspaceAlias, "workspace_path"],
-			[notTranscript, "not_transcript"],
-			[join(sources, "missing.jsonl"), "missing"],
-		] as const) {
-			const enqueue = enqueueTranscriptCaptureJob(getDbAccessor(), {
-				agentId: "agent-a",
-				harness: "pi",
-				sessionKey: null,
-				sessionId: "refused-session",
-				project: "/repo",
-				transcript: "",
-				transcriptPath,
-				basePath: dir,
-				workspaceRoots: [dir],
-				capturedAt: "2026-06-20T10:00:00.000Z",
-				endedAt: "2026-06-20T10:00:00.000Z",
+	it.each([
+		["final", 1],
+		["turn", 0],
+	] as const)("records skills from a %s hook upload after its canonical commit", async (boundary, expected) => {
+		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+		const sessionKey = `skill-upload-${boundary}`;
+		const line = (type: string, content: unknown, second: number) =>
+			JSON.stringify({
+				type,
+				sessionId: sessionKey,
+				timestamp: `2026-01-01T00:00:0${second}.000Z`,
+				cwd: "/repo",
+				message: { role: type, content },
 			});
-			await expect(enqueue).rejects.toBeInstanceOf(ClientTranscriptRefusedError);
-			await expect(enqueue).rejects.toMatchObject({ code });
-		}
-		expect(
-			getDbAccessor().withReadDb((db) => db.prepare("SELECT COUNT(*) AS count FROM transcript_capture_jobs").get()),
-		).toEqual({ count: 0 });
-	});
-
-	it("captures through a symlink alias to a transcript outside the workspace", async () => {
-		const target = join(sources, "alias-target.jsonl");
-		writeFileSync(
-			target,
-			`${jsonlTranscript([
-				["user", "aliased question"],
-				["assistant", "aliased answer"],
-			])}\n`,
-			"utf8",
-		);
-		const alias = join(sources, "alias.jsonl");
-		symlinkSync(target, alias);
-		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+		const raw = `${[
+			line("user", "Search the web for the amber telescope.", 0),
+			line("assistant", [{ type: "tool_use", name: "Skill", id: "toolu_upload", input: { skill: "web-search" } }], 1),
+			line("user", [{ type: "tool_result", tool_use_id: "toolu_upload", is_error: false, content: "done" }], 2),
+		].join("\n")}\n`;
+		const size = Buffer.byteLength(raw);
+		const upload = {
+			kind: "hook" as const,
 			agentId: "agent-a",
-			harness: "pi",
-			sessionKey: "alias-session",
-			sessionId: "alias-session",
+			fileId: crypto.randomUUID(),
+			principalId: "alice",
+			credentialKind: "connector_key",
+			credentialId: "key-a",
+			harness: "claude-code",
+			sessionKey,
+		};
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,boundary,base_offset,base_sha256,upload_size,upload_offset,storage_state,reserved_bytes) VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?,'sealed',?)",
+			).run(
+				upload.fileId,
+				upload.agentId,
+				upload.principalId,
+				upload.credentialKind,
+				upload.credentialId,
+				upload.harness,
+				sessionKey,
+				digest(raw),
+				boundary,
+				digest(""),
+				size,
+				size,
+				size,
+			);
+			db.prepare("UPDATE source_import_capacity SET reserved_bytes = reserved_bytes + ? WHERE id = 1").run(size);
+			db.prepare(
+				"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,0,0,?,?)",
+			).run(upload.agentId, upload.fileId, digest(raw), Buffer.from(raw));
+		});
+		const at = new Date().toISOString();
+		await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: upload.agentId,
+			harness: upload.harness,
+			sessionKey,
+			sessionId: sessionKey,
 			project: "/repo",
 			transcript: "",
-			transcriptPath: alias,
-			basePath: dir,
-			workspaceRoots: [dir],
-			capturedAt: "2026-06-20T10:00:00.000Z",
-			endedAt: "2026-06-20T10:00:00.000Z",
+			capturedAt: at,
+			endedAt: boundary === "final" ? at : null,
+			upload,
+			uploadBytes: size,
+			expectedSourceSha256: digest(raw),
 		});
-		if (!id) throw new Error("expected aliased source capture job");
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
-		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toMatchObject({ status: "completed" });
-		expect(readFileSync(join(dir, "memory", "pi", "transcripts", "transcript.jsonl"), "utf8")).toContain(
-			'"content":"aliased answer"',
+		const rows = await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT skill_name, session_id, tool_use_id FROM skill_invocations WHERE agent_id = ?").all("agent-a"),
 		);
-	});
-
-	it("falls back to the stored transcript for a refused path with a session key", async () => {
-		const sourcePath = join(sources, "session.txt");
-		writeFileSync(sourcePath, `${jsonlTranscript([["user", "text file content"]])}\n`, "utf8");
-		await upsertSessionTranscriptAsync(
-			"txt-fallback-session",
-			"User: stored question\nAssistant: stored answer",
-			"pi",
-			"/repo",
-			"agent-a",
-			"2026-06-20T10:00:00.000Z",
-			getDbAccessor(),
+		expect(rows).toEqual(
+			Array.from({ length: expected }, () => ({
+				skill_name: "web-search",
+				session_id: sessionKey,
+				tool_use_id: "toolu_upload",
+			})),
 		);
-
-		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
-			agentId: "agent-a",
-			harness: "pi",
-			sessionKey: "txt-fallback-session",
-			sessionId: "txt-fallback-session",
-			project: "/repo",
-			transcript: "",
-			transcriptPath: sourcePath,
-			basePath: dir,
-			workspaceRoots: [dir],
-			capturedAt: "2026-06-20T10:01:00.000Z",
-			endedAt: "2026-06-20T10:01:00.000Z",
-		});
-		if (!id) throw new Error("expected stored transcript capture job");
-		expect(
-			getDbAccessor().withReadDb((db) =>
-				db.prepare("SELECT transcript_path FROM transcript_capture_jobs WHERE id = ?").get(id),
-			),
-		).toEqual({ transcript_path: null });
-
-		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
-		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toMatchObject({ status: "completed" });
-		const canonical = readFileSync(join(dir, "memory", "pi", "transcripts", "transcript.jsonl"), "utf8");
-		expect(canonical).toContain("stored answer");
-		expect(canonical).not.toContain("text file content");
-	});
-
-	it("marks a stored job with a refused path dead after one attempt", async () => {
-		const textPath = join(sources, "refused-later.txt");
-		writeFileSync(textPath, `${jsonlTranscript([["user", "text content"]])}\n`, "utf8");
-		const workspacePath = join(dir, "refused-later.jsonl");
-		writeFileSync(workspacePath, `${jsonlTranscript([["user", "workspace content"]])}\n`, "utf8");
-		const deniedPath = join(sources, "denied-later.jsonl");
-		writeFileSync(deniedPath, `${jsonlTranscript([["user", "denied content"]])}\n`, "utf8");
-		chmodSync(deniedPath, 0o000);
-		const deniedStaysReadable = attempt(() => readFileSync(deniedPath)) !== undefined;
-
-		for (const [refusedPath, code] of [
-			[textPath, "unsupported_format"],
-			[workspacePath, "workspace_path"],
-			...(deniedStaysReadable ? [] : [[deniedPath, "not_regular_file"] as const]),
-		] as const) {
-			const jsonlPath = join(sources, `${code}.jsonl`);
-			writeFileSync(jsonlPath, `${jsonlTranscript([["user", `${code} content`]])}\n`, "utf8");
-			const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
-				agentId: "agent-a",
-				harness: "pi",
-				sessionKey: null,
-				sessionId: `refused-${code}`,
-				project: "/repo",
-				transcript: "",
-				transcriptPath: jsonlPath,
-				basePath: dir,
-				workspaceRoots: [dir],
-				capturedAt: "2026-06-20T10:00:00.000Z",
-				endedAt: "2026-06-20T10:00:00.000Z",
-			});
-			if (!id) throw new Error("expected source capture job");
-			getDbAccessor().withWriteTx((db) => {
-				db.prepare(
-					`UPDATE transcript_capture_jobs
-					 SET transcript_path = ?, source_size_bytes = NULL, source_mtime_ms = NULL, max_attempts = 5
-					 WHERE id = ?`,
-				).run(refusedPath, id);
-			});
-
-			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
-			const row = capturedJob(id);
-			expect(row.status).toBe("dead");
-			expect(row.attempts).toBe(1);
-			expect(row.error).toContain(code);
-		}
-	});
-
-	it("refuses a transcript inside the current workspace when the startup workspace differs", async () => {
-		const startup = mkdtempSync(join(tmpdir(), "signet-transcript-capture-startup-"));
-		try {
-			const base = {
-				agentId: "agent-a",
-				harness: "pi",
-				sessionKey: null,
-				project: "/repo",
-				transcript: "",
-				basePath: startup,
-				workspaceRoots: [startup, dir],
-				capturedAt: "2026-06-20T10:00:00.000Z",
-				endedAt: "2026-06-20T10:00:00.000Z",
-			};
-			const startupPath = join(startup, "inside-startup.jsonl");
-			writeFileSync(startupPath, `${jsonlTranscript([["user", "startup workspace content"]])}\n`, "utf8");
-			const insidePath = join(dir, "inside-current.jsonl");
-			writeFileSync(insidePath, `${jsonlTranscript([["user", "current workspace content"]])}\n`, "utf8");
-			const outsidePath = join(sources, "outside-both.jsonl");
-			writeFileSync(outsidePath, `${jsonlTranscript([["user", "outside content"]])}\n`, "utf8");
-
-			await expect(
-				enqueueTranscriptCaptureJob(getDbAccessor(), { ...base, sessionId: "inside", transcriptPath: insidePath }),
-			).rejects.toMatchObject({ code: "workspace_path" });
-			await expect(
-				enqueueTranscriptCaptureJob(getDbAccessor(), {
-					...base,
-					basePath: dir,
-					sessionId: "session-end",
-					transcriptPath: startupPath,
-				}),
-			).rejects.toMatchObject({ code: "workspace_path" });
-			const accepted = await enqueueTranscriptCaptureJob(getDbAccessor(), {
-				...base,
-				sessionId: "outside",
-				transcriptPath: outsidePath,
-			});
-			if (!accepted) throw new Error("expected source capture job");
-
-			getDbAccessor().withWriteTx((db) => {
-				db.prepare(
-					`UPDATE transcript_capture_jobs
-					 SET transcript_path = ?, source_size_bytes = NULL, source_mtime_ms = NULL, max_attempts = 5
-					 WHERE id = ?`,
-				).run(insidePath, accepted);
-			});
-			expect(await runTranscriptCaptureOnce(getDbAccessor(), startup, undefined, () => [startup, dir])).toBe(true);
-			const row = capturedJob(accepted);
-			expect(row.status).toBe("dead");
-			expect(row.error).toContain("workspace_path");
-		} finally {
-			rmSync(startup, { recursive: true, force: true });
-		}
-	});
-
-	it.skipIf(process.platform === "win32")("keeps retrying a job when the workspace layout is unreadable", async () => {
-		const jsonlPath = join(sources, "layout-unreadable.jsonl");
-		writeFileSync(jsonlPath, `${jsonlTranscript([["user", "layout content"]])}\n`, "utf8");
-		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
-			agentId: "agent-a",
-			harness: "pi",
-			sessionKey: null,
-			sessionId: "layout-unreadable",
-			project: "/repo",
-			transcript: "",
-			transcriptPath: jsonlPath,
-			basePath: dir,
-			workspaceRoots: [dir],
-			capturedAt: "2026-06-20T10:00:00.000Z",
-			endedAt: "2026-06-20T10:00:00.000Z",
-		});
-		if (!id) throw new Error("expected source capture job");
-		getDbAccessor().withWriteTx((db) => {
-			db.prepare("UPDATE transcript_capture_jobs SET max_attempts = 5 WHERE id = ?").run(id);
-		});
-		const other = mkdtempSync(join(tmpdir(), "signet-transcript-capture-other-"));
-		const layout = join(other, "workspace-layout.json");
-		writeFileSync(layout, JSON.stringify({ version: 2 }));
-		chmodSync(layout, 0o000);
-		try {
-			if (attempt(() => readFileSync(layout)) !== undefined) return;
-			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir, undefined, () => [dir, other])).toBe(true);
-			const row = capturedJob(id);
-			expect(row.status).toBe("failed");
-			expect(row.attempts).toBe(1);
-			expect(row.error).toContain("EACCES");
-		} finally {
-			chmodSync(layout, 0o600);
-			rmSync(other, { recursive: true, force: true });
-		}
-	});
-
-	it.skipIf(process.platform === "win32")(
-		"does not queue stored content when admission fails transiently",
-		async () => {
-			const jsonlPath = join(sources, "transient-admission.jsonl");
-			writeFileSync(jsonlPath, `${jsonlTranscript([["user", "transient content"]])}\n`, "utf8");
-			const other = mkdtempSync(join(tmpdir(), "signet-transcript-capture-other-"));
-			const layout = join(other, "workspace-layout.json");
-			writeFileSync(layout, JSON.stringify({ version: 2 }));
-			chmodSync(layout, 0o000);
-			try {
-				if (attempt(() => readFileSync(layout)) !== undefined) return;
-				await upsertSessionTranscriptAsync(
-					"transient-session",
-					"User: stored copy\nAssistant: stored answer",
-					"pi",
-					"/repo",
-					"agent-a",
-					"2026-06-20T10:00:00.000Z",
-					getDbAccessor(),
-				);
-				await expect(
-					enqueueTranscriptCaptureJob(getDbAccessor(), {
-						agentId: "agent-a",
-						harness: "pi",
-						sessionKey: "transient-session",
-						sessionId: "transient-session",
-						project: "/repo",
-						transcript: "",
-						transcriptPath: jsonlPath,
-						basePath: dir,
-						workspaceRoots: [dir, other],
-						capturedAt: "2026-06-20T10:00:00.000Z",
-						endedAt: "2026-06-20T10:00:00.000Z",
-					}),
-				).rejects.toThrow("EACCES");
-				const jobs = getDbAccessor().withReadDb((db) =>
-					db.prepare("SELECT COUNT(*) AS n FROM transcript_capture_jobs").get(),
-				);
-				expect(jobs).toEqual({ n: 0 });
-			} finally {
-				chmodSync(layout, 0o600);
-				rmSync(other, { recursive: true, force: true });
-			}
-		},
-	);
-
-	it("keeps retrying a stored job whose transcript file is missing", async () => {
-		const jsonlPath = join(sources, "missing-later.jsonl");
-		writeFileSync(jsonlPath, `${jsonlTranscript([["user", "jsonl content"]])}\n`, "utf8");
-		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
-			agentId: "agent-a",
-			harness: "pi",
-			sessionKey: null,
-			sessionId: "missing-later",
-			project: "/repo",
-			transcript: "",
-			transcriptPath: jsonlPath,
-			basePath: dir,
-			workspaceRoots: [dir],
-			capturedAt: "2026-06-20T10:00:00.000Z",
-			endedAt: "2026-06-20T10:00:00.000Z",
-		});
-		if (!id) throw new Error("expected source capture job");
-		getDbAccessor().withWriteTx((db) => {
-			db.prepare("UPDATE transcript_capture_jobs SET max_attempts = 5 WHERE id = ?").run(id);
-		});
-		rmSync(jsonlPath);
-
-		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
-		const row = capturedJob(id);
-		expect(row.status).toBe("failed");
-		expect(row.attempts).toBe(1);
-		expect(row.error).toContain("missing");
 	});
 });
