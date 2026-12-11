@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { migrateEmbeddingBaseUrl, migrateInferenceProviders, migrateLegacyRoutingToRegistry } from "./migration";
+import {
+	migrateConfig,
+	migrateEmbeddingBaseUrl,
+	migrateInferenceProviders,
+	migrateLegacyRoutingToRegistry,
+} from "./migration";
 
 function setupDir(): string {
 	const dir = mkdtempSync(join(tmpdir(), "signet-config-migration-"));
@@ -260,6 +265,65 @@ embedding:
 			const after1 = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			migrateEmbeddingBaseUrl(dir);
 			expect(readFileSync(join(dir, "agent.yaml"), "utf-8")).toBe(after1);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("migrateConfig (#2387)", () => {
+	it("replaces configVersion: 1 instead of duplicating it", () => {
+		const dir = setupDir();
+		try {
+			writeFileSync(
+				join(dir, "agent.yaml"),
+				`configVersion: 1
+memory:
+  enabled: false
+`,
+			);
+			migrateConfig(dir);
+			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
+			expect(after.match(/^configVersion:/gm)).toHaveLength(1);
+			expect(after).toMatch(/^configVersion: 2$/m);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("replaces configVersion: 0 instead of duplicating it", () => {
+		const dir = setupDir();
+		try {
+			writeFileSync(
+				join(dir, "agent.yaml"),
+				`configVersion: 0
+memory:
+  enabled: false
+`,
+			);
+			migrateConfig(dir);
+			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
+			expect(after.match(/^configVersion:/gm)).toHaveLength(1);
+			expect(after).toMatch(/^configVersion: 2$/m);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("prepends configVersion: 2 exactly once when none is present", () => {
+		const dir = setupDir();
+		try {
+			writeFileSync(
+				join(dir, "agent.yaml"),
+				`memory:
+  enabled: false
+`,
+			);
+			migrateConfig(dir);
+			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
+			expect(after.match(/^configVersion:/gm)).toHaveLength(1);
+			expect(after).toMatch(/^configVersion: 2$/m);
+			expect(after.startsWith("configVersion: 2\n")).toBe(true);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
