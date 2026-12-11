@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { api, viewsAllAgents } from "./api";
 
@@ -29,25 +30,36 @@ describe("api.updateAgentScope", () => {
 	});
 });
 
-describe("memory views", () => {
-	afterEach(() => vi.restoreAllMocks());
+if (process.env.SIGNET_API_SCOPE_CHILD) {
+	describe("memory views", () => {
+		afterEach(() => vi.restoreAllMocks());
 
-	it("does not ask for every agent before the session is known", async () => {
-		const urls: string[] = [];
-		vi.spyOn(globalThis, "fetch").mockImplementation((async (input) => {
-			urls.push(String(input instanceof Request ? input.url : input));
-			return new Response(JSON.stringify({ memories: [], stats: {} }), {
-				status: 200,
-				headers: { "Content-Type": "application/json" },
-			});
-		}) as typeof fetch);
+		it("does not ask for every agent before the session is known", async () => {
+			const urls: string[] = [];
+			vi.spyOn(globalThis, "fetch").mockImplementation((async (input) => {
+				urls.push(String(input instanceof Request ? input.url : input));
+				return new Response(JSON.stringify({ memories: [], stats: {} }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}) as typeof fetch);
 
-		await api.getMemories({ limit: 5 });
+			await api.getMemories({ limit: 5 });
 
-		expect(urls).toHaveLength(1);
-		expect(urls[0]).not.toContain("agentId=");
+			expect(urls).toHaveLength(1);
+			expect(urls[0]).not.toContain("agentId=");
+		});
 	});
-});
+} else {
+	it("asks for memory views in a process whose session is still unknown", () => {
+		const result = spawnSync(process.execPath, ["test", import.meta.filename, "-t", "memory views"], {
+			env: { ...process.env, SIGNET_API_SCOPE_CHILD: "1" },
+			encoding: "utf8",
+			timeout: 20_000,
+		});
+		expect(result.status, result.stdout + result.stderr).toBe(0);
+	}, 25_000);
+}
 
 describe("constellation scope", () => {
 	afterEach(() => vi.restoreAllMocks());
