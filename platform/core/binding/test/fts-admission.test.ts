@@ -1101,15 +1101,19 @@ const duplicateMembers =
 function scanTurn(handle: Database, base: FtsBase) {
 	return handle.transaction(() => repairFtsAdmissionStepInTx(handle, base, 100))();
 }
+function seedDuplicateScanRows(db: Database, batches: number): void {
+	const insert = db.prepare(
+		"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,'alpha scanned','alice','global','2026-12-09','2026-12-09')",
+	);
+	for (let batch = 0; batch < batches; batch++) for (let row = 1; row <= 50; row++) insert.run(`M${batch}-${row}`);
+	insert.finalize();
+}
 test("an interrupted duplicate scan resumes from its persisted cursor after a restart", () => {
 	const dir = mkdtempSync(join(tmpdir(), "fts-scan-resume-"));
 	const path = join(dir, "index.db");
 	const { raw, db } = fixture(path, false);
 	try {
-		for (let batch = 0; batch < 5; batch++)
-			db.prepare(
-				"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<50) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT ?||'-'||i,'alpha scanned','alice','global','2026-12-09','2026-12-09' FROM c",
-			).run(`M${batch}`);
+		seedDuplicateScanRows(db, 5);
 		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty").get()).toEqual({ n: 0 });
 		expect(scanTurn(raw, "memories_fts")).toEqual({ phase: "copying", updated: 100 });
 		raw.close();
@@ -1145,10 +1149,7 @@ test("a completed duplicate scan does not rerun when the owner restarts", () => 
 	const path = join(dir, "index.db");
 	const { raw, db } = fixture(path, false);
 	try {
-		for (let batch = 0; batch < 3; batch++)
-			db.prepare(
-				"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<50) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT ?||'-'||i,'alpha scanned','alice','global','2026-12-09','2026-12-09' FROM c",
-			).run(`M${batch}`);
+		seedDuplicateScanRows(db, 3);
 		let scanned = 0;
 		for (const base of FTS_BASES)
 			for (let turn = 0; turn < 10; turn++) {
