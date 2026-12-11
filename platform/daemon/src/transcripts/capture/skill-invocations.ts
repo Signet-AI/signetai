@@ -18,7 +18,7 @@ export interface SkillInvocationRecord {
 	readonly origin?: string;
 	readonly args?: string;
 	readonly createdAt?: string;
-	readonly captureJobId?: string;
+	readonly captureJob?: CaptureJobRef;
 }
 
 function optionalText(value: string | undefined): string | null {
@@ -54,7 +54,7 @@ export function recordSkillInvocation(record: SkillInvocationRecord): boolean {
 					  harness, session_id, tool_use_id, cwd, origin, args)
 					 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 					 WHERE EXISTS (SELECT 1 FROM agents WHERE id = ?3 AND archived_at IS NULL)
-					   AND (?15 IS NULL OR EXISTS (SELECT 1 FROM transcript_capture_jobs WHERE id = ?15 AND agent_id = ?3))`,
+					   AND (?15 IS NULL OR EXISTS (SELECT 1 FROM transcript_capture_jobs WHERE id = ?15 AND agent_id = ?3 AND created_at = ?16))`,
 			).run(
 				id,
 				skill,
@@ -70,7 +70,8 @@ export function recordSkillInvocation(record: SkillInvocationRecord): boolean {
 				optionalText(record.cwd),
 				optionalText(record.origin),
 				optionalText(record.args),
-				record.captureJobId ?? null,
+				record.captureJob?.id ?? null,
+				record.captureJob?.createdAt ?? null,
 			);
 			changed = countChanges(db.prepare("SELECT changes() AS changes").get());
 			if (changed > 0) {
@@ -93,3 +94,5 @@ export function recordSkillInvocation(record: SkillInvocationRecord): boolean {
 	}
 	return changed > 0;
 }
+
+export type CaptureJobRef = { readonly id: string; readonly createdAt: string };
