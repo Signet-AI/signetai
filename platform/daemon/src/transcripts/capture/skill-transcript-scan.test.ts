@@ -99,8 +99,7 @@ describe("recordSkillsFromTranscript", () => {
 			origin: "scan",
 		});
 
-		const { n } = db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get() as { n: number };
-		expect(n).toBe(0);
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
 	});
 
 	it("skips records from transcripts that do not match the expected session", async () => {
