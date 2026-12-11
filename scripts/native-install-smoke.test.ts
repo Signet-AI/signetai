@@ -749,7 +749,12 @@ describe("native install smoke", () => {
 				clientInfo: { name: "native-install-smoke", version: "0" },
 			},
 		});
-		const mcpProbe = await runCommand("node", [mcpBinPath], process.env, { stdin: `${initialize}\n` });
+		const mcpProbe = await runCommand(
+			"node",
+			[mcpBinPath],
+			{ ...process.env, SIGNET_DAEMON_URL: "http://127.0.0.1:0" },
+			{ stdin: `${initialize}\n` },
+		);
 		expect(mcpProbe.status).toBe(0);
 		const firstLine = mcpProbe.stdout.split("\n").find((line) => line.length > 0) ?? "";
 		const parsed = JSON.parse(firstLine) as { jsonrpc?: unknown; result?: unknown; error?: unknown };
