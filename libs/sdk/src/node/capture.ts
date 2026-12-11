@@ -31,8 +31,7 @@ async function captureSource(path: string | undefined, transcript: string): Prom
 	const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
 	try {
 		const info = await handle.stat();
-		if (!info.isFile())
-			throw new Error("Transcript capture requires a regular file; file reference retained in outbox");
+		if (!info.isFile()) throw new Error("Transcript capture requires a regular file");
 		return {
 			size: info.size,
 			fingerprint: () => fileFingerprint(handle),
@@ -145,10 +144,14 @@ function progress(value: unknown, total: number): { uploadId: string; receivedBy
 		throw new Error("Invalid upload progress");
 	return { uploadId: value.uploadId, receivedBytes: value.receivedBytes, chunkBytes: value.chunkBytes };
 }
+function withoutTranscript(body: object): Record<string, unknown> {
+	return Object.fromEntries(Object.entries(body).filter(([key]) => key !== "transcriptPath" && key !== "transcript"));
+}
 export async function captureRemoteSessionEnd(
 	body: unknown,
 	signal?: AbortSignal,
 	remote?: RemoteCapture,
+	omitOversize = false,
 ): Promise<unknown> {
 	if (typeof body !== "object" || body === null || Array.isArray(body)) return body;
 	const session = "sessionKey" in body ? body.sessionKey : "sessionId" in body ? body.sessionId : undefined;
@@ -172,11 +175,13 @@ export async function captureRemoteSessionEnd(
 				remote.state.fingerprint !== (await source.fingerprint()))
 		)
 			throw new SignetError("Transcript changed since upload admission", "transcript_source_changed");
-		if (source.size > 4 * 1024 * 1024 && !remote)
+		if (source.size > 4 * 1024 * 1024 && !remote) {
+			if (omitOversize) return { ...withoutTranscript(body), transcriptOmitted: "inline_limit" };
 			throw new SignetError(
-				"Transcript exceeds 4 MiB inline capture limit; file reference retained in outbox for chunked-upload retry",
+				"Transcript exceeds 4 MiB inline capture limit and this request has no chunked upload",
 				"transcript_capture_deferred",
 			);
+		}
 		if (remote) {
 			if (source.size > 256 * 1024 ** 2) throw new RangeError("Transcript exceeds upload byte limit");
 			const fingerprint = await source.fingerprint();
@@ -315,10 +320,7 @@ export async function captureRemoteSessionEnd(
 				const expected = { offset: source.size, sha256: state.sourceSha256 ?? state.sha256 };
 				remote.onPrepared?.((value) => snapshot.accept(value, expected));
 			}
-			const payload = Object.fromEntries(
-				Object.entries(body).filter(([key]) => key !== "transcriptPath" && key !== "transcript"),
-			);
-			return { ...payload, transcriptUpload: { uploadId: state.uploadId } };
+			return { ...withoutTranscript(body), transcriptUpload: { uploadId: state.uploadId } };
 		}
 		const buffer = Buffer.alloc(source.size);
 		let offset = 0;

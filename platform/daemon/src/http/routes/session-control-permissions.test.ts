@@ -1522,6 +1522,59 @@ describe("session control permissions in team mode", () => {
 		}
 	});
 
+	it("logs a transcript the client omitted over its inline limit", async () => {
+		writeAuthConfig("local");
+		state.reloadAuthState(agentsDir);
+		const { logger } = await import("../../runtime/logging/logger");
+		const info = spyOn(logger, "info");
+		try {
+			const app = new appFactory();
+			app.use("*", createAuthMiddleware(state.authConfig, state.authSecret));
+			app.use("*", async (c, next) => {
+				c.set("author", { userId: null, credential: "local" });
+				await next();
+			});
+			registerHooksRoutes(app);
+			for (const [name, omitted] of [
+				["pre-compaction", "inline_limit"],
+				["session-checkpoint-extract", "inline_limit"],
+				["pre-compaction", undefined],
+				["session-checkpoint-extract", "other"],
+			] as const) {
+				const sessionKey = `omitted-${name}-${omitted}`;
+				const res = await app.request(
+					`http://localhost/api/hooks/${name}`,
+					{
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({
+							harness: "codex",
+							sessionKey,
+							agentId: "agent-a",
+							runtimePath: "plugin",
+							transcriptOmitted: omitted,
+						}),
+					},
+					{ incoming: { socket: { remoteAddress: "127.0.0.1" } } },
+				);
+				expect(res.status).toBe(200);
+			}
+			expect(
+				info.mock.calls.filter(([, message]) => message === "Client omitted a transcript over its inline limit"),
+			).toEqual(
+				(["pre-compaction", "session-checkpoint-extract"] as const).map((hook) => [
+					"hooks",
+					"Client omitted a transcript over its inline limit",
+					{ hook, sessionKey: `omitted-${hook}-inline_limit`, agentId: "agent-a" },
+				]),
+			);
+		} finally {
+			info.mockRestore();
+			writeAuthConfig("team");
+			state.reloadAuthState(agentsDir);
+		}
+	});
+
 	it("still reads the session list with a read-only credential", async () => {
 		const list = await teamApp().request("http://localhost/api/sessions?agent_id=agent-a", {
 			headers: bearer("readonly"),

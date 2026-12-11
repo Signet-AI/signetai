@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeTransport, resolveTarget } from "../node";
+import { captureHookTranscript } from "../node/hook-transcript";
 import golden from "../../../../tests/fixtures/local-hook-path-wire.json";
 
 let home: string;
@@ -41,6 +42,69 @@ for (const hook of ["user-prompt-submit", "pre-compaction", "session-checkpoint-
 		} finally {
 			server.stop(true);
 		}
+	});
+}
+
+const limit = 4 * 1024 * 1024;
+
+for (const hook of ["user-prompt-submit", "pre-compaction", "session-checkpoint-extract"]) {
+	test(`remote ${hook} over the inline limit sends the hook without transcript bytes`, async () => {
+		const path = join(home, "transcript.txt");
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			async fetch(req) {
+				return Response.json(await req.json());
+			},
+		});
+		try {
+			const target = await resolveTarget({ flagUrl: server.url.origin, flagKey: "fixture-key", env: { HOME: home } });
+			const transport = new NodeTransport(target, { env: { HOME: home }, retries: 0 });
+			const send = (spelling: string) =>
+				transport.request<Record<string, unknown>>("POST", `/api/hooks/${hook}`, {
+					body: { harness: "codex", agentId: "agent-a", sessionKey: "session-a", [spelling]: path },
+				});
+			await writeFile(path, "x".repeat(limit));
+			expect((await send("transcriptPath")).transcript).toHaveLength(limit);
+			await writeFile(path, "x".repeat(limit + 1));
+			for (const spelling of ["transcriptPath", "transcript_path"])
+				expect(await send(spelling)).toEqual({
+					harness: "codex",
+					agentId: "agent-a",
+					sessionKey: "session-a",
+					transcriptOmitted: "inline_limit",
+				});
+		} finally {
+			server.stop(true);
+		}
+	});
+}
+
+test("pre-compaction over the inline limit keeps its session context", async () => {
+	const path = join(home, "transcript.txt");
+	await writeFile(path, "x".repeat(limit + 1));
+	expect(
+		await captureHookTranscript("/api/hooks/pre-compaction", {
+			harness: "codex",
+			sessionKey: "session-a",
+			sessionContext: "existing context",
+			transcriptPath: path,
+		}),
+	).toEqual({
+		harness: "codex",
+		sessionKey: "session-a",
+		sessionContext: "existing context",
+		transcriptOmitted: "inline_limit",
+	});
+});
+
+for (const hook of ["session-end", "stop", "session-start"]) {
+	test(`${hook} without an upload still refuses a transcript over the inline limit`, async () => {
+		const path = join(home, "transcript.txt");
+		await writeFile(path, "x".repeat(limit + 1));
+		await expect(
+			captureHookTranscript(`/api/hooks/${hook}`, { harness: "codex", sessionKey: "session-a", transcriptPath: path }),
+		).rejects.toMatchObject({ code: "transcript_capture_deferred" });
 	});
 }
 

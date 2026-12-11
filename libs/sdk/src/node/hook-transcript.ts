@@ -26,6 +26,9 @@ export async function captureHookTranscript(
 		paths.length ? { ...payload, transcriptPath: paths[0] } : payload,
 		signal,
 		path === "/api/hooks/session-end" ? remote : undefined,
+		["/api/hooks/user-prompt-submit", "/api/hooks/pre-compaction", "/api/hooks/session-checkpoint-extract"].includes(
+			path,
+		),
 	);
 	if (
 		path === "/api/hooks/pre-compaction" &&
