@@ -12,6 +12,10 @@ with `reason: "org_policy"`: workspace files do not carry content read scopes.
 
 ## Auth
 
+This section describes `local`, `hybrid`, and unclaimed `team` mode. In a
+claimed organization, sign-in, sessions, and API keys work differently; see
+[Organization API](/api/organization/#sign-in-and-sessions).
+
 ### GET /api/auth/whoami
 
 Returns the identity and claims of the current request's credential. This route
@@ -62,56 +66,8 @@ routes, such as `/health` and `/api/mode`, do not look up API keys.
 }
 ```
 
-### GET /api/auth/profile
-
-Returns `{ "user": ... }` for the authenticated organization user, including
-identity provider and profile metadata. The request must resolve to an active
-user; it cannot read another user's profile.
-
-### PATCH /api/auth/profile
-
-Updates the signed-in organization's user profile and returns `{ "user": ... }`.
-Requires a user session; cookie requests also require `x-signet-csrf`. Send
-`{ "displayName": "Name" }`. Any email field returns 403
-`email_change_requires_admin`; administrators change email through the org users
-API. SSO-owned names are read-only. API keys cannot update a profile.
-
-### GET /api/auth/connector-keys/:id/errors
-
-Returns `{ "keyId": "...", "since": "...", "limit": 10, "errors": [] }` for
-a connector key owned by the signed-in user. Requires a user session and returns
-`403` for a missing, non-connector, or other user's key. Includes at most the ten
-most recent connector errors from the preceding seven days, each with `at`,
-`status`, and `reason`.
-
-### PATCH /api/auth/preferences
-
-Updates the signed-in organization user's default read agent. Requires a user
-session; API keys cannot change this preference. Cookie-authenticated requests
-require `x-signet-csrf`. Send `{ "defaultReadAgentId": "agent-id" }`. The daemon
-checks access to the target, saves the preference, and returns
-`{ "defaultReadAgentId": "agent-id" }`. A subsequent `GET /api/auth/whoami`
-reports it in `agents.defaultRead`.
-
-### GET /api/auth/profile
-
-Returns the current organization user, `identityProvider` (OIDC kind/issuer or
-null), and `editableFields`. Display name is editable for password accounts; email is read-only.
-SSO-owned fields are read-only.
-
-### PATCH /api/auth/profile
-
-Updates your own `displayName` only. Requires a user
-session and CSRF protection for cookie requests. Any `email` field returns
-403 `email_change_requires_admin`, whether or not the address is registered.
-SSO-managed names return 403 `org_policy`. Read the profile
-again to confirm a successful save.
-
-### GET /api/auth/connector-keys/:id/errors
-
-Requires a user session and ownership of the connector key. Returns `keyId`,
-`since`, `limit: 10`, and recent `errors` containing `at`, `status`, and `reason`,
-newest first, bounded to the past seven days. Other users’ keys return 403.
+Profile, preferences, connector key, device, session, and invitation routes
+exist only in organization mode. See [Organization API](/api/organization/#sign-in-and-sessions).
 
 ### GET /api/auth/methods
 
@@ -299,12 +255,16 @@ stored hashed at rest.
 `name` is required, at most 128 characters. `role` defaults to `agent` and must be one of `admin`,
 `operator`, `agent`, or `readonly` when provided. `connector`, `harness`,
 `agentId`, `allowedProjects`, `scope`, `permissions`, and `expiresAt` are
-optional. `agentId` is connector metadata; API callers should also set
-`scope: { "agent": "..." }` when scope-guarded API surfaces should be limited
-to that agent. For connector keys, `scope.agent` should usually match
-`agentId`. The Signet CLI does this automatically when you run
-`signet api-key create --agent-id <id>`. Connector keys default to the
-connector permission set: `recall`, `remember`, and `documents`.
+optional. `agentId` is connector metadata; set `scope: { "agent": "..." }` to
+limit scope-guarded API surfaces to that agent. For connector keys,
+`scope.agent` should usually match `agentId`. On an unclaimed `team` daemon, a
+key with any role other than `admin` needs a scope such as `scope.agent`;
+without one, every request with the key is rejected with `401 empty_scope`
+([#2400](https://github.com/Signet-AI/signetai/issues/2400)). Run without an
+environment credential, `signet api-key create --agent-id <id>` sets
+`scope.agent` for you; with `SIGNET_API_KEY` set it does not
+([#2399](https://github.com/Signet-AI/signetai/issues/2399)). Connector keys
+default to the connector permission set: `recall`, `remember`, and `documents`.
 
 **Response**
 

@@ -41,7 +41,7 @@ Exceptions:
 |---|---|---|---|
 | `SIGNET_PORT` | `3850` | Daemon listen port. Clients use it to build the local daemon URL | daemon, CLI, connectors, plugins |
 | `SIGNET_HOST` | `127.0.0.1` | Host that clients use for the local daemon URL. A hostname or IP address, not a URL | daemon, CLI, connectors, plugins |
-| `SIGNET_BIND` | from `network.mode` | Daemon listen address. `localhost` mode binds `127.0.0.1`; in team mode, `tailscale` mode binds loopback plus tailnet addresses. Outside team mode a non-loopback bind is refused and the daemon listens on `127.0.0.1` | daemon, `signet daemon start` |
+| `SIGNET_BIND` | from `network.mode` | Daemon listen address. `localhost` mode binds `127.0.0.1`. In team mode, `tailscale` mode binds loopback plus tailnet addresses, and an explicit address is used as given. Outside team mode a non-loopback bind is refused and the daemon listens on `127.0.0.1`. `GET /health` reports the result in `binding` | daemon, `signet daemon start` |
 | `SIGNET_DAEMON_URL` | unset | Daemon origin for clients, such as `https://signet.example.com` | CLI, connectors, plugins |
 | `SIGNET_AGENT_ID` | `default` | Agent that requests act for when they do not name one | daemon, CLI hooks, connectors, plugins |
 | `SIGNET_TRUSTED_DAEMON_ORIGINS` | unset | Comma-separated remote daemon origins that the Hermes Agent plugin may send its API key to | Hermes Agent |
@@ -68,7 +68,7 @@ The Hermes Agent plugin sends its token only to loopback daemons and the origins
 |---|---|---|---|
 | `SIGNET_API_KEY` | unset | Bearer token sent to the daemon | CLI, connectors, plugins, MCP server |
 | `SIGNET_TOKEN` | unset | Legacy name for `SIGNET_API_KEY`, used only when `SIGNET_API_KEY` is unset | CLI, connectors, plugins, MCP server |
-| `SIGNET_API_KEY_FILE` | unset | Private credential-file override. Connectors normally use their registry entry | SDK-backed CLI clients |
+| `SIGNET_API_KEY_FILE` | unset | Path to a file holding the bearer token. Used instead of the registry entry's key file when the target daemon matches. Connectors normally use their registry entry | SDK clients, CLI, Hermes Agent |
 | `SIGNET_ADMIN_USERNAME` | `auth.login.password.username` (`admin`) | Dashboard password-login username | daemon |
 | `SIGNET_ADMIN_PASSWORD` | unset | Plaintext dashboard password. Turns on password login | daemon |
 | `SIGNET_ADMIN_PASSWORD_HASH` | `auth.login.password.passwordHash` | `pbkdf2-sha256$...` password hash. Turns on password login | daemon |
@@ -131,6 +131,8 @@ Session bypass through the API is described in [Bypass](/hooks/#bypass).
 | `SIGNET_DAEMON_JS_PATH` | unset | `daemon.js` bundle to run with `bun-js`. The `--daemon-js-path` flag overrides it |
 | `SIGNET_DOWNLOAD_BASE` | GitHub release URL | Base URL for native update downloads |
 | `SIGNET_SOURCE_DIR` | unset | Source checkout used by `signet desktop` commands when `--repo` is not given |
+| `SIGNET_HOOK_HEAD_IDLE_TTL_MS` | `43200000` (12 hours) | How long an unfinished transcript snapshot upload from a hook may sit idle before the daemon deletes it, in ms. Must be an integer from 1 through 604800000 (7 days), or the daemon does not start |
+| `SIGNET_DB_PROFILE` | unset | Set to `1` to add `x-signet-owner-profile` and `x-signet-owner-profile-dropped` headers to responses, counting database owner operations per request |
 
 Core bundles SQLite and sqlite-vec; `SIGNET_SQLITE_PATH` and `SIGNET_VEC_PATH` do not select libraries for workspace database connections.
 

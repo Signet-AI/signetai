@@ -21,6 +21,29 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Add the same export to your shell's startup file to keep it in future sessions. A piped install does not automatically edit that file.
 
+### macOS Gatekeeper
+
+The macOS CLI binaries (`signet-darwin-x64` and `signet-darwin-arm64`) are signed with a Developer ID but are not notarized. macOS may block a binary downloaded through a browser. Verify it first:
+
+1. Download the binary and its `.sha256` file from the same release on [GitHub Releases](https://github.com/Signet-AI/signetai/releases), for example `signet-darwin-arm64` and `signet-darwin-arm64.sha256`.
+2. Compare the checksums. The two lines must be identical:
+
+```bash
+cd ~/Downloads
+shasum -a 256 signet-darwin-arm64 | awk '{print $1}'
+cat signet-darwin-arm64.sha256
+```
+
+Then do one of these:
+
+- Right-click the binary in Finder and choose **Open**.
+- Choose **Open Anyway** in **System Settings > Privacy & Security**.
+- Remove the quarantine attribute. Use the path where you saved the binary:
+
+```bash
+xattr -d com.apple.quarantine ~/Downloads/signet-darwin-arm64
+```
+
 ## Windows
 
 Run in PowerShell:

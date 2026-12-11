@@ -7,11 +7,15 @@ Analytics, telemetry, log, and MCP endpoints.
 
 [Back to HTTP API overview](/api/).
 
-In organization mode, analytics, general telemetry (including delivery health),
-and log endpoints return `403` with `reason: "org_policy"`. These collectors do
+In organization mode, analytics endpoints (including `/api/analytics/logs`, but
+not the [continuity scores](#get-apianalyticscontinuity)) and
+general telemetry endpoints (including delivery health) return `403` with
+`reason: "org_policy"`. The `/api/logs` routes have their own rules; see
+[Logs](#logs). These collectors do
 not carry content classifications, so an administrator's analytics permission
-cannot authorize their contents. Memory-search telemetry and its NDJSON export
-remain available through the caller's agent, project, and classification scope.
+cannot authorize their contents. Memory-search telemetry, its NDJSON export,
+and the two continuity score routes remain available through the caller's
+agent, project, and classification scope.
 Rows without a compartment label are omitted before pagination, export, and
 database-inspection counts unless the reader has all-agent reach and access to
 every existing compartment. An administrator role alone does not bypass this
@@ -560,6 +564,16 @@ data: {"level":"info","category":"memory","message":"Memory saved","at":"..."}
 ```
 
 The stream stays open until the client disconnects.
+
+In an organization, both log routes need `admin` and `diagnostics` from a
+signed-in session without agent or project restrictions. API keys get `403`.
+Events the caller cannot read are left out. Each returned log entry has
+`message` set to `[content omitted in organization mode]` and `redacted: true`.
+The stream first sends a `connected` event with `maxDurationMs` and `maxEvents`.
+It closes after 60 seconds, after `limit` entries (default 100, at most 500),
+when your session expires, or after an `error` event, which carries a `reason`
+and no `message`. Reconnect to keep reading. See
+[Organization administration](/organization/administration/).
 
 
 ## MCP Server

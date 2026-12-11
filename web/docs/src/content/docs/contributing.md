@@ -128,7 +128,7 @@ platform/daemon/                       # @signet/daemon — HTTP API, file watch
 surfaces/cli/                          # @signet/cli — setup wizard and daemon management
 surfaces/dashboard/                    # signet-dashboard — React + Vite dashboard
 surfaces/desktop/                      # @signet/desktop — Electron desktop application
-libs/sdk/                              # @signet/sdk — integration SDK for third-party apps
+libs/sdk/                              # @signet/sdk — integration SDK for third-party apps (published to npm as @signetai/sdk)
 libs/connector-base/                   # @signet/connector-base — shared connector primitives
 integrations/<tool>/connector/         # install-time harness connectors
 integrations/<tool>/plugin/            # plugins loaded by external tools

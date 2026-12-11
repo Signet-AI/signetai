@@ -80,12 +80,15 @@ The most common defect is a change that works on the path you tested and is miss
 - Lifecycle, process ownership, packaging, cancellation, and cleanup need a real daemon run. Probabilistic behavior (recall quality, Dreaming output, prompts) needs a fixed-input eval with measurable criteria.
 - Report what behavior changed, which owner implements it, what you deleted, which checks ran, and what remains unproven.
 
-## Pull requests
+## Landing changes
 
-- Fill in `.github/pull_request_template.md`. UI changes need screenshots.
+- Nicholai, the repository admin, may push changes straight to `main`, including through agents working for him. Everyone else opens a pull request.
+- These changes need a pull request even from Nicholai: a refactor or file move spanning more than one package, a new or changed database migration, work split across parallel workers, a change to more than 1,000 lines of production code (tests and generated files excluded), a release preparation commit, and anything Nicholai asks to see as a PR.
+- Before a direct push, rebase onto the latest `origin/main`, run the gates in Verifying on the rebased commit, then push. Never force-push `main`: the admin bypass also skips GitHub's force-push protection.
+- Every commit on `main` is reviewed for regressions after it lands. Fix a regression forward on `main`, or revert the commit when the fix is not quick.
 - Conventional commits, subject at most 50 characters. `feat` is only for user-facing features, because it bumps the minor version.
 - Add an `Assisted-by:` trailer to each commit, per `AI_POLICY.md`.
-- One request is one PR.
+- A pull request fills in `.github/pull_request_template.md`, and UI changes need screenshots. One request is one PR.
 
 ## Documentation
 
@@ -100,7 +103,7 @@ Most code changes need no internal documentation. Agents can read the code.
 
 ## Plans and work artifacts
 
-- Do not commit implementation plans, research notes, specs, or scratch files. Active work lives in its GitHub issue; a merged PR is the implementation record.
+- Do not commit implementation plans, research notes, specs, or scratch files. Active work lives in its GitHub issue; the merged PR or commit is the implementation record.
 - When you delete a package, script, or file someone could revive, add a tombstone to `scripts/retired-paths.json`.
 
 ## How it works
