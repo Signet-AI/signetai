@@ -711,6 +711,10 @@ This endpoint does not advance the recall context epoch; only
 for skill invocations, with the same file rules as `session-end`, and skips
 files larger than 50 MiB. A refused file does not change the response.
 
+`transcriptOmitted: "inline_limit"` marks a request from a remote client whose
+transcript file was larger than its 4 MiB inline limit. The client sends the
+hook without the transcript, and the daemon logs the omission.
+
 **Response**
 
 ```json

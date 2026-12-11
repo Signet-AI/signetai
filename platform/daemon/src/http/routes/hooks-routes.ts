@@ -1210,6 +1210,10 @@ function registerSkillInvocation(app: Hono): void {
 		}
 	});
 }
+function logOmittedTranscript(hook: string, omitted: unknown, sessionKey: string | undefined, agentId: string): void {
+	if (omitted === "inline_limit")
+		logger.info("hooks", "Client omitted a transcript over its inline limit", { hook, sessionKey, agentId });
+}
 function registerCheckpointExtract(app: Hono): void {
 	app.post("/api/hooks/session-checkpoint-extract", async (c) => {
 		if (isInternalCall(c)) {
@@ -1257,6 +1261,7 @@ function registerCheckpointExtract(app: Hono): void {
 			}
 
 			renewSession(body.sessionKey, agentId);
+			logOmittedTranscript("session-checkpoint-extract", body.transcriptOmitted, body.sessionKey, agentId);
 
 			const result = await handleCheckpointExtract({ ...body, author: c.get("author") }, workspaceRoots());
 			return c.json(result);
@@ -1529,6 +1534,7 @@ function registerPreCompaction(app: Hono): void {
 			if (checkBypass(body)) {
 				return c.json({ instructions: "", bypassed: true });
 			}
+			logOmittedTranscript("pre-compaction", body.transcriptOmitted, body.sessionKey, agentId);
 
 			const result = await handlePreCompaction(
 				{ ...body, author: c.get("author") },
