@@ -1256,7 +1256,7 @@ async function searchTelemetryStatement(
 	const scope = query.scope;
 	if (!scope) throw new Error("telemetry_read_scope_required");
 	const orderedIndex = orderedExport
-		? ` INDEXED BY ${scope.reach.kind === "all" ? "idx_memory_search_telemetry_export" : "idx_memory_search_telemetry_agent_export"}`
+		? ` INDEXED BY ${scope.reach.kind === "all" && !query.agentId ? "idx_memory_search_telemetry_export" : "idx_memory_search_telemetry_agent_export"}`
 		: "";
 	const readable = readScopeSql("t", scope, { visibility: null, memory: null, session: "session_key", source: null });
 	const copied = citedEvidenceReadScopeSql("t", scope, "telemetry");

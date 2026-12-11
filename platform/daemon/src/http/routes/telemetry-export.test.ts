@@ -144,7 +144,11 @@ test("telemetry export rejects a single oversized UTF-8 row with a terminal erro
 	expect(records(await chunks(response))).toEqual([expect.objectContaining({ kind: "error" })]);
 });
 
-test.each(["own", "all"] as const)("owner export keysets use ordered timestamp ranges for %s reach", async (kind) => {
+test.each([
+	["idx_memory_search_telemetry_agent_export", "own", undefined],
+	["idx_memory_search_telemetry_export", "all", undefined],
+	["idx_memory_search_telemetry_agent_export", "all", "default"],
+] as const)("owner export keysets read %s for %s reach with agent filter %p", async (index, kind, agentId) => {
 	await seed(10001, "small export");
 	const { getDbAccessor } = await import("../../db/owner/accessor");
 	const { readSearchTelemetryExportPage } = await import("../../telemetry/diagnostics/diagnostics");
@@ -175,7 +179,12 @@ test.each(["own", "all"] as const)("owner export keysets use ordered timestamp r
 		});
 		return readSearchTelemetryExportPage(
 			{
-				scope: { reach: kind === "own" ? { kind, agentId: "default" } : { kind }, compartments: "all", projects: null },
+				scope: {
+					reach: kind === "own" ? { kind, agentId: "default" } : { kind },
+					compartments: "all",
+					projects: null,
+				},
+				agentId,
 			},
 			{ createdAt: "2026", id: "export-5000" },
 			observed,
@@ -189,4 +198,5 @@ test.each(["own", "all"] as const)("owner export keysets use ordered timestamp r
 	);
 	expect(plans.filter((detail) => /USE TEMP B-TREE.*ORDER BY/.test(detail))).toEqual([]);
 	expect(plans.some((detail) => /^SEARCH t .*created_at[<=>]/.test(detail))).toBe(true);
+	expect(plans.some((detail) => detail.includes(`USING INDEX ${index} `))).toBe(true);
 });
