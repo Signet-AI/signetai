@@ -8,7 +8,7 @@ export async function recordSkillsFromTranscript(args: {
 	readonly transcriptPath: string;
 	readonly harness: string;
 	readonly agentId: string;
-	readonly agentsDir: string;
+	readonly agentsDir: readonly string[];
 	readonly origin?: string;
 	readonly expectedSessionId?: string;
 }): Promise<void> {

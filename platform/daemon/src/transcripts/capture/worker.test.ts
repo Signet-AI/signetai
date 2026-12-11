@@ -1,11 +1,14 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
+	appendFileSync,
 	existsSync,
+	linkSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
+	realpathSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -13,10 +16,12 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
+import { type FileHandle, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { ClientTranscriptRefusedError } from "./client-file";
+import { logger } from "../../runtime/logging/logger";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/client";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
@@ -42,6 +47,10 @@ import {
 	waitForPendingPromptCaptures,
 } from "./worker";
 import { transitionTranscriptCaptureInTx } from "./owner";
+
+interface HandleReadFile {
+	readFile(this: FileHandle): Promise<Buffer>;
+}
 
 let dir = "";
 let sources = "";
@@ -963,6 +972,111 @@ describe("transcript capture worker", () => {
 		expect(readFileSync(join(dir, "memory", "pi", "transcripts", "transcript.jsonl"), "utf8")).not.toContain(
 			'"content":"x"',
 		);
+	});
+
+	it("fails a source capture whose file grows while it is read", async () => {
+		const sourcePath = join(sources, "growing-session.jsonl");
+		writeFileSync(sourcePath, `${jsonlTranscript([["user", "first"]])}\n`, "utf8");
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			basePath: dir,
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: "growing-session",
+			sessionId: "growing-session",
+			project: "/repo",
+			transcript: "",
+			transcriptPath: sourcePath,
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			endedAt: "2026-06-20T10:00:00.000Z",
+		});
+		if (!id) throw new Error("expected growing source capture job");
+
+		const probe = await open(sourcePath, "r");
+		const proto: HandleReadFile = Object.getPrototypeOf(probe);
+		await probe.close();
+		const original = proto.readFile;
+		const readFile = spyOn(proto, "readFile").mockImplementation(async function (this: FileHandle) {
+			const bytes = await original.call(this);
+			appendFileSync(sourcePath, `${jsonlTranscript([["assistant", "late"]])}\n`, "utf8");
+			return bytes;
+		});
+		try {
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		} finally {
+			readFile.mockRestore();
+		}
+		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toMatchObject({
+			status: "failed",
+			error: expect.stringContaining("transcript source changed while reading"),
+		});
+	});
+
+	it("fails a source capture whose read returns fewer bytes than the file holds", async () => {
+		const sourcePath = join(sources, "short-session.jsonl");
+		const firstLine = jsonlTranscript([["user", "first"]]);
+		writeFileSync(sourcePath, `${firstLine}\n${jsonlTranscript([["assistant", "second"]])}\n`, "utf8");
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			basePath: dir,
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: "short-session",
+			sessionId: "short-session",
+			project: "/repo",
+			transcript: "",
+			transcriptPath: sourcePath,
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			endedAt: "2026-06-20T10:00:00.000Z",
+		});
+		if (!id) throw new Error("expected short source capture job");
+
+		const probe = await open(sourcePath, "r");
+		const proto: HandleReadFile = Object.getPrototypeOf(probe);
+		await probe.close();
+		const original = proto.readFile;
+		const readFile = spyOn(proto, "readFile").mockImplementation(async function (this: FileHandle) {
+			return (await original.call(this)).subarray(0, firstLine.length + 1);
+		});
+		try {
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		} finally {
+			readFile.mockRestore();
+		}
+		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toMatchObject({
+			status: "failed",
+			error: expect.stringContaining("transcript source changed while reading"),
+		});
+	});
+
+	it("warns once when a captured transcript file has more than one link", async () => {
+		const target = join(sources, "linked-target.jsonl");
+		writeFileSync(target, `${jsonlTranscript([["user", "linked"]])}\n`, "utf8");
+		const sourcePath = join(sources, "linked-session.jsonl");
+		linkSync(target, sourcePath);
+		const warn = spyOn(logger, "warn");
+		try {
+			const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				basePath: dir,
+				agentId: "agent-a",
+				harness: "pi",
+				sessionKey: "linked-session",
+				sessionId: "linked-session",
+				project: "/repo",
+				transcript: "",
+				transcriptPath: sourcePath,
+				capturedAt: "2026-06-20T10:00:00.000Z",
+				endedAt: "2026-06-20T10:00:00.000Z",
+			});
+			if (!id) throw new Error("expected linked source capture job");
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+			const linkWarnings = warn.mock.calls.filter(
+				([, message]) => message === "Transcript file has more than one link",
+			);
+			expect(linkWarnings).toEqual([
+				["transcripts", "Transcript file has more than one link", { path: realpathSync(sourcePath), links: 2 }],
+			]);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	it("does not mutate completed session state for a divergent stale source", async () => {

@@ -14,6 +14,7 @@ export interface NormalizedTranscript {
 
 export interface TranscriptSourceRead extends NormalizedTranscript {
 	readonly raw: string;
+	readonly links: number;
 	readonly fingerprint: {
 		readonly path: string;
 		readonly sha256: string;
@@ -36,7 +37,7 @@ export type ContentComputeRequest =
 	| {
 			readonly op: "source";
 			readonly path: string;
-			readonly agentsDir: string;
+			readonly agentsDir: readonly string[];
 			readonly harness: string;
 			readonly expectedBytes: number | null;
 	  }
@@ -52,7 +53,7 @@ export type ContentComputeRequest =
 	| {
 			readonly op: "skills";
 			readonly path: string;
-			readonly agentsDir: string;
+			readonly agentsDir: readonly string[];
 			readonly maxBytes: number;
 			readonly expectedBytes: number | null;
 	  }

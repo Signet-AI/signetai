@@ -28,6 +28,7 @@ import { isNoiseSession } from "../../sessions/noise";
 import { awaitPressureClear, isSystemPressureHigh } from "../../telemetry/pressure/system-pressure";
 import { getStoredSessionTranscriptInfoAsync } from "../store/session-transcripts";
 import { computeContent } from "../content/client";
+import type { TranscriptSourceRead } from "../content/compute";
 import { isPermanentTranscriptRefusal, statClientTranscriptFile } from "./client-file";
 import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
 import { pruneTranscriptAudit } from "../store/audit";
@@ -223,7 +224,7 @@ interface SourceMetadata {
 }
 
 async function statSource(path: string, agentsDir: string): Promise<SourceMetadata> {
-	const file = await statClientTranscriptFile(path, { agentsDir });
+	const file = await statClientTranscriptFile(path, { agentsDir: [agentsDir] });
 	return { path: file.realPath, sizeBytes: file.sizeBytes, mtimeMs: file.mtimeMs };
 }
 
@@ -464,6 +465,25 @@ async function sessionTranscript(
 	};
 }
 
+async function readCapturedSource(
+	job: TranscriptCaptureJobRow,
+	path: string,
+	basePath: string,
+	signal?: AbortSignal,
+): Promise<TranscriptSourceRead> {
+	const source = await computeContent(
+		{ op: "source", path, agentsDir: [basePath], harness: job.harness, expectedBytes: job.sourceSizeBytes },
+		signal,
+	);
+	if (source.links > 1) {
+		logger.warn("transcripts", "Transcript file has more than one link", {
+			path: source.fingerprint.path,
+			links: source.links,
+		});
+	}
+	return source;
+}
+
 async function resolveJobTranscript(
 	dbAccessor: DbAccessor,
 	job: TranscriptCaptureJobRow,
@@ -486,16 +506,7 @@ async function resolveJobTranscript(
 						sha256: upload.sha256,
 					},
 				}
-			: await computeContent(
-					{
-						op: "source",
-						path: job.transcriptPath,
-						agentsDir: basePath,
-						harness: job.harness,
-						expectedBytes: job.sourceSizeBytes,
-					},
-					signal,
-				);
+			: await readCapturedSource(job, job.transcriptPath, basePath, signal);
 		if (
 			(job.sourceSha256 !== null && source.fingerprint.sha256 !== job.sourceSha256) ||
 			(job.sourceSizeBytes !== null && source.fingerprint.sizeBytes !== job.sourceSizeBytes) ||
