@@ -4,30 +4,57 @@ import { CLIENT_TRANSCRIPT_MAX_BYTES, ClientTranscriptRefusedError } from "./cli
 import { logger } from "../../runtime/logging/logger.js";
 import { recordSkillInvocation } from "./skill-invocations";
 
-export async function recordSkillsFromTranscript(args: {
-	readonly transcriptPath: string;
+export const MAX_TRANSCRIPT_SCAN_BYTES = 50 * 1024 * 1024;
+
+interface SkillScanTarget {
 	readonly harness: string;
 	readonly agentId: string;
 	readonly agentsDir: readonly string[];
 	readonly origin?: string;
 	readonly expectedSessionId?: string;
-}): Promise<void> {
+}
+
+export async function recordSkillsFromTranscript(
+	args: SkillScanTarget & { readonly transcriptPath: string },
+): Promise<void> {
 	if (args.transcriptPath.trim().length === 0) return;
 
-	let scan: TranscriptSkillScan;
-	try {
-		scan = await computeContent({
+	const expectedBytes = (await attemptAsync(() => stat(args.transcriptPath)))?.size ?? null;
+	await recordScan(args, args.transcriptPath, () =>
+		computeContent({
 			op: "skills",
 			path: args.transcriptPath,
-			agentsDir: args.agentsDir,
-			maxBytes: CLIENT_TRANSCRIPT_MAX_BYTES,
-			expectedBytes: null,
-		});
+			maxBytes: MAX_TRANSCRIPT_SCAN_BYTES,
+			expectedBytes,
+		}),
+	);
+}
+
+export async function recordSkillsFromContent(
+	args: SkillScanTarget & { readonly raw: string; readonly size: number; readonly source: string },
+): Promise<void> {
+	await recordScan(args, args.source, async () =>
+		args.size > MAX_TRANSCRIPT_SCAN_BYTES
+			? { status: "skipped", reason: "oversized", size: args.size }
+			: computeContent({ op: "skills-content", raw: args.raw }),
+	);
+}
+
+async function recordScan(args: SkillScanTarget, path: string, run: () => Promise<TranscriptSkillScan>): Promise<void> {
+	let scan: TranscriptSkillScan;
+	try {
+		scan = await run();
 	} catch (err) {
-		if (err instanceof ClientTranscriptRefusedError && err.code === "too_large")
+		logger.warn("skills", "Transcript skill scan failed (non-fatal)", err instanceof Error ? err : undefined);
+		return;
+	}
+	if (scan.status === "skipped") {
+		if (scan.reason === "not_file") logger.debug("skills", "Transcript scan skipped for non-file path", { path });
+		else
 			logger.warn("skills", "Transcript scan skipped for oversized file", {
-				path: args.transcriptPath,
-				maxSize: CLIENT_TRANSCRIPT_MAX_BYTES,
+				path,
+				size: scan.size,
+				maxSize: MAX_TRANSCRIPT_SCAN_BYTES,
 			});
 		else if (err instanceof ClientTranscriptRefusedError)
 			logger.debug("skills", "Transcript scan skipped", { path: args.transcriptPath, code: err.code });
@@ -35,7 +62,7 @@ export async function recordSkillsFromTranscript(args: {
 		return;
 	}
 	if (scan.status === "unreadable") {
-		logger.debug("skills", "Transcript read failed (non-fatal)", { path: args.transcriptPath, error: scan.error });
+		logger.debug("skills", "Transcript read failed (non-fatal)", { path, error: scan.error });
 		return;
 	}
 	if (scan.status === "failed") {
@@ -69,7 +96,7 @@ export async function recordSkillsFromTranscript(args: {
 		}
 
 		logger.debug("skills", "Transcript skill scan complete", {
-			path: args.transcriptPath,
+			path,
 			records: records.length - skippedSessionMismatch,
 			skipped,
 			skippedSessionMismatch,
