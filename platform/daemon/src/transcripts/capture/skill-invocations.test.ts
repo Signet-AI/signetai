@@ -4,7 +4,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { runMigrations } from "../../../../core/src/migrations";
 import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
-import { recordSkillInvocation } from "./skill-invocations";
+import { type CaptureJobRef, recordSkillInvocation } from "./skill-invocations";
 
 function seedAgent(db: Database, agentId: string): void {
 	db.prepare(
@@ -148,14 +148,15 @@ describe("recordSkillInvocation", () => {
 			use_count: 0,
 		});
 	});
-	it("records nothing from a capture job removed while its agent was purged and registered again", () => {
+	it("keeps a scan writing across a newer upload but stops it once its capture job is recreated", () => {
 		seedSkill(db, { id: "skill-ws", name: "web-search", agentId: "agent-reborn" });
 		const insertJob = db.prepare(
 			`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
-			 VALUES (?, 'agent-reborn', 'claude-code', 'sess-reborn', 'sess-reborn', '', ?, 'sha', datetime('now'), 'not_requested', 'processing', 1, 5, datetime('now'), datetime('now'))`,
+			 VALUES ('tcj_same', 'agent-reborn', 'claude-code', 'sess-reborn', 'sess-reborn', '', 'session:sess-reborn', 'sha', ?1, 'not_requested', 'processing', 1, 5, ?1, ?1)`,
 		);
-		insertJob.run("tcj_live", "source:tcj_live");
-		const record = (toolUseId: string, captureJobId: string) =>
+		const oldJob = { id: "tcj_same", createdAt: "2026-04-10T10:00:00.000Z" };
+		const newJob = { id: "tcj_same", createdAt: "2026-04-10T10:00:05.000Z" };
+		const record = (toolUseId: string, captureJob: CaptureJobRef) =>
 			recordSkillInvocation({
 				skillName: "web-search",
 				agentId: "agent-reborn",
@@ -165,14 +166,26 @@ describe("recordSkillInvocation", () => {
 				harness: "claude-code",
 				sessionId: "sess-reborn",
 				toolUseId,
-				captureJobId,
+				captureJob,
 			});
 
-		expect(record("tool-live", "tcj_live")).toBe(true);
-		expect(record("tool-purged", "tcj_purged")).toBe(false);
+		insertJob.run(oldJob.createdAt);
+		expect(record("tool-first", oldJob)).toBe(true);
 
-		expect(db.prepare("SELECT tool_use_id FROM skill_invocations WHERE agent_id = ?").all("agent-reborn")).toEqual([
-			{ tool_use_id: "tool-live" },
-		]);
+		db.prepare(
+			"UPDATE transcript_capture_jobs SET status = 'pending', ended_at = NULL, updated_at = '2026-04-10T10:00:02.000Z' WHERE id = 'tcj_same'",
+		).run();
+		expect(record("tool-after-newer-upload", oldJob)).toBe(true);
+
+		db.prepare("DELETE FROM transcript_capture_jobs WHERE id = 'tcj_same'").run();
+		insertJob.run(newJob.createdAt);
+		expect(record("tool-stale", oldJob)).toBe(false);
+		expect(record("tool-new", newJob)).toBe(true);
+
+		expect(
+			db
+				.prepare("SELECT tool_use_id FROM skill_invocations WHERE agent_id = ? ORDER BY tool_use_id")
+				.all("agent-reborn"),
+		).toEqual([{ tool_use_id: "tool-after-newer-upload" }, { tool_use_id: "tool-first" }, { tool_use_id: "tool-new" }]);
 	});
 });

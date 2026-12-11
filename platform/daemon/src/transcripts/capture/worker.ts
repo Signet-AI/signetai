@@ -88,6 +88,7 @@ interface TranscriptCaptureJobRow {
 	readonly attempts: number;
 	readonly maxAttempts: number;
 	readonly previouslyCompleted: boolean;
+	readonly createdAt: string;
 }
 
 interface ResolvedTranscript {
@@ -425,6 +426,7 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 			attempts: scalarNumber(row.attempts) + 1,
 			maxAttempts: scalarNumber(row.max_attempts),
 			previouslyCompleted: scalarString(row.completed_at) !== null,
+			createdAt: scalarString(row.created_at) ?? "",
 		};
 	});
 	return leased;
@@ -689,7 +691,7 @@ async function processTranscriptCaptureJob(
 			agentId: job.agentId,
 			origin: "scan",
 			expectedSessionId: job.sessionKey ?? undefined,
-			captureJobId: job.id,
+			captureJob: { id: job.id, createdAt: job.createdAt },
 		});
 	logger.debug("transcripts", "Transcript capture job completed", {
 		jobId: job.id,
