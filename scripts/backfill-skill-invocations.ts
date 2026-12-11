@@ -105,7 +105,7 @@ async function main(): Promise<void> {
 				if (body?.recorded === true) {
 					sent++;
 				} else {
-					console.warn(`POST ${url} returned recorded=false`);
+					console.warn(`POST ${url} returned recorded=false (duplicate or inactive agent)`);
 				}
 			} else {
 				console.warn(`POST ${url} failed with HTTP ${res.status}`);

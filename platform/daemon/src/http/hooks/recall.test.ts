@@ -1421,6 +1421,11 @@ memory:
 		const toolUseId = `toolu_precompact_${crypto.randomUUID()}`;
 		const transcriptPath = join(dir, "pre-compaction-skills.jsonl");
 		writeFileSync(transcriptPath, skillTranscript(sessionKey, toolUseId, "web-search"));
+		getSyncDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))",
+			).run("explicit-scan-agent", "explicit-scan-agent");
+		});
 		try {
 			const resp = await app.request("/api/hooks/pre-compaction", {
 				method: "POST",

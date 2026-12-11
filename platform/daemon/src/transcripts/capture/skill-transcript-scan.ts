@@ -12,6 +12,7 @@ interface SkillScanTarget {
 	readonly agentId: string;
 	readonly origin?: string;
 	readonly expectedSessionId?: string;
+	readonly captureJobId?: string;
 }
 
 export async function recordSkillsFromTranscript(
@@ -89,6 +90,7 @@ async function recordScan(args: SkillScanTarget, path: string, run: () => Promis
 				args: rec.args,
 				origin,
 				createdAt: rec.createdAtMs > 0 ? new Date(rec.createdAtMs).toISOString() : undefined,
+				captureJobId: args.captureJobId,
 			});
 		}
 

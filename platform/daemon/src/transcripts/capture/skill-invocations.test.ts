@@ -148,4 +148,31 @@ describe("recordSkillInvocation", () => {
 			use_count: 0,
 		});
 	});
+	it("records nothing from a capture job removed while its agent was purged and registered again", () => {
+		seedSkill(db, { id: "skill-ws", name: "web-search", agentId: "agent-reborn" });
+		const insertJob = db.prepare(
+			`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
+			 VALUES (?, 'agent-reborn', 'claude-code', 'sess-reborn', 'sess-reborn', '', ?, 'sha', datetime('now'), 'not_requested', 'processing', 1, 5, datetime('now'), datetime('now'))`,
+		);
+		insertJob.run("tcj_live", "source:tcj_live");
+		const record = (toolUseId: string, captureJobId: string) =>
+			recordSkillInvocation({
+				skillName: "web-search",
+				agentId: "agent-reborn",
+				source: "agent",
+				latencyMs: 0,
+				success: true,
+				harness: "claude-code",
+				sessionId: "sess-reborn",
+				toolUseId,
+				captureJobId,
+			});
+
+		expect(record("tool-live", "tcj_live")).toBe(true);
+		expect(record("tool-purged", "tcj_purged")).toBe(false);
+
+		expect(db.prepare("SELECT tool_use_id FROM skill_invocations WHERE agent_id = ?").all("agent-reborn")).toEqual([
+			{ tool_use_id: "tool-live" },
+		]);
+	});
 });
