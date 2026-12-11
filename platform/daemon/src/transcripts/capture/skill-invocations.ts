@@ -34,18 +34,21 @@ function clampLatency(value: number): number {
 	return Math.round(value);
 }
 
-export function recordSkillInvocation(record: SkillInvocationRecord): void {
+export function recordSkillInvocation(record: SkillInvocationRecord): boolean {
 	const skill = normalizeSkillName(record.skillName);
-	if (skill.length === 0) return;
-	if (record.agentId.trim().length === 0) return;
+	if (skill.length === 0) return false;
+	if (record.agentId.trim().length === 0) return false;
 
 	const now = optionalText(record.createdAt) ?? new Date().toISOString();
 	const id = crypto.randomUUID();
 	const latency = clampLatency(record.latencyMs);
+	let live = false;
 
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 		getDbAccessor().withWriteTx((db: import("../../db/owner/accessor").WriteDb) => {
+			live = Boolean(db.prepare("SELECT 1 FROM agents WHERE id = ? AND archived_at IS NULL").get(record.agentId));
+			if (!live) return;
 			db.prepare(
 				`INSERT OR IGNORE INTO skill_invocations
 					 (id, skill_name, agent_id, source, latency_ms, success, error_text, created_at,
@@ -72,17 +75,20 @@ export function recordSkillInvocation(record: SkillInvocationRecord): void {
 				db.prepare(
 					`UPDATE skill_meta
 					 SET use_count = COALESCE(use_count, 0) + 1,
-					     last_used_at = ?,
+					     last_used_at = CASE WHEN julianday(last_used_at) >= julianday(?) THEN last_used_at ELSE ? END,
 					     updated_at = ?
 					 WHERE agent_id = ?
 					   AND entity_id IN (
 						   SELECT id FROM entities
 						   WHERE agent_id = ? AND lower(name) = ?
 					   )`,
-				).run(now, now, record.agentId, record.agentId, skill);
+				).run(now, now, now, record.agentId, record.agentId, skill);
 			}
-		}, "transcripts/capture/skill-invocations.ts:48");
+		}, "transcripts/capture/skill-invocations.ts:49");
+		if (!live) logger.warn("skills", "Skipped skill invocation for an inactive agent", { agentId: record.agentId });
+		return live;
 	} catch (err) {
 		logger.warn("skills", "Failed to record skill invocation", err instanceof Error ? err : undefined);
+		return false;
 	}
 }
