@@ -2,7 +2,7 @@ import { initTestDbAccessor as initDbAccessor } from "../../../test-support/join
 import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
 const upgradeDreamingPartitions = migrationAt(179);
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,6 +62,15 @@ describe("dreaming operations", () => {
 				 VALUES (?, ?, 'manual', 'episodic', 'normal', ?, ?, datetime('now'), datetime('now'))`,
 			).run(id, content, agentId, reviewAfter);
 		});
+	}
+
+	function withFixedBatchClock<T>(write: () => T): T {
+		const clock = spyOn(performance, "now").mockReturnValue(0);
+		try {
+			return write();
+		} finally {
+			clock.mockRestore();
+		}
 	}
 
 	function flag(operation: Record<string, unknown>): DreamingOperationRequest {
@@ -548,7 +557,7 @@ describe("dreaming operations", () => {
 					committedPrefix = committed.count;
 					return Promise.reject(new Error("injected writer rejection"));
 				}
-				return enqueue(fn);
+				return enqueue((db) => withFixedBatchClock(() => fn(db)));
 			},
 		};
 		const operations: DreamingOperationRequest[] = Array.from({ length: 25 }, (_, index) => ({
@@ -618,7 +627,7 @@ describe("dreaming operations", () => {
 					committed.count >= 20
 				)
 					return Promise.reject(new Error("injected suffix writer rejection"));
-				return enqueue(fn);
+				return enqueue((db) => withFixedBatchClock(() => fn(db)));
 			},
 		};
 		const operations: DreamingOperationRequest[] = Array.from({ length: 20 }, (_, index) => ({
@@ -709,7 +718,7 @@ describe("dreaming operations", () => {
 					committed.count >= 10
 				)
 					return Promise.reject(new Error("injected in-range writer rejection"));
-				return enqueue(fn);
+				return enqueue((db) => withFixedBatchClock(() => fn(db)));
 			},
 		};
 		const operations: DreamingOperationRequest[] = Array.from({ length: 100 }, (_, index) => {
