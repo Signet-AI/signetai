@@ -36,6 +36,7 @@ jobs:
           cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/libsignet_core_napi.so" "$RUNNER_TEMP/signet-core-instrumented.node"
           export SIGNET_CORE_NATIVE_MODULE_PATH="$RUNNER_TEMP/signet-core-instrumented.node"
           export SIGNET_CORE_FFI_PATH="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/libsignet_core_ffi.so"
+          export SIGNET_CORE_ASAN=1
           export ASAN_OPTIONS="detect_leaks=0:abort_on_error=1:log_path=$RUNNER_TEMP/signet-core-asan"
           export LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
           files=(scripts/core-asan-smoke.test.ts platform/core/binding/connection.test.ts)

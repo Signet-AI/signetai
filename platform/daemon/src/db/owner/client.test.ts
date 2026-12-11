@@ -967,37 +967,40 @@ describe("DB owner client", () => {
 		}
 	});
 
-	test("B5 late completion rule does not time out a write-lane read-only job", async () => {
-		const database = makeDb();
-		directory = database.directory;
-		client = createDbOwnerClient({ dbPath: database.path });
-		await client.initialize();
-		await client.start();
-		await client.submit(
-			{ kind: "query", statement: { sql: "SELECT 1 AS warm", result: "get" } },
-			{ operation: "test.write-lane.warm", lane: "write", deadlineMs: 5000 },
-		).result;
+	test.skipIf(process.env.SIGNET_CORE_ASAN === "1")(
+		"B5 late completion rule does not time out a write-lane read-only job",
+		async () => {
+			const database = makeDb();
+			directory = database.directory;
+			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
+			await client.start();
+			await client.submit(
+				{ kind: "query", statement: { sql: "SELECT 1 AS warm", result: "get" } },
+				{ operation: "test.write-lane.warm", lane: "write", deadlineMs: 5000 },
+			).result;
 
-		const original = setTimeout;
-		const delayed = spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
-			original(callback, ms && ms > 0 && ms <= 80 ? 1500 : ms, ...args),
-		);
-		try {
-			const job = client.submit<{ n: number }>(
-				{
-					kind: "query",
-					statement: {
-						sql: "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<2000000) SELECT MAX(x) AS n FROM n",
-						result: "get",
-					},
-				},
-				{ operation: "test.write-lane.deadline", lane: "write", deadlineMs: 80 },
+			const original = setTimeout;
+			const delayed = spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
+				original(callback, ms && ms > 0 && ms <= 80 ? 1500 : ms, ...args),
 			);
-			expect(await job.result).toEqual({ n: 2000000 });
-		} finally {
-			delayed.mockRestore();
-		}
-	});
+			try {
+				const job = client.submit<{ n: number }>(
+					{
+						kind: "query",
+						statement: {
+							sql: "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<2000000) SELECT MAX(x) AS n FROM n",
+							result: "get",
+						},
+					},
+					{ operation: "test.write-lane.deadline", lane: "write", deadlineMs: 80 },
+				);
+				expect(await job.result).toEqual({ n: 2000000 });
+			} finally {
+				delayed.mockRestore();
+			}
+		},
+	);
 	test("A15 read results delivered past their deadline reject even when the timer has not run", async () => {
 		const database = makeDb();
 		directory = database.directory;
@@ -2086,22 +2089,25 @@ describe("DB owner client", () => {
 		expect(client.health().generation).toBe(1);
 	});
 
-	test("recovers on the immediate submission after an external SIGABRT", async () => {
-		const database = makeDb();
-		directory = database.directory;
-		client = createDbOwnerClient({ dbPath: database.path });
-		await client.initialize();
-		await client.start();
-		const pid = client.health().pid;
-		if (pid === null) throw new Error("owner did not publish a pid");
-		process.kill(pid, process.platform === "win32" ? "SIGKILL" : "SIGABRT");
-		const fast = client.submit<unknown[]>(
-			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
-			{ operation: "recall.immediate-sigabrt-recovery", lane: "read", deadlineMs: 1_000 },
-		);
-		expect(await fast.result).toEqual([{ value: 1 }]);
-		expect(client.health().generation).toBe(2);
-	});
+	test.skipIf(process.env.SIGNET_CORE_ASAN === "1")(
+		"recovers on the immediate submission after an external SIGABRT",
+		async () => {
+			const database = makeDb();
+			directory = database.directory;
+			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
+			await client.start();
+			const pid = client.health().pid;
+			if (pid === null) throw new Error("owner did not publish a pid");
+			process.kill(pid, process.platform === "win32" ? "SIGKILL" : "SIGABRT");
+			const fast = client.submit<unknown[]>(
+				{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
+				{ operation: "recall.immediate-sigabrt-recovery", lane: "read", deadlineMs: 1_000 },
+			);
+			expect(await fast.result).toEqual([{ value: 1 }]);
+			expect(client.health().generation).toBe(2);
+		},
+	);
 
 	test("keeps serving through a process-group SIGTERM until its client closes it", async () => {
 		if (process.platform === "win32") return;
