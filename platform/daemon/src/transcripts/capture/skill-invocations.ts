@@ -18,6 +18,7 @@ export interface SkillInvocationRecord {
 	readonly origin?: string;
 	readonly args?: string;
 	readonly createdAt?: string;
+	readonly captureJob?: CaptureJobRef;
 }
 
 function optionalText(value: string | undefined): string | null {
@@ -34,14 +35,15 @@ function clampLatency(value: number): number {
 	return Math.round(value);
 }
 
-export function recordSkillInvocation(record: SkillInvocationRecord): void {
+export function recordSkillInvocation(record: SkillInvocationRecord): boolean {
 	const skill = normalizeSkillName(record.skillName);
-	if (skill.length === 0) return;
-	if (record.agentId.trim().length === 0) return;
+	if (skill.length === 0) return false;
+	if (record.agentId.trim().length === 0) return false;
 
 	const now = optionalText(record.createdAt) ?? new Date().toISOString();
 	const id = crypto.randomUUID();
 	const latency = clampLatency(record.latencyMs);
+	let changed = 0;
 
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
@@ -50,7 +52,9 @@ export function recordSkillInvocation(record: SkillInvocationRecord): void {
 				`INSERT OR IGNORE INTO skill_invocations
 					 (id, skill_name, agent_id, source, latency_ms, success, error_text, created_at,
 					  harness, session_id, tool_use_id, cwd, origin, args)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+					 WHERE EXISTS (SELECT 1 FROM agents WHERE id = ?3 AND archived_at IS NULL)
+					   AND (?15 IS NULL OR EXISTS (SELECT 1 FROM transcript_capture_jobs WHERE id = ?15 AND agent_id = ?3 AND created_at = ?16))`,
 			).run(
 				id,
 				skill,
@@ -66,23 +70,29 @@ export function recordSkillInvocation(record: SkillInvocationRecord): void {
 				optionalText(record.cwd),
 				optionalText(record.origin),
 				optionalText(record.args),
+				record.captureJob?.id ?? null,
+				record.captureJob?.createdAt ?? null,
 			);
-			const changed = countChanges(db.prepare("SELECT changes() AS changes").get());
+			changed = countChanges(db.prepare("SELECT changes() AS changes").get());
 			if (changed > 0) {
 				db.prepare(
 					`UPDATE skill_meta
 					 SET use_count = COALESCE(use_count, 0) + 1,
-					     last_used_at = ?,
+					     last_used_at = CASE WHEN julianday(last_used_at) >= julianday(?) THEN last_used_at ELSE ? END,
 					     updated_at = ?
 					 WHERE agent_id = ?
 					   AND entity_id IN (
 						   SELECT id FROM entities
 						   WHERE agent_id = ? AND lower(name) = ?
 					   )`,
-				).run(now, now, record.agentId, record.agentId, skill);
+				).run(now, now, now, record.agentId, record.agentId, skill);
 			}
-		}, "transcripts/capture/skill-invocations.ts:48");
+		}, "transcripts/capture/skill-invocations.ts:50");
 	} catch (err) {
 		logger.warn("skills", "Failed to record skill invocation", err instanceof Error ? err : undefined);
+		throw err;
 	}
+	return changed > 0;
 }
+
+export type CaptureJobRef = { readonly id: string; readonly createdAt: string };

@@ -2968,4 +2968,87 @@ describe("transcript capture worker", () => {
 			),
 		).toEqual({ n: 20 });
 	});
+
+	it.each([
+		["final", 1],
+		["turn", 0],
+	] as const)("records skills from a %s hook upload after its canonical commit", async (boundary, expected) => {
+		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+		const sessionKey = `skill-upload-${boundary}`;
+		const line = (type: string, content: unknown, second: number) =>
+			JSON.stringify({
+				type,
+				sessionId: sessionKey,
+				timestamp: `2026-01-01T00:00:0${second}.000Z`,
+				cwd: "/repo",
+				message: { role: type, content },
+			});
+		const raw = `${[
+			line("user", "Search the web for the amber telescope.", 0),
+			line("assistant", [{ type: "tool_use", name: "Skill", id: "toolu_upload", input: { skill: "web-search" } }], 1),
+			line("user", [{ type: "tool_result", tool_use_id: "toolu_upload", is_error: false, content: "done" }], 2),
+		].join("\n")}\n`;
+		const size = Buffer.byteLength(raw);
+		const upload = {
+			kind: "hook" as const,
+			agentId: "agent-a",
+			fileId: crypto.randomUUID(),
+			principalId: "alice",
+			credentialKind: "connector_key",
+			credentialId: "key-a",
+			harness: "claude-code",
+			sessionKey,
+		};
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))",
+			).run(upload.agentId, upload.agentId);
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,boundary,base_offset,base_sha256,upload_size,upload_offset,storage_state,reserved_bytes) VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?,'sealed',?)",
+			).run(
+				upload.fileId,
+				upload.agentId,
+				upload.principalId,
+				upload.credentialKind,
+				upload.credentialId,
+				upload.harness,
+				sessionKey,
+				digest(raw),
+				boundary,
+				digest(""),
+				size,
+				size,
+				size,
+			);
+			db.prepare("UPDATE source_import_capacity SET reserved_bytes = reserved_bytes + ? WHERE id = 1").run(size);
+			db.prepare(
+				"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,0,0,?,?)",
+			).run(upload.agentId, upload.fileId, digest(raw), Buffer.from(raw));
+		});
+		const at = new Date().toISOString();
+		await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: upload.agentId,
+			harness: upload.harness,
+			sessionKey,
+			sessionId: sessionKey,
+			project: "/repo",
+			transcript: "",
+			capturedAt: at,
+			endedAt: boundary === "final" ? at : null,
+			upload,
+			uploadBytes: size,
+			expectedSourceSha256: digest(raw),
+		});
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const rows = await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT skill_name, session_id, tool_use_id FROM skill_invocations WHERE agent_id = ?").all("agent-a"),
+		);
+		expect(rows).toEqual(
+			Array.from({ length: expected }, () => ({
+				skill_name: "web-search",
+				session_id: sessionKey,
+				tool_use_id: "toolu_upload",
+			})),
+		);
+	});
 });

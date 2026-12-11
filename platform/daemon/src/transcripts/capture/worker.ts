@@ -14,6 +14,7 @@ import {
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-uploads";
+import { recordSkillsFromContent } from "./skill-transcript-scan";
 export { TranscriptCaptureBacklogFullError } from "./owner";
 import {
 	type CaptureAuthor,
@@ -87,6 +88,7 @@ interface TranscriptCaptureJobRow {
 	readonly attempts: number;
 	readonly maxAttempts: number;
 	readonly previouslyCompleted: boolean;
+	readonly createdAt: string;
 }
 
 interface ResolvedTranscript {
@@ -424,6 +426,7 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 			attempts: scalarNumber(row.attempts) + 1,
 			maxAttempts: scalarNumber(row.max_attempts),
 			previouslyCompleted: scalarString(row.completed_at) !== null,
+			createdAt: scalarString(row.created_at) ?? "",
 		};
 	});
 	return leased;
@@ -679,6 +682,17 @@ async function processTranscriptCaptureJob(
 		return captureResult(await writeCaptureAudit(basePath, job, resolved), resolved);
 	}
 	const auditPath = await writeCaptureAudit(basePath, job, resolved);
+	if (uploadedSnapshot && job.transcriptPath && job.endedAt !== null)
+		await recordSkillsFromContent({
+			raw: resolved.raw,
+			size: resolved.sourceSizeBytes ?? Buffer.byteLength(resolved.raw),
+			source: job.transcriptPath,
+			harness: job.harness,
+			agentId: job.agentId,
+			origin: "scan",
+			expectedSessionId: job.sessionKey ?? undefined,
+			captureJob: { id: job.id, createdAt: job.createdAt },
+		});
 	logger.debug("transcripts", "Transcript capture job completed", {
 		jobId: job.id,
 		harness: job.harness,

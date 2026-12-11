@@ -1183,7 +1183,7 @@ function registerSkillInvocation(app: Hono): void {
 				return c.json({ error: "latencyMs must be a non-negative integer" }, 400);
 			}
 
-			recordSkillInvocation({
+			const recorded = recordSkillInvocation({
 				skillName,
 				agentId: scopedAgent.agentId,
 				source: "agent",
@@ -1198,7 +1198,7 @@ function registerSkillInvocation(app: Hono): void {
 				args: parseOptionalString(body.args),
 				createdAt: createdAt.value,
 			});
-			return c.json({ recorded: true });
+			return c.json({ recorded });
 		} catch (e) {
 			logger.error("hooks", "Skill invocation hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);

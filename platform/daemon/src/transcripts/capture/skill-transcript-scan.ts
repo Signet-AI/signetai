@@ -3,45 +3,64 @@ import { attemptAsync } from "@signet/core";
 import type { TranscriptSkillScan } from "../content/compute";
 import { computeContent } from "../content/client";
 import { logger } from "../../runtime/logging/logger.js";
-import { recordSkillInvocation } from "./skill-invocations";
+import { type CaptureJobRef, recordSkillInvocation } from "./skill-invocations";
 
 export const MAX_TRANSCRIPT_SCAN_BYTES = 50 * 1024 * 1024;
 
-export async function recordSkillsFromTranscript(args: {
-	readonly transcriptPath: string;
+interface SkillScanTarget {
 	readonly harness: string;
 	readonly agentId: string;
 	readonly origin?: string;
 	readonly expectedSessionId?: string;
-}): Promise<void> {
+	readonly captureJob?: CaptureJobRef;
+}
+
+export async function recordSkillsFromTranscript(
+	args: SkillScanTarget & { readonly transcriptPath: string },
+): Promise<void> {
 	if (args.transcriptPath.trim().length === 0) return;
 
 	const expectedBytes = (await attemptAsync(() => stat(args.transcriptPath)))?.size ?? null;
-	let scan: TranscriptSkillScan;
-	try {
-		scan = await computeContent({
+	await recordScan(args, args.transcriptPath, () =>
+		computeContent({
 			op: "skills",
 			path: args.transcriptPath,
 			maxBytes: MAX_TRANSCRIPT_SCAN_BYTES,
 			expectedBytes,
-		});
+		}),
+	);
+}
+
+export async function recordSkillsFromContent(
+	args: SkillScanTarget & { readonly raw: string; readonly size: number; readonly source: string },
+): Promise<void> {
+	await recordScan(args, args.source, async () =>
+		args.size > MAX_TRANSCRIPT_SCAN_BYTES
+			? { status: "skipped", reason: "oversized", size: args.size }
+			: computeContent({ op: "skills-content", raw: args.raw }),
+	);
+}
+
+async function recordScan(args: SkillScanTarget, path: string, run: () => Promise<TranscriptSkillScan>): Promise<void> {
+	let scan: TranscriptSkillScan;
+	try {
+		scan = await run();
 	} catch (err) {
 		logger.warn("skills", "Transcript skill scan failed (non-fatal)", err instanceof Error ? err : undefined);
 		return;
 	}
 	if (scan.status === "skipped") {
-		if (scan.reason === "not_file")
-			logger.debug("skills", "Transcript scan skipped for non-file path", { path: args.transcriptPath });
+		if (scan.reason === "not_file") logger.debug("skills", "Transcript scan skipped for non-file path", { path });
 		else
 			logger.warn("skills", "Transcript scan skipped for oversized file", {
-				path: args.transcriptPath,
+				path,
 				size: scan.size,
 				maxSize: MAX_TRANSCRIPT_SCAN_BYTES,
 			});
 		return;
 	}
 	if (scan.status === "unreadable") {
-		logger.debug("skills", "Transcript read failed (non-fatal)", { path: args.transcriptPath, error: scan.error });
+		logger.debug("skills", "Transcript read failed (non-fatal)", { path, error: scan.error });
 		return;
 	}
 	if (scan.status === "failed") {
@@ -71,11 +90,12 @@ export async function recordSkillsFromTranscript(args: {
 				args: rec.args,
 				origin,
 				createdAt: rec.createdAtMs > 0 ? new Date(rec.createdAtMs).toISOString() : undefined,
+				captureJob: args.captureJob,
 			});
 		}
 
 		logger.debug("skills", "Transcript skill scan complete", {
-			path: args.transcriptPath,
+			path,
 			records: records.length - skippedSessionMismatch,
 			skipped,
 			skippedSessionMismatch,

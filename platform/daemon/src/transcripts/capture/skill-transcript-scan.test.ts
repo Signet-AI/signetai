@@ -88,6 +88,20 @@ describe("recordSkillsFromTranscript", () => {
 		expect(ids).not.toContain("toolu_CCC");
 	});
 
+	it("stops the scan at the first failed insert", async () => {
+		db.exec(
+			"CREATE TRIGGER fail_first_invocation BEFORE INSERT ON skill_invocations WHEN NEW.tool_use_id = 'toolu_AAA' BEGIN SELECT RAISE(ABORT, 'database is locked'); END",
+		);
+		await recordSkillsFromTranscript({
+			transcriptPath: fixturePath,
+			harness: "claude-code",
+			agentId: "default",
+			origin: "scan",
+		});
+
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+	});
+
 	it("skips records from transcripts that do not match the expected session", async () => {
 		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
