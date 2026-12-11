@@ -18,7 +18,12 @@ import { existsSync } from "node:fs";
 import { emptyHookRecallResponse, hashPromptContext, withHookRecallCompat } from "@signet/core";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { requestedAgentId, resolveAgentId, resolveDaemonAgentId } from "../../agents/identity/agent-id";
+import {
+	ensureAgentRegistered,
+	requestedAgentId,
+	resolveAgentId,
+	resolveDaemonAgentId,
+} from "../../agents/identity/agent-id";
 import { resolveHookReadScope } from "../hooks/read-scope";
 import { publicRecallResponse } from "../../recall/search/public-response";
 import {
@@ -1169,7 +1174,8 @@ function registerSkillInvocation(app: Hono): void {
 				return c.json({ error: "latencyMs must be a non-negative integer" }, 400);
 			}
 
-			recordSkillInvocation({
+			await ensureAgentRegistered(scopedAgent.agentId);
+			const recorded = recordSkillInvocation({
 				skillName,
 				agentId: scopedAgent.agentId,
 				source: "agent",
@@ -1184,7 +1190,7 @@ function registerSkillInvocation(app: Hono): void {
 				args: parseOptionalString(body.args),
 				createdAt: createdAt.value,
 			});
-			return c.json({ recorded: true });
+			return c.json({ recorded });
 		} catch (e) {
 			logger.error("hooks", "Skill invocation hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
@@ -1546,6 +1552,7 @@ function registerPreCompaction(app: Hono): void {
 				upload,
 			);
 			if (transcriptPath) {
+				await ensureAgentRegistered(agentId);
 				setImmediate(
 					() =>
 						void recordSkillsFromTranscript({
