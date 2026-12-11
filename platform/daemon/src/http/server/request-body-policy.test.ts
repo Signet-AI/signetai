@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,7 +7,7 @@ import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { Hono } from "hono";
 import ts from "typescript";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { closeDbOwner } from "../../db/owner/runtime";
 import { registerGlobalMiddleware } from "./middleware";
 import { streamedRequestBody } from "./request-body";
@@ -87,7 +88,7 @@ beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "org-body-policy-"));
 	process.env.SIGNET_PATH = dir;
 	writeFileSync(join(dir, "agent.yaml"), "auth:\n  mode: local\n");
-	initDbAccessor(resolveWorkspaceLayout(dir).database);
+	await initTestDbAccessor(resolveWorkspaceLayout(dir).database);
 	reloadAuthState(dir);
 });
 afterEach(async () => {

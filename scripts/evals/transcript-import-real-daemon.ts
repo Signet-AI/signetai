@@ -3,9 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { Database } from "bun:sqlite";
-import { ensureUnifiedSchema } from "../../platform/core/src/migration";
-import { runMigrations } from "../../platform/core/src/migrations/index";
+import { openConnection } from "../../platform/core/binding/index.js";
 import { createHash } from "node:crypto";
 
 const root = await mkdtemp(join(tmpdir(), "signet-transcript-import-eval-"));
@@ -141,9 +139,10 @@ try {
 	await mkdir(join(root, ".daemon/logs"), { recursive: true });
 	await mkdir(join(root, "memory"), { recursive: true });
 	await writeFile(join(root, "agent.yaml"), "embedding:\n  provider: none\n");
-	const setup = new Database(join(root, "memory", "memories.db"));
-	ensureUnifiedSchema(setup as unknown as Parameters<typeof ensureUnifiedSchema>[0]);
-	runMigrations(setup as unknown as Parameters<typeof runMigrations>[0]);
+	const setup = openConnection(join(root, "memory", "memories.db"), {
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+	});
 	setup.close(true);
 	await start();
 	const data = Buffer.from(corpus(1100, "stream").replaceAll("reply", "r".repeat(10_000)));

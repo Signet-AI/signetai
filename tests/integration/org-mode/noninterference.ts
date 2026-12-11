@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { copyFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { findSqliteVecExtension } from "../../../platform/core/dist/index";
+import { findSqliteVecExtension } from "../../../platform/core/binding/test/sqlite-vec";
 import { OrgDaemon } from "./daemon";
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";

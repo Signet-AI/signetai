@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { createSessionClaimStore } from "./claims";
 import {
 	_expireSessionForTest,
@@ -41,10 +42,10 @@ function sessionClaimRow(sessionKey: string, agentId: string): Record<string, un
 }
 
 describe("durable session lifecycle claims (#1228)", () => {
-	beforeEach(() => {
+	beforeEach(async () => {
 		agentsDir = mkdtempSync(join(tmpdir(), "signet-session-claims-"));
 		mkdirSync(join(agentsDir, "memory"), { recursive: true });
-		initDbAccessor(join(agentsDir, "memory", "memories.db"));
+		await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 		setSessionClaimStore(createSessionClaimStore(getDbAccessor()));
 	});
 

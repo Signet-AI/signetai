@@ -1,9 +1,10 @@
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Hono } from "hono";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 
 let app: Hono;
 let dir = "";
@@ -81,7 +82,7 @@ describe("knowledge expand API", () => {
 		await closeDbAccessor();
 		rmSync(join(dir, "memory"), { recursive: true, force: true });
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 		seedKnowledge();
 	});
 
@@ -115,7 +116,7 @@ describe("knowledge expand API", () => {
 		expect(json.aspects?.[0]?.attributes?.[0]?.content).toBe("portable memory system");
 	});
 
-	it("keeps graph traversal and hydration behind the DB owner", () => {
+	it("keeps graph traversal and hydration behind the DB owner", async () => {
 		const source = readFileSync(new URL("../../http/routes/knowledge-routes.ts", import.meta.url), "utf8");
 		const expandStart = source.indexOf('app.post("/api/knowledge/expand",');
 		const sessionStart = source.indexOf('app.post("/api/knowledge/expand/session",');

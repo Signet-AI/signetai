@@ -1,4 +1,5 @@
-import { Database } from "bun:sqlite";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
+import { openConnection, runMigrations, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,14 +7,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { DreamingConfig } from "@signet/core";
-import { MIGRATIONS } from "../../../../core/src/migrations";
-import {
-	type DbAccessor,
-	prepareTypedStatement,
-	closeDbAccessor,
-	getDbAccessor,
-	initDbAccessor,
-} from "../../db/owner/accessor";
+import { type DbAccessor, prepareTypedStatement, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { searchEpisodicSources } from "../evidence/episodic-sources";
 import { writeSessionTranscriptRow } from "../../transcripts/store/session-transcripts";
 import { enqueueTranscriptCaptureJob, runTranscriptCaptureOnce } from "../../transcripts/capture/worker";
@@ -228,13 +222,13 @@ describe("MemoryBench Dreaming gate", () => {
 	let db: Database;
 	let accessor: DbAccessor;
 
-	beforeEach(() => {
-		db = new Database(":memory:");
-		for (const migration of MIGRATIONS) migration.up(db);
+	beforeEach(async () => {
+		db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		runMigrations(db);
 		accessor = wrapDb(db);
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
 		db.close();
 	});
 
@@ -536,7 +530,7 @@ describe("MemoryBench Dreaming gate", () => {
 		const previousSignetPath = process.env.SIGNET_PATH;
 		try {
 			process.env.SIGNET_PATH = dir;
-			initDbAccessor(join(dir, "memory", "memories.db"));
+			await initDbAccessor(join(dir, "memory", "memories.db"));
 			const corpus = readCorpus();
 			const capturedSessions = corpus.scenarios.flatMap((scenario) =>
 				scenario.sessions.map((session) => ({ scenario, session, agentId: session.agentId ?? scenario.agentId })),

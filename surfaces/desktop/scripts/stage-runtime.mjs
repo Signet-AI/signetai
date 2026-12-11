@@ -317,6 +317,14 @@ export function stageRuntime() {
 		stageBunRuntime(bunSrc, bunDest, target);
 		mkdirSync(resolve(daemonOut, "dist"), { recursive: true });
 		const daemonDist = resolve(repoRoot, "platform/daemon/dist");
+		const suffix =
+			target === "linux"
+				? `linux-${bunArch}-gnu`
+				: target === "win32"
+					? `win32-${bunArch}-msvc`
+					: `${target}-${bunArch}`;
+		if (!existsSync(join(daemonDist, `signet-core.${suffix}.node`)))
+			throw new Error("Desktop runtime requires the target Signet core addon");
 		for (const entry of readdirSync(daemonDist)) {
 			if (/\.(js|node|wasm)$/.test(entry)) {
 				cpSync(join(daemonDist, entry), resolve(daemonOut, "dist", entry));

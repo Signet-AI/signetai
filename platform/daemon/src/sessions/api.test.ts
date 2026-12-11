@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clearAllPresence, upsertAgentPresence } from "../agents/cross-agent/messages";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { isSessionBypassed, resetSessions } from "./tracker";
 
 let app: Hono;
@@ -38,13 +39,13 @@ describe("session API", () => {
 		for (const file of readdirSync(join(dir, "memory"))) {
 			if (file.startsWith("memories.db")) rmSync(join(dir, "memory", file), { force: true });
 		}
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		clearAllPresence();
 		resetSessions();
 	});
 
-	afterEach(() => {
-		closeDbAccessor();
+	afterEach(async () => {
+		await closeDbAccessor();
 		clearAllPresence();
 		resetSessions();
 	});

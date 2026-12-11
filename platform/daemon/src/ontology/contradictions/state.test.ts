@@ -1,10 +1,13 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const upgradeDreamingPartitions = migrationAt(179);
+
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { markImportedSourceUnsupported } from "../../sources/lifecycle/imported-lifecycle";
 import { propagateMemoryStatus } from "../graph/knowledge-graph";
 import { DEFAULT_PIPELINE_V2 } from "../../config/memory-config";
@@ -24,14 +27,14 @@ describe("persisted ontology contradictions", () => {
 	let dir = "";
 	let previousSignetPath: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-ontology-contradictions-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		writeFileSync(join(dir, "agent.yaml"), "name: OntologyContradictionTest\n");
 		previousSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
-		closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+		await closeDbAccessor();
+		await initTestDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 		getDbAccessor().withWriteTx((db) => upgradeDreamingPartitions(db));
 	});
 

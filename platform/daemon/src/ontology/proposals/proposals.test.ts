@@ -1,10 +1,13 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const upgradeDreamingPartitions = migrationAt(179);
+
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { executeClassification } from "../../memory/classifications/owner";
 import { linkDerivedMemorySourcesInTx } from "../../memory/derived-memory-provenance";
 import { listEpistemicAssertions } from "../claims/assertions";
@@ -48,10 +51,10 @@ function resolveTemporalRecall(
 describe("ontology proposals", () => {
 	let dir = "";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-ontology-proposals-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		getDbAccessor().withWriteTx((db) => upgradeDreamingPartitions(db));
 	});
 

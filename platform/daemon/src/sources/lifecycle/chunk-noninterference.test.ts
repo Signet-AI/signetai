@@ -1,10 +1,11 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { expect, test } from "bun:test";
 import { compartmentFor, repairVectorAdmissionStepInTx } from "@signet/core";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import { loadMemoryConfig, type ResolvedMemoryConfig } from "../../config/memory-config";
 import { getDbOwner } from "../../db/owner/runtime";
@@ -24,7 +25,7 @@ async function withSourceFixture<Result>(
 	try {
 		mkdirSync(join(dir, "memory"));
 		writeFileSync(join(dir, "agent.yaml"), "name: Source\nembedding:\n  provider: none\n");
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		const config = loadMemoryConfig(dir);
 		const dims = config.embedding.dimensions;
 		const query = new Float32Array(dims);
@@ -74,8 +75,8 @@ async function withSourceFixture<Result>(
 	}
 }
 
-function observe(hidden: number, classified = false) {
-	return withSourceFixture(hidden, classified, (query, config, scope) =>
+async function observe(hidden: number, classified = false) {
+	return await withSourceFixture(hidden, classified, (query, config, scope) =>
 		buildSourceChunkVectorHits(query, new Set(), 10, "alice-agent", config.embedding, undefined, undefined, scope),
 	);
 }

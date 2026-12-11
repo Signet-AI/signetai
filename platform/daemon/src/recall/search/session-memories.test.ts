@@ -1,6 +1,7 @@
-import { Database } from "bun:sqlite";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { migrate } from "@signet/core-binding";
 
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,7 +10,7 @@ import { join } from "node:path";
 const TEST_DIR = join(tmpdir(), `signet-session-mem-test-${Date.now()}`);
 process.env.SIGNET_PATH = TEST_DIR;
 
-const { initDbAccessor, closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor");
+const { closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor");
 const { recordSessionCandidates, trackFtsHits, parseFeedback, recordAgentFeedbackInner } = await import(
 	"./session-memories"
 );
@@ -25,9 +26,9 @@ async function setupDb(): Promise<Database> {
 		if (file.startsWith("memories.db")) rmSync(join(join(TEST_DIR, "memory"), file), { force: true });
 	}
 
-	const db = new Database(dbPath);
+	migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
+	const db = openConnection(dbPath, { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 	db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000");
-	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 
 	const now = new Date().toISOString();
 	const stmt = db.prepare(
@@ -40,14 +41,19 @@ async function setupDb(): Promise<Database> {
 	stmt.run("mem-bbb-222", "Project uses TypeScript", now, now);
 	stmt.run("mem-ccc-333", "Bun is the package manager", now, now);
 
+	db.close();
 	await closeDbAccessor();
-	initDbAccessor(dbPath);
+	await initDbAccessor(dbPath);
 
-	return db;
+	return openTestDb();
 }
 
 function openTestDb(): Database {
-	return new Database(join(TEST_DIR, "memory", "memories.db"));
+	return openConnection(join(TEST_DIR, "memory", "memories.db"), {
+		readonly: true,
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+	});
 }
 
 function getSessionMemoryRows(
@@ -343,7 +349,7 @@ describe("trackFtsHits", () => {
 		]);
 	});
 
-	it("creates fts_only rows for memories not in candidate pool", () => {
+	it("creates fts_only rows for memories not in candidate pool", async () => {
 		trackFtsHits("session-fts-3", ["mem-bbb-222"]);
 
 		const testDb = openTestDb();
@@ -367,7 +373,7 @@ describe("trackFtsHits", () => {
 		expect(count.cnt).toBe(0);
 	});
 
-	it("bails on empty matchedIds", () => {
+	it("bails on empty matchedIds", async () => {
 		trackFtsHits("session-fts-4", []);
 
 		const testDb = openTestDb();
@@ -406,37 +412,37 @@ describe("trackFtsHits", () => {
 });
 
 describe("parseFeedback", () => {
-	it("returns null for null/undefined input", () => {
+	it("returns null for null/undefined input", async () => {
 		expect(parseFeedback(null)).toBeNull();
 		expect(parseFeedback(undefined)).toBeNull();
 	});
 
-	it("returns null for non-object input", () => {
+	it("returns null for non-object input", async () => {
 		expect(parseFeedback("string")).toBeNull();
 		expect(parseFeedback(42)).toBeNull();
 		expect(parseFeedback(true)).toBeNull();
 		expect(parseFeedback([])).toBeNull();
 	});
 
-	it("returns null for empty object", () => {
+	it("returns null for empty object", async () => {
 		expect(parseFeedback({})).toBeNull();
 	});
 
-	it("returns null when all values are invalid types", () => {
+	it("returns null when all values are invalid types", async () => {
 		expect(parseFeedback({ mem1: "high", mem2: true })).toBeNull();
 	});
 
-	it("parses valid feedback", () => {
+	it("parses valid feedback", async () => {
 		const result = parseFeedback({ mem1: 0.8, mem2: -0.5, mem3: 0 });
 		expect(result).toEqual({ mem1: 0.8, mem2: -0.5, mem3: 0 });
 	});
 
-	it("clamps scores to [-1, 1]", () => {
+	it("clamps scores to [-1, 1]", async () => {
 		const result = parseFeedback({ mem1: 5.0, mem2: -3.0 });
 		expect(result).toEqual({ mem1: 1.0, mem2: -1.0 });
 	});
 
-	it("skips entries with invalid values but keeps valid ones", () => {
+	it("skips entries with invalid values but keeps valid ones", async () => {
 		const result = parseFeedback({
 			good: 0.5,
 			bad_string: "nope",
@@ -448,7 +454,7 @@ describe("parseFeedback", () => {
 		expect(result).toEqual({ good: 0.5, also_good: -0.3 });
 	});
 
-	it("skips empty string keys", () => {
+	it("skips empty string keys", async () => {
 		const result = parseFeedback({ "": 0.5, valid: 0.8 });
 		expect(result).toEqual({ valid: 0.8 });
 	});

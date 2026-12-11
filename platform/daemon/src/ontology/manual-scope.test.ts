@@ -1,10 +1,13 @@
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
+import { migrationAt } from "../../../core/binding/test/migrations/fixture.ts";
+const upgradeDreamingPartitions = migrationAt(179);
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { up as upgradeDreamingPartitions } from "../../../core/src/migrations/179-dreaming-evidence-leases";
+
 import { executeClassification } from "../memory/classifications/owner";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
 import { consolidateOntologyProposals } from "./proposals/consolidation";
 import { extractOntologyProposals } from "./extraction/source-extraction";
 import { applyOntologyProposal, createOntologyProposal } from "./proposals/proposals";
@@ -27,10 +30,10 @@ const readableScope: ReadScope = { ...hiddenScope, compartments: [91] };
 
 describe("manual ontology compartment boundaries", () => {
 	let dir = "";
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "ontology-manual-scope-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		getDbAccessor().withWriteTx((db) => {
 			upgradeDreamingPartitions(db);
 			db.exec(`INSERT INTO compartments (id,key,created_at) VALUES (91,'cls_hr',datetime('now'));

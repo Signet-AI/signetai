@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SignetSourceEntry } from "@signet/core";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { hashNormalizedBody } from "./artifact-body";
 import { upsertMemoryArtifactInTx } from "./memory-lineage";
 import {
@@ -108,7 +109,7 @@ describe("source snapshot import", () => {
 	let prevSignetPath: string | undefined;
 	const agentId = "agent-snapshot-test";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-source-snapshots-"));
 		prevSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
@@ -120,8 +121,8 @@ describe("source snapshot import", () => {
 `,
 		);
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await closeDbAccessor();
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
@@ -241,7 +242,7 @@ describe("upsertMemoryArtifactInTx conflictGuardSourceId", () => {
 	let prevSignetPath: string | undefined;
 	const agentId = "agent-guard-test";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-source-snapshots-guard-"));
 		prevSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
@@ -253,8 +254,8 @@ describe("upsertMemoryArtifactInTx conflictGuardSourceId", () => {
 `,
 		);
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await closeDbAccessor();
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {

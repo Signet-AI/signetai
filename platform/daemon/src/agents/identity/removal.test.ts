@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { purgeFtsAgentPartitionsInTx } from "@signet/core";
 import { mkdirSync, rmSync } from "node:fs";
@@ -19,7 +20,7 @@ beforeAll(async () => {
 	const { Hono } = await import("hono");
 	const db = await import("../../db/owner/accessor");
 	await db.closeDbAccessor();
-	db.initDbAccessor(join(workspace, "memory", "memories.db"));
+	await initTestDbAccessor(join(workspace, "memory", "memories.db"));
 	closeDb = db.closeDbAccessor;
 	write = (fn) => db.runWriteTxAsync(db.getDbAccessor(), fn);
 	const { registerMiscRoutes } = await import("../../http/routes/misc-routes");

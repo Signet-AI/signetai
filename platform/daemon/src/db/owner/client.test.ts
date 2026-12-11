@@ -1,5 +1,5 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { Database } from "bun:sqlite";
+import { migrate, openConnection } from "@signet/core-binding";
 import { afterEach, describe, expect, test, setSystemTime, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
@@ -29,9 +29,10 @@ import {
 import type { DbOwnerRequest } from "./protocol";
 import { getDreamingCapability } from "../../dreaming/operations/capabilities";
 import { shouldRecordDbOwnerCancellation } from "./db-owner-worker";
-import { findSqliteVecExtension, runMigrations, vectorSearchWithMetadata } from "@signet/core";
+import { vectorSearchWithMetadata } from "@signet/core";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { startEmbeddingIndexMigration } from "../../embeddings/index/migration";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./accessor";
+import { closeDbAccessor, getDbAccessor, initDbAccessor, initDbAccessorLite } from "./accessor";
 import { closeDbOwnerDuringShutdown } from "../../runtime/shutdown/shutdown";
 import {
 	closeRegisteredDbOwnerMaintenance,
@@ -47,11 +48,25 @@ import { MigrationControlBoundary, WorkspaceMigrationRetryableError } from "../m
 function makeDb(): { readonly directory: string; readonly path: string } {
 	const directory = mkdtempSync(join(tmpdir(), "signet-db-owner-"));
 	const path = join(directory, "memory.db");
+	migrate(path, { networkFilesystem: false, now: new Date().toISOString() });
 	const db = new Database(path);
-	db.exec("CREATE TABLE memories (id TEXT PRIMARY KEY, content TEXT NOT NULL)");
-	db.prepare("INSERT INTO memories (id, content) VALUES (?, ?)").run("m1", "owner-routed recall");
+	db.prepare("INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')").run(
+		"m1",
+		"owner-routed recall",
+	);
 	db.close(true);
 	return { directory, path };
+}
+
+function makeLegacyVacuumDb(): { readonly directory: string; readonly path: string } {
+	const fixture = makeDb();
+	const db = openConnection(fixture.path, { networkFilesystem: false, now: new Date().toISOString() });
+	try {
+		db.exec("PRAGMA auto_vacuum=NONE; VACUUM");
+	} finally {
+		db.close();
+	}
+	return fixture;
 }
 
 async function makeMigratedDb(): Promise<{ readonly directory: string; readonly path: string }> {
@@ -119,12 +134,21 @@ describe("DB owner client", () => {
 		setup.prepare("INSERT INTO vec_embeddings(id,embedding) VALUES('paused-vector',?)").run(vector);
 		setup.exec("UPDATE vector_shard_repairs SET phase='pending',active_generation=0 WHERE projection='vec_embeddings'");
 		setup.close();
-		initDbAccessor(fixture.path);
-		const accessor = getDbAccessor();
 		const owned = createDbOwnerClient({ dbPath: fixture.path });
+		await owned.initialize(fixture.directory);
+		initDbAccessorLite(
+			fixture.path,
+			"builtin:sqlite-vec",
+			() => owned.health(),
+			() => owned.retireWrites(),
+		);
+		const accessor = getDbAccessor();
 		try {
-			const db = new Database(fixture.path, { readonly: true });
-			db.loadExtension(extension);
+			const db = openConnection(fixture.path, {
+				readonly: true,
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+			});
 			try {
 				const before = db.query("SELECT * FROM embedding_index_state").all();
 				const handle = await startEmbeddingIndexMigration({
@@ -171,12 +195,12 @@ describe("DB owner client", () => {
 	test("routes imported-source attention through the explicit agent and effective source label", async () => {
 		const fixture = await makeMigratedDb();
 		const setup = new Database(fixture.path);
-		upgradeDreamingPartitions(setup);
 		setup.exec(
 			"INSERT INTO agents(id,name,kind,created_at,updated_at) VALUES('attention-agent','Attention agent','legacy','now','now'); INSERT INTO classifications(id,name) VALUES('cls_import_secret','Import secret'); INSERT INTO compartments(id,key) VALUES(17,'cls_import_secret'); INSERT INTO compartment_members(compartment_id,classification_id) VALUES(17,'cls_import_secret'); INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('source','source-note','attention-agent','cls_import_secret'); INSERT INTO session_transcripts(agent_id,session_key,source_id,content,compartment_id,created_at,completed_at) VALUES('attention-agent','imported-session','source-note','Imported evidence',17,'now','now')",
 		);
 		setup.close(true);
 		const owned = createDbOwnerClient({ dbPath: fixture.path });
+		await owned.initialize();
 		try {
 			await owned.ready;
 			const result = await owned.submit(
@@ -253,6 +277,7 @@ describe("DB owner client", () => {
 		const fixture = makeDb();
 		directory = fixture.directory;
 		const owned = createDbOwnerClient({ dbPath: fixture.path });
+		await owned.initialize();
 		client = owned;
 		const query = (sql: string) =>
 			owned.submit<readonly Record<string, unknown>[]>(
@@ -272,7 +297,7 @@ describe("DB owner client", () => {
 		await query("PRAGMA case_sensitive_like = ON");
 		expect(await state()).toEqual(expectedState);
 		expect(await content()).toEqual([{ content: "owner-routed recall", insensitive: 1 }]);
-		await query("CREATE TEMP TABLE residue (value TEXT)");
+		await expect(query("CREATE TEMP TABLE residue (value TEXT)")).rejects.toThrow(/readonly/);
 		expect(await state()).toEqual(expectedState);
 		expect(await query("SELECT name FROM sqlite_temp_master WHERE name='residue'")).toEqual([]);
 		await query("ATTACH DATABASE ':memory:' AS residue");
@@ -316,6 +341,7 @@ describe("DB owner client", () => {
 		);
 		db.close();
 		client = createDbOwnerClient({ dbPath: database.path, workerRole: "recall" });
+		await client.initialize();
 		const result = await client.submit<{
 			readonly ok: boolean;
 			readonly items: readonly { readonly sourceRef: string }[];
@@ -343,8 +369,8 @@ describe("DB owner client", () => {
 			"INSERT INTO memories(id,content,memory_kind,agent_id,created_at,updated_at) VALUES('read-evidence','read lane evidence','episodic','default',datetime('now'),datetime('now'))",
 		);
 		client = createDbOwnerClient({ dbPath: database.path });
-		await client.start();
-		db.exec("BEGIN IMMEDIATE");
+		await client.initialize(database.directory);
+		db.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 		let ticks = 0;
 		const timer = setInterval(() => ticks++, 5);
 		try {
@@ -372,7 +398,6 @@ describe("DB owner client", () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
 		const db = new Database(database.path);
-		upgradeDreamingPartitions(db);
 		db.exec(
 			"INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status) VALUES('prepare-pass','default','default','incremental-content','running')",
 		);
@@ -381,6 +406,7 @@ describe("DB owner client", () => {
 		);
 		db.close();
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const owner = client;
 		const input = {
 			agentId: "default",
@@ -438,7 +464,6 @@ describe("DB owner client", () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
 		const db = new Database(database.path);
-		upgradeDreamingPartitions(db);
 		db.exec(
 			"INSERT INTO dreaming_passes(id,agent_id,scope_key,mode,status) VALUES('capability-pass','default','default','incremental-hygiene','running')",
 		);
@@ -446,9 +471,15 @@ describe("DB owner client", () => {
 			"INSERT INTO memories(id,content,memory_kind,agent_id,created_at,updated_at) VALUES('capability-evidence','capability evidence','episodic','default',datetime('now'),datetime('now'))",
 		);
 		db.close();
-		initDbAccessor(database.path);
 		client = createDbOwnerClient({ dbPath: database.path });
 		const owner = client;
+		await owner.initialize(database.directory);
+		initDbAccessorLite(
+			database.path,
+			"builtin:sqlite-vec",
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
 		const jobs: Array<{ readonly kind: string; readonly lane: string }> = [];
 		registerDbOwnerMaintenance(
 			createDbOwnerMaintenance({
@@ -549,7 +580,6 @@ describe("DB owner client", () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
 		const db = new Database(database.path);
-		upgradeDreamingPartitions(db);
 		db.exec("INSERT INTO classifications(id,name) VALUES('secret-read','Secret')");
 		db.exec("INSERT INTO compartments(id,key) VALUES(92,'secret-read')");
 		db.exec("INSERT INTO compartment_members(compartment_id,classification_id) VALUES(92,'secret-read')");
@@ -567,6 +597,7 @@ describe("DB owner client", () => {
 		);
 		db.close();
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const read = { operation: "dreaming.scope-limit-proof", lane: "read", deadlineMs: 10_000 } as const;
 		expect(
 			await client.submit(
@@ -633,9 +664,7 @@ describe("DB owner client", () => {
 		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-classified-head-"));
 		mkdirSync(join(directory, "data"));
 		const path = join(directory, "data", "signet.db");
-		const db = new Database(path);
-		runMigrations(db);
-		upgradeDreamingPartitions(db);
+		const db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
 		db.exec("INSERT OR IGNORE INTO agents(id,name) VALUES('ant','Ant')");
 		db.exec("INSERT INTO classifications(id,name) VALUES('private','Private')");
 		db.exec("INSERT INTO compartments(id,key) VALUES(9,'private')");
@@ -645,6 +674,7 @@ describe("DB owner client", () => {
 		);
 		db.close();
 		client = createDbOwnerClient({ dbPath: path });
+		await client.initialize();
 		const metadata = {
 			operation: "classified-head-fixture",
 			lane: "write",
@@ -701,7 +731,7 @@ describe("DB owner client", () => {
 
 	test("closes the owner during maintenance drain without waiting for the job deadline", async () => {
 		if (process.platform === "win32") return;
-		const database = makeDb();
+		const database = makeLegacyVacuumDb();
 		directory = database.directory;
 		const activeFile = join(database.directory, "vacuum-active");
 		const previousPause = process.env.SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS;
@@ -718,6 +748,7 @@ describe("DB owner client", () => {
 				else process.env.SIGNET_TEST_DB_OWNER_VACUUM_ACTIVE_FILE = previousActiveFile;
 			};
 			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
 			const ownerClient = client;
 			await ownerClient.start();
 			const ownerPid = ownerClient.health().pid;
@@ -749,6 +780,7 @@ describe("DB owner client", () => {
 			}
 
 			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
 			await client.start();
 			const integrity = await client.submit<readonly { readonly integrity_check: string }[]>(
 				{ kind: "query", statement: { sql: "PRAGMA integrity_check", result: "all" } },
@@ -768,24 +800,27 @@ describe("DB owner client", () => {
 	test("classified vectors stop reporting pending backfill once every row has its shard vector", async () => {
 		const database = makeDb();
 		directory = database.directory;
-		const fixture = new Database(database.path);
+		const fixture = openConnection(database.path, { networkFilesystem: false, now: new Date().toISOString() });
 		fixture.exec(
-			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB, compartment_id INTEGER); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY); CREATE TABLE vec_embeddings__c1 (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_quarantine (rowid TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, reason TEXT, quarantinedAt TEXT)",
+			"DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding float[2] distance_metric=cosine); CREATE VIRTUAL TABLE vec_embeddings__c1 USING vec0(id TEXT PRIMARY KEY, embedding float[2] distance_metric=cosine); CREATE TABLE vec_embeddings_quarantine (rowid TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, reason TEXT, quarantinedAt TEXT); INSERT INTO classifications(id,name) VALUES('cls_vector_scope','Vector scope'); INSERT INTO compartments(id,key) VALUES(1,'cls_vector_scope'); INSERT INTO compartment_members(compartment_id,classification_id) VALUES(1,'cls_vector_scope'); UPDATE memories SET compartment_id=1 WHERE id='m1'",
 		);
 		const vector = Buffer.from(new Float32Array([1, 2]).buffer);
 		fixture
-			.prepare("INSERT INTO embeddings (id, dimensions, vector, compartment_id) VALUES ('labeled', 2, ?, 1)")
+			.prepare(
+				"INSERT INTO embeddings (id, dimensions, vector, compartment_id, content_hash, source_type, source_id, created_at, chunk_text) VALUES ('labeled', 2, ?, 1, 'labeled-hash', 'memory', 'm1', '2020', '')",
+			)
 			.run(vector);
 		fixture.prepare("INSERT INTO vec_embeddings__c1 (id, embedding) VALUES ('labeled', ?)").run(vector);
 		fixture.close(true);
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		expect(await ownerHasPendingVecBackfill(client, 2)).toBe(false);
 		await client.submit(
 			{
 				kind: "query",
 				statement: {
-					sql: "INSERT INTO embeddings (id, dimensions, vector, compartment_id) VALUES ('unprojected', 2, x'0000803f00000040', 1)",
+					sql: "INSERT INTO embeddings (id, dimensions, vector, compartment_id, content_hash, source_type, source_id, created_at, chunk_text) VALUES ('unprojected', 2, x'0000803f00000040', 1, 'unprojected-hash', 'memory', 'm1', '2020', '')",
 					result: "run",
 				},
 			},
@@ -823,12 +858,14 @@ describe("DB owner client", () => {
 	test("keeps owner IPC clean while running vector backfill slices", async () => {
 		const database = makeDb();
 		directory = database.directory;
-		const fixture = new Database(database.path);
+		const fixture = openConnection(database.path, { networkFilesystem: false, now: new Date().toISOString() });
 		fixture.exec(
-			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY); CREATE TRIGGER vec_embeddings_rowids_after_insert AFTER INSERT ON vec_embeddings BEGIN INSERT OR REPLACE INTO vec_embeddings_rowids (id) VALUES (NEW.id); END",
+			"DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding float[2] distance_metric=cosine)",
 		);
 		const vector = Buffer.from(new Float32Array([1, 2]).buffer);
-		const insert = fixture.prepare("INSERT INTO embeddings (id, dimensions, vector) VALUES (?, 2, ?)");
+		const insert = fixture.prepare(
+			"INSERT INTO embeddings (id, dimensions, vector, content_hash, source_type, source_id, created_at, chunk_text) VALUES (?, 2, ?, hex(randomblob(16)), 'memory', 'm1', '2020', '')",
+		);
 		fixture.exec("BEGIN");
 		for (let index = 0; index < 1_201; index += 1) {
 			insert.run(`embedding-${String(index).padStart(4, "0")}`, index === 600 ? Buffer.from([1]) : vector);
@@ -837,6 +874,7 @@ describe("DB owner client", () => {
 		fixture.close(true);
 
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const maintenanceBefore = client.health();
 		if (maintenanceBefore === undefined || maintenanceBefore.pid === null) {
@@ -882,6 +920,7 @@ describe("DB owner client", () => {
 		process.env.SIGNET_VEC_PATH = extensionOverride;
 		try {
 			client = createDbOwnerClient({ dbPath: database.path, workerPath: join(import.meta.dir, "db-owner-worker.ts") });
+			await client.initialize();
 			await client.start();
 			expect(
 				await client.submit<readonly { readonly value: number }[]>(
@@ -912,6 +951,7 @@ describe("DB owner client", () => {
 			await waitFor(() => existsSync(startupStarted));
 			expect(await start).toBeUndefined();
 			writeFileSync(startupRelease, "release\n");
+			await client.initialize();
 			expect(
 				await client.submit<readonly { readonly value: number }[]>(
 					{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
@@ -927,40 +967,45 @@ describe("DB owner client", () => {
 		}
 	});
 
-	test("B5 late completion rule does not time out a write-lane read-only job", async () => {
-		const database = makeDb();
-		directory = database.directory;
-		client = createDbOwnerClient({ dbPath: database.path });
-		await client.start();
-		await client.submit(
-			{ kind: "query", statement: { sql: "SELECT 1 AS warm", result: "get" } },
-			{ operation: "test.write-lane.warm", lane: "write", deadlineMs: 5000 },
-		).result;
+	test.skipIf(process.env.SIGNET_CORE_ASAN === "1")(
+		"B5 late completion rule does not time out a write-lane read-only job",
+		async () => {
+			const database = makeDb();
+			directory = database.directory;
+			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
+			await client.start();
+			await client.submit(
+				{ kind: "query", statement: { sql: "SELECT 1 AS warm", result: "get" } },
+				{ operation: "test.write-lane.warm", lane: "write", deadlineMs: 5000 },
+			).result;
 
-		const original = setTimeout;
-		const delayed = spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
-			original(callback, ms && ms > 0 && ms <= 80 ? 1500 : ms, ...args),
-		);
-		try {
-			const job = client.submit<{ n: number }>(
-				{
-					kind: "query",
-					statement: {
-						sql: "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<2000000) SELECT MAX(x) AS n FROM n",
-						result: "get",
-					},
-				},
-				{ operation: "test.write-lane.deadline", lane: "write", deadlineMs: 80 },
+			const original = setTimeout;
+			const delayed = spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
+				original(callback, ms && ms > 0 && ms <= 80 ? 1500 : ms, ...args),
 			);
-			expect(await job.result).toEqual({ n: 2000000 });
-		} finally {
-			delayed.mockRestore();
-		}
-	});
+			try {
+				const job = client.submit<{ n: number }>(
+					{
+						kind: "query",
+						statement: {
+							sql: "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<2000000) SELECT MAX(x) AS n FROM n",
+							result: "get",
+						},
+					},
+					{ operation: "test.write-lane.deadline", lane: "write", deadlineMs: 80 },
+				);
+				expect(await job.result).toEqual({ n: 2000000 });
+			} finally {
+				delayed.mockRestore();
+			}
+		},
+	);
 	test("A15 read results delivered past their deadline reject even when the timer has not run", async () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const handle = client.submit(
 			{ kind: "query", statement: { sql: "SELECT content FROM memories WHERE id='m1'", result: "get" } },
@@ -978,6 +1023,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: database.path, owner: client }));
 		const owner = await getDbOwner();
 		await owner.start();
@@ -1005,6 +1051,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const before = client.health();
 		const payload = `${"Σ".repeat(40 * 1024 * 1024)}😀tail`;
@@ -1023,6 +1070,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const payload = "x".repeat(160 * 1024 * 1024);
 		let worst = 0;
@@ -1225,7 +1273,7 @@ describe("DB owner client", () => {
 				}
 			}
 		})();
-		const submit = (id: string, params: readonly string[]) => {
+		const submit = (id: string, params: readonly string[], initialization = false) => {
 			const now = Date.now();
 			owner.stdin.write(
 				`${JSON.stringify({
@@ -1233,16 +1281,18 @@ describe("DB owner client", () => {
 					job: {
 						id,
 						operation: "oversized-frame",
-						lane: "read",
-						workloadClass: "foreground",
+						lane: initialization ? "maintenance" : "read",
+						workloadClass: initialization ? "maintenance" : "foreground",
 						enqueuedAt: now,
 						deadlineAt: now + 10_000,
 						estimatedWorkUnits: 1,
 						cancellation: "pending",
-						request: {
-							kind: "query",
-							statement: { sql: "SELECT length(?) AS bytes", params, result: "get" },
-						},
+						request: initialization
+							? { kind: "initialize", agentsDir: database.directory }
+							: {
+									kind: "query",
+									statement: { sql: "SELECT length(?) AS bytes", params, result: "get" },
+								},
 					},
 				})}\n`,
 			);
@@ -1254,6 +1304,8 @@ describe("DB owner client", () => {
 		};
 		try {
 			await waitFor(() => events.some((event) => event.type === "ready"), 30_000);
+			submit("initialize", [], true);
+			expect(await resultFor("initialize")).toMatchObject({ outcome: "completed" });
 			submit("oversized", ["x".repeat(65 * 1024 * 1024)]);
 			expect(await resultFor("oversized")).toMatchObject({
 				outcome: "failed",
@@ -1443,6 +1495,7 @@ describe("DB owner client", () => {
 			.run("owner-dreaming-source", "owner-routed episodic evidence", "default", timestamp, timestamp, timestamp);
 		fixture.close(true);
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 
 		const exists = await client.submit<boolean>(
@@ -1495,6 +1548,7 @@ describe("DB owner client", () => {
 		const database = await makeMigratedDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const vectorValues = new Float32Array(768);
 		vectorValues[0] = 1;
 		const vector = Buffer.from(vectorValues.buffer);
@@ -1570,6 +1624,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const rows = await recallThroughDbOwner<{ id: string; content: string }>(
 			client,
 			"SELECT id, content FROM memories WHERE content = ?",
@@ -1585,6 +1640,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const pid = client.health().pid;
 		for (let i = 0; i < 5; i++) {
@@ -1606,6 +1662,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const owner = client;
 		await owner.start();
 		const blocker = owner.submit(
@@ -1645,6 +1702,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const owner = client;
 		await owner.start();
 		const blocker = owner.submit(
@@ -1683,6 +1741,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path, workerRole: "recall" });
+		await client.initialize();
 		const slow = client.submit(
 			{ kind: "sleep", durationMs: 250 },
 			{ operation: "recall.slow-read-deadline", lane: "read", deadlineMs: 40 },
@@ -1699,11 +1758,12 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const write = client.submit<{ readonly changes: number }>(
 			{
 				kind: "query",
 				statement: {
-					sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+					sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 					params: ["m2", "written by owner"],
 					result: "run",
 				},
@@ -1719,6 +1779,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const update = client.submit<{ readonly id: string; readonly content: string }>(
 			{
 				kind: "query",
@@ -1743,13 +1804,14 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		const blocker = new Database(database.path);
-		blocker.exec("BEGIN IMMEDIATE");
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
+		blocker.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 		const write = client.submit<{ readonly changes: number }>(
 			{
 				kind: "query",
 				statement: {
-					sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+					sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 					params: ["busy-writer", "waited for the writer"],
 					result: "run",
 				},
@@ -1766,12 +1828,13 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const batch = client.submit(
 			{
 				kind: "batch",
 				statements: [
 					{
-						sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+						sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 						params: ["m2", "rolled back"],
 						result: "run",
 					},
@@ -1794,13 +1857,14 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const transaction = client.submit(
 			{
 				kind: "transaction",
 				transaction: {
 					statements: [
 						{
-							sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+							sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 							params: ["m2", "rolled back"],
 							result: "run",
 						},
@@ -1824,6 +1888,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const active = client.submit(
 			{
@@ -1844,7 +1909,10 @@ describe("DB owner client", () => {
 					const handle = owned.submit(
 						{
 							kind: "query",
-							statement: { sql: "INSERT INTO memories(id,content) VALUES('undispatched','once')", result: "run" },
+							statement: {
+								sql: "INSERT INTO memories(id,content,created_at,updated_at) VALUES('undispatched','once','2020','2020')",
+								result: "run",
+							},
 						},
 						{ operation: "test.never-dispatched-write", lane: "write", deadlineMs: 3000 },
 					);
@@ -1946,6 +2014,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const pid = client.health().pid;
 		if (pid === null) throw new Error("owner did not publish a pid");
@@ -1963,6 +2032,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const slow = client.submit(
 			{ kind: "sleep", durationMs: 250 },
@@ -1983,6 +2053,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const slow = client.submit(
 			{ kind: "sleep", durationMs: 250 },
@@ -2004,6 +2075,7 @@ describe("DB owner client", () => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const slow = client.submit(
 			{ kind: "sleep", durationMs: 250 },
 			{ operation: "maintenance.immediate-deadline-test", lane: "maintenance", deadlineMs: 40 },
@@ -2017,27 +2089,32 @@ describe("DB owner client", () => {
 		expect(client.health().generation).toBe(1);
 	});
 
-	test("recovers on the immediate submission after an external SIGABRT", async () => {
-		const database = makeDb();
-		directory = database.directory;
-		client = createDbOwnerClient({ dbPath: database.path });
-		await client.start();
-		const pid = client.health().pid;
-		if (pid === null) throw new Error("owner did not publish a pid");
-		process.kill(pid, process.platform === "win32" ? "SIGKILL" : "SIGABRT");
-		const fast = client.submit<unknown[]>(
-			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
-			{ operation: "recall.immediate-sigabrt-recovery", lane: "read", deadlineMs: 1_000 },
-		);
-		expect(await fast.result).toEqual([{ value: 1 }]);
-		expect(client.health().generation).toBe(2);
-	});
+	test.skipIf(process.env.SIGNET_CORE_ASAN === "1")(
+		"recovers on the immediate submission after an external SIGABRT",
+		async () => {
+			const database = makeDb();
+			directory = database.directory;
+			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
+			await client.start();
+			const pid = client.health().pid;
+			if (pid === null) throw new Error("owner did not publish a pid");
+			process.kill(pid, process.platform === "win32" ? "SIGKILL" : "SIGABRT");
+			const fast = client.submit<unknown[]>(
+				{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
+				{ operation: "recall.immediate-sigabrt-recovery", lane: "read", deadlineMs: 1_000 },
+			);
+			expect(await fast.result).toEqual([{ value: 1 }]);
+			expect(client.health().generation).toBe(2);
+		},
+	);
 
 	test("keeps serving through a process-group SIGTERM until its client closes it", async () => {
 		if (process.platform === "win32") return;
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const pid = client.health().pid;
 		if (pid === null) throw new Error("owner did not publish a pid");
@@ -2159,6 +2236,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const first = client.submit(
 			{ kind: "sleep", durationMs: 100 },
 			{ operation: "maintenance.sleep", lane: "maintenance", deadlineMs: 1_000 },
@@ -2181,6 +2259,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		const active = client.submit(
 			{ kind: "sleep", durationMs: 250 },
@@ -2225,6 +2304,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		await client.submit<readonly { readonly value: number }[]>(
 			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
@@ -2232,13 +2312,13 @@ process.stdin.on("data", (chunk) => {
 		).result;
 		const blocker = new Database(database.path);
 		let blockerReleased = false;
-		blocker.exec("BEGIN IMMEDIATE");
+		blocker.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 		try {
 			const write = client.submit<{ readonly changes: number }>(
 				{
 					kind: "query",
 					statement: {
-						sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+						sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 						params: ["stale-after-deadline", "must not commit"],
 						result: "run",
 					},
@@ -2269,6 +2349,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		await client.submit<readonly { readonly value: number }[]>(
 			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
@@ -2315,8 +2396,9 @@ process.stdin.on("data", (chunk) => {
 		directory = database.directory;
 		const blocker = new Database(database.path);
 		let blockerReleased = false;
-		blocker.exec("BEGIN IMMEDIATE");
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
+		blocker.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 		try {
 			const owner = client;
 			if (owner === null) throw new Error("owner client not created");
@@ -2327,7 +2409,7 @@ process.stdin.on("data", (chunk) => {
 				{
 					kind: "query",
 					statement: {
-						sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+						sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 						params: ["saturated-0", "must not commit"],
 						result: "run",
 					},
@@ -2347,7 +2429,7 @@ process.stdin.on("data", (chunk) => {
 					{
 						kind: "query",
 						statement: {
-							sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+							sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 							params: [`saturated-${index}`, "must not commit"],
 							result: "run",
 						},
@@ -2404,14 +2486,15 @@ process.stdin.on("data", (chunk) => {
 		directory = database.directory;
 		const blocker = new Database(database.path);
 		let blockerReleased = false;
-		blocker.exec("BEGIN IMMEDIATE");
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
+		blocker.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 		try {
 			const write = client.submit<{ readonly changes: number }>(
 				{
 					kind: "query",
 					statement: {
-						sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+						sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 						params: ["stale-after-abort", "must not commit"],
 						result: "run",
 					},
@@ -2437,21 +2520,28 @@ process.stdin.on("data", (chunk) => {
 	test("reports the durable result when cancellation lands inside SQLite COMMIT", async () => {
 		const database = makeDb();
 		directory = database.directory;
-		const blocker = new Database(database.path);
-		blocker.exec("BEGIN");
-		blocker.prepare("SELECT id FROM memories").all();
+		let blocker: Database | undefined;
 		const commitStarted = join(database.directory, "commit-started");
 		const previousCommitMarker = process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED;
 		process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = commitStarted;
 		let blockerReleased = false;
 		try {
 			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
 			await client.start();
+			const journal = await client.submit<{ readonly journal_mode: string }>(
+				{ kind: "query", statement: { sql: "PRAGMA journal_mode=DELETE", result: "get" } },
+				{ operation: "test.commit-window-journal", lane: "maintenance", deadlineMs: 1000 },
+			).result;
+			expect(journal).toEqual({ journal_mode: "delete" });
+			blocker = new Database(database.path);
+			blocker.exec("BEGIN");
+			blocker.prepare("SELECT id FROM memories").all();
 			const write = client.submit<{ readonly changes: number }>(
 				{
 					kind: "query",
 					statement: {
-						sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+						sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 						params: ["commit-window-write", "must commit exactly once"],
 						result: "run",
 					},
@@ -2470,8 +2560,8 @@ process.stdin.on("data", (chunk) => {
 			).result;
 			expect(rows).toContainEqual({ id: "commit-window-write" });
 		} finally {
-			if (!blockerReleased) blocker.exec("ROLLBACK");
-			blocker.close(true);
+			if (blocker !== undefined && !blockerReleased) blocker.exec("ROLLBACK");
+			blocker?.close(true);
 			if (previousCommitMarker === undefined)
 				Reflect.deleteProperty(process.env, "SIGNET_DB_OWNER_TEST_COMMIT_STARTED");
 			else process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = previousCommitMarker;
@@ -2486,16 +2576,19 @@ process.stdin.on("data", (chunk) => {
 		blocker.prepare("SELECT id FROM memories").all();
 		const commitStarted = join(database.directory, "await-commit-started");
 		const previousCommitMarker = process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED;
+		const previousCommitPause = process.env.SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS;
+		process.env.SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS = "200";
 		process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = commitStarted;
 		let blockerReleased = false;
 		try {
 			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
 			await client.start();
 			const write = client.submit<{ readonly changes: number }>(
 				{
 					kind: "query",
 					statement: {
-						sql: "INSERT INTO memories (id, content) VALUES (?, ?)",
+						sql: "INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, '2020', '2020')",
 						params: ["await-deadline-commit", "must commit exactly once"],
 						result: "run",
 					},
@@ -2526,6 +2619,9 @@ process.stdin.on("data", (chunk) => {
 			if (previousCommitMarker === undefined)
 				Reflect.deleteProperty(process.env, "SIGNET_DB_OWNER_TEST_COMMIT_STARTED");
 			else process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = previousCommitMarker;
+			if (previousCommitPause === undefined)
+				Reflect.deleteProperty(process.env, "SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS");
+			else process.env.SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS = previousCommitPause;
 		}
 	});
 
@@ -2538,10 +2634,13 @@ process.stdin.on("data", (chunk) => {
 		blocker.prepare("SELECT id FROM memories").all();
 		const commitStarted = join(database.directory, "retry-commit-started");
 		const previousCommitMarker = process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED;
+		const previousCommitPause = process.env.SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS;
+		process.env.SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS = "1500";
 		process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = commitStarted;
 		let blockerReleased = false;
 		try {
 			client = createDbOwnerClient({ dbPath: database.path });
+			await client.initialize();
 			const owner = client;
 			if (owner === null) throw new Error("owner client not created");
 			await owner.start();
@@ -2593,6 +2692,9 @@ process.stdin.on("data", (chunk) => {
 			if (previousCommitMarker === undefined)
 				Reflect.deleteProperty(process.env, "SIGNET_DB_OWNER_TEST_COMMIT_STARTED");
 			else process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = previousCommitMarker;
+			if (previousCommitPause === undefined)
+				Reflect.deleteProperty(process.env, "SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS");
+			else process.env.SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS = previousCommitPause;
 		}
 	});
 
@@ -2613,6 +2715,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const originalClient = client;
 		await client.start();
 		const first = client.submit(
@@ -2636,6 +2739,7 @@ process.stdin.on("data", (chunk) => {
 		await waitFor(() => client?.health().state === "dead");
 		await firstResult;
 		const nextClient = createDbOwnerClient({ dbPath: database.path });
+		await nextClient.initialize();
 		client = nextClient;
 		try {
 			await nextClient.start();
@@ -2646,7 +2750,7 @@ process.stdin.on("data", (chunk) => {
 	});
 
 	test("reports completion when cancellation lands during vacuum conversion", async () => {
-		const database = makeDb();
+		const database = makeLegacyVacuumDb();
 		directory = database.directory;
 		const activeFile = join(database.directory, "vacuum-conversion-active");
 		const previousPause = process.env.SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS;
@@ -2654,6 +2758,7 @@ process.stdin.on("data", (chunk) => {
 		process.env.SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS = "250";
 		process.env.SIGNET_TEST_DB_OWNER_VACUUM_ACTIVE_FILE = activeFile;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		try {
 			await client.start();
 			const conversion = client.submit<{ readonly converted: boolean }>(
@@ -2697,6 +2802,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: database.path, owner: client }));
 		const slow = client.submit(
 			{ kind: "sleep", durationMs: 250 },
@@ -2783,6 +2889,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		await client.start();
 		client.setWriteBlocked(true);
 
@@ -2809,7 +2916,7 @@ process.stdin.on("data", (chunk) => {
 		expect(await client.initialize(database.directory)).toEqual({
 			initialized: true,
 			pendingVecBackfill: false,
-			extensionPath: findSqliteVecExtension(),
+			extensionPath: "builtin:sqlite-vec",
 		});
 	});
 
@@ -2839,7 +2946,7 @@ process.stdin.on("data", (chunk) => {
 		expect(await client.initialize(database.directory)).toEqual({
 			initialized: true,
 			pendingVecBackfill: true,
-			extensionPath: findSqliteVecExtension(),
+			extensionPath: "builtin:sqlite-vec",
 		});
 	});
 
@@ -2847,6 +2954,7 @@ process.stdin.on("data", (chunk) => {
 		const database = makeDb();
 		directory = database.directory;
 		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
 		const handle = client.submit(
 			{
 				kind: "query",
@@ -2883,6 +2991,7 @@ test("readonly single-row owner queries finalize before closing their connection
 	db.exec("CREATE TABLE items (value TEXT); INSERT INTO items VALUES ('first'), ('second')");
 	db.close(true);
 	const owner = createDbOwnerClient({ dbPath: path });
+	await owner.initialize();
 	try {
 		await owner.start();
 		for (let index = 0; index < 3; index++) {

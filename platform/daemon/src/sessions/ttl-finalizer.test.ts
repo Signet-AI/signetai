@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clearContinuity, getState, initContinuity, recordPrompt } from "./continuity-state";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { upsertSessionTranscript } from "../transcripts/store/session-transcripts";
 import { createTtlEvictionHandler } from "./ttl-finalizer";
 
@@ -15,14 +16,14 @@ describe("TTL eviction finalizer (#902)", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	function setup(): void {
+	async function setup(): Promise<void> {
 		dir = mkdtempSync(join(tmpdir(), "signet-ttl-finalizer-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	}
 
 	it("writes a ttl_expired checkpoint from residual continuity state", async () => {
-		setup();
+		await setup();
 		const sessionKey = "ttl-checkpoint-sess";
 		initContinuity(sessionKey, "hermes", "test-project");
 		recordPrompt(sessionKey, "query-a", "prompt-a");
@@ -54,7 +55,7 @@ describe("TTL eviction finalizer (#902)", () => {
 	});
 
 	it("preserves the bound speaker on TTL checkpoints", async () => {
-		setup();
+		await setup();
 		const sessionKey = "ttl-bound-speaker";
 		upsertSessionTranscript(sessionKey, `User: ${"x".repeat(600)}`, "plugin", null, "default");
 		await getDbAccessor().withWriteTxAsync((db) => {
@@ -86,7 +87,7 @@ describe("TTL eviction finalizer (#902)", () => {
 	});
 
 	it("marks a retained transcript complete and deduplicates repeated TTL finalization", async () => {
-		setup();
+		await setup();
 		const transcript = `User: ${"x".repeat(600)}`;
 		upsertSessionTranscript("ttl-transcript", transcript, "plugin", null, "agent-a");
 		const handler = createTtlEvictionHandler({
@@ -113,7 +114,7 @@ describe("TTL eviction finalizer (#902)", () => {
 	});
 
 	it("skips when there is no retained transcript", async () => {
-		setup();
+		await setup();
 		const handler = createTtlEvictionHandler({
 			accessor: getDbAccessor(),
 			maxCheckpointsPerSession: 50,

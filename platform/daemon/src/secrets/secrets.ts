@@ -35,9 +35,8 @@ import {
 	type SecretProviderHealthV1,
 	type SecretProviderV1,
 	type ResolvedSecretV1,
-	type SecretKeyringAdapter,
-	type SecretKeyringAccessOptions,
-} from "@signet/core";
+} from "@signet/core/secrets";
+import { type SecretKeyringAdapter, type SecretKeyringAccessOptions } from "@signet/core/secrets-keyring";
 import { ONEPASSWORD_SERVICE_ACCOUNT_SECRET, isOnePasswordReference, readOnePasswordReference } from "./onepassword.js";
 import { recordPluginAuditEvent } from "../plugins/audit.js";
 import { SIGNET_SECRETS_PLUGIN_ID } from "../plugins/bundled/secrets.js";

@@ -1,13 +1,14 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { compartmentForWrite } from "../../../../core/src/compartment-shards";
-import { Database } from "bun:sqlite";
+import { openConnection } from "@signet/core-binding";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compartmentFor, findSqliteVecExtension, repairVectorAdmissionStepInTx } from "@signet/core";
+import { compartmentFor, repairVectorAdmissionStepInTx } from "@signet/core";
 import { executeClassification } from "../../memory/classifications/owner";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import type { RecallResponse } from "../../recall/search/memory-search";
 import { listMemorySearchTelemetry, recordMemorySearchTelemetry } from "./memory-search";
 import { resolveMemorySearchTelemetryProject } from "./memory-search-project";
@@ -31,7 +32,7 @@ describe("memory search telemetry", () => {
 		);
 		prevSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		await getDbAccessor().withWriteTxAsync((db) =>
 			db.exec(
 				"INSERT INTO agents(id,name,created_at,updated_at) VALUES('ant','Ant','now','now'); INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('mem-1','Recall QA should preserve enough context for manual review.','ant','now','now'); INSERT INTO compartments(id,key) VALUES(1,'telemetry-fixture')",
@@ -202,7 +203,7 @@ describe("memory search telemetry", () => {
 		const scope = { reach: { kind: "all" as const }, compartments: [] as number[], projects: null };
 		function seed(): { readonly hr: number; readonly legal: number; readonly both: number } {
 			return getDbAccessor().withWriteTx((db) => {
-				db.exec(`INSERT INTO agents(id, name, created_at, updated_at) VALUES ('ant', 'Ant', 'now', 'now'), ('peer', 'Peer', 'now', 'now');
+				db.exec(`INSERT INTO agents(id, name, created_at, updated_at) VALUES ('peer', 'Peer', 'now', 'now');
 					INSERT INTO classifications(id, name) VALUES ('cls_hr', 'HR'), ('cls_legal', 'Legal');`);
 				const hr = compartmentFor(db, ["cls_hr"]);
 				const legal = compartmentFor(db, ["cls_legal"]);
@@ -350,11 +351,9 @@ describe("memory search telemetry", () => {
 			expect(stored().compartment).toBeNull();
 			const path = join(dir, "memory", "memories.db");
 			await closeDbAccessor();
-			const db = new Database(path);
+			const db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
 			try {
-				const extension = findSqliteVecExtension();
-				if (!extension) throw new Error("sqlite-vec required for classification fixture");
-				db.loadExtension(extension);
+				db.prepare("SELECT vec_version()").get();
 				for (const [projection, store] of [
 					["vec_embeddings", "embeddings"],
 					["vec_embeddings_staging", "embeddings_staging"],
@@ -388,7 +387,7 @@ describe("memory search telemetry", () => {
 				expect(db.prepare("SELECT compartment_id FROM memory_search_telemetry").get()).toEqual(memory);
 			} finally {
 				db.close();
-				initDbAccessor(path);
+				await initTestDbAccessor(path);
 			}
 		});
 

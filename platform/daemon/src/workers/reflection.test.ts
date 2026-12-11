@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compartmentForWrite } from "../../../core/src/compartment-shards";
 import type { LlmProvider, PipelineReflectionsConfig } from "@signet/core";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
 import { logger } from "../runtime/logging/logger";
 import { txIngestEnvelope } from "../memory/transactions";
 import {
@@ -101,7 +102,7 @@ beforeEach(async () => {
 	dir = join(tmpdir(), `signet-reflection-worker-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 	mkdirSync(join(dir, "memory"), { recursive: true });
 	process.env.SIGNET_PATH = dir;
-	initDbAccessor(join(dir, "memory", "memories.db"));
+	await initTestDbAccessor(join(dir, "memory", "memories.db"));
 });
 
 afterEach(async () => {

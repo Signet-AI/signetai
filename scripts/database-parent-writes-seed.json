@@ -1,0 +1,267 @@
+[
+	{
+		"path": "platform/daemon/src/agents/cross-agent/messages.ts",
+		"call": "getDbAccessor().withWriteTx",
+		"count": 5
+	},
+	{
+		"path": "platform/daemon/src/auth/api-keys.ts",
+		"call": "accessor.withWriteTx",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/db/integrity/integrity.ts",
+		"call": "accessor.withWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/db/integrity/startup-recovery.ts",
+		"call": "accessor.withWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/db/maintenance/repair-actions.ts",
+		"call": "accessor.withWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/db/maintenance/vacuum.ts",
+		"call": "accessor.withWriteTxAsync",
+		"count": 3
+	},
+	{
+		"path": "platform/daemon/src/db/maintenance/yielding-writes.ts",
+		"call": "accessor.withWriteTx",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/db/maintenance/yielding-writes.ts",
+		"call": "accessor.withWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/dreaming/evidence/reviews.ts",
+		"call": "runWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/dreaming/operations/operations.ts",
+		"call": "runWriteTxAsync",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/dreaming/passes/runbook.ts",
+		"call": "accessor.withWriteTx",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/embeddings/index/repair-state.ts",
+		"call": "accessor.withWriteTxAsync",
+		"count": 5
+	},
+	{
+		"path": "platform/daemon/src/embeddings/index/tracker.ts",
+		"call": "accessor.withWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/embeddings/usage/usage.ts",
+		"call": "getDbAccessor().withWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/http/routes/connectors-routes.ts",
+		"call": "accessor.withWriteTx",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/http/routes/memory-routes.ts",
+		"call": "runWriteTxAsync",
+		"count": 19
+	},
+	{
+		"path": "platform/daemon/src/http/routes/repair-routes.ts",
+		"call": "accessor.withWriteTx",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/http/routes/repair-routes.ts",
+		"call": "getDbAccessor().withWriteTx",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/ontology/claims/assertions.ts",
+		"call": "accessor.withWriteTx",
+		"count": 4
+	},
+	{
+		"path": "platform/daemon/src/ontology/extraction/source-extraction.ts",
+		"call": "accessor.withWriteTx",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/ontology/graph/knowledge-graph.ts",
+		"call": "runWriteTxAsync",
+		"count": 3
+	},
+	{
+		"path": "platform/daemon/src/ontology/proposals/aspect-feedback.ts",
+		"call": "accessor.withWriteTx",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/ontology/proposals/proposals.ts",
+		"call": "runWriteTxAsync",
+		"count": 9
+	},
+	{
+		"path": "platform/daemon/src/recall/context/session-recall-dedupe.ts",
+		"call": "getDbAccessor().withWriteTx",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/recall/context/session-recall-dedupe.ts",
+		"call": "getDbAccessor().withWriteTxAsync",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/recall/graph/path-feedback.ts",
+		"call": "accessor.withWriteTx",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/recall/search/aggregate-recall.ts",
+		"call": "getDbAccessor().withWriteTxAsync",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/recall/search/memory-search.bench.ts",
+		"call": "getDbAccessor().withWriteTx",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/recall/search/memory-search.ts",
+		"call": "runWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/recall/search/session-memories.ts",
+		"call": "getDbAccessor().withWriteTx",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/sessions/checkpoints.ts",
+		"call": "db.withWriteTx",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/sessions/checkpoints.ts",
+		"call": "db.withWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/sessions/claims.ts",
+		"call": "accessor.withWriteTx",
+		"count": 4
+	},
+	{
+		"path": "platform/daemon/src/sessions/ttl-finalizer.ts",
+		"call": "deps.accessor.withWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/sources/imports/document-import-service.ts",
+		"call": "runWriteTxAsync",
+		"count": 3
+	},
+	{
+		"path": "platform/daemon/src/sources/lifecycle/artifact-graph.ts",
+		"call": "getDbAccessor().withWriteTx",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/sources/lifecycle/imported-lifecycle.ts",
+		"call": "getDbAccessor().withWriteTx",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/sources/lifecycle/imported-outcome.ts",
+		"call": "getDbAccessor().withWriteTx",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/sources/lifecycle/memory-lineage.ts",
+		"call": "runWriteTxAsync",
+		"count": 3
+	},
+	{
+		"path": "platform/daemon/src/sources/providers/discord/desktop-cache-source.ts",
+		"call": "getDbAccessor().withWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/sources/providers/discord/provider.ts",
+		"call": "getDbAccessor().withWriteTxAsync",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/sources/providers/filesystem/connector-registry.ts",
+		"call": "accessor.withWriteTx",
+		"count": 4
+	},
+	{
+		"path": "platform/daemon/src/sources/providers/github/provider.ts",
+		"call": "getDbAccessor().withWriteTxAsync",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/sources/providers/obsidian/embeddings.ts",
+		"call": "getDbAccessor().withWriteTx",
+		"count": 3
+	},
+	{
+		"path": "platform/daemon/src/sources/providers/obsidian/graph.ts",
+		"call": "getDbAccessor().withWriteTx",
+		"count": 3
+	},
+	{
+		"path": "platform/daemon/src/telemetry/search/memory-search.ts",
+		"call": "withWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/telemetry/usage/telemetry.ts",
+		"call": "db.withWriteTx",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/transcripts/capture/skill-invocations.ts",
+		"call": "getDbAccessor().withWriteTx",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/transcripts/capture/worker.ts",
+		"call": "runWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/transcripts/recovery/session-end.ts",
+		"call": "getDbAccessor().withWriteTxAsync",
+		"count": 1
+	},
+	{
+		"path": "platform/daemon/src/transcripts/recovery/transcript-recovery-worker.ts",
+		"call": "dbAccessor.withWriteTxAsync",
+		"count": 4
+	},
+	{
+		"path": "platform/daemon/src/transcripts/store/session-transcripts.ts",
+		"call": "(accessor??getDbAccessor()).withWriteTx",
+		"count": 2
+	},
+	{
+		"path": "platform/daemon/src/workers/skills/graph.ts",
+		"call": "accessor.withWriteTxAsync",
+		"count": 4
+	}
+]

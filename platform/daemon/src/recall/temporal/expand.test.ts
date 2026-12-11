@@ -1,14 +1,14 @@
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations/index";
+import { runMigrations } from "@signet/core-binding";
 import { expandTemporalNodeInDb } from "./expand";
 
 let db: Database;
 
 describe("expandTemporalNode", () => {
 	beforeEach(() => {
-		db = new Database(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		runMigrations(db);
 	});
 
 	afterEach(() => {

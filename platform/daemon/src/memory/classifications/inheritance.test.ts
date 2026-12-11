@@ -1,6 +1,8 @@
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const writeMigration = migrationAt(178);
 import { executeClassification } from "./owner";
 import { executeClassificationJob } from "./classifications";
-import { up as writeMigration } from "../../../../core/src/migrations/178-write-inheritance";
+
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import * as shards from "../../../../core/src/compartment-shards";
 import { classificationFixture, currentClassificationFixture } from "./test-support/classification-fixture.test";

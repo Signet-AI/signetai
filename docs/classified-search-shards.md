@@ -1,7 +1,7 @@
 # Classified search must use separate corpora
 
 Owner: `platform/core/src/compartment-shards.ts`; schema installation:
-`platform/core/src/migrations/177-classifications.ts`; atomic transitions:
+`platform/core/crates/signet-core/src/migrations/v177_classifications.rs`; atomic transitions:
 `platform/daemon/src/memory/classifications/owner.ts`; vector rebuilds:
 `platform/daemon/src/embeddings/vectors/projection-owner.ts`.
 

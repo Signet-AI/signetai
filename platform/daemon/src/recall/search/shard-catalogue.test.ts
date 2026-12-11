@@ -1,8 +1,9 @@
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import type { DbOwnerRequest, DbOwnerSubmitOptions } from "../../db/owner/client";
 import { getDbOwner } from "../../db/owner/runtime";
 import { loadMemoryConfig } from "../../config/memory-config";
@@ -16,7 +17,7 @@ for (const compartments of [[], [1]]) {
 		try {
 			mkdirSync(join(dir, "memory"));
 			writeFileSync(join(dir, "agent.yaml"), "embedding:\n  provider: none\nsearch:\n  min_score: 0\n");
-			initDbAccessor(join(dir, "memory", "memories.db"));
+			await initDbAccessor(join(dir, "memory", "memories.db"));
 			await getDbAccessor().withWriteTxAsync((db) =>
 				db
 					.prepare(

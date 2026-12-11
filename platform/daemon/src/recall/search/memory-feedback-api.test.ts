@@ -1,9 +1,10 @@
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Hono } from "hono";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 
 let app: Hono;
 let agentsDir = "";
@@ -49,11 +50,11 @@ describe("memory feedback API", () => {
 	beforeEach(async () => {
 		await closeDbAccessor();
 		resetDbFiles();
-		initDbAccessor(join(agentsDir, "memory", "memories.db"));
+		await initDbAccessor(join(agentsDir, "memory", "memories.db"));
 	});
 
-	afterEach(() => {
-		closeDbAccessor();
+	afterEach(async () => {
+		await closeDbAccessor();
 	});
 
 	afterAll(async () => {

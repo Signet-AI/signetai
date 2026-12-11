@@ -188,6 +188,14 @@ const nativeAddonAssets = (() => {
 		);
 	}
 })();
+const coreSuffix = platformKey.startsWith("linux-")
+	? `${platformKey}-gnu`
+	: platformKey === "win32-x64"
+		? "win32-x64-msvc"
+		: platformKey;
+const coreAddon = join(root, "platform/core/binding", `signet-core.${coreSuffix}.node`);
+if (!existsSync(coreAddon)) throw new Error(`Required Signet core addon is missing: ${coreAddon}`);
+nativeAddonAssets.push({ name: "signet-core", contentBase64: readFileSync(coreAddon).toString("base64") });
 nativeAddonAssets.push(
 	...signetNativeAsset(
 		platformKey === "win32-x64"
@@ -235,7 +243,7 @@ for (const [name, entry] of workerEntries) {
 			nativeWorkerBootstrap(
 				join(root, entry),
 				join(root, "platform/daemon/src/runtime/update/native-runtime-assets.ts"),
-				nativeAddonAssets.filter((asset) => asset.name === "signet-native"),
+				nativeAddonAssets.filter((asset) => asset.name === "signet-native" || asset.name === "signet-core"),
 			),
 		);
 	}
@@ -427,7 +435,6 @@ writeFileSync(
 	join(buildDir, "cli-native.ts"),
 	`import { materializeEmbeddedAssetTree, materializeEmbeddedNativeAddon, materializeEmbeddedNativeLibrary, registerNativeAssets, registerNativeTransformersBindings } from "../platform/daemon/src/runtime/update/native-runtime-assets";
 import tokenizerWasmAsset from ${JSON.stringify(tokenizerWasmPath)};
-import { handoffInspectorParent } from "../surfaces/cli/src/lib/inspector-proxy";
 import { connectorAssets, dashboardAssets, graphiqAssets, nativeAddonAssets, skillAssets, templateAssets, wasmAssets, workerAssets } from "./native-assets";
 import * as transformersWebRuntime from "./transformers-web-runtime";
 import { existsSync, readFileSync } from "node:fs";
@@ -436,6 +443,9 @@ import { dirname, join } from "node:path";
 process.env.SIGNET_COMPILED_NATIVE = "1";
 registerNativeAssets({ connectors: connectorAssets, dashboard: dashboardAssets, graphiq: graphiqAssets, skills: skillAssets, templates: templateAssets, workers: workerAssets, wasm: wasmAssets, nativeAddons: nativeAddonAssets });
 registerNativeTransformersBindings(transformersWebRuntime);
+const coreAddonPath = materializeEmbeddedNativeAddon("signet-core");
+if (coreAddonPath === null) throw new Error("Embedded Signet core addon is missing");
+process.env.SIGNET_CORE_NATIVE_MODULE_PATH = coreAddonPath;
 process.env.SIGNET_TIKTOKEN_WASM_PATH ??= tokenizerWasmAsset;
 process.env.SIGNET_VERSION = process.env.SIGNET_VERSION?.trim() || ${JSON.stringify(nativeVersion)};
 process.env.SIGNET_TEMPLATES_DIR ??= materializeEmbeddedAssetTree("templates") ?? "";
@@ -469,6 +479,7 @@ if (!process.env.SIGNET_DIR?.trim()) {
 		}
 	}
 }
+const { handoffInspectorParent } = await import("../surfaces/cli/src/lib/inspector-proxy");
 handoffInspectorParent();
 if (process.env.SIGNET_KEYRING_HELPER) {
 	const { runSecretKeyringChild } = await import("../platform/core/src/secrets-keyring-child");
@@ -676,6 +687,7 @@ if (process.env.SIGNET_KEYRING_HELPER) {
 	const { createDbOwnerClient } = await import("../platform/daemon/src/db/owner/client");
 	const client = createDbOwnerClient({ dbPath });
 	try {
+		await client.initialize();
 		const handle = client.submit<readonly { readonly value: number }[]>(
 			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
 			// The compiled client launches a nested copy of this binary as its

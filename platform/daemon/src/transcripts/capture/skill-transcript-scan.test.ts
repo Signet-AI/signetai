@@ -1,10 +1,12 @@
-import { Database } from "bun:sqlite";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { openConnection } from "@signet/core-binding";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runMigrations } from "../../../../core/src/migrations";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { MAX_TRANSCRIPT_SCAN_BYTES, recordSkillsFromTranscript } from "./skill-transcript-scan";
 const FIXTURE_JSONL = [
 	JSON.stringify({
@@ -44,11 +46,15 @@ describe("recordSkillsFromTranscript", () => {
 	let dbPath: string;
 	let fixturePath: string;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dbPath = join(tmpdir(), `signet-transcript-scan-${crypto.randomUUID()}.db`);
-		initDbAccessor(dbPath);
-		db = new Database(dbPath);
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		const epoch = await initTestDbAccessor(dbPath);
+		db = openConnection(dbPath, {
+			networkFilesystem: false,
+			lock: "external",
+			joinEpoch: epoch,
+			now: new Date().toISOString(),
+		});
 
 		fixturePath = join(tmpdir(), `transcript-fixture-${crypto.randomUUID()}.jsonl`);
 		writeFileSync(fixturePath, FIXTURE_JSONL);

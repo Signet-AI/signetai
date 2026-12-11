@@ -382,6 +382,7 @@
       "version": "1.0.1",
       "dependencies": {
         "@napi-rs/keyring": "2.1.0",
+        "@signet/core-binding": "workspace:*",
         "libsodium-wrappers": "^0.8.2",
         "sqlite-vec": "^0.1.7-alpha.2",
         "yaml": "^2.6.0",
@@ -407,6 +408,13 @@
       "optionalPeers": [
         "better-sqlite3",
       ],
+    },
+    "platform/core/binding": {
+      "name": "@signet/core-binding",
+      "version": "1.0.1",
+      "dependencies": {
+        "msgpackr": "1.11.8",
+      },
     },
     "platform/daemon": {
       "name": "@signet/daemon",
@@ -436,6 +444,7 @@
         "@signet/connector-opencode": "workspace:*",
         "@signet/connector-pi": "workspace:*",
         "@signet/core": "workspace:*",
+        "@signet/core-binding": "workspace:*",
         "@signet/lifecycle-proof": "workspace:*",
         "acpx": "0.13.0",
         "better-sqlite3": "^11.0.0",
@@ -496,6 +505,7 @@
         "@signet/connector-opencode": "workspace:*",
         "@signet/connector-pi": "workspace:*",
         "@signet/core": "workspace:*",
+        "@signet/core-binding": "workspace:*",
         "chalk": "^5.3.0",
         "commander": "^12.0.0",
         "open": "^10.0.0",
@@ -1649,6 +1659,8 @@
     "@signet/connector-pi": ["@signet/connector-pi@workspace:integrations/pi/connector"],
 
     "@signet/core": ["@signet/core@workspace:platform/core"],
+
+    "@signet/core-binding": ["@signet/core-binding@workspace:platform/core/binding"],
 
     "@signet/daemon": ["@signet/daemon@workspace:platform/daemon"],
 
@@ -2990,7 +3002,7 @@
 
     "ms": ["ms@2.1.3", "", {}, "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA=="],
 
-    "msgpackr": ["msgpackr@2.0.5", "", { "optionalDependencies": { "msgpackr-extract": "^3.0.4" } }, "sha512-cef05H/dSYpLpqp3sj/qyZh5vhUYCalnaLO7j1yOmpsR0y/XwLVtK7r5gn+U/F7CTEfMowcGhlUQJDLcLf7jcA=="],
+    "msgpackr": ["msgpackr@1.11.8", "", { "optionalDependencies": { "msgpackr-extract": "^3.0.2" } }, "sha512-bC4UGzHhVvgDNS7kn9tV8fAucIYUBuGojcaLiz7v+P63Lmtm0Xeji8B/8tYKddALXxJLpwIeBmUN3u64C4YkRA=="],
 
     "msgpackr-extract": ["msgpackr-extract@3.0.4", "", { "dependencies": { "node-gyp-build-optional-packages": "5.2.2" }, "optionalDependencies": { "@msgpackr-extract/msgpackr-extract-darwin-arm64": "3.0.4", "@msgpackr-extract/msgpackr-extract-darwin-x64": "3.0.4", "@msgpackr-extract/msgpackr-extract-linux-arm": "3.0.4", "@msgpackr-extract/msgpackr-extract-linux-arm64": "3.0.4", "@msgpackr-extract/msgpackr-extract-linux-x64": "3.0.4", "@msgpackr-extract/msgpackr-extract-win32-x64": "3.0.4" }, "bin": { "download-msgpackr-prebuilds": "bin/download-prebuilds.js" } }, "sha512-4kmO/MdyUIkLIvTPr8VHLil4AtoKIoniWPIEk5+CDy0xnWC84azhSFmuJ7PxZdsYtiP5kEeQsORAVIeMgxT+Hw=="],
 
@@ -4107,6 +4119,8 @@
     "domutils/domelementtype": ["domelementtype@3.0.0", "", {}, "sha512-umCQid3jKbDmVjx8jGaW7uUykm4DEUeyV21hPxNMo2nV955DhUThwqyOIDtreepP31hl84X7G5U9ZfsWvIB3Pg=="],
 
     "duplexer2/readable-stream": ["readable-stream@2.3.8", "", { "dependencies": { "core-util-is": "~1.0.0", "inherits": "~2.0.3", "isarray": "~1.0.0", "process-nextick-args": "~2.0.0", "safe-buffer": "~5.1.1", "string_decoder": "~1.1.1", "util-deprecate": "~1.0.1" } }, "sha512-8p0AUk4XODgIewSi0l8Epjs+EVnWiK7NoDIEGU0HhE7+ZyY8D1IMY7odu5lRrFXGg71L15KG8QrPmum45RTtdA=="],
+
+    "effect/msgpackr": ["msgpackr@2.0.5", "", { "optionalDependencies": { "msgpackr-extract": "^3.0.4" } }, "sha512-cef05H/dSYpLpqp3sj/qyZh5vhUYCalnaLO7j1yOmpsR0y/XwLVtK7r5gn+U/F7CTEfMowcGhlUQJDLcLf7jcA=="],
 
     "effect/uuid": ["uuid@14.0.1", "", { "bin": { "uuid": "dist-node/bin/uuid" } }, "sha512-6ZxzVpzDXDa3bJWaHilVayA+BH/1zmxCJoVgvmqJnid/gPoKHxUrS/aC/T6LGQtNHT+XHG9fXPJB4d+IrU30Ew=="],
 

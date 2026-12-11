@@ -1,3 +1,4 @@
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import * as contentReads from "../../recall/scope/content-read";
 import { getDreamingReviewedEvidence } from "./reviews";
 import { getDreamingEvidenceExclusions } from "../passes/dreaming";
@@ -12,7 +13,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { getActiveDreamingPasses, getDreamingPass, getDreamingPasses, getDreamingToolCalls } from "../passes/dreaming";
@@ -23,9 +24,9 @@ import { zoomDreamingHistory } from "../passes/history";
 let dir = "";
 const scope: ReadScope = { reach: { kind: "all" }, compartments: [], projects: null };
 const audience: ReadScope = { ...scope, compartments: [1] };
-beforeEach(() => {
+beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "dream-read-scope-"));
-	initDbAccessor(join(dir, "test.db"), { agentsDir: dir });
+	await initDbAccessor(join(dir, "test.db"), { agentsDir: dir });
 	getDbAccessor().withWriteTx((db) => {
 		db.prepare(
 			"INSERT INTO agents(id,name,created_at,updated_at) VALUES ('agent-a','A','now','now'),('agent-b','B','now','now')",

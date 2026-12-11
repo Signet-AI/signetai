@@ -22,6 +22,7 @@ async function partitionedMaintenance(rebuild: boolean): Promise<void> {
 	const owner = createDbOwnerClient({ dbPath: path }),
 		maintenance = createDbOwnerMaintenance({ dbPath: path, owner });
 	try {
+		await owner.initialize(dir);
 		if (rebuild) await maintenance.rebuildFts();
 		else await maintenance.backfillFts();
 		await owner.submit(

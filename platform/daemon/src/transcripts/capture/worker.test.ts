@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
 	existsSync,
@@ -14,7 +15,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/client";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "../../sources/lifecycle/memory-lineage";
@@ -51,11 +52,11 @@ function _manifestValue(path: string, key: string): string | null {
 }
 
 describe("transcript capture worker", () => {
-	beforeEach(() => {
+	beforeEach(async () => {
 		prevSignetPath = process.env.SIGNET_PATH;
 		dir = mkdtempSync(join(tmpdir(), "signet-transcript-capture-worker-"));
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
@@ -70,7 +71,7 @@ describe("transcript capture worker", () => {
 		const { localPrincipal } = await import("../../auth/principal");
 		const first = { ...localPrincipal(), credential: { kind: "local" as const, id: "first" } };
 		const second = { ...localPrincipal(), credential: { kind: "local" as const, id: "second" } };
-		await getDbAccessor().withWriteDbAsync((db) => {
+		await getDbAccessor().withWriteTxAsync((db) => {
 			db.prepare(
 				"INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed) VALUES (?,?,?,?,?,?,?,?,?)",
 			).run(
@@ -129,7 +130,7 @@ describe("transcript capture worker", () => {
 		expect((await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id))?.status).toBe("pending");
 		expect(existsSync(join(dir, "memory/codex/transcripts/transcript.jsonl"))).toBe(false);
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory/memories.db"));
+		await initTestDbAccessor(join(dir, "memory/memories.db"));
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		expect(readFileSync(join(dir, "memory/codex/transcripts/transcript.jsonl"), "utf8")).toContain(
 			"The amber telescope survives a restart.",
@@ -213,7 +214,7 @@ describe("transcript capture worker", () => {
 		)?.id;
 		if (!id) throw new Error("Prompt evidence was not admitted");
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory/memories.db"));
+		await initTestDbAccessor(join(dir, "memory/memories.db"));
 		reportStartupGrace(600);
 		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
 		try {
@@ -385,7 +386,7 @@ describe("transcript capture worker", () => {
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
 		expect(liveArtifact("restart-index")).toBeNull();
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory/memories.db"));
+		await initTestDbAccessor(join(dir, "memory/memories.db"));
 		expect(liveJob(liveIndexId("restart-index"))).toMatchObject({ status: "pending", attempts: 0 });
 		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
 		try {
@@ -693,7 +694,7 @@ describe("transcript capture worker", () => {
 
 	it("terminal capture rows keep their payload outside the live byte budget", async () => {
 		const now = new Date().toISOString();
-		await getDbAccessor().withWriteDbAsync((db) => {
+		await getDbAccessor().withWriteTxAsync((db) => {
 			const insert = db.prepare(
 				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, error, created_at, updated_at)
 				 VALUES (?, 'agent-a', 'codex', 'stuck', 'stuck', ?, ?, 'stuck', ?, 'not_requested', ?, ?, 5, 'stuck', ?, ?)`,
@@ -722,7 +723,7 @@ describe("transcript capture worker", () => {
 
 	it("promotes another agent's deferred turns while one agent's deferred backlog is blocked", async () => {
 		const at = (offset: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, 0, offset)).toISOString();
-		await getDbAccessor().withWriteDbAsync((db) => {
+		await getDbAccessor().withWriteTxAsync((db) => {
 			const insert = db.prepare(
 				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, raw_transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
 				 VALUES (?, ?, 'codex', ?, ?, 'User: queued', NULL, ?, 'sha', ?, 'not_requested', ?, 0, 5, ?, ?)`,
@@ -738,7 +739,7 @@ describe("transcript capture worker", () => {
 			for (let index = 0; index < 3; index++) row("agent-b", "patient", "deferred");
 			for (let index = 0; index < 3; index++) row("agent-a", "quiet", "deferred");
 		});
-		await getDbAccessor().withWriteDbAsync((db) => {
+		await getDbAccessor().withWriteTxAsync((db) => {
 			transitionTranscriptCaptureInTx(db, { action: "promote", at: new Date().toISOString() });
 		});
 		const statuses = getDbAccessor().withReadDb(
@@ -758,7 +759,7 @@ describe("transcript capture worker", () => {
 	});
 
 	it("drops a turn whose author conflicts with its session's speaker as a counted gap", async () => {
-		await getDbAccessor().withWriteDbAsync((db) => {
+		await getDbAccessor().withWriteTxAsync((db) => {
 			db.prepare(
 				"INSERT INTO session_transcripts (session_key, content, harness, project, agent_id, created_at, speaker_user_id) VALUES (?, '', 'codex', '/repo', 'agent-a', ?, 'usr_other')",
 			).run("bound", new Date().toISOString());
@@ -795,7 +796,7 @@ describe("transcript capture worker", () => {
 		]);
 		expect(storedTranscript("bound")).toEqual({ content: "" });
 		expect(
-			await getDbAccessor().withWriteDbAsync((db) =>
+			await getDbAccessor().withWriteTxAsync((db) =>
 				transitionTranscriptCaptureInTx(db, { action: "dropped", agentId: "agent-a" }),
 			),
 		).toBe(2);
@@ -1131,7 +1132,7 @@ describe("transcript capture worker", () => {
 		expect(before.held.raw).toContain("Quarantined prompt keeps its evidence.");
 		for (let boot = 0; boot < 3; boot++) {
 			await closeDbAccessor();
-			initDbAccessor(join(dir, "memory/memories.db"));
+			await initTestDbAccessor(join(dir, "memory/memories.db"));
 			reportStartupGrace(60_000);
 			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
 			await worker.stop();
@@ -1442,7 +1443,7 @@ describe("transcript capture worker", () => {
 			["assistant", "Reply in assistant-crash."],
 		]);
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory/memories.db"));
+		await initTestDbAccessor(join(dir, "memory/memories.db"));
 		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
 		try {
 			const expected = "User: Question before the crash.\nAssistant: Reply in assistant-crash.";

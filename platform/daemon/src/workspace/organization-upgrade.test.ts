@@ -1,9 +1,10 @@
+import { initTestDbAccessor, restartTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { closeDbAccessor, initDbAccessor, getDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
 import { closeDbOwner } from "../db/owner/runtime";
 import { registerOrganizationRoutes } from "../http/routes/organization-routes";
 import { parseAuthConfig } from "../auth/config";
@@ -29,7 +30,7 @@ async function call(path: string, method = "GET", body?: unknown, credential = t
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "organization-upgrade-"));
 	process.env.SIGNET_PATH = dir;
-	initDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
+	await initTestDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
 	const accessor = getDbAccessor();
 	legacyKeys = [0, 1, 2].map((index) =>
 		createApiKey(accessor, {
@@ -116,7 +117,7 @@ test("upgrade preview is durable, reversible and has no ownership side effects u
 		await call(`/api/org/upgrade/${draft.id}`, "PUT", { revision: revised.revision, plan: input() })
 	).json();
 	expect(restored.preview).toEqual(draft.preview);
-	await closeDbOwner();
+	await restartTestDbAccessor(dir);
 	const recovered = await (await call(`/api/org/upgrade/${draft.id}`)).json();
 	expect(recovered.revision).toBe(restored.revision);
 	expect(recovered.preview).toEqual(draft.preview);
@@ -260,7 +261,7 @@ test("upgrade resumes its committed batch cursor after owner restart without dup
 	expect(checkpoint.completedSteps).toBeGreaterThan(0);
 	expect(checkpoint.status).toBe("running");
 	await (await import("./organization-upgrade")).stopOrganizationUpgradeRuntime();
-	await closeDbOwner();
+	await restartTestDbAccessor(dir);
 	const recovered = await (await call(`/api/org/upgrade/${draft.id}`)).json();
 	expect(recovered.completedSteps).toBeGreaterThanOrEqual(checkpoint.completedSteps);
 	expect(recovered.status).toBe("running");

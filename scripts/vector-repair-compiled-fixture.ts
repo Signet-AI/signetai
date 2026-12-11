@@ -1,9 +1,9 @@
-import { Database } from "bun:sqlite";
+import { openConnection } from "../platform/core/binding/index";
 import { applyVectorRepairBatch } from "../platform/daemon/src/embeddings/vectors/repair-owner";
 import type { DbOwnerVectorRepairInput } from "../platform/daemon/src/db/owner/protocol";
 
 const rowCount = Number.parseInt(process.argv[2] ?? "5000", 10);
-const db = new Database(":memory:");
+const db = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 db.exec(`
 	CREATE TABLE memories (
 		id TEXT PRIMARY KEY,
@@ -109,7 +109,7 @@ let batches = 0;
 while (result.status !== "complete") {
 	db.exec("BEGIN IMMEDIATE");
 	try {
-		const batch = applyVectorRepairBatch(db as never, input);
+		const batch = applyVectorRepairBatch(db, input);
 		db.exec("COMMIT");
 		result = batch;
 		maxBatchRows = Math.max(maxBatchRows, batch.batchRows);

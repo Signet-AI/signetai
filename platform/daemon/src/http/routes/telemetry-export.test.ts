@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,7 +6,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { z } from "zod";
 import { localPrincipal } from "../../auth/principal";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 import { dbOwnerQuery } from "../../db/owner/runtime";
 import { registerTelemetryRoutes } from "./telemetry-routes";
 
@@ -15,7 +16,7 @@ let app: Hono;
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "signet-telemetry-export-"));
 	process.env.SIGNET_PATH = dir;
-	initDbAccessor(join(dir, "test.db"), { agentsDir: dir });
+	await initTestDbAccessor(join(dir, "test.db"), { agentsDir: dir });
 	await dbOwnerQuery(
 		{ sql: "INSERT INTO compartments(id,key) VALUES(2,'export-public')", result: "run" },
 		{ operation: "test.export.seed", lane: "write" },
@@ -68,6 +69,7 @@ test("telemetry export defaults to the base ten-thousand record cap", async () =
 	const response = await app.request("/api/telemetry/memory-search/export");
 	expect(response.status).toBe(200);
 	const rows = records(await chunks(response));
+	expect(rows.filter((row) => row.kind === "error")).toEqual([]);
 	expect(rows).toHaveLength(10000);
 	expect(new Set(rows.map((row) => row.id)).size).toBe(10000);
 });
@@ -140,4 +142,61 @@ test("telemetry export rejects a single oversized UTF-8 row with a terminal erro
 	const response = await app.request("/api/telemetry/memory-search/export");
 	expect(response.status).toBe(200);
 	expect(records(await chunks(response))).toEqual([expect.objectContaining({ kind: "error" })]);
+});
+
+test.each([
+	["idx_memory_search_telemetry_agent_export", "own", undefined],
+	["idx_memory_search_telemetry_export", "all", undefined],
+	["idx_memory_search_telemetry_agent_export", "all", "default"],
+] as const)("owner export keysets read %s for %s reach with agent filter %p", async (index, kind, agentId) => {
+	await seed(10001, "small export");
+	const { getDbAccessor } = await import("../../db/owner/accessor");
+	const { readSearchTelemetryExportPage } = await import("../../telemetry/diagnostics/diagnostics");
+	const plans: string[] = [];
+	const page = await getDbAccessor().withReadDbAsync(async (db) => {
+		const observed = new Proxy(db, {
+			get(target, key, receiver) {
+				if (key !== "prepare") return Reflect.get(target, key, receiver);
+				return (sql: string) => {
+					const prepared = target.prepare(sql);
+					return new Proxy(prepared, {
+						get(statement, method, statementReceiver) {
+							if (method !== "get") return Reflect.get(statement, method, statementReceiver);
+							return (...params: unknown[]) => {
+								const explain = target.prepare(`EXPLAIN QUERY PLAN ${sql}`);
+								try {
+									const rows = z.array(z.object({ detail: z.string() })).parse(explain.all(...params));
+									plans.push(...rows.map((row) => row.detail));
+								} finally {
+									explain.finalize?.();
+								}
+								return statement.get(...params);
+							};
+						},
+					});
+				};
+			},
+		});
+		return readSearchTelemetryExportPage(
+			{
+				scope: {
+					reach: kind === "own" ? { kind, agentId: "default" } : { kind },
+					compartments: "all",
+					projects: null,
+				},
+				agentId,
+			},
+			{ createdAt: "2026", id: "export-5000" },
+			observed,
+		);
+	});
+	expect(page.rows.map((row) => row.id)).toEqual(
+		Array.from({ length: 10001 }, (_, index) => `export-${String(index).padStart(2, "0")}`)
+			.sort()
+			.filter((id) => id > "export-5000")
+			.slice(0, 32),
+	);
+	expect(plans.filter((detail) => /USE TEMP B-TREE.*ORDER BY/.test(detail))).toEqual([]);
+	expect(plans.some((detail) => /^SEARCH t .*created_at[<=>]/.test(detail))).toBe(true);
+	expect(plans.some((detail) => detail.includes(`USING INDEX ${index} `))).toBe(true);
 });

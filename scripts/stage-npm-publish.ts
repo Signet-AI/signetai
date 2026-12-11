@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFi
 import { join } from "node:path";
 
 export const NPM_PACKAGE_RENAMES: ReadonlyMap<string, string> = new Map([
+	["@signet/core-binding", "@signetai/core-binding"],
 	["@signet/core", "@signetai/core"],
 	["@signet/sdk", "@signetai/sdk"],
 	["@signet/connector-base", "@signetai/connector-base"],
@@ -22,6 +23,7 @@ export const NPM_PACKAGE_RENAMES: ReadonlyMap<string, string> = new Map([
 ]);
 
 export const PUBLISH_TARGETS = [
+	["platform/core/binding", "core-binding"],
 	["platform/core", "core"],
 	["libs/sdk", "sdk"],
 	["libs/connector-base", "connector-base"],

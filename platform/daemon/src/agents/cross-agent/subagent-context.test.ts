@@ -1,7 +1,9 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, describe, expect, test } from "bun:test";
 import { type ReadScope, compartmentFor } from "@signet/core";
-import { runMigrations } from "../../../../core/src/migrations/index";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { assembleInheritedContextBlock, resolveParentSession } from "./subagent-context.js";
 
 let db: Database | null = null;
@@ -13,7 +15,7 @@ afterEach(() => {
 
 describe("inherited parent context read scope", () => {
 	function seeded(): { readonly conn: Database; readonly hr: number } {
-		const conn = new Database(":memory:");
+		const conn = createMigrationDb(":memory:");
 		db = conn;
 		runMigrations(conn);
 		conn.run("INSERT INTO classifications (id, name, created_at, updated_at) VALUES ('cls_hr', 'HR', 'now', 'now')");

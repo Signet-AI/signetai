@@ -1,8 +1,9 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { markImportedSourceUnsupported } from "./imported-lifecycle";
 import { indexExternalMemoryArtifact } from "./memory-lineage";
 
@@ -11,15 +12,15 @@ describe("imported source lifecycle", () => {
 	let previousPath: string | undefined;
 	let previousAgentId: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-import-lifecycle-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		previousPath = process.env.SIGNET_PATH;
 		previousAgentId = process.env.SIGNET_AGENT_ID;
 		process.env.SIGNET_PATH = dir;
 		process.env.SIGNET_AGENT_ID = "lifecycle-test-agent";
-		closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await closeDbAccessor();
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {

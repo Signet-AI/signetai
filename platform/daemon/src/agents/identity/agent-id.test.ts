@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,7 +10,7 @@ import {
 	resolveAgentId,
 	resolveDaemonAgentId,
 } from "./agent-id";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 
 function makeDbPath(): string {
 	const dir = join(tmpdir(), `signet-agent-id-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -51,7 +52,7 @@ describe("agent id registration", () => {
 
 	test("registers first-seen named agents with isolated read policy", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		await ensureAgentRegistered("noam");
 
@@ -65,7 +66,7 @@ describe("agent id registration", () => {
 
 	test("keeps the seeded default agent shared", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 
 		await ensureAgentRegistered("default");
 
@@ -74,7 +75,7 @@ describe("agent id registration", () => {
 
 	test("does not narrow agents already registered as shared", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		const now = new Date().toISOString();
 		await getDbAccessor().withWriteTxAsync((db) => {
 			db.prepare(
@@ -90,7 +91,7 @@ describe("agent id registration", () => {
 
 	test("does not overwrite existing agent policies", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		const now = "2000-01-01T00:00:00.000Z";
 		await getDbAccessor().withWriteTxAsync((db) => {
 			db.prepare(
@@ -110,7 +111,7 @@ describe("agent id registration", () => {
 
 	test("caches scope reads until roster invalidation", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initTestDbAccessor(dbPath);
 		await ensureAgentRegistered("cache-agent");
 
 		expect(await getAgentScope("cache-agent")).toEqual({ readPolicy: "isolated", policyGroup: null });

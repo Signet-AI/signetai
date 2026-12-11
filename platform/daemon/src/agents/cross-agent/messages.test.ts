@@ -1,4 +1,5 @@
-import { Database } from "bun:sqlite";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,15 +24,14 @@ import {
 	updateAgentMessageDelivery,
 	upsertAgentPresence,
 } from "./messages";
-import { initDbAccessor } from "../../db/owner/accessor";
 
 let tempDir = "";
 let dbPath = "";
 
-beforeEach(() => {
+beforeEach(async () => {
 	tempDir = mkdtempSync(join(tmpdir(), "signet-cross-agent-"));
 	dbPath = join(tempDir, "memory.db");
-	initDbAccessor(dbPath, { agentsDir: tempDir });
+	await initTestDbAccessor(dbPath, { agentsDir: tempDir });
 	resetCrossAgentStateForTest();
 });
 
@@ -373,11 +373,11 @@ describe("cross-agent messages", () => {
 
 	it("persists unread messages across DB-owner restarts", async () => {
 		const { createAgentMessageAsync } = await import("./messages");
-		const db = new Database(dbPath);
-		db.exec(
-			"INSERT INTO agents(id,name,created_at,updated_at) VALUES('alpha','Alpha','now','now'),('beta','Beta','now','now')",
-		);
-		db.close();
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.exec(
+				"INSERT INTO agents(id,name,created_at,updated_at) VALUES('alpha','Alpha','now','now'),('beta','Beta','now','now')",
+			);
+		});
 		await createAgentMessageAsync({
 			fromAgentId: "alpha",
 			toAgentId: "beta",
@@ -385,7 +385,9 @@ describe("cross-agent messages", () => {
 		});
 
 		const { closeDbOwner, dbOwnerQuery, ownerStatement } = await import("../../db/owner/runtime");
+		await closeDbAccessor();
 		await closeDbOwner();
+		await initTestDbAccessor(dbPath, { agentsDir: tempDir });
 		expect(
 			await dbOwnerQuery(
 				ownerStatement("SELECT content FROM cross_agent_messages WHERE to_agent_id = ?", ["beta"], "get"),

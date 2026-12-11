@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +7,7 @@ import { addImportedSource, loadSourcesConfig } from "@signet/core";
 import { Hono } from "hono";
 import { localPrincipal } from "../../auth/principal";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { IMPORT_MAX_BATCH_BYTES } from "../../sources/imports/normalizer";
 import { purgeSourceArtifactStructureInTx } from "../../sources/lifecycle/artifact-graph";
 import { registerImportRoutes } from "./import-routes";
@@ -32,7 +33,7 @@ describe("import routes", () => {
 		process.env.SIGNET_PATH = dir;
 		process.env.SIGNET_AGENT_ID = "import-test-agent";
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
@@ -333,7 +334,7 @@ describe("import routes", () => {
 			})}\n`,
 		);
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 
 		const retry = await app().request("/api/sources/import", {
 			method: "POST",

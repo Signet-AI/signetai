@@ -1,4 +1,4 @@
-import { spawnHidden as spawn } from "@signet/core";
+import { spawnHidden as spawn } from "@signet/core/child-process";
 
 export const BITWARDEN_SESSION_SECRET = "BITWARDEN_SESSION";
 export const BITWARDEN_ACTIVE_PROVIDER_SECRET = "SIGNET_SECRETS_ACTIVE_PROVIDER";

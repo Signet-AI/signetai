@@ -1,4 +1,5 @@
-import { Database, type SQLQueryBindings } from "bun:sqlite";
+import { openConnection } from "@signet/core-binding";
+import type { SQLQueryBindings } from "bun:sqlite";
 import { writeFileSync } from "node:fs";
 
 function bindings(args: readonly unknown[]): SQLQueryBindings[] {
@@ -17,15 +18,20 @@ function bindings(args: readonly unknown[]): SQLQueryBindings[] {
 	});
 }
 import { expect, test } from "bun:test";
-import { findSqliteVecExtension } from "./database";
+import { getLoadablePath as findSqliteVecExtension } from "sqlite-vec";
 import { vectorSearchWithMetadata } from "./search";
 
 test("exact scoped KNN bounds oversampling before selective admission", () => {
-	const db = new Database(":memory:");
+	const db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "file",
+		now: new Date().toISOString(),
+	});
 	try {
 		const extension = findSqliteVecExtension();
 		if (!extension) throw new Error("sqlite-vec required");
-		db.loadExtension(extension);
+		db.prepare("SELECT vec_version()").get();
 		db.exec(
 			"CREATE TABLE memories(id TEXT PRIMARY KEY,agent_id TEXT,compartment_id INTEGER,project TEXT,visibility TEXT,type TEXT,source_type TEXT); CREATE TABLE embeddings(id TEXT PRIMARY KEY,source_id TEXT,agent_id TEXT,compartment_id INTEGER); CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 		);
@@ -81,11 +87,16 @@ test("exact scoped KNN bounds oversampling before selective admission", () => {
 });
 
 test("scoped KNN drives hits before embedding lookups for every limit from 1 through 64", () => {
-	const db = new Database(":memory:");
+	const db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "file",
+		now: new Date().toISOString(),
+	});
 	try {
 		const extension = findSqliteVecExtension();
 		if (!extension) throw new Error("sqlite-vec required");
-		db.loadExtension(extension);
+		db.prepare("SELECT vec_version()").get();
 		db.exec(`CREATE TABLE memories(id TEXT PRIMARY KEY,agent_id TEXT,compartment_id INTEGER,project TEXT,visibility TEXT,type TEXT,source_type TEXT);
 			CREATE TABLE embeddings(id TEXT PRIMARY KEY,source_id TEXT,agent_id TEXT,compartment_id INTEGER);
 			CREATE INDEX idx_embeddings_compartment ON embeddings(agent_id,compartment_id);

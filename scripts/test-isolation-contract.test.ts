@@ -6,7 +6,6 @@ const ROOT = join(import.meta.dir, "..");
 const TEST_FILE_PATTERN = "**/*.test.{ts,tsx,mts,mjs,js}";
 const SKIPPED_PARTS = new Set(["node_modules", "dist", ".git", ".turbo", "target"]);
 const MODULE_MOCK_EXEMPTIONS = new Map<string, string>([["electron", "the real module cannot load under bun test"]]);
-const CHILD_PROCESS_MOCK_FILES = new Set(["platform/core/src/database-npm-root.test.ts"]);
 
 function testFiles(): string[] {
 	const files: string[] = [];
@@ -38,7 +37,6 @@ test("tests delete environment variables instead of assigning undefined", () => 
 test("module mocks are restored before the next test file runs", () => {
 	const offenders: string[] = [];
 	for (const { path, source } of files) {
-		if (CHILD_PROCESS_MOCK_FILES.has(path)) continue;
 		const counts = new Map<string, number>();
 		for (const match of source.matchAll(/mock\.module\(\s*(["'`])([^"'`]+)\1/g)) {
 			const specifier = match[2] ?? "";

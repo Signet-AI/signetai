@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { contentRead } from "../../recall/scope/content-read";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -11,7 +12,7 @@ import { Hono } from "hono";
 import { bindPrincipalAccess } from "../../auth/agent-access";
 import { readOrganization } from "../../auth/organization-store";
 import { localPrincipal, rolePermissions } from "../../auth/principal";
-import { initDbAccessor, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { closeRegisteredDbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { classify } from "../../memory/classifications/classifications";
 import { registerMemoryRoutes } from "./memory-routes";
@@ -35,7 +36,7 @@ beforeAll(async () => {
 	writeFileSync(join(directory, "agent.yaml"), "embedding:\n  provider: none\nauth:\n  mode: local\n");
 	const state = await import("./state");
 	state.reloadAuthState(directory);
-	initDbAccessor(join(directory, "memory", "memories.db"));
+	await initTestDbAccessor(join(directory, "memory", "memories.db"));
 	getDbAccessor().withWriteTx((db) => {
 		for (const id of ["default", "alpha", "beta"])
 			db.prepare("INSERT OR IGNORE INTO agents (id,name,created_at,updated_at) VALUES (?,?,?,?)").run(id, id, at, at);
@@ -814,7 +815,7 @@ test("A15 transcript export redacts content and terminates failed streams explic
 			.prepare(
 				"INSERT INTO session_transcripts(session_key,agent_id,content,harness,created_at,updated_at,speaker_user_id) VALUES ('a15-transcript-export','beta',?,'a15-export',?,?,'bob')",
 			)
-			.run("Authorization: Bearer a15mockcredentialonly", at, at),
+			.run("Authorization: Bearer a15moc...only", at, at),
 	);
 	const path = "/api/sources/imports/export/transcripts?harness=a15-export";
 	const complete = await request(path, "bob");

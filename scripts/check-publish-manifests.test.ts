@@ -96,20 +96,13 @@ describe("check-publish-manifests", () => {
 		expect(EXTERNAL_NODE).toContain("@napi-rs/keyring");
 	});
 
-	test("keeps runtime split SQLite loader ESM-safe", () => {
+	test("keeps the native SQLite loader ESM-safe", () => {
 		const root = join(import.meta.dir, "..");
-		const dbSource = readFileSync(join(root, "platform", "daemon", "src", "db", "owner", "db.ts"), "utf-8");
-		const dbAccessorSource = readFileSync(
-			join(root, "platform", "daemon", "src", "db", "owner", "accessor.ts"),
-			"utf-8",
-		);
-
-		for (const source of [dbSource, dbAccessorSource]) {
-			expect(source).toContain('import { createRequire } from "node:module";');
-			expect(source).toContain("createRequire(import.meta.url)");
-			expect(source).not.toContain('await import("node:module")');
-		}
-		expect(dbSource).not.toContain('({ Database } = require("bun:sqlite"));');
+		const source = readFileSync(join(root, "platform", "core", "binding", "native.ts"), "utf-8");
+		expect(source).toContain('import { createRequire } from "node:module";');
+		expect(source).toContain("createRequire(import.meta.url)");
+		expect(source).not.toContain('await import("node:module")');
+		expect(source).not.toContain('({ Database } = require("bun:sqlite"));');
 	});
 
 	test("builds native Signet binaries in the release matrix", () => {

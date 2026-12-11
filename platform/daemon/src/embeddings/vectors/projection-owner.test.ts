@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { findSqliteVecExtension, syncEmbeddingCompartment, vectorSearchWithMetadata } from "@signet/core";
+import { bindVectorAdmissionWriters, syncEmbeddingCompartment, vectorSearchWithMetadata } from "@signet/core";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { currentClassificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 import { executeEmbeddingProjection } from "./projection-owner";
 import { embeddingProfileFingerprint } from "../index/profile";
@@ -10,7 +11,7 @@ test("new vectors inherit their memory label and profile rebuilds preserve shard
 	const db = currentClassificationFixture();
 	const extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
-	db.loadExtension(extension);
+	db.prepare("SELECT vec_version()").get();
 	db.exec(
 		"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 	);
@@ -88,7 +89,7 @@ test.each(["promoted", "rebuild"] as const)(
 		try {
 			const extension = findSqliteVecExtension();
 			if (!extension) throw new Error("sqlite-vec required");
-			db.loadExtension(extension);
+			db.prepare("SELECT vec_version()").get();
 			const projection = mode === "promoted" ? "vec_embeddings_staging" : "vec_embeddings";
 			const store = mode === "promoted" ? "embeddings" : "embeddings_staging";
 			const wrongStore = store === "embeddings" ? "embeddings_staging" : "embeddings";
@@ -114,7 +115,7 @@ test.each(["promoted", "rebuild"] as const)(
 				mode === "rebuild" ? JSON.stringify({ ...profile, projectionSlot: "staging", projectionRebuild: true }) : null,
 			);
 			db.exec(
-				`CREATE VIRTUAL TABLE ${projection} USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)`,
+				`DROP TABLE IF EXISTS ${projection};CREATE VIRTUAL TABLE ${projection} USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)`,
 			);
 			db.prepare(
 				`INSERT INTO ${store}(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('legacy','hash','memory','m',?,3,'now','default','chunk')`,
@@ -147,10 +148,11 @@ test("projection owner resumes metadata-only upgrade repair and keeps the legacy
 	try {
 		const extension = findSqliteVecExtension();
 		if (!extension) throw new Error("sqlite-vec required");
-		db.loadExtension(extension);
+		db.prepare("SELECT vec_version()").get();
 		db.exec(
 			"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);UPDATE vector_shard_repairs SET phase='pending',active_generation=0 WHERE projection='vec_embeddings'",
 		);
+		bindVectorAdmissionWriters(db);
 		db.prepare(
 			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('legacy','hash','memory','m',?,3,'now','default','chunk')",
 		).run(new Float32Array([1, 0, 0]));

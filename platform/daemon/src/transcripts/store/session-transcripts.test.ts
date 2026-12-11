@@ -1,8 +1,9 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type DbAccessor, closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { type DbAccessor, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import {
 	ensureCanonicalTranscriptHistory,
 	getStoredSessionTranscriptInfoAsync,
@@ -95,7 +96,7 @@ describe("canonical transcript backfill of legacy records", () => {
 	}
 
 	async function insertTranscriptRow(root: string, sessionKey: string, content: string): Promise<void> {
-		initDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
+		await initTestDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
 		await getDbAccessor().withWriteTxAsync((db) => {
 			db.exec(
 				`CREATE TABLE IF NOT EXISTS session_transcripts (
@@ -166,10 +167,10 @@ describe("session transcript live turns", () => {
 		dir = "";
 	});
 
-	function init(): DbAccessor {
+	async function init(): Promise<DbAccessor> {
 		dir = mkdtempSync(join(tmpdir(), "signet-session-transcripts-append-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		return getDbAccessor();
 	}
 
@@ -218,7 +219,7 @@ describe("session transcript live turns", () => {
 	}
 
 	it("rejects a live turn without an author before any transcript mutation", async () => {
-		const accessor = init();
+		const accessor = await init();
 		const turn = userTurn("missing-author", "codex", null, "missing attribution");
 		Reflect.deleteProperty(turn.input.projection, "author");
 		await expect(captureTranscriptOwned(turn)).rejects.toThrow("explicit author");
@@ -235,7 +236,7 @@ describe("session transcript live turns", () => {
 	});
 
 	it("appends a Stop to the stored row through the committed turn", async () => {
-		const accessor = init();
+		const accessor = await init();
 		await upsertSessionTranscriptAsync("live-session", "User: first", "claude-code", "/repo", "agent-a");
 
 		expect(await stop("live-session", "claude-code", "/repo", "second")).toBe(true);
@@ -249,7 +250,7 @@ describe("session transcript live turns", () => {
 	});
 
 	it("commits upserts and concurrent live turns through the database owner without a local write", async () => {
-		const accessor = init();
+		const accessor = await init();
 		const { dbOwnerQuery, getDbOwner, ownerStatement } = await import("../../db/owner/runtime");
 		await dbOwnerQuery(ownerStatement("SELECT 1", [], "get"), { operation: "test.transcript.owner.ready" });
 		const owner = await getDbOwner();
@@ -300,7 +301,7 @@ describe("session transcript live turns", () => {
 	});
 
 	it("keeps the Stop pending without overwriting the row when the store read fails", async () => {
-		const accessor = init();
+		const accessor = await init();
 		await upsertSessionTranscriptAsync("live-session", "User: first", "claude-code", "/repo", "agent-a");
 		const { dbOwnerQuery, ownerStatement } = await import("../../db/owner/runtime");
 		const rename = (from: string, to: string) =>
@@ -320,7 +321,7 @@ describe("session transcript live turns", () => {
 	});
 
 	it("keeps the stored project when a Stop has no project", async () => {
-		const accessor = init();
+		const accessor = await init();
 		await upsertSessionTranscriptAsync("live-session", "User: first", "claude-code", "/repo", "agent-a");
 
 		expect(await stop("live-session", "claude-code", null, "second")).toBe(true);
@@ -330,7 +331,7 @@ describe("session transcript live turns", () => {
 	});
 
 	it("commits a Stop to the exact session key without copying a row stored under an alias", async () => {
-		const accessor = init();
+		const accessor = await init();
 		const hyphenKey = "019f3a7a-218f-7000-b6a3-0dcc8801a625";
 		const colonKey = "019f3a7a-218f:7000:b6a3-0dcc8801a625";
 		await upsertSessionTranscriptAsync(hyphenKey, "User: first", "oh-my-pi", "/repo", "agent-a");

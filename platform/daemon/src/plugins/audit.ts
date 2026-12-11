@@ -1,6 +1,9 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { preflightWorkspace, redactCredentials, resolveDefaultBasePath, resolveWorkspaceLayout } from "@signet/core";
+import { preflightWorkspace } from "@signet/core/workspace";
+import { redactCredentials } from "@signet/core/credential-detection";
+import { resolveDefaultBasePath } from "@signet/core/constants";
+import { resolveWorkspaceLayout } from "@signet/core/workspace-layout";
 import { logger } from "../runtime/logging/logger.js";
 
 export type PluginAuditResultV1 = "ok" | "denied" | "degraded" | "error";

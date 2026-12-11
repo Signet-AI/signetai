@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor } from "../db/owner/accessor";
 import * as ownerRuntime from "../db/owner/runtime";
 import { type FakeSmtpServer, startFakeSmtp } from "./test-support/fake-smtp";
 import { registerOrganizationRoutes } from "../http/routes/organization-routes";
@@ -187,7 +188,7 @@ beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "org-email-"));
 	process.env.SIGNET_PATH = dir;
 	setSecretKeyringAdapterForTests(keyring());
-	initDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
+	await initTestDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
 	writeFileSync(join(dir, "agent.yaml"), "auth:\n  mode: team\nembedding:\n  provider: none\n");
 	setup = (await ensureSetupToken()) ?? "";
 	admin = "";

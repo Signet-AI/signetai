@@ -1,3 +1,4 @@
+import { compartmentForWrite } from "@signet/core-binding";
 import { auditOrgExport } from "../../auth/organization-admin";
 import { encodeExportRecord } from "../../embeddings/vectors/projection-worker-client";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
@@ -9,7 +10,6 @@ import { join } from "node:path";
 import {
 	type AgentRosterReadPolicy,
 	applyRecallScoreThreshold,
-	compartmentForWrite,
 	redactCredentials,
 	vectorSearchWithMetadata,
 } from "@signet/core";
@@ -2122,6 +2122,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			if (e instanceof Error && e.message.startsWith("supersedes target rejected:")) {
 				return c.json({ error: e.message }, 400);
 			}
+			if (e instanceof Error && "code" in e && e.code === "STALE_EPOCH")
+				return c.json({ error: "another owner took over this workspace", code: "STALE_EPOCH" }, 503);
 			return c.json({ error: "Failed to save memory" }, 500);
 		}
 		let embedded = false;
@@ -2319,6 +2321,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		} catch (e) {
 			recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
 			logger.error("memory", "Search (recall alias) failed", e as Error);
+			if (e instanceof Error && "code" in e && e.code === "STALE_EPOCH")
+				return c.json({ error: e.message, code: e.code, results: [] }, 503);
 			if ((e as { readonly code?: unknown })?.code === "DB_OWNER_WRITES_BLOCKED") {
 				return c.json(
 					{
@@ -3567,6 +3571,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const recallSurface = normalizeRecallSurface(body.recallSurface, "explicit_api");
 			if (recallAttempted) recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
 			logger.error("memory", "Recall failed", e as Error);
+			if (e instanceof Error && "code" in e && e.code === "STALE_EPOCH")
+				return c.json({ error: e.message, code: e.code, results: [] }, 503);
 			if ((e as { readonly code?: unknown })?.code === "DB_OWNER_WRITES_BLOCKED") {
 				return c.json(
 					{

@@ -1,6 +1,7 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import * as prompts from "@inquirer/prompts";
+import { openConnection } from "@signet/core-binding";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -446,7 +447,11 @@ memory:
 		const dbPath = join(basePath, "memory", "memories.db");
 		mkdirSync(join(basePath, "memory"), { recursive: true });
 		writeIdentityTemplates(templatesPath);
-		const seed = Database(dbPath);
+		const seed = openConnection(dbPath, {
+			deferMigrations: true,
+			networkFilesystem: false,
+			now: new Date().toISOString(),
+		});
 		seed.exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL, checksum TEXT);
 			CREATE TRIGGER reject_migration BEFORE INSERT ON schema_migrations WHEN NEW.version = 2
 			BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`);
@@ -462,7 +467,11 @@ memory:
 				allowUnprotectedWorkspace: true,
 			}),
 		).rejects.toThrow("setup exited");
-		const reopened = Database(dbPath);
+		const reopened = openConnection(dbPath, {
+			deferMigrations: true,
+			networkFilesystem: false,
+			now: new Date().toISOString(),
+		});
 		try {
 			expect(reopened.prepare("SELECT version FROM schema_migrations").all()).toEqual([]);
 			expect(reopened.prepare("SELECT name FROM sqlite_master WHERE name = 'memories'").all()).toEqual([]);

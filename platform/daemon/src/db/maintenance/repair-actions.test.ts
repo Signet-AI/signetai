@@ -1,9 +1,11 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { compartmentFor, findSqliteVecExtension } from "@signet/core";
+import { compartmentFor } from "@signet/core";
 import { currentClassificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 import { readMemoriesFtsSql } from "../../../../core/src/fts-schema";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { normalizeAndHashContent } from "../../recall/text/content-normalization";
 import type { DbAccessor, ReadDb, ReadAdmissionOptions, WriteDb } from "../owner/accessor";
 import { toFtsSchemaQueryDb } from "../owner/accessor";
@@ -282,7 +284,7 @@ describe("createRateLimiter", () => {
 	});
 
 	it("resets hourly count after the hour window expires", async () => {
-		const limiter = createRateLimiter();
+		const _limiter = createRateLimiter();
 		const lim = createRateLimiter();
 		for (let i = 0; i < 49; i++) {
 			lim.record("x");
@@ -322,7 +324,7 @@ describe("checkRepairGate", () => {
 
 describe("pruneGenericEntities", () => {
 	it("dry-runs and deletes generic entities without touching pinned or concrete entities", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const limiter = createRateLimiter();
@@ -361,7 +363,7 @@ describe("pruneGenericEntities", () => {
 	});
 
 	it("prunes Markdown-polluted and standalone structural nodes while preserving specific names", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const limiter = createRateLimiter();
@@ -411,7 +413,7 @@ describe("pruneGenericEntities", () => {
 	});
 
 	it("continues scanning past recent valid entities to find older generic rows", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const limiter = createRateLimiter();
@@ -442,7 +444,7 @@ describe("pruneGenericEntities", () => {
 	});
 
 	it("bounds inspection work and reports a resumable partial scan", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		let readCalls = 0;
 		let timerFired = false;
@@ -497,7 +499,7 @@ describe("pruneGenericEntities", () => {
 	});
 
 	it("restarts the scan when a previously scanned entity changes behind the keyset cursor", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		let readCalls = 0;
 		const accessor = asAccessor(db, undefined, () => {
@@ -547,7 +549,7 @@ describe("pruneGenericEntities", () => {
 	});
 
 	it("resumes a keyset cursor across equal timestamps without skipping matches", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const limiter = createRateLimiter();
@@ -601,7 +603,7 @@ describe("pruneGenericEntities", () => {
 	});
 
 	it("restarts a resumed cursor when the scan generation changes between calls", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db);
 		const limiter = createRateLimiter();
@@ -662,7 +664,7 @@ describe("pruneGenericEntities", () => {
 	});
 
 	it("stops at the server deadline without applying an unscanned plan", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const baseAccessor = asAccessor(db);
 		let readCalls = 0;
@@ -705,7 +707,7 @@ describe("pruneGenericEntities", () => {
 	});
 
 	it("stops on pressure raised during the final page before deleting candidates", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db, undefined, () => reportEventLoopLag(101));
 		const limiter = createRateLimiter();
@@ -737,7 +739,7 @@ describe("pruneGenericEntities", () => {
 	});
 
 	it("stops between pages when system pressure rises without applying partial candidates", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		let readCalls = 0;
 		const accessor = asAccessor(db, undefined, () => {
@@ -780,7 +782,7 @@ describe("pruneGenericEntities", () => {
 	});
 
 	it("stops at request cancellation without persisting a partial candidate set", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const controller = new AbortController();
 		let readCalls = 0;
@@ -820,7 +822,7 @@ describe("pruneGenericEntities", () => {
 	});
 
 	it("revalidates agent ownership and entity state before deleting scanned candidates", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		const accessor = asAccessor(db, undefined, () => {
 			queueMicrotask(() => {
@@ -865,7 +867,7 @@ describe("requeueDeadJobs", () => {
 	let accessor: DbAccessor;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		accessor = asAccessor(db);
 	});
@@ -924,7 +926,7 @@ describe("repair --max-batch aggregate cap (#1053)", () => {
 	let accessor: DbAccessor;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		accessor = asAccessor(db);
 	});
@@ -1081,7 +1083,7 @@ describe("releaseStaleLeases", () => {
 	let accessor: DbAccessor;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		accessor = asAccessor(db);
 	});
@@ -1152,7 +1154,7 @@ describe("checkFtsConsistency", () => {
 	let asyncWriterUsed = false;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		asyncWriterUsed = false;
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		accessor = asAccessor(db, () => {
@@ -1276,7 +1278,7 @@ describe("reembedMissingMemories", () => {
 	let accessor: DbAccessor;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		db.exec("DROP INDEX IF EXISTS idx_memories_content_hash_unique");
 		accessor = asAccessor(db);
@@ -1288,9 +1290,7 @@ describe("reembedMissingMemories", () => {
 
 	for (const migration of [false, true]) {
 		it(`inherits stored memory compartments during ${migration ? "model migration" : "missing embedding repair"}`, async () => {
-			const extension = findSqliteVecExtension();
-			if (!extension) throw new Error("sqlite-vec required");
-			db.loadExtension(extension);
+			db.prepare("SELECT vec_version()").get();
 			db.exec(
 				"DROP TABLE IF EXISTS vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine)",
 			);
@@ -1743,7 +1743,7 @@ describe("reembedMissingMemories", () => {
 	});
 
 	it("migrates an owned parent without overwriting another agent hash cache", async () => {
-		const migrationDb = new Database(":memory:");
+		const migrationDb = createMigrationDb(":memory:");
 		runMigrations(migrationDb as unknown as Parameters<typeof runMigrations>[0]);
 		ensureVecTable(migrationDb);
 		const migrationAccessor = asAccessor(migrationDb);
@@ -1800,7 +1800,7 @@ describe("reembedMissingMemories", () => {
 	});
 
 	it("persists agent_id on new migration embeddings", async () => {
-		const migrationDb = new Database(":memory:");
+		const migrationDb = createMigrationDb(":memory:");
 		runMigrations(migrationDb as unknown as Parameters<typeof runMigrations>[0]);
 		ensureVecTable(migrationDb);
 		const migrationAccessor = asAccessor(migrationDb);
@@ -1836,7 +1836,7 @@ describe("reembedMissingMemories", () => {
 	});
 
 	it("rejects an empty memory agent_id on migration repair", async () => {
-		const migrationDb = new Database(":memory:");
+		const migrationDb = createMigrationDb(":memory:");
 		runMigrations(migrationDb as unknown as Parameters<typeof runMigrations>[0]);
 		ensureVecTable(migrationDb);
 		const migrationAccessor = asAccessor(migrationDb);
@@ -2606,7 +2606,7 @@ describe("reembedMissingMemories", () => {
 
 describe("reembedModelMigration", () => {
 	it("replaces complete vectors when the stored model differs", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		ensureVecTable(db);
 		const accessor = asAccessor(db);
@@ -2647,7 +2647,7 @@ describe("reembedModelMigration", () => {
 	});
 
 	it("refuses a live run and leaves vectors untouched when the vec index is pinned to a different dimension", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		ensureVecTable(db);
 		const accessor = asAccessor(db);
@@ -2686,7 +2686,7 @@ describe("reembedModelMigration", () => {
 	});
 
 	it("skips stale migration vectors when promotion happens during provider work", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		ensureVecTable(db);
 		const accessor = asAccessor(db);
@@ -2754,7 +2754,7 @@ describe("reembedModelMigration", () => {
 	});
 
 	it("skips stale migration vectors when content changes during provider work", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		ensureVecTable(db);
 		const accessor = asAccessor(db);
@@ -2823,7 +2823,7 @@ describe("reembedModelMigration", () => {
 	});
 
 	it("survives a per-row write failure, records partial progress, and still returns a structured result", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		ensureVecTable(db);
 		const now = new Date().toISOString();
@@ -2891,7 +2891,7 @@ describe("cleanOrphanedEmbeddings", () => {
 	let accessor: DbAccessor;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		db.exec("DROP INDEX IF EXISTS idx_memories_content_hash_unique");
 		ensureVecTable(db);
@@ -2969,7 +2969,7 @@ describe("getEmbeddingGapStats", () => {
 	let accessor: DbAccessor;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		accessor = asAccessor(db);
 	});
@@ -3048,7 +3048,7 @@ describe("getDedupStats", () => {
 	let accessor: DbAccessor;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		db.exec("DROP INDEX IF EXISTS idx_memories_content_hash_unique");
 		accessor = asAccessor(db);
@@ -3125,7 +3125,7 @@ describe("deduplicateMemories", () => {
 	let accessor: DbAccessor;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		db.exec("DROP INDEX IF EXISTS idx_memories_content_hash_unique");
 		accessor = asAccessor(db);
@@ -3369,7 +3369,7 @@ describe("resyncVectorIndex", () => {
 	let accessor: DbAccessor;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 		ensureVecTable(db);
 		accessor = asAccessor(db);

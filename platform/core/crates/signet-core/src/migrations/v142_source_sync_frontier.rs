@@ -1,0 +1,8 @@
+use super::add_column;
+use crate::error::Result;
+use crate::storage::Connection;
+
+pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
+    add_column(conn, "source_sync_checkpoints", "frontier", r###"TEXT"###)?;
+    Ok(())
+}

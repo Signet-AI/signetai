@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { type WriteDb, closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { type WriteDb, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { createDreamingAgentTools } from "../../dreaming/tools/agent-tools";
 import { bindDreamingPassTools } from "../../dreaming/tools/pass-tools";
 import type { PiAgentTool } from "../../inference/providers/pi-agent-protocol";
@@ -13,10 +14,10 @@ import { localPrincipal } from "../../auth/principal";
 describe("POST /api/dream/tools/apply_ontology_ops", () => {
 	let agentsDir = "";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		agentsDir = mkdtempSync(join(tmpdir(), "signet-dreaming-tools-route-"));
 		mkdirSync(join(agentsDir, "memory"), { recursive: true });
-		initDbAccessor(join(agentsDir, "memory", "memories.db"), { agentsDir });
+		await initTestDbAccessor(join(agentsDir, "memory", "memories.db"), { agentsDir });
 	});
 
 	afterEach(async () => {
@@ -50,7 +51,14 @@ describe("POST /api/dream/tools/apply_ontology_ops", () => {
 			);
 			if (typeof progress === "object" && progress !== null && "count" in progress && progress.count === 20)
 				return Promise.reject(new Error("injected route writer rejection"));
-			return enqueue(fn);
+			return enqueue((db) => {
+				const clock = spyOn(performance, "now").mockReturnValue(0);
+				try {
+					return fn(db);
+				} finally {
+					clock.mockRestore();
+				}
+			});
 		};
 		const app = new Hono();
 		app.use("*", async (c, next) => {
@@ -102,10 +110,10 @@ describe("POST /api/dream/tools/:capability for a request that names a pass", ()
 	let agentsDir = "";
 	let release: (() => Promise<void>) | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		agentsDir = mkdtempSync(join(tmpdir(), "signet-dreaming-pass-tools-route-"));
 		mkdirSync(join(agentsDir, "memory"), { recursive: true });
-		initDbAccessor(join(agentsDir, "memory", "memories.db"), { agentsDir });
+		await initTestDbAccessor(join(agentsDir, "memory", "memories.db"), { agentsDir });
 	});
 
 	afterEach(async () => {

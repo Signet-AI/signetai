@@ -1,10 +1,11 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { ensureAgentRegistered } from "../../agents/identity/agent-id";
-import { closeDbAccessor, getDbAccessor, initDbAccessor, runWriteTxAsync } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, runWriteTxAsync } from "../../db/owner/accessor";
 import { getKnowledgeGraphForConstellation } from "../../ontology/graph/knowledge-graph";
 import {
 	invalidateDreamingEpisodicTokenBacklog,
@@ -67,10 +68,10 @@ async function seedEpisodicSources(count: number): Promise<void> {
 describe("GET /api/knowledge/constellation backlog measurement", () => {
 	let dir = "";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-constellation-route-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
@@ -199,14 +200,14 @@ async function seedIsolatedAgentEntities(): Promise<void> {
 describe("GET /api/knowledge/constellation agent scope", () => {
 	let dir = "";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-constellation-scope-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
-	afterEach(() => {
-		closeDbAccessor();
+	afterEach(async () => {
+		await closeDbAccessor();
 		if (dir) rmSync(dir, { recursive: true, force: true });
 		dir = "";
 	});
@@ -341,10 +342,10 @@ async function seedRankedFacts(): Promise<void> {
 describe("GET /api/knowledge/constellation bounds", () => {
 	let dir = "";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-constellation-bounds-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {

@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,8 +6,9 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { resolveWorkspaceLayout, runMigrations } from "@signet/core";
 import { Database } from "bun:sqlite";
+import { openConnection } from "@signet/core-binding";
 import { logger } from "../../runtime/logging/logger";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import * as runtime from "../../db/owner/runtime";
 import { DbOwnerError } from "../../db/owner/client";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "./lifecycle";
@@ -28,11 +30,11 @@ import { redactTranscriptFileBatch } from "./files";
 import { WriteProject } from "../../memory/write-project";
 
 let root = "";
-beforeEach(() => {
+beforeEach(async () => {
 	root = mkdtempSync(join(tmpdir(), "transcript-review-"));
 	mkdirSync(join(root, "memory"));
 	process.env.SIGNET_PATH = root;
-	initDbAccessor(join(root, "memory", "memories.db"));
+	await initTestDbAccessor(join(root, "memory", "memories.db"));
 });
 afterEach(async () => {
 	await closeDbAccessor();
@@ -279,10 +281,9 @@ test("completing deletion invalidates only DB-registered pending temps for the s
 });
 
 test("an intent at or behind the owner high-water logs the hashed key and both sequences", () => {
-	const db = new Database(":memory:");
+	const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 	const warn = spyOn(logger, "warn").mockImplementation(() => {});
 	try {
-		runMigrations(db);
 		db.prepare(
 			"INSERT INTO session_transcript_deletions (agent_id,session_key,watermark,lifecycle_intent_seq) VALUES ('review','skip-intent','2020-01-01',42)",
 		).run();
@@ -441,12 +442,13 @@ test("journaled lifecycle intent survives restart and a backward clock", () => {
 	mkdirSync(join(workspace, "memory"), { recursive: true });
 	const module = (path: string): string => new URL(`${path}.ts`, import.meta.url).href;
 	const setup = `
-		import { initDbAccessor, closeDbAccessor, getDbAccessor } from ${JSON.stringify(module("../../db/owner/accessor"))};
+		import { closeDbAccessor, getDbAccessor } from ${JSON.stringify(module("../../db/owner/accessor"))};
+		import { initTestDbAccessor } from ${JSON.stringify(module("../../../test-support/joined-accessor"))};
 		import { deleteSessionTranscript, updateTranscriptLifecycle } from ${JSON.stringify(module("./lifecycle"))};
 		import { upsertSessionTranscriptAsync } from ${JSON.stringify(module("./session-transcripts"))};
 		import { withTranscriptLifecycleIntents } from ${JSON.stringify(module("./lifecycle-intents"))};
 		import { dbOwnerTranscriptOperation, getDbOwnerForAccessor } from ${JSON.stringify(module("../../db/owner/runtime"))};
-		initDbAccessor(process.env.SIGNET_PATH + "/memory/memories.db");
+		await initTestDbAccessor(process.env.SIGNET_PATH + "/memory/memories.db");
 		const input = { agentId: "clock", sessionKey: "restart-clock" };
 		const clock = Date.now;
 	`;

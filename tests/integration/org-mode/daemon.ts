@@ -209,7 +209,7 @@ export class OrgDaemon {
 			);
 		} catch (error) {
 			await this.stop();
-			throw new Error(`Daemon boot failed: ${this.stderr}`, { cause: error });
+			throw new Error(`Daemon boot failed: ${this.stderr}\n${this.stdout}`, { cause: error });
 		}
 	}
 	async waitForDreamingRegistration(): Promise<void> {

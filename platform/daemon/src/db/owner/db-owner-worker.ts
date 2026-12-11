@@ -1,25 +1,26 @@
+import {
+	compartmentForWrite,
+	configureEvidencePurgeConnection,
+	syncEmbeddingCompartment,
+	inFlightClassificationSql,
+} from "@signet/core-binding";
 import { executeEmbeddingProjectionInTx } from "../../embeddings/vectors/projection-owner";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
 import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { AUTHORITY_TABLES } from "../../auth/authority-epoch";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { open, openConnection, type Connection } from "@signet/core-binding";
 import { ownerAdmittedScan } from "./native";
 
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { dirname, resolve } from "node:path";
 import {
-	compartmentForWrite,
-	configureEvidencePurgeConnection,
 	withWritePrincipal,
-	syncEmbeddingCompartment,
 	deleteCompartmentVectors,
 	activeVectorProjectionTable,
-	inFlightClassificationSql,
 	activeVectorSearchTables,
-	findSqliteVecExtension,
+	resolveSqliteJournalConfig,
 	requireReadScope,
 	readScopeSql,
 	resolveWorkspaceLayout,
@@ -89,7 +90,7 @@ interface SqliteRunResult {
 interface SqliteStatement {
 	finalize?(): void;
 	all<Row = unknown>(...params: readonly unknown[]): Row[];
-	get(...params: readonly unknown[]): Record<string, unknown> | undefined;
+	get(...params: readonly unknown[]): Record<string, unknown> | null | undefined;
 	run(...params: readonly unknown[]): SqliteRunResult;
 }
 
@@ -98,11 +99,6 @@ interface SqliteDatabase {
 	exec(sql: string): void;
 	loadExtension?(path: string): void;
 	close(throwOnError?: boolean): void;
-}
-
-interface SqliteDatabaseConstructor {
-	new (path: string, options?: Record<string, unknown>): SqliteDatabase;
-	setCustomSQLite?: (path: string) => void;
 }
 
 interface JobExecutionContext {
@@ -118,34 +114,7 @@ class DbOwnerCancellationRequested extends Error {
 	}
 }
 
-const require = createRequire(import.meta.url);
 const PARENT_SHUTDOWN_GRACE_MS = 10_000;
-
-const Database = (
-	typeof (globalThis as Record<string, unknown>).Bun !== "undefined"
-		? require("bun:sqlite").Database
-		: (() => {
-				try {
-					return require("node:sqlite").DatabaseSync;
-				} catch {
-					return require("better-sqlite3");
-				}
-			})()
-) as SqliteDatabaseConstructor;
-
-export function loadSqliteVecIfAvailable(db: SqliteDatabase, extension: string): boolean {
-	try {
-		if (typeof db.loadExtension !== "function") throw new Error("SQLite loadExtension API unavailable");
-		db.loadExtension(extension);
-		return true;
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		console.warn(
-			`sqlite-vec extension could not be loaded on ${process.platform}: ${message}; continuing with bounded canonical-vector fallback, KNN throughput is degraded`,
-		);
-		return false;
-	}
-}
 
 export function shouldRecordDbOwnerCancellation(
 	jobId: string,
@@ -173,6 +142,7 @@ export function runDbOwnerWorker(): void {
 	const authorityInstance = randomUUID();
 	let authorityEpoch = 0n;
 	let authorityEpochReady = false;
+	let staleEpoch = false;
 	const parentPid = process.ppid;
 	let parentShutdownGrace: ReturnType<typeof setTimeout> | undefined;
 	const awaitParentShutdown = (): void => {
@@ -184,6 +154,7 @@ export function runDbOwnerWorker(): void {
 	process.on("SIGINT", awaitParentShutdown);
 	let db = undefined as unknown as SqliteDatabase;
 	let readDb: SqliteDatabase | undefined;
+	let coreConnection: Connection;
 	const scopedHeads = new ScopedHeadCache((key) => {
 		db.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
 		db.prepare("DELETE FROM temp.signet_head_scopes WHERE cache_key=?").run(key);
@@ -222,7 +193,7 @@ export function runDbOwnerWorker(): void {
 	};
 
 	function send(event: DbOwnerEvent): void {
-		if (authorityEpochReady && event.type === "result") {
+		if (authorityEpochReady && !staleEpoch && event.type === "result") {
 			const epoch = db.prepare("SELECT epoch FROM temp.signet_authority_epoch WHERE id=1").get()?.epoch;
 			if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 0)
 				throw new Error("Invalid authority epoch");
@@ -238,7 +209,11 @@ export function runDbOwnerWorker(): void {
 		let frames: Iterable<string>;
 		try {
 			frames = encodeDbOwnerMessage(
-				JSON.stringify({ ...event, authorityVersion: `${authorityInstance}:${authorityEpoch}` }),
+				JSON.stringify({
+					...event,
+					coreEpoch: event.type === "result" ? coreConnection.epoch : undefined,
+					authorityVersion: `${authorityInstance}:${authorityEpoch}`,
+				}),
 			);
 		} catch (error) {
 			if (!(error instanceof DbOwnerFrameTooLargeError) || event.type !== "result") throw error;
@@ -265,21 +240,13 @@ export function runDbOwnerWorker(): void {
 		while (!existsSync(startupRelease)) Atomics.wait(signal, 0, 0, 5);
 	}
 
-	const sqlitePath = process.env.SIGNET_DB_OWNER_SQLITE_PATH ?? process.env.SIGNET_SQLITE_PATH;
 	try {
-		if (sqlitePath !== undefined && existsSync(sqlitePath) && typeof Database.setCustomSQLite === "function") {
-			Database.setCustomSQLite(sqlitePath);
-		}
-		db = new Database(dbPath);
-		configureEvidencePurgeConnection(db);
-		db.exec("PRAGMA busy_timeout = 5000");
-		db.exec("PRAGMA synchronous = FULL");
-		const vecExtension = findSqliteVecExtension();
-		if (vecExtension !== null && loadSqliteVecIfAvailable(db, vecExtension))
-			bindVectorAdmissionWriters(db, activeVectorSearchTables(db), false);
-		db = withFtsAdmissionWrites(db);
-		installAuthorityEpoch();
-		installHeadInvalidation();
+		coreConnection = open(dbPath, {
+			networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,
+			now: new Date().toISOString(),
+			deferMigrations: true,
+		}).connection();
+		db = coreConnection;
 	} catch (error) {
 		send({ type: "fatal", error: serializeError(error) });
 		closeAndExit(1);
@@ -466,7 +433,13 @@ export function runDbOwnerWorker(): void {
 	function executeReadOnlyStatement(statement: DbOwnerStatement): unknown {
 		if (statement.result === "run") throw new Error("DB owner readonly statements must return rows");
 		const reuse = /^(SELECT|WITH)\b/i.test(statement.sql.trimStart());
-		const readonlyDb = (reuse ? readDb : undefined) ?? new Database(ownerDbPath, { readonly: true });
+		const readonlyDb =
+			(reuse ? readDb : undefined) ??
+			openConnection(ownerDbPath, {
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+				readonly: true,
+			});
 		try {
 			if (readonlyDb !== readDb) {
 				configureEvidencePurgeConnection(readonlyDb);
@@ -1030,12 +1003,12 @@ export function runDbOwnerWorker(): void {
 						chunk.chunkText,
 						new Date().toISOString(),
 						input.agentId,
-						compartmentForWrite(database, { agentId: input.agentId, sourceId: chunk.id }),
+						compartmentForWrite(db, { agentId: input.agentId, sourceId: chunk.id }),
 					);
 				if (vecAvailable && vecDimensions === String(vector.length)) {
 					for (const stored of database.prepare("SELECT id FROM embeddings WHERE id=?").all(embeddingId))
 						if (typeof stored === "object" && stored !== null && "id" in stored && typeof stored.id === "string")
-							syncEmbeddingCompartment(database, "embeddings", stored.id, vecTable);
+							syncEmbeddingCompartment(db, "embeddings", stored.id, vecTable);
 				}
 				database.exec("COMMIT");
 				if (context) context.committed = true;
@@ -1192,7 +1165,7 @@ export function runDbOwnerWorker(): void {
 		}
 		if (!recallAccessorReady) {
 			const { initDbAccessorAsync } = await import("./accessor");
-			await initDbAccessorAsync(ownerDbPath);
+			await initDbAccessorAsync(ownerDbPath, { connection: coreConnection });
 			recallAccessorReady = true;
 		}
 		const { getDbAccessor } = await import("./accessor");
@@ -1251,7 +1224,7 @@ export function runDbOwnerWorker(): void {
 	async function executeVectorSearch(payload: DbOwnerVectorSearchPayload): Promise<unknown> {
 		if (!recallAccessorReady) {
 			const { initDbAccessorAsync } = await import("./accessor");
-			await initDbAccessorAsync(ownerDbPath);
+			await initDbAccessorAsync(ownerDbPath, { connection: coreConnection });
 			recallAccessorReady = true;
 		}
 		const { getDbAccessor } = await import("./accessor");
@@ -1282,6 +1255,7 @@ export function runDbOwnerWorker(): void {
 		let lastProgressAt = 0;
 		const initialization = await initDbAccessorAsync(ownerDbPath, {
 			agentsDir,
+			connection: coreConnection,
 			deadlineAt: context?.deadlineAt,
 			onMigrationProgress:
 				context === undefined
@@ -1321,53 +1295,7 @@ export function runDbOwnerWorker(): void {
 	}
 
 	function installAuthorityEpoch(): void {
-		db.exec(
-			"CREATE TEMP TABLE IF NOT EXISTS signet_authority_epoch (id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL); INSERT OR IGNORE INTO signet_authority_epoch VALUES (1,0)",
-		);
 		authorityEpochReady = true;
-		for (const table of [
-			...AUTHORITY_TABLES,
-			"classifications",
-			"classification_audience",
-			"classification_assignments",
-			"compartments",
-			"compartment_members",
-			"org_jobs",
-		]) {
-			const columns = db
-				.prepare(`PRAGMA table_info("${table}")`)
-				.all()
-				.flatMap((row) => {
-					if (typeof row !== "object" || row === null || !("name" in row) || typeof row.name !== "string") return [];
-					return [row.name];
-				});
-			if (columns.length === 0) continue;
-			for (const event of ["INSERT", "DELETE", "UPDATE"])
-				db.exec(`DROP TRIGGER IF EXISTS temp."signet_authority_${table}_${event}"`);
-			for (const event of ["INSERT", "DELETE"])
-				db.exec(
-					`CREATE TEMP TRIGGER IF NOT EXISTS "signet_authority_${table}_${event}" AFTER ${event} ON main."${table}" BEGIN UPDATE signet_authority_epoch SET epoch=epoch+1 WHERE id=1; END`,
-				);
-			const changed = columns
-				.filter(
-					(column) =>
-						![
-							"last_used_at",
-							"last_seen_at",
-							"updated_at",
-							...(table === "org_jobs" ? ["progress_json"] : []),
-						].includes(column),
-				)
-				.map((column) => {
-					const quoted = `"${column.replaceAll('"', '""')}"`;
-					return `OLD.${quoted} IS NOT NEW.${quoted}`;
-				})
-				.join(" OR ");
-			if (changed)
-				db.exec(
-					`CREATE TEMP TRIGGER IF NOT EXISTS "signet_authority_${table}_UPDATE" AFTER UPDATE ON main."${table}" WHEN ${changed} BEGIN UPDATE signet_authority_epoch SET epoch=epoch+1 WHERE id=1; END`,
-				);
-		}
 	}
 
 	function installHeadInvalidation(): void {
@@ -1464,6 +1392,13 @@ export function runDbOwnerWorker(): void {
 	}
 
 	async function execute(job: DbOwnerJob, context: JobExecutionContext): Promise<unknown> {
+		if (staleEpoch && job.lane !== "read" && job.lane !== "verify")
+			throw Object.assign(new Error("another owner took over this workspace"), { code: "STALE_EPOCH" });
+		if (job.request.kind !== "initialize" && job.lane !== "verify" && coreConnection.epoch === 0) {
+			throw Object.assign(new Error("DB owner must initialize before serving jobs"), {
+				code: "DB_OWNER_NOT_INITIALIZED",
+			});
+		}
 		if (job.request.kind === "session_start_candidates") {
 			if (job.lane !== "read") throw new Error("Candidate pools require the read lane");
 			const scope = requireReadScope(job.request.scope);
@@ -1820,10 +1755,9 @@ export function runDbOwnerWorker(): void {
 			);
 		}
 		if (job.request.kind === "health_ready") {
-			const { hasPendingMigrations } = await import("@signet/core");
 			const { getQueueHealth } = await import("../../telemetry/diagnostics/diagnostics");
 			return {
-				migrationsOk: !hasPendingMigrations(db as never),
+				migrationsOk: !coreConnection.hasPendingMigrations(),
 				queueHealth: getQueueHealth(db as never),
 			};
 		}
@@ -2031,6 +1965,8 @@ export function runDbOwnerWorker(): void {
 	}
 	function repairFtsBatch(): void {
 		ftsRepairDue = false;
+		if (coreConnection.epoch === 0) return;
+		if (staleEpoch) return;
 		if (writeBlocked) {
 			scheduleFtsRepair(1000);
 			return;
@@ -2105,6 +2041,9 @@ export function runDbOwnerWorker(): void {
 						});
 				}
 			} catch (error) {
+				if (typeof error === "object" && error !== null && "code" in error && error.code === "STALE_EPOCH") {
+					staleEpoch = true;
+				}
 				if (error instanceof DbOwnerCancellationRequested) {
 					result(job.id, "cancelled", undefined, { startedAt, finishedAt: Date.now() });
 				} else {
@@ -2134,6 +2073,10 @@ export function runDbOwnerWorker(): void {
 		if (command.type === "cancel") {
 			if (!shouldRecordDbOwnerCancellation(command.jobId, activeJobId, foregroundQueue, maintenanceQueue)) return;
 			cancelled.add(command.jobId);
+			return;
+		}
+		if (command.type === "retire_writes") {
+			staleEpoch = true;
 			return;
 		}
 		if (command.type === "set_write_blocked") {

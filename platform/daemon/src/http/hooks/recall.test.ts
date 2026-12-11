@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -86,7 +87,7 @@ memory:
 		process.env.SIGNET_PATH = dir;
 
 		const dbAccessor = await import("../../db/owner/accessor");
-		dbAccessor.initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		closeDbAccessor = dbAccessor.closeDbAccessor;
 		getDbAccessor = () => dbAccessor.getDbAccessor();
 		captureWorker = await (await import("../../transcripts/capture/worker")).startTranscriptCaptureWorker(

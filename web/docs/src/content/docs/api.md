@@ -81,6 +81,12 @@ When the database owner is unavailable, routes return `503` with
 `retryable: true` and the owner `code`. A write that was already sent may or
 may not have completed.
 
+If another owner takes over the workspace, writes return `503` with
+`code: "STALE_EPOCH"`. Health then reports `dbOwner.state: "retired"`, not an
+integrity failure. Reads, including recall, keep working until the retired
+owner exits; after that, routes return `503`. The daemon does not take
+ownership back on its own; resolve ownership before restarting it.
+
 ## Reference pages
 
 | Page | Contents |

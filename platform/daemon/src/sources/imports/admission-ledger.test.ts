@@ -1,11 +1,14 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { createMigrationDb, migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const admissionMigration = migrationAt(160);
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { up as admissionMigration } from "../../../../core/src/migrations/160-import-admission-ledger";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
-import { createDbOwnerClient, type DbOwnerClient } from "../../db/owner/client";
+
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import type { DbOwnerClient } from "../../db/owner/client";
+import { getDbOwner } from "../../db/owner/runtime";
 import {
 	closeRegisteredDbOwnerMaintenance,
 	createDbOwnerMaintenance,
@@ -20,16 +23,9 @@ let owner: DbOwnerClient;
 beforeEach(async () => {
 	root = mkdtempSync(join(tmpdir(), "import-admission-ledger-"));
 	const path = join(root, "test.db");
-	const db = new Database(path);
-	admissionMigration({
-		exec: (sql) => db.exec(sql),
-		prepare: (sql) => db.query(sql),
-	});
-	db.close(true);
 	await closeDbAccessor();
-	initDbAccessor(path);
-	owner = createDbOwnerClient({ dbPath: path });
-	await owner.start();
+	await initTestDbAccessor(path);
+	owner = await getDbOwner(path);
 	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: path, owner }));
 });
 
@@ -88,21 +84,16 @@ test("keys are isolated by agent and workspace, while conflicts stay scoped", as
 });
 
 test("migration 158 upgrades the prior global-key fixture without losing rows or events", async () => {
-	const db = new Database(join(root, "legacy.db"));
+	const db = createMigrationDb(join(root, "legacy.db"));
+	db.migrate({ targetVersion: 159, now: new Date().toISOString() });
 	db.exec(
 		`CREATE TABLE import_admission_ledger (key TEXT PRIMARY KEY, file_name TEXT NOT NULL, status TEXT NOT NULL, original_path TEXT NOT NULL, sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE import_admission_events (id INTEGER PRIMARY KEY AUTOINCREMENT, admission_key TEXT NOT NULL, event TEXT NOT NULL, created_at TEXT NOT NULL);`,
 	);
 	db.exec(
 		"INSERT INTO import_admission_ledger VALUES ('legacy','old.txt','imported','/old','abc',3,'t','t'); INSERT INTO import_admission_events(admission_key,event,created_at) VALUES ('legacy','admitted','t');",
 	);
-	admissionMigration({
-		exec: (sql) => db.exec(sql),
-		prepare: (sql) => db.query(sql),
-	});
-	admissionMigration({
-		exec: (sql) => db.exec(sql),
-		prepare: (sql) => db.query(sql),
-	});
+	admissionMigration(db);
+	admissionMigration(db);
 	db.exec(
 		"INSERT INTO import_admission_ledger (key, agent_id, workspace_id, file_name, status, original_path, sha256, size_bytes, created_at, updated_at) VALUES ('legacy','other-agent','other-workspace','new.txt','pending','/new','def',3,'t','t')",
 	);

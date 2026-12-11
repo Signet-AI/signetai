@@ -1,7 +1,9 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
-import { compartmentFor, findSqliteVecExtension } from "@signet/core";
-import { runMigrations } from "../../../core/src/migrations";
+import { compartmentFor } from "@signet/core";
+import { runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
 import { ensureEmbeddingIndexState } from "../embeddings/index/state";
 import { createConcurrencyAdmission } from "../runtime/concurrency/admission";
 import type { DbAccessor, ReadDb, WriteDb } from "../db/owner/accessor";
@@ -10,7 +12,7 @@ import { DEFAULT_PIPELINE_V2 } from "../config/memory-config";
 import { startDocumentWorker } from "./document";
 
 function freshDb(): Database {
-	const db = new Database(":memory:");
+	const db = createMigrationDb(":memory:");
 	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	return db;
 }
@@ -107,9 +109,6 @@ function jobStatus(db: Database, id: string): string {
 describe("document worker admission", () => {
 	it("inherits the stored document compartment and author on chunk evidence", async () => {
 		const db = freshDb();
-		const extension = findSqliteVecExtension();
-		if (!extension) throw new Error("sqlite-vec required");
-		db.loadExtension(extension);
 		db.exec(
 			"DROP TABLE IF EXISTS vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 		);

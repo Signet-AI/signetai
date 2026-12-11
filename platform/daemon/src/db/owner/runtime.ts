@@ -450,6 +450,9 @@ function inlineOwner(accessor: DbAccessor): DbOwnerClient {
 	return {
 		start: async () => undefined,
 		initialize: async () => ({ initialized: true, pendingVecBackfill: false }),
+		retireWrites: () => {
+			throw new Error("Inline accessors do not own a joined writer");
+		},
 		submit,
 		setWriteBlocked: () => undefined,
 		awaitResult: async <Result>(handle: DbOwnerJobHandle<Result>) => await handle.result,
@@ -493,6 +496,13 @@ async function dbIdentity(dbPath: string): Promise<string> {
 	}
 }
 
+export async function registerDbOwnerClient(dbPath: string, owner: DbOwnerClient): Promise<void> {
+	const current = clients.get(dbPath);
+	if (current !== undefined && current.owner !== owner)
+		throw new Error("A different DB owner is already registered for this workspace");
+	clients.set(dbPath, { owner, identity: await dbIdentity(dbPath), startPromise: null });
+}
+
 export async function startDbOwnerWithRole(
 	dbPath: string,
 	workerRole: "generic" | "recall",
@@ -505,6 +515,7 @@ export async function startDbOwnerWithRole(
 	const current = clients.get(key);
 	if (
 		current !== undefined &&
+		!current.owner.health().staleEpoch &&
 		(current.identity !== identity ||
 			current.owner.health().state === "closed" ||
 			current.owner.health().state === "dead" ||
@@ -590,6 +601,7 @@ function registeredOwnerProxy(owner: DbOwnerClient): DbOwnerClient {
 			void completion.then(release, release);
 			return handle;
 		},
+		retireWrites: () => currentOwner().retireWrites(),
 		setWriteBlocked: (blocked: boolean): void => {
 			currentOwner().setWriteBlocked(blocked);
 		},

@@ -156,10 +156,9 @@ maintenance), `runtime/` (process lifecycle, logging, updates), and
 `workers/` (scheduled background jobs). Only the entry points (`daemon.ts`,
 `dev-daemon.ts`, `index.ts`) sit at the root. Tests live beside the file they cover.
 
-**`platform/core/src/database.ts`** owns the SQLite schema and migrations.
-Any schema change must go through here. The wrapper supports both
-`bun:sqlite` (under Bun) and `better-sqlite3` (under Node.js) via runtime
-detection.
+**`platform/core/crates/signet-core/src/migrations/`** owns the SQLite schema and migrations.
+Any schema change must go through here. TypeScript accesses SQLite through
+`@signet/core-binding`.
 
 Development Workflow
 ---

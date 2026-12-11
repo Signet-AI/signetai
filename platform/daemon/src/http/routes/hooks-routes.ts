@@ -596,6 +596,7 @@ function registerSessionStart(app: Hono): void {
 			if (recallAttempted && !recallOutcomeRecorded) {
 				recordRecallOutcome({ surface: "prompt_injection", error: true, delivery: "not_delivered" });
 			}
+			if (isDbOwnerUnavailable(e) && e.code === "STALE_EPOCH") return c.json({ error: e.message, code: e.code }, 503);
 			if (isRetryableWritePressure(e)) {
 				return captureUnavailableResponse(c, {
 					error: "Write pressure; retry the session start",
@@ -975,6 +976,7 @@ function registerStop(app: Hono): void {
 				});
 				return c.json(stopped, stopped.captured === "pending" ? 202 : 200);
 			} catch (e) {
+				if (isDbOwnerUnavailable(e) && e.code === "STALE_EPOCH") return c.json({ error: e.message, code: e.code }, 503);
 				if (isRetryableWritePressure(e)) {
 					logger.warn("hooks", "Stop hook deferred by write pressure; caller should retry", {
 						error: e instanceof Error ? e.message : String(e),
@@ -1109,6 +1111,7 @@ function registerSessionEnd(app: Hono): void {
 				throw e;
 			}
 		} catch (e) {
+			if (isDbOwnerUnavailable(e) && e.code === "STALE_EPOCH") return c.json({ error: e.message, code: e.code }, 503);
 			if (isRetryableWritePressure(e)) {
 				logger.warn("hooks", "Session end deferred by write pressure; caller should retry", {
 					error: e instanceof Error ? e.message : String(e),

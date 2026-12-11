@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { createMcpServer } from "../mcp/tools";
 import { createIdentityMiddleware } from "../../auth/identity-middleware";
 import { parseAuthConfig } from "../../auth/config";
@@ -42,7 +43,7 @@ beforeEach(async () => {
 	for (const file of readdirSync(join(agentsDir, "memory"))) {
 		if (file.startsWith("memories.db")) rmSync(join(join(agentsDir, "memory"), file), { force: true });
 	}
-	initDbAccessor(dbPath, { agentsDir });
+	await initTestDbAccessor(dbPath, { agentsDir });
 	ensureMemorySupersessionColumns();
 });
 
@@ -343,7 +344,7 @@ describe("memory curator routes", () => {
 		expect(
 			getDbAccessor().withReadDb(
 				(db) =>
-					db.prepare("SELECT superseded_by FROM memories WHERE id = 'mem-chunked'").get("mem-chunked") as {
+					db.prepare("SELECT superseded_by FROM memories WHERE id = ?").get("mem-chunked") as {
 						superseded_by: string | null;
 					},
 			),
@@ -397,7 +398,7 @@ describe("memory curator routes", () => {
 		expect(r2.status).toBe(400);
 		const aRow = getDbAccessor().withReadDb(
 			(db) =>
-				db.prepare("SELECT superseded_by FROM memories WHERE id = 'mem-a'").get("mem-a") as {
+				db.prepare("SELECT superseded_by FROM memories WHERE id = ?").get("mem-a") as {
 					superseded_by: string | null;
 				},
 		);

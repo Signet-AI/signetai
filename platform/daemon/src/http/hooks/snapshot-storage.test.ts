@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { readHookUploadTranscript } from "../../transcripts/capture/hook-uploads";
 import {
 	purgeHookUploadSessionBatchInTx,
@@ -16,7 +17,7 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 test("pending and failed hook snapshots retain each byte once until canonical commit or explicit purge", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "hook-snapshot-storage-"));
 	try {
-		initDbAccessor(join(directory, "data/signet.db"), { agentsDir: directory });
+		await initTestDbAccessor(join(directory, "data/signet.db"), { agentsDir: directory });
 		const accessor = getDbAccessor();
 		let base = "";
 		let id = "";

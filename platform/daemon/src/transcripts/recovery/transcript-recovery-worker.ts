@@ -5,6 +5,8 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
+import { DbOwnerLineBuffer } from "../../db/owner/line-buffer";
+import { handleRecoveryStoreRequest, isRecoveryStoreRequest, RECOVERY_STORE_FRAME_BYTES } from "./store-transport";
 import { logger } from "../../runtime/logging/logger";
 import { hasNativeRuntimeAssets } from "../../runtime/update/native-runtime-assets";
 import { deriveSessionEndFallbackId } from "./session-end";
@@ -19,7 +21,7 @@ export const TRANSCRIPT_RECOVERY_MAX_RETRY_DELAY_MS = 30 * 60_000;
 export const TRANSCRIPT_RECOVERY_STOP_GRACE_MS = 5_000;
 const CLAUDE_CODE_SUBAGENT_DIRECTORY = "subagents";
 
-interface RecoveryCandidate {
+export interface RecoveryCandidate {
 	readonly harness: "claude-code" | "codex";
 	readonly rootPath: string;
 	readonly path: string;
@@ -27,7 +29,7 @@ interface RecoveryCandidate {
 	readonly mtimeMs: number;
 }
 
-interface TranscriptMetadata {
+export interface TranscriptMetadata {
 	readonly sessionKey: string;
 	readonly project: string | null;
 	readonly capturedAt: string;
@@ -368,10 +370,105 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 	if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Transcript recovery aborted");
 }
 
+export interface TranscriptRecoveryStore {
+	loadFrontiers(): Promise<Map<string, string | null>>;
+	loadFingerprints(candidates: readonly RecoveryCandidate[]): Promise<Map<string, string>>;
+	saveFrontier(candidate: RecoveryCandidate, cursorPath: string | null): Promise<void>;
+	clearFrontiers(roots: TranscriptRecoveryRoots): Promise<void>;
+	markInvalid(candidate: RecoveryCandidate, fingerprint: string, sessionId: string, scannedAt: string): Promise<void>;
+	markEnqueued(candidate: RecoveryCandidate, fingerprint: string, sessionId: string, scannedAt: string): Promise<void>;
+	captureReceipt(
+		path: string,
+	): Promise<{ readonly source_size_bytes: number | null; readonly source_mtime_ms: number | null } | undefined>;
+	enqueue(candidate: RecoveryCandidate, metadata: TranscriptMetadata, sessionId: string): Promise<string | null>;
+}
+
+export function createTranscriptRecoveryStore(
+	dbAccessor: DbAccessor,
+	basePath: string,
+	agentId: string,
+	signal?: AbortSignal,
+): TranscriptRecoveryStore {
+	return {
+		loadFrontiers: () => loadFrontiers(dbAccessor, agentId, signal),
+		loadFingerprints: (candidates) => loadRecoveryFingerprints(dbAccessor, agentId, candidates, signal),
+		saveFrontier: (candidate, cursorPath) => saveFrontier(dbAccessor, agentId, candidate, cursorPath, signal),
+		clearFrontiers: (roots) => clearFrontiers(dbAccessor, agentId, roots, signal),
+		markInvalid: async (candidate, fingerprint, sessionId, scannedAt) => {
+			await dbAccessor.withWriteTxAsync(
+				(db) => markScanned(db, agentId, candidate, fingerprint, sessionId, scannedAt),
+				{
+					siteToken: "db:transcript-recovery.scan.mark-invalid",
+					operation: "transcript-recovery.mark-scanned",
+					signal,
+				},
+			);
+		},
+		markEnqueued: async (candidate, fingerprint, sessionId, scannedAt) => {
+			await dbAccessor.withWriteTxAsync(
+				(db) => markScanned(db, agentId, candidate, fingerprint, sessionId, scannedAt),
+				{
+					siteToken: "db:transcript-recovery.scan.mark-enqueued",
+					operation: "transcript-recovery.mark-scanned",
+					signal,
+				},
+			);
+		},
+		captureReceipt: (path) =>
+			dbAccessor.withReadDbAsync(
+				(db) => {
+					const row = db
+						.prepare(
+							"SELECT source_size_bytes, source_mtime_ms FROM transcript_capture_jobs WHERE agent_id = ? AND transcript_path = ? ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT 1",
+						)
+						.get(agentId, path);
+					if (row == null) return undefined;
+					const size = row.source_size_bytes;
+					const mtime = row.source_mtime_ms;
+					if ((size !== null && typeof size !== "number") || (mtime !== null && typeof mtime !== "number"))
+						throw new Error("Invalid transcript recovery capture receipt");
+					return { source_size_bytes: size, source_mtime_ms: mtime };
+				},
+				{
+					siteToken: "db:transcript-recovery.scan.capture-receipt",
+					operation: "transcript-recovery.lookup-capture-receipt",
+					signal,
+				},
+			),
+		enqueue: (candidate, metadata, sessionId) =>
+			enqueueTranscriptCaptureJob(
+				dbAccessor,
+				{
+					agentId,
+					harness: candidate.harness,
+					sessionKey: metadata.sessionKey,
+					sessionId,
+					project: metadata.project,
+					transcript: "",
+					transcriptPath: candidate.path,
+					basePath,
+					capturedAt: metadata.capturedAt,
+					endedAt: metadata.capturedAt,
+				},
+				signal,
+			),
+	};
+}
+
 export async function runTranscriptRecoveryScan(
 	dbAccessor: DbAccessor,
 	basePath: string,
 	agentId: string,
+	options: TranscriptRecoveryScanOptions = {},
+): Promise<TranscriptRecoveryScanResult> {
+	return await runTranscriptRecoveryScanWithStore(
+		createTranscriptRecoveryStore(dbAccessor, basePath, agentId, options.signal),
+		options,
+	);
+}
+
+export async function runTranscriptRecoveryScanWithStore(
+	store: TranscriptRecoveryStore,
 	options: TranscriptRecoveryScanOptions = {},
 ): Promise<TranscriptRecoveryScanResult> {
 	const roots = { ...defaultRoots(), ...options.roots };
@@ -401,8 +498,8 @@ export async function runTranscriptRecoveryScan(
 		new Map(discoveredCandidates.map((candidate) => [`${candidate.harness}\0${candidate.path}`, candidate])).values(),
 	);
 	candidates.sort((a, b) => a.path.localeCompare(b.path));
-	const frontiers = await loadFrontiers(dbAccessor, agentId, options.signal);
-	const recoveryFingerprints = await loadRecoveryFingerprints(dbAccessor, agentId, candidates, options.signal);
+	const frontiers = await store.loadFrontiers();
+	const recoveryFingerprints = await store.loadFingerprints(candidates);
 	const resumableCandidates = candidates.filter((candidate) => {
 		const cursor = frontiers.get(frontierKey(candidate));
 		if (cursor === undefined || cursor === null || candidate.path > cursor) return true;
@@ -421,12 +518,12 @@ export async function runTranscriptRecoveryScan(
 		throwIfAborted(options.signal);
 		if (nowMs - candidate.mtimeMs < settleMs) {
 			skippedRecent++;
-			await saveFrontier(dbAccessor, agentId, candidate, candidate.path, options.signal);
+			await store.saveFrontier(candidate, candidate.path);
 			continue;
 		}
 		if (candidate.size > maxBytes) {
 			skippedOversized++;
-			await saveFrontier(dbAccessor, agentId, candidate, candidate.path, options.signal);
+			await store.saveFrontier(candidate, candidate.path);
 			continue;
 		}
 		if (examined >= maxFiles) break;
@@ -442,7 +539,7 @@ export async function runTranscriptRecoveryScan(
 				error: error instanceof Error ? error.message : String(error),
 			});
 			skippedInvalid++;
-			await saveFrontier(dbAccessor, agentId, candidate, candidate.path, options.signal);
+			await store.saveFrontier(candidate, candidate.path);
 			continue;
 		}
 		const sourceFingerprint = sourceMetadataFingerprint(candidate);
@@ -453,65 +550,22 @@ export async function runTranscriptRecoveryScan(
 				.update(sourceFingerprint)
 				.digest("hex")
 				.slice(0, 24)}`;
-			await dbAccessor.withWriteTxAsync(
-				(db) => markScanned(db, agentId, candidate, sourceFingerprint, skippedSessionId, new Date(nowMs).toISOString()),
-				{
-					siteToken: "db:transcript-recovery.scan.mark-invalid",
-					operation: "transcript-recovery.mark-scanned",
-					signal: options.signal,
-				},
-			);
+			await store.markInvalid(candidate, sourceFingerprint, skippedSessionId, new Date(nowMs).toISOString());
 			skippedInvalid++;
-			await saveFrontier(dbAccessor, agentId, candidate, candidate.path, options.signal);
+			await store.saveFrontier(candidate, candidate.path);
 			continue;
 		}
 
 		const sessionId = deriveSessionEndFallbackId(metadata.sessionKey, candidate.path, "");
-		const existingCapture = await dbAccessor.withReadDbAsync(
-			(db) =>
-				db
-					.prepare(
-						"SELECT source_size_bytes, source_mtime_ms FROM transcript_capture_jobs WHERE agent_id = ? AND transcript_path = ? ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT 1",
-					)
-					.get(agentId, candidate.path) as
-					| { source_size_bytes: number | null; source_mtime_ms: number | null }
-					| undefined,
-			{
-				siteToken: "db:transcript-recovery.scan.capture-receipt",
-				operation: "transcript-recovery.lookup-capture-receipt",
-				signal: options.signal,
-			},
-		);
-		const jobId = await enqueueTranscriptCaptureJob(
-			dbAccessor,
-			{
-				agentId,
-				harness: candidate.harness,
-				sessionKey: metadata.sessionKey,
-				sessionId,
-				project: metadata.project,
-				transcript: "",
-				transcriptPath: candidate.path,
-				basePath,
-				capturedAt: metadata.capturedAt,
-				endedAt: metadata.capturedAt,
-			},
-			options.signal,
-		);
+		const existingCapture = await store.captureReceipt(candidate.path);
+		const jobId = await store.enqueue(candidate, metadata, sessionId);
 		if (!jobId) {
 			skippedInvalid++;
-			await saveFrontier(dbAccessor, agentId, candidate, candidate.path, options.signal);
+			await store.saveFrontier(candidate, candidate.path);
 			continue;
 		}
-		await dbAccessor.withWriteTxAsync(
-			(db) => markScanned(db, agentId, candidate, sourceFingerprint, sessionId, new Date(nowMs).toISOString()),
-			{
-				siteToken: "db:transcript-recovery.scan.mark-enqueued",
-				operation: "transcript-recovery.mark-scanned",
-				signal: options.signal,
-			},
-		);
-		await saveFrontier(dbAccessor, agentId, candidate, candidate.path, options.signal);
+		await store.markEnqueued(candidate, sourceFingerprint, sessionId, new Date(nowMs).toISOString());
+		await store.saveFrontier(candidate, candidate.path);
 		if (
 			existingCapture &&
 			existingCapture.source_size_bytes === candidate.size &&
@@ -521,7 +575,7 @@ export async function runTranscriptRecoveryScan(
 		} else enqueued++;
 	}
 	if (!options.signal?.aborted && discoveryComplete && resumableCandidates.length === 0) {
-		await clearFrontiers(dbAccessor, agentId, roots, options.signal);
+		await store.clearFrontiers(roots);
 	}
 
 	return {
@@ -597,49 +651,94 @@ export function startTranscriptRecoveryWorker(
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		activeChild = child;
-		return await new Promise<TranscriptRecoveryScanResult>((resolve, reject) => {
-			let output = "";
-			let errorOutput = "";
-			let settled = false;
-			const settle = (callback: () => void): void => {
-				if (settled) return;
-				settled = true;
-				callback();
-			};
-			child.stdout?.setEncoding("utf8");
-			child.stdout?.on("data", (chunk: string) => {
-				output += chunk;
-				activeTargetPid = parseTranscriptRecoveryChildPid(output) ?? activeTargetPid;
-			});
-			child.stderr?.setEncoding("utf8");
-			child.stderr?.on("data", (chunk: string) => {
-				errorOutput = `${errorOutput}${chunk}`.slice(-2_000);
-			});
-			child.on("error", (error) => settle(() => reject(error)));
-			child.on("close", (code, signal) => {
-				const result = parseTranscriptRecoveryResult(output);
-				if (code === 0 && signal === null) {
+		const childCancellation = new AbortController();
+		const abort = (): void => childCancellation.abort();
+		cancellation.signal.addEventListener("abort", abort, { once: true });
+		if (cancellation.signal.aborted) abort();
+		const store = createTranscriptRecoveryStore(dbAccessor, basePath, agentId, childCancellation.signal);
+		try {
+			return await new Promise<TranscriptRecoveryScanResult>((resolve, reject) => {
+				let pendingStore: Promise<void> | null = null;
+				const frames = new DbOwnerLineBuffer(RECOVERY_STORE_FRAME_BYTES, undefined, RECOVERY_STORE_FRAME_BYTES);
+				let output = "";
+				let errorOutput = "";
+				let settled = false;
+				const settle = (callback: () => void): void => {
+					if (settled) return;
+					settled = true;
+					childCancellation.abort();
+					frames.reset();
+					void (pendingStore ?? Promise.resolve()).then(callback);
+				};
+				child.stdout?.setEncoding("utf8");
+				const protocolFailure = (error: unknown): void => {
+					errorOutput = error instanceof Error ? error.message : String(error);
+					child.kill("SIGTERM");
+				};
+				child.stdin?.on("error", protocolFailure);
+				child.stdout?.on("data", (chunk: string) => {
+					if (settled) return;
+					try {
+						for (const line of frames.read(chunk)) {
+							if (isRecoveryStoreRequest(line)) {
+								if (pendingStore !== null) throw new Error("Recovery store admission is already occupied");
+								const work = handleRecoveryStoreRequest(store, line)
+									.then(async (reply) => {
+										if (Buffer.byteLength(reply) > RECOVERY_STORE_FRAME_BYTES)
+											throw new Error("Recovery store response exceeds its byte limit");
+										if (settled || child.stdin === null || child.stdin.destroyed) return;
+										await new Promise<void>((resolve, reject) =>
+											child.stdin?.write(`${reply}\n`, (error) => (error ? reject(error) : resolve())),
+										);
+									})
+									.catch(protocolFailure)
+									.finally(() => {
+										if (pendingStore === work) pendingStore = null;
+									});
+								pendingStore = work;
+							} else {
+								output = `${output}${line}\n`.slice(-8192);
+								activeTargetPid = parseTranscriptRecoveryChildPid(line) ?? activeTargetPid;
+							}
+						}
+					} catch (error) {
+						protocolFailure(error);
+					}
+				});
+				child.stderr?.setEncoding("utf8");
+				child.stderr?.on("data", (chunk: string) => {
+					errorOutput = `${errorOutput}${chunk}`.slice(-2_000);
+				});
+				child.on("error", (error) => settle(() => reject(error)));
+				child.on("close", (code, signal) => {
+					const result = parseTranscriptRecoveryResult(output);
+					if (code === 0 && signal === null) {
+						settle(() =>
+							resolve(
+								result ?? {
+									discovered: 0,
+									examined: 0,
+									enqueued: 0,
+									deduplicated: 0,
+									skippedRecent: 0,
+									skippedOversized: 0,
+									skippedUnchanged: 0,
+									skippedInvalid: 0,
+								},
+							),
+						);
+						return;
+					}
+					const detail = signal === null ? `exit code ${code ?? "unknown"}` : `signal ${signal}`;
+					const cause = errorOutput.trim().split("\n")[0]?.trim();
 					settle(() =>
-						resolve(
-							result ?? {
-								discovered: 0,
-								examined: 0,
-								enqueued: 0,
-								deduplicated: 0,
-								skippedRecent: 0,
-								skippedOversized: 0,
-								skippedUnchanged: 0,
-								skippedInvalid: 0,
-							},
-						),
+						reject(new Error(`Transcript recovery child exited with ${detail}${cause ? `: ${cause}` : ""}`)),
 					);
-					return;
-				}
-				const detail = signal === null ? `exit code ${code ?? "unknown"}` : `signal ${signal}`;
-				const cause = errorOutput.trim().split("\n")[0]?.trim();
-				settle(() => reject(new Error(`Transcript recovery child exited with ${detail}${cause ? `: ${cause}` : ""}`)));
+				});
 			});
-		});
+		} finally {
+			cancellation.signal.removeEventListener("abort", abort);
+		}
 	};
 
 	const scan = async (): Promise<void> => {

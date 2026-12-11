@@ -1,5 +1,6 @@
+import { syncEmbeddingCompartment } from "@signet/core-binding";
 import { randomUUID } from "node:crypto";
-import { missingCompartmentVectorSql, syncEmbeddingCompartment, activeVectorProjectionTable } from "@signet/core";
+import { missingCompartmentVectorSql, activeVectorProjectionTable } from "@signet/core";
 import type {
 	DbOwnerVectorRepairInput,
 	DbOwnerVectorRepairOperation,
@@ -11,7 +12,7 @@ import { boundedBatchSize, boundedVectorBytes, normalizeAgentId } from "./repair
 
 interface SqliteStatement {
 	all(...params: readonly unknown[]): Record<string, unknown>[];
-	get(...params: readonly unknown[]): Record<string, unknown> | undefined;
+	get(...params: readonly unknown[]): Record<string, unknown> | null | undefined;
 	run(...params: readonly unknown[]): { readonly changes?: number };
 }
 

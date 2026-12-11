@@ -1,11 +1,13 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
 import type { Dirent } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { extname, join, relative } from "node:path";
 import { Glob } from "bun";
 import ts from "typescript";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 
 const routesRoot = import.meta.dir;
 const repoRoot = join(import.meta.dir, "../../../../..");
@@ -33,21 +35,26 @@ const memoryInsertSites: Readonly<Record<string, { readonly count: number; reado
 		count: 1,
 		reason: "commitCompactionSummaryInTx revalidates the WriteProject message the owner receives",
 	},
-	"platform/core/src/database.ts": {
+
+	"platform/core/crates/signet-core/src/migrations/legacy.rs": {
+		count: 2,
+		reason: "faithful Rust port of the legacy schema import writers",
+	},
+	"platform/core/crates/signet-core/src/migrations/v102_attribute_semantic_memories.rs": {
 		count: 1,
-		reason: "offline Database.addMemory for signet import without a daemon; writes no project",
+		reason: "faithful numbered migration projecting attributes with a NULL project",
+	},
+	"platform/core/crates/signet-core/src/offline_store.rs": {
+		count: 1,
+		reason: "Rust owner of the retired offline Database.addMemory transition",
 	},
 	"platform/core/src/export.ts": {
 		count: 1,
 		reason: "offline importBundle, refused while a daemon runs; restores bundle rows as exported",
 	},
-	"platform/core/src/migration.ts": { count: 2, reason: "legacy schema migrations; write no project" },
-	"platform/core/src/migrations/102-attribute-semantic-memories.ts": {
-		count: 1,
-		reason: "numbered migration projecting attribute rows with a NULL project",
-	},
+
 	"platform/core/src/compartment-shards.ts": {
-		count: 4,
+		count: 1,
 		reason: "dynamic FTS and vector shard targets and a trigger-matching RegExp; never the memories table",
 	},
 	"platform/daemon/src/memory/classifications/owner.ts": {
@@ -68,7 +75,7 @@ const sqliteAcceptedSpellings = [
 	"INSERT INTO `memories` (id) VALUES (?)",
 	"REPLACE INTO memories (id) VALUES (?)",
 	"INSERT /* c */ INTO memories (id) VALUES (?)",
-	"insert or ignore into\n\tMemories (id) values (?)",
+	"insert or ignore into\n	Memories (id) values (?)",
 	"WITH s(id) AS (SELECT ?) INSERT INTO memories (id) SELECT id FROM s",
 	"INSERT INTO memories (id) VALUES (?) ON CONFLICT(id) DO UPDATE SET content=excluded.content",
 ] as const;
@@ -110,7 +117,12 @@ async function productionFiles(): Promise<readonly string[]> {
 		for (const entry of entries) {
 			const path = join(directory, entry.name);
 			if (entry.isDirectory()) {
-				if (!skippedDirectories.has(entry.name) && !entry.name.startsWith(".")) await walk(path);
+				if (
+					path !== join("platform", "core", "schema", "reference") &&
+					!skippedDirectories.has(entry.name) &&
+					!entry.name.startsWith(".")
+				)
+					await walk(path);
 				continue;
 			}
 			const extension = extname(entry.name);
@@ -172,6 +184,12 @@ function foldString(
 }
 
 function sqlTexts(file: string, text: string): readonly SqlText[] {
+	if (extname(file) === ".rs")
+		return [...normalizeSql(text).matchAll(new RegExp(lexicalMemoryInsert.source, "gi"))].map((match) => ({
+			line: 1,
+			prepared: match[0],
+			lexical: match[0],
+		}));
 	if (textExtensions.has(extname(file))) return [{ line: 1, prepared: text, lexical: text }];
 	const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
 	const constants = constantStrings(source);
@@ -229,7 +247,7 @@ function createsMemory(schema: Database, text: SqlText): boolean {
 }
 
 function migratedSchema(): Database {
-	const db = new Database(":memory:");
+	const db = createMigrationDb(":memory:");
 	runMigrations(db);
 	return db;
 }
@@ -353,6 +371,11 @@ describe("memory-creating write route inventory", () => {
 				].join("\n"),
 			);
 			expect(built.filter((sql) => createsMemory(schema, sql)).map((sql) => sql.line)).toEqual([2, 3, 4]);
+			const rust = sqlTexts(
+				"probe.rs",
+				'db.exec("INSERT INTO memories(id) VALUES (?)"); db.exec(r#"REPLACE INTO memories(id) VALUES (?)"#);',
+			);
+			expect(rust.filter((sql) => createsMemory(schema, sql))).toHaveLength(2);
 		} finally {
 			schema.close();
 		}

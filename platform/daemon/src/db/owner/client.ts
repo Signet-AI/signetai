@@ -1,3 +1,4 @@
+import { DbOwnerError, DbOwnerEpochRetiredError } from "./errors";
 import { observeRequestOwnerJob } from "../observability/request-profile";
 import { randomUUID } from "node:crypto";
 import {
@@ -48,7 +49,7 @@ function serializeSubmission(job: DbOwnerJob): string | Promise<Uint8Array> {
 	return computeContent({ op: "json", value: submission });
 }
 
-export type DbOwnerHealthState = "starting" | "ready" | "dead" | "failed" | "closed";
+export type DbOwnerHealthState = "starting" | "ready" | "dead" | "failed" | "closed" | "retired";
 export type DbOwnerInitializationState = "not_started" | "running" | "migrating" | "ready" | "failed";
 export const MAX_DB_OWNER_PENDING_JOBS = DB_OWNER_MAX_QUEUE_DEPTH;
 export const MAX_DB_OWNER_FOREGROUND_JOBS = DB_OWNER_MAX_QUEUE_DEPTH;
@@ -83,6 +84,8 @@ export interface DbOwnerHealth {
 	readonly state: DbOwnerHealthState;
 	readonly initialization: DbOwnerInitializationState;
 	readonly databaseReady: boolean;
+	readonly staleEpoch?: boolean;
+	readonly coreEpoch?: number;
 	readonly pid: number | null;
 	readonly generation: number;
 	readonly queuedJobs: number;
@@ -125,6 +128,7 @@ export interface DbOwnerInitializationResult {
 export interface DbOwnerClient {
 	start(): Promise<void>;
 	initialize(agentsDir?: string): Promise<DbOwnerInitializationResult>;
+	retireWrites(): void;
 	submit<Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions): DbOwnerJobHandle<Result>;
 	setWriteBlocked(blocked: boolean): void;
 	awaitResult<Result>(handle: DbOwnerJobHandle<Result>, timeoutMs?: number): Promise<Result>;
@@ -135,19 +139,7 @@ export interface DbOwnerClient {
 	migrationControl(): MigrationControlBoundary;
 }
 
-export class DbOwnerError extends Error {
-	readonly code: string | number;
-	readonly sqliteCode?: string | number;
-	readonly causeFamily?: DbOwnerFailureCause;
-
-	constructor(code: string | number, message: string, causeFamily?: DbOwnerFailureCause, sqliteCode?: string | number) {
-		super(message);
-		this.name = "DbOwnerError";
-		this.code = code;
-		this.sqliteCode = sqliteCode;
-		this.causeFamily = causeFamily;
-	}
-}
+export { DbOwnerError, DbOwnerEpochRetiredError } from "./errors";
 
 export class DbOwnerDeadlineError extends DbOwnerError {
 	constructor(jobId: string) {
@@ -220,6 +212,8 @@ const DB_OWNER_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
 	"DB_OWNER_CLOSED",
 	"DB_OWNER_WRITES_BLOCKED",
 	"DB_OWNER_MIGRATION_STALLED",
+	"DB_OWNER_NOT_INITIALIZED",
+	"STALE_EPOCH",
 ]);
 
 export function isDbOwnerUnavailable(error: unknown): error is DbOwnerError {
@@ -310,6 +304,7 @@ function ownerIsDead(owner: ChildProcess): boolean {
 }
 
 function messageFromError(error: DbOwnerSerializedError): DbOwnerError {
+	if (error.code === "STALE_EPOCH") return new DbOwnerEpochRetiredError();
 	return new DbOwnerError(error.code ?? error.name, error.message, error.causeFamily, error.sqliteCode);
 }
 
@@ -342,6 +337,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	const largeMessageQueue: { readonly jobId: string; readonly chars: number }[] = [];
 	let stderr = "";
 	let writeBlocked = false;
+	let staleEpoch = false;
+	let coreEpoch: number | undefined;
 	const migrationControl =
 		options.migrationControl ?? new MigrationControlBoundary(`db-owner:${options.dbPath}:${process.pid}`);
 	sweepStaleCancellationRegistries(dirname(options.dbPath));
@@ -384,11 +381,13 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			return oldest === null ? null : Math.max(0, now - oldest);
 		};
 		return {
-			state,
+			state: staleEpoch ? "retired" : state,
 			initialization,
 			migration,
 			lastMeasuredAtMs,
-			databaseReady: initialization === "ready",
+			databaseReady: initialization === "ready" && !staleEpoch,
+			staleEpoch,
+			coreEpoch: state === "ready" ? coreEpoch : undefined,
 			pid,
 			generation,
 			queuedJobs: jobs.length,
@@ -398,7 +397,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			activeWorkloadClass: activeJobId === null ? null : (pending.get(activeJobId)?.job.workloadClass ?? null),
 			foregroundOldestAgeMs: oldestAge("foreground"),
 			maintenanceOldestAgeMs: oldestAge("maintenance"),
-			lastError,
+			lastError: staleEpoch ? "another owner took over this workspace" : lastError,
 		};
 	}
 
@@ -662,6 +661,12 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 
 	function handleEvent(owner: ChildProcess, event: DbOwnerEvent): void {
 		if (child !== owner) return;
+		if (event.type === "result") {
+			coreEpoch =
+				Number.isSafeInteger(event.coreEpoch) && typeof event.coreEpoch === "number" && event.coreEpoch > 0
+					? event.coreEpoch
+					: undefined;
+		}
 		authorityVersion =
 			typeof event.authorityVersion === "string" && /^[a-f0-9-]{36}:[0-9]{1,40}$/.test(event.authorityVersion)
 				? event.authorityVersion
@@ -750,6 +755,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				true,
 			);
 			return;
+		}
+		if (event.outcome === "failed" && event.error?.code === "STALE_EPOCH") {
+			staleEpoch = true;
+			lastError = "another owner took over this workspace";
 		}
 		const hardTimer = hardDeadlineTimers.get(event.jobId);
 		if (hardTimer !== undefined) clearTimeout(hardTimer);
@@ -861,6 +870,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			if (child !== owner || state !== "ready") return await start();
 			return;
 		}
+		if (staleEpoch) throw new DbOwnerEpochRetiredError();
 		if (startPromise !== null) return await startPromise;
 		const retiredClose = retiredChildClose;
 		if (retiredClose !== null) {
@@ -869,7 +879,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			return await start();
 		}
 		const timeoutMs = resolveStartupTimeoutMs(options);
+		const reinitialize = initialization === "ready";
+		if (reinitialize) initialization = "not_started";
 		state = "starting";
+		coreEpoch = undefined;
 		lastError = null;
 		stderr = "";
 		generation++;
@@ -922,11 +935,18 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				rejectStartup?.(error);
 			};
 		});
+		if (reinitialize) {
+			startPromise = startPromise.then(async () => {
+				await initialize(initializationAgentsDir);
+			});
+			recovery = startPromise;
+		}
 		const currentStartPromise = startPromise;
 		try {
 			await currentStartPromise;
 		} finally {
 			if (startPromise === currentStartPromise) startPromise = null;
+			if (recovery === currentStartPromise) recovery = null;
 		}
 	}
 
@@ -937,6 +957,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			async () => {
 				const entry = pending.get(jobId);
 				if (entry === undefined || entry.settled) return;
+				if (recovery !== null && entry.job.request.kind !== "initialize") {
+					dispatch(jobId);
+					return;
+				}
 				const owner = child;
 				if (owner === null || state !== "ready") {
 					dispatch(jobId);
@@ -1032,6 +1056,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	}
 
 	function submit<Result>(request: DbOwnerRequest, submitOptions: DbOwnerSubmitOptions): DbOwnerJobHandle<Result> {
+		if (staleEpoch && submitOptions.lane !== "read" && submitOptions.lane !== "verify")
+			throw new DbOwnerEpochRetiredError();
 		if (writeBlocked && submitOptions.lane !== "read" && submitOptions.lane !== "verify")
 			throw new DbOwnerWritesBlockedError();
 		if (!Number.isFinite(submitOptions.deadlineMs) || submitOptions.deadlineMs <= 0) {
@@ -1294,6 +1320,18 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		start,
 		initialize,
 		submit,
+		retireWrites() {
+			if (staleEpoch) return;
+			staleEpoch = true;
+			lastError = "another owner took over this workspace";
+			if (child !== null) {
+				const owner = child;
+				void write(owner, { type: "retire_writes" }).catch((error: unknown) => {
+					if (child === owner)
+						retireOwner(error instanceof Error ? error : new Error(String(error)), owner, "dead", true);
+				});
+			}
+		},
 		setWriteBlocked,
 		awaitResult,
 		cancel,

@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ const previousSignetPath = process.env.SIGNET_PATH;
 let agentsDir: string;
 let appFactory: typeof import("hono").Hono;
 let registerMemoryRoutes: typeof import("./memory-routes").registerMemoryRoutes;
-let initDbAccessor: typeof import("../../db/owner/accessor").initDbAccessor;
+
 let closeDbAccessor: typeof import("../../db/owner/accessor").closeDbAccessor;
 let getDbAccessor: typeof import("../../db/owner/accessor").getDbAccessor;
 let createToken: typeof import("../../auth").createToken;
@@ -156,13 +157,13 @@ beforeAll(async () => {
 
 	const hono = await import("hono");
 	appFactory = hono.Hono;
-	({ initDbAccessor, closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor"));
+	({ closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor"));
 	({ registerMemoryRoutes } = await import("./memory-routes"));
 	({ createToken } = await import("../../auth"));
 	({ loadMemoryConfig } = await import("../../config/memory-config"));
 	({ startDocumentWorker } = await import("../../workers/document"));
 	state = await import("./state.js");
-	initDbAccessor(join(agentsDir, "memory", "memories.db"));
+	await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 });
 
 beforeEach(() => {

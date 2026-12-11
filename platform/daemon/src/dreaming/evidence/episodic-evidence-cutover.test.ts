@@ -1,7 +1,7 @@
 import { SYSTEM_AUTHOR } from "../../auth/audit-owner";
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "@signet/core-binding";
 import type { WriteDb } from "../../db/owner/accessor";
 import {
 	type EpisodicCursor,
@@ -71,8 +71,13 @@ describe("episodic-evidence cutover: episodic-sources selector", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		db = openConnection(":memory:", {
+			networkFilesystem: false,
+			repair: true,
+			lock: "file",
+			now: new Date().toISOString(),
+		});
+		runMigrations(db);
 	});
 
 	afterEach(() => {
@@ -247,8 +252,13 @@ describe("episodic-evidence cutover: immutable content protection", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		db = openConnection(":memory:", {
+			networkFilesystem: false,
+			repair: true,
+			lock: "file",
+			now: new Date().toISOString(),
+		});
+		runMigrations(db);
 	});
 
 	afterEach(() => {
@@ -379,8 +389,13 @@ describe("episodic-evidence cutover: structured payload persistence", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		db = openConnection(":memory:", {
+			networkFilesystem: false,
+			repair: true,
+			lock: "file",
+			now: new Date().toISOString(),
+		});
+		runMigrations(db);
 	});
 
 	afterEach(() => {
@@ -560,8 +575,13 @@ describe("episodic-evidence cutover: live writer classification matches migratio
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		db = openConnection(":memory:", {
+			networkFilesystem: false,
+			repair: true,
+			lock: "file",
+			now: new Date().toISOString(),
+		});
+		runMigrations(db);
 	});
 
 	afterEach(() => {

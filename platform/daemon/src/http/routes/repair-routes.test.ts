@@ -1,11 +1,12 @@
-import { Database } from "bun:sqlite";
+import type { Connection as Database } from "@signet/core-binding";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
 import { PassThrough } from "node:stream";
 import { Hono } from "hono";
 import { spawnHidden, runMigrations } from "@signet/core";
-import { migrationFixtureDb } from "../../db/owner/test-support/migration-fixture-db";
+
 import { parseAuthConfig } from "../../auth";
 import type { DbAccessor, ReadAdmissionOptions, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { resetPressureState } from "../../telemetry/pressure/system-pressure";
@@ -80,8 +81,8 @@ function readMutationState(): { mentions: number; entityMentions: number } {
 
 beforeEach(() => {
 	resetPressureState();
-	db = new Database(":memory:");
-	runMigrations(migrationFixtureDb(db));
+	db = createMigrationDb(":memory:");
+	runMigrations(db);
 	accessor = makeAccessor(db);
 	seedRelinkCandidate();
 });

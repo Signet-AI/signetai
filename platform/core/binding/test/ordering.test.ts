@@ -1,0 +1,427 @@
+import { after, afterEach, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { open } from "@signet/core-binding";
+
+const directories: string[] = [];
+const handles: ReturnType<typeof open>[] = [];
+const schemaDirectory = mkdtempSync(join(tmpdir(), "core-ordering-schema-"));
+const schemaPath = join(schemaDirectory, "template.db");
+before(() => {
+	const schema = open(schemaPath, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z" });
+	schema.close();
+});
+after(() => rmSync(schemaDirectory, { recursive: true, force: true }));
+
+function workspace(): string {
+	const directory = mkdtempSync(join(tmpdir(), "core-ordering-"));
+	directories.push(directory);
+	const path = join(directory, "signet.db");
+	copyFileSync(schemaPath, path);
+	return path;
+}
+
+function owner(path: string): ReturnType<typeof open> {
+	const handle = open(path, { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", lock: "external" });
+	handles.push(handle);
+	return handle;
+}
+
+function job(id: string, lane = "write", workloadClass = "foreground", deadlineAt = 60_000, metadataRead = false) {
+	return { id, lane, workloadClass, enqueuedAt: 0, deadlineAt, estimatedWorkUnits: 1, metadataRead };
+}
+
+function mutate(
+	handle: ReturnType<typeof open>,
+	op: string,
+	requestId: string,
+	payload: Readonly<Record<string, unknown>>,
+) {
+	return handle.call<unknown>(op, { op, requestId, ...payload }, requestId);
+}
+
+function replay(
+	handle: ReturnType<typeof open>,
+	op: string,
+	requestId: string,
+	payload: Readonly<Record<string, unknown>>,
+) {
+	const first = mutate(handle, op, requestId, payload);
+	assert.deepEqual(mutate(handle, op, requestId, payload), first);
+	return first;
+}
+
+function next(handle: ReturnType<typeof open>, now: number) {
+	return handle.call<unknown>("queue.next_runnable", { op: "queue.next_runnable", now });
+}
+
+afterEach(() => {
+	for (const handle of handles.splice(0).reverse()) handle.close();
+	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+describe("workspace ordering through the native binding", () => {
+	test("handoff fences old writes and replay but preserves fresh reads", () => {
+		const path = workspace();
+		const first = owner(path);
+		replay(first, "queue.admit", "before-handoff", { generation: String(first.epoch), now: 1000, job: job("before") });
+		const second = owner(path);
+		assert.ok(second.epoch > first.epoch);
+		assert.throws(
+			() => mutate(first, "queue.admit", "old-write", { generation: String(first.epoch), now: 1000, job: job("old") }),
+			/stale.*epoch/i,
+		);
+		assert.throws(
+			() =>
+				mutate(first, "queue.admit", "before-handoff", {
+					generation: String(first.epoch),
+					now: 1000,
+					job: job("before"),
+				}),
+			/stale.*epoch/i,
+		);
+		assert.deepEqual(first.connection().prepare("SELECT epoch FROM core_owner WHERE id=1").get(), {
+			epoch: second.epoch,
+		});
+	});
+
+	test("every queue mutation replays its durable result once", () => {
+		const handle = owner(workspace());
+		assert.deepEqual(
+			replay(handle, "queue.admit", "admit", { generation: String(handle.epoch), now: 1000, job: job("write") }),
+			{ type: "admission", value: { status: "admitted" } },
+		);
+		assert.deepEqual(replay(handle, "queue.start", "start", { now: 1000, jobId: "write" }), {
+			type: "effects",
+			value: [{ type: "started", jobId: "write" }],
+		});
+		replay(handle, "queue.set_deadlines", "deadlines", {
+			now: 1000,
+			jobId: "write",
+			deadlines: { softDeadlineAt: 61_000, hardDeadlineAt: 62_000 },
+		});
+		replay(handle, "queue.cancel", "cancel", { now: 1001, jobId: "write" });
+		assert.deepEqual(
+			replay(handle, "queue.complete", "complete", {
+				now: 1002,
+				jobId: "write",
+				completion: { committed: true, failed: false, cancelled: false },
+			}),
+			{
+				type: "effects",
+				value: [{ type: "finished", jobId: "write", outcome: "completed", committed: true }],
+			},
+		);
+		replay(handle, "queue.expire", "expire", { now: 1003 });
+		replay(handle, "queue.set_write_blocked", "block", { now: 1003, blocked: true });
+		replay(handle, "queue.begin_drain", "drain", { now: 1003 });
+		replay(handle, "queue.owner_died", "death", { now: 1003 });
+		assert.deepEqual(handle.connection().prepare("SELECT count(*) AS n FROM core_request_results").get(), { n: 9 });
+		assert.throws(
+			() => mutate(handle, "queue.cancel", "admit", { now: 1003, jobId: "write" }),
+			/request id.*operation/i,
+		);
+		assert.deepEqual(handle.connection().prepare("SELECT count(*) AS n FROM core_request_results").get(), { n: 9 });
+	});
+
+	test("metadata priority is bounded and maintenance gets a turn", () => {
+		const handle = owner(workspace());
+		mutate(handle, "queue.admit", "corpus", {
+			generation: String(handle.epoch),
+			now: 1000,
+			job: job("corpus", "read"),
+		});
+		mutate(handle, "queue.admit", "maintenance", {
+			generation: String(handle.epoch),
+			now: 1000,
+			job: job("maintenance", "verify", "maintenance", 900_000),
+		});
+		for (let index = 0; index < 32; index++) {
+			mutate(handle, "queue.admit", `metadata-${index}`, {
+				generation: String(handle.epoch),
+				now: 1000,
+				job: job(`metadata-${index}`, "read", "foreground", 60_000, true),
+			});
+		}
+		for (let index = 0; index < 32; index++) {
+			const id = index === 8 ? "corpus" : `metadata-${index < 8 ? index : index - 1}`;
+			assert.deepEqual(next(handle, 1000), {
+				type: "runnable",
+				value: job(id, "read", "foreground", 60_000, id !== "corpus"),
+			});
+			mutate(handle, "queue.start", `start-${id}`, { now: 1000, jobId: id });
+			mutate(handle, "queue.complete", `complete-${id}`, {
+				now: 1000,
+				jobId: id,
+				completion: { committed: false, failed: false, cancelled: false },
+			});
+		}
+		assert.deepEqual(next(handle, 1000), {
+			type: "runnable",
+			value: job("maintenance", "verify", "maintenance", 900_000),
+		});
+	});
+
+	test("deadline races preserve durable outcomes and reject late completions", () => {
+		for (const scenario of [
+			{ lane: "read", committed: false, outcome: "timed_out", callerTimeout: false },
+			{ lane: "read", committed: true, outcome: "completed", callerTimeout: true },
+			{ lane: "write", committed: false, outcome: "completed", callerTimeout: false },
+		] as const) {
+			const handle = owner(workspace());
+			mutate(handle, "queue.admit", "admit", {
+				generation: String(handle.epoch),
+				now: 1000,
+				job: job("late", scenario.lane, "foreground", 2000),
+			});
+			mutate(handle, "queue.start", "start", { now: 1000, jobId: "late" });
+			assert.deepEqual(
+				mutate(handle, "queue.complete", "complete", {
+					now: 2000,
+					jobId: "late",
+					completion: { committed: scenario.committed, failed: false, cancelled: false },
+				}),
+				{
+					type: "effects",
+					value: [
+						...(scenario.callerTimeout ? [{ type: "caller_timed_out", jobId: "late" }] : []),
+						{ type: "finished", jobId: "late", outcome: scenario.outcome, committed: scenario.committed },
+					],
+				},
+			);
+		}
+		const handle = owner(workspace());
+		mutate(handle, "queue.admit", "admit", {
+			generation: String(handle.epoch),
+			now: 1000,
+			job: job("hard", "write", "foreground", 2000),
+		});
+		mutate(handle, "queue.start", "start", { now: 1000, jobId: "hard" });
+		assert.deepEqual(mutate(handle, "queue.expire", "soft", { now: 2000 }), {
+			type: "effects",
+			value: [{ type: "caller_timed_out", jobId: "hard" }],
+		});
+		assert.deepEqual(mutate(handle, "queue.expire", "hard", { now: 3000 }), {
+			type: "effects",
+			value: [
+				{ type: "retire_owner", jobId: "hard" },
+				{ type: "finished", jobId: "hard", outcome: "owner_died", committed: null },
+			],
+		});
+		assert.throws(
+			() =>
+				mutate(handle, "queue.complete", "late", {
+					now: 3001,
+					jobId: "hard",
+					completion: { committed: false, failed: false, cancelled: false },
+				}),
+			/not active/,
+		);
+	});
+
+	test("queued cancellation retains admission until cleanup and ends once", () => {
+		const handle = owner(workspace());
+		for (let index = 0; index < 64; index++)
+			mutate(handle, "queue.admit", `admit-${index}`, {
+				generation: String(handle.epoch),
+				now: 1000,
+				job: job(`job-${index}`),
+			});
+		mutate(handle, "queue.cancel", "cancel", { now: 1001, jobId: "job-0" });
+		assert.deepEqual(
+			mutate(handle, "queue.admit", "full", { generation: String(handle.epoch), now: 1001, job: job("overflow") }),
+			{ type: "admission", value: { status: "rejected", reason: "queue_full" } },
+		);
+		assert.deepEqual(mutate(handle, "queue.start", "cancelled-start", { now: 1002, jobId: "job-0" }), {
+			type: "effects",
+			value: [
+				{ type: "started", jobId: "job-0" },
+				{ type: "finished", jobId: "job-0", outcome: "cancelled", committed: false },
+			],
+		});
+		assert.throws(
+			() =>
+				mutate(handle, "queue.complete", "late-complete", {
+					now: 1003,
+					jobId: "job-0",
+					completion: { committed: false, failed: false, cancelled: false },
+				}),
+			/not active/,
+		);
+	});
+});
+
+test("dispatcher mutations replay once and bind receipts to payload identity", () => {
+	const handle = owner(workspace());
+	const db = handle.connection();
+	db.exec(
+		"INSERT INTO classifications(id,name,created_at,updated_at) VALUES('test','Test','fixed','fixed'); INSERT INTO compartments(id,key,created_at) VALUES(1,'test','fixed'); INSERT INTO compartment_members VALUES(1,'test'); DROP TABLE IF EXISTS vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3] distance_metric=cosine)",
+	);
+	const offlineMemory = "replay-memory-seed";
+	const seedTime = "2026-12-09T00:00:00.000Z";
+	handle.call(
+		"offline_store.addMemory",
+		{
+			id: offlineMemory,
+			requestId: offlineMemory,
+			now: seedTime,
+			input: {
+				memory: {
+					type: "fact",
+					content: "replay fixture",
+					confidence: 1,
+					updatedBy: "fixture",
+					tags: [],
+					vectorClock: {},
+					manualOverride: false,
+				},
+				identity: { agentId: "fixture", authorUserId: null },
+			},
+		},
+		offlineMemory,
+	);
+	for (const [id, jobType, status] of [
+		["replay-job-seed", "complete-fixture", "pending"],
+		["replay-lease-seed", "lease-fixture", "pending"],
+		["replay-dead-seed", "dead-fixture", "dead"],
+	]) {
+		handle.call(
+			"offline_store.enqueueJob",
+			{
+				id,
+				requestId: id,
+				now: seedTime,
+				input: { memoryId: offlineMemory, jobType, status, maxAttempts: 1 },
+			},
+			id,
+		);
+	}
+	const operations = handle.call<readonly { readonly name: string; readonly mutating: boolean }[]>("operations", {});
+	const fixtures: Readonly<Record<string, () => Readonly<Record<string, unknown>>>> = {
+		"offline_store.addMemory": () => ({
+			input: {
+				memory: {
+					type: "fact",
+					content: "durable replay",
+					confidence: 1,
+					updatedBy: "fixture",
+					tags: [],
+					vectorClock: {},
+					manualOverride: false,
+				},
+				identity: { agentId: "fixture", authorUserId: null },
+			},
+		}),
+		"offline_store.addHistoryEvent": () => ({
+			input: { memoryId: offlineMemory, event: "created", changedBy: "fixture" },
+		}),
+		"offline_store.enqueueJob": () => ({
+			input: { memoryId: offlineMemory, jobType: "fixture", status: "pending", maxAttempts: 1 },
+		}),
+		"offline_store.leaseJob": () => ({ input: { jobType: "lease-fixture" } }),
+		"offline_store.completeJob": () => ({ input: { id: "replay-job-seed", result: "done" } }),
+		"offline_store.failJob": () => ({ input: { id: "replay-job-seed", error: "failed" } }),
+		"offline_store.requeueDead": () => ({ input: {} }),
+		"queue.admit": () => ({ generation: String(handle.epoch), now: 1000, job: job("replay-admit") }),
+		"queue.start": () => ({ now: 1000, jobId: "replay-admit" }),
+		"queue.cancel": () => ({ now: 1001, jobId: "replay-admit" }),
+		"queue.complete": () => ({
+			now: 1002,
+			jobId: "replay-admit",
+			completion: { committed: true, failed: false, cancelled: false },
+		}),
+		"queue.expire": () => ({ now: 1003 }),
+		"queue.owner_died": () => ({ now: 1003 }),
+		"queue.set_write_blocked": () => ({ now: 1003, blocked: true }),
+		"queue.set_deadlines": () => ({
+			now: 1000,
+			jobId: "replay-admit",
+			deadlines: { softDeadlineAt: 61000, hardDeadlineAt: 62000 },
+		}),
+		"queue.begin_drain": () => ({ now: 1003 }),
+		"compartments.prepare_fts_admission_writer": () => ({}),
+		"compartments.repair_fts_admission_step_in_tx": () => ({ base: "memories_fts" }),
+	};
+	const mutations = operations.filter((operation) => operation.mutating);
+	assert.ok(mutations.length > 0);
+	for (const [index, operation] of mutations.entries()) {
+		const fixture = fixtures[operation.name];
+		assert.equal(typeof fixture, "function", `A replay fixture is required for ${operation.name}`);
+		if (fixture === undefined) throw new Error(operation.name);
+		const requestId = `enumerated-${index}`;
+		const payload = operation.name.startsWith("queue.")
+			? { op: operation.name, requestId, ...fixture() }
+			: operation.name.startsWith("offline_store.")
+				? { id: requestId, requestId, now: "2026-12-09T00:00:00.000Z", ...fixture() }
+				: { requestId, now: "2026-12-09T00:00:00.000Z", ...fixture() };
+		const before = db.query("SELECT total_changes() n").get();
+		const withoutRequestId = Object.fromEntries(Object.entries(payload).filter(([name]) => name !== "requestId"));
+		assert.throws(() => handle.call(operation.name, withoutRequestId, requestId));
+		assert.deepEqual(db.query("SELECT total_changes() n").get(), before);
+		const first = handle.call(operation.name, payload, requestId);
+		const changes = db.query("SELECT total_changes() n").get();
+		assert.deepEqual(handle.call(operation.name, payload, requestId), first);
+		assert.deepEqual(db.query("SELECT total_changes() n").get(), changes);
+		assert.deepEqual(
+			db
+				.query(
+					"SELECT count(*) n FROM core_request_results WHERE request_id=? AND committed_at IS NOT NULL AND length(fingerprint)=64",
+				)
+				.get(requestId),
+			{ n: 1 },
+		);
+		assert.deepEqual(
+			handle.call(
+				operation.name,
+				{ ...payload, now: operation.name.startsWith("queue.") ? 2000 : "2026-12-09T00:00:01.000Z" },
+				requestId,
+			),
+			first,
+		);
+		assert.throws(
+			() =>
+				mutate(handle, operation.name === "queue.expire" ? "queue.begin_drain" : "queue.expire", requestId, {
+					now: 2000,
+				}),
+			{ code: "REQUEST_ID_CONFLICT" },
+		);
+		assert.deepEqual(db.query("SELECT total_changes() n").get(), changes);
+	}
+});
+test("replay receipts expire after one hour in bounded transactional batches", () => {
+	const handle = owner(workspace());
+	const db = handle.connection();
+	mutate(handle, "queue.expire", "expired", { now: 0 });
+	const insert = db.prepare(
+		"INSERT INTO core_request_results SELECT ?, op, fingerprint, result, epoch, committed_at FROM core_request_results WHERE request_id='expired'",
+	);
+	db.exec("BEGIN");
+	for (let i = 0; i < 600; i++) insert.run(`old-${i}`);
+	db.exec("COMMIT");
+	mutate(handle, "queue.expire", "fresh", { now: 3600000 });
+	assert.deepEqual(db.prepare("SELECT count(*) n FROM core_request_results").get(), { n: 346 });
+	assert.deepEqual(db.prepare("SELECT count(*) n FROM core_request_results WHERE request_id='fresh'").get(), { n: 1 });
+	mutate(handle, "queue.expire", "next", { now: 3600001 });
+	mutate(handle, "queue.expire", "last", { now: 3600002 });
+	assert.deepEqual(db.prepare("SELECT count(*) n FROM core_request_results").get(), { n: 3 });
+	assert.ok(db.prepare("SELECT name FROM sqlite_schema WHERE name='idx_core_request_results_committed_at'").get());
+});
+test("replay identity still rejects a changed semantic payload", () => {
+	const handle = owner(workspace());
+	mutate(handle, "queue.admit", "identity", { generation: String(handle.epoch), now: 1000, job: job("original") });
+	assert.throws(
+		() =>
+			mutate(handle, "queue.admit", "identity", { generation: String(handle.epoch), now: 1001, job: job("different") }),
+		{ code: "REQUEST_ID_CONFLICT" },
+	);
+});
+test("core status reports statically linked vector support", () => {
+	const handle = owner(workspace());
+	const status = handle.call<{ readonly sqliteVecVersion?: string }>("status", {});
+	assert.equal(typeof status.sqliteVecVersion, "string");
+	assert.deepEqual(handle.connection().prepare("SELECT vec_version() version").get(), {
+		version: status.sqliteVecVersion,
+	});
+});

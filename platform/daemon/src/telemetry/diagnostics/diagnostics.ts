@@ -1,3 +1,4 @@
+import { readMemoriesFtsIndexRowCount } from "@signet/core-binding";
 import { knowledgeTargetSql } from "../../ontology/graph/hygiene";
 import { isPublicReadField } from "../../recall/scope/public-response";
 import { z } from "zod";
@@ -6,7 +7,7 @@ import type { DbAccessor } from "../../db/owner/accessor";
 import { dbOwnerDiagnosticSchema, dbOwnerDiagnosticSample, dbOwnerSearchTelemetry } from "../../db/owner/runtime";
 import { dbOwnerQuery, DB_OWNER_READ_DEADLINE_MS } from "../../db/owner/runtime";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
-import { readMemoriesFtsIndexRowCount } from "@signet/core";
+
 import type { ReadDb } from "../../db/owner/accessor";
 import {
 	DEFAULT_QUEUE_THRESHOLDS,
@@ -1250,9 +1251,13 @@ const telemetryRowsSchema = z.array(
 async function searchTelemetryStatement(
 	query: import("../search/memory-search").MemorySearchTelemetryQuery,
 	cursor?: import("../search/memory-search").MemorySearchTelemetryCursor,
+	orderedExport = false,
 ) {
 	const scope = query.scope;
 	if (!scope) throw new Error("telemetry_read_scope_required");
+	const orderedIndex = orderedExport
+		? ` INDEXED BY ${scope.reach.kind === "all" && !query.agentId ? "idx_memory_search_telemetry_export" : "idx_memory_search_telemetry_agent_export"}`
+		: "";
 	const readable = readScopeSql("t", scope, { visibility: null, memory: null, session: "session_key", source: null });
 	const copied = citedEvidenceReadScopeSql("t", scope, "telemetry");
 	const label = telemetryLabelReadScopeSql("t", scope);
@@ -1260,7 +1265,7 @@ async function searchTelemetryStatement(
 	const { knowledgeTargetSql } = await import("../../ontology/graph/hygiene");
 	const session = knowledgeTargetSql("session_transcripts", "telemetry_session", scope);
 	const sessionSql = `CASE WHEN EXISTS(SELECT 1 FROM main.session_transcripts telemetry_session WHERE telemetry_session.session_key=t.session_key AND telemetry_session.agent_id=t.agent_id${session.sql}) THEN t.session_key ELSE NULL END`;
-	let sql = `SELECT t.id,t.created_at,t.route,t.agent_id,${sessionSql} AS session_key,t.project,t.query,t.keyword_query,t.filters_json,t.method,t.result_count,t.top_score,t.no_hits,t.duration_ms,t.timings_json,(SELECT json_group_array(json(json_remove(item.value,'$.source_id','$.session_id','$.source_path'))) FROM json_each(CASE WHEN json_valid(t.results_json) THEN t.results_json ELSE '[]' END) item) AS results_json,NULL AS sources_json FROM memory_search_telemetry t WHERE 1=1${readable.sql}${copied.sql}${label.sql}${snapshot.sql}`;
+	let sql = `SELECT t.id,t.created_at,t.route,t.agent_id,${sessionSql} AS session_key,t.project,t.query,t.keyword_query,t.filters_json,t.method,t.result_count,t.top_score,t.no_hits,t.duration_ms,t.timings_json,(SELECT json_group_array(json(json_remove(item.value,'$.source_id','$.session_id','$.source_path'))) FROM json_each(CASE WHEN json_valid(t.results_json) THEN t.results_json ELSE '[]' END) item) AS results_json,NULL AS sources_json FROM memory_search_telemetry t${orderedIndex} WHERE 1=1${readable.sql}${copied.sql}${label.sql}${snapshot.sql}`;
 	const args = [...session.args, ...readable.args, ...copied.args, ...label.args, ...snapshot.args];
 	for (const [column, value, operator] of [
 		["agent_id", query.agentId, "="],
@@ -1282,8 +1287,8 @@ async function searchTelemetryStatement(
 	}
 
 	if (cursor) {
-		sql += " AND (t.created_at < ? OR (t.created_at = ? AND t.id > ?))";
-		args.push(cursor.createdAt, cursor.createdAt, cursor.id);
+		sql += " AND t.created_at <= ? AND (t.created_at < ? OR (t.created_at = ? AND t.id > ?))";
+		args.push(cursor.createdAt, cursor.createdAt, cursor.createdAt, cursor.id);
 	}
 	return { sql, args };
 }
@@ -1310,7 +1315,7 @@ export async function readSearchTelemetryExportPage(
 ): Promise<import("../search/memory-search").MemorySearchTelemetryExportPage> {
 	if (!accessor || !("prepare" in accessor))
 		return (await import("../../db/owner/runtime")).dbOwnerSearchTelemetryExportPage(query, cursor, accessor);
-	const statement = await searchTelemetryStatement(query, cursor);
+	const statement = await searchTelemetryStatement(query, cursor, true);
 	const columns = [
 		"id",
 		"created_at",

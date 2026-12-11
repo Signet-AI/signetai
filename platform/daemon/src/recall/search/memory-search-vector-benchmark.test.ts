@@ -1,10 +1,11 @@
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ReadScope, vectorSearchWithMetadata } from "@signet/core";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import { loadMemoryConfig } from "../../config/memory-config";
@@ -95,7 +96,7 @@ function percentiles(samples: readonly number[]): { readonly p50: number; readon
 					"",
 				].join("\n"),
 			);
-			initDbAccessor(join(dir, "memory", "memories.db"));
+			await initDbAccessor(join(dir, "memory", "memories.db"));
 			const raw = loadMemoryConfig(dir);
 			const config = {
 				...raw,

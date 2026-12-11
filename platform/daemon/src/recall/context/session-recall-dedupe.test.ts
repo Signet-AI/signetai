@@ -1,9 +1,11 @@
-import { Database } from "bun:sqlite";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
+import { openConnection } from "@signet/core-binding";
 import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compartmentFor, findSqliteVecExtension, repairVectorAdmissionStepInTx } from "@signet/core";
+import { compartmentFor, repairVectorAdmissionStepInTx } from "@signet/core";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import type { ReadScope } from "../scope/read-scope";
 import type { RecallDedupeItem } from "./session-recall-dedupe";
 import { executeClassification } from "../../memory/classifications/owner";
@@ -58,7 +60,7 @@ function ledgerCount(): unknown {
 import { compartmentForWrite } from "../../../../core/src/compartment-shards";
 let accessor: ReturnType<typeof dbAccessor.getDbAccessor>;
 
-afterAll(() => {
+afterAll(async () => {
 	getDbAccessorSpy.mockRestore();
 });
 
@@ -69,7 +71,7 @@ beforeEach(async () => {
 	writeFileSync(join(dir, "agent.yaml"), "name: RecallDedupeTest\n");
 	prevSignetPath = process.env.SIGNET_PATH;
 	process.env.SIGNET_PATH = dir;
-	dbAccessor.initDbAccessor(join(dir, "memory", "memories.db"));
+	await initDbAccessor(join(dir, "memory", "memories.db"));
 	accessor = realGetDbAccessor();
 	await accessor.withWriteTxAsync((db) => {
 		for (const id of ["mem-1", "mem-2", "mem-duplicate"])
@@ -89,7 +91,7 @@ afterEach(async () => {
 });
 
 describe("session recall dedupe", () => {
-	it("suppresses repeated rows within one session agent epoch", () => {
+	it("suppresses repeated rows within one session agent epoch", async () => {
 		const first = claimRecallItems({
 			sessionKey: "sess-1",
 			agentId: "agent-a",
@@ -114,7 +116,7 @@ describe("session recall dedupe", () => {
 		expect(second.meta.suppressed).toBe(1);
 	});
 
-	it("marks already recalled rows when includeRecalled is true", () => {
+	it("marks already recalled rows when includeRecalled is true", async () => {
 		claimRecallItems({
 			sessionKey: "sess-1",
 			agentId: "agent-a",
@@ -144,7 +146,7 @@ describe("session recall dedupe", () => {
 		expect(result.meta.repeatedReturned).toBe(1);
 	});
 
-	it("deduplicates duplicate identities within one batch", () => {
+	it("deduplicates duplicate identities within one batch", async () => {
 		const items = [{ id: "mem-duplicate" }, { id: "mem-duplicate" }];
 		const included = applyRecallDedupe({
 			sessionKey: "sess-include-duplicate",
@@ -170,7 +172,7 @@ describe("session recall dedupe", () => {
 		expect(filtered.meta.suppressed).toBe(1);
 	});
 
-	it("derives an omitted agent identity from an encoded session key", () => {
+	it("derives an omitted agent identity from an encoded session key", async () => {
 		const sessionKey = "agent:agent-a:session-1";
 		const first = claimRecallItems({
 			sessionKey,
@@ -197,7 +199,7 @@ describe("session recall dedupe", () => {
 		expect(second.items).toHaveLength(0);
 	});
 
-	it("advances compaction epochs and isolates agents", () => {
+	it("advances compaction epochs and isolates agents", async () => {
 		claimRecallItems({
 			sessionKey: "sess-1",
 			agentId: "agent-a",
@@ -234,7 +236,7 @@ describe("session recall dedupe", () => {
 		).toHaveLength(1);
 	});
 
-	it("leaves sessionless recall unchanged", () => {
+	it("leaves sessionless recall unchanged", async () => {
 		const first = claimRecallItems({
 			surface: "test",
 			mode: "direct",
@@ -263,7 +265,7 @@ describe("session recall dedupe", () => {
 		expect(ledgerCount()).toBe(0);
 	});
 
-	it("reports when dedupe fails open", () => {
+	it("reports when dedupe fails open", async () => {
 		const writer = spyOn(accessor, "withWriteTx").mockImplementation(() => {
 			throw new Error("ledger unavailable");
 		});
@@ -394,7 +396,7 @@ describe("session recall ledger compartments", () => {
 		);
 	}
 
-	it("labels each ledger row with its item and session labels and cites the item", () => {
+	it("labels each ledger row with its item and session labels and cites the item", async () => {
 		const { hr, legal, both } = seed();
 		claimRecallItems({
 			sessionKey: "sess-legal",
@@ -422,7 +424,7 @@ describe("session recall ledger compartments", () => {
 		]);
 	});
 
-	it("does not let a hidden ledger row suppress or mark an item for another audience", () => {
+	it("does not let a hidden ledger row suppress or mark an item for another audience", async () => {
 		const { hr } = seed();
 		claimRecallItems({
 			sessionKey: "sess-1",
@@ -475,7 +477,7 @@ describe("session recall ledger compartments", () => {
 		expect(audience.items).toEqual([]);
 	});
 
-	it("dedupes under a local shared-reach scope instead of failing open", () => {
+	it("dedupes under a local shared-reach scope instead of failing open", async () => {
 		seed();
 		const readScope = {
 			reach: { kind: "shared" as const, agentId: "agent-a" },
@@ -508,11 +510,11 @@ describe("session recall ledger compartments", () => {
 		});
 		const path = join(dir, "memory", "memories.db");
 		await dbAccessor.closeDbAccessor();
-		const db = new Database(path);
+		const db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
 		try {
 			const extension = findSqliteVecExtension();
 			if (!extension) throw new Error("sqlite-vec required for classification fixture");
-			db.loadExtension(extension);
+			db.prepare("SELECT vec_version()").get();
 			for (const [projection, store] of [
 				["vec_embeddings", "embeddings"],
 				["vec_embeddings_staging", "embeddings_staging"],
@@ -546,7 +548,7 @@ describe("session recall ledger compartments", () => {
 			expect(db.prepare("SELECT compartment_id FROM session_recall_events").get()).toEqual(memory);
 		} finally {
 			db.close();
-			dbAccessor.initDbAccessor(path);
+			await initDbAccessor(path);
 		}
 	});
 });

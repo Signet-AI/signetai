@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +7,7 @@ import type { Hono } from "hono";
 import { closeCrossAgentFixture, createAgentMessage } from "../../agents/cross-agent/__tests__/cross-agent-fixture";
 import { resetCrossAgentStateForTest } from "../../agents/cross-agent/messages";
 import { resetDirectMessageWakeStateForTest, waitForDirectMessageWake } from "../../agents/cross-agent/wake";
-import { initDbAccessor } from "../../db/owner/accessor";
+
 import { handleCheckpointExtract } from "./hooks";
 import {
 	writeCompactionArtifact,
@@ -34,7 +35,7 @@ beforeAll(async () => {
 		"embedding:\n  provider: none\nsearch:\n  rehearsal_enabled: false\nmemory:\n  pipelineV2:\n    enabled: true\n",
 	);
 	process.env.SIGNET_PATH = root;
-	initDbAccessor(join(root, "memory", "memories.db"));
+	await initTestDbAccessor(join(root, "memory", "memories.db"));
 	app = (await import("../../daemon")).app;
 });
 

@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +17,7 @@ let createIdentityMiddleware: typeof import("../../auth/identity-middleware").cr
 let createToken: typeof import("../../auth").createToken;
 let registerImportRoutes: typeof import("./import-routes").registerImportRoutes;
 let registerSourcesRoutes: typeof import("./sources-routes").registerSourcesRoutes;
-let initDbAccessor: typeof import("../../db/owner/accessor").initDbAccessor;
+
 let closeDbAccessor: typeof import("../../db/owner/accessor").closeDbAccessor;
 let state: typeof import("./state.js");
 let admitted: string[] = [];
@@ -71,9 +72,9 @@ beforeAll(async () => {
 	({ createIdentityMiddleware } = await import("../../auth/identity-middleware"));
 	({ registerImportRoutes } = await import("./import-routes"));
 	({ registerSourcesRoutes } = await import("./sources-routes"));
-	({ initDbAccessor, closeDbAccessor } = await import("../../db/owner/accessor"));
+	({ closeDbAccessor } = await import("../../db/owner/accessor"));
 	state = await import("./state.js");
-	initDbAccessor(join(agentsDir, "memory", "memories.db"));
+	await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 	writeAuthConfig("team");
 	state.reloadAuthState(agentsDir);
 });
@@ -148,7 +149,7 @@ describe("source route authorization in team mode", () => {
 		expect(admitted).toEqual(["note.txt"]);
 		const legacyKey = await teamApp().request("http://localhost/api/sources/import", {
 			method: "POST",
-			headers: bearer("agent", "api-key:source-auth-key"),
+			headers: bearer("agent", "api-key:***"),
 			body: upload(),
 		});
 		expect(legacyKey.status).toBe(201);

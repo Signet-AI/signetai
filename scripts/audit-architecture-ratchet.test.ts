@@ -144,7 +144,7 @@ test("an unreadable base owner list fails instead of falling back", () => {
 
 test("copying non-owner SQL into an owner keeps the non-owner baseline", () => {
 	const root = fixture({ "scripts/sql-owners.json": "[]", [FILE]: QUERIES });
-	write(root, "platform/core/src/database.ts", QUERIES);
+	write(root, "platform/core/src/fts-schema.ts", QUERIES);
 	commit(root);
 	expect(audit(root).code).toBe(0);
 });
@@ -329,7 +329,7 @@ test("production scope excludes fixtures, tests, generated and non-runtime trees
 	const root = fixture({ "README.md": "base" });
 	const violation = cases.map(({ violation }) => violation).join("\n");
 	for (const path of [
-		"platform/core/src/migrations/172-example.ts",
+		"platform/core/binding/test/migrations/172-example.ts",
 		"platform/daemon/src/example.test.ts",
 		"platform/daemon/src/example.bench.ts",
 		"platform/daemon/src/__tests__/example.ts",

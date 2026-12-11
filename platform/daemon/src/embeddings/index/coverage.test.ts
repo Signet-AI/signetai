@@ -1,6 +1,5 @@
-import { Database } from "bun:sqlite";
+import { openConnection, runMigrations, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
 import type { ReadDb } from "../../db/owner/accessor";
 import {
 	countAllUnembeddedMemories,
@@ -33,8 +32,8 @@ describe("embedding coverage queries", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		runMigrations(db);
 	});
 
 	afterEach(() => {

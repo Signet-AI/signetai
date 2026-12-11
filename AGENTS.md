@@ -114,7 +114,7 @@ Decisions and traps by subsystem live in `docs/`; the API and user-facing behavi
 
 ## Where code lives
 
-- `platform/core`: shared types, the SQLite adapter (Bun and Node), migrations, search, workspace layout.
+- `platform/core`: the Rust core (`crates/signet-core` storage-agnostic logic, migrations under `src/migrations`; `crates/signet-core-sqlite` bundled SQLite and the workspace lock; `crates/signet-core-ffi` the C ABI; `crates/signet-core-napi` the addon), its TypeScript binding in `binding/`, and the TLA+ ordering model in `spec/`. TypeScript left in `platform/core/src` is debt on a shrink-only ledger. Tests stay TypeScript; there are no Rust tests under `platform/`.
 - `platform/daemon/src`: one folder per feature (`memory/`, `recall/`, `ontology/`, `dreaming/`, `sources/`, `transcripts/`, `sessions/`, `agents/`, `embeddings/`, `inference/`, ...) plus shared plumbing (`http/` for routes, hooks and MCP; `db/` for the DB owner; `runtime/`; `workers/`). Only the entry points (`daemon.ts`, `dev-daemon.ts`, `index.ts`) sit at the root.
 - `platform/native`: Rust accelerators. `surfaces/`: `cli`, `dashboard` (React), `desktop` (Electron), `tray`, `app` (graph layout).
 - `integrations/<harness>/`: connectors, plugins, and extensions. New harness-specific paths, config, install, and detection go here.
@@ -126,7 +126,7 @@ Decisions and traps by subsystem live in `docs/`; the API and user-facing behavi
 ## Taste
 
 - Transports stay thin. A route, hook handler, CLI command, or MCP tool decodes input, calls one daemon operation, and maps errors.
-- New SQL goes in the owner modules listed in `scripts/sql-owners.json` or in numbered core migrations. The ratchet fails any change that raises a file's raw-SQL, swallowed-error, or unchecked-cast count.
+- New SQL goes in the owner modules listed in `scripts/sql-owners.json` or in numbered core migrations (`platform/core/crates/signet-core/src/migrations`). The ratchet fails any change that raises a file's raw-SQL, swallowed-error, or unchecked-cast count.
 - Configuration is normalized once, at its boundary. Do not add fallback readers or reread environment variables downstream. Unsupported retired inputs fail loudly.
 - Strict TypeScript: no `any`, no unsafe `as` casts (`as const` is fine), no `!`. Use core's `attempt` or `attemptAsync` for an expected miss instead of an empty `catch`.
 - Test-only observers and execution paths stay out of production import graphs.
