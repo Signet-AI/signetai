@@ -12,6 +12,9 @@ import { localPrincipal, type Principal } from "../../auth/principal";
 import type { OrganizationRow } from "../../auth/organization-store";
 import { HOST_FEATURES, replaceRemoteHostFeatures } from "./host-features";
 import { requireLocalHost } from "./host-route-guard";
+import { parseAuthConfig } from "../../auth/config";
+import { createIdentityMiddleware } from "../../auth/identity-middleware";
+import { createToken, generateSecret } from "../../auth/tokens";
 
 const organizationFixture: OrganizationRow = {
 	id: 1,
@@ -38,7 +41,7 @@ test("every route registration declares a reviewed effect", async () => {
 	expect((await loadRouteInventory()).length).toBeGreaterThan(0);
 });
 
-test("host group guard preserves local mode and refuses every organization principal", async () => {
+test("host group guard admits local principals outside organizations and refuses every organization principal", async () => {
 	for (const organization of [false, true]) {
 		for (const kind of ["local", "user", "legacy"] as const) {
 			const app = new Hono();
@@ -46,6 +49,7 @@ test("host group guard preserves local mode and refuses every organization princ
 				if (organization) c.set("organization", organizationFixture);
 				c.set("principal", { ...localPrincipal(), kind });
 				c.set("parsedJsonBody", { transcriptPath: "/isolated/host-transcript.jsonl" });
+				c.set("jsonBodyParsed", true);
 				return next();
 			});
 			app.use("*", hostRouteGuard);
@@ -57,11 +61,12 @@ test("host group guard preserves local mode and refuses every organization princ
 					if (!method || !pattern) throw new Error("Invalid effect declaration");
 					const path = pattern.replace(/\$\{[^}]+\}/g, "probe").replace(/:[^/]+/g, "probe");
 					const response = await app.request(path, { method });
+					const refused = organization || (effect !== "host" && kind !== "local");
 					expect({ route, status: response.status }).toEqual({
 						route,
-						status: organization ? 403 : 200,
+						status: refused ? 403 : 200,
 					});
-					if (organization)
+					if (refused)
 						expect(await response.json()).toEqual({
 							error:
 								effect === "host"
@@ -75,36 +80,40 @@ test("host group guard preserves local mode and refuses every organization princ
 	}
 });
 
-test("the real private transport admits every reviewed host registration at the shared guard", async () => {
-	const root = await mkdtemp(join(tmpdir(), ""));
-	const app = new Hono();
-	app.use("*", async (c, next) => {
-		c.set("organization", organizationFixture);
-		c.set("principal", localPrincipal());
-		c.set("parsedJsonBody", { transcriptPath: "/isolated/transcript" });
-		return next();
-	});
-	app.use("*", hostRouteGuard);
-	app.all("*", (c) => requireLocalHost(c) ?? c.json({ admitted: true }));
-	const endpoint = await bindLocalEndpoint(join(root, "p", "s"), app.fetch);
-	try {
-		for (const route of await loadRouteInventory()) {
-			if (!route.effect.startsWith("host")) continue;
-			for (const pattern of route.paths) {
-				const path = pattern.replace(/:[^/]+/g, "probe");
-				const response = await socketFetch(endpoint.path, `http://localhost${path}`, { method: route.method });
-				expect({ route: `${route.method} ${path}`, status: response.status }).toEqual({
-					route: `${route.method} ${path}`,
-					status: 200,
-				});
-				await response.arrayBuffer();
+test.each([true, false])(
+	"the real private transport admits every reviewed host registration at the shared guard (organization: %p)",
+	async (organization) => {
+		const root = await mkdtemp(join(tmpdir(), ""));
+		const app = new Hono();
+		app.use("*", async (c, next) => {
+			if (organization) c.set("organization", organizationFixture);
+			c.set("principal", { ...localPrincipal(), kind: "user" });
+			c.set("parsedJsonBody", { transcriptPath: "/isolated/transcript" });
+			c.set("jsonBodyParsed", true);
+			return next();
+		});
+		app.use("*", hostRouteGuard);
+		app.all("*", (c) => requireLocalHost(c) ?? c.json({ admitted: true }));
+		const endpoint = await bindLocalEndpoint(join(root, "p", "s"), app.fetch);
+		try {
+			for (const route of await loadRouteInventory()) {
+				if (!route.effect.startsWith("host")) continue;
+				for (const pattern of route.paths) {
+					const path = pattern.replace(/:[^/]+/g, "probe");
+					const response = await socketFetch(endpoint.path, `http://localhost${path}`, { method: route.method });
+					expect({ route: `${route.method} ${path}`, status: response.status }).toEqual({
+						route: `${route.method} ${path}`,
+						status: 200,
+					});
+					await response.arrayBuffer();
+				}
 			}
+		} finally {
+			await endpoint.close();
+			await rm(root, { recursive: true, force: true });
 		}
-	} finally {
-		await endpoint.close();
-		await rm(root, { recursive: true, force: true });
-	}
-});
+	},
+);
 
 test("unreviewed route registrations fail closed in organization mode", async () => {
 	const app = new Hono();
@@ -182,4 +191,79 @@ test("enabled host features require an unrestricted administrator session", asyn
 	} finally {
 		replaceRemoteHostFeatures([]);
 	}
+});
+
+const transcriptRoutes = Object.values(effects).flatMap((routes) =>
+	Object.entries(routes).flatMap(([route, effect]) => {
+		const [method, path] = route.split(" ");
+		return effect.startsWith("host-input") && method === "POST" && path ? [path] : [];
+	}),
+);
+
+test("transcript paths reach hook routes only from tokenless local callers", async () => {
+	const secret = generateSecret();
+	const token = createToken(secret, { sub: "fixture", scope: {}, role: "admin" }, 60);
+	const cases = [
+		{ mode: "local", peer: "127.0.0.1", headers: {}, status: 200 },
+		{ mode: "local", peer: "127.0.0.1", headers: { authorization: `Bearer ${token}` }, status: 403 },
+		{ mode: "local", peer: "127.0.0.1", headers: { "x-forwarded-for": "198.51.100.1" }, status: 200 },
+		{ mode: "hybrid", peer: "127.0.0.1", headers: {}, status: 200 },
+		{ mode: "hybrid", peer: "::1", headers: {}, status: 200 },
+		{ mode: "hybrid", peer: "127.0.0.1", headers: { authorization: `Bearer ${token}` }, status: 403 },
+		{ mode: "hybrid", peer: "127.0.0.1", headers: { authorization: "Bearer expired-or-forged" }, status: 403 },
+		{
+			mode: "hybrid",
+			peer: "127.0.0.1",
+			headers: { authorization: `Bearer ${token}`, "x-forwarded-for": "198.51.100.1" },
+			status: 403,
+		},
+		{ mode: "hybrid", peer: "127.0.0.1", headers: { "x-forwarded-for": "198.51.100.1" }, status: 401 },
+		{ mode: "hybrid", peer: "198.51.100.1", headers: { authorization: `Bearer ${token}` }, status: 403 },
+		{ mode: "hybrid", peer: "198.51.100.1", headers: {}, status: 401 },
+	] as const;
+	for (const item of cases) {
+		const app = new Hono();
+		app.use("*", createIdentityMiddleware(parseAuthConfig({ mode: item.mode }, "/unused"), secret));
+		app.use("*", hostRouteGuard);
+		app.post("*", (c) => c.json({ reached: true }));
+		for (const path of transcriptRoutes) {
+			for (const [key, value] of [
+				["transcriptPath", "/isolated/host-transcript.jsonl"],
+				["transcript_path", "/isolated/host-transcript.jsonl"],
+				["transcriptPath", ["/isolated/host-transcript.jsonl"]],
+				["transcriptPath", ""],
+				["transcript_path", null],
+			] as const) {
+				const response = await app.fetch(
+					new Request(`http://daemon.invalid${path}`, {
+						method: "POST",
+						headers: { "content-type": "application/json", ...item.headers },
+						body: JSON.stringify({ sessionId: "fixture", [key]: value }),
+					}),
+					{ incoming: { socket: { remoteAddress: item.peer } } },
+				);
+				const expected = (value === "" || value === null) && item.status === 403 ? 200 : item.status;
+				expect(response.status, JSON.stringify({ ...item, path, key, value })).toBe(expected);
+				if (expected === 403)
+					expect(await response.json()).toEqual({
+						error: "Send transcript bytes inline; for session-end, use the A21 transcriptUpload flow",
+						reason: "host_operation_local_only",
+					});
+				else await response.arrayBuffer();
+			}
+		}
+	}
+});
+
+test("the host guard parses hook bodies itself and rejects malformed ones", async () => {
+	const app = new Hono();
+	app.use("*", hostRouteGuard);
+	app.post("*", (c) => c.json({ reached: true }));
+	const send = (body: string, type: string) =>
+		app.request("/api/hooks/pre-compaction", { method: "POST", headers: { "content-type": type }, body });
+	expect(
+		(await send(JSON.stringify({ transcriptPath: "/isolated/host-transcript.jsonl" }), "application/json")).status,
+	).toBe(403);
+	expect((await send("{", "application/json")).status).toBe(400);
+	expect((await send("transcriptPath=/isolated/host-transcript.jsonl", "text/plain")).status).toBe(415);
 });
