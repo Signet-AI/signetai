@@ -5,6 +5,7 @@ import { hostFeatureAssignment, remoteHostFeatureAllowed, type HostFeature } fro
 import { auditStatement, organizationWrite } from "../../auth/organization-store";
 import routeEffects from "../routes/route-effects.json";
 import { localTransportIdentity } from "./local-endpoint";
+import { JsonBodyError, prepareJsonBody } from "./request-body";
 
 const hostRoutes = Object.values(routeEffects).flatMap((routes) =>
 	Object.entries(routes).flatMap(([route, effect]) => {
@@ -37,11 +38,7 @@ export function globalHostOperation(method: string, path: string): boolean {
 	);
 }
 
-export function requireLocalHost(
-	c: Context,
-	feature?: HostFeature | "never-remote",
-	error = "Run this operation with the CLI on the instance host",
-): Response | undefined {
+export function requireLocalHost(c: Context, feature?: HostFeature | "never-remote"): Response | undefined {
 	const principal = c.get("principal");
 	const remote =
 		feature &&
@@ -50,7 +47,10 @@ export function requireLocalHost(
 		principal &&
 		unrestrictedAdministratorSession(principal);
 	if (c.get("organization") && !localTransportIdentity() && !remote)
-		return c.json({ error, reason: "host_operation_local_only" }, 403);
+		return c.json(
+			{ error: "Run this operation with the CLI on the instance host", reason: "host_operation_local_only" },
+			403,
+		);
 
 	return undefined;
 }
@@ -72,34 +72,47 @@ export const hostRouteGuard: MiddlewareHandler = async (c, next) => {
 			(entry.method === c.req.method || (c.req.method === "HEAD" && entry.method === "GET")) &&
 			entry.pattern.test(c.req.path),
 	);
-	if (route) {
+	if (route?.effect === "host") {
+		const feature = hostFeatureAssignment(c.req.method === "HEAD" ? "GET" : c.req.method, c.req.path);
+		const denied = requireLocalHost(c, feature);
+		if (denied) return denied;
+		if (c.get("organization") && !localTransportIdentity()) {
+			await organizationWrite([
+				auditStatement(c.get("principal"), "host.remote_request", "host_feature", feature, {
+					method: c.req.method,
+					path: c.req.path,
+				}),
+			]);
+		}
+	} else if (route) {
+		try {
+			await prepareJsonBody(c);
+		} catch (error) {
+			if (error instanceof JsonBodyError) return c.json({ error: error.message, reason: error.reason }, error.status);
+			throw error;
+		}
 		const body: unknown = c.get("parsedJsonBody");
 		const hostInput =
 			typeof body === "object" &&
 			body !== null &&
-			["transcriptPath", "transcript_path"].some(
-				(key) => typeof Reflect.get(body, key) === "string" && Reflect.get(body, key).length > 0,
+			["transcriptPath", "transcript_path"].some((key) => {
+				const value = Reflect.get(body, key);
+				return value !== undefined && value !== null && value !== "";
+			});
+		const localCaller =
+			localTransportIdentity() !== undefined ||
+			(!c.get("organization") &&
+				c.get("principal")?.kind === "local" &&
+				!c.get("auth")?.claims &&
+				c.req.header("authorization") === undefined);
+		if (hostInput && !localCaller)
+			return c.json(
+				{
+					error: "Send transcript bytes inline; for session-end, use the A21 transcriptUpload flow",
+					reason: "host_operation_local_only",
+				},
+				403,
 			);
-		if (route.effect === "host" || hostInput) {
-			const feature = hostFeatureAssignment(c.req.method === "HEAD" ? "GET" : c.req.method, c.req.path);
-			const denied = requireLocalHost(
-				c,
-				feature,
-				route.effect === "host"
-					? undefined
-					: "Send transcript bytes inline; for session-end, use the A21 transcriptUpload flow",
-			);
-
-			if (denied) return denied;
-			if (c.get("organization") && !localTransportIdentity()) {
-				await organizationWrite([
-					auditStatement(c.get("principal"), "host.remote_request", "host_feature", feature, {
-						method: c.req.method,
-						path: c.req.path,
-					}),
-				]);
-			}
-		}
 	}
 	return next();
 };

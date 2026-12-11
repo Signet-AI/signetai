@@ -32,6 +32,21 @@ restart or claim expiry, is rejected because its project cannot be verified. A
 failed scope check returns `403` without changing the session. A failed
 transcript lookup fails the request.
 
+A hook request may name a transcript file with `transcriptPath` or
+`transcript_path` only when it comes from a trusted local caller:
+
+- the private local socket, from the daemon's OS user;
+- a request without a token in `local` auth mode;
+- a request without a token in `hybrid` mode from a loopback address, with no
+  forwarding header such as `X-Forwarded-For`.
+
+Every other caller gets `403` with reason `host_operation_local_only`, even
+from a loopback address when the request carries a token. Send the transcript
+inline in `transcript`, or stage it with `transcriptUpload` for `session-end`.
+In `local` mode the daemon trusts every caller that reaches its port. A TCP
+tunnel that ends on the host without adding a forwarding header, such as
+`ssh -L`, makes a remote caller look like a loopback caller.
+
 ### POST /api/hooks/session-start
 
 Called at the beginning of a session. Returns bounded Session Continuity previews,
