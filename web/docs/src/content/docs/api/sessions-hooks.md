@@ -783,8 +783,9 @@ the connector staging root `/tmp/signet`, point to a regular file, and fit
 within the transcript size limit. A remote client whose transcript file is
 larger than its 4 MiB inline limit sends neither field and sets
 `transcriptOmitted: "inline_limit"`; the daemon logs the omission and uses the
-stored transcript. That stored copy is only as current as the last
-`session-end` capture.
+stored transcript. That stored copy is the last successful capture. A
+checkpoint with an inline `transcript` or a readable `transcriptPath` updates
+it when its transcript is at least as long as the stored copy.
 
 The endpoint skips silently when:
 - The delta since the last extraction cursor is < 500 characters
