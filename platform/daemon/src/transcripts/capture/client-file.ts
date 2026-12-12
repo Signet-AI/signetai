@@ -249,9 +249,18 @@ async function readBounded(handle: FileHandle, sizeBytes: number, maxBytes: numb
 
 async function checkFirstLine(handle: FileHandle, sizeBytes: number): Promise<void> {
 	const buffer = Buffer.allocUnsafe(Math.min(sizeBytes, FIRST_LINE_SCAN_BYTES));
-	const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+	let bytesRead = 0;
+	let reachedEnd = false;
+	while (bytesRead < buffer.length) {
+		const chunk = await handle.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
+		if (chunk.bytesRead === 0) {
+			reachedEnd = true;
+			break;
+		}
+		bytesRead += chunk.bytesRead;
+	}
 	const first = firstNonEmptyLine(buffer.subarray(0, bytesRead).toString("utf8"));
-	const complete = bytesRead < FIRST_LINE_SCAN_BYTES || bytesRead === sizeBytes;
+	const complete = reachedEnd || bytesRead === sizeBytes;
 	if (!acceptsFirstLine(first, complete)) throw new ClientTranscriptRefusedError("not_transcript");
 }
 

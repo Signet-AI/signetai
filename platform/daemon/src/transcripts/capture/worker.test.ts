@@ -1,7 +1,6 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
-	type Stats,
 	appendFileSync,
 	chmodSync,
 	existsSync,
@@ -50,14 +49,8 @@ import {
 } from "./worker";
 import { transitionTranscriptCaptureInTx } from "./owner";
 
-interface ReadResult {
-	readonly bytesRead: number;
-	readonly buffer: Buffer;
-}
-
-interface HandleReads {
-	stat(this: FileHandle): Promise<Stats>;
-	read(this: FileHandle, buffer: Buffer, offset: number, length: number, position: number): Promise<ReadResult>;
+interface HandleReadFile {
+	readFile(this: FileHandle): Promise<Buffer>;
 }
 
 let dir = "";
@@ -1000,19 +993,18 @@ describe("transcript capture worker", () => {
 		if (!id) throw new Error("expected growing source capture job");
 
 		const probe = await open(sourcePath, "r");
-		const proto: HandleReads = Object.getPrototypeOf(probe);
+		const proto: HandleReadFile = Object.getPrototypeOf(probe);
 		await probe.close();
-		const original = proto.stat;
-		let stats = 0;
-		const stat = spyOn(proto, "stat").mockImplementation(async function (this: FileHandle) {
-			stats++;
-			if (stats === 2) appendFileSync(sourcePath, `${jsonlTranscript([["assistant", "late"]])}\n`, "utf8");
-			return original.call(this);
+		const original = proto.readFile;
+		const readFile = spyOn(proto, "readFile").mockImplementation(async function (this: FileHandle) {
+			const bytes = await original.call(this);
+			appendFileSync(sourcePath, `${jsonlTranscript([["assistant", "late"]])}\n`, "utf8");
+			return bytes;
 		});
 		try {
 			await runTranscriptCaptureOnce(getDbAccessor(), dir);
 		} finally {
-			stat.mockRestore();
+			readFile.mockRestore();
 		}
 		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toMatchObject({
 			status: "failed",
@@ -1039,23 +1031,16 @@ describe("transcript capture worker", () => {
 		if (!id) throw new Error("expected short source capture job");
 
 		const probe = await open(sourcePath, "r");
-		const proto: HandleReads = Object.getPrototypeOf(probe);
+		const proto: HandleReadFile = Object.getPrototypeOf(probe);
 		await probe.close();
-		const original = proto.read;
-		const read = spyOn(proto, "read").mockImplementation(async function (
-			this: FileHandle,
-			buffer: Buffer,
-			offset: number,
-			length: number,
-			position: number,
-		) {
-			if (position > firstLine.length) return { bytesRead: 0, buffer };
-			return original.call(this, buffer, offset, Math.min(length, firstLine.length + 1 - position), position);
+		const original = proto.readFile;
+		const readFile = spyOn(proto, "readFile").mockImplementation(async function (this: FileHandle) {
+			return (await original.call(this)).subarray(0, firstLine.length + 1);
 		});
 		try {
 			await runTranscriptCaptureOnce(getDbAccessor(), dir);
 		} finally {
-			read.mockRestore();
+			readFile.mockRestore();
 		}
 		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toMatchObject({
 			status: "failed",
@@ -2053,7 +2038,7 @@ describe("transcript capture worker", () => {
 
 	it("stops promptly during a large source capture and returns the attempt to pending unconsumed", async () => {
 		const sourcePath = join(sources, "large-source.jsonl");
-		writeFileSync(sourcePath, `${SESSION_META_LINE}${"{x}\n".repeat(12 * 1024 * 1024)}User: tail\n`);
+		writeFileSync(sourcePath, `${SESSION_META_LINE}${"{x}\n".repeat(16 * 1024 * 1024)}User: tail\n`);
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			agentId: "agent-a",
 			harness: "codex",
