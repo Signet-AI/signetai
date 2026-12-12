@@ -80,7 +80,7 @@ impl Tx<'_> {
             .and_then(Value::as_str)
             .ok_or_else(|| Error::Invalid("Table is not in the core catalog".into()))?;
         self.conn.query(
-            &format!("PRAGMA table_info(\"{}\")", name.replace('"', "\"\"")),
+            &format!("PRAGMA table_xinfo(\"{}\")", name.replace('"', "\"\"")),
             Params::None,
         )
     }

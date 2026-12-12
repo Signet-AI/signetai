@@ -277,6 +277,22 @@ describe("telemetry database integrity recovery (#1360)", () => {
 
 	it("does not rewrite an unrelated database when quick_check fails", async () => {
 		await withCorruptTelemetry(async (owner) => {
+			await expect(
+				owner.submit(
+					{
+						kind: "integrity",
+						command: {
+							op: "integrity.check",
+							payload: {
+								principal: { kind: "workspaceMaintenance", operatorId: "test", local: true },
+								mode: "quick",
+								budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
+							},
+						},
+					},
+					{ lane: "verify", operation: "integrity.check", deadlineMs: 10000 },
+				).result,
+			).rejects.toMatchObject({ sqliteCode: 11 });
 			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner });
 			expect(result.state).toBe("corrupt");
 			expect(result.quickCheck.ok).toBe(false);

@@ -500,6 +500,12 @@ impl Connection for Sqlite {
         budget.validate_check(mode)?;
         self.begin_maintenance_budget(budget)?;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let schema_version = self
+                .query("PRAGMA schema_version", Params::None)?
+                .first("schema_version")
+                .and_then(Value::as_i64)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| Error::Invalid("Invalid schema cookie".into()))?;
             let sql = match (mode, table) {
                 (IntegrityCheckMode::Quick, None) => "PRAGMA quick_check".to_owned(),
                 (IntegrityCheckMode::Full, None) => "PRAGMA integrity_check".to_owned(),
@@ -522,7 +528,7 @@ impl Connection for Sqlite {
             };
             let mut messages = Vec::new();
             let mut bytes = 0u64;
-            let scan = self.query_each(&sql, Params::None, &mut |_, row| {
+            self.query_each(&sql, Params::None, &mut |_, row| {
                 let message = row
                     .first()
                     .and_then(Value::as_str)
@@ -535,32 +541,13 @@ impl Connection for Sqlite {
                 }
                 messages.push(message.to_owned());
                 Ok(true)
-            });
-            match scan {
-                Ok(()) => {}
-                Err(Error::Sqlite { code, message }) if matches!(code & 255, 11 | 26) => {
-                    if messages.len() >= budget.max_rows as usize
-                        || bytes.saturating_add(message.len() as u64) > budget.max_bytes
-                    {
-                        return Err(Error::LimitExceeded(
-                            "Integrity result exceeds native budget".into(),
-                        ));
-                    }
-                    messages.push(message);
-                }
-                Err(error) => return Err(error),
-            }
+            })?;
             Ok(IntegrityCheckResponse {
                 ok: messages.len() == 1 && messages[0] == "ok",
                 checked: messages.len() as u64,
                 messages,
                 phase: IntegrityPhase::Complete,
-                schema_version: self
-                    .query("PRAGMA schema_version", Params::None)?
-                    .first("schema_version")
-                    .and_then(Value::as_i64)
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or_else(|| Error::Invalid("Invalid schema cookie".into()))?,
+                schema_version,
             })
         }));
         let cleanup = self.end_maintenance_budget();

@@ -7,7 +7,7 @@ import type { IntegrityCheckResponse, IntegrityTelemetryRepairResponse } from "@
 import { randomUUID } from "node:crypto";
 import { INTEGRITY_PRINCIPAL, integrityBudget } from "./incremental";
 import { maintenanceOwnerRequest } from "../maintenance/core-operation";
-import { DbOwnerDeadlineError, type DbOwnerClient, type DbOwnerHealth } from "../owner/client";
+import { DbOwnerDeadlineError, DbOwnerError, type DbOwnerClient, type DbOwnerHealth } from "../owner/client";
 import { runOwnerJob } from "../maintenance/maintenance";
 import { logger } from "../../runtime/logging/logger";
 import { resolveEmbeddedWorkerPath } from "../../runtime/update/native-runtime-assets";
@@ -661,12 +661,12 @@ export async function repairTelemetryIndexes(
 	let rebuiltIndexes: readonly string[] = [];
 	try {
 		quick = checkStatus(await runOwnerTypedIntegrityCheck(owner, "quick", deadlineMs));
-		const detected = await runOwnerTypedIntegrityCheck(owner, "table", deadlineMs, "telemetry_events");
-		telemetry = checkStatus(detected);
 		if (!quick.ok) {
 			latestStatus = statusWith("corrupt", quick, telemetry, [], "complete", 0, REPAIR_GUIDANCE, owner);
 			return latestStatus;
 		}
+		const detected = await runOwnerTypedIntegrityCheck(owner, "table", deadlineMs, "telemetry_events");
+		telemetry = checkStatus(detected);
 		if (telemetry.ok) {
 			latestStatus = statusWith("healthy", quick, telemetry, [], "complete", 0, null, owner);
 			return latestStatus;
@@ -705,9 +705,14 @@ export async function repairTelemetryIndexes(
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		const timedOut = error instanceof DbOwnerDeadlineError || /deadline/i.test(message);
+		const corrupt =
+			error instanceof DbOwnerError &&
+			typeof error.sqliteCode === "number" &&
+			[11, 26].includes(error.sqliteCode & 255);
+		if (corrupt) quick = { ok: false, messages: [message] };
 		telemetry = { ok: false, messages: [...telemetry.messages, message] };
 		latestStatus = statusWith(
-			timedOut ? "unavailable" : quick.ok && !telemetry.ok ? "corrupt" : "unavailable",
+			timedOut ? "unavailable" : corrupt || (quick.ok && !telemetry.ok) ? "corrupt" : "unavailable",
 			quick,
 			telemetry,
 			rebuiltIndexes,

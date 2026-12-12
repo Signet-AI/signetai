@@ -895,7 +895,11 @@ function serializedErrorField(error: unknown, key: "code" | "sqliteCode"): strin
 export function serializeError(error: unknown): DbOwnerSerializedError {
 	const causeFamily = serializedCauseFamily(error);
 	const code = serializedErrorField(error, "code");
-	const sqliteCode = serializedErrorField(error, "sqliteCode");
+	const nativeSqliteCode =
+		error instanceof Error && error.name === "SQLiteError" && "errno" in error && typeof error.errno === "number"
+			? error.errno
+			: undefined;
+	const sqliteCode = nativeSqliteCode ?? serializedErrorField(error, "sqliteCode");
 	return {
 		name: error instanceof Error ? error.name : "Error",
 		message: error instanceof Error ? error.message : String(error),

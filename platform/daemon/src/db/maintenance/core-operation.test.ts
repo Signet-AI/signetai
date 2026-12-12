@@ -143,6 +143,44 @@ describe("typed maintenance owner transport", () => {
 		expect(client.health().databaseReady).toBe(false);
 	});
 
+	test("preserves native SQLite failure codes without committing a receipt", async () => {
+		const client = await startOwner();
+		await client.submit(
+			{ kind: "query", statement: { sql: "DROP TABLE telemetry_install", result: "run", readonly: false } },
+			{ lane: "write", operation: "test.fail-schema", deadlineMs: 10000 },
+		).result;
+		await expect(
+			coreOperation(
+				client,
+				{
+					op: "telemetry.cliClaim",
+					payload: {
+						requestId: "failed-claim",
+						now,
+						principal,
+						installCandidateId: "install",
+						token: "token",
+						staleBefore: now,
+						limit: 1,
+					},
+				},
+				{ deadlineMs: 10000 },
+			),
+		).rejects.toMatchObject({ code: "SQLITE_ERROR", sqliteCode: 1 });
+		const receipts = await client.submit(
+			{
+				kind: "query",
+				statement: {
+					sql: "SELECT count(*) n FROM core_request_results WHERE request_id='failed-claim'",
+					result: "get",
+					readonly: true,
+				},
+			},
+			{ lane: "read", operation: "test.failed-receipt", deadlineMs: 10000 },
+		).result;
+		expect(receipts).toEqual({ n: 0 });
+	});
+
 	test("a cancelled admission never starts a typed operation", async () => {
 		const client = await startOwner();
 		const signal = AbortSignal.abort();

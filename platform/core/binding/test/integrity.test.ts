@@ -169,7 +169,7 @@ describe("Rust integrity operation owner", () => {
 		const handle = fixture();
 		const db = handle.connection();
 		db.exec(
-			"CREATE TABLE aaa_shadowed(rowid TEXT,payload TEXT); CREATE TABLE aab_unaddressable(rowid TEXT,_rowid_ TEXT,oid TEXT); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO aaa_shadowed SELECT 'r','payload' FROM n; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO aab_unaddressable SELECT 'a','b','c' FROM n",
+			"CREATE TABLE aaa_shadowed(rowid TEXT,payload TEXT); CREATE TABLE aab_unaddressable(rowid TEXT,_rowid_ TEXT,oid TEXT); CREATE TABLE aac_generated(rowid TEXT GENERATED ALWAYS AS ('shadowed'),payload TEXT); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO aaa_shadowed SELECT 'r','payload' FROM n; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO aab_unaddressable SELECT 'a','b','c' FROM n; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO aac_generated(payload) SELECT 'payload' FROM n",
 		);
 		const payload = {
 			checkpointKey: "aliases.test",
@@ -192,6 +192,13 @@ describe("Rust integrity operation owner", () => {
 				checkpointKey: "aliases.test",
 			}).checkpoint,
 		).toMatchObject({ cursor: "aab_unaddressable:table", scannedTables: 1, skippedTables: 1 });
+		for (let i = 0; i < 3; i++) mutation(handle, "integrity.step", `generated-${i}`, payload);
+		expect(
+			handle.call<IntegrityCheckpointGetResponse>("integrity.checkpointGet", {
+				principal,
+				checkpointKey: "aliases.test",
+			}).checkpoint,
+		).toMatchObject({ cursor: "aac_generated:table", scannedTables: 2, skippedTables: 1, checkedTables: 2 });
 		expect(() =>
 			mutation(handle, "integrity.step", "byte-denied", {
 				checkpointKey: "bytes.test",
