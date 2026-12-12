@@ -1,0 +1,159 @@
+import { resolveSqliteJournalConfig, resolveWorkspaceLayout } from "@signet/core";
+import {
+	LATEST_SCHEMA_VERSION,
+	coreOperationMutates,
+	maintenanceCall,
+	open,
+	type MaintenanceOperation,
+	type MaintenanceRequests,
+	type MaintenanceResponses,
+	type OfflineCoreHost,
+	type OfflineCoreHostOptions,
+	type OpenOfflineCoreHost,
+} from "@signet/core-binding";
+import { dirname, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { createDaemonClient } from "./daemon.js";
+import { cliTarget } from "./organization-target.js";
+
+export function offlineCoreOptions(
+	workspace: string,
+	access: OfflineCoreHostOptions["access"],
+	online: OfflineCoreHostOptions["online"] = "prefer",
+): OfflineCoreHostOptions {
+	const path = resolve(workspace);
+	return {
+		workspace: path,
+		principal: { kind: "workspaceMaintenance", operatorId: "signet-cli", local: true },
+		access,
+		online,
+		now: new Date().toISOString(),
+		networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(resolveWorkspaceLayout(path).database) })
+			.networkFilesystem,
+	};
+}
+
+function checkPrincipal<K extends MaintenanceOperation>(
+	options: OfflineCoreHostOptions,
+	payload: MaintenanceRequests[K],
+): void {
+	const principal =
+		"principal" in payload ? payload.principal : "scope" in payload ? payload.scope.principal : undefined;
+	if (!isDeepStrictEqual(principal, options.principal))
+		throw new Error("Core operation principal differs from admitted host");
+}
+
+export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
+	if (
+		options.principal.kind !== "workspaceMaintenance" ||
+		options.principal.local !== true ||
+		!options.principal.operatorId.trim()
+	)
+		throw new Error("Offline hosts require an explicit local workspace-maintenance principal");
+	const workspace = realpathSync(resolve(options.workspace));
+	const readonly = options.access === "read" || options.access === "repairRead";
+	const database = resolveWorkspaceLayout(workspace).database;
+	let handle: ReturnType<typeof open>;
+	try {
+		handle = open(database, {
+			now: options.now,
+			networkFilesystem: options.networkFilesystem,
+			readonly,
+			requireWorkspaceLock: true,
+			deferMigrations: options.access === "write",
+			repair: options.access === "repairRead" || options.access === "repairWrite",
+			repairWrite: options.access === "repairWrite",
+			create: options.access === "write",
+		});
+	} catch (error) {
+		if (
+			options.online === "refuse" ||
+			!existsSync(database) ||
+			!(error instanceof Error) ||
+			!("code" in error) ||
+			error.code !== "WORKSPACE_LOCK"
+		)
+			throw error;
+		const client = createDaemonClient(3850, workspace);
+		if (cliTarget()?.remote === true || !["127.0.0.1", "localhost", "[::1]"].includes(new URL(client.url).hostname))
+			throw new Error("A local workspace requires a local owner transport");
+		const health = await client.fetchDaemonResult<{ readonly agentsDir?: string; readonly epoch?: number }>("/health", {
+			timeout: 2000,
+		});
+		if (
+			!health.ok ||
+			typeof health.data.agentsDir !== "string" ||
+			!existsSync(health.data.agentsDir) ||
+			realpathSync(resolve(health.data.agentsDir)) !== workspace
+		)
+			throw new Error("Workspace owner unavailable or belongs to another workspace");
+		let closed = false;
+		return {
+			mode: "online",
+			epoch: health.data.epoch ?? 0,
+			async initialize() {
+				throw new Error("Online migration is inspect-only; stop the owner explicitly before offline schema work");
+			},
+			async call<K extends MaintenanceOperation>(
+				op: K,
+				payload: MaintenanceRequests[K],
+			): Promise<MaintenanceResponses[K]> {
+				if (closed) throw new Error("Core host is closed");
+				checkPrincipal(options, payload);
+				if (readonly && coreOperationMutates(op)) throw new Error("Read-only core host cannot mutate");
+				const result = await client.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ op, payload }),
+					timeout: 30000,
+				});
+				if (!result.ok) throw new Error(`Workspace owner operation unavailable: ${result.error ?? result.reason}`);
+				return result.data;
+			},
+			async close() {
+				closed = true;
+			},
+		};
+	}
+	const core = handle;
+	let closed = false;
+	const host: OfflineCoreHost = {
+		mode: "offline",
+		get epoch() {
+			return core.epoch;
+		},
+		async initialize(now) {
+			if (closed || options.access !== "write")
+				throw new Error("Schema initialization requires an open offline write host");
+			const db = core.connection();
+			if (core.epoch !== 0) return db.migrate({ now });
+			const migrated = db.transaction(() => {
+				const result = db.legacySchema<import("@signet/core-binding").MigrationResult>("ensure", now);
+				if (result.errors.length > 0) throw new Error(result.errors.join("; "));
+				return db.migrate({ now, targetVersion: LATEST_SCHEMA_VERSION });
+			})();
+			db.migrate({ now });
+			return migrated;
+		},
+		async call<K extends MaintenanceOperation>(
+			op: K,
+			payload: MaintenanceRequests[K],
+		): Promise<MaintenanceResponses[K]> {
+			if (closed) throw new Error("Core host is closed");
+			checkPrincipal(options, payload);
+			if (coreOperationMutates(op)) {
+				if (readonly) throw new Error("Read-only core host cannot mutate");
+				if (options.access === "write" && core.epoch === 0) await host.initialize(options.now);
+			}
+			return maintenanceCall(core, op, payload);
+		},
+		async close() {
+			if (!closed) {
+				closed = true;
+				core.close();
+			}
+		},
+	};
+	return host;
+};

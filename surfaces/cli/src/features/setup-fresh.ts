@@ -13,13 +13,13 @@ import {
 	resolveWorkspaceLayoutAs,
 	WORKSPACE_LAYOUT_V2,
 } from "@signet/core";
-import { initializeDatabaseSchema } from "@signet/core-binding";
+import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
 import chalk from "chalk";
 import ora from "ora";
 import { daemonAccessLines } from "../lib/network.js";
 import { openDashboardWithDesktopFallback, openUrlWithFallback } from "../lib/open-url.js";
 import { isDesktopWorkspacePath } from "../lib/workspace.js";
-import { createCoreDatabase as Database } from "../sqlite.js";
+
 import { installGraphiqPlugin } from "./graphiq.js";
 import {
 	applyAggregateRecallRoute,
@@ -87,7 +87,7 @@ export async function runDashboardSetupBootstrap(
 		},
 	};
 	writeFileSync(join(basePath, "agent.yaml"), formatYaml(config));
-	if (protection.state === "snapshot") protection = refreshSnapshotProtection(basePath, protection);
+	if (protection.state === "snapshot") protection = await refreshSnapshotProtection(basePath, protection);
 	printSetupProtectionSummary(protection);
 }
 
@@ -296,12 +296,11 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		}
 
 		spinner.text = "Initializing database...";
-		const dbPath = workspaceLayout.database;
-		const db = Database(dbPath);
+		const host = await openOfflineCoreHost(offlineCoreOptions(context.basePath, "write", "refuse"));
 		try {
-			initializeDatabaseSchema(db);
+			await host.initialize(new Date().toISOString());
 		} finally {
-			db.close();
+			await host.close();
 		}
 
 		let protection = await withSetupPrompt(spinner, () =>
@@ -337,7 +336,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 
 		if (protection.state === "snapshot") {
 			spinner.text = "Refreshing workspace snapshot...";
-			protection = refreshSnapshotProtection(context.basePath, protection);
+			protection = await refreshSnapshotProtection(context.basePath, protection);
 		}
 
 		let committed = false;
