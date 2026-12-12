@@ -54,7 +54,22 @@ async function withCorruptTelemetry(
 	try {
 		await owner.initialize(directory);
 		if (corruptTable) {
-			await ownerStatement(owner, "PRAGMA wal_checkpoint(TRUNCATE)");
+			const checkpoint = openConnection(path, {
+				networkFilesystem: false,
+				lock: "external",
+				maintenance: true,
+				joinEpoch: owner.health().coreEpoch,
+				now: new Date().toISOString(),
+			});
+			try {
+				checkpoint.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+				rootpage =
+					checkpoint
+						.query("SELECT rootpage FROM sqlite_schema WHERE name='unrelated_broken'")
+						.get<{ rootpage: number }>()?.rootpage ?? 0;
+			} finally {
+				checkpoint.close();
+			}
 			await ownerStatement(owner, "PRAGMA shrink_memory");
 			const bytes = readFileSync(path);
 			const pageSize = bytes.readUInt16BE(16);

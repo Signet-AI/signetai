@@ -109,6 +109,23 @@ pub struct Sqlite {
 unsafe impl Send for Sqlite {}
 
 impl Sqlite {
+    pub(crate) fn with_maintenance_budget<R>(
+        &mut self,
+        budget: &signet_core::maintenance_contract::MaintenanceBudget,
+        f: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
+        self.begin_maintenance_budget(budget)?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        let cleanup = self.end_maintenance_budget();
+        match result {
+            Ok(result) => {
+                cleanup?;
+                result
+            }
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
     pub fn open(
         path: &str,
         readonly: bool,
@@ -505,7 +522,7 @@ impl Connection for Sqlite {
             };
             let mut messages = Vec::new();
             let mut bytes = 0u64;
-            self.query_each(&sql, Params::None, &mut |_, row| {
+            let scan = self.query_each(&sql, Params::None, &mut |_, row| {
                 let message = row
                     .first()
                     .and_then(Value::as_str)
@@ -518,7 +535,21 @@ impl Connection for Sqlite {
                 }
                 messages.push(message.to_owned());
                 Ok(true)
-            })?;
+            });
+            match scan {
+                Ok(()) => {}
+                Err(Error::Sqlite { code, message }) if matches!(code & 255, 11 | 26) => {
+                    if messages.len() >= budget.max_rows as usize
+                        || bytes.saturating_add(message.len() as u64) > budget.max_bytes
+                    {
+                        return Err(Error::LimitExceeded(
+                            "Integrity result exceeds native budget".into(),
+                        ));
+                    }
+                    messages.push(message);
+                }
+                Err(error) => return Err(error),
+            }
             Ok(IntegrityCheckResponse {
                 ok: messages.len() == 1 && messages[0] == "ok",
                 checked: messages.len() as u64,
@@ -534,7 +565,10 @@ impl Connection for Sqlite {
         }));
         let cleanup = self.end_maintenance_budget();
         match result {
-            Ok(result) => { cleanup?; result },
+            Ok(result) => {
+                cleanup?;
+                result
+            }
             Err(panic) => std::panic::resume_unwind(panic),
         }
     }

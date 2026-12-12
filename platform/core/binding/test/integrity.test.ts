@@ -73,6 +73,7 @@ describe("Rust integrity operation owner", () => {
 			payload,
 		);
 		expect(first.checkpoint.attemptCount).toBe(1);
+		expect(first.checkpoint.schemaVersion).toBe(-1);
 		expect(mutation(handle, "integrity.checkpointAttempt", "attempt", payload)).toEqual(first);
 		expect(() =>
 			mutation(handle, "integrity.checkpointAttempt", "attempt", { ...payload, checkpointKey: "other" }),

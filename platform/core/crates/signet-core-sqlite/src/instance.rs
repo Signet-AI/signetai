@@ -268,8 +268,14 @@ impl Instance {
                 }
                 request.scope.validate()?;
                 request.budget.validate()?;
-                serde_json::to_value(signet_core::maintenance_contract::export_open(&request)?)
-                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                serde_json::to_value(
+                    self.conn
+                        .inner_mut()
+                        .with_maintenance_budget(&request.budget, |_| {
+                            signet_core::maintenance_contract::export_open(&request)
+                        })?,
+                )
+                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "offline.exportClose" => {
                 let request: OfflineExportCloseRequest = serde_json::from_value(payload)
@@ -280,8 +286,14 @@ impl Instance {
                     ));
                 }
                 request.scope.validate()?;
-                serde_json::to_value(signet_core::maintenance_contract::export_close(&request)?)
-                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                serde_json::to_value(
+                    self.conn
+                        .inner_mut()
+                        .with_maintenance_budget(&MaintenanceBudget::default(), |_| {
+                            signet_core::maintenance_contract::export_close(&request)
+                        })?,
+                )
+                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "index.admissionRepairStep" => {
                 let request: IndexAdmissionRepairStepRequest = serde_json::from_value(payload)
@@ -635,8 +647,14 @@ impl Instance {
                     &time::format_description::well_known::Rfc3339,
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
-                serde_json::to_value(crate::snapshot::snapshot(self.conn.inner_mut(), &request)?)
-                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                serde_json::to_value(
+                    self.conn
+                        .inner_mut()
+                        .with_maintenance_budget(&request.budget, |db| {
+                            crate::snapshot::snapshot(db, &request)
+                        })?,
+                )
+                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             _ => Err(signet_core::Error::Invalid(
                 "Unknown maintenance operation".into(),

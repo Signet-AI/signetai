@@ -82,6 +82,22 @@ describe("typed maintenance owner transport", () => {
 				options,
 			),
 		).rejects.toMatchObject({ code: "UNSUPPORTED" });
+		await expect(
+			coreOperation(
+				client,
+				{
+					op: "integrity.checkpointAttempt",
+					payload: {
+						requestId: "verify-checkpoint",
+						now,
+						principal,
+						checkpointKey: "migration.verify",
+						expectedStatus: "running",
+					},
+				},
+				{ ...options, lane: "verify" },
+			),
+		).resolves.toMatchObject({ checkpoint: { attemptCount: 1, schemaVersion: -1 } });
 		expect(client.health().coreEpoch).toBe(epoch);
 		const rows = await client.submit<readonly { readonly epoch: number; readonly results: number }[]>(
 			{
@@ -94,7 +110,7 @@ describe("typed maintenance owner transport", () => {
 			},
 			{ operation: "maintenance-proof", lane: "read", deadlineMs: 10000 },
 		).result;
-		expect(rows).toEqual([{ epoch, results: 2 }]);
+		expect(rows).toEqual([{ epoch, results: 3 }]);
 	});
 
 	test("verify-only checks keep the staged zero-epoch handle without initializing", async () => {
@@ -113,6 +129,16 @@ describe("typed maintenance owner transport", () => {
 				{ deadlineMs: 10000, lane: "verify" },
 			),
 		).resolves.toMatchObject({ ok: true, phase: "complete" });
+		await expect(
+			coreOperation(
+				client,
+				{
+					op: "integrity.checkpointAttempt",
+					payload: { requestId: "staged-mutation", now, principal, checkpointKey: "staged", expectedStatus: "running" },
+				},
+				{ deadlineMs: 10000, lane: "verify" },
+			),
+		).rejects.toThrow("writable owner lane");
 		expect(client.health().coreEpoch).toBeUndefined();
 		expect(client.health().databaseReady).toBe(false);
 	});

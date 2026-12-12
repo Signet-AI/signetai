@@ -413,6 +413,29 @@ describe("frozen maintenance contract", () => {
 	test("typed native checks resolve catalog tables, interrupt bounded work and clear progress state", () => {
 		const handle = host(workspace());
 		const request: IntegrityCheckRequest = { principal, mode: "quick", budget };
+		const full = maintenanceCall(handle, "integrity.check", {
+			...request,
+			mode: "full",
+			budget: { ...budget, deadlineMs: 900_000 },
+		});
+		assert.equal(full.ok, true);
+		assert.equal(
+			full.schemaVersion,
+			handle.connection().query("PRAGMA schema_version").get<{ schema_version: number }>()?.schema_version,
+		);
+		assert.throws(
+			() => maintenanceCall(handle, "integrity.check", { ...request, budget: { ...budget, deadlineMs: 30_001 } }),
+			/budget exceeds/,
+		);
+		assert.throws(
+			() =>
+				maintenanceCall(handle, "integrity.check", {
+					...request,
+					mode: "full",
+					budget: { ...budget, deadlineMs: 900_001 },
+				}),
+			/budget exceeds/,
+		);
 		for (const mode of ["quick", "full", "table"] as const) {
 			const result = handle.call<{ readonly ok: boolean; readonly phase: string }>("schema.integrity_check", {
 				...request,

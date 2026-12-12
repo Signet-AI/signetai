@@ -26,6 +26,72 @@ describe("recoverStaleLeases", () => {
 		handle.close();
 	});
 
+	it("repairs generic leases with a replayable atomic workspace audit", () => {
+		const now = "2026-03-25T00:15:00.000Z";
+		const cutoff = "2026-03-25T00:10:00.000Z";
+		insertMemory(db, "generic-memory");
+		db.exec(
+			"INSERT INTO memory_jobs(id,memory_id,job_type,status,attempts,max_attempts,leased_at,created_at,updated_at) VALUES('generic-job','generic-memory','custom','leased',1,3,'2026-03-25T00:00:00.000Z','fixed','fixed')",
+		);
+		const payload = {
+			requestId: "generic-repair",
+			now,
+			cutoff,
+			principal: { kind: "workspaceMaintenance", operatorId: "test", local: true },
+			recoveryEpoch: handle.epoch,
+			phase: "lease_repair",
+			limit: 1000,
+			leaseAudit: {
+				actor: "test",
+				actorType: "operator",
+				reason: "generic recovery",
+				repairRequestId: "operator-request",
+			},
+		} as const;
+		db.exec(
+			"CREATE TRIGGER fail_lease_audit BEFORE INSERT ON memory_history BEGIN SELECT RAISE(ABORT,'audit unavailable'); END",
+		);
+		expect(() => maintenanceCall(handle, "recovery.startupStep", payload)).toThrow("audit unavailable");
+		expect(db.query("SELECT status FROM memory_jobs WHERE id='generic-job'").get()).toEqual({ status: "leased" });
+		expect(db.query("SELECT count(*) n FROM core_request_results WHERE request_id='generic-repair'").get()).toEqual({
+			n: 0,
+		});
+		db.exec("DROP TRIGGER fail_lease_audit");
+		const first = maintenanceCall(handle, "recovery.startupStep", payload);
+		expect(first).toMatchObject({ pending: 1, dead: 0, affected: 1, complete: true });
+		expect(maintenanceCall(handle, "recovery.startupStep", payload)).toEqual(first);
+		const audit = db
+			.query(
+				"SELECT memory_id,event,changed_by,reason,actor_type,request_id,agent_id,compartment_id,metadata FROM memory_history WHERE id='repair:generic-repair'",
+			)
+			.get<{
+				memory_id: string;
+				event: string;
+				changed_by: string;
+				reason: string;
+				actor_type: string;
+				request_id: string;
+				agent_id: null;
+				compartment_id: null;
+				metadata: string;
+			}>();
+		expect(audit).toMatchObject({
+			memory_id: "system",
+			event: "none",
+			changed_by: "test",
+			reason: "generic recovery",
+			actor_type: "operator",
+			request_id: "operator-request",
+			agent_id: null,
+			compartment_id: null,
+		});
+		expect(JSON.parse(audit?.metadata ?? "null")).toEqual({
+			repairAction: "releaseStaleLeases",
+			affected: 1,
+			message: "released 1 stale lease(s) back to pending",
+		});
+	});
+
 	it("requeues stale leased jobs and dead-letters exhausted leases", () => {
 		const createdAt = new Date("2026-03-25T00:00:00.000Z").toISOString();
 		const staleAt = new Date("2026-03-25T00:05:00.000Z").toISOString();

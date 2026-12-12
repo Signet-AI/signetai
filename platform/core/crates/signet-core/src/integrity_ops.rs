@@ -4,6 +4,16 @@ const TABLE: &str = "db_integrity_checkpoints";
 const TELEMETRY_CURSOR: &str = "\u{ffff}:telemetry_integrity";
 const CATALOG: &str = "SELECT name, type, sql, name || ':' || type AS cursor FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name <> 'db_integrity_checkpoints' AND NOT (type = 'table' AND name = 'telemetry_events') AND type IN ('table','index','view','trigger')";
 
+fn stage(error: Error, name: &str) -> Error {
+    match error {
+        Error::Sqlite { code, message } => Error::Sqlite {
+            code,
+            message: format!("Integrity {name}: {message}"),
+        },
+        error => error,
+    }
+}
+
 fn key(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 200
@@ -300,7 +310,8 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
     {
         return Err(Error::Invalid("Integrity schema conflict".into()));
     }
-    let mut cp = ensure(tx, &request.checkpoint_key, &request.now)?;
+    let mut cp = ensure(tx, &request.checkpoint_key, &request.now)
+        .map_err(|error| stage(error, "checkpoint admission"))?;
     let stored = tx.query(
         "SELECT schema_version FROM db_integrity_checkpoints WHERE checkpoint_key=?",
         Params::Positional(&[request.checkpoint_key.as_str().into()]),
@@ -463,6 +474,7 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
                                 if !matches!(code, 11 | 26) {
                                     return Err(Error::Sqlite { code, message });
                                 }
+                                messages.push(message);
                                 failed = true;
                             }
                             Err(error) => return Err(error),
@@ -530,14 +542,17 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
             cp.scanned_tables += u64::from(scanned && !failed);
         }
     }
-    let remaining = remaining(tx, &cp.cursor)?;
+    let remaining =
+        remaining(tx, &cp.cursor).map_err(|error| stage(error, "remaining frontier"))?;
     if remaining == 0 {
         cp.status = IntegrityCheckpointStatus::Complete;
     }
-    let (pages, bytes) = tx.database_metrics()?;
+    let (pages, bytes) = tx
+        .database_metrics()
+        .map_err(|error| stage(error, "page metrics"))?;
     cp.pages_checked = pages;
     cp.bytes_checked = bytes;
-    persist(tx, &cp, &request.now)?;
+    persist(tx, &cp, &request.now).map_err(|error| stage(error, "checkpoint commit"))?;
     Ok(IntegrityStepResponse {
         checkpoint: cp.clone(),
         messages,

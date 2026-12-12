@@ -61,6 +61,7 @@ import { reconcileOntologyContradictionsInTx } from "../../ontology/contradictio
 import type { EmbeddingConfig, PipelineV2Config } from "../../config/memory-config";
 import { randomUUID } from "node:crypto";
 import { coreOperation } from "./core-operation";
+import type { DbOwnerClient } from "../owner/client";
 import { INTEGRITY_PRINCIPAL } from "../integrity/incremental";
 import { isSystemPressureHigh } from "../../telemetry/pressure/system-pressure";
 import { insertHistoryEvent } from "../../memory/transactions";
@@ -291,7 +292,7 @@ export async function releaseStaleLeases(
 	cfg: PipelineV2Config,
 	ctx: RepairContext,
 	limiter: RateLimiter,
-	ownerMaintenance?: DbOwnerMaintenance | null,
+	owner?: DbOwnerClient | null,
 ): Promise<RepairResult> {
 	const action = "releaseStaleLeases";
 	const gate = checkRepairGate(cfg, ctx, limiter, action, cfg.repair.requeueCooldownMs, cfg.repair.requeueHourlyBudget);
@@ -307,15 +308,15 @@ export async function releaseStaleLeases(
 
 	const cutoff = new Date(Date.now() - cfg.worker.leaseTimeoutMs).toISOString();
 
-	if (ownerMaintenance === undefined) {
+	if (owner === undefined) {
 		const result = await withRegisteredDbOwnerMaintenance((maintenance) =>
-			releaseStaleLeases(accessor, cfg, ctx, limiter, maintenance),
+			releaseStaleLeases(accessor, cfg, ctx, limiter, maintenance.owner),
 		);
 		if (result !== undefined) return result;
 		throw new Error("DB owner unavailable for stale lease repair");
 	}
-	if (ownerMaintenance === null) throw new Error("DB owner unavailable for stale lease repair");
-	const epoch = ownerMaintenance.owner.health().coreEpoch;
+	if (owner === null) throw new Error("DB owner unavailable for stale lease repair");
+	const epoch = owner.health().coreEpoch;
 	if (epoch === undefined || epoch <= 0) throw new Error("Lease repair requires an admitted owner epoch");
 	const now = new Date().toISOString();
 	let cursor: string | undefined;
@@ -324,7 +325,7 @@ export async function releaseStaleLeases(
 	const deadline = Date.now() + 30_000;
 	do {
 		const page = await coreOperation(
-			ownerMaintenance.owner,
+			owner,
 			{
 				op: "recovery.startupStep",
 				payload: {

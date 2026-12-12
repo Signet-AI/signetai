@@ -693,7 +693,7 @@ export async function repairTelemetryIndexes(
 		telemetry = checkStatus(await runOwnerTypedIntegrityCheck(owner, "table", deadlineMs, "telemetry_events"));
 		quick = checkStatus(await runOwnerTypedIntegrityCheck(owner, "quick", deadlineMs));
 		latestStatus = statusWith(
-			quick.ok && telemetry.ok ? "repaired" : "corrupt",
+			quick.ok && telemetry.ok ? (repair.repairCommitted ? "repaired" : "healthy") : "corrupt",
 			quick,
 			telemetry,
 			rebuiltIndexes,
