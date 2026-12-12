@@ -6,6 +6,8 @@ import {
 	hookUploadResult,
 	hookUploadWorkSignal,
 	type HookUploadRow,
+	type HookUploadEndState,
+	HookUploadMissing,
 } from "../../transcripts/capture/hook-uploads";
 import { UploadGenerationChanged } from "../../transcripts/import/staged-upload-owner";
 import { requestMemoryHead } from "../../dreaming/head/head";
@@ -324,17 +326,18 @@ export interface SessionStartResponse {
 }
 
 export interface PreCompactionRequest {
+	project?: string;
 	author: import("../../auth/audit-owner").WriteAuthor;
 	harness: string;
 	sessionContext?: string;
 	messageCount?: number;
 	sessionKey?: string;
 	agentId?: string;
-	transcriptOmitted?: "inline_limit";
+	transcriptUpload?: { uploadId: string };
 	runtimePath?: "plugin" | "legacy";
 }
 
-export interface PreCompactionResponse {
+export interface PreCompactionResponse extends HookTranscriptCapture {
 	summaryPrompt: string;
 	guidelines: string;
 }
@@ -456,11 +459,11 @@ export interface CheckpointExtractRequest {
 	project?: string;
 	transcript?: string;
 	transcriptPath?: string;
-	transcriptOmitted?: "inline_limit";
+	transcriptUpload?: { uploadId: string };
 	runtimePath?: "plugin" | "legacy";
 }
 
-export interface CheckpointExtractResponse {
+export interface CheckpointExtractResponse extends HookTranscriptCapture {
 	queued?: boolean;
 	jobId?: string;
 	skipped?: boolean;
@@ -1349,12 +1352,54 @@ export async function handleSessionStart(
 	});
 }
 
+interface HookTranscriptCapture {
+	readonly transcriptCaptureJobId?: string;
+}
+
+async function captureHookEvidence(
+	hook: string,
+	req: PreCompactionRequest | CheckpointExtractRequest,
+	upload: HookUploadEndState | undefined,
+): Promise<HookTranscriptCapture> {
+	if (!upload) return {};
+	if (upload.boundary !== "turn") throw new HookUploadMissing();
+	try {
+		const result =
+			upload.kind === "receipt"
+				? hookUploadResult(upload)
+				: await handleSessionEnd(
+						{
+							harness: req.harness,
+							agentId: req.agentId,
+							sessionKey: req.sessionKey,
+							cwd: req.project,
+							author: req.author,
+						},
+						upload,
+					);
+		if (!result?.queued || !result.transcriptCaptureJobId)
+			throw new Error("Transcript upload capture was not admitted");
+		return { transcriptCaptureJobId: result.transcriptCaptureJobId };
+	} catch (error) {
+		logger.warn("hooks", "Hook transcript delivery failed", {
+			route: `/api/hooks/${hook}`,
+			agentId: req.agentId,
+			sessionKey: req.sessionKey,
+			byteSize: upload.kind === "upload" ? upload.upload_size : null,
+			error: error instanceof Error ? error.message : String(error),
+		});
+		throw error;
+	}
+}
+
 export async function handlePreCompaction(
 	req: PreCompactionRequest,
 	readScope: ReadScope,
+	upload?: HookUploadEndState,
 ): Promise<PreCompactionResponse> {
 	const scope = requireReadScope(readScope);
 	requireWriteAuthor(req.author);
+	const capture = await captureHookEvidence("pre-compaction", req, upload);
 	const config = loadHooksConfig().preCompaction || {};
 
 	logger.info("hooks", "Pre-compaction hook", {
@@ -1426,6 +1471,7 @@ ${guidelines}
 	return {
 		summaryPrompt,
 		guidelines,
+		...capture,
 	};
 }
 
@@ -2427,10 +2473,11 @@ export async function handleCheckpointExtract(
 	requireWriteAuthor(req.author);
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey: req.sessionKey });
 	await ensureAgentRegistered(agentId);
+	const capture = await captureHookEvidence("session-checkpoint-extract", req, upload);
 	const memoryCfg = loadMemoryConfig(getAgentsDir());
 	if (!memoryCfg.pipelineV2.enabled && !memoryCfg.pipelineV2.shadowMode) {
 		logger.info("hooks", "Checkpoint extract skipped — pipeline disabled");
-		return { skipped: true };
+		return { skipped: true, ...capture };
 	}
 	let transcript = "";
 	let rawTranscript = req.transcript;
@@ -2468,23 +2515,48 @@ export async function handleCheckpointExtract(
 		const prev = (await getStoredSessionTranscriptInfoAsync(req.sessionKey, agentId))?.content;
 		if (!prev || transcript.length >= prev.length) {
 			try {
-				await upsertSessionTranscriptAsync(
-					req.sessionKey,
-					transcript,
-					req.harness,
-					req.project ?? null,
-					agentId,
-					new Date().toISOString(),
-					getDbAccessor(),
-					{ rawTranscript },
-				);
-			} catch (e) {
-				logger.warn("hooks", "Checkpoint transcript upsert failed (non-fatal)", {
-					error: e instanceof Error ? e.message : String(e),
+				rawTranscript = readFileSync(req.transcriptPath, "utf-8");
+				transcript = normalizeSessionTranscript(req.harness, rawTranscript);
+			} catch {
+				logger.warn("hooks", "Could not read checkpoint transcript", {
+					path: req.transcriptPath,
 				});
 			}
 		}
+		if (!transcript) {
+			transcript = (await getStoredSessionTranscriptInfoAsync(req.sessionKey, agentId))?.content ?? "";
+			fromStore = true;
+		}
+
+		if (!transcript) {
+			logger.info("hooks", "Checkpoint extract skipped — no transcript available", {
+				sessionKey: req.sessionKey,
+			});
+			return { skipped: true, ...capture };
+		}
+		if (!fromStore) {
+			const prev = (await getStoredSessionTranscriptInfoAsync(req.sessionKey, agentId))?.content;
+			if (!prev || transcript.length >= prev.length) {
+				try {
+					await upsertSessionTranscriptAsync(
+						req.sessionKey,
+						transcript,
+						req.harness,
+						req.project ?? null,
+						agentId,
+						new Date().toISOString(),
+						getDbAccessor(),
+						{ rawTranscript },
+					);
+				} catch (e) {
+					logger.warn("hooks", "Checkpoint transcript upsert failed (non-fatal)", {
+						error: e instanceof Error ? e.message : String(e),
+					});
+				}
+			}
+		}
 	}
+
 	try {
 		const snap = consumeState(req.sessionKey);
 		if (snap && snap.totalPromptCount > 0) {
@@ -2522,7 +2594,7 @@ export async function handleCheckpointExtract(
 		initContinuity(req.sessionKey, req.harness, req.project);
 	} catch {}
 
-	return { skipped: true };
+	return { skipped: true, ...capture };
 }
 
 export function normalizeSessionTranscript(harness: string, raw: string): string {

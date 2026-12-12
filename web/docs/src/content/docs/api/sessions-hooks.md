@@ -468,7 +468,7 @@ deleted. Stuck turns do not count toward the live-turn limits; a session with
 
 ### POST /api/hooks/session-end/uploads
 
-Declares remote session-end evidence that exceeds the 4 MiB inline capture
+Declares remote hook evidence that exceeds the 4 MiB inline capture
 limit. Requires `remember` permission. The Node SDK and Hermes Python transport
 perform this transfer automatically for remote transcript-file capture.
 
@@ -711,9 +711,22 @@ This endpoint does not advance the recall context epoch; only
 for skill invocations, with the same file rules as `session-end`, and skips
 files larger than 50 MiB. A refused file does not change the response.
 
-`transcriptOmitted: "inline_limit"` marks a request from a remote client whose
-transcript file was larger than its 4 MiB inline limit. The client sends the
-hook without the transcript, and the daemon logs the omission.
+For remote file transcripts and inline-only transcripts, the Node SDK measures
+UTF-8 bytes. At most 4 MiB stays inline. Larger transcripts use the existing
+`/api/hooks/session-end/uploads` chunked upload, then this hook sends
+`transcriptUpload: {"uploadId": "<upload UUID>"}` with `harness`, `agentId`,
+and `sessionKey`. The upload uses `boundary: "turn"`; it does not end the session.
+Do not combine a reference with `transcript` or either transcript path spelling.
+
+The daemon validates the upload's credential, agent, harness, and session,
+then admits the full bytes to the same durable capture worker as session-end.
+The response adds `transcriptCaptureJobId` after durable admission. It means
+accepted for capture, not that indexing has completed. Poll
+`GET /api/hooks/transcript-capture/:jobId` for completion. Existing
+`sessionContext` and compaction guidelines remain available while capture runs.
+Upload failures fail the hook visibly rather than replacing its evidence with
+an older stored transcript. The SDK logs the route, agent, session, and byte
+size when delivery fails, and retains durable deliveries for retry.
 
 **Response**
 

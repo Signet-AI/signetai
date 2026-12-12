@@ -2,6 +2,7 @@ import { attemptAsync } from "@signet/core/attempt";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import { randomUUID, createHash } from "node:crypto";
 import { join } from "node:path";
+import { stat } from "node:fs/promises";
 import {
 	SignetError,
 	SignetApiError,
@@ -48,7 +49,12 @@ export class NodeTransport extends SignetTransport {
 		const url = resolveSignetDaemonUrl({ env: {}, configUrl: target.url });
 		this.target = { ...target, url, origin: new URL(url).origin };
 		this.outbox = new DurableOutbox(this.target.origin, { env, harness: target.harness ?? "cli" });
-		this.deliveryPaths = new Set(["/api/hooks/session-end", ...(options.deliveryPaths ?? [])]);
+		this.deliveryPaths = new Set([
+			"/api/hooks/session-end",
+			"/api/hooks/pre-compaction",
+			"/api/hooks/session-checkpoint-extract",
+			...(options.deliveryPaths ?? []),
+		]);
 		for (const path of this.deliveryPaths) deliveryPath(path);
 	}
 	private async send<T>(
@@ -97,7 +103,7 @@ export class NodeTransport extends SignetTransport {
 				if (
 					!(error instanceof SignetApiError) ||
 					(error.status !== 422 && !baseMismatch) ||
-					path !== "/api/hooks/session-end" ||
+					!this.deliveryPaths.has(path) ||
 					!current ||
 					!save
 				)
@@ -141,7 +147,10 @@ export class NodeTransport extends SignetTransport {
 			path.startsWith("/api/hooks/") &&
 			!path.startsWith("/api/hooks/session-end/uploads");
 
-		if (hook && remote) {
+		const inline =
+			typeof opts.body === "object" && opts.body !== null ? Reflect.get(opts.body, "transcript") : undefined;
+		const oversizedInline = typeof inline === "string" && Buffer.byteLength(inline, "utf8") > 4 * 1024 * 1024;
+		if (hook && (remote || oversizedInline)) {
 			try {
 				opts = {
 					...opts,
@@ -287,7 +296,10 @@ export class NodeTransport extends SignetTransport {
 			deadline: Date.now() + scope.timeoutMs,
 		};
 		try {
-			const body = this.hookBody(method, path, request);
+			const body =
+				method.toUpperCase() === "POST" && path === "/api/hooks/user-prompt-submit"
+					? await captureHookTranscript(path, request.body, request.signal)
+					: this.hookBody(method, path, request);
 			const scopedRequest = { ...request, body };
 			let result: T;
 			if (delivery) {
@@ -321,9 +333,32 @@ export class NodeTransport extends SignetTransport {
 			} else result = await this.send<T>(method, path, scopedRequest);
 			if (delivery) await this.flush({ signal: scope.signal, deadline: request.deadline });
 			return result;
+		} catch (error) {
+			if (method.toUpperCase() === "POST") await this.reportTranscriptFailure(path, opts.body, error);
+			throw error;
 		} finally {
 			scope.cleanup();
 		}
+	}
+	private async reportTranscriptFailure(path: string, body: unknown, error: unknown): Promise<void> {
+		if (
+			!path.startsWith("/api/hooks/") ||
+			path === "/api/hooks/user-prompt-submit" ||
+			typeof body !== "object" ||
+			body === null
+		)
+			return;
+		const file = Reflect.get(body, "transcriptPath") ?? Reflect.get(body, "transcript_path");
+		const inline = Reflect.get(body, "transcript");
+		if (typeof file !== "string" && typeof inline !== "string") return;
+		const size = typeof file === "string" ? await attemptAsync(() => stat(file)) : undefined;
+		console.warn("Signet hook transcript delivery failed", {
+			route: path,
+			agentId: Reflect.get(body, "agentId"),
+			sessionKey: Reflect.get(body, "sessionKey") ?? Reflect.get(body, "sessionId"),
+			byteSize: size ? size.size : typeof inline === "string" ? Buffer.byteLength(inline, "utf8") : null,
+			error: error instanceof Error ? error.message : String(error),
+		});
 	}
 	async flush(options?: FlushOptions): Promise<OutboxFlushResult> {
 		return this.outbox.flush(
@@ -335,7 +370,10 @@ export class NodeTransport extends SignetTransport {
 					entry.headers,
 					entry.upload,
 					checkpoint,
-				),
+				).catch(async (error: unknown) => {
+					await this.reportTranscriptFailure(entry.path, entry.body, error);
+					throw error;
+				}),
 			{ ...options, origin: this.target.origin, harness: this.target.harness ?? "cli" },
 		);
 	}
