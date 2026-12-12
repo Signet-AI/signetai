@@ -63,6 +63,19 @@ test("startup job pages recover leases atomically, replay once and preserve iden
 	assert.equal(first.complete, false);
 	assert.ok(first.cursor);
 	assert.deepEqual(step(handle, "jobs", input), first);
+	assert.throws(() =>
+		handle.call(
+			"recovery.startupStep",
+			{ now, principal, recoveryEpoch: handle.epoch, phase: "jobs", limit: 2 },
+			input.requestId,
+		),
+	);
+	assert.throws(
+		() => step(handle, "jobs", { ...input, principal: { ...principal, operatorId: "different-operator" } }),
+		{ code: "REQUEST_ID_CONFLICT" },
+	);
+	assert.throws(() => step(handle, "documents", { cursor: first.cursor }));
+	assert.throws(() => step(handle, "jobs", { cursor: first.cursor, cutoff: now }));
 	assert.throws(() => step(handle, "jobs", { ...input, limit: 1 }), { code: "REQUEST_ID_CONFLICT" });
 	const second = step(handle, "jobs", { cursor: first.cursor });
 	assert.equal(second.affected, 1);
@@ -79,6 +92,23 @@ test("startup job pages recover leases atomically, replay once and preserve iden
 	assert.throws(() => step(handle, "jobs", { principal: { ...principal, local: false } }));
 	assert.throws(() => step(handle, "jobs", { limit: 1001 }));
 	assert.throws(() => step(handle, "jobs", { cursor: "not-a-recovery-cursor" }));
+});
+
+test("bounded scans advance past ineligible rows without claiming completion", () => {
+	const handle = host();
+	for (const id of ["a", "b", "c", "d"]) job(handle, id, "document_ingest");
+	job(handle, "e", "prospective_index");
+	let result = step(handle, "jobs");
+	assert.equal(result.affected, 0);
+	assert.equal(result.complete, false);
+	assert.ok(result.cursor);
+	result = step(handle, "jobs", { cursor: result.cursor });
+	assert.equal(result.affected, 0);
+	assert.equal(result.complete, false);
+	assert.ok(result.cursor);
+	result = step(handle, "jobs", { cursor: result.cursor });
+	assert.equal(result.affected, 1);
+	assert.equal(result.complete, true);
 });
 
 test("stale lease cutoff is strict, optional, and dead document recovery is atomic", () => {
@@ -165,7 +195,9 @@ test("staging dedup preserves source, agent, compartment, hash and migration sta
 	insert("embeddings_staging", "g", "memory", "source-a", "hash-a", null, null);
 	insert("embeddings", "null-base", "memory", "null-source", "null-hash", null, null);
 	insert("embeddings_staging", "h", "memory", "null-source", "null-hash", null, null);
-	db.prepare("INSERT INTO embedding_index_state(id,active_profile_json,state,created_at,updated_at) VALUES(1,'{}','building',?,?)").run(now, now);
+	db.prepare(
+		"INSERT INTO embedding_index_state(id,active_profile_json,state,created_at,updated_at) VALUES(1,'{}','building',?,?)",
+	).run(now, now);
 	assert.equal(step(handle, "staging_duplicates", { limit: 1000 }).affected, 0);
 	assert.equal(db.prepare("SELECT count(*) n FROM embeddings_staging").get()?.n, 8);
 	db.exec("UPDATE embedding_index_state SET state='ready' WHERE id=1");

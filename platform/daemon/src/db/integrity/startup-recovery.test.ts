@@ -9,6 +9,8 @@ import { closeDbAccessor, getDbAccessor } from "../owner/accessor";
 import { getDbOwnerForAccessor } from "../owner/runtime";
 import { startDreamingWorker } from "../../dreaming/passes/worker";
 import { getStartupRecoveryCompletion, runStartupRecovery, runStartupRecoveryAsync } from "./startup-recovery";
+import { coreOperation } from "../maintenance/core-operation";
+import type { RecoveryStartupStepRequest } from "@signet/core-binding";
 import { DEFAULT_DREAMING_POLICIES } from "../../dreaming/passes/policies";
 
 let agentsDir = "";
@@ -101,6 +103,64 @@ describe("runStartupRecovery", () => {
 	afterEach(async () => {
 		await closeDbAccessor();
 		rmSync(agentsDir, { recursive: true, force: true });
+	});
+
+	it("restarts recovery after an owner dies at a committed page boundary", async () => {
+		const now = new Date().toISOString();
+		getDbAccessor().withWriteTx((db) => {
+			const insert = db.prepare(
+				"INSERT INTO memory_jobs(id,job_type,status,attempts,max_attempts,leased_at,lease_token,created_at,updated_at) VALUES(?,'prospective_index','leased',1,3,?,'token',?,?)",
+			);
+			for (let index = 0; index < 2501; index++) insert.run(`lease-${String(index).padStart(5, "0")}`, now, now, now);
+		});
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const recoveryEpoch = owner.health().coreEpoch;
+		if (recoveryEpoch === undefined) throw new Error("Missing fixture epoch");
+		const payload: RecoveryStartupStepRequest = {
+			requestId: "restart-page",
+			now,
+			principal: { kind: "workspaceMaintenance", operatorId: "restart-proof", local: true },
+			recoveryEpoch,
+			phase: "jobs",
+			limit: 500,
+		};
+		const command = { op: "recovery.startupStep", payload } as const;
+		const first = await coreOperation(owner, command, { deadlineMs: 10000 });
+		expect(first.affected).toBe(500);
+		expect(first.complete).toBe(false);
+		expect(await coreOperation(owner, command, { deadlineMs: 10000 })).toEqual(first);
+		const pid = owner.health().pid;
+		if (pid === null) throw new Error("Missing fixture owner PID");
+		const active = owner.submit(
+			{ kind: "sleep", durationMs: 10000 },
+			{ operation: "maintenance.recovery-restart", lane: "maintenance", deadlineMs: 20000 },
+		);
+		const failure = active.result.catch((error: unknown) => error);
+		const until = Date.now() + 5000;
+		while (owner.health().activeJobId !== active.job.id && Date.now() < until) await Bun.sleep(5);
+		expect(owner.health().activeJobId).toBe(active.job.id);
+		process.kill(pid, "SIGKILL");
+		expect(await failure).toMatchObject({ code: "DB_OWNER_DIED" });
+		await owner.start();
+		expect(owner.health().pid).not.toBe(pid);
+		expect(owner.health().coreEpoch).toBeGreaterThan(recoveryEpoch);
+		const report = await runStartupRecoveryAsync(getDbAccessor(), { owner });
+		expect(report.recoveryPhase).toBe("complete");
+		expect(report.prospectiveLeasesRecovered).toBe(2001);
+		expect(
+			getDbAccessor().withReadDb((db) => db.prepare("SELECT count(*) n FROM memory_jobs WHERE status='pending'").get()),
+		).toEqual({ n: 2501 });
+		await expect(coreOperation(owner, command, { deadlineMs: 10000 })).rejects.toMatchObject({ code: "STALE_EPOCH" });
+	}, 30000);
+
+	it("refuses owner failure instead of running accessor recovery", async () => {
+		const old = new Date(Date.now() - 10 * 86_400_000).toISOString();
+		getDbAccessor().withWriteTx((db) => insertJob(db, "never-fallback", "dead", old));
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		await owner.close();
+		await expect(runStartupRecoveryAsync(getDbAccessor(), { owner })).rejects.toThrow();
+		await expect(getStartupRecoveryCompletion()).rejects.toThrow();
+		expect(countRows("memory_jobs")).toBe(1);
 	});
 
 	it("purges dead jobs older than 7 days but keeps recent ones", async () => {
