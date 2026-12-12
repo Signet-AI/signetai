@@ -135,7 +135,7 @@ describe("offline portable transactions", () => {
 		handle
 			.connection()
 			.exec(
-				"INSERT INTO classifications(id,name) VALUES('log-label','Log'); INSERT INTO classification_assignments VALUES('agent','alice','alice','log-label','author','fixed')",
+				"INSERT INTO classifications(id,name) VALUES('cls_log','Log'); INSERT INTO classification_assignments VALUES('agent','alice','alice','cls_log','author','fixed')",
 			);
 		handle
 			.connection()
@@ -154,7 +154,7 @@ describe("offline portable transactions", () => {
 		handle
 			.connection()
 			.exec(
-				"INSERT INTO classifications(id,name) VALUES('session-label','Session'); INSERT INTO classification_assignments VALUES('session','session-key','alice','session-label','author','fixed')",
+				"INSERT INTO classifications(id,name) VALUES('cls_session','Session'); INSERT INTO classification_assignments VALUES('session','session-key','alice','cls_session','author','fixed')",
 			);
 		expect(
 			maintenanceCall(handle, "offline.importBundle", {
