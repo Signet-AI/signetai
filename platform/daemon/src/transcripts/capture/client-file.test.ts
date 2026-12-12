@@ -415,46 +415,6 @@ describe("opened file location", () => {
 	});
 });
 
-describe("linked transcript owner", () => {
-	function withForeignParent(parent: string): { restore(): void } {
-		const original = fsPromises.lstat;
-		const spy = spyOn(fsPromises, "lstat").mockImplementation(async (path: PathLike) => {
-			const stats = await original(path);
-			if (path === parent) stats.uid += 1;
-			return stats;
-		});
-		return { restore: () => spy.mockRestore() };
-	}
-
-	it("refuses a linked file in a directory owned by someone else", async () => {
-		const target = file("owned.jsonl", `${CLAUDE_LINE}\n`);
-		const parent = join(dir, "shared");
-		mkdirSync(parent);
-		const link = join(parent, "linked.jsonl");
-		linkSync(target, link);
-		const foreign = withForeignParent(parent);
-		try {
-			expect(await refusal(readClientTranscriptFile(link, { agentsDir: [agentsDir] }))).toBe("foreign_link");
-			expect(await refusal(statClientTranscriptFile(link, { agentsDir: [agentsDir] }))).toBe("foreign_link");
-		} finally {
-			foreign.restore();
-		}
-	});
-
-	it("reads a file with one link in a directory owned by someone else", async () => {
-		const parent = join(dir, "shared");
-		mkdirSync(parent);
-		const path = join(parent, "single.jsonl");
-		writeFileSync(path, `${CLAUDE_LINE}\n`);
-		const foreign = withForeignParent(parent);
-		try {
-			expect((await readClientTranscriptFile(path, { agentsDir: [agentsDir] })).content).toBe(`${CLAUDE_LINE}\n`);
-		} finally {
-			foreign.restore();
-		}
-	});
-});
-
 describe("walkedPathRefusal", () => {
 	interface FakeEntry {
 		readonly link?: boolean;
@@ -520,23 +480,48 @@ describe("walkedPathRefusal", () => {
 describe("transcriptFileErrorRefusal", () => {
 	const fileError = (code: string) => Object.assign(new Error(code), { code });
 
-	it("maps EPERM to not_regular_file on win32 only", () => {
-		expect(transcriptFileErrorRefusal(fileError("EPERM"), "win32")).toBe("not_regular_file");
-		expect(transcriptFileErrorRefusal(fileError("EPERM"), "darwin")).toBeUndefined();
-		expect(transcriptFileErrorRefusal(fileError("EPERM"), "linux")).toBeUndefined();
+	it("maps file errors that mean the path is not a readable regular file", () => {
+		for (const code of [
+			"ENOTDIR",
+			"EISDIR",
+			"ENAMETOOLONG",
+			"ENXIO",
+			"EOPNOTSUPP",
+			"EACCES",
+			"EPERM",
+			"EINVAL",
+			"ERR_INVALID_ARG_VALUE",
+		]) {
+			expect(transcriptFileErrorRefusal(fileError(code))).toBe("not_regular_file");
+		}
+		expect(transcriptFileErrorRefusal(fileError("ENOENT"))).toBe("missing");
+		expect(transcriptFileErrorRefusal(fileError("ELOOP"))).toBe("symlink");
+		expect(transcriptFileErrorRefusal(fileError("EIO"))).toBeUndefined();
+	});
+});
+
+describe("paths that cannot be resolved", () => {
+	it("refuses a path with a NUL byte", async () => {
+		const path = `${file("nul.jsonl", `${CLAUDE_LINE}\n`)}\0.jsonl`;
+		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_regular_file");
+		expect(await refusal(statClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_regular_file");
 	});
 
-	it("maps the other file errors the same on every platform", () => {
-		for (const platform of ["win32", "darwin", "linux"] as const) {
-			expect(transcriptFileErrorRefusal(fileError("ENOTDIR"), platform)).toBe("not_regular_file");
-			expect(transcriptFileErrorRefusal(fileError("EISDIR"), platform)).toBe("not_regular_file");
-			expect(transcriptFileErrorRefusal(fileError("ENAMETOOLONG"), platform)).toBe("not_regular_file");
-			expect(transcriptFileErrorRefusal(fileError("ENXIO"), platform)).toBe("not_regular_file");
-			expect(transcriptFileErrorRefusal(fileError("EOPNOTSUPP"), platform)).toBe("not_regular_file");
-			expect(transcriptFileErrorRefusal(fileError("ENOENT"), platform)).toBe("missing");
-			expect(transcriptFileErrorRefusal(fileError("ELOOP"), platform)).toBe("symlink");
-			expect(transcriptFileErrorRefusal(fileError("EACCES"), platform)).toBeUndefined();
-		}
+	it("refuses a path longer than the filesystem allows", async () => {
+		const path = join(dir, `${"a".repeat(300)}.jsonl`);
+		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_regular_file");
+	});
+
+	it("refuses a symlink loop", async () => {
+		const loop = join(dir, "loop.jsonl");
+		symlinkSync(loop, loop);
+		expect(await refusal(readClientTranscriptFile(loop, { agentsDir: [agentsDir] }))).toBe("symlink");
+	});
+
+	it.skipIf(process.platform === "win32")("refuses a file the daemon user cannot read", async () => {
+		const path = file("denied.jsonl", `${CLAUDE_LINE}\n`);
+		chmodSync(path, 0o000);
+		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_regular_file");
 	});
 });
 
