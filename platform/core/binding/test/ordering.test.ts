@@ -341,6 +341,14 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			deadlines: { softDeadlineAt: 61000, hardDeadlineAt: 62000 },
 		}),
 		"queue.begin_drain": () => ({ now: 1003 }),
+		"offline.importBundle": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "ordering", local: true },
+			bundle: { memories: [{ id: "portable-replay", content: "portable replay", agent_id: "fixture", visibility: "private" }], entities: [], relations: [] },
+		}),
+		"offline.importLogChunk": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "ordering", local: true },
+			agentId: "fixture", authorUserId: "ordering", file: "2026-12-08.md", date: "2026-12-08", text: "durable log replay", sourceHash: "a".repeat(64), chunkOrdinal: 0,
+		}),
 		"compartments.prepare_fts_admission_writer": () => ({}),
 		"compartments.repair_fts_admission_step_in_tx": () => ({ base: "memories_fts" }),
 	};
