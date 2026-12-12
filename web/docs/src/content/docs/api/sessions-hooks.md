@@ -33,23 +33,16 @@ failed scope check returns `403` without changing the session. A failed
 transcript lookup fails the request.
 
 A hook request may name a transcript file with `transcriptPath` or
-`transcript_path` only when it comes from a trusted local caller:
+`transcript_path` only when the daemon's auth mode is `local`.
+`hybrid` and `team` modes refuse transcript paths, including requests over
+IPv4 or IPv6 loopback and the private local socket. A token does not grant
+access to transcript paths.
 
-- the private local socket, from the daemon's OS user;
-- a request without an `Authorization` header in `local` auth mode;
-- a request without an `Authorization` header in `hybrid` mode from a loopback
-  address, with no forwarding header such as `X-Forwarded-For`.
-
-Authentication runs first. In `hybrid` mode a request without a token gets
-`401` with reason `missing_credential` when it comes from a remote address or
-carries a forwarding header. Every other caller that names a transcript file
-gets `403` with reason `host_operation_local_only`, even from a loopback
-address when the request carries an `Authorization` header, valid or not.
-Send the transcript inline in `transcript`, or stage it with
-`transcriptUpload` for `session-end`.
-In `local` mode the daemon trusts every caller that reaches its port. A TCP
-tunnel that ends on the host without adding a forwarding header, such as
-`ssh -L`, makes a remote caller look like a loopback caller.
+Authentication runs first. Requests that fail authentication receive `401`;
+otherwise, a transcript path in `hybrid` or `team` mode gets `403` with reason
+`host_operation_local_only` before the hook runs. Send the transcript inline
+in `transcript`, or stage it with `transcriptUpload` for `session-end`.
+Local-mode connectors can continue sending transcript paths unchanged.
 
 ### POST /api/hooks/session-start
 
