@@ -48,6 +48,12 @@ import {
 	waitForPendingPromptCaptures,
 } from "./worker";
 import { transitionTranscriptCaptureInTx } from "./owner";
+import { canonicalTranscriptPath } from "../store/jsonl";
+import { recordSkillsFromTranscript, recordSkillsFromContent } from "./skill-transcript-scan";
+import * as contentClient from "../content/client";
+import type { ContentComputeRequest, ContentComputeResult } from "../content/compute";
+import { recordSkillInvocation } from "./skill-invocations";
+import { deleteSessionTranscript, updateTranscriptLifecycle } from "../store/lifecycle";
 
 interface HandleReadFile {
 	readFile(this: FileHandle): Promise<Buffer>;
@@ -1908,7 +1914,7 @@ describe("transcript capture worker", () => {
 		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-b", id ?? "")).toBeNull();
 	});
 
-	it("deduplicates stable session snapshots across delivery timestamps", async () => {
+	it("preserves capture lifecycle on updates and renews it on same-time recreation", async () => {
 		const base = {
 			basePath: dir,
 			workspaceRoots: [dir],
@@ -1926,12 +1932,36 @@ describe("transcript capture worker", () => {
 			...base,
 			capturedAt: "2026-06-20T10:00:00.000Z",
 		});
+		const token = (): Promise<unknown> =>
+			getDbAccessor().withReadDbAsync(
+				(db) =>
+					db.prepare("SELECT lifecycle_token FROM transcript_capture_jobs WHERE id = ?").get(first)?.lifecycle_token,
+			);
+		const original = await token();
+		expect(original).toMatch(/^[a-f0-9-]{36}$/);
 		const second = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			...base,
 			capturedAt: "2026-06-20T10:05:00.000Z",
 		});
 
 		expect(second).toBe(first);
+		expect(await token()).toEqual(original);
+		expect(
+			await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				...base,
+				transcript: "User: updated content",
+				rawTranscript: "User: updated content",
+				capturedAt: "2026-06-20T10:05:00.000Z",
+			}),
+		).toBe(first);
+		expect(await token()).toEqual(original);
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db.prepare("DELETE FROM transcript_capture_jobs WHERE id = ?").run(first),
+		);
+		expect(
+			await enqueueTranscriptCaptureJob(getDbAccessor(), { ...base, capturedAt: "2026-06-20T10:00:00.000Z" }),
+		).toBe(first);
+		expect(await token()).not.toEqual(original);
 		expect(
 			getDbAccessor().withReadDb((db) => db.prepare("SELECT COUNT(*) AS count FROM transcript_capture_jobs").get()),
 		).toEqual({ count: 1 });
@@ -2547,6 +2577,7 @@ describe("transcript capture worker", () => {
 					'live-turns:broken', ?, '2026-06-20T10:00:00.000Z', 'not_requested', 'pending', 0, 5,
 					'2026-06-20T10:00:00.000Z', '2026-06-20T10:00:00.000Z')`,
 			).run(id, "a".repeat(64));
+			db.prepare("UPDATE transcript_capture_jobs SET lifecycle_token = ? WHERE id = ?").run(crypto.randomUUID(), id);
 		});
 		const stopping = new AbortController();
 		stopping.abort();
@@ -3218,9 +3249,10 @@ describe("transcript capture worker", () => {
 	});
 
 	it.each([
-		["final", 1],
-		["turn", 0],
-	] as const)("records skills from a %s hook upload after its canonical commit", async (boundary, expected) => {
+		["final", 1, false],
+		["turn", 0, false],
+		["final", 1, true],
+	] as const)("records skills from a %s hook upload after its canonical commit", async (boundary, expected, retry) => {
 		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 		const sessionKey = `skill-upload-${boundary}`;
 		const line = (type: string, content: unknown, second: number) =>
@@ -3273,6 +3305,14 @@ describe("transcript capture worker", () => {
 				"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,0,0,?,?)",
 			).run(upload.agentId, upload.fileId, digest(raw), Buffer.from(raw));
 		});
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,mentions,created_at,updated_at) VALUES ('web-skill','web-search','web-search','skill',?,0,'2026','2026')",
+			).run(upload.agentId);
+			db.prepare(
+				"INSERT INTO skill_meta(entity_id,agent_id,source,installed_at,fs_path) VALUES ('web-skill',?,'signet','2026','/skills/web-search')",
+			).run(upload.agentId);
+		});
 		const at = new Date().toISOString();
 		await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			agentId: upload.agentId,
@@ -3287,7 +3327,45 @@ describe("transcript capture worker", () => {
 			uploadBytes: size,
 			expectedSourceSha256: digest(raw),
 		});
-		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		if (retry) {
+			await getDbAccessor().withWriteTxAsync((db) =>
+				db.exec(
+					"CREATE TRIGGER fail_skill BEFORE INSERT ON skill_invocations BEGIN SELECT RAISE(ABORT, 'skill write failed'); END",
+				),
+			);
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(await getTranscriptCaptureStatus(getDbAccessor(), upload.agentId)).toMatchObject({
+				completed: 0,
+				failed: 1,
+			});
+			const canonical = canonicalTranscriptPath(dir, "claude-code");
+			const before = readFileSync(canonical, "utf8");
+			const stored = await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare("SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+					.get(upload.agentId, sessionKey),
+			);
+			await getDbAccessor().withWriteTxAsync((db) => {
+				db.exec("DROP TRIGGER fail_skill");
+				db.prepare("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01' WHERE agent_id = ?").run(
+					upload.agentId,
+				);
+			});
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(await getTranscriptCaptureStatus(getDbAccessor(), upload.agentId)).toMatchObject({
+				completed: 1,
+				failed: 0,
+			});
+			expect(readFileSync(canonical, "utf8")).toBe(before);
+			expect(
+				await getDbAccessor().withReadDbAsync((db) =>
+					db
+						.prepare("SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+						.get(upload.agentId, sessionKey),
+				),
+			).toEqual(stored);
+		}
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(!retry);
 		const rows = await getDbAccessor().withReadDbAsync((db) =>
 			db.prepare("SELECT skill_name, session_id, tool_use_id FROM skill_invocations WHERE agent_id = ?").all("agent-a"),
 		);
@@ -3298,5 +3376,112 @@ describe("transcript capture worker", () => {
 				tool_use_id: "toolu_upload",
 			})),
 		);
+		if (boundary !== "final" || retry) return;
+		const path = join(dir, "local-skills.jsonl");
+		writeFileSync(path, raw.replaceAll("toolu_upload", "toolu_local"));
+		await recordSkillsFromTranscript({
+			transcriptPath: path,
+			agentId: upload.agentId,
+			harness: upload.harness,
+			expectedSessionId: sessionKey,
+		});
+		const control = {
+			skillName: "web-search",
+			agentId: upload.agentId,
+			source: "api" as const,
+			latencyMs: 0,
+			success: true,
+			sessionId: sessionKey,
+			origin: "api",
+			createdAt: "2020-01-01T00:00:00.000Z",
+		};
+		await recordSkillInvocation(control);
+		await recordSkillInvocation({
+			...control,
+			source: "agent",
+			origin: "scan",
+			sessionId: "other-session",
+			harness: upload.harness,
+			toolUseId: "other-tool",
+		});
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db
+				.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES ('other-agent','other-agent','2026','2026')")
+				.run(),
+		);
+		await recordSkillInvocation({
+			...control,
+			source: "agent",
+			origin: "scan",
+			agentId: "other-agent",
+			harness: upload.harness,
+			toolUseId: "other-agent-tool",
+		});
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT use_count FROM skill_meta WHERE entity_id = 'web-skill'").get(),
+			),
+		).toEqual({ use_count: 4 });
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const compute = contentClient.computeContent;
+		let admitted = 0;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				const result = await compute(request, signal);
+				if (request.op === "skills" || request.op === "skills-content") {
+					if (++admitted === 2) entered.resolve();
+					await release.promise;
+				}
+				return result;
+			},
+		);
+		writeFileSync(path, raw.replaceAll("toolu_upload", "late-local").replaceAll("2026-01-01", "2027-01-01"));
+		const late = Promise.all([
+			recordSkillsFromTranscript({
+				transcriptPath: path,
+				agentId: upload.agentId,
+				harness: upload.harness,
+				expectedSessionId: sessionKey,
+			}),
+			recordSkillsFromContent({
+				raw: raw.replaceAll("toolu_upload", "late-upload").replaceAll("2026-01-01", "2027-01-01"),
+				size,
+				source: "upload",
+				agentId: upload.agentId,
+				harness: upload.harness,
+				expectedSessionId: sessionKey,
+			}),
+		]);
+		await entered.promise;
+		const input = { agentId: upload.agentId, sessionKey, hard: true, changedBy: "test" };
+		try {
+			let deletion = await deleteSessionTranscript(input);
+			for (let pass = 0; deletion.status === "pending" && pass < 30; pass++)
+				deletion = await deleteSessionTranscript(input);
+			expect(deletion.status).toBe("complete");
+			await updateTranscriptLifecycle({ agentId: upload.agentId, sessionKey, action: "start" });
+		} finally {
+			release.resolve();
+			await late;
+			gate.mockRestore();
+		}
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT agent_id,session_id,origin FROM skill_invocations ORDER BY agent_id,session_id").all(),
+			),
+		).toEqual([
+			{ agent_id: upload.agentId, session_id: "other-session", origin: "scan" },
+			{ agent_id: upload.agentId, session_id: sessionKey, origin: "api" },
+			{ agent_id: "other-agent", session_id: sessionKey, origin: "scan" },
+		]);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT use_count,last_used_at FROM skill_meta WHERE entity_id = 'web-skill'").get(),
+			),
+		).toEqual({ use_count: 2, last_used_at: control.createdAt });
 	});
 });

@@ -77,6 +77,10 @@ Frontmatter is used as authored. The retired LLM enrichment settings (`pipelineV
 
 Skill invocations reported through `POST /api/hooks/skill-invocation` or found in captured transcripts update usage fields such as `use_count` and `last_used_at`. That is a usage ledger, not evidence that Signet chose the skill. Automatic skill retrieval and prompt injection are not a shipped workflow; a user or harness invokes skills. The dashboard's Skills page is a browser for installed skills, not a selector. See [Knowledge architecture](/knowledge-architecture/) for how source files relate to derived indexes.
 
+Transcript capture scans local files and final hook uploads for resolved skill calls. Writes run in bounded database-owner batches. A failed write leaves the capture retryable; the job is not complete until its scan finishes. Repeated scans do not count the same invocation twice. Files larger than 50 MiB cannot finish the capture scan and leave the capture failed rather than reporting partial success.
+
+Deleting a session transcript removes its scan-derived invocation rows, including stored arguments and working directories, and reconciles usage counts and last-used timestamps. Invocations reported independently through the API and rows from other sessions or agents remain.
+
 ## Memory skills
 
 Some installations include `remember` and `recall` skills. Where a harness exposes them, `/remember` and `/recall` correspond to the `signet remember` and `signet recall` commands, which call the daemon's memory API. Run `signet skill list` to see which skills your workspace actually has.

@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { sessionKeyForms } from "../../sessions/end-state";
+import { normalizeSkillName, SKILL_INVOCATION_BATCH_SIZE, type SkillInvocationRecord } from "./skill-invocations";
 import { TranscriptCapturePressureError } from "./queue";
 import type { WriteDb } from "../../db/owner/accessor";
 import { prepareTypedStatement } from "../../db/owner/accessor";
@@ -156,8 +157,8 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 		id, agent_id, harness, session_key, session_id, project, transcript, raw_transcript,
 		transcript_path, source_identity, source_sha256, source_size_bytes, source_mtime_ms,
 		source_format, audit_path, captured_at, ended_at, summary_status, status, attempts,
-		max_attempts, created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'not_requested', 'pending', 0, ?, ?, ?)`,
+		max_attempts, created_at, updated_at, lifecycle_token
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'not_requested', 'pending', 0, ?, ?, ?, ?)`,
 	).run(
 		id,
 		input.agentId,
@@ -177,6 +178,7 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 		maxAttempts,
 		createdAt,
 		createdAt,
+		randomUUID(),
 	);
 	return resolvedId;
 }
@@ -569,6 +571,7 @@ export interface LiveIndexTarget {
 	readonly project: string | null;
 }
 export interface LiveTurnIntent extends LiveIndexTarget {
+	readonly lifecycleToken: string;
 	readonly id: string;
 	readonly sourceIdentity: string;
 	readonly sourceSha256: string;
@@ -656,8 +659,8 @@ function recordLiveTurnInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRe
 		`INSERT INTO transcript_capture_jobs (
 			id, agent_id, harness, session_key, session_id, project, transcript, raw_transcript,
 			transcript_path, source_identity, source_sha256, source_format, captured_at, ended_at, summary_status,
-			status, attempts, max_attempts, error, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, NULL, 'not_requested', ?, 0, ?, ?, ?, ?) RETURNING id`,
+			status, attempts, max_attempts, error, created_at, updated_at, lifecycle_token
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, NULL, 'not_requested', ?, 0, ?, ?, ?, ?, ?) RETURNING id`,
 	).get(
 		intent.id,
 		intent.agentId,
@@ -675,6 +678,7 @@ function recordLiveTurnInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRe
 		dropped ? LIVE_TURN_DROPS.backlog_full.error : null,
 		times.createdAt,
 		at,
+		intent.lifecycleToken,
 	);
 	if (!recorded) throw new Error("Live turn was not recorded");
 	if (dropped) return "dropped";
@@ -759,8 +763,8 @@ function markLiveSessionIndexInTx(db: WriteDb, target: LiveIndexTarget, at: stri
 		`INSERT INTO transcript_capture_jobs (
 			id, agent_id, harness, session_key, session_id, project, transcript, raw_transcript,
 			transcript_path, source_identity, source_format, captured_at, ended_at, summary_status,
-			status, attempts, max_attempts, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, '', NULL, NULL, ?, 'live', ?, ?, 'not_requested', 'pending', 0, 5, ?, ?)
+			status, attempts, max_attempts, created_at, updated_at, lifecycle_token
+		) VALUES (?, ?, ?, ?, ?, ?, '', NULL, NULL, ?, 'live', ?, ?, 'not_requested', 'pending', 0, 5, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			harness = excluded.harness,
 			project = COALESCE(excluded.project, transcript_capture_jobs.project),
@@ -783,6 +787,7 @@ function markLiveSessionIndexInTx(db: WriteDb, target: LiveIndexTarget, at: stri
 		answered ? at : null,
 		at,
 		at,
+		randomUUID(),
 	);
 }
 export const LIVE_TURNS_RANGE_SQL = "source_identity >= 'live-turns:' AND source_identity < 'live-turns;'";
@@ -972,6 +977,7 @@ function dropConflictingLiveTurnInDb(
 	return "speaker_conflict";
 }
 export interface CaptureGeneration {
+	readonly lifecycleToken: string;
 	readonly id: string;
 	readonly agentId: string;
 	readonly sourceSha256: string | null;
@@ -979,6 +985,8 @@ export interface CaptureGeneration {
 	readonly sourceMtimeMs: number | null;
 }
 export type CaptureTransitionInput =
+	| { readonly action: "skill-scan-generation"; readonly agentId: string; readonly sessionId: string }
+	| { readonly action: "record-skills"; readonly records: readonly SkillInvocationRecord[] }
 	| { readonly action: "recover"; readonly at: string }
 	| { readonly action: "cleanup"; readonly at: string }
 	| { readonly action: "release"; readonly job: CaptureGeneration; readonly at: string }
@@ -1212,6 +1220,91 @@ export function requeueQuarantinedCapturesInTx(
 	).all(at, JSON.stringify(selected)).length;
 	return { affected, preview: [], totalMatching };
 }
+
+function optionalText(value: string | undefined): string | null {
+	const trimmed = value?.trim();
+	return trimmed && trimmed.length > 0 ? trimmed : null;
+}
+function skillScanGeneration(db: WriteDb, agentId: string, sessionId: string): number {
+	const row = prepareTypedStatement<{ generation: number; blocked: number; phase: string }>(
+		db,
+		"SELECT generation,blocked,phase FROM session_transcript_deletions WHERE agent_id = ? AND session_key = ?",
+	).get(agentId, sessionId);
+	if (!row) return 0;
+	if (row.blocked !== 0 || row.phase !== "complete") return -1;
+	return row.generation;
+}
+function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]): number {
+	if (records.length > SKILL_INVOCATION_BATCH_SIZE) throw new Error("Skill invocation batch exceeds admission limit");
+	let total = 0;
+	for (const record of records) {
+		if (
+			record.scanGeneration !== undefined &&
+			(record.sessionId === undefined ||
+				record.scanGeneration < 0 ||
+				skillScanGeneration(db, record.agentId, record.sessionId) !== record.scanGeneration)
+		)
+			continue;
+		if (
+			record.origin === "scan" &&
+			record.createdAt !== undefined &&
+			!admitSessionTranscriptInDb(db, {
+				agentId: record.agentId,
+				sessionKey: record.sessionId ?? null,
+				capturedAt: record.createdAt,
+			})
+		)
+			continue;
+		const skill = normalizeSkillName(record.skillName);
+		if (skill.length === 0 || record.agentId.trim().length === 0) continue;
+		const now = optionalText(record.createdAt) ?? new Date().toISOString();
+		const id = randomUUID();
+		const latency = Number.isFinite(record.latencyMs) && record.latencyMs >= 0 ? Math.round(record.latencyMs) : 0;
+		let changed = 0;
+		db.prepare(
+			`INSERT OR IGNORE INTO skill_invocations
+					 (id, skill_name, agent_id, source, latency_ms, success, error_text, created_at,
+					  harness, session_id, tool_use_id, cwd, origin, args)
+					 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+					 WHERE EXISTS (SELECT 1 FROM agents WHERE id = ?3 AND archived_at IS NULL)
+					   AND (?15 IS NULL OR EXISTS (SELECT 1 FROM transcript_capture_jobs WHERE id = ?15 AND agent_id = ?3 AND lifecycle_token = ?16 AND lifecycle_token <> ''))`,
+		).run(
+			id,
+			skill,
+			record.agentId,
+			record.source,
+			latency,
+			record.success ? 1 : 0,
+			record.errorText ?? null,
+			now,
+			optionalText(record.harness),
+			optionalText(record.sessionId),
+			optionalText(record.toolUseId),
+			optionalText(record.cwd),
+			optionalText(record.origin),
+			optionalText(record.args),
+			record.captureJob?.id ?? null,
+			record.captureJob?.lifecycleToken ?? null,
+		);
+		changed = Number(db.prepare("SELECT changes() AS changes").get()?.changes ?? 0);
+		if (changed > 0) {
+			db.prepare(
+				`UPDATE skill_meta
+					 SET use_count = COALESCE(use_count, 0) + 1,
+					     last_used_at = CASE WHEN julianday(last_used_at) >= julianday(?) THEN last_used_at ELSE ? END,
+					     updated_at = ?
+					 WHERE agent_id = ?
+					   AND entity_id IN (
+						   SELECT id FROM entities
+						   WHERE agent_id = ? AND lower(name) = ?
+					   )`,
+			).run(now, now, now, record.agentId, record.agentId, skill);
+		}
+		total += changed;
+	}
+	return total;
+}
+
 export function transitionTranscriptCaptureInTx(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan;
 export function transitionTranscriptCaptureInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRecordOutcome;
 export function transitionTranscriptCaptureInTx(
@@ -1226,6 +1319,8 @@ export function transitionTranscriptCaptureInTx(
 	db: WriteDb,
 	input: CaptureTransitionInput,
 ): number | LiveTurnPlan | LiveTurnRecordOutcome {
+	if (input.action === "skill-scan-generation") return skillScanGeneration(db, input.agentId, input.sessionId);
+	if (input.action === "record-skills") return recordSkillsInTx(db, input.records);
 	if (input.action === "recover") {
 		recoverInterruptedCaptures(db, input.at);
 		return settleCompletedUploads(db);
@@ -1268,9 +1363,11 @@ export function transitionTranscriptCaptureInTx(
 	}
 	if (input.action === "plan-turn") return planLiveTurnInDb(db, input);
 	const job = input.job;
-	const params = [job.id, job.agentId, job.sourceSha256, job.sourceSizeBytes, job.sourceMtimeMs];
+	const params = [job.id, job.agentId, job.sourceSha256, job.sourceSizeBytes, job.sourceMtimeMs, job.lifecycleToken];
 	const match =
-		"WHERE id = ? AND agent_id = ? AND status = 'processing' AND source_sha256 IS ? AND source_size_bytes IS ? AND source_mtime_ms IS ?";
+		"WHERE id = ? AND agent_id = ? AND status = 'processing' AND source_sha256 IS ? AND source_size_bytes IS ? AND source_mtime_ms IS ? AND lifecycle_token = ? AND lifecycle_token <> ''";
+	if (!prepareTypedStatement<{ id: string }>(db, `SELECT id FROM transcript_capture_jobs ${match}`).get(...params))
+		return 0;
 	if (input.action === "abandon-turn")
 		return prepareTypedStatement<{ id: string }>(
 			db,

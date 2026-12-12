@@ -79,6 +79,7 @@ describe("recordSkillsFromTranscript", () => {
 			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
+			expectedSessionId: "sess-scan-1",
 			origin: "scan",
 		});
 
@@ -101,18 +102,23 @@ describe("recordSkillsFromTranscript", () => {
 		expect(ids).not.toContain("toolu_CCC");
 	});
 
-	it("stops the scan at the first failed insert", async () => {
+	it("rejects failed persistence and completes every invocation on retry", async () => {
 		db.exec(
 			"CREATE TRIGGER fail_first_invocation BEFORE INSERT ON skill_invocations WHEN NEW.tool_use_id = 'toolu_AAA' BEGIN SELECT RAISE(ABORT, 'database is locked'); END",
 		);
-		await recordSkillsFromTranscript({
-			transcriptPath: fixturePath,
-			harness: "claude-code",
-			agentId: "default",
-			origin: "scan",
-		});
-
+		const scan = (): Promise<void> =>
+			recordSkillsFromTranscript({
+				transcriptPath: fixturePath,
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: "sess-scan-1",
+				origin: "scan",
+			});
+		await expect(scan()).rejects.toThrow("database is locked");
 		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+		db.exec("DROP TRIGGER fail_first_invocation");
+		await scan();
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
 	});
 
 	it("skips records from transcripts that do not match the expected session", async () => {
@@ -174,6 +180,7 @@ describe("recordSkillsFromTranscript", () => {
 				agentsDir: [agentsDir],
 				harness: "claude-code",
 				agentId: "default",
+				expectedSessionId: "sess-scan-1",
 				origin: "scan",
 			});
 			const { n } = db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get() as { n: number };
@@ -187,24 +194,14 @@ describe("recordSkillsFromTranscript", () => {
 		const oversizedPath = join(tmpdir(), `transcript-oversized-${crypto.randomUUID()}.jsonl`);
 		try {
 			writeFileSync(oversizedPath, "");
-			truncateSync(oversizedPath, CLIENT_TRANSCRIPT_MAX_BYTES + 1);
-			const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
-			try {
-				await recordSkillsFromTranscript({
-					transcriptPath: oversizedPath,
-					agentsDir: [agentsDir],
-					harness: "claude-code",
-					agentId: "default",
-					origin: "scan",
-				});
-				expect(warn).toHaveBeenCalledWith(
-					"skills",
-					"Transcript scan skipped for oversized file",
-					expect.objectContaining({ path: oversizedPath, maxSize: CLIENT_TRANSCRIPT_MAX_BYTES }),
-				);
-			} finally {
-				warn.mockRestore();
-			}
+			truncateSync(oversizedPath, MAX_TRANSCRIPT_SCAN_BYTES + 1);
+			await recordSkillsFromTranscript({
+				transcriptPath: oversizedPath,
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: "sess-scan-1",
+				origin: "scan",
+			});
 			const { n } = db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get() as { n: number };
 			expect(n).toBe(0);
 		} finally {
@@ -228,6 +225,7 @@ describe("recordSkillsFromTranscript", () => {
 				agentsDir: [agentsDir],
 				harness: "claude-code",
 				agentId: "default",
+				expectedSessionId: "sess-scan-1",
 				origin: "scan",
 			});
 			await Bun.sleep(20);
@@ -242,12 +240,48 @@ describe("recordSkillsFromTranscript", () => {
 		expect(n).toBe(2);
 	});
 
+	it("retries a failed later batch without losing or double-counting records", async () => {
+		const raw = Array.from({ length: 70 }, (_, index) => FIXTURE_JSONL.replaceAll("toolu_", `tool-${index}-`)).join(
+			"\n",
+		);
+		writeFileSync(fixturePath, raw);
+		db.exec(
+			"CREATE TRIGGER fail_later BEFORE INSERT ON skill_invocations WHEN NEW.tool_use_id = 'tool-40-AAA' BEGIN SELECT RAISE(ABORT, 'later batch failed'); END",
+		);
+		const scan = (): Promise<void> =>
+			recordSkillsFromTranscript({
+				transcriptPath: fixturePath,
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: "sess-scan-1",
+			});
+		await expect(scan()).rejects.toThrow("later batch failed");
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 64 });
+		db.exec("DROP TRIGGER fail_later");
+		await scan();
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 140 });
+	});
+	it("rejects an already cancelled scan without writing", async () => {
+		const stop = new AbortController();
+		stop.abort(new Error("capture cancelled"));
+		await expect(
+			recordSkillsFromTranscript({
+				transcriptPath: fixturePath,
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: "sess-scan-1",
+				signal: stop.signal,
+			}),
+		).rejects.toThrow("capture cancelled");
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+	});
 	it("deduplicates on second scan: row count stays 2", async () => {
 		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
 			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
+			expectedSessionId: "sess-scan-1",
 			origin: "scan",
 		});
 		await recordSkillsFromTranscript({
@@ -255,6 +289,7 @@ describe("recordSkillsFromTranscript", () => {
 			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
+			expectedSessionId: "sess-scan-1",
 			origin: "scan",
 		});
 

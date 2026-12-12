@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
-import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
+import type { DbAccessor } from "../../db/owner/accessor";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { runWriteTxAsync } from "../../db/owner/accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/client";
@@ -90,7 +90,7 @@ interface TranscriptCaptureJobRow {
 	readonly attempts: number;
 	readonly maxAttempts: number;
 	readonly previouslyCompleted: boolean;
-	readonly createdAt: string;
+	readonly lifecycleToken: string;
 }
 
 interface ResolvedTranscript {
@@ -161,10 +161,6 @@ const SESSION_BARRIER_FINAL_CHECK_MS = 250;
 export const LIVE_INDEX_IDLE_MS = 2_000;
 export const LIVE_INDEX_UNANSWERED_MS = 30_000;
 export const LIVE_INDEX_MAX_WAIT_MS = 60_000;
-const SOURCE_GENERATION_MATCH = `
-	   AND (source_sha256 = ? OR (source_sha256 IS NULL AND ? IS NULL))
-	   AND (source_size_bytes = ? OR (source_size_bytes IS NULL AND ? IS NULL))
-	   AND (source_mtime_ms = ? OR (source_mtime_ms IS NULL AND ? IS NULL))`;
 
 function yieldToEventLoop(): Promise<void> {
 	return new Promise((resolve) => setImmediate(resolve));
@@ -191,17 +187,8 @@ function sha256(value: string | Uint8Array): string {
 	return createHash("sha256").update(value).digest("hex");
 }
 
-function sourceGenerationParams(
-	job: TranscriptCaptureJobRow,
-): readonly [string | null, string | null, number | null, number | null, number | null, number | null] {
-	return [
-		job.sourceSha256,
-		job.sourceSha256,
-		job.sourceSizeBytes,
-		job.sourceSizeBytes,
-		job.sourceMtimeMs,
-		job.sourceMtimeMs,
-	];
+function basePathFor(input?: string): string {
+	return input ?? process.env.SIGNET_PATH ?? process.cwd();
 }
 
 function sourceLockPath(basePath: string, agentId: string, sourceIdentity: string): string {
@@ -433,7 +420,7 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 			attempts: scalarNumber(row.attempts) + 1,
 			maxAttempts: scalarNumber(row.max_attempts),
 			previouslyCompleted: scalarString(row.completed_at) !== null,
-			createdAt: scalarString(row.created_at) ?? "",
+			lifecycleToken: scalarString(row.lifecycle_token) ?? "",
 		};
 	});
 	return leased;
@@ -444,9 +431,9 @@ async function currentJobMatches(dbAccessor: DbAccessor, job: TranscriptCaptureJ
 		async (db) => {
 			const row = db
 				.prepare(
-					"SELECT status, source_sha256, source_size_bytes, source_mtime_ms FROM transcript_capture_jobs WHERE id = ?",
+					"SELECT status, source_sha256, source_size_bytes, source_mtime_ms FROM transcript_capture_jobs WHERE id = ? AND lifecycle_token = ?",
 				)
-				.get(job.id) as
+				.get(job.id, job.lifecycleToken) as
 				| { status?: unknown; source_sha256?: unknown; source_size_bytes?: unknown; source_mtime_ms?: unknown }
 				| undefined;
 			if (row?.status !== "processing") return false;
@@ -616,6 +603,27 @@ async function writeCaptureAudit(
 	return audit?.latestPath ?? null;
 }
 
+async function scanCaptureSkills(
+	job: TranscriptCaptureJobRow,
+	resolved: ResolvedTranscript,
+	signal?: AbortSignal,
+): Promise<void> {
+	const uploadedSnapshot = job.transcriptPath?.startsWith("signet-upload:") ?? false;
+	if (job.transcriptPath && (!uploadedSnapshot || job.endedAt !== null))
+		await recordSkillsFromContent({
+			raw: resolved.raw,
+			size: resolved.sourceSizeBytes ?? Buffer.byteLength(resolved.raw),
+			source: job.transcriptPath,
+			harness: job.harness,
+			agentId: job.agentId,
+			origin: "scan",
+			expectedSessionId: job.sessionKey ?? job.sessionId,
+			captureJob: { id: job.id, lifecycleToken: job.lifecycleToken },
+			signal,
+			deadlineMs: 30_000,
+		});
+}
+
 async function processTranscriptCaptureJob(
 	dbAccessor: DbAccessor,
 	basePath: string,
@@ -664,7 +672,9 @@ async function processTranscriptCaptureJob(
 			harness: job.harness,
 			sessionKey: job.sessionKey,
 		});
-		return captureResult(await writeCaptureAudit(basePath, job, resolved), resolved);
+		const auditPath = await writeCaptureAudit(basePath, job, resolved);
+		await scanCaptureSkills(job, resolved, signal);
+		return captureResult(auditPath, resolved);
 	}
 	const sourceBacked = Boolean(job.transcriptPath);
 	const uploadedSnapshot = job.transcriptPath?.startsWith("signet-upload:") ?? false;
@@ -715,17 +725,7 @@ async function processTranscriptCaptureJob(
 		return captureResult(await writeCaptureAudit(basePath, job, resolved), resolved);
 	}
 	const auditPath = await writeCaptureAudit(basePath, job, resolved);
-	if (uploadedSnapshot && job.transcriptPath && job.endedAt !== null)
-		await recordSkillsFromContent({
-			raw: resolved.raw,
-			size: resolved.sourceSizeBytes ?? Buffer.byteLength(resolved.raw),
-			source: job.transcriptPath,
-			harness: job.harness,
-			agentId: job.agentId,
-			origin: "scan",
-			expectedSessionId: job.sessionKey ?? undefined,
-			captureJob: { id: job.id, createdAt: job.createdAt },
-		});
+	await scanCaptureSkills(job, resolved, signal);
 	logger.debug("transcripts", "Transcript capture job completed", {
 		jobId: job.id,
 		harness: job.harness,
@@ -739,6 +739,7 @@ async function processTranscriptCaptureJob(
 function captureGeneration(job: TranscriptCaptureJobRow) {
 	return {
 		id: job.id,
+		lifecycleToken: job.lifecycleToken,
 		agentId: job.agentId,
 		sourceSha256: job.sourceSha256,
 		sourceSizeBytes: job.sourceSizeBytes,
