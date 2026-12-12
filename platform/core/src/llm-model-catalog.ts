@@ -49,7 +49,7 @@ export const PIPELINE_MODEL_CATALOG = {
 		{ value: "gpt-6.1-terra", label: "gpt-6.1-terra", tier: "mid", source: "harness" },
 		{ value: "gpt-6.2-sol", label: "gpt-6.2-sol", tier: "mid", source: "harness" },
 		{ value: "gpt-5.5", label: "gpt-5.5", tier: "high", source: "harness" },
-		{ value: "gpt-6.2-astra", label: "gpt-6.2-astra", tier: "high", source: "harness" },
+		{ value: "gpt-6.3-astra", label: "gpt-6.3-astra", tier: "high", source: "harness" },
 	],
 	opencode: [
 		{ value: "opencode/gemini-3.8-flash", label: "opencode/gemini-3.8-flash", tier: "low", source: "harness" },
@@ -69,7 +69,7 @@ export const PIPELINE_MODEL_CATALOG = {
 		{ value: "deepseek/deepseek-v4.1-flash", label: "DeepSeek: DeepSeek V4.1 Flash", tier: "low", source: "provider" },
 		{ value: "openai/gpt-6.2-sol", label: "OpenAI: GPT-6.2 Sol", tier: "mid", source: "provider" },
 		{ value: "anthropic/claude-sonnet-5.5", label: "Anthropic: Claude Sonnet 5.5", tier: "mid", source: "provider" },
-		{ value: "openai/gpt-6.2-astra", label: "OpenAI: GPT-6.2 Astra", tier: "high", source: "provider" },
+		{ value: "openai/gpt-6.3-astra", label: "OpenAI: GPT-6.3 Astra", tier: "high", source: "provider" },
 		{ value: "anthropic/claude-fable-5.2", label: "Anthropic: Claude Fable 5.2", tier: "high", source: "provider" },
 		{ value: "google/gemini-4-neon", label: "Google: Gemini 4 Neon", tier: "high", source: "provider" },
 		{ value: "deepseek/deepseek-v4-pro", label: "DeepSeek: DeepSeek V4 Pro", tier: "high", source: "provider" },
