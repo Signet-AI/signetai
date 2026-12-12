@@ -341,6 +341,47 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			deadlines: { softDeadlineAt: 61000, hardDeadlineAt: 62000 },
 		}),
 		"queue.begin_drain": () => ({ now: 1003 }),
+		"integrity.step": () => {
+			db.exec(
+				"CREATE TABLE IF NOT EXISTS db_integrity_checkpoints(checkpoint_key TEXT PRIMARY KEY,cursor TEXT NOT NULL DEFAULT '',checked_tables INTEGER NOT NULL DEFAULT 0,failed_tables INTEGER NOT NULL DEFAULT 0,pages_checked INTEGER NOT NULL DEFAULT 0,bytes_checked INTEGER NOT NULL DEFAULT 0,attempt_count INTEGER NOT NULL DEFAULT 0,skipped_objects INTEGER NOT NULL DEFAULT 0,scanned_objects INTEGER NOT NULL DEFAULT 0,object_cursor TEXT NOT NULL DEFAULT '',object_rowid INTEGER,schema_version INTEGER NOT NULL DEFAULT -1,status TEXT NOT NULL DEFAULT 'running',updated_at TEXT NOT NULL)",
+			);
+			const principal = { kind: "workspaceMaintenance", operatorId: "ordering.test", local: true };
+			return {
+				principal,
+				checkpointKey: "ordering.scan",
+				scope: { kind: "workspaceBackup", principal },
+				limits: { maxRows: 100_000, maxBytes: 1024 * 1024 * 1024, maxWorkUnits: 100_000, deadlineMs: 30_000 },
+			};
+		},
+		"integrity.checkpointAttempt": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "ordering.test", local: true },
+			checkpointKey: "ordering.verify",
+			expectedStatus: "running",
+		}),
+		"integrity.checkpointTerminal": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "ordering.test", local: true },
+			checkpointKey: "ordering.verify",
+			expectedStatus: "running",
+			status: "complete",
+		}),
+		"integrity.telemetryRepair": () => {
+			db.exec(
+				"INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) VALUES('ordering-mismatch','event','timestamp','{}','fixed'); CREATE INDEX ordering_telemetry_mismatch ON telemetry_events(event); PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE INDEX ordering_telemetry_mismatch ON telemetry_events(timestamp)' WHERE name='ordering_telemetry_mismatch'; PRAGMA writable_schema=RESET",
+			);
+			const principal = { kind: "workspaceMaintenance", operatorId: "ordering.test", local: true };
+			return {
+				principal,
+				actor: "ordering.test",
+				reason: "Repair telemetry fixture",
+				expectedSchemaVersion: db.query("PRAGMA schema_version").get<{ schema_version: number }>()?.schema_version,
+				expectedCheck: handle.call("integrity.check", {
+					principal,
+					mode: "table",
+					table: "telemetry_events",
+					budget: { maxRows: 100_000, maxBytes: 1024 * 1024 * 1024, maxWorkUnits: 100_000, deadlineMs: 30_000 },
+				}),
+			};
+		},
 		"compartments.prepare_fts_admission_writer": () => ({}),
 		"compartments.repair_fts_admission_step_in_tx": () => ({ base: "memories_fts" }),
 	};

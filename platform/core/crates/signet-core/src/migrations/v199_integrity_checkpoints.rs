@@ -78,7 +78,7 @@ pub const ARTIFACTS: Artifacts = Artifacts {
     ],
 };
 
-pub fn up(conn: &mut dyn Connection, ctx: &Context) -> Result<()> {
+pub fn up(conn: &mut dyn Connection, _ctx: &Context) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS db_integrity_checkpoints (
         checkpoint_key TEXT PRIMARY KEY,
@@ -118,10 +118,6 @@ pub fn up(conn: &mut dyn Connection, ctx: &Context) -> Result<()> {
         "db_integrity_checkpoints",
         "updated_at",
         "TEXT NOT NULL DEFAULT ''",
-    )?;
-    conn.execute(
-        "UPDATE db_integrity_checkpoints SET updated_at = ? WHERE updated_at = ''",
-        crate::Params::Positional(&[crate::Value::from(ctx.now.as_str())]),
     )?;
     Ok(())
 }

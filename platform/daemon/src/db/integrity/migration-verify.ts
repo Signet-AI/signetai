@@ -10,7 +10,10 @@ import {
 	readMigrationVerifyCheckpoint,
 	type MigrationVerifyCheckpoint,
 } from "./incremental";
-import { ownerQueryAll } from "../maintenance/maintenance";
+import { runOwnerJob } from "../maintenance/maintenance";
+import { maintenanceOwnerRequest } from "../maintenance/core-operation";
+import { INTEGRITY_PRINCIPAL, integrityBudget } from "./incremental";
+import type { IntegrityCheckResponse } from "@signet/core-binding";
 
 export const MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS = 300_000;
 export const MIGRATION_VERIFY_RETRY_INTERVAL_MS = 30 * 60_000;
@@ -84,12 +87,6 @@ export function migrationVerifyAttemptDeadlineMs(databaseSizeBytes: number): num
 	);
 }
 
-interface IntegrityCheckRow {
-	readonly integrity_check?: unknown;
-}
-
-const text = (value: unknown): string => String(value ?? "");
-
 type SqliteErrorCode = string | number;
 
 function sqliteErrorCode(error: unknown): SqliteErrorCode | undefined {
@@ -114,11 +111,14 @@ export async function runMigrationIntegrityVerify(options: MigrationVerifyOption
 	const startedAt = Date.now();
 	let admitted = true;
 	try {
-		const rows = await ownerQueryAll<IntegrityCheckRow>(
+		const checked = await runOwnerJob<IntegrityCheckResponse>(
 			options.owner,
+			maintenanceOwnerRequest({
+				op: "integrity.check",
+				payload: { principal: INTEGRITY_PRINCIPAL, mode: "full", budget: integrityBudget(attemptDeadlineMs) },
+			}),
 			"integrity.migration-verify.global",
-			"PRAGMA integrity_check",
-			[],
+			"maintenance",
 			{
 				deadlineMs: attemptDeadlineMs,
 				estimatedWorkUnits: 64,
@@ -130,9 +130,9 @@ export async function runMigrationIntegrityVerify(options: MigrationVerifyOption
 				},
 			},
 		);
-		const messages = rows.map((row) => text(row.integrity_check));
+		const messages = checked.messages;
 		const result: MigrationVerifyResult = {
-			phase: messages.length === 1 && messages[0] === "ok" ? "pass" : "failed",
+			phase: checked.phase !== "complete" ? "incomplete" : checked.ok ? "pass" : "failed",
 			admitted,
 			messages,
 			elapsedMs: Date.now() - startedAt,
@@ -318,12 +318,7 @@ export async function runMigrationIntegrityVerifyGate(
 	}
 	if (result.phase === "failed") {
 		options.publishStatus?.("corrupt", result.messages);
-		writeMigrationVerifyTerminalVerdict(
-			options.backupPath,
-			MIGRATION_VERIFY_FAILED_STATUS,
-			result.messages.length,
-			options.log,
-		);
+
 		let persistenceError: unknown;
 		try {
 			await store.markTerminal(MIGRATION_VERIFY_FAILED_STATUS);
@@ -336,6 +331,12 @@ export async function runMigrationIntegrityVerifyGate(
 		}
 		options.armWriteBlock?.();
 		if (persistenceError !== undefined) throw persistenceError;
+		writeMigrationVerifyTerminalVerdict(
+			options.backupPath,
+			MIGRATION_VERIFY_FAILED_STATUS,
+			result.messages.length,
+			options.log,
+		);
 		options.log?.("Global integrity check FAILED; rollback backup retained", {
 			messages: result.messages,
 			elapsedMs: result.elapsedMs,
@@ -348,13 +349,13 @@ export async function runMigrationIntegrityVerifyGate(
 		rollbackBackup: "retained",
 	});
 	if (attemptCount >= MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS) {
+		await store.markTerminal(MIGRATION_VERIFY_PARKED_STATUS);
 		writeMigrationVerifyTerminalVerdict(
 			options.backupPath,
 			MIGRATION_VERIFY_PARKED_STATUS,
 			result.messages.length,
 			options.log,
 		);
-		await store.markTerminal(MIGRATION_VERIFY_PARKED_STATUS);
 		options.log?.("degraded:integrity-unverified", {
 			attemptCount,
 			rollbackBackup: "retained",

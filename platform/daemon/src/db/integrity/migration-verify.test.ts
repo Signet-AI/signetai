@@ -92,7 +92,7 @@ describe("migration integrity verify gate", () => {
 	test("treats non-ok integrity rows as corruption", async () => {
 		const corruptOwner = {
 			submit: () => ({
-				result: Promise.resolve([{ integrity_check: "row missing from index" }]),
+				result: Promise.resolve({ ok: false, messages: ["row missing from index"], checked: 1, phase: "complete" }),
 				metrics: Promise.resolve(undefined),
 				job: {},
 			}),

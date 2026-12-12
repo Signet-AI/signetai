@@ -253,10 +253,20 @@ pub fn telemetry_repair(
 pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<IntegrityStepResponse> {
     request.principal.require_workspace()?;
     request.scope.validate()?;
-    match &request.scope {
-        MaintenanceScope::WorkspaceBackup { principal }
-            if serde_json::to_value(principal).ok()
-                == serde_json::to_value(&request.principal).ok() => {}
+    match (&request.scope, &request.principal) {
+        (
+            MaintenanceScope::WorkspaceBackup {
+                principal:
+                    MaintenancePrincipal::WorkspaceMaintenance {
+                        operator_id: scoped,
+                        local: true,
+                    },
+            },
+            MaintenancePrincipal::WorkspaceMaintenance {
+                operator_id,
+                local: true,
+            },
+        ) if scoped == operator_id => {}
         _ => {
             return Err(Error::Invalid(
                 "Integrity sweep requires the same workspace-maintenance scope".into(),
@@ -315,126 +325,150 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
     if !rows.is_empty() {
         let name = text(&rows, "name")?;
         let kind = text(&rows, "type")?;
-        let sql = text(&rows, "sql")?.to_ascii_uppercase();
+        let sql = text(&rows, "sql")?
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_uppercase();
         let cursor = text(&rows, "cursor")?;
         let mut finished = true;
         let mut skipped = false;
         let mut scanned = false;
         let mut failed = false;
-        if kind == "table" && sql.contains("USING FTS5") {
-            skipped = true;
-        } else if kind == "table"
-            && !sql.contains("CREATE VIRTUAL TABLE")
-            && name != "telemetry_events"
-        {
-            let count = tx.query(
-                &format!(
-                    "SELECT count(*) AS n FROM (SELECT 1 FROM {} LIMIT ?)",
-                    identifier(&name)
-                ),
-                Params::Positional(&[i64::from(request.limits.max_rows + 1).into()]),
-            )?;
-            if !cp.object_cursor.is_empty()
-                || number(&count, "n")? > u64::from(request.limits.max_rows)
+        let checked = (|| -> Result<()> {
+            if kind == "table" && sql.contains("USING FTS5") {
+                skipped = true;
+            } else if kind == "table"
+                && !sql.contains("CREATE VIRTUAL TABLE")
+                && name != "telemetry_events"
             {
-                let columns = tx.table_columns(&name)?;
-                let declared: Vec<String> = (0..columns.len())
-                    .filter_map(|i| {
-                        columns
-                            .value(i, "name")
-                            .and_then(Value::as_str)
-                            .map(str::to_ascii_lowercase)
-                    })
-                    .collect();
-                let alias = ["rowid", "_rowid_", "oid"]
-                    .into_iter()
-                    .find(|a| !declared.iter().any(|c| c == a));
-                if sql.contains("WITHOUT ROWID") || alias.is_none() {
-                    skipped = true;
-                } else if let Some(alias) = alias {
-                    let width = declared
-                        .iter()
-                        .map(|c| format!("coalesce(length(CAST({} AS BLOB)),0)", identifier(c)))
-                        .collect::<Vec<_>>()
-                        .join("+");
-                    let after = cp.object_rowid.as_deref();
-                    let where_clause = if after.is_some() {
-                        format!("WHERE {alias}>CAST(? AS INTEGER)")
-                    } else {
-                        String::new()
-                    };
-                    let mut values = Vec::new();
-                    if let Some(value) = after {
-                        values.push(value.into());
-                    }
-                    values.push(i64::from(request.limits.max_rows).into());
-                    let chunks = tx.query(&format!("SELECT CAST({alias} AS TEXT) AS r, {width} AS w FROM {} {where_clause} ORDER BY {alias} LIMIT ?",identifier(&name)), Params::Positional(&values));
-                    match chunks {
-                        Ok(chunks) => {
-                            let mut last = after.map(str::to_owned);
-                            for i in 0..chunks.len() {
-                                let bytes = chunks
-                                    .value(i, "w")
-                                    .and_then(Value::as_i64)
-                                    .and_then(|v| u64::try_from(v).ok())
-                                    .ok_or_else(|| Error::Invalid("Invalid scan width".into()))?;
-                                if scanned_bytes + bytes > request.limits.max_bytes {
-                                    if scanned_rows == 0 {
-                                        return Err(Error::Invalid(
-                                            "Integrity row exceeds byte budget".into(),
-                                        ));
+                let large = if cp.object_cursor == cursor {
+                    true
+                } else {
+                    let count = tx.query(
+                        &format!(
+                            "SELECT count(*) AS n FROM (SELECT 1 FROM {} LIMIT ?)",
+                            identifier(&name)
+                        ),
+                        Params::Positional(&[i64::from(request.limits.max_rows + 1).into()]),
+                    )?;
+                    number(&count, "n")? > u64::from(request.limits.max_rows)
+                };
+                if large {
+                    let columns = tx.table_columns(&name)?;
+                    let declared: Vec<String> = (0..columns.len())
+                        .filter_map(|i| {
+                            columns
+                                .value(i, "name")
+                                .and_then(Value::as_str)
+                                .map(str::to_ascii_lowercase)
+                        })
+                        .collect();
+                    let alias = ["rowid", "_rowid_", "oid"]
+                        .into_iter()
+                        .find(|a| !declared.iter().any(|c| c == a));
+                    if sql.contains("WITHOUT ROWID") || alias.is_none() {
+                        skipped = true;
+                    } else if let Some(alias) = alias {
+                        let width = declared
+                            .iter()
+                            .map(|c| format!("coalesce(length(CAST({} AS BLOB)),0)", identifier(c)))
+                            .collect::<Vec<_>>()
+                            .join("+");
+                        let after = cp.object_rowid.as_deref();
+                        let where_clause = if after.is_some() {
+                            format!("WHERE {alias}>CAST(? AS INTEGER)")
+                        } else {
+                            String::new()
+                        };
+                        let mut values = Vec::new();
+                        if let Some(value) = after {
+                            values.push(value.into());
+                        }
+                        values.push(i64::from(request.limits.max_rows).into());
+                        let chunks = tx.query(&format!("SELECT CAST({alias} AS TEXT) AS r, {width} AS w FROM {} {where_clause} ORDER BY {alias} LIMIT ?",identifier(&name)), Params::Positional(&values));
+                        match chunks {
+                            Ok(chunks) => {
+                                let mut last = after.map(str::to_owned);
+                                for i in 0..chunks.len() {
+                                    let bytes = chunks
+                                        .value(i, "w")
+                                        .and_then(Value::as_i64)
+                                        .and_then(|v| u64::try_from(v).ok())
+                                        .ok_or_else(|| {
+                                            Error::Invalid("Invalid scan width".into())
+                                        })?;
+                                    if scanned_bytes + bytes > request.limits.max_bytes {
+                                        if scanned_rows == 0 {
+                                            return Err(Error::Invalid(
+                                                "Integrity row exceeds byte budget".into(),
+                                            ));
+                                        }
+                                        break;
                                     }
-                                    break;
+                                    scanned_rows += 1;
+                                    scanned_bytes += bytes;
+                                    last = chunks
+                                        .value(i, "r")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned);
                                 }
-                                scanned_rows += 1;
-                                scanned_bytes += bytes;
-                                last = chunks
-                                    .value(i, "r")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned);
+                                scanned = true;
+                                finished = scanned_rows == chunks.len() as u64
+                                    && chunks.len() < request.limits.max_rows as usize;
+                                if !finished {
+                                    cp.object_cursor = cursor.clone();
+                                    cp.object_rowid = last;
+                                }
                             }
-                            scanned = true;
-                            finished = scanned_rows == chunks.len() as u64
-                                && chunks.len() < request.limits.max_rows as usize;
-                            if !finished {
-                                cp.object_cursor = cursor.clone();
-                                cp.object_rowid = last;
+                            Err(Error::Sqlite { code, message }) => {
+                                if !matches!(code, 11 | 26) {
+                                    return Err(Error::Sqlite { code, message });
+                                }
+                                failed = true;
                             }
+                            Err(error) => return Err(error),
                         }
-                        Err(Error::Sqlite { code, message }) => {
-                            if !matches!(code, 11 | 26) {
-                                return Err(Error::Sqlite { code, message });
-                            }
-                            failed = true;
-                        }
-                        Err(error) => return Err(error),
                     }
+                } else {
+                    let result = tx.integrity_check(
+                        &IntegrityCheckMode::Table,
+                        Some(&name),
+                        &request.limits,
+                    )?;
+                    failed = !result.ok;
                 }
-            } else {
+            } else if kind == "table" {
                 let result =
                     tx.integrity_check(&IntegrityCheckMode::Table, Some(&name), &request.limits)?;
                 failed = !result.ok;
+                if failed && name == "telemetry_events" {
+                    telemetry_repair(
+                        tx,
+                        &IntegrityTelemetryRepairRequest {
+                            request_id: request.request_id.clone(),
+                            now: request.now.clone(),
+                            principal: request.principal.clone(),
+                            actor: "integrity.sweep".into(),
+                            reason: "Targeted telemetry integrity check failed".into(),
+                            expected_check: result,
+                            expected_schema_version: schema_version,
+                        },
+                    )?;
+                    failed = !tx
+                        .integrity_check(&IntegrityCheckMode::Table, Some(&name), &request.limits)?
+                        .ok;
+                }
             }
-        } else if kind == "table" {
-            let result =
-                tx.integrity_check(&IntegrityCheckMode::Table, Some(&name), &request.limits)?;
-            failed = !result.ok;
-            if failed && name == "telemetry_events" {
-                telemetry_repair(
-                    tx,
-                    &IntegrityTelemetryRepairRequest {
-                        request_id: request.request_id.clone(),
-                        now: request.now.clone(),
-                        principal: request.principal.clone(),
-                        actor: "integrity.sweep".into(),
-                        reason: "Targeted telemetry integrity check failed".into(),
-                        expected_check: result,
-                        expected_schema_version: schema_version,
-                    },
-                )?;
-                failed = !tx
-                    .integrity_check(&IntegrityCheckMode::Table, Some(&name), &request.limits)?
-                    .ok;
+            Ok(())
+        })();
+        if let Err(error) = checked {
+            match error {
+                Error::Sqlite { code, .. } if matches!(code & 255, 11 | 26) => {
+                    failed = true;
+                    finished = true;
+                }
+                _ => return Err(error),
             }
         }
         if finished {
