@@ -29,6 +29,10 @@ pub enum Error {
     ClassifiedDestination,
     #[error("targetVersion is supported only by migrate")]
     TargetVersion,
+    #[error("Core operation deadline exceeded")]
+    Deadline,
+    #[error("{0}")]
+    LimitExceeded(String),
     #[error("unsupported core operation: {0}")]
     Unsupported(String),
     #[error("{0}")]

@@ -28,7 +28,7 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
         { op: "offline.exportPage", payload: { scope, snapshotId: "snapshot-token", maxRows: 1000, maxBytes: 1048576, includeEmbeddings: false } },
         { op: "offline.exportOpen", payload: { scope, budget } },
         { op: "offline.exportClose", payload: { scope, snapshotId: "snapshot-token" } },
-        { op: "index.admissionRepairStep", payload: { ...mutation, scope, projection: "embeddings", store: "sqlite_vec", budget } },
+        { op: "index.admissionRepairStep", payload: { ...mutation, scope, projection: "vec_embeddings", store: "embeddings", budget } },
         { op: "integrity.check", payload: { principal, mode: "quick", budget } },
         { op: "integrity.step", payload: { ...mutation, principal, scope, checkpointKey: "migration", limits: budget } },
         { op: "integrity.checkpointGet", payload: { principal, checkpointKey: "migration" } },
@@ -62,13 +62,23 @@ describe("frozen maintenance contract", () => {
         assert.equal(handle.connection().inTransaction, false);
     });
 
+    test("every maintenance mutation fences a superseded owner before reaching the unsupported body", () => {
+        const path = workspace();
+        const first = host(path, { networkFilesystem: false, now, lock: "external" });
+        const second = host(path, { networkFilesystem: false, now, lock: "external" });
+        assert.ok(second.epoch > first.epoch);
+        for (const command of commands(first.epoch)) {
+            if ("requestId" in command.payload) assert.throws(() => maintenanceCall(first, command.op, command.payload), { code: "STALE_EPOCH" }, command.op);
+        }
+    });
+
     test("scope and native limits reject requests before any domain stub", () => {
         const handle = host(workspace());
         const agent: MaintenancePrincipal = { kind: "agent", agentId: "agent-a", userId: "user-a" };
         assert.throws(() => maintenanceCall(handle, "offline.inspect", { scope: { kind: "workspaceBackup", principal: agent }, includeMemoryCount: true }), /workspace-maintenance principal/);
         assert.throws(() => maintenanceCall(handle, "offline.inspect", { scope: { kind: "agent", agentId: "agent-b", visibility: "private", principal: agent }, includeMemoryCount: true }), /scope does not match/);
         assert.throws(() => maintenanceCall(handle, "offline.inspect", { scope: { kind: "agent", agentId: "agent-a", visibility: "private", principal: agent }, includeMemoryCount: true }), { code: "UNSUPPORTED" });
-        assert.throws(() => maintenanceCall(handle, "offline.exportOpen", { scope, budget: { ...budget, maxRows: MAINTENANCE_CAPS.maxPageRows + 1 } }), /budget exceeds/);
+        assert.throws(() => maintenanceCall(handle, "offline.exportOpen", { scope, budget: { ...budget, maxRows: MAINTENANCE_CAPS.maxBudgetRows + 1 } }), /budget exceeds/);
         assert.throws(() => handle.call("offline.importBundle", { ...mutation, principal, bundle: { memories: [], entities: [], relations: Array(10001).fill({ id: "r", source_entity_id: "a", target_entity_id: "b", relation_type: "link" }) } }, mutation.requestId), /record cap/);
         assert.throws(() => handle.call("offline.importLogChunk", { ...commands(handle.epoch).find((entry) => entry.op === "offline.importLogChunk")?.payload, text: "a".repeat(MAINTENANCE_CAPS.maxLogChunkBytes + 1) }, mutation.requestId), /byte cap/);
         assert.throws(() => handle.call("offline.inspect", { scope, includeMemoryCount: true, sql: "DELETE FROM memories" }), /unknown field/);
@@ -131,6 +141,8 @@ describe("frozen maintenance contract", () => {
         }
         assert.throws(() => handle.call("schema.integrity_check", { ...request, mode: "table", table: "core_owner'); DROP TABLE core_owner; --" }), /catalog/);
         assert.throws(() => handle.call("schema.integrity_check", { ...request, budget: { ...budget, maxWorkUnits: 1 } }), /interrupt|budget/i);
+        handle.connection().exec("CREATE TABLE maintenance_deadline_rows(id INTEGER PRIMARY KEY, payload TEXT); WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<100000) INSERT INTO maintenance_deadline_rows SELECT i,printf('%0256d',i) FROM rows");
+        assert.throws(() => handle.call("schema.integrity_check", { ...request, mode: "table", table: "maintenance_deadline_rows", budget: { ...budget, deadlineMs: 1 } }), { code: "DEADLINE" });
         assert.equal(handle.call<{ readonly ok: boolean }>("schema.integrity_check", request).ok, true);
         assert.equal(handle.connection().inTransaction, false);
     });

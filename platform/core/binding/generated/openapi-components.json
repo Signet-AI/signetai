@@ -870,6 +870,16 @@
           "minimum": 0,
           "type": "integer"
         },
+        "maxBudgetBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxBudgetRows": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "maxBundleRecords": {
           "format": "uint",
           "minimum": 0,
@@ -930,6 +940,8 @@
         "maxEnvelopeBytes",
         "maxBundleRecords",
         "maxPageRows",
+        "maxBudgetRows",
+        "maxBudgetBytes",
         "maxPageBytes",
         "maxWorkUnits",
         "maxDeadlineMs",
@@ -1027,10 +1039,8 @@
     },
     "MaintenanceProjection": {
       "enum": [
-        "embeddings",
-        "memory_hints",
-        "document_embeddings",
-        "summary_embeddings"
+        "vec_embeddings",
+        "vec_embeddings_staging"
       ],
       "title": "MaintenanceProjection",
       "type": "string"
@@ -1107,8 +1117,8 @@
     },
     "MaintenanceVectorStore": {
       "enum": [
-        "sqlite_vec",
-        "zvec"
+        "embeddings",
+        "embeddings_staging"
       ],
       "title": "MaintenanceVectorStore",
       "type": "string"
@@ -2755,8 +2765,12 @@
     "VectorRepairPhase": {
       "enum": [
         "pending",
-        "repairing",
+        "copying",
+        "verify",
+        "prepared",
         "ready",
+        "busy",
+        "unavailable",
         "degraded"
       ],
       "title": "VectorRepairPhase",

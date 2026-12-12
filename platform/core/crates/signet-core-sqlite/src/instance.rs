@@ -581,7 +581,7 @@ impl Instance {
                     &time::format_description::well_known::Rfc3339,
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
-                serde_json::to_value(crate::snapshot::snapshot(self, &request)?)
+                serde_json::to_value(crate::snapshot::snapshot(self.conn.inner_mut(), &request)?)
                     .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             _ => Err(signet_core::Error::Invalid(
@@ -1014,6 +1014,11 @@ fn prepare(
             "Epoch join requires an external-lock writable open without repair or migration".into(),
         ));
     }
+    if options.require_workspace_lock && path == ":memory:" {
+        return Err(signet_core::Error::Invalid(
+            "A workspace lock requires a file-backed database".into(),
+        ));
+    }
     if options.require_workspace_lock && options.lock == Some(Lock::External) {
         return Err(signet_core::Error::Invalid(
             "requireWorkspaceLock cannot use an external lock".into(),
@@ -1033,7 +1038,7 @@ fn prepare(
         path,
         options.readonly,
         options.lock == Some(Lock::External),
-        options.create.unwrap_or(!options.repair),
+        options.create.unwrap_or(!options.repair_write),
         options.require_workspace_lock,
     )?;
     if let Some(epoch) = options.join_epoch {

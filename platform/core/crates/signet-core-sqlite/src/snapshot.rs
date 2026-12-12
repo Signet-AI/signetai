@@ -4,7 +4,7 @@ use signet_core::{
 };
 
 pub fn snapshot(
-    _instance: &mut crate::instance::Instance,
+    _storage: &mut crate::Sqlite,
     _request: &StorageSnapshotRequest,
 ) -> Result<StorageSnapshotResponse> {
     Err(Error::Unsupported("storage.snapshot".into()))

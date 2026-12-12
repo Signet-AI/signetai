@@ -1,6 +1,8 @@
 pub const MAX_MAINTENANCE_ENVELOPE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_BUNDLE_RECORDS: usize = 10_000;
 pub const MAX_PAGE_ROWS: u32 = 1_000;
+pub const MAX_BUDGET_ROWS: u32 = 100_000;
+pub const MAX_BUDGET_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_PAGE_BYTES: u64 = 1024 * 1024;
 pub const MAX_WORK_UNITS: u64 = 100_000;
 pub const MAX_DEADLINE_MS: u64 = 30_000;
@@ -158,8 +160,12 @@ pub enum MaintenanceSchemaKind {
 #[serde(rename_all = "snake_case")]
 pub enum VectorRepairPhase {
     Pending,
-    Repairing,
+    Copying,
+    Verify,
+    Prepared,
     Ready,
+    Busy,
+    Unavailable,
     Degraded,
 }
 
@@ -167,18 +173,18 @@ pub enum VectorRepairPhase {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MaintenanceVectorStore {
-    SqliteVec,
-    Zvec,
+    Embeddings,
+    EmbeddingsStaging,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MaintenanceProjection {
+    #[serde(rename = "vec_embeddings")]
     Embeddings,
-    MemoryHints,
-    DocumentEmbeddings,
-    SummaryEmbeddings,
+    #[serde(rename = "vec_embeddings_staging")]
+    EmbeddingsStaging,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -767,6 +773,8 @@ pub struct MaintenanceCaps {
     pub max_envelope_bytes: usize,
     pub max_bundle_records: usize,
     pub max_page_rows: u32,
+    pub max_budget_rows: u32,
+    pub max_budget_bytes: u64,
     pub max_page_bytes: u64,
     pub max_work_units: u64,
     pub max_deadline_ms: u64,
@@ -783,6 +791,8 @@ pub fn caps() -> MaintenanceCaps {
         max_envelope_bytes: MAX_MAINTENANCE_ENVELOPE_BYTES,
         max_bundle_records: MAX_BUNDLE_RECORDS,
         max_page_rows: MAX_PAGE_ROWS,
+        max_budget_rows: MAX_BUDGET_ROWS,
+        max_budget_bytes: MAX_BUDGET_BYTES,
         max_page_bytes: MAX_PAGE_BYTES,
         max_work_units: MAX_WORK_UNITS,
         max_deadline_ms: MAX_DEADLINE_MS,
@@ -798,9 +808,9 @@ pub fn caps() -> MaintenanceCaps {
 impl MaintenanceBudget {
     pub fn validate(&self) -> crate::Result<()> {
         if self.max_rows == 0
-            || self.max_rows > MAX_PAGE_ROWS
+            || self.max_rows > MAX_BUDGET_ROWS
             || self.max_bytes == 0
-            || self.max_bytes > MAX_PAGE_BYTES
+            || self.max_bytes > MAX_BUDGET_BYTES
             || self.max_work_units == 0
             || self.max_work_units > MAX_WORK_UNITS
             || self.deadline_ms == 0
@@ -864,4 +874,3 @@ pub fn export_close(
 ) -> crate::Result<OfflineExportCloseResponse> {
     Err(crate::Error::Unsupported("offline.exportClose".into()))
 }
-

@@ -459,26 +459,6 @@ impl Connection for Sqlite {
             IntegrityCheckMode, IntegrityCheckResponse, IntegrityPhase,
         };
         budget.validate()?;
-        let sql = match (mode, table) {
-            (IntegrityCheckMode::Quick, None) => "PRAGMA quick_check".to_owned(),
-            (IntegrityCheckMode::Full, None) => "PRAGMA integrity_check".to_owned(),
-            (IntegrityCheckMode::Table, Some(table)) => {
-                let rows = self.query(
-                    "SELECT name FROM sqlite_schema WHERE type='table' AND name=?",
-                    Params::Positional(&[Value::from(table)]),
-                )?;
-                let name = rows
-                    .first("name")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Error::Invalid("Table is not in the core catalog".into()))?;
-                format!("PRAGMA integrity_check('{}')", name.replace('\'', "''"))
-            }
-            _ => {
-                return Err(Error::Invalid(
-                    "Table is required only for a table check".into(),
-                ));
-            }
-        };
         let started = std::time::Instant::now();
         let deadline = std::time::Duration::from_millis(budget.deadline_ms);
         let max_work = budget.max_work_units;
@@ -493,6 +473,26 @@ impl Connection for Sqlite {
             )
             .map_err(sqlite_error)?;
         let result = (|| {
+            let sql = match (mode, table) {
+                (IntegrityCheckMode::Quick, None) => "PRAGMA quick_check".to_owned(),
+                (IntegrityCheckMode::Full, None) => "PRAGMA integrity_check".to_owned(),
+                (IntegrityCheckMode::Table, Some(table)) => {
+                    let rows = self.query(
+                        "SELECT name FROM sqlite_schema WHERE type='table' AND name=?",
+                        Params::Positional(&[Value::from(table)]),
+                    )?;
+                    let name = rows
+                        .first("name")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| Error::Invalid("Table is not in the core catalog".into()))?;
+                    format!("PRAGMA integrity_check('{}')", name.replace('\'', "''"))
+                }
+                _ => {
+                    return Err(Error::Invalid(
+                        "Table is required only for a table check".into(),
+                    ));
+                }
+            };
             let mut messages = Vec::new();
             let mut bytes = 0u64;
             self.query_each(&sql, Params::None, &mut |_, row| {
@@ -510,7 +510,7 @@ impl Connection for Sqlite {
                 Ok(true)
             })?;
             if started.elapsed() >= deadline {
-                return Err(Error::Invalid("Integrity check deadline exceeded".into()));
+                return Err(Error::Deadline);
             }
             Ok(IntegrityCheckResponse {
                 ok: messages.len() == 1 && messages[0] == "ok",
@@ -522,7 +522,16 @@ impl Connection for Sqlite {
         self.db
             .progress_handler(0, None::<fn() -> bool>)
             .map_err(sqlite_error)?;
-        result
+        result.map_err(|error| match error {
+            Error::Sqlite { code, .. } if code & 255 == rusqlite::ffi::SQLITE_INTERRUPT => {
+                if started.elapsed() >= deadline {
+                    Error::Deadline
+                } else {
+                    Error::LimitExceeded("Integrity check work budget exceeded".into())
+                }
+            }
+            error => error,
+        })
     }
 
     fn is_autocommit(&self) -> bool {

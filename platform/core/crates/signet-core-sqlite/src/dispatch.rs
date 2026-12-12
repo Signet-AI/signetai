@@ -43,6 +43,8 @@ impl From<Error> for WireError {
             Error::ClassifiedDestination => "classified_destination",
             Error::Invalid(_) => "INVALID_REQUEST",
             Error::Unsupported(_) => "UNSUPPORTED",
+            Error::Deadline => "DEADLINE",
+            Error::LimitExceeded(_) => "LIMIT_EXCEEDED",
         }
         .to_owned();
         let message = match error {
@@ -75,7 +77,7 @@ pub fn encode<T: Serialize>(result: Result<T>) -> Vec<u8> {
 }
 
 fn open_request(request: &[u8]) -> Result<OpenRequest> {
-    if request.len() > 16 * 1024 * 1024 {
+    if request.len() > signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
         return Err(Error::Invalid("Core request exceeds byte limit".into()));
     }
     rmp_serde::from_slice(request).map_err(|error| Error::Invalid(error.to_string()))
@@ -251,7 +253,7 @@ fn request_fingerprint(op: &str, payload: &serde_json::Value) -> Result<String> 
 
 pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
     let result = (|| -> Result<rmpv::Value> {
-        if request.len() > 16 * 1024 * 1024 {
+        if request.len() > signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
             return Err(Error::Invalid("Core request exceeds byte limit".into()));
         }
         let envelope: Envelope =
@@ -271,7 +273,11 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
             .map_err(|e| Error::Invalid(e.to_string()))?;
         let result = match envelope.op.as_str() {
             "schema.integrity_check" => {
-                if envelope.request_id.is_some() { return Err(Error::Invalid("Read operation must not carry request id".into())); }
+                if envelope.request_id.is_some() {
+                    return Err(Error::Invalid(
+                        "Read operation must not carry request id".into(),
+                    ));
+                }
                 let request: signet_core::maintenance_contract::IntegrityCheckRequest =
                     serde_json::from_value(payload).map_err(|e| Error::Invalid(e.to_string()))?;
                 request.principal.require_workspace()?;
@@ -387,7 +393,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
 }
 pub fn pure(request: &[u8]) -> Vec<u8> {
     encode((|| {
-        if request.len() > 16 * 1024 * 1024 {
+        if request.len() > signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
             return Err(Error::Invalid("Core request exceeds byte limit".into()));
         }
         let envelope: Envelope =
@@ -398,7 +404,7 @@ pub fn pure(request: &[u8]) -> Vec<u8> {
 
 pub fn core(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
     encode((|| {
-        if request.len() > 16 * 1024 * 1024 {
+        if request.len() > signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
             return Err(Error::Invalid("Core request exceeds byte limit".into()));
         }
         let envelope: Envelope =

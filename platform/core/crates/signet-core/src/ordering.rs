@@ -28,12 +28,32 @@ pub fn acquire_repair_epoch(conn: &mut dyn Connection, owner: &str, now: &str) -
         ));
     }
     crate::executor::transaction(conn, "BEGIN IMMEDIATE", |conn| {
-        let budget = crate::maintenance_contract::MaintenanceBudget { max_rows: 1000, max_bytes: 1024 * 1024, max_work_units: 100_000, deadline_ms: 30_000 };
+        let budget = crate::maintenance_contract::MaintenanceBudget {
+            max_rows: 1000,
+            max_bytes: 1024 * 1024,
+            max_work_units: 100_000,
+            deadline_ms: 30_000,
+        };
         for (table, key) in [("core_owner", "id"), ("core_request_results", "request_id")] {
-            let check = conn.integrity_check(&crate::maintenance_contract::IntegrityCheckMode::Table, Some(table), &budget)?;
-            if !check.ok { return Err(Error::Invalid("Repair authority metadata is corrupt".into())); }
+            let check = conn.integrity_check(
+                &crate::maintenance_contract::IntegrityCheckMode::Table,
+                Some(table),
+                &budget,
+            )?;
+            if !check.ok {
+                return Err(Error::Invalid(
+                    "Repair authority metadata is corrupt".into(),
+                ));
+            }
             let columns = conn.query(&format!("PRAGMA table_info(\"{table}\")"), Params::None)?;
-            if !(0..columns.len()).any(|i| columns.value(i, "name").and_then(Value::as_str) == Some(key) && columns.value(i, "pk").and_then(Value::as_i64) == Some(1)) { return Err(Error::Invalid("Repair authority metadata requires its canonical primary key".into())); }
+            if !(0..columns.len()).any(|i| {
+                columns.value(i, "name").and_then(Value::as_str) == Some(key)
+                    && columns.value(i, "pk").and_then(Value::as_i64) == Some(1)
+            }) {
+                return Err(Error::Invalid(
+                    "Repair authority metadata requires its canonical primary key".into(),
+                ));
+            }
         }
         let authority = conn.query(
             "SELECT id, epoch, owner, acquired_at FROM core_owner",
