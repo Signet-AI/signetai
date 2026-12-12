@@ -21,17 +21,26 @@ test("upload detachment and byte cleanup remain bounded across metadata batches"
 		db.prepare(
 			"INSERT INTO hook_transcript_heads (agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256) VALUES ('agent-a','x','alice','codex','upload-32',1,?)",
 		).run(sha);
-		expect(db.transaction(() => detachHookUploadSessionBatchInTx(db, "agent-a", "x"))()).toBe(false);
+		expect(db.transaction(() => detachHookUploadSessionBatchInTx(db, "agent-a", "x"))()).toMatchObject({
+			pending: true,
+			removed: 32,
+		});
 		for (const table of ["hook_transcript_uploads", "hook_transcript_receipts"])
 			expect(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()).toEqual({ count: 17 });
 		expect(db.prepare("SELECT session_key FROM hook_transcript_heads").all()).toEqual([{ session_key: "x" }]);
-		expect(db.transaction(() => detachHookUploadSessionBatchInTx(db, "agent-a", "x"))()).toBe(false);
-		expect(db.transaction(() => detachHookUploadSessionBatchInTx(db, "agent-a", "x"))()).toBe(true);
+		expect(db.transaction(() => detachHookUploadSessionBatchInTx(db, "agent-a", "x"))()).toMatchObject({
+			pending: true,
+			removed: 32,
+		});
+		expect(db.transaction(() => detachHookUploadSessionBatchInTx(db, "agent-a", "x"))()).toEqual({
+			pending: false,
+			removed: 3,
+		});
 		expect(db.prepare("SELECT session_key FROM hook_transcript_heads").all()).toEqual([]);
-		expect(purgeHookUploadSessionBatchInTx(db, "agent-a", "x")).toBe(16);
+		expect(purgeHookUploadSessionBatchInTx(db, "agent-a", "x")).toEqual({ pending: true, removed: 16 });
 		expect(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get()).toEqual({ count: 17 });
 		for (let i = 0; i < 10; i++) {
-			if (purgeHookUploadSessionBatchInTx(db, "agent-a", "x") === 0) break;
+			if (!purgeHookUploadSessionBatchInTx(db, "agent-a", "x").pending) break;
 		}
 		expect(db.prepare("SELECT file_id FROM hook_transcript_chunks").all()).toEqual([]);
 		expect(db.prepare("SELECT id FROM session_transcript_deleted_sources").all()).toEqual([]);

@@ -646,17 +646,19 @@ export function purgeTranscriptImportSourceInTx(db: WriteDb, agentId: string | u
 				.prepare("SELECT 1 FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND source_id = ?")
 				.get(conversation.agent_id, conversation.canonical_key, sourceId);
 			if (owned) {
-				if (!detachHookUploadSessionBatchInTx(db, conversation.agent_id, conversation.canonical_key)) {
-					changed++;
-					continue;
-				}
+				const detached = detachHookUploadSessionBatchInTx(db, conversation.agent_id, conversation.canonical_key);
+				changed += detached.removed;
+				if (detached.pending) continue;
 				changed += db
 					.prepare("DELETE FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND source_id = ?")
 					.run(conversation.agent_id, conversation.canonical_key, sourceId).changes;
 			}
 			const purged = purgeHookUploadSessionBatchInTx(db, conversation.agent_id, conversation.canonical_key);
-			changed += purged;
-			if (purged > 0) continue;
+			changed += purged.removed;
+			if (purged.pending) {
+				changed++;
+				continue;
+			}
 			changed += Number(
 				db
 					.prepare(

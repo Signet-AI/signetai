@@ -361,7 +361,7 @@ test("upload bindings disappear atomically before interrupted chunk cleanup resu
 		let result = await deleteSessionTranscriptOwned(db, input, root, (op) => db.transaction(op)(), Date.now() + 5000);
 		for (let i = 0; result.status === "pending" && i < 20; i++)
 			result = await deleteSessionTranscriptOwned(db, input, root, (op) => db.transaction(op)(), Date.now() + 5000);
-		expect(result.status).toBe("complete");
+		expect(result).toMatchObject({ status: "complete", counts: { hookUploadRows: 42 } });
 		expect(db.prepare("SELECT file_id FROM hook_transcript_chunks").all()).toEqual([]);
 	} finally {
 		db.close();

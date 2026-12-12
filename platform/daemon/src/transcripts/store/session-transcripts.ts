@@ -805,11 +805,9 @@ export function deleteSessionTranscriptInTx(
 		for (const key of [input.sessionKey, `session:${input.sessionKey}`])
 			purgeColdEvidenceInTx(db, key, input.agentId, input.readScope);
 		const detached = detachHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
-		const hookRows = purgeHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
-		if (!detached || hookRows > 0) {
-			add("hookUploadRows", hookRows);
-			budget = 0;
-		}
+		const purged = purgeHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
+		if (detached.removed + purged.removed > 0) add("hookUploadRows", detached.removed + purged.removed);
+		if (detached.pending || purged.pending) budget = 0;
 		const redacted = redactSessionTranscriptUploadBatchInTx(db, input.agentId, input.sessionKey);
 		if (redacted !== 0) {
 			add("uploadedBytes", Math.max(0, redacted));
@@ -937,17 +935,24 @@ export async function deleteSessionTranscriptOwned(
 			await new Promise<void>((resolve) => setImmediate(resolve));
 		}
 		const detached = await transact(() => {
-			if (!detachHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey)) return false;
+			const batch = detachHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
+			const counts = deletionCounts(prefix.counts);
+			if (batch.removed > 0) counts.hookUploadRows = (counts.hookUploadRows ?? 0) + batch.removed;
+			db.prepare(
+				"UPDATE session_transcript_deletions SET phase = ?, counts = ? WHERE agent_id = ? AND session_key = ?",
+			).run(batch.pending ? "prefix" : "evidence", JSON.stringify(counts), input.agentId, input.sessionKey);
+			if (batch.pending) return false;
 			db.prepare("DELETE FROM session_transcripts WHERE agent_id = ? AND session_key = ?").run(
 				input.agentId,
 				input.sessionKey,
 			);
-			db.prepare(
-				"UPDATE session_transcript_deletions SET phase = 'evidence' WHERE agent_id = ? AND session_key = ?",
-			).run(input.agentId, input.sessionKey);
 			return true;
 		});
-		if (!detached) return admitted;
+		if (!detached) {
+			const pending = transcriptDeletion(db, input.agentId, input.sessionKey);
+			if (!pending) throw new Error("Deletion state disappeared");
+			return deletionResult(pending);
+		}
 		await transact(() => deleteSessionTranscriptInTx(db, input, basePath, deadlineAt));
 	}
 	for (let batch = 0; batch < 4; batch++) {

@@ -506,37 +506,57 @@ export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnque
 	return id;
 }
 
-export function detachHookUploadSessionBatchInTx(db: WriteDb, agentId: string, sessionKey: string): boolean {
+interface HookUploadPurgeBatch {
+	readonly pending: boolean;
+	readonly removed: number;
+}
+
+export function detachHookUploadSessionBatchInTx(
+	db: WriteDb,
+	agentId: string,
+	sessionKey: string,
+): HookUploadPurgeBatch {
 	db.prepare(
 		"INSERT OR IGNORE INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) SELECT agent_id,session_key,0,'hook-upload',id FROM hook_transcript_uploads WHERE agent_id = ? AND session_key = ? LIMIT 16",
 	).run(agentId, sessionKey);
-	db.prepare(
-		"DELETE FROM hook_transcript_uploads WHERE agent_id = ? AND id IN (SELECT id FROM session_transcript_deleted_sources WHERE agent_id = ? AND session_key = ? AND generation = 0 AND kind = 'hook-upload')",
-	).run(agentId, agentId, sessionKey);
-	db.prepare(
-		"DELETE FROM hook_transcript_receipts WHERE agent_id = ? AND id IN (SELECT id FROM hook_transcript_receipts WHERE agent_id = ? AND session_key = ? LIMIT 16)",
-	).run(agentId, agentId, sessionKey);
+	const uploads = db
+		.prepare(
+			"DELETE FROM hook_transcript_uploads WHERE agent_id = ? AND id IN (SELECT id FROM session_transcript_deleted_sources WHERE agent_id = ? AND session_key = ? AND generation = 0 AND kind = 'hook-upload')",
+		)
+		.run(agentId, agentId, sessionKey).changes;
+	const receipts = db
+		.prepare(
+			"DELETE FROM hook_transcript_receipts WHERE agent_id = ? AND id IN (SELECT id FROM hook_transcript_receipts WHERE agent_id = ? AND session_key = ? LIMIT 16)",
+		)
+		.run(agentId, agentId, sessionKey).changes;
 	const remaining = db
 		.prepare(
 			"SELECT 1 FROM hook_transcript_uploads WHERE agent_id = ? AND session_key = ? UNION ALL SELECT 1 FROM hook_transcript_receipts WHERE agent_id = ? AND session_key = ? LIMIT 1",
 		)
 		.get(agentId, sessionKey, agentId, sessionKey);
-	if (remaining) return false;
-	db.prepare("DELETE FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?").run(agentId, sessionKey);
-	return true;
+	if (remaining) return { pending: true, removed: uploads + receipts };
+	const heads = db
+		.prepare("DELETE FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ?")
+		.run(agentId, sessionKey).changes;
+	return { pending: false, removed: uploads + receipts + heads };
 }
 
-export function purgeHookUploadSessionBatchInTx(db: WriteDb, agentId: string, sessionKey: string): number {
+export function purgeHookUploadSessionBatchInTx(
+	db: WriteDb,
+	agentId: string,
+	sessionKey: string,
+): HookUploadPurgeBatch {
 	const rows = prepareTypedStatement<{ file_id: string }>(
 		db,
 		"DELETE FROM hook_transcript_chunks WHERE (agent_id,file_id,generation,byte_offset) IN (SELECT c.agent_id,c.file_id,c.generation,c.byte_offset FROM session_transcript_deleted_sources d JOIN hook_transcript_chunks c ON c.agent_id = d.agent_id AND c.file_id = d.id WHERE d.agent_id = ? AND d.session_key = ? AND d.generation = 0 AND d.kind = 'hook-upload' LIMIT 16) RETURNING file_id",
 	).all(agentId, sessionKey);
-	if (rows.length) return rows.length;
-	return db
+	if (rows.length) return { pending: true, removed: rows.length };
+	const journals = db
 		.prepare(
 			"DELETE FROM session_transcript_deleted_sources WHERE (agent_id,session_key,generation,kind,id) IN (SELECT agent_id,session_key,generation,kind,id FROM session_transcript_deleted_sources WHERE agent_id = ? AND session_key = ? AND generation = 0 AND kind = 'hook-upload' LIMIT 16)",
 		)
 		.run(agentId, sessionKey).changes;
+	return { pending: journals > 0, removed: 0 };
 }
 
 export interface LiveIndexTarget {
