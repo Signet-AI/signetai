@@ -1698,10 +1698,16 @@
       "additionalProperties": false,
       "properties": {
         "agent_id": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "canonical_name": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "created_at": {
           "type": [
@@ -1716,7 +1722,10 @@
           ]
         },
         "entity_type": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "type": "string"
@@ -1740,10 +1749,7 @@
       },
       "required": [
         "id",
-        "name",
-        "canonical_name",
-        "entity_type",
-        "agent_id"
+        "name"
       ],
       "title": "PortableEntity",
       "type": "object"
@@ -1805,7 +1811,10 @@
       "additionalProperties": false,
       "properties": {
         "agent_id": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "author_user_id": {
           "type": [
@@ -1918,7 +1927,14 @@
           ]
         },
         "visibility": {
-          "$ref": "#/components/schemas/MaintenanceVisibility"
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/MaintenanceVisibility"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "who": {
           "type": [
@@ -1929,9 +1945,7 @@
       },
       "required": [
         "id",
-        "content",
-        "agent_id",
-        "visibility"
+        "content"
       ],
       "title": "PortableMemory",
       "type": "object"
@@ -1969,7 +1983,10 @@
           ]
         },
         "relation_type": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "source_entity_id": {
           "type": "string"
@@ -1988,8 +2005,7 @@
       "required": [
         "id",
         "source_entity_id",
-        "target_entity_id",
-        "relation_type"
+        "target_entity_id"
       ],
       "title": "PortableRelation",
       "type": "object"

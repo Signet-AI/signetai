@@ -1401,15 +1401,23 @@ export function runDbOwnerWorker(): void {
 				code: "DB_OWNER_NOT_INITIALIZED",
 			});
 		}
-        if (job.request.kind === "offline" || job.request.kind === "integrity" || job.request.kind === "startup_recovery" || job.request.kind === "cli_telemetry" || job.request.kind === "storage_snapshot") {
-            if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
-            if (Date.now() >= context.deadlineAt) throw Object.assign(new Error("Core operation deadline exceeded"), { code: "DB_OWNER_DEADLINE" });
-            const { op, payload } = job.request.command;
-            if ("requestId" in payload && (job.lane === "read" || job.lane === "verify")) throw new Error("Mutating core operation requires a writable owner lane");
-            const result = maintenanceCall(coreHandle, op, payload);
-            if ("requestId" in payload) context.committed = true;
-            return result;
-        }
+		if (
+			job.request.kind === "offline" ||
+			job.request.kind === "integrity" ||
+			job.request.kind === "startup_recovery" ||
+			job.request.kind === "cli_telemetry" ||
+			job.request.kind === "storage_snapshot"
+		) {
+			if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+			if (Date.now() >= context.deadlineAt)
+				throw Object.assign(new Error("Core operation deadline exceeded"), { code: "DB_OWNER_DEADLINE" });
+			const { op, payload } = job.request.command;
+			if ("requestId" in payload && (job.lane === "read" || job.lane === "verify"))
+				throw new Error("Mutating core operation requires a writable owner lane");
+			const result = maintenanceCall(coreHandle, op, payload);
+			if ("requestId" in payload) context.committed = true;
+			return result;
+		}
 		if (job.request.kind === "session_start_candidates") {
 			if (job.lane !== "read") throw new Error("Candidate pools require the read lane");
 			const scope = requireReadScope(job.request.scope);

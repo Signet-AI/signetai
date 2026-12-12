@@ -193,8 +193,12 @@ pub enum MaintenanceProjection {
 pub struct PortableMemory {
     pub id: String,
     pub content: String,
-    pub agent_id: String,
-    pub visibility: MaintenanceVisibility,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub visibility: Option<MaintenanceVisibility>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub scope: Option<String>,
@@ -252,9 +256,15 @@ pub struct PortableMemory {
 pub struct PortableEntity {
     pub id: String,
     pub name: String,
-    pub canonical_name: String,
-    pub entity_type: String,
-    pub agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub canonical_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub entity_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub description: Option<String>,
@@ -276,7 +286,9 @@ pub struct PortableRelation {
     pub id: String,
     pub source_entity_id: String,
     pub target_entity_id: String,
-    pub relation_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub relation_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub strength: Option<f64>,

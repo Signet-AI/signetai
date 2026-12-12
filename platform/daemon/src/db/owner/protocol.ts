@@ -374,11 +374,56 @@ export interface AuthObservation {
 }
 
 export type DbOwnerMaintenanceRequest =
-	| { readonly kind: "offline"; readonly command: Extract<import("@signet/core-binding").MaintenanceCommand, { readonly op: "offline.inspect" | "offline.vectorInspect" | "offline.importBundle" | "offline.importLogChunk" | "offline.exportPage" | "offline.exportOpen" | "offline.exportClose" | "index.admissionRepairStep" }> }
-	| { readonly kind: "integrity"; readonly command: Extract<import("@signet/core-binding").MaintenanceCommand, { readonly op: "integrity.check" | "integrity.step" | "integrity.checkpointGet" | "integrity.checkpointAttempt" | "integrity.checkpointTerminal" | "integrity.telemetryRepair" }> }
-	| { readonly kind: "startup_recovery"; readonly command: Extract<import("@signet/core-binding").MaintenanceCommand, { readonly op: "recovery.startupStep" }> }
-	| { readonly kind: "cli_telemetry"; readonly command: Extract<import("@signet/core-binding").MaintenanceCommand, { readonly op: "telemetry.cliEnqueue" | "telemetry.cliClaim" | "telemetry.cliFinish" }> }
-	| { readonly kind: "storage_snapshot"; readonly command: Extract<import("@signet/core-binding").MaintenanceCommand, { readonly op: "storage.snapshot" }> };
+	| {
+			readonly kind: "offline";
+			readonly command: Extract<
+				import("@signet/core-binding").MaintenanceCommand,
+				{
+					readonly op:
+						| "offline.inspect"
+						| "offline.vectorInspect"
+						| "offline.importBundle"
+						| "offline.importLogChunk"
+						| "offline.exportPage"
+						| "offline.exportOpen"
+						| "offline.exportClose"
+						| "index.admissionRepairStep";
+				}
+			>;
+	  }
+	| {
+			readonly kind: "integrity";
+			readonly command: Extract<
+				import("@signet/core-binding").MaintenanceCommand,
+				{
+					readonly op:
+						| "integrity.check"
+						| "integrity.step"
+						| "integrity.checkpointGet"
+						| "integrity.checkpointAttempt"
+						| "integrity.checkpointTerminal"
+						| "integrity.telemetryRepair";
+				}
+			>;
+	  }
+	| {
+			readonly kind: "startup_recovery";
+			readonly command: Extract<
+				import("@signet/core-binding").MaintenanceCommand,
+				{ readonly op: "recovery.startupStep" }
+			>;
+	  }
+	| {
+			readonly kind: "cli_telemetry";
+			readonly command: Extract<
+				import("@signet/core-binding").MaintenanceCommand,
+				{ readonly op: "telemetry.cliEnqueue" | "telemetry.cliClaim" | "telemetry.cliFinish" }
+			>;
+	  }
+	| {
+			readonly kind: "storage_snapshot";
+			readonly command: Extract<import("@signet/core-binding").MaintenanceCommand, { readonly op: "storage.snapshot" }>;
+	  };
 
 export type DbOwnerRequest =
 	| DbOwnerMaintenanceRequest

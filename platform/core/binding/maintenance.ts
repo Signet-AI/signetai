@@ -46,51 +46,59 @@ export interface MaintenanceResponses {
 }
 
 export type MaintenanceOperation = keyof MaintenanceRequests;
-export type MaintenanceCommand = { [K in MaintenanceOperation]: { readonly op: K; readonly payload: MaintenanceRequests[K] } }[MaintenanceOperation];
-export type MaintenanceMutation = { [K in MaintenanceOperation]: MaintenanceRequests[K] extends { readonly requestId: string } ? K : never }[MaintenanceOperation];
+export type MaintenanceCommand = {
+	[K in MaintenanceOperation]: { readonly op: K; readonly payload: MaintenanceRequests[K] };
+}[MaintenanceOperation];
+export type MaintenanceMutation = {
+	[K in MaintenanceOperation]: MaintenanceRequests[K] extends { readonly requestId: string } ? K : never;
+}[MaintenanceOperation];
 
-export function maintenanceCall<K extends MaintenanceOperation>(handle: CoreHandle, op: K, payload: MaintenanceRequests[K]): MaintenanceResponses[K] {
-    const requestId = "requestId" in payload ? payload.requestId : undefined;
-    return handle.call<MaintenanceResponses[K]>(op, payload, requestId);
+export function maintenanceCall<K extends MaintenanceOperation>(
+	handle: CoreHandle,
+	op: K,
+	payload: MaintenanceRequests[K],
+): MaintenanceResponses[K] {
+	const requestId = "requestId" in payload ? payload.requestId : undefined;
+	return handle.call<MaintenanceResponses[K]>(op, payload, requestId);
 }
 
 export interface MaintenanceClient {
-    call<K extends MaintenanceOperation>(op: K, payload: MaintenanceRequests[K]): Promise<MaintenanceResponses[K]>;
+	call<K extends MaintenanceOperation>(op: K, payload: MaintenanceRequests[K]): Promise<MaintenanceResponses[K]>;
 }
 
 export interface OfflineCoreHost extends MaintenanceClient {
-    readonly mode: "online" | "offline";
-    readonly epoch: number;
-    initialize(now: string): Promise<Wire.MigrateResult>;
-    close(): Promise<void>;
+	readonly mode: "online" | "offline";
+	readonly epoch: number;
+	initialize(now: string): Promise<Wire.MigrateResult>;
+	close(): Promise<void>;
 }
 
 export interface OfflineCoreHostOptions {
-    readonly workspace: string;
-    readonly principal: Wire.MaintenancePrincipal;
-    readonly access: "read" | "write" | "repairRead" | "repairWrite";
-    readonly online: "prefer" | "refuse";
-    readonly now: string;
-    readonly networkFilesystem: boolean;
+	readonly workspace: string;
+	readonly principal: Wire.MaintenancePrincipal;
+	readonly access: "read" | "write" | "repairRead" | "repairWrite";
+	readonly online: "prefer" | "refuse";
+	readonly now: string;
+	readonly networkFilesystem: boolean;
 }
 
 export type OpenOfflineCoreHost = (options: OfflineCoreHostOptions) => Promise<OfflineCoreHost>;
 
 export interface ImportLogRunInput {
-    readonly agentId: string;
-    readonly authorUserId: string;
-    readonly file: string;
-    readonly date: string;
-    readonly text: string;
-    readonly sourceHash: string;
-    readonly principal: Wire.MaintenancePrincipal;
+	readonly agentId: string;
+	readonly authorUserId: string;
+	readonly file: string;
+	readonly date: string;
+	readonly text: string;
+	readonly sourceHash: string;
+	readonly principal: Wire.MaintenancePrincipal;
 }
 
 export interface ImportLogRunResult {
-    readonly imported: number;
-    readonly skipped: number;
-    readonly failed: number;
-    readonly errors: readonly string[];
+	readonly imported: number;
+	readonly skipped: number;
+	readonly failed: number;
+	readonly errors: readonly string[];
 }
 
 export type ImportLogRunner = (host: OfflineCoreHost, input: ImportLogRunInput) => Promise<ImportLogRunResult>;
