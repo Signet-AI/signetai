@@ -1,6 +1,3 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import type { MemoryStore } from "./index";
 export interface ChunkResult {
 	text: string;
 	tokenCount: number;
@@ -20,7 +17,6 @@ export interface ImportResult {
 export interface ChunkOptions {
 	maxTokens: number;
 }
-const DATE_FILENAME_PATTERN = /^(\d{4}-\d{2}-\d{2})\.md$/;
 function estimateTokens(text: string): number {
 	return Math.ceil(text.length / 4);
 }
@@ -203,82 +199,4 @@ export function chunkMarkdownHierarchically(
 	}
 
 	return results;
-}
-function extractDateFromFilename(filename: string): string | null {
-	const match = filename.match(DATE_FILENAME_PATTERN);
-	return match ? match[1] : null;
-}
-export function importMemoryLogs(
-	basePath: string,
-	db: MemoryStore,
-	identity: { readonly agentId: string; readonly authorUserId: string | null },
-): ImportResult {
-	const result: ImportResult = {
-		imported: 0,
-		skipped: 0,
-		errors: [],
-	};
-
-	const memoryDir = join(basePath, "memory");
-	if (!existsSync(memoryDir)) {
-		result.errors.push(`Memory directory not found: ${memoryDir}`);
-		return result;
-	}
-	let files: string[];
-	try {
-		files = readdirSync(memoryDir).filter((f) => f.endsWith(".md") && !f.startsWith("TEMPLATE"));
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		result.errors.push(`Failed to read memory directory: ${message}`);
-		return result;
-	}
-	for (const file of files) {
-		const filePath = join(memoryDir, file);
-		const date = extractDateFromFilename(file);
-
-		if (!date) {
-			result.skipped++;
-			result.errors.push(`Invalid filename format (expected YYYY-MM-DD.md): ${file}`);
-			continue;
-		}
-		let content: string;
-		try {
-			content = readFileSync(filePath, "utf-8");
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			result.errors.push(`Failed to read file ${file}: ${message}`);
-			result.skipped++;
-			continue;
-		}
-		if (!content.trim()) {
-			result.skipped++;
-			continue;
-		}
-		const chunks = chunkContent(content, { maxTokens: 512 });
-		for (const chunk of chunks) {
-			try {
-				db.addMemory(
-					{
-						type: "daily-log",
-						category: date,
-						content: chunk.text,
-						confidence: 1.0,
-						sourceType: "import",
-						sourceId: file,
-						tags: ["imported", "daily-log"],
-						updatedBy: "signet-import",
-						vectorClock: {},
-						manualOverride: false,
-					},
-					identity,
-				);
-				result.imported++;
-			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
-				result.errors.push(`Failed to import chunk from ${file}: ${message}`);
-			}
-		}
-	}
-
-	return result;
 }

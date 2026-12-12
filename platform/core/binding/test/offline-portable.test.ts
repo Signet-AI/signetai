@@ -1,11 +1,16 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { OfflineCoreHost } from "../index.ts";
+import { importMemoryLogs } from "../../../../surfaces/cli/src/lib/import-log.ts";
 import { afterEach, describe, expect, test } from "bun:test";
 import { open, maintenanceCall, type CoreHandle, type MaintenancePrincipal } from "../index.ts";
 
 const now = "2026-12-12T00:00:00.000Z";
 const principal: MaintenancePrincipal = { kind: "workspaceMaintenance", operatorId: "portable-test", local: true };
 const handles: CoreHandle[] = [];
-function owner(): CoreHandle {
-	const handle = open(":memory:", { networkFilesystem: false, now });
+function owner(path = ":memory:"): CoreHandle {
+	const handle = open(path, { networkFilesystem: false, now });
 	handles.push(handle);
 	return handle;
 }
@@ -28,22 +33,101 @@ function chunk(requestId: string) {
 }
 describe("offline portable transactions", () => {
 	test("log imports commit memory and history once, including after receipt expiry", () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-durable-log-"));
+		const path = join(root, "memory.db");
+		let handle = owner(path);
+		try {
+			const request = chunk("first");
+			const result = maintenanceCall(handle, "offline.importLogChunk", request);
+			expect(result).toMatchObject({ imported: true, skipped: false });
+			expect(maintenanceCall(handle, "offline.importLogChunk", request)).toEqual(result);
+			expect(() => maintenanceCall(handle, "offline.importLogChunk", { ...request, text: "changed" })).toThrow();
+			const epoch = handle.epoch;
+			handles.splice(handles.indexOf(handle), 1);
+			handle.close();
+			handle = owner(path);
+			expect(handle.epoch).toBeGreaterThan(epoch);
+			expect(maintenanceCall(handle, "offline.importLogChunk", request)).toEqual(result);
+			const duplicate = maintenanceCall(handle, "offline.importLogChunk", {
+				...chunk("later"),
+				now: "2026-12-12T02:00:00.000Z",
+			});
+			expect(duplicate).toEqual({ imported: false, skipped: true, memoryId: result.memoryId });
+			expect(() =>
+				maintenanceCall(handle, "offline.importLogChunk", { ...chunk("conflicting-source"), text: "different chunk" }),
+			).toThrow("identity conflicts");
+			expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 1 });
+			expect(handle.connection().query("SELECT count(*) n FROM memory_history").get()).toEqual({ n: 1 });
+			expect(
+				handle.connection().query("SELECT agent_id,author_user_id,source_id,visibility FROM memories").get(),
+			).toEqual({ agent_id: "alice", author_user_id: "author", source_id: "2026-12-11.md", visibility: "private" });
+		} finally {
+			handles.splice(handles.indexOf(handle), 1);
+			handle.close();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+	test("native record and chunk caps admit the boundary and reject oversize atomically", () => {
 		const handle = owner();
-		const request = chunk("first");
-		const result = maintenanceCall(handle, "offline.importLogChunk", request);
-		expect(result).toMatchObject({ imported: true, skipped: false });
-		expect(maintenanceCall(handle, "offline.importLogChunk", request)).toEqual(result);
-		expect(() => maintenanceCall(handle, "offline.importLogChunk", { ...request, text: "changed" })).toThrow();
-		const duplicate = maintenanceCall(handle, "offline.importLogChunk", {
-			...chunk("later"),
-			now: "2026-12-12T02:00:00.000Z",
+		const memory = { id: "bounded", content: "bounded", agent_id: "alice", visibility: "private" as const, type: null };
+		const bundle = { memories: Array.from({ length: 10000 }, () => memory), entities: [], relations: [] };
+		expect(() =>
+			maintenanceCall(handle, "offline.importBundle", {
+				requestId: "oversize",
+				now,
+				principal,
+				bundle: { ...bundle, memories: [...bundle.memories, memory] },
+			}),
+		).toThrow("cap");
+		expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 0 });
+		expect(maintenanceCall(handle, "offline.importBundle", { requestId: "boundary", now, principal, bundle })).toEqual({
+			memoriesImported: 1,
+			memoriesSkipped: 9999,
+			entitiesImported: 0,
+			relationsImported: 0,
 		});
-		expect(duplicate).toEqual({ imported: false, skipped: true, memoryId: result.memoryId });
-		expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 1 });
-		expect(handle.connection().query("SELECT count(*) n FROM memory_history").get()).toEqual({ n: 1 });
 		expect(
-			handle.connection().query("SELECT agent_id,author_user_id,source_id,visibility FROM memories").get(),
-		).toEqual({ agent_id: "alice", author_user_id: "author", source_id: "2026-12-11.md", visibility: "private" });
+			maintenanceCall(handle, "offline.importLogChunk", { ...chunk("chunk-boundary"), text: "x".repeat(65536) })
+				.imported,
+		).toBe(true);
+	});
+	test("principal, agent and ordinal remain part of durable log identity", () => {
+		const handle = owner();
+		const request = chunk("identity");
+		maintenanceCall(handle, "offline.importLogChunk", request);
+		expect(() =>
+			maintenanceCall(handle, "offline.importLogChunk", {
+				...request,
+				principal: { ...principal, operatorId: "other" },
+			}),
+		).toThrow();
+		expect(maintenanceCall(handle, "offline.importLogChunk", { ...chunk("bob"), agentId: "bob" }).imported).toBe(true);
+		expect(maintenanceCall(handle, "offline.importLogChunk", { ...chunk("ordinal"), chunkOrdinal: 1 }).imported).toBe(
+			true,
+		);
+		expect(() =>
+			maintenanceCall(handle, "offline.importBundle", {
+				requestId: "unauthorized",
+				now,
+				principal: { kind: "agent", agentId: "alice", userId: "author" },
+				targetAgentId: "bob",
+				bundle: { memories: [], entities: [], relations: [] },
+			}),
+		).toThrow("principal");
+		expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 3 });
+	});
+	test("unadmitted export tokens never select from the live workspace", () => {
+		const handle = owner();
+		maintenanceCall(handle, "offline.importLogChunk", chunk("export-seed"));
+		expect(() =>
+			maintenanceCall(handle, "offline.exportPage", {
+				scope: { kind: "workspaceBackup", principal },
+				snapshotId: "invented",
+				maxRows: 10,
+				maxBytes: 4096,
+				includeEmbeddings: false,
+			}),
+		).toThrow("RESTART_REQUIRED");
 	});
 	test("a history failure rolls back memory, compartment writes and receipt", () => {
 		const handle = owner();
@@ -94,4 +178,42 @@ describe("offline portable transactions", () => {
 		}
 		expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 0 });
 	});
+});
+test("log migration preserves chunk error continuation and durable dedup", async () => {
+	const root = mkdtempSync(join(tmpdir(), "signet-log-runner-"));
+	const handle = open(":memory:", { networkFilesystem: false, now: "2026-12-12T00:00:00.000Z" });
+	const host: OfflineCoreHost = {
+		mode: "offline",
+		epoch: handle.epoch,
+		call: async (op, payload) => maintenanceCall(handle, op, payload),
+		initialize: async (now) => handle.connection().migrate({ now }),
+		close: async () => handle.close(),
+	};
+	try {
+		mkdirSync(join(root, "memory"));
+		writeFileSync(join(root, "memory", "2026-12-11.md"), `${"a".repeat(2048)}\n\nrejected chunk`);
+		writeFileSync(join(root, "memory", "2026-12-10.md"), " ");
+		writeFileSync(join(root, "memory", "invalid.md"), "invalid file");
+		handle
+			.connection()
+			.exec(
+				"CREATE TRIGGER reject_log BEFORE INSERT ON memories WHEN NEW.content='rejected chunk' BEGIN SELECT RAISE(ABORT,'chunk rejected'); END",
+			);
+		const identity = {
+			agentId: "alice",
+			authorUserId: "source-author",
+			principal: { kind: "workspaceMaintenance" as const, operatorId: "setup", local: true },
+		};
+		const first = await importMemoryLogs(root, host, identity);
+		expect(first).toMatchObject({ imported: 1, skipped: 2 });
+		expect(first.errors).toHaveLength(2);
+		expect(first.errors.some((error) => error.includes("chunk rejected"))).toBe(true);
+		const retry = await importMemoryLogs(root, host, identity);
+		expect(retry).toMatchObject({ imported: 0, skipped: 3 });
+		expect(retry.errors).toHaveLength(2);
+		expect(handle.connection().query("SELECT count(*) n FROM memory_history").get()).toEqual({ n: 1 });
+	} finally {
+		await host.close();
+		rmSync(root, { recursive: true, force: true });
+	}
 });

@@ -172,15 +172,18 @@ pub fn import_bundle(
             entity.updated_at.as_deref().unwrap_or(&request.now).into(),
             compartment.into(),
         ];
-        tx.execute("INSERT OR IGNORE INTO entities(id,name,canonical_name,entity_type,description,mentions,agent_id,created_at,updated_at,compartment_id) VALUES(?,?,?,?,?,?,?,?,?,?)", Params::Positional(&values))?;
-        result.entities_imported += 1;
+        let inserted = tx.execute("INSERT OR IGNORE INTO entities(id,name,canonical_name,entity_type,description,mentions,agent_id,created_at,updated_at,compartment_id) VALUES(?,?,?,?,?,?,?,?,?,?)", Params::Positional(&values))?;
+        result.entities_imported += inserted.changes;
     }
     for relation in &request.bundle.relations {
         required(&relation.id, "relation id")?;
         required(&relation.source_entity_id, "relation source_entity_id")?;
         required(&relation.target_entity_id, "relation target_entity_id")?;
         let endpoints = tx.query("SELECT s.agent_id source_agent,t.agent_id target_agent,s.compartment_id source_compartment,t.compartment_id target_compartment FROM entities s JOIN entities t ON t.id=? WHERE s.id=?", Params::Positional(&[relation.target_entity_id.as_str().into(), relation.source_entity_id.as_str().into()]))?;
-        if endpoints.is_empty()
+        if endpoints
+            .first("source_agent")
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.trim().is_empty())
             || endpoints.first("source_agent") != endpoints.first("target_agent")
             || endpoints.first("source_compartment") != endpoints.first("target_compartment")
         {
@@ -207,8 +210,8 @@ pub fn import_bundle(
                 .unwrap_or(&request.now)
                 .into(),
         ];
-        tx.execute("INSERT OR IGNORE INTO relations(id,source_entity_id,target_entity_id,relation_type,strength,mentions,confidence,metadata,created_at) VALUES(?,?,?,?,?,?,?,?,?)", Params::Positional(&values))?;
-        result.relations_imported += 1;
+        let inserted = tx.execute("INSERT OR IGNORE INTO relations(id,source_entity_id,target_entity_id,relation_type,strength,mentions,confidence,metadata,created_at) VALUES(?,?,?,?,?,?,?,?,?)", Params::Positional(&values))?;
+        result.relations_imported += inserted.changes;
     }
     tx.repair_fts_writer("memories_fts")?;
     Ok(result)
@@ -252,8 +255,13 @@ pub fn import_log_chunk(
     ))
     .map_err(|error| Error::Invalid(error.to_string()))?;
     let key = format!("log:{:x}", Sha256::digest(identity));
-    let existing = tx.query("SELECT id FROM memories WHERE agent_id=? AND idempotency_key=? AND is_deleted=0 AND visibility='private' AND project IS NULL AND scope IS NULL AND author_user_id=? AND source_id=? LIMIT 1", Params::Positional(&[request.agent_id.as_str().into(), key.as_str().into(), request.author_user_id.as_str().into(), request.file.as_str().into()]))?;
+    let existing = tx.query("SELECT id,content FROM memories WHERE agent_id=? AND idempotency_key=? AND is_deleted=0 AND visibility='private' AND project IS NULL AND scope IS NULL AND author_user_id=? AND source_id=? LIMIT 1", Params::Positional(&[request.agent_id.as_str().into(), key.as_str().into(), request.author_user_id.as_str().into(), request.file.as_str().into()]))?;
     if let Some(id) = existing.first("id").and_then(Value::as_str) {
+        if existing.first("content").and_then(Value::as_str) != Some(request.text.as_str()) {
+            return Err(Error::Invalid(
+                "Log chunk identity conflicts with committed content".into(),
+            ));
+        }
         return Ok(OfflineImportLogChunkResponse {
             imported: false,
             skipped: true,
@@ -319,6 +327,27 @@ fn record<T: DeserializeOwned>(rows: &Rows, index: usize) -> Result<T> {
         .map_err(|error| Error::Invalid(error.to_string()))
 }
 
+fn export_access(alias: &str, entity: bool) -> Result<String> {
+    let columns = if entity {
+        crate::read_scope::ClassificationColumns {
+            memory: Some(None),
+            session: Some(None),
+            source: Some(None),
+            ..Default::default()
+        }
+    } else {
+        crate::read_scope::ClassificationColumns::default()
+    };
+    let pending = crate::read_scope::in_flight_classification_labels_sql(alias, &columns, None)?;
+    let denied = crate::read_scope::missing_classification_audience_sql("label.classification_id")
+        .replace('?', "?6");
+    let denied_pending =
+        crate::read_scope::missing_classification_audience_sql("label.value").replace('?', "?6");
+    Ok(format!(
+        "(?6 IS NULL OR (NOT EXISTS(SELECT 1 FROM compartment_members label WHERE label.compartment_id={alias}.compartment_id AND {denied}) AND NOT EXISTS(SELECT 1 FROM json_each({pending}) label WHERE {denied_pending})))"
+    ))
+}
+
 pub fn export_page(
     _tx: &mut Tx<'_>,
     _request: &OfflineExportPageRequest,
@@ -334,6 +363,9 @@ pub fn export_snapshot_page(
 ) -> Result<OfflineExportPageResponse> {
     request.scope.validate()?;
     required(&request.snapshot_id, "snapshotId")?;
+    if request.snapshot_id.len() > 256 {
+        return Err(Error::Invalid("Invalid snapshot token".into()));
+    }
     if request.max_rows == 0
         || request.max_rows > MAX_PAGE_ROWS
         || request.max_bytes == 0
@@ -376,8 +408,14 @@ pub fn export_snapshot_page(
                     _ => None,
                 };
                 args.push(author.into());
-                let memory = " AND m.agent_id=? AND m.project IS ? AND (? IS NULL OR m.source_id=?4) AND m.visibility=? AND (? IS NULL OR m.author_user_id=?6) AND m.compartment_id IS NULL".to_owned();
-                let entity = " AND e.agent_id=?2 AND e.compartment_id IS NULL AND ?3 IS NULL AND ?4 IS NULL AND ?5 IS NOT NULL AND ?6 IS NULL".to_owned();
+                let memory_access = export_access("m", false)?;
+                let entity_access = export_access("e", true)?;
+                let memory = format!(
+                    " AND m.agent_id=?2 AND m.project IS ?3 AND (?4 IS NULL OR m.source_id=?4) AND m.visibility=?5 AND (?6 IS NULL OR m.visibility='global' OR m.author_user_id=?6) AND {memory_access}"
+                );
+                let entity = format!(
+                    " AND e.agent_id=?2 AND ?3 IS NULL AND ?4 IS NULL AND ?5 IS NOT NULL AND {entity_access}"
+                );
                 (memory, entity)
             }
         };
@@ -385,7 +423,7 @@ pub fn export_snapshot_page(
             0 => format!(
                 "SELECT m.id,m.content,m.type,m.category,m.confidence,m.source_type,m.source_id,m.tags,m.importance,m.pinned,m.who,m.project,m.agent_id,m.scope,m.author_user_id,m.visibility,m.compartment_id,m.created_at,m.updated_at{} FROM memories m WHERE m.is_deleted=0 AND m.id>?1{memory_filter} ORDER BY m.id LIMIT 1",
                 if request.include_embeddings {
-                    ", (SELECT e.embedding FROM embeddings e WHERE e.content_hash=m.content_hash AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id LIMIT 1) embedding"
+                    ", (SELECT e.vector FROM embeddings e WHERE e.source_type='memory' AND e.source_id=m.id AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id LIMIT 1) embedding"
                 } else {
                     ""
                 }
@@ -395,16 +433,66 @@ pub fn export_snapshot_page(
             ),
             _ => {
                 let scoped = match &request.scope {
-                    MaintenanceScope::WorkspaceBackup { .. } => "",
-                    MaintenanceScope::Agent { .. } => {
-                        " AND e.agent_id=?2 AND t.agent_id=?2 AND e.compartment_id IS NULL AND t.compartment_id IS NULL AND ?3 IS NULL AND ?4 IS NULL AND ?5 IS NOT NULL AND ?6 IS NULL"
-                    }
+                    MaintenanceScope::WorkspaceBackup { .. } => String::new(),
+                    MaintenanceScope::Agent { .. } => format!(
+                        " AND e.agent_id=?2 AND t.agent_id=?2 AND ?3 IS NULL AND ?4 IS NULL AND ?5 IS NOT NULL AND {} AND {}",
+                        export_access("e", true)?,
+                        export_access("t", true)?
+                    ),
                 };
                 format!(
                     "SELECT r.id,r.source_entity_id,r.target_entity_id,r.relation_type,r.strength,r.mentions,r.confidence,r.metadata,r.created_at FROM relations r JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id WHERE r.id>?1{scoped} ORDER BY r.id LIMIT 1"
                 )
             }
         };
+        let fields = match phase {
+            0 => {
+                "id,content,type,category,confidence,source_type,source_id,tags,importance,pinned,who,project,agent_id,scope,author_user_id,visibility,compartment_id,created_at,updated_at"
+            }
+            1 => {
+                "id,name,canonical_name,entity_type,description,mentions,agent_id,created_at,updated_at"
+            }
+            _ => {
+                "id,source_entity_id,target_entity_id,relation_type,strength,mentions,confidence,metadata,created_at"
+            }
+        };
+        let mut lengths: Vec<String> = fields
+            .split(',')
+            .map(|field| format!("COALESCE(length(CAST({field} AS BLOB)),0)"))
+            .collect();
+        if phase == 0 && request.include_embeddings {
+            lengths.push("COALESCE(length(embedding),0)".into());
+        }
+        let compartment = if phase == 1 {
+            ", (SELECT compartment_id FROM entities WHERE id=portable_row.id) AS entity_compartment"
+        } else {
+            ""
+        };
+        let metadata = tx.query(
+            &format!(
+                "SELECT {} AS row_bytes{compartment} FROM ({sql}) portable_row",
+                lengths.join("+")
+            ),
+            Params::Positional(&args),
+        )?;
+        if metadata
+            .first("entity_compartment")
+            .and_then(Value::as_i64)
+            .is_some()
+        {
+            return Err(Error::Invalid(
+                "Classified entity export requires portable compartment provenance".into(),
+            ));
+        }
+        if metadata
+            .first("row_bytes")
+            .and_then(Value::as_i64)
+            .is_some_and(|size| size > request.max_bytes as i64)
+        {
+            return Err(Error::LimitExceeded(
+                "Export row exceeds page byte limit".into(),
+            ));
+        }
         let selected = tx.query(&sql, Params::Positional(&args))?;
         if selected.is_empty() {
             phase += 1;
@@ -419,20 +507,41 @@ pub fn export_snapshot_page(
         let size = serde_json::to_vec(&row)
             .map_err(|error| Error::Invalid(error.to_string()))?
             .len() as u64;
-        if size > request.max_bytes {
-            return Err(Error::LimitExceeded(
-                "Export row exceeds page byte limit".into(),
-            ));
-        }
-        if rows.len() >= request.max_rows as usize || bytes.saturating_add(size) > request.max_bytes
-        {
-            break;
-        }
-        last = selected
+        let next_id = selected
             .first("id")
             .and_then(Value::as_str)
             .ok_or_else(|| Error::Invalid("Missing export id".into()))?
             .to_owned();
+        let next_cursor = serde_json::to_string(&(phase, &next_id))
+            .map_err(|error| Error::Invalid(error.to_string()))?;
+        if next_cursor.len() > 4096 {
+            return Err(Error::LimitExceeded(
+                "Export key exceeds cursor limit".into(),
+            ));
+        }
+        let overhead = serde_json::to_vec(&OfflineExportPageResponse {
+            snapshot_id: request.snapshot_id.clone(),
+            rows: Vec::new(),
+            next_cursor: Some(next_cursor),
+            complete: false,
+        })
+        .map_err(|error| Error::Invalid(error.to_string()))?
+        .len() as u64;
+        if overhead.saturating_add(size) > request.max_bytes {
+            return Err(Error::LimitExceeded(
+                "Export row exceeds page byte limit".into(),
+            ));
+        }
+        if rows.len() >= request.max_rows as usize
+            || overhead
+                .saturating_add(bytes)
+                .saturating_add(size)
+                .saturating_add(rows.len() as u64)
+                > request.max_bytes
+        {
+            break;
+        }
+        last = next_id;
         bytes += size;
         rows.push(row);
     }
