@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,87 +15,97 @@ afterEach(async () => {
 	await rm(home, { recursive: true, force: true });
 });
 
-for (const hook of ["user-prompt-submit", "pre-compaction", "session-checkpoint-extract"]) {
-	test(`remote ${hook} captures caller transcript bytes and strips both path spellings`, async () => {
-		const transcript = "User: cerulean otters retain café evidence.\nAssistant: preserved.\n";
-		const path = join(home, "transcript.txt");
-		await writeFile(path, transcript);
-		const server = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			async fetch(req) {
-				return Response.json(await req.json());
-			},
-		});
-		try {
-			const target = await resolveTarget({ flagUrl: server.url.origin, flagKey: "fixture-key", env: { HOME: home } });
-			const transport = new NodeTransport(target, { env: { HOME: home }, retries: 0 });
-			for (const spelling of ["transcriptPath", "transcript_path"]) {
-				const result = await transport.request<Record<string, unknown>>("POST", `/api/hooks/${hook}`, {
-					body: { harness: "codex", agentId: "agent-a", sessionKey: "session-a", [spelling]: path },
-				});
-				expect(result.transcriptPath).toBeUndefined();
-				expect(result.transcript_path).toBeUndefined();
-				expect(result.transcript).toBe(transcript);
-				if (hook === "pre-compaction") expect(result.sessionContext).toContain(transcript);
-			}
-		} finally {
-			server.stop(true);
-		}
-	});
-}
-
 const limit = 4 * 1024 * 1024;
 
-for (const hook of ["user-prompt-submit", "pre-compaction", "session-checkpoint-extract"]) {
-	test(`remote ${hook} over the inline limit sends the hook without transcript bytes`, async () => {
-		const path = join(home, "transcript.txt");
-		const server = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			async fetch(req) {
-				return Response.json(await req.json());
-			},
-		});
-		try {
-			const target = await resolveTarget({ flagUrl: server.url.origin, flagKey: "fixture-key", env: { HOME: home } });
-			const transport = new NodeTransport(target, { env: { HOME: home }, retries: 0 });
-			const send = (spelling: string) =>
-				transport.request<Record<string, unknown>>("POST", `/api/hooks/${hook}`, {
-					body: { harness: "codex", agentId: "agent-a", sessionKey: "session-a", [spelling]: path },
+for (const hook of ["pre-compaction", "session-checkpoint-extract"]) {
+	for (const mode of ["file", "inline", "local-inline"]) {
+		const inline = mode !== "file";
+		test(`remote ${hook} preserves UTF-8 bytes at and over the cap (${mode})`, async () => {
+			const path = join(home, "transcript.txt");
+			const uploadId = "11111111-1111-4111-8111-111111111111";
+			let chunks: Buffer[] = [];
+			let received = 0;
+			const server = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				async fetch(req) {
+					if (req.method === "HEAD") return new Response(null);
+					const route = new URL(req.url).pathname;
+					if (route === "/api/hooks/session-end/uploads") {
+						const body = await req.json();
+						expect(body.boundary).toBe("turn");
+						expect(body.totalBytes).toBe(limit + 1);
+						chunks = [];
+						received = 0;
+						return Response.json({ uploadId, receivedBytes: 0, chunkBytes: 1024 * 1024 });
+					}
+					if (req.method === "PATCH") {
+						const bytes = Buffer.from(await req.arrayBuffer());
+						chunks.push(bytes);
+						received += bytes.length;
+						return Response.json({ receivedBytes: received });
+					}
+					return Response.json(await req.json());
+				},
+			});
+			try {
+				await fetch(server.url, { method: "HEAD" });
+				const target = await resolveTarget({
+					flagUrl: server.url.origin,
+					...(mode === "local-inline" ? {} : { flagKey: "fixture-key" }),
+					env: { HOME: home },
+					keyring: { get: async () => ({ state: "unavailable" }), set: async () => ({ state: "unavailable" }) },
 				});
-			await writeFile(path, "x".repeat(limit));
-			expect((await send("transcriptPath")).transcript).toHaveLength(limit);
-			await writeFile(path, "x".repeat(limit + 1));
-			for (const spelling of ["transcriptPath", "transcript_path"])
-				expect(await send(spelling)).toEqual({
-					harness: "codex",
-					agentId: "agent-a",
-					sessionKey: "session-a",
-					transcriptOmitted: "inline_limit",
-				});
-		} finally {
-			server.stop(true);
-		}
-	});
+				const transport = new NodeTransport(target, { env: { HOME: home }, retries: 0 });
+				for (const extra of ["", "x"]) {
+					const transcript = "é".repeat(limit / 2) + extra;
+					await writeFile(path, transcript);
+					for (const spelling of inline ? ["transcript"] : ["transcriptPath", "transcript_path"]) {
+						const result = await transport.request<Record<string, unknown>>("POST", `/api/hooks/${hook}`, {
+							body: {
+								harness: "test",
+								agentId: "agent-a",
+								sessionKey: "session-a",
+								sessionContext: "keep",
+								[spelling]: inline ? transcript : path,
+							},
+						});
+						expect(result.transcriptPath).toBeUndefined();
+						expect(result.transcript_path).toBeUndefined();
+						expect(result.transcriptOmitted).toBeUndefined();
+						if (extra) {
+							expect(result.transcriptUpload).toEqual({ uploadId });
+							expect(result.transcript).toBeUndefined();
+							expect(Buffer.concat(chunks).toString("utf8")).toBe(transcript);
+							expect(result.sessionContext).toBe("keep");
+						}
+						if (!extra) {
+							expect(result.transcript).toBe(transcript);
+							if (hook === "pre-compaction" && mode !== "local-inline")
+								expect(result.sessionContext).toBe(`keep\n\n${transcript}`);
+						}
+					}
+				}
+			} finally {
+				await server.stop();
+			}
+		}, 30_000);
+	}
 }
 
-test("pre-compaction over the inline limit keeps its session context", async () => {
-	const path = join(home, "transcript.txt");
-	await writeFile(path, "x".repeat(limit + 1));
-	expect(
-		await captureHookTranscript("/api/hooks/pre-compaction", {
-			harness: "codex",
-			sessionKey: "session-a",
-			sessionContext: "existing context",
-			transcriptPath: path,
-		}),
-	).toEqual({
-		harness: "codex",
-		sessionKey: "session-a",
-		sessionContext: "existing context",
-		transcriptOmitted: "inline_limit",
-	});
+test("prompt-submit never reads or sends a transcript", async () => {
+	for (const body of [
+		{ transcriptPath: "/does/not/exist", transcript_path: "/also/missing" },
+		{ transcript: "é".repeat(limit) },
+	]) {
+		expect(
+			await captureHookTranscript("/api/hooks/user-prompt-submit", {
+				harness: "codex",
+				sessionKey: "prompt",
+				...body,
+			}),
+		).toEqual({ harness: "codex", sessionKey: "prompt" });
+	}
 });
 
 for (const hook of ["session-end", "stop", "session-start"]) {
@@ -117,6 +127,7 @@ test.each(["local", "team", "hybrid", "404", "500"])(
 			hostname: "127.0.0.1",
 			port: 0,
 			async fetch(req) {
+				if (req.method === "HEAD") return new Response(null);
 				const path = new URL(req.url).pathname;
 				if (path === "/api/auth/methods") {
 					preflights++;
@@ -147,10 +158,15 @@ test.each(["local", "team", "hybrid", "404", "500"])(
 						sessionContext: "existing context",
 					},
 				});
-			expect(seen).toEqual(golden.requests);
+			const expected = { ...golden.requests };
+			const prompt = "/api/hooks/user-prompt-submit";
+			const body = JSON.parse(expected[prompt]);
+			delete body.transcriptPath;
+			expected[prompt] = JSON.stringify(body);
+			expect(seen).toEqual(expected);
 			expect(preflights).toBe(0);
 		} finally {
-			server.stop(true);
+			await server.stop();
 		}
 	},
 );
@@ -159,7 +175,7 @@ for (const [status, denial] of [
 	[403, { error: "host operation is local only", reason: "host_operation_local_only" }],
 	[400, { error: "Provide transcriptUpload instead of transcript or transcriptPath" }],
 ] as const) {
-	for (const hook of ["session-end", "user-prompt-submit"]) {
+	for (const hook of ["session-end", "session-checkpoint-extract"]) {
 		test(`same-host ${hook} retries a ${status} path denial once with caller bytes`, async () => {
 			const transcript = "User: local fallback preserves evidence\nAssistant: kept\n";
 			const path = join(home, "transcript.txt");
@@ -171,6 +187,7 @@ for (const [status, denial] of [
 				hostname: "127.0.0.1",
 				port: 0,
 				async fetch(req) {
+					if (req.method === "HEAD") return new Response(null);
 					const route = new URL(req.url).pathname;
 					calls.push(`${req.method} ${route}`);
 					if (route === "/api/auth/methods") return Response.json({ mode: "local" });
@@ -224,13 +241,14 @@ for (const [status, denial] of [
 					});
 				else expect(bodies[1]).toEqual({ agentId: "agent-a", sessionKey: "fallback", harness: "codex", transcript });
 			} finally {
-				server.stop(true);
+				await server.stop();
 			}
 		});
 	}
 }
 
-test("same-host path denial falls back to bytes at most once", async () => {
+test("same-host path denial retries once and reports undelivered bytes", async () => {
+	const warn = spyOn(console, "warn").mockImplementation(() => {});
 	const path = join(home, "transcript.txt");
 	await writeFile(path, "User: denied twice\n");
 	let posts = 0;
@@ -238,6 +256,7 @@ test("same-host path denial falls back to bytes at most once", async () => {
 		hostname: "127.0.0.1",
 		port: 0,
 		async fetch(req) {
+			if (req.method === "HEAD") return new Response(null);
 			if (new URL(req.url).pathname === "/api/auth/methods") return Response.json({ mode: "local" });
 			posts++;
 			await req.text();
@@ -258,12 +277,38 @@ test("same-host path denial falls back to bytes at most once", async () => {
 		});
 		const transport = new NodeTransport(target, { env: { HOME: home }, retries: 0 });
 		await expect(
-			transport.request("POST", "/api/hooks/user-prompt-submit", {
+			transport.request("POST", "/api/hooks/session-checkpoint-extract", {
 				body: { agentId: "agent-a", sessionKey: "twice", harness: "codex", transcriptPath: path },
 			}),
 		).rejects.toMatchObject({ status: 403 });
 		expect(posts).toBe(2);
+		expect(warn).toHaveBeenCalledWith(
+			"Signet hook transcript delivery failed",
+			expect.objectContaining({
+				route: "/api/hooks/session-checkpoint-extract",
+				agentId: "agent-a",
+				sessionKey: "twice",
+				byteSize: Buffer.byteLength("User: denied twice\n"),
+			}),
+		);
+		warn.mockClear();
+		await transport.outbox.enqueue({
+			method: "POST",
+			path: "/api/hooks/session-checkpoint-extract",
+			body: { agentId: "agent-a", sessionKey: "twice", harness: "codex", transcriptPath: path },
+		});
+		await transport.flush();
+		expect(warn).toHaveBeenCalledWith(
+			"Signet hook transcript delivery failed",
+			expect.objectContaining({
+				route: "/api/hooks/session-checkpoint-extract",
+				agentId: "agent-a",
+				sessionKey: "twice",
+				byteSize: Buffer.byteLength("User: denied twice\n"),
+			}),
+		);
 	} finally {
-		server.stop(true);
+		await server.stop();
+		warn.mockRestore();
 	}
 });

@@ -87,6 +87,7 @@ export interface HookRecallResponse {
 }
 
 export interface PreCompactionResponse {
+	readonly transcriptCaptureJobId?: string;
 	readonly instructions: string;
 }
 

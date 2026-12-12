@@ -116,6 +116,7 @@ export function parseUploadState(value: unknown): UploadState {
 }
 interface RemoteCapture {
 	readonly state?: UploadState;
+	readonly boundary?: "turn" | "final";
 	readonly origin?: string;
 	readonly snapshotDirectory?: string;
 	readonly onPrepared?: (accept: (value: unknown) => Promise<void>) => void;
@@ -151,7 +152,7 @@ export async function captureRemoteSessionEnd(
 	body: unknown,
 	signal?: AbortSignal,
 	remote?: RemoteCapture,
-	omitOversize = false,
+	oversizeOnly = false,
 ): Promise<unknown> {
 	if (typeof body !== "object" || body === null || Array.isArray(body)) return body;
 	const session = "sessionKey" in body ? body.sessionKey : "sessionId" in body ? body.sessionId : undefined;
@@ -164,35 +165,36 @@ export async function captureRemoteSessionEnd(
 			? body.transcriptPath
 			: undefined;
 	const inline = "transcript" in body && typeof body.transcript === "string" ? body.transcript : "";
-	if (!path && (!remote || inline.length === 0)) return body;
+	if (!path && inline.length === 0) return body;
 	signal?.throwIfAborted();
 	const source = await captureSource(path, inline);
 	try {
+		const uploader = oversizeOnly && source.size <= 4 * 1024 * 1024 ? undefined : remote;
 		const beforeFingerprint = await source.fingerprint();
 		if (
-			remote?.state &&
-			(remote.state.totalBytes + (remote.state.baseOffset ?? 0) !== source.size ||
-				remote.state.fingerprint !== (await source.fingerprint()))
+			uploader?.state &&
+			(uploader.state.totalBytes + (uploader.state.baseOffset ?? 0) !== source.size ||
+				uploader.state.fingerprint !== (await source.fingerprint()))
 		)
 			throw new SignetError("Transcript changed since upload admission", "transcript_source_changed");
-		if (source.size > 4 * 1024 * 1024 && !remote) {
-			if (omitOversize) return { ...withoutTranscript(body), transcriptOmitted: "inline_limit" };
+		if (source.size > 4 * 1024 * 1024 && !uploader) {
 			throw new SignetError(
 				"Transcript exceeds 4 MiB inline capture limit and this request has no chunked upload",
 				"transcript_capture_deferred",
 			);
 		}
-		if (remote) {
+		if (uploader) {
 			if (source.size > 256 * 1024 ** 2) throw new RangeError("Transcript exceeds upload byte limit");
 			const fingerprint = await source.fingerprint();
 			if (fingerprint !== beforeFingerprint)
 				throw new SignetError("Transcript changed before hashing", "transcript_source_changed");
-			let state = remote.state;
+			let state = uploader.state;
 			if (state && (state.fingerprint !== fingerprint || state.totalBytes + (state.baseOffset ?? 0) !== source.size))
 				throw new SignetError("Transcript changed since upload admission", "transcript_source_changed");
-			const snapshot = await snapshotState(remote.snapshotDirectory, remote.origin, body);
+			const snapshot = await snapshotState(uploader.snapshotDirectory, uploader.origin, body);
 			const boundary =
-				"boundary" in body ? body.boundary : "reason" in body && body.reason === "turn_snapshot" ? "turn" : "final";
+				uploader.boundary ??
+				("boundary" in body ? body.boundary : "reason" in body && body.reason === "turn_snapshot" ? "turn" : "final");
 			if (boundary !== "turn" && boundary !== "final") throw new TypeError("Invalid transcript boundary");
 			const rehash = async (previous?: UploadState): Promise<UploadState> => {
 				const baseOffset = previous
@@ -234,7 +236,7 @@ export async function captureRemoteSessionEnd(
 					sourceSha256,
 					boundary,
 				};
-				await remote.checkpoint(next);
+				await uploader.checkpoint(next);
 				return next;
 			};
 			if (!state || state.uploadId === null) state = await rehash(state);
@@ -243,7 +245,7 @@ export async function captureRemoteSessionEnd(
 				throw new TypeError("Staged session-end requires harness and session identity");
 			const base = "/api/hooks/session-end/uploads";
 			const declare = (saved: UploadState) =>
-				remote.request("POST", base, {
+				uploader.request("POST", base, {
 					body: {
 						sessionKey,
 						...("agentId" in body ? { agentId: body.agentId } : {}),
@@ -261,7 +263,7 @@ export async function captureRemoteSessionEnd(
 				declaration =
 					state.uploadId === null
 						? await declare(state)
-						: await remote.request("GET", `${base}/${state.uploadId}`, { signal });
+						: await uploader.request("GET", `${base}/${state.uploadId}`, { signal });
 			} catch (error) {
 				if (
 					state.uploadId !== null &&
@@ -270,7 +272,7 @@ export async function captureRemoteSessionEnd(
 					"status" in error &&
 					(error.status === 404 || error.status === 410)
 				) {
-					await remote.checkpoint({ ...state, uploadId: null, receivedBytes: 0 });
+					await uploader.checkpoint({ ...state, uploadId: null, receivedBytes: 0 });
 					state = await rehash(state);
 					declaration = await declare(state);
 				} else throw error;
@@ -278,7 +280,7 @@ export async function captureRemoteSessionEnd(
 			const current = progress(declaration, state.totalBytes);
 			if (state.uploadId !== null && current.uploadId !== state.uploadId) throw new Error("Upload identity changed");
 			state = { ...state, uploadId: current.uploadId, receivedBytes: current.receivedBytes };
-			await remote.checkpoint(state);
+			await uploader.checkpoint(state);
 			while (state.receivedBytes < state.totalBytes) {
 				signal?.throwIfAborted();
 				const block = Buffer.alloc(Math.min(current.chunkBytes, state.totalBytes - state.receivedBytes));
@@ -295,7 +297,7 @@ export async function captureRemoteSessionEnd(
 				}
 				if ((await source.fingerprint()) !== fingerprint)
 					throw new SignetError("Transcript changed during upload", "transcript_source_changed");
-				const reply = await remote.request("PATCH", `${base}/${state.uploadId}`, {
+				const reply = await uploader.request("PATCH", `${base}/${state.uploadId}`, {
 					rawBody: block,
 					headers: {
 						"upload-offset": String(state.receivedBytes),
@@ -314,11 +316,11 @@ export async function captureRemoteSessionEnd(
 				)
 					throw new Error("Invalid upload acknowledgement");
 				state = { ...state, receivedBytes: reply.receivedBytes };
-				await remote.checkpoint(state);
+				await uploader.checkpoint(state);
 			}
 			if (snapshot) {
 				const expected = { offset: source.size, sha256: state.sourceSha256 ?? state.sha256 };
-				remote.onPrepared?.((value) => snapshot.accept(value, expected));
+				uploader.onPrepared?.((value) => snapshot.accept(value, expected));
 			}
 			return { ...withoutTranscript(body), transcriptUpload: { uploadId: state.uploadId } };
 		}

@@ -1,5 +1,6 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1524,58 +1525,115 @@ describe("session control permissions in team mode", () => {
 		}
 	});
 
-	it("logs a transcript the client omitted over its inline limit", async () => {
-		writeAuthConfig("local");
-		state.reloadAuthState(agentsDir);
-		const { logger } = await import("../../runtime/logging/logger");
-		const info = spyOn(logger, "info");
-		try {
-			const app = new appFactory();
-			app.use("*", createAuthMiddleware(state.authConfig, state.authSecret));
-			app.use("*", async (c, next) => {
-				c.set("author", { userId: null, credential: "local" });
-				await next();
-			});
-			registerHooksRoutes(app);
-			for (const [name, omitted] of [
-				["pre-compaction", "inline_limit"],
-				["session-checkpoint-extract", "inline_limit"],
-				["pre-compaction", undefined],
-				["session-checkpoint-extract", "other"],
-			] as const) {
-				const sessionKey = `omitted-${name}-${omitted}`;
-				const res = await app.request(
-					`http://localhost/api/hooks/${name}`,
-					{
-						method: "POST",
-						headers: { "content-type": "application/json" },
-						body: JSON.stringify({
-							harness: "codex",
-							sessionKey,
+	for (const hook of ["session-checkpoint-extract", "pre-compaction"]) {
+		for (const inline of [false, true]) {
+			it(`${hook} captures every uploaded UTF-8 byte (${inline ? "inline" : "file"}) without ending the session`, async () => {
+				const { NodeTransport, resolveTarget } = await import("../../../../../libs/sdk/src/node");
+				const { runTranscriptCaptureOnce } = await import("../../transcripts/capture/worker");
+				const sessionKey = `upload-${hook}-${inline}`;
+				const transcript = `User: ${"é".repeat(2 * 1024 * 1024)}\nAssistant: complete\n`;
+				const file = join(agentsDir, `${sessionKey}.txt`);
+				writeFileSync(file, transcript);
+				const app = teamApp();
+				const server = Bun.serve({
+					hostname: "127.0.0.1",
+					port: 0,
+					fetch: (req) => (req.method === "HEAD" ? new Response(null) : app.fetch(req)),
+				});
+				try {
+					await fetch(server.url, { method: "HEAD" });
+					const target = await resolveTarget({
+						flagUrl: server.url.origin,
+						flagKey: bearer("agent").authorization.slice(7),
+						env: { HOME: agentsDir },
+					});
+					const transport = new NodeTransport(target, { env: { HOME: agentsDir }, retries: 0, timeoutMs: 60_000 });
+					const result = await transport.request<Record<string, unknown>>("POST", `/api/hooks/${hook}`, {
+						body: {
+							harness: "openclaw",
 							agentId: "agent-a",
+							sessionKey,
+							project: "proj-a",
 							runtimePath: "plugin",
-							transcriptOmitted: omitted,
+							...(inline ? { transcript } : { transcriptPath: file }),
+						},
+					});
+					expect(result.transcriptCaptureJobId).toBeString();
+					const { readHookUploadTranscript } = await import("../../transcripts/capture/hook-uploads");
+					const admitted = await readOne(
+						"SELECT id FROM hook_transcript_uploads WHERE agent_id = 'agent-a' AND session_key = ?",
+						[sessionKey],
+					);
+					if (typeof admitted?.id !== "string" || typeof result.transcriptCaptureJobId !== "string")
+						throw new Error("Missing upload capture identity");
+					const uploaded = await readHookUploadTranscript("agent-a", result.transcriptCaptureJobId, admitted.id);
+					expect(uploaded.sizeBytes).toBe(Buffer.byteLength(transcript, "utf8"));
+					expect(createHash("sha256").update(uploaded.raw).digest("hex")).toBe(
+						createHash("sha256").update(transcript).digest("hex"),
+					);
+					for (let i = 0; i < 10; i++) {
+						if (!(await runTranscriptCaptureOnce(getDbAccessor(), agentsDir))) break;
+					}
+					const stored = await transcripts.getStoredSessionTranscriptInfoAsync(sessionKey, "agent-a");
+					expect(stored).toBeDefined();
+					expect(
+						createHash("sha256")
+							.update(stored?.content ?? "")
+							.digest("hex"),
+					).toBe(createHash("sha256").update(transcript.trim()).digest("hex"));
+					expect(stored?.completedAt).toBeNull();
+					expect(stored?.project).toBe("proj-a");
+					expect(await transcripts.getStoredSessionTranscriptInfoAsync(sessionKey, "agent-b")).toBeUndefined();
+					const rows = await readAll(
+						"SELECT id FROM hook_transcript_receipts WHERE agent_id = 'agent-a' AND session_key = ?",
+						[sessionKey],
+					);
+					const uploadId = rows[0]?.id;
+					expect(uploadId).toBeString();
+					const replay = await app.request(`http://localhost/api/hooks/${hook}`, {
+						method: "POST",
+						headers: bearer("agent"),
+						body: JSON.stringify({
+							harness: "openclaw",
+							agentId: "agent-a",
+							sessionKey,
+							transcriptUpload: { uploadId },
 						}),
-					},
-					{ incoming: { socket: { remoteAddress: "127.0.0.1" } } },
-				);
-				expect(res.status).toBe(200);
-			}
-			expect(
-				info.mock.calls.filter(([, message]) => message === "Client omitted a transcript over its inline limit"),
-			).toEqual(
-				(["pre-compaction", "session-checkpoint-extract"] as const).map((hook) => [
-					"hooks",
-					"Client omitted a transcript over its inline limit",
-					{ hook, sessionKey: `omitted-${hook}-inline_limit`, agentId: "agent-a" },
-				]),
-			);
-		} finally {
-			info.mockRestore();
-			writeAuthConfig("team");
-			state.reloadAuthState(agentsDir);
+					});
+					expect(replay.status).toBe(200);
+					expect(await replay.json()).toMatchObject({
+						transcriptCaptureJobId: result.transcriptCaptureJobId,
+					});
+					const mixed = await app.request(`http://localhost/api/hooks/${hook}`, {
+						method: "POST",
+						headers: bearer("agent"),
+						body: JSON.stringify({
+							harness: "openclaw",
+							agentId: "agent-a",
+							sessionKey,
+							transcriptUpload: { uploadId },
+							transcript: "ambiguous",
+						}),
+					});
+					expect(mixed.status).toBe(400);
+					for (const scope of [
+						{ agentId: "agent-b", sessionKey },
+						{ agentId: "agent-a", sessionKey: "wrong-session" },
+						{ agentId: "agent-a", sessionKey, harness: "codex" },
+					]) {
+						const denied = await app.request(`http://localhost/api/hooks/${hook}`, {
+							method: "POST",
+							headers: bearer("agent"),
+							body: JSON.stringify({ harness: "openclaw", ...scope, transcriptUpload: { uploadId } }),
+						});
+						expect([403, 404]).toContain(denied.status);
+					}
+				} finally {
+					await server.stop();
+				}
+			}, 60_000);
 		}
-	});
+	}
 
 	it("still reads the session list with a read-only credential", async () => {
 		const list = await teamApp().request("http://localhost/api/sessions?agent_id=agent-a", {
