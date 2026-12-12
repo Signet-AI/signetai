@@ -1,37 +1,500 @@
-use crate::{Error, Result, executor::Tx, maintenance_contract::*};
+use crate::{Error, Params, Result, Rows, Value, executor::Tx, maintenance_contract::*};
 
-pub fn check(_tx: &mut Tx<'_>, _request: &IntegrityCheckRequest) -> Result<IntegrityCheckResponse> {
-    Err(Error::Unsupported("integrity.check".into()))
+const TABLE: &str = "db_integrity_checkpoints";
+const TELEMETRY_CURSOR: &str = "\u{ffff}:telemetry_integrity";
+const CATALOG: &str = "SELECT name, type, sql, name || ':' || type AS cursor FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name <> 'db_integrity_checkpoints' AND NOT (type = 'table' AND name = 'telemetry_events') AND type IN ('table','index','view','trigger')";
+
+fn key(value: &str) -> Result<()> {
+    if value.is_empty()
+        || value.len() > 200
+        || !value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
+    {
+        return Err(Error::Invalid("invalid integrity checkpoint key".into()));
+    }
+    Ok(())
 }
 
-pub fn step(_tx: &mut Tx<'_>, _request: &IntegrityStepRequest) -> Result<IntegrityStepResponse> {
-    Err(Error::Unsupported("integrity.step".into()))
+fn identifier(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+fn number(rows: &Rows, name: &str) -> Result<u64> {
+    rows.first(name)
+        .and_then(Value::as_i64)
+        .and_then(|n| n.try_into().ok())
+        .ok_or_else(|| Error::Invalid(format!("Invalid checkpoint {name}")))
+}
+
+fn text(rows: &Rows, name: &str) -> Result<String> {
+    rows.first(name)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Invalid(format!("Invalid checkpoint {name}")))
+}
+
+fn status_text(status: &IntegrityCheckpointStatus) -> Result<String> {
+    serde_json::to_value(status)
+        .map_err(|e| Error::Invalid(e.to_string()))?
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Invalid("Invalid checkpoint status".into()))
+}
+
+fn read(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Option<IntegrityCheckpoint>> {
+    key(checkpoint_key)?;
+    if tx
+        .query(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name=?",
+            Params::Positional(&[TABLE.into()]),
+        )?
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    let rows = tx.query("SELECT cursor, checked_tables, failed_tables, skipped_objects, scanned_objects, object_cursor, CAST(object_rowid AS TEXT) AS object_rowid, pages_checked, bytes_checked, attempt_count, max(schema_version,0) AS schema_version, status FROM db_integrity_checkpoints WHERE checkpoint_key=?", Params::Positional(&[checkpoint_key.into()]))?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let status = serde_json::from_value(serde_json::Value::String(text(&rows, "status")?))
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+    Ok(Some(IntegrityCheckpoint {
+        checkpoint_key: checkpoint_key.into(),
+        cursor: text(&rows, "cursor")?,
+        checked_tables: number(&rows, "checked_tables")?,
+        failed_tables: number(&rows, "failed_tables")?,
+        skipped_tables: number(&rows, "skipped_objects")?,
+        scanned_tables: number(&rows, "scanned_objects")?,
+        object_cursor: text(&rows, "object_cursor")?,
+        object_rowid: rows
+            .first("object_rowid")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        pages_checked: number(&rows, "pages_checked")?,
+        bytes_checked: number(&rows, "bytes_checked")?,
+        attempt_count: number(&rows, "attempt_count")?
+            .try_into()
+            .map_err(|_| Error::Invalid("Checkpoint attempts overflow".into()))?,
+        schema_version: number(&rows, "schema_version")?
+            .try_into()
+            .map_err(|_| Error::Invalid("Checkpoint schema overflow".into()))?,
+        status,
+    }))
+}
+
+fn ensure(tx: &mut Tx<'_>, checkpoint_key: &str, now: &str) -> Result<IntegrityCheckpoint> {
+    key(checkpoint_key)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO db_integrity_checkpoints(checkpoint_key,updated_at) VALUES(?,?)",
+        Params::Positional(&[checkpoint_key.into(), now.into()]),
+    )?;
+    read(tx, checkpoint_key)?.ok_or_else(|| Error::Invalid("Checkpoint is missing".into()))
+}
+
+fn persist(tx: &mut Tx<'_>, cp: &IntegrityCheckpoint, now: &str) -> Result<()> {
+    let n = |value: u64| {
+        i64::try_from(value)
+            .map(Value::from)
+            .map_err(|_| Error::Invalid("Checkpoint counter overflow".into()))
+    };
+    tx.execute("UPDATE db_integrity_checkpoints SET cursor=?, checked_tables=?, failed_tables=?, skipped_objects=?, scanned_objects=?, object_cursor=?, object_rowid=CAST(? AS INTEGER), pages_checked=?, bytes_checked=?, attempt_count=?, schema_version=?, status=?, updated_at=? WHERE checkpoint_key=?", Params::Positional(&[
+        cp.cursor.as_str().into(), n(cp.checked_tables)?, n(cp.failed_tables)?, n(cp.skipped_tables)?, n(cp.scanned_tables)?, cp.object_cursor.as_str().into(), Value::from(cp.object_rowid.as_deref()), n(cp.pages_checked)?, n(cp.bytes_checked)?, i64::from(cp.attempt_count).into(), i64::from(cp.schema_version).into(), status_text(&cp.status)?.into(), now.into(), cp.checkpoint_key.as_str().into()
+    ]))?;
+    Ok(())
+}
+
+pub fn check(tx: &mut Tx<'_>, request: &IntegrityCheckRequest) -> Result<IntegrityCheckResponse> {
+    request.principal.require_workspace()?;
+    request.budget.validate()?;
+    tx.integrity_check(&request.mode, request.table.as_deref(), &request.budget)
 }
 
 pub fn checkpoint_get(
-    _tx: &mut Tx<'_>,
-    _request: &IntegrityCheckpointGetRequest,
+    tx: &mut Tx<'_>,
+    request: &IntegrityCheckpointGetRequest,
 ) -> Result<IntegrityCheckpointGetResponse> {
-    Err(Error::Unsupported("integrity.checkpointGet".into()))
+    request.principal.require_workspace()?;
+    Ok(IntegrityCheckpointGetResponse {
+        checkpoint: read(tx, &request.checkpoint_key)?,
+    })
 }
 
 pub fn checkpoint_attempt(
-    _tx: &mut Tx<'_>,
-    _request: &IntegrityCheckpointAttemptRequest,
+    tx: &mut Tx<'_>,
+    request: &IntegrityCheckpointAttemptRequest,
 ) -> Result<IntegrityCheckpointAttemptResponse> {
-    Err(Error::Unsupported("integrity.checkpointAttempt".into()))
+    request.principal.require_workspace()?;
+    let mut cp = ensure(tx, &request.checkpoint_key, &request.now)?;
+    if status_text(&cp.status)? != status_text(&request.expected_status)?
+        || !matches!(cp.status, IntegrityCheckpointStatus::Running)
+    {
+        return Err(Error::Invalid("Checkpoint status conflict".into()));
+    }
+    cp.attempt_count = cp
+        .attempt_count
+        .checked_add(1)
+        .ok_or_else(|| Error::Invalid("Checkpoint attempts overflow".into()))?;
+    persist(tx, &cp, &request.now)?;
+    Ok(IntegrityCheckpointAttemptResponse { checkpoint: cp })
 }
 
 pub fn checkpoint_terminal(
-    _tx: &mut Tx<'_>,
-    _request: &IntegrityCheckpointTerminalRequest,
+    tx: &mut Tx<'_>,
+    request: &IntegrityCheckpointTerminalRequest,
 ) -> Result<IntegrityCheckpointTerminalResponse> {
-    Err(Error::Unsupported("integrity.checkpointTerminal".into()))
+    request.principal.require_workspace()?;
+    let mut cp = ensure(tx, &request.checkpoint_key, &request.now)?;
+    let current = status_text(&cp.status)?;
+    let target = status_text(&request.status)?;
+    if current != status_text(&request.expected_status)?
+        || target == "running"
+        || (current != "running" && current != target)
+    {
+        return Err(Error::Invalid("Checkpoint terminal status conflict".into()));
+    }
+    cp.status = request.status.clone();
+    persist(tx, &cp, &request.now)?;
+    Ok(IntegrityCheckpointTerminalResponse { checkpoint: cp })
+}
+
+fn remaining(tx: &mut Tx<'_>, cursor: &str) -> Result<u64> {
+    let rows = tx.query(
+        &format!("SELECT count(*) AS n FROM ({CATALOG}) WHERE cursor > ?"),
+        Params::Positional(&[cursor.into()]),
+    )?;
+    let telemetry = cursor < TELEMETRY_CURSOR
+        && !tx
+            .query(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name='telemetry_events'",
+                Params::None,
+            )?
+            .is_empty();
+    Ok(number(&rows, "n")? + u64::from(telemetry))
+}
+
+fn check_budget() -> MaintenanceBudget {
+    MaintenanceBudget {
+        max_rows: MAX_BUDGET_ROWS,
+        max_bytes: MAX_BUDGET_BYTES,
+        max_work_units: MAX_WORK_UNITS,
+        deadline_ms: MAX_DEADLINE_MS,
+    }
 }
 
 pub fn telemetry_repair(
-    _tx: &mut Tx<'_>,
-    _request: &IntegrityTelemetryRepairRequest,
+    tx: &mut Tx<'_>,
+    request: &IntegrityTelemetryRepairRequest,
 ) -> Result<IntegrityTelemetryRepairResponse> {
-    Err(Error::Unsupported("integrity.telemetryRepair".into()))
+    request.principal.require_workspace()?;
+    if request.actor.trim().is_empty()
+        || request.actor.len() > 200
+        || request.reason.trim().is_empty()
+        || request.reason.len() > 2000
+    {
+        return Err(Error::Invalid(
+            "Repair requires a bounded actor and reason".into(),
+        ));
+    }
+    if tx.schema_version()? != i64::from(request.expected_schema_version) {
+        return Err(Error::Invalid("Repair schema conflict".into()));
+    }
+    if request.expected_check.ok
+        || !matches!(request.expected_check.phase, IntegrityPhase::Complete)
+        || request.expected_check.messages.is_empty()
+    {
+        return Err(Error::Invalid(
+            "Repair requires a completed failed telemetry check".into(),
+        ));
+    }
+    let budget = check_budget();
+    let quick = tx.integrity_check(&IntegrityCheckMode::Quick, None, &budget)?;
+    if !quick.ok || !matches!(quick.phase, IntegrityPhase::Complete) {
+        return Err(Error::Invalid(
+            "Telemetry repair requires a passing quick check".into(),
+        ));
+    }
+    let current = tx.integrity_check(
+        &IntegrityCheckMode::Table,
+        Some("telemetry_events"),
+        &budget,
+    )?;
+    if current.ok
+        || !matches!(current.phase, IntegrityPhase::Complete)
+        || current.messages != request.expected_check.messages
+    {
+        return Err(Error::Invalid("Telemetry repair detection conflict".into()));
+    }
+    let rows = tx.query("SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='telemetry_events' AND sql IS NOT NULL ORDER BY name LIMIT 65", Params::None)?;
+    if rows.is_empty() || rows.len() > 64 {
+        return Err(Error::Invalid(
+            "Telemetry repair index admission failed".into(),
+        ));
+    }
+    let mut reindexed = Vec::new();
+    for i in 0..rows.len() {
+        let name = rows
+            .value(i, "name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Invalid("Invalid telemetry index".into()))?;
+        tx.execute(&format!("REINDEX {}", identifier(name)), Params::None)?;
+        reindexed.push(name.to_owned());
+    }
+    let audit_id = format!("integrity:{}", request.request_id);
+    let detail = serde_json::json!({ "indexes": reindexed, "detectionMessages": current.messages, "reason": request.reason, "schemaVersion": request.expected_schema_version });
+    tx.execute("INSERT INTO audit_events(id,at,actor_user_id,action,target_kind,target_id,outcome,detail_json) VALUES(?,?,?,'database.telemetry_indexes.repair','database','telemetry_events','ok',?)", Params::Positional(&[audit_id.as_str().into(),request.now.as_str().into(),request.actor.as_str().into(),detail.to_string().into()]))?;
+    Ok(IntegrityTelemetryRepairResponse {
+        reindexed,
+        audit_id,
+        repair_committed: true,
+    })
+}
+
+pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<IntegrityStepResponse> {
+    request.principal.require_workspace()?;
+    request.scope.validate()?;
+    match (&request.scope, &request.principal) {
+        (
+            MaintenanceScope::WorkspaceBackup {
+                principal:
+                    MaintenancePrincipal::WorkspaceMaintenance {
+                        operator_id: scoped,
+                        local: true,
+                    },
+            },
+            MaintenancePrincipal::WorkspaceMaintenance {
+                operator_id,
+                local: true,
+            },
+        ) if scoped == operator_id => {}
+        _ => {
+            return Err(Error::Invalid(
+                "Integrity sweep requires the same workspace-maintenance scope".into(),
+            ));
+        }
+    }
+    request.limits.validate()?;
+    let schema_version: u32 = tx
+        .schema_version()?
+        .try_into()
+        .map_err(|_| Error::Invalid("Invalid schema version".into()))?;
+    if request
+        .expected_schema_version
+        .is_some_and(|v| v != schema_version)
+    {
+        return Err(Error::Invalid("Integrity schema conflict".into()));
+    }
+    let mut cp = ensure(tx, &request.checkpoint_key, &request.now)?;
+    let stored = tx.query(
+        "SELECT schema_version FROM db_integrity_checkpoints WHERE checkpoint_key=?",
+        Params::Positional(&[request.checkpoint_key.as_str().into()]),
+    )?;
+    if stored.first("schema_version").and_then(Value::as_i64) != Some(i64::from(schema_version))
+        || matches!(cp.status, IntegrityCheckpointStatus::Complete)
+    {
+        cp = IntegrityCheckpoint {
+            checkpoint_key: request.checkpoint_key.clone(),
+            cursor: String::new(),
+            checked_tables: 0,
+            failed_tables: 0,
+            skipped_tables: 0,
+            scanned_tables: 0,
+            object_cursor: String::new(),
+            object_rowid: None,
+            pages_checked: 0,
+            bytes_checked: 0,
+            attempt_count: 0,
+            schema_version,
+            status: IntegrityCheckpointStatus::Running,
+        };
+    }
+    if !matches!(cp.status, IntegrityCheckpointStatus::Running) {
+        return Err(Error::Invalid(
+            "Terminal checkpoint cannot run an integrity sweep".into(),
+        ));
+    }
+    let mut rows = tx.query(
+        &format!("{CATALOG} AND (name || ':' || type)>? ORDER BY name,type LIMIT 1"),
+        Params::Positional(&[cp.cursor.as_str().into()]),
+    )?;
+    if rows.is_empty() && cp.cursor.as_str() < TELEMETRY_CURSOR {
+        rows = tx.query("SELECT name, type, sql, ? AS cursor FROM sqlite_schema WHERE type='table' AND name='telemetry_events'", Params::Positional(&[TELEMETRY_CURSOR.into()]))?;
+    }
+    let mut scanned_rows = 0;
+    let mut scanned_bytes = 0;
+    if !rows.is_empty() {
+        let name = text(&rows, "name")?;
+        let kind = text(&rows, "type")?;
+        let sql = text(&rows, "sql")?
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_uppercase();
+        let cursor = text(&rows, "cursor")?;
+        let mut finished = true;
+        let mut skipped = false;
+        let mut scanned = false;
+        let mut failed = false;
+        let checked = (|| -> Result<()> {
+            if kind == "table" && sql.contains("USING FTS5") {
+                skipped = true;
+            } else if kind == "table"
+                && !sql.contains("CREATE VIRTUAL TABLE")
+                && name != "telemetry_events"
+            {
+                let large = if cp.object_cursor == cursor {
+                    true
+                } else {
+                    let count = tx.query(
+                        &format!(
+                            "SELECT count(*) AS n FROM (SELECT 1 FROM {} LIMIT ?)",
+                            identifier(&name)
+                        ),
+                        Params::Positional(&[i64::from(request.limits.max_rows + 1).into()]),
+                    )?;
+                    number(&count, "n")? > u64::from(request.limits.max_rows)
+                };
+                if large {
+                    let columns = tx.table_columns(&name)?;
+                    let declared: Vec<String> = (0..columns.len())
+                        .filter_map(|i| {
+                            columns
+                                .value(i, "name")
+                                .and_then(Value::as_str)
+                                .map(str::to_ascii_lowercase)
+                        })
+                        .collect();
+                    let alias = ["rowid", "_rowid_", "oid"]
+                        .into_iter()
+                        .find(|a| !declared.iter().any(|c| c == a));
+                    if sql.contains("WITHOUT ROWID") || alias.is_none() {
+                        skipped = true;
+                    } else if let Some(alias) = alias {
+                        let width = declared
+                            .iter()
+                            .map(|c| format!("coalesce(length(CAST({} AS BLOB)),0)", identifier(c)))
+                            .collect::<Vec<_>>()
+                            .join("+");
+                        let after = cp.object_rowid.as_deref();
+                        let where_clause = if after.is_some() {
+                            format!("WHERE {alias}>CAST(? AS INTEGER)")
+                        } else {
+                            String::new()
+                        };
+                        let mut values = Vec::new();
+                        if let Some(value) = after {
+                            values.push(value.into());
+                        }
+                        values.push(i64::from(request.limits.max_rows).into());
+                        let chunks = tx.query(&format!("SELECT CAST({alias} AS TEXT) AS r, {width} AS w FROM {} {where_clause} ORDER BY {alias} LIMIT ?",identifier(&name)), Params::Positional(&values));
+                        match chunks {
+                            Ok(chunks) => {
+                                let mut last = after.map(str::to_owned);
+                                for i in 0..chunks.len() {
+                                    let bytes = chunks
+                                        .value(i, "w")
+                                        .and_then(Value::as_i64)
+                                        .and_then(|v| u64::try_from(v).ok())
+                                        .ok_or_else(|| {
+                                            Error::Invalid("Invalid scan width".into())
+                                        })?;
+                                    if scanned_bytes + bytes > request.limits.max_bytes {
+                                        if scanned_rows == 0 {
+                                            return Err(Error::Invalid(
+                                                "Integrity row exceeds byte budget".into(),
+                                            ));
+                                        }
+                                        break;
+                                    }
+                                    scanned_rows += 1;
+                                    scanned_bytes += bytes;
+                                    last = chunks
+                                        .value(i, "r")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned);
+                                }
+                                scanned = true;
+                                finished = scanned_rows == chunks.len() as u64
+                                    && chunks.len() < request.limits.max_rows as usize;
+                                if !finished {
+                                    cp.object_cursor = cursor.clone();
+                                    cp.object_rowid = last;
+                                }
+                            }
+                            Err(Error::Sqlite { code, message }) => {
+                                if !matches!(code, 11 | 26) {
+                                    return Err(Error::Sqlite { code, message });
+                                }
+                                failed = true;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                } else {
+                    let result = tx.integrity_check(
+                        &IntegrityCheckMode::Table,
+                        Some(&name),
+                        &request.limits,
+                    )?;
+                    failed = !result.ok;
+                }
+            } else if kind == "table" {
+                let result =
+                    tx.integrity_check(&IntegrityCheckMode::Table, Some(&name), &request.limits)?;
+                failed = !result.ok;
+                if failed && name == "telemetry_events" {
+                    telemetry_repair(
+                        tx,
+                        &IntegrityTelemetryRepairRequest {
+                            request_id: request.request_id.clone(),
+                            now: request.now.clone(),
+                            principal: request.principal.clone(),
+                            actor: "integrity.sweep".into(),
+                            reason: "Targeted telemetry integrity check failed".into(),
+                            expected_check: result,
+                            expected_schema_version: schema_version,
+                        },
+                    )?;
+                    failed = !tx
+                        .integrity_check(&IntegrityCheckMode::Table, Some(&name), &request.limits)?
+                        .ok;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = checked {
+            match error {
+                Error::Sqlite { code, .. } if matches!(code & 255, 11 | 26) => {
+                    failed = true;
+                    finished = true;
+                }
+                _ => return Err(error),
+            }
+        }
+        if finished {
+            cp.cursor = cursor;
+            cp.object_cursor.clear();
+            cp.object_rowid = None;
+            cp.checked_tables += u64::from(!skipped);
+            cp.skipped_tables += u64::from(skipped);
+            cp.failed_tables += u64::from(failed);
+            cp.scanned_tables += u64::from(scanned && !failed);
+        }
+    }
+    let remaining = remaining(tx, &cp.cursor)?;
+    if remaining == 0 {
+        cp.status = IntegrityCheckpointStatus::Complete;
+    }
+    persist(tx, &cp, &request.now)?;
+    Ok(IntegrityStepResponse {
+        status: cp.status,
+        cursor: cp.cursor,
+        checked_tables: cp.checked_tables,
+        failed_tables: cp.failed_tables,
+        scanned_rows,
+        scanned_bytes,
+        remaining,
+        has_more: remaining > 0,
+        schema_version,
+    })
 }
