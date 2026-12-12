@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeTransport, resolveTarget } from "../node";
 import { captureHookTranscript } from "../node/hook-transcript";
+import type { UploadState } from "../node/capture";
 import golden from "../../../../tests/fixtures/local-hook-path-wire.json";
 
 let home: string;
@@ -92,6 +93,30 @@ for (const hook of ["pre-compaction", "session-checkpoint-extract"]) {
 		}, 30_000);
 	}
 }
+
+test("checkpoint rejects a resumed file that shrank below the inline cap", async () => {
+	const path = join(home, "changing.txt");
+	await writeFile(path, "é".repeat(limit / 2) + "x");
+	let state: UploadState | undefined;
+	const remote: NonNullable<Parameters<typeof captureHookTranscript>[3]> = {
+		checkpoint: async (next) => {
+			state = next;
+		},
+		request: async (method) => {
+			if (method === "POST")
+				return { uploadId: "11111111-1111-4111-8111-111111111111", receivedBytes: 0, chunkBytes: 65536 };
+			throw new Error("offline");
+		},
+	};
+	const body = { harness: "openclaw", sessionKey: "changing", agentId: "agent-a", transcriptPath: path };
+	await expect(captureHookTranscript("/api/hooks/session-checkpoint-extract", body, undefined, remote)).rejects.toThrow(
+		"offline",
+	);
+	await writeFile(path, "User: changed");
+	await expect(
+		captureHookTranscript("/api/hooks/session-checkpoint-extract", body, undefined, { ...remote, state }),
+	).rejects.toMatchObject({ code: "transcript_source_changed" });
+});
 
 test("prompt-submit never reads or sends a transcript", async () => {
 	for (const body of [
