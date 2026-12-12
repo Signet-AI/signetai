@@ -1,5 +1,15 @@
 import { resolveWorkspaceLayout, spawnSyncHidden as spawnSync } from "@signet/core";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { OpenClawConnector } from "@signet/connector-openclaw";
@@ -94,7 +104,7 @@ async function backupSqlite(workspace: string, targetDb: string): Promise<void> 
 			now: options.now,
 			budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
 		});
-		if (!result.complete || resolve(result.snapshotPath) !== resolve(targetDb))
+		if (!result.complete || realpathSync(result.snapshotPath) !== realpathSync(targetDb))
 			throw new Error("Snapshot artifact was not verified at the requested destination");
 	} finally {
 		await host.close();
@@ -157,12 +167,12 @@ function legacySnapshotStatePath(basePath: string): string {
 }
 
 export async function createWorkspaceSnapshot(basePath: string, backupRoot?: string): Promise<SnapshotResult> {
-	const root = resolve(backupRoot ?? defaultBackupRoot(basePath));
-	const source = resolve(basePath);
-	if (isWithin(source, root)) {
-		throw new Error(`Backup root must be outside workspace: ${root}`);
-	}
-	mkdirSync(root, { recursive: true });
+	const requestedRoot = resolve(backupRoot ?? defaultBackupRoot(basePath));
+	const source = realpathSync(resolve(basePath));
+	if (isWithin(source, requestedRoot)) throw new Error(`Backup root must be outside workspace: ${requestedRoot}`);
+	mkdirSync(requestedRoot, { recursive: true });
+	const root = realpathSync(requestedRoot);
+	if (isWithin(source, root)) throw new Error(`Backup root must be outside workspace: ${root}`);
 
 	const stamp = new Date().toISOString().replace(/[-:.]/g, "");
 	const dir = sanitize(basename(source));

@@ -307,6 +307,8 @@ test("locked hosts route typed reads to the matching live owner and never fall b
 		await expect(openOfflineCoreHost({ ...options, online: "refuse" })).rejects.toThrow(/lock/i);
 		wrongWorkspace = true;
 		await expect(openOfflineCoreHost(options)).rejects.toThrow(/another workspace/);
+		process.env.SIGNET_DAEMON_URL = "http://example.invalid";
+		await expect(openOfflineCoreHost(options)).rejects.toThrow(/local owner transport/);
 	} finally {
 		if (originalUrl === undefined) delete process.env.SIGNET_DAEMON_URL;
 		else process.env.SIGNET_DAEMON_URL = originalUrl;

@@ -1,7 +1,16 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { persistWorkspaceLayout } from "@signet/core";
@@ -73,6 +82,23 @@ function setupRepo(): {
 }
 
 describe("setup protection soft gate", () => {
+	it("verifies canonical backup aliases and rejects an alias back into the workspace", async () => {
+		const { root, workspace } = setupRepo();
+		try {
+			const backups = join(root, "backups");
+			const alias = join(root, "backup-alias");
+			mkdirSync(backups);
+			symlinkSync(backups, alias, "junction");
+			const snapshot = await createWorkspaceSnapshot(workspace, alias);
+			expect(existsSync(join(snapshot.path, "memory", "memories.db"))).toBe(true);
+			const inward = join(root, "inward-alias");
+			symlinkSync(workspace, inward, "junction");
+			await expect(createWorkspaceSnapshot(workspace, inward)).rejects.toThrow("Backup root must be outside workspace");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("removes failed snapshot artifacts before any protection receipt", async () => {
 		const { root, workspace } = setupRepo();
 		const backups = join(root, "backups");

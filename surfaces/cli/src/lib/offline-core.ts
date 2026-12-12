@@ -15,6 +15,7 @@ import { dirname, resolve } from "node:path";
 import { existsSync, realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createDaemonClient } from "./daemon.js";
+import { cliTarget } from "./organization-target.js";
 
 export function offlineCoreOptions(
 	workspace: string,
@@ -73,6 +74,8 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 		)
 			throw error;
 		const client = createDaemonClient(3850, workspace);
+		if (cliTarget()?.remote === true || !["127.0.0.1", "localhost", "[::1]"].includes(new URL(client.url).hostname))
+			throw new Error("A local workspace requires a local owner transport");
 		const health = await client.fetchDaemonResult<{ readonly agentsDir?: string; readonly epoch?: number }>("/health", {
 			timeout: 2000,
 		});
