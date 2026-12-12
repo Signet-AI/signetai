@@ -37,7 +37,9 @@ fn event_valid(event: &CliTelemetryEvent) -> Result<()> {
     Ok(())
 }
 
-fn install_id(tx: &mut Tx<'_>) -> Result<String> {
+fn install_id(tx: &mut Tx<'_>, candidate: &str, now: &str) -> Result<String> {
+    identifier(candidate)?;
+    tx.execute("INSERT INTO telemetry_install(id,created_at) SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM telemetry_install)", Params::Positional(&[candidate.into(), utc_time(now)?.into()]))?;
     tx.query(
         "SELECT id FROM telemetry_install ORDER BY created_at ASC LIMIT 1",
         Params::None,
@@ -62,20 +64,7 @@ pub fn enqueue(
     if request.max_pending == 0 || request.max_pending > MAX_TELEMETRY_PENDING {
         return Err(Error::Invalid("CLI telemetry pending cap exceeded".into()));
     }
-    let existing = tx.query(
-        "SELECT id FROM telemetry_install ORDER BY created_at ASC LIMIT 1",
-        Params::None,
-    )?;
-    if existing.is_empty() {
-        tx.execute(
-            "INSERT INTO telemetry_install (id, created_at) VALUES (?, ?)",
-            Params::Positional(&[
-                Value::from(request.install_candidate_id.clone()),
-                Value::from(utc_time(&request.now)?),
-            ]),
-        )?;
-    }
-    let install_id = install_id(tx)?;
+    let install_id = install_id(tx, &request.install_candidate_id, &request.now)?;
     let properties = serde_json::to_string(&event.properties)
         .map_err(|error| Error::Invalid(error.to_string()))?;
     let queued = tx
@@ -125,7 +114,7 @@ pub fn claim(
     if request.limit == 0 || request.limit > MAX_TELEMETRY_CLAIM || stale > now {
         return Err(Error::Invalid("Invalid CLI telemetry claim bounds".into()));
     }
-    let install_id = install_id(tx)?;
+    let install_id = install_id(tx, &request.install_candidate_id, &request.now)?;
     if !tx
         .query(
             "SELECT id FROM telemetry_events

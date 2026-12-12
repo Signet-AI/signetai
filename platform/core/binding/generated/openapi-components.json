@@ -381,9 +381,15 @@
         },
         "phase": {
           "$ref": "#/components/schemas/IntegrityPhase"
+        },
+        "schemaVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
+        "schemaVersion",
         "ok",
         "messages",
         "checked",
@@ -441,8 +447,7 @@
           "type": "integer"
         },
         "schemaVersion": {
-          "format": "uint32",
-          "minimum": 0,
+          "format": "int64",
           "type": "integer"
         },
         "skippedTables": {
@@ -630,6 +635,14 @@
             "null"
           ]
         },
+        "largeTableRows": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "limits": {
           "$ref": "#/components/schemas/MaintenanceBudget"
         },
@@ -641,6 +654,14 @@
         },
         "requestId": {
           "type": "string"
+        },
+        "scanChunkRows": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "scope": {
           "$ref": "#/components/schemas/MaintenanceScope"
@@ -665,6 +686,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "checkpoint": {
+          "$ref": "#/components/schemas/IntegrityCheckpoint"
+        },
         "cursor": {
           "type": "string"
         },
@@ -675,6 +699,15 @@
         },
         "hasMore": {
           "type": "boolean"
+        },
+        "messages": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "phase": {
+          "$ref": "#/components/schemas/IntegrityPhase"
         },
         "remaining": {
           "format": "uint64",
@@ -701,6 +734,9 @@
         }
       },
       "required": [
+        "checkpoint",
+        "messages",
+        "phase",
         "status",
         "cursor",
         "checkedTables",
@@ -2340,8 +2376,36 @@
       ],
       "title": "QueueResponse"
     },
+    "RecoveryLeaseAudit": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "actorType": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "repairRequestId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "actor",
+        "actorType",
+        "reason"
+      ],
+      "title": "RecoveryLeaseAudit",
+      "type": "object"
+    },
     "RecoveryPhase": {
       "enum": [
+        "lease_repair",
         "jobs",
         "documents",
         "dead_jobs",
@@ -2362,6 +2426,22 @@
           ]
         },
         "cutoff": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leaseAudit": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/RecoveryLeaseAudit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "leaseJobType": {
           "type": [
             "string",
             "null"
@@ -2415,6 +2495,22 @@
         "cursor": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "dead": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pending": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -2620,6 +2716,9 @@
     "TelemetryCliClaimRequest": {
       "additionalProperties": false,
       "properties": {
+        "installCandidateId": {
+          "type": "string"
+        },
         "limit": {
           "format": "uint32",
           "minimum": 0,
@@ -2642,6 +2741,7 @@
         }
       },
       "required": [
+        "installCandidateId",
         "requestId",
         "now",
         "principal",

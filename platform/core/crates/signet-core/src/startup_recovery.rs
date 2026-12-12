@@ -8,10 +8,12 @@ struct Cursor {
     now: String,
     cutoff: Option<String>,
     after: String,
+    lease_job_type: Option<String>,
 }
 
 fn phase_name(phase: &RecoveryPhase) -> &'static str {
     match phase {
+        RecoveryPhase::LeaseRepair => "lease_repair",
         RecoveryPhase::Jobs => "jobs",
         RecoveryPhase::Documents => "documents",
         RecoveryPhase::DeadJobs => "dead_jobs",
@@ -72,6 +74,7 @@ fn apply_row(tx: &mut Tx<'_>, request: &RecoveryStartupStepRequest, id: &str) ->
     let cutoff = Value::from(request.cutoff.as_deref());
     let identity = Value::from(id);
     let changes = match request.phase {
+        RecoveryPhase::LeaseRepair => return Err(Error::Invalid("Lease repair has its own transition".into())),
         RecoveryPhase::Jobs => return recover_lease(tx, request, id, "prospective_index"),
         RecoveryPhase::Documents => return recover_lease(tx, request, id, "document_ingest"),
         RecoveryPhase::DeadJobs => tx.execute(
@@ -128,6 +131,25 @@ pub fn startup_step(
     ) {
         return Err(Error::Invalid("Recovery phase requires a cutoff".into()));
     }
+    if matches!(request.phase, RecoveryPhase::LeaseRepair) {
+        let audit = request
+            .lease_audit
+            .as_ref()
+            .ok_or_else(|| Error::Invalid("Lease repair requires an audit".into()))?;
+        if request.cutoff.is_none()
+            || audit.actor.trim().is_empty()
+            || audit.actor.len() > 200
+            || audit.reason.trim().is_empty()
+            || audit.reason.len() > 2000
+            || !matches!(audit.actor_type.as_str(), "operator" | "agent" | "daemon")
+        {
+            return Err(Error::Invalid("Invalid lease repair audit".into()));
+        }
+    } else if request.lease_audit.is_some() || request.lease_job_type.is_some() {
+        return Err(Error::Invalid(
+            "Lease repair fields require lease_repair phase".into(),
+        ));
+    }
     let after = if let Some(cursor) = &request.cursor {
         if cursor.len() > 8192 {
             return Err(Error::Invalid("Invalid recovery cursor".into()));
@@ -138,6 +160,7 @@ pub fn startup_step(
             || cursor.epoch != request.recovery_epoch
             || cursor.now != request.now
             || cursor.cutoff != request.cutoff
+            || cursor.lease_job_type != request.lease_job_type
         {
             return Err(Error::Invalid(
                 "Recovery cursor does not match phase, epoch or cutoff".into(),
@@ -148,7 +171,10 @@ pub fn startup_step(
         None
     };
     let table = match request.phase {
-        RecoveryPhase::Jobs | RecoveryPhase::Documents | RecoveryPhase::DeadJobs => "memory_jobs",
+        RecoveryPhase::LeaseRepair
+        | RecoveryPhase::Jobs
+        | RecoveryPhase::Documents
+        | RecoveryPhase::DeadJobs => "memory_jobs",
         RecoveryPhase::StagingDuplicates => "embeddings_staging",
         RecoveryPhase::DreamingPasses => "dreaming_passes",
         RecoveryPhase::AcpDeliveries => "cross_agent_messages",
@@ -157,6 +183,8 @@ pub fn startup_step(
         phase: request.phase.clone(),
         cursor: None,
         affected: 0,
+        pending: None,
+        dead: None,
         complete: true,
     };
     if matches!(
@@ -197,7 +225,15 @@ pub fn startup_step(
             .value(index, "id")
             .and_then(Value::as_str)
             .ok_or_else(|| Error::Invalid("Recovery row requires a text identity".into()))?;
-        response.affected += apply_row(tx, request, id)?;
+        if matches!(request.phase, RecoveryPhase::LeaseRepair) {
+            let changed = tx.query("UPDATE memory_jobs SET status=CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'pending' END, leased_at=NULL,lease_token=NULL,failed_at=CASE WHEN attempts>=max_attempts THEN ? ELSE failed_at END,error=CASE WHEN attempts>=max_attempts THEN COALESCE(error,'lease expired before completion') ELSE error END,updated_at=? WHERE id=? AND status='leased' AND (? IS NULL OR job_type=?) AND leased_at<? RETURNING status", Params::Positional(&[request.now.as_str().into(),request.now.as_str().into(),id.into(),Value::from(request.lease_job_type.as_deref()),Value::from(request.lease_job_type.as_deref()),Value::from(request.cutoff.as_deref())]))?;
+            let dead = u64::from(changed.first("status").and_then(Value::as_str) == Some("dead"));
+            response.dead = Some(response.dead.unwrap_or(0) + dead);
+            response.pending = Some(response.pending.unwrap_or(0) + changed.len() as u64 - dead);
+            response.affected += changed.len() as u64;
+        } else {
+            response.affected += apply_row(tx, request, id)?;
+        }
     }
     response.complete = rows.len() <= request.limit as usize;
     if !response.complete {
@@ -212,9 +248,25 @@ pub fn startup_step(
                 now: request.now.clone(),
                 cutoff: request.cutoff.clone(),
                 after: after.into(),
+                lease_job_type: request.lease_job_type.clone(),
             })
             .map_err(|e| Error::Invalid(e.to_string()))?,
         );
+    }
+    if let Some(audit) = &request.lease_audit {
+        let pending = response.pending.unwrap_or(0);
+        let dead = response.dead.unwrap_or(0);
+        response.pending = Some(pending);
+        response.dead = Some(dead);
+        let message = if dead > 0 {
+            format!(
+                "released {pending} stale lease(s) back to pending and dead-lettered {dead} exhausted job(s)"
+            )
+        } else {
+            format!("released {pending} stale lease(s) back to pending")
+        };
+        let metadata = serde_json::json!({"repairAction":"releaseStaleLeases", "affected":response.affected, "message":message});
+        tx.execute("INSERT INTO memory_history(id,memory_id,event,old_content,new_content,changed_by,reason,metadata,created_at,actor_type,request_id,agent_id,compartment_id) VALUES(?,'system','none',NULL,NULL,?,?,?,?,?,?,NULL,NULL)",Params::Positional(&[format!("repair:{}",request.request_id).into(),audit.actor.as_str().into(),audit.reason.as_str().into(),metadata.to_string().into(),request.now.as_str().into(),audit.actor_type.as_str().into(),Value::from(audit.repair_request_id.as_deref())]))?;
     }
     Ok(response)
 }

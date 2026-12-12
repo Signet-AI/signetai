@@ -15,4 +15,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(v198_telemetry_export_keysets::ARTIFACTS),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 199,
+        name: "Integrity checkpoint adoption",
+        up: super::v199_integrity_checkpoints::up,
+        artifacts: Some(super::v199_integrity_checkpoints::ARTIFACTS),
+        foreign_keys_off: false,
+    },
 ];

@@ -21,7 +21,7 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const addedVersions = [197, 198] as const;
+const addedVersions = [197, 198, 199] as const;
 const artifacts = addedVersions.flatMap((version) => {
 	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
 		"schema.migration_artifacts",

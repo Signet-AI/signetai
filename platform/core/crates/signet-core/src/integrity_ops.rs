@@ -53,7 +53,7 @@ fn read(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Option<IntegrityCheckpo
     {
         return Ok(None);
     }
-    let rows = tx.query("SELECT cursor, checked_tables, failed_tables, skipped_objects, scanned_objects, object_cursor, CAST(object_rowid AS TEXT) AS object_rowid, pages_checked, bytes_checked, attempt_count, max(schema_version,0) AS schema_version, status FROM db_integrity_checkpoints WHERE checkpoint_key=?", Params::Positional(&[checkpoint_key.into()]))?;
+    let rows = tx.query("SELECT cursor, checked_tables, failed_tables, skipped_objects, scanned_objects, object_cursor, CAST(object_rowid AS TEXT) AS object_rowid, pages_checked, bytes_checked, attempt_count, schema_version, status FROM db_integrity_checkpoints WHERE checkpoint_key=?", Params::Positional(&[checkpoint_key.into()]))?;
     if rows.is_empty() {
         return Ok(None);
     }
@@ -76,9 +76,10 @@ fn read(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Option<IntegrityCheckpo
         attempt_count: number(&rows, "attempt_count")?
             .try_into()
             .map_err(|_| Error::Invalid("Checkpoint attempts overflow".into()))?,
-        schema_version: number(&rows, "schema_version")?
-            .try_into()
-            .map_err(|_| Error::Invalid("Checkpoint schema overflow".into()))?,
+        schema_version: rows
+            .first("schema_version")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Error::Invalid("Invalid checkpoint schema".into()))?,
         status,
     }))
 }
@@ -99,14 +100,14 @@ fn persist(tx: &mut Tx<'_>, cp: &IntegrityCheckpoint, now: &str) -> Result<()> {
             .map_err(|_| Error::Invalid("Checkpoint counter overflow".into()))
     };
     tx.execute("UPDATE db_integrity_checkpoints SET cursor=?, checked_tables=?, failed_tables=?, skipped_objects=?, scanned_objects=?, object_cursor=?, object_rowid=CAST(? AS INTEGER), pages_checked=?, bytes_checked=?, attempt_count=?, schema_version=?, status=?, updated_at=? WHERE checkpoint_key=?", Params::Positional(&[
-        cp.cursor.as_str().into(), n(cp.checked_tables)?, n(cp.failed_tables)?, n(cp.skipped_tables)?, n(cp.scanned_tables)?, cp.object_cursor.as_str().into(), Value::from(cp.object_rowid.as_deref()), n(cp.pages_checked)?, n(cp.bytes_checked)?, i64::from(cp.attempt_count).into(), i64::from(cp.schema_version).into(), status_text(&cp.status)?.into(), now.into(), cp.checkpoint_key.as_str().into()
+        cp.cursor.as_str().into(), n(cp.checked_tables)?, n(cp.failed_tables)?, n(cp.skipped_tables)?, n(cp.scanned_tables)?, cp.object_cursor.as_str().into(), Value::from(cp.object_rowid.as_deref()), n(cp.pages_checked)?, n(cp.bytes_checked)?, i64::from(cp.attempt_count).into(), cp.schema_version.into(), status_text(&cp.status)?.into(), now.into(), cp.checkpoint_key.as_str().into()
     ]))?;
     Ok(())
 }
 
 pub fn check(tx: &mut Tx<'_>, request: &IntegrityCheckRequest) -> Result<IntegrityCheckResponse> {
     request.principal.require_workspace()?;
-    request.budget.validate()?;
+    request.budget.validate_check(&request.mode)?;
     tx.integrity_check(&request.mode, request.table.as_deref(), &request.budget)
 }
 
@@ -219,8 +220,14 @@ pub fn telemetry_repair(
         Some("telemetry_events"),
         &budget,
     )?;
-    if current.ok
-        || !matches!(current.phase, IntegrityPhase::Complete)
+    if current.ok && matches!(current.phase, IntegrityPhase::Complete) {
+        return Ok(IntegrityTelemetryRepairResponse {
+            reindexed: Vec::new(),
+            audit_id: String::new(),
+            repair_committed: false,
+        });
+    }
+    if !matches!(current.phase, IntegrityPhase::Complete)
         || current.messages != request.expected_check.messages
     {
         return Err(Error::Invalid("Telemetry repair detection conflict".into()));
@@ -274,6 +281,15 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
         }
     }
     request.limits.validate()?;
+    let large_table_rows = request.large_table_rows.unwrap_or(100_000);
+    let scan_chunk_rows = request.scan_chunk_rows.unwrap_or(20_000);
+    if large_table_rows == 0
+        || large_table_rows > 1_000_000
+        || scan_chunk_rows == 0
+        || scan_chunk_rows > 100_000
+    {
+        return Err(Error::Invalid("Invalid integrity row controls".into()));
+    }
     let schema_version: u32 = tx
         .schema_version()?
         .try_into()
@@ -304,7 +320,7 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
             pages_checked: 0,
             bytes_checked: 0,
             attempt_count: 0,
-            schema_version,
+            schema_version: i64::from(schema_version),
             status: IntegrityCheckpointStatus::Running,
         };
     }
@@ -320,6 +336,8 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
     if rows.is_empty() && cp.cursor.as_str() < TELEMETRY_CURSOR {
         rows = tx.query("SELECT name, type, sql, ? AS cursor FROM sqlite_schema WHERE type='table' AND name='telemetry_events'", Params::Positional(&[TELEMETRY_CURSOR.into()]))?;
     }
+    let mut phase = IntegrityPhase::Running;
+    let mut messages = Vec::new();
     let mut scanned_rows = 0;
     let mut scanned_bytes = 0;
     if !rows.is_empty() {
@@ -341,18 +359,37 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
             } else if kind == "table"
                 && !sql.contains("CREATE VIRTUAL TABLE")
                 && name != "telemetry_events"
+                && name != "core_request_results"
             {
                 let large = if cp.object_cursor == cursor {
                     true
                 } else {
-                    let count = tx.query(
-                        &format!(
-                            "SELECT count(*) AS n FROM (SELECT 1 FROM {} LIMIT ?)",
-                            identifier(&name)
-                        ),
-                        Params::Positional(&[i64::from(request.limits.max_rows + 1).into()]),
-                    )?;
-                    number(&count, "n")? > u64::from(request.limits.max_rows)
+                    let probe_budget = MaintenanceBudget {
+                        deadline_ms: (request.limits.deadline_ms / 4).max(1),
+                        max_work_units: (request.limits.max_work_units / 4).max(1),
+                        ..request.limits.clone()
+                    };
+                    let count = tx.with_maintenance_budget(&probe_budget, |tx| {
+                        tx.query(
+                            &format!(
+                                "SELECT count(*) AS n FROM (SELECT 1 FROM {} LIMIT ?)",
+                                identifier(&name)
+                            ),
+                            Params::Positional(&[i64::from(large_table_rows + 1).into()]),
+                        )
+                    });
+                    let count = match count {
+                        Ok(count) => count,
+                        Err(Error::Deadline | Error::LimitExceeded(_)) => {
+                            cp.object_cursor = cursor.clone();
+                            cp.object_rowid = None;
+                            phase = IntegrityPhase::TimedOut;
+                            finished = false;
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    number(&count, "n")? > u64::from(large_table_rows)
                 };
                 if large {
                     let columns = tx.table_columns(&name)?;
@@ -385,7 +422,7 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
                         if let Some(value) = after {
                             values.push(value.into());
                         }
-                        values.push(i64::from(request.limits.max_rows).into());
+                        values.push(i64::from(scan_chunk_rows.min(request.limits.max_rows)).into());
                         let chunks = tx.query(&format!("SELECT CAST({alias} AS TEXT) AS r, {width} AS w FROM {} {where_clause} ORDER BY {alias} LIMIT ?",identifier(&name)), Params::Positional(&values));
                         match chunks {
                             Ok(chunks) => {
@@ -415,7 +452,8 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
                                 }
                                 scanned = true;
                                 finished = scanned_rows == chunks.len() as u64
-                                    && chunks.len() < request.limits.max_rows as usize;
+                                    && chunks.len()
+                                        < scan_chunk_rows.min(request.limits.max_rows) as usize;
                                 if !finished {
                                     cp.object_cursor = cursor.clone();
                                     cp.object_rowid = last;
@@ -437,11 +475,21 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
                         &request.limits,
                     )?;
                     failed = !result.ok;
+                    if failed {
+                        messages.extend(result.messages);
+                    }
                 }
             } else if kind == "table" {
                 let result =
                     tx.integrity_check(&IntegrityCheckMode::Table, Some(&name), &request.limits)?;
                 failed = !result.ok;
+                messages.extend(
+                    result
+                        .messages
+                        .iter()
+                        .filter(|message| message.as_str() != "ok")
+                        .cloned(),
+                );
                 if failed && name == "telemetry_events" {
                     telemetry_repair(
                         tx,
@@ -464,7 +512,8 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
         })();
         if let Err(error) = checked {
             match error {
-                Error::Sqlite { code, .. } if matches!(code & 255, 11 | 26) => {
+                Error::Sqlite { code, message } if matches!(code & 255, 11 | 26) => {
+                    messages.push(message);
                     failed = true;
                     finished = true;
                 }
@@ -485,8 +534,18 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
     if remaining == 0 {
         cp.status = IntegrityCheckpointStatus::Complete;
     }
+    let (pages, bytes) = tx.database_metrics()?;
+    cp.pages_checked = pages;
+    cp.bytes_checked = bytes;
     persist(tx, &cp, &request.now)?;
     Ok(IntegrityStepResponse {
+        checkpoint: cp.clone(),
+        messages,
+        phase: if remaining == 0 {
+            IntegrityPhase::Complete
+        } else {
+            phase
+        },
         status: cp.status,
         cursor: cp.cursor,
         checked_tables: cp.checked_tables,

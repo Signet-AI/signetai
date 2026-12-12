@@ -1,10 +1,7 @@
-import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
+import { open, maintenanceCall, type CoreHandle } from "@signet/core-binding";
 
 import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
-import type { WriteDb } from "../db/owner/accessor";
-import { recoverStaleLeases } from "./stale-leases";
 
 function insertMemory(db: Database, id: string): void {
 	const now = new Date().toISOString();
@@ -18,15 +15,15 @@ function insertMemory(db: Database, id: string): void {
 
 describe("recoverStaleLeases", () => {
 	let db: Database;
+	let handle: CoreHandle;
 
 	beforeEach(() => {
-		db = createMigrationDb(":memory:");
-		db.exec("PRAGMA foreign_keys = ON");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		handle = open(":memory:", { networkFilesystem: false, now: "2026-03-25T00:15:00.000Z" });
+		db = handle.connection();
 	});
 
 	afterEach(() => {
-		db.close();
+		handle.close();
 	});
 
 	it("requeues stale leased jobs and dead-letters exhausted leases", () => {
@@ -58,10 +55,17 @@ describe("recoverStaleLeases", () => {
 			 VALUES (?, ?, 'prospective_index', 'leased', ?, ?, ?, ?, ?)`,
 		).run("job-fresh", "mem-3", 1, 3, freshAt, createdAt, freshAt);
 
-		const result = recoverStaleLeases(db as unknown as WriteDb, {
-			cutoff,
+		const page = maintenanceCall(handle, "recovery.startupStep", {
+			requestId: "stale-leases",
 			now,
+			cutoff,
+			principal: { kind: "workspaceMaintenance", operatorId: "test", local: true },
+			recoveryEpoch: handle.epoch,
+			phase: "lease_repair",
+			limit: 1000,
+			leaseAudit: { actor: "test", actorType: "operator", reason: "test stale lease recovery" },
 		});
+		const result = { pending: page.pending, dead: page.dead, total: page.affected };
 
 		expect(result).toEqual({
 			pending: 1,

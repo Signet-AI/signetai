@@ -91,7 +91,7 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
 				principal,
 				actor: "operator",
 				reason: "repair",
-				expectedCheck: { ok: false, checked: 1, messages: ["corrupt"], phase: "complete" },
+				expectedCheck: { ok: false, checked: 1, messages: ["corrupt"], phase: "complete", schemaVersion: 198 },
 				expectedSchemaVersion: 198,
 			},
 		},
@@ -105,24 +105,55 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
 				...mutation,
 				principal,
 				installCandidateId: "installation",
-				event: { id: "event-a", event: "cli.command", timestamp: now, properties: {} },
+				event: { id: "event-a", event: "command.invoked", timestamp: now, properties: {} },
 				maxPending: 5000,
 			},
 		},
-		{ op: "telemetry.cliClaim", payload: { ...mutation, principal, token: "claim-a", staleBefore: now, limit: 500 } },
+		{
+			op: "telemetry.cliClaim",
+			payload: {
+				...mutation,
+				installCandidateId: "installation",
+				principal,
+				token: "claim-a",
+				staleBefore: now,
+				limit: 500,
+			},
+		},
 		{ op: "telemetry.cliFinish", payload: { ...mutation, principal, token: "claim-a", outcome: "release" } },
 		{ op: "storage.snapshot", payload: { principal, destination: join(root, "snapshot.db"), now, budget } },
 	];
 }
 
 describe("frozen maintenance contract", () => {
-	test("every domain placeholder fails unsupported without committing a ledger result", () => {
+	test("implemented domains commit receipts while pending domains remain unsupported", () => {
 		const handle = host(workspace());
 		const registered = handle.call<readonly { readonly name: string; readonly mutating: boolean }[]>("operations", {});
+		let committed = 0;
 		for (const command of commands(handle.epoch)) {
 			const mutating = "requestId" in command.payload;
 			assert.equal(registered.find((entry) => entry.name === command.op)?.mutating, mutating, command.op);
-			assert.throws(() => maintenanceCall(handle, command.op, command.payload), { code: "UNSUPPORTED" }, command.op);
+			const requestId = `${mutation.requestId}:${command.op}`;
+			const payload = mutating ? { ...command.payload, requestId } : command.payload;
+			if (command.op === "integrity.telemetryRepair") {
+				assert.throws(() => handle.call(command.op, payload, mutating ? requestId : undefined), /schema conflict/);
+			} else if (
+				command.op.startsWith("integrity.") ||
+				command.op.startsWith("recovery.") ||
+				command.op.startsWith("telemetry.")
+			) {
+				const result = handle.call(command.op, payload, mutating ? requestId : undefined);
+				assert.ok(result !== undefined, command.op);
+				if (mutating) {
+					committed++;
+					assert.deepEqual(handle.call(command.op, payload, mutating ? requestId : undefined), result);
+				}
+			} else
+				assert.throws(
+					() => handle.call(command.op, payload, mutating ? requestId : undefined),
+					{ code: "UNSUPPORTED" },
+					command.op,
+				);
 			if (mutating) {
 				assert.throws(() => handle.call(command.op, command.payload), { code: "INVALID_REQUEST" });
 				assert.throws(() => handle.call(command.op, command.payload, "different-id"), { code: "INVALID_REQUEST" });
@@ -136,7 +167,7 @@ describe("frozen maintenance contract", () => {
 		}
 		assert.equal(
 			handle.connection().prepare("SELECT count(*) n FROM core_request_results").get<{ readonly n: number }>()?.n,
-			0,
+			committed,
 		);
 		assert.equal(handle.connection().inTransaction, false);
 	});

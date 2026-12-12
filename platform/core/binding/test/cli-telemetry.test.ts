@@ -51,6 +51,7 @@ function enqueue(id: string, extra: Partial<TelemetryCliEnqueueRequest> = {}) {
 }
 function claim(token: string, extra: Partial<TelemetryCliClaimRequest> = {}) {
 	return maintenanceCall(handle, "telemetry.cliClaim", {
+		installCandidateId: "claim-install",
 		requestId: `claim-${token}`,
 		now,
 		principal,
@@ -90,6 +91,15 @@ test("enqueue chooses the earliest persisted install id and deduplicates event i
 	});
 	assert.equal(rows().length, 1);
 	assert.deepEqual(claim("batch").events, [event("one")]);
+});
+
+test("an empty claim establishes an install and replays without adding events", () => {
+	assert.deepEqual(claim("empty"), { installId: "claim-install", token: "empty", events: [] });
+	assert.deepEqual(claim("empty"), { installId: "claim-install", token: "empty", events: [] });
+	assert.deepEqual(handle.connection().query("SELECT id,created_at FROM telemetry_install").all(), [
+		{ id: "claim-install", created_at: now },
+	]);
+	assert.deepEqual(rows(), []);
 });
 
 test("pending cap prunes only oldest unclaimed unsent CLI rows", () => {
@@ -262,6 +272,7 @@ test("each telemetry mutation requires matching request ids, replays once, and f
 			op: "telemetry.cliClaim",
 			payload: {
 				requestId: "matrix-claim",
+				installCandidateId: "matrix-install",
 				now,
 				principal,
 				token: "matrix-token",
@@ -322,7 +333,7 @@ test("a crashed Node claimant releases its native lock and only stale claims can
 		import { open, maintenanceCall } from ${JSON.stringify(binding)};
 		const handle = open(${JSON.stringify(path)}, { networkFilesystem: false, now: ${JSON.stringify(now)} });
 		maintenanceCall(handle, "telemetry.cliClaim", {
-			requestId: "crashed-claim", now: ${JSON.stringify(now)}, principal: ${JSON.stringify(principal)},
+			installCandidateId: "crashed-install", requestId: "crashed-claim", now: ${JSON.stringify(now)}, principal: ${JSON.stringify(principal)},
 			token: "crashed-token", staleBefore: "2026-12-12T11:50:00.000Z", limit: 1,
 		});
 		process.exit(17);

@@ -214,6 +214,17 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
         self.connection.integrity_check(mode, table, budget)
     }
 
+    fn begin_maintenance_budget(
+        &mut self,
+        budget: &crate::maintenance_contract::MaintenanceBudget,
+    ) -> Result<()> {
+        self.connection.begin_maintenance_budget(budget)
+    }
+
+    fn end_maintenance_budget(&mut self) -> Result<()> {
+        self.connection.end_maintenance_budget()
+    }
+
     fn is_autocommit(&self) -> bool {
         self.connection.is_autocommit()
     }

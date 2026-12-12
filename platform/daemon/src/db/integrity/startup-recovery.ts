@@ -74,7 +74,7 @@ async function runOwnerStartupRecovery(owner: DbOwnerClient, signal?: AbortSigna
 		throw new Error("Startup recovery requires a ready DB owner epoch");
 	const principal = { kind: "workspaceMaintenance", operatorId: "daemon-startup-recovery", local: true } as const;
 	const phases: readonly {
-		readonly phase: RecoveryPhase;
+		readonly phase: Exclude<RecoveryPhase, "lease_repair">;
 		readonly cap: number;
 		readonly cutoff?: string;
 	}[] = [
@@ -89,7 +89,7 @@ async function runOwnerStartupRecovery(owner: DbOwnerClient, signal?: AbortSigna
 		{ phase: "dreaming_passes", cap: JOB_MAX_TOTAL, cutoff: recoveryStartedAt },
 		{ phase: "acp_deliveries", cap: JOB_MAX_TOTAL },
 	];
-	const counts: Record<RecoveryPhase, number> = {
+	const counts: Record<Exclude<RecoveryPhase, "lease_repair">, number> = {
 		jobs: 0,
 		documents: 0,
 		dead_jobs: 0,

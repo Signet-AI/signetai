@@ -1,6 +1,6 @@
-import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, it } from "bun:test";
-import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
+import { migrate, openConnection, type IntegrityStepResponse } from "@signet/core-binding";
+import { afterAll, beforeAll, afterEach, describe, expect, it } from "bun:test";
+import { closeSync, copyFileSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDbOwnerClient, DbOwnerDeadlineError, type DbOwnerClient } from "../owner/client";
@@ -17,6 +17,23 @@ import {
 	updateDatabaseIntegrityStatus,
 } from "./integrity";
 
+const templateDirectory = mkdtempSync(join(tmpdir(), "incremental-template-"));
+const template = join(templateDirectory, "template.db");
+beforeAll(() => {
+	migrate(template, { networkFilesystem: false, now: new Date().toISOString() });
+});
+afterAll(() => {
+	rmSync(templateDirectory, { recursive: true, force: true });
+});
+
+async function completeSweep(options: Parameters<typeof runIncrementalDatabaseIntegrityCheck>[0]) {
+	for (let turn = 0; turn < 32; turn++) {
+		const result = await runIncrementalDatabaseIntegrityCheck(options);
+		if (result.phase !== "running") return result;
+	}
+	throw new Error("Integrity sweep exceeded the fixture's bounded frontier");
+}
+
 const resources: Array<{ readonly directory: string; readonly owner: ReturnType<typeof createDbOwnerClient> }> = [];
 
 afterEach(async () => {
@@ -26,19 +43,37 @@ afterEach(async () => {
 	}
 });
 
+function testDatabase(path: string, options: { readonly readonly?: boolean } = {}) {
+	return openConnection(path, {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		...options,
+		now: new Date().toISOString(),
+	});
+}
+
 function makeDatabase(): {
 	readonly directory: string;
 	readonly path: string;
 	readonly owner: ReturnType<typeof createDbOwnerClient>;
+	readonly objects: number;
 } {
 	const directory = mkdtempSync(join(tmpdir(), "incremental-integrity-"));
 	const path = join(directory, "memory.db");
-	const database = new Database(path);
+	copyFileSync(template, path);
+	const database = testDatabase(path);
 	database.exec("CREATE TABLE alpha (value TEXT); CREATE TABLE beta (value TEXT); CREATE TABLE gamma (value TEXT);");
+	const objects =
+		database
+			.query(
+				"SELECT count(*) n FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name <> 'db_integrity_checkpoints' AND type IN ('table','index','view','trigger')",
+			)
+			.get<{ n: number }>()?.n ?? 0;
 	database.close();
 	const owner = createDbOwnerClient({ dbPath: path });
 	resources.push({ directory, owner });
-	return { directory, path, owner };
+	return { directory, path, owner, objects };
 }
 
 function recordingOwner(
@@ -73,8 +108,10 @@ describe("incremental database integrity maintenance (#1683)", () => {
 
 	it("tolerates concurrent legacy checkpoint upgrades", async () => {
 		const database = makeDatabase();
-		const legacy = new Database(database.path);
+		const legacy = testDatabase(database.path);
 		legacy.exec(`
+            DROP TABLE db_integrity_checkpoints;
+            DELETE FROM schema_migrations WHERE version=199;
 			CREATE TABLE db_integrity_checkpoints (
 				checkpoint_key TEXT PRIMARY KEY,
 				cursor TEXT NOT NULL DEFAULT '',
@@ -87,7 +124,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			)
 		`);
 		legacy.close();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 
 		const checkpoints = await Promise.all([
 			readMigrationVerifyCheckpoint(database.owner, "test.integrity.concurrent-legacy"),
@@ -98,7 +135,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			{ attemptCount: 0, status: "running" },
 		]);
 
-		const verification = new Database(database.path, { readonly: true });
+		const verification = testDatabase(database.path, { readonly: true });
 		const columns = verification.prepare("PRAGMA table_info(db_integrity_checkpoints)").all() as Array<{
 			name: string;
 		}>;
@@ -110,16 +147,16 @@ describe("incremental database integrity maintenance (#1683)", () => {
 
 	it("does not multiply the database-wide page count by the object frontier", async () => {
 		const database = makeDatabase();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 
-		const result = await runIncrementalDatabaseIntegrityCheck({
+		const result = await completeSweep({
 			owner: database.owner,
 			checkpointKey: "test.integrity.database-page-count-math",
-			tablesPerRun: 3,
-			maxWorkUnits: 3,
+			tablesPerRun: 64,
+			maxWorkUnits: 64,
 			runBudgetMs: 5_000,
 		});
-		const verification = new Database(database.path, { readonly: true });
+		const verification = testDatabase(database.path, { readonly: true });
 		const pageCount = (verification.prepare("PRAGMA page_count").get() as { page_count: number }).page_count;
 		const pageSize = (verification.prepare("PRAGMA page_size").get() as { page_size: number }).page_size;
 		verification.close();
@@ -131,17 +168,17 @@ describe("incremental database integrity maintenance (#1683)", () => {
 
 	it("skips FTS objects and continues checking later objects", async () => {
 		const database = makeDatabase();
-		const db = new Database(database.path);
+		const db = testDatabase(database.path);
 		db.exec(`
-			CREATE TABLE session_transcripts (content TEXT NOT NULL);
-			CREATE VIRTUAL TABLE session_transcripts_fts USING fts5(content, content='session_transcripts', content_rowid='rowid');
+			
+			CREATE VIRTUAL TABLE fixture_fts USING fts5(content);
 			CREATE TABLE z_after (value TEXT);
 		`);
 		db.close();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 		const scans: string[] = [];
 
-		const first = await runIncrementalDatabaseIntegrityCheck({
+		const first = await completeSweep({
 			owner: database.owner,
 			checkpointKey: "test.integrity.stuck-frontier-fts-object",
 			tablesPerRun: 64,
@@ -162,12 +199,12 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			phase: "complete",
 			ftsVerification: "unverifiable",
 		});
-		expect(scans.filter((object) => object === "table:session_transcripts_fts")).toHaveLength(1);
+		expect(scans.filter((object) => object === "table:fixture_fts")).toHaveLength(1);
 	});
 
 	it("restarts the sweep when the schema changes behind the saved cursor", async () => {
 		const database = makeDatabase();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 		const scans: string[] = [];
 		const first = await runIncrementalDatabaseIntegrityCheck({
 			owner: database.owner,
@@ -180,11 +217,11 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		});
 		expect(first.phase).toBe("running");
 
-		const db = new Database(database.path);
+		const db = testDatabase(database.path);
 		db.exec("CREATE VIRTUAL TABLE a_new_fts USING fts5(value)");
 		db.close();
 
-		const resumed = await runIncrementalDatabaseIntegrityCheck({
+		const resumed = await completeSweep({
 			owner: database.owner,
 			checkpointKey: "test.integrity.schema-change",
 			tablesPerRun: 64,
@@ -201,7 +238,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 
 	it("commits one table frontier per bounded slice and resumes", async () => {
 		const database = makeDatabase();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 
 		const first = await runIncrementalDatabaseIntegrityCheck({
 			owner: database.owner,
@@ -211,34 +248,35 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		});
 		expect(first.phase).toBe("running");
 		expect(first.checkedObjects).toBe(1);
-		expect(first.remainingObjects).toBe(2);
-		expect(first.lastObject).toBe("table:alpha");
+		expect(first.remainingObjects).toBe(database.objects - 1);
+		expect(first.lastObject).toBe("table:_signet_vacuum_conversion");
 		expect(first.databasePagesObserved).toBeGreaterThan(0);
 		expect(first.databaseBytesObserved).toBeGreaterThan(0);
 		expect(first.ownerQueueAdmissionMs).toBeGreaterThanOrEqual(0);
 		expect(first.ownerExecutionMs).toBeGreaterThanOrEqual(0);
 
-		const second = await runIncrementalDatabaseIntegrityCheck({
+		const second = await completeSweep({
 			owner: database.owner,
 			checkpointKey: "test.integrity.resume",
-			tablesPerRun: 2,
+			tablesPerRun: 64,
+			maxWorkUnits: 64,
 			runBudgetMs: 5_000,
 		});
 		expect(second.phase).toBe("complete");
-		expect(second.checkedObjects).toBe(3);
+		expect(second.checkedObjects + (second.skippedObjects ?? 0)).toBe(database.objects);
 		expect(second.remainingObjects).toBe(0);
 		expect(second.failedObjects).toBe(0);
 		expect(getDatabaseIntegrityStatus()).toMatchObject({
 			state: "healthy",
 			phase: "complete",
-			ftsVerification: "complete",
+			ftsVerification: "unverifiable",
 		});
 		expect(getDatabaseIntegrityStatus().incrementalProgress?.phase).toBe("complete");
 	});
 
 	it("stops at a checkpoint when cancelled before the next owner job", async () => {
 		const database = makeDatabase();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 		const controller = new AbortController();
 		controller.abort();
 
@@ -255,7 +293,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 
 	it("uses the maintenance lane and records a bounded work estimate", async () => {
 		const database = makeDatabase();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 		const result = await runIncrementalDatabaseIntegrityCheck({
 			owner: database.owner,
 			checkpointKey: "test.integrity.lane",
@@ -302,15 +340,15 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		expect(result.phase).toBe("timed_out");
 		expect(result.remainingObjects).toBe(0);
 		expect(metricsSettled).toBe(true);
-		expect(operations).toEqual(["integrity.checkpoint.ensure"]);
+		expect(operations).toEqual(["integrity.checkpointGet"]);
 	});
 
 	it("preserves the checkpoint across a hard 100ms run budget and resumes", async () => {
 		const database = makeDatabase();
-		const extraTables = new Database(database.path);
+		const extraTables = testDatabase(database.path);
 		for (let index = 0; index < 40; index += 1) extraTables.exec(`CREATE TABLE budget_${index} (value TEXT)`);
 		extraTables.close();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 
 		const timedOut = await runIncrementalDatabaseIntegrityCheck({
 			owner: database.owner,
@@ -323,7 +361,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		expect(timedOut.phase).toBe("timed_out");
 		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "unavailable", phase: "timed_out" });
 
-		const resumed = await runIncrementalDatabaseIntegrityCheck({
+		const resumed = await completeSweep({
 			owner: database.owner,
 			checkpointKey: "test.integrity.hard-budget",
 			tablesPerRun: 64,
@@ -336,15 +374,15 @@ describe("incremental database integrity maintenance (#1683)", () => {
 
 	it("enumerates indexes, views, triggers, and runs the targeted telemetry integrity phase", async () => {
 		const database = makeDatabase();
-		const db = new Database(database.path);
+		const db = testDatabase(database.path);
 		db.exec(
-			"CREATE TABLE telemetry_events (event TEXT); CREATE INDEX telemetry_event_idx ON telemetry_events(event); CREATE VIEW alpha_view AS SELECT value FROM alpha; CREATE TRIGGER alpha_trigger AFTER INSERT ON alpha BEGIN SELECT 1; END",
+			"CREATE INDEX telemetry_event_idx ON telemetry_events(event); CREATE VIEW alpha_view AS SELECT value FROM alpha; CREATE TRIGGER alpha_trigger AFTER INSERT ON alpha BEGIN SELECT 1; END",
 		);
 		db.close();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 		const scans: string[] = [];
 
-		const result = await runIncrementalDatabaseIntegrityCheck({
+		const result = await completeSweep({
 			owner: database.owner,
 			checkpointKey: "test.integrity.schema-objects",
 			tablesPerRun: 64,
@@ -361,14 +399,15 @@ describe("incremental database integrity maintenance (#1683)", () => {
 
 	it("resumes from the committed frontier without re-querying it after interruption", async () => {
 		const database = makeDatabase();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 		const controller = new AbortController();
 		const scans: string[] = [];
 		let firstFrontierCommitted = false;
 		const first = await runIncrementalDatabaseIntegrityCheck({
 			owner: database.owner,
 			checkpointKey: "test.integrity.owner-interruption",
-			tablesPerRun: 3,
+			tablesPerRun: 64,
+			maxWorkUnits: 64,
 			onObjectScan: (object) => {
 				scans.push(`${object.type}:${object.name}`);
 			},
@@ -383,16 +422,17 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		});
 		expect(first.phase).toBe("cancelled");
 		expect(first.checkedObjects).toBe(1);
-		expect(first.lastObject).toBe("table:alpha");
+		expect(first.lastObject).toBe("table:_signet_vacuum_conversion");
 
 		const freshOwner = createDbOwnerClient({ dbPath: database.path });
 		resources.push({ directory: database.directory, owner: freshOwner });
-		await freshOwner.start();
+		await freshOwner.initialize(database.directory);
 		const resumedProgress: IncrementalIntegrityProgress[] = [];
-		const resumed = await runIncrementalDatabaseIntegrityCheck({
+		const resumed = await completeSweep({
 			owner: freshOwner,
 			checkpointKey: "test.integrity.owner-interruption",
-			tablesPerRun: 3,
+			tablesPerRun: 64,
+			maxWorkUnits: 64,
 			onObjectScan: (object) => {
 				scans.push(`${object.type}:${object.name}`);
 			},
@@ -400,17 +440,17 @@ describe("incremental database integrity maintenance (#1683)", () => {
 				resumedProgress.push(progress);
 			},
 		});
-		expect(resumedProgress[0]?.lastObject).toBe("table:alpha");
+		expect(resumedProgress[0]?.lastObject).toBe("table:_signet_vacuum_conversion");
 		expect(resumedProgress[0]?.checkedObjects).toBe(1);
 		expect(resumed.phase).toBe("complete");
-		expect(resumed.checkedObjects).toBe(3);
-		expect(scans.filter((object) => object === "table:alpha")).toHaveLength(1);
+		expect(resumed.checkedObjects + (resumed.skippedObjects ?? 0)).toBe(database.objects);
+		expect(scans.filter((object) => object === "table:_signet_vacuum_conversion")).toHaveLength(1);
 	});
 
 	it("checks a table too large for one owner job in bounded rowid chunks that resume across runs (#2126)", async () => {
 		resetGlobalIntegrityLatch();
 		const database = makeDatabase();
-		const db = new Database(database.path);
+		const db = testDatabase(database.path);
 		db.exec("CREATE TABLE history (id TEXT PRIMARY KEY, payload TEXT NOT NULL)");
 		db.exec("CREATE INDEX history_payload ON history(payload)");
 		db.exec(`
@@ -424,7 +464,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 				(9007199254740995, 'past-safe-integer-2', 'payload-past-2')
 		`);
 		db.close();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 		const statements: Array<{ readonly sql: string; readonly params: readonly unknown[] }> = [];
 		const owner = recordingOwner(database.owner, statements);
 		const options = {
@@ -470,14 +510,14 @@ describe("incremental database integrity maintenance (#1683)", () => {
 	it("moves a table whose size probe hits the owner deadline onto the chunked scan in the next slice", async () => {
 		resetGlobalIntegrityLatch();
 		const database = makeDatabase();
-		const db = new Database(database.path);
+		const db = testDatabase(database.path);
 		db.exec("CREATE TABLE history (payload TEXT)");
 		db.exec(`
 			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
 			INSERT INTO history SELECT printf('payload-%d', i) FROM n
 		`);
 		db.close();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 		let probes = 0;
 		const owner = new Proxy(database.owner, {
 			get(target, property) {
@@ -528,7 +568,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 	it("scans by an unshadowed rowid alias and skips a large table that declares all of them", async () => {
 		resetGlobalIntegrityLatch();
 		const database = makeDatabase();
-		const db = new Database(database.path);
+		const db = testDatabase(database.path);
 		db.exec("CREATE TABLE shadowed (rowid TEXT, payload TEXT)");
 		db.exec("CREATE TABLE unaddressable (rowid TEXT, _rowid_ TEXT, oid TEXT)");
 		db.exec(`
@@ -540,7 +580,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			INSERT INTO unaddressable SELECT 'a', 'b', 'c' FROM n
 		`);
 		db.close();
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 		const statements: Array<{ readonly sql: string; readonly params: readonly unknown[] }> = [];
 		const owner = recordingOwner(database.owner, statements);
 
@@ -572,7 +612,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 	it("records an unreadable chunk of a large table as a failed object and finishes the sweep", async () => {
 		resetGlobalIntegrityLatch();
 		const database = makeDatabase();
-		const db = new Database(database.path);
+		const db = testDatabase(database.path);
 		db.exec("CREATE TABLE history (payload TEXT)");
 		db.exec(`
 			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
@@ -589,7 +629,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		const file = openSync(database.path, "r+");
 		writeSync(file, Buffer.from([0xff]), 0, 1, (lastLeaf - 1) * pageSize);
 		closeSync(file);
-		await database.owner.start();
+		await database.owner.initialize(database.directory);
 		const scans: string[] = [];
 
 		const errors: string[] = [];

@@ -132,7 +132,9 @@ impl Instance {
                 }
                 request.scope.validate()?;
                 serde_json::to_value(signet_core::executor::run_read(&mut self.conn, |tx| {
-                    signet_core::offline_inspect::inspect(tx, &request)
+                    tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                        signet_core::offline_inspect::inspect(tx, &request)
+                    })
                 })?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -146,7 +148,9 @@ impl Instance {
                 }
                 request.scope.validate()?;
                 serde_json::to_value(signet_core::executor::run_read(&mut self.conn, |tx| {
-                    signet_core::offline_vector::inspect(tx, &request)
+                    tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                        signet_core::offline_vector::inspect(tx, &request)
+                    })
                 })?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -185,7 +189,11 @@ impl Instance {
                     op,
                     fingerprint,
                     &request.now,
-                    |tx| signet_core::offline_portable::import_bundle(tx, &request),
+                    |tx| {
+                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                            signet_core::offline_portable::import_bundle(tx, &request)
+                        })
+                    },
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -217,7 +225,11 @@ impl Instance {
                     op,
                     fingerprint,
                     &request.now,
-                    |tx| signet_core::offline_portable::import_log_chunk(tx, &request),
+                    |tx| {
+                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                            signet_core::offline_portable::import_log_chunk(tx, &request)
+                        })
+                    },
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -240,7 +252,9 @@ impl Instance {
                     ));
                 }
                 serde_json::to_value(signet_core::executor::run_read(&mut self.conn, |tx| {
-                    signet_core::offline_portable::export_page(tx, &request)
+                    tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                        signet_core::offline_portable::export_page(tx, &request)
+                    })
                 })?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -293,7 +307,11 @@ impl Instance {
                     op,
                     fingerprint,
                     &request.now,
-                    |tx| signet_core::offline_vector::admission_repair_step(tx, &request),
+                    |tx| {
+                        tx.with_maintenance_budget(&request.budget, |tx| {
+                            signet_core::offline_vector::admission_repair_step(tx, &request)
+                        })
+                    },
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -306,9 +324,11 @@ impl Instance {
                     ));
                 }
                 request.principal.require_workspace()?;
-                request.budget.validate()?;
+                request.budget.validate_check(&request.mode)?;
                 serde_json::to_value(signet_core::executor::run_read(&mut self.conn, |tx| {
-                    signet_core::integrity_ops::check(tx, &request)
+                    tx.with_maintenance_budget(&request.budget, |tx| {
+                        signet_core::integrity_ops::check(tx, &request)
+                    })
                 })?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -337,7 +357,11 @@ impl Instance {
                     op,
                     fingerprint,
                     &request.now,
-                    |tx| signet_core::integrity_ops::step(tx, &request),
+                    |tx| {
+                        tx.with_maintenance_budget(&request.limits, |tx| {
+                            signet_core::integrity_ops::step(tx, &request)
+                        })
+                    },
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -351,7 +375,9 @@ impl Instance {
                 }
                 request.principal.require_workspace()?;
                 serde_json::to_value(signet_core::executor::run_read(&mut self.conn, |tx| {
-                    signet_core::integrity_ops::checkpoint_get(tx, &request)
+                    tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                        signet_core::integrity_ops::checkpoint_get(tx, &request)
+                    })
                 })?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -378,7 +404,11 @@ impl Instance {
                     op,
                     fingerprint,
                     &request.now,
-                    |tx| signet_core::integrity_ops::checkpoint_attempt(tx, &request),
+                    |tx| {
+                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                            signet_core::integrity_ops::checkpoint_attempt(tx, &request)
+                        })
+                    },
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -406,7 +436,11 @@ impl Instance {
                     op,
                     fingerprint,
                     &request.now,
-                    |tx| signet_core::integrity_ops::checkpoint_terminal(tx, &request),
+                    |tx| {
+                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                            signet_core::integrity_ops::checkpoint_terminal(tx, &request)
+                        })
+                    },
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -433,7 +467,11 @@ impl Instance {
                     op,
                     fingerprint,
                     &request.now,
-                    |tx| signet_core::integrity_ops::telemetry_repair(tx, &request),
+                    |tx| {
+                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                            signet_core::integrity_ops::telemetry_repair(tx, &request)
+                        })
+                    },
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -471,7 +509,11 @@ impl Instance {
                     op,
                     fingerprint,
                     &request.now,
-                    |tx| signet_core::startup_recovery::startup_step(tx, &request),
+                    |tx| {
+                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                            signet_core::startup_recovery::startup_step(tx, &request)
+                        })
+                    },
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -503,7 +545,11 @@ impl Instance {
                     op,
                     fingerprint,
                     &request.now,
-                    |tx| signet_core::cli_telemetry::enqueue(tx, &request),
+                    |tx| {
+                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                            signet_core::cli_telemetry::enqueue(tx, &request)
+                        })
+                    },
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -535,7 +581,11 @@ impl Instance {
                     op,
                     fingerprint,
                     &request.now,
-                    |tx| signet_core::cli_telemetry::claim(tx, &request),
+                    |tx| {
+                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                            signet_core::cli_telemetry::claim(tx, &request)
+                        })
+                    },
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
@@ -562,7 +612,11 @@ impl Instance {
                     op,
                     fingerprint,
                     &request.now,
-                    |tx| signet_core::cli_telemetry::finish(tx, &request),
+                    |tx| {
+                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                            signet_core::cli_telemetry::finish(tx, &request)
+                        })
+                    },
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }

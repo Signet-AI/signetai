@@ -439,30 +439,6 @@
       "category": "hot-path"
     },
     {
-      "path": "db/integrity/integrity.ts",
-      "line": 524,
-      "api": "withWriteTxAsync",
-      "source": "return accessor.withWriteTxAsync(processBatch, { siteToken: \"db:database.integrity.write\" });",
-      "category": "hot-path",
-      "siteToken": "db:database.integrity.write"
-    },
-    {
-      "path": "db/integrity/integrity.ts",
-      "line": 663,
-      "api": "withReadDbAsync",
-      "source": "return await accessor.withReadDbAsync(",
-      "category": "hot-path",
-      "siteToken": "db:database.integrity.read-checks"
-    },
-    {
-      "path": "db/integrity/integrity.ts",
-      "line": 771,
-      "api": "withReadDbAsync",
-      "source": "? await accessor.withReadDbAsync(async (db) => check(db, \"integrity_check\", \"telemetry_events\"), {",
-      "category": "hot-path",
-      "siteToken": "db:database.integrity.verify"
-    },
-    {
       "path": "db/integrity/migration-verify.ts",
       "line": 28,
       "api": "readFileSync",
@@ -545,30 +521,6 @@
       "api": "existsSync",
       "source": "cleaned = childStopped && !existsSync(root);",
       "category": "hot-path"
-    },
-    {
-      "path": "db/integrity/startup-recovery.ts",
-      "line": 72,
-      "api": "withWriteTxAsync",
-      "source": "return accessor.withWriteTxAsync(processBatch, { siteToken: \"db:startup.recovery.write-batch\" });",
-      "category": "hot-path",
-      "siteToken": "db:startup.recovery.write-batch"
-    },
-    {
-      "path": "db/integrity/startup-recovery.ts",
-      "line": 85,
-      "api": "withReadDbAsync",
-      "source": "const batch = await accessor.withReadDbAsync(async (db) => fetchBatch(db, limit), {",
-      "category": "hot-path",
-      "siteToken": "db:startup.recovery.fetch-batch"
-    },
-    {
-      "path": "db/integrity/startup-recovery.ts",
-      "line": 507,
-      "api": "withReadDbAsync",
-      "source": "const migrationInProgress = await accessor.withReadDbAsync(",
-      "category": "hot-path",
-      "siteToken": "db:startup.recovery.embedding-state"
     },
     {
       "path": "db/maintenance/repair-actions.ts",

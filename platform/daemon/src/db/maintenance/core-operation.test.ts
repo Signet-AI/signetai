@@ -46,7 +46,7 @@ describe("typed maintenance owner transport", () => {
 				{ op: "integrity.checkpointGet", payload: { principal, checkpointKey: "startup" } },
 				options,
 			),
-		).rejects.toMatchObject({ code: "UNSUPPORTED" });
+		).resolves.toEqual({});
 		await expect(
 			coreOperation(
 				client,
@@ -56,7 +56,7 @@ describe("typed maintenance owner transport", () => {
 				},
 				options,
 			),
-		).rejects.toMatchObject({ code: "UNSUPPORTED" });
+		).resolves.toEqual({ affected: 0 });
 		await expect(
 			coreOperation(
 				client,
@@ -66,7 +66,7 @@ describe("typed maintenance owner transport", () => {
 				},
 				options,
 			),
-		).rejects.toMatchObject({ code: "UNSUPPORTED" });
+		).resolves.toMatchObject({ phase: "jobs", affected: 0, complete: true });
 		await expect(
 			coreOperation(
 				client,
@@ -94,7 +94,7 @@ describe("typed maintenance owner transport", () => {
 			},
 			{ operation: "maintenance-proof", lane: "read", deadlineMs: 10000 },
 		).result;
-		expect(rows).toEqual([{ epoch, results: 0 }]);
+		expect(rows).toEqual([{ epoch, results: 2 }]);
 	});
 
 	test("verify-only checks keep the staged zero-epoch handle without initializing", async () => {
@@ -112,7 +112,7 @@ describe("typed maintenance owner transport", () => {
 				},
 				{ deadlineMs: 10000, lane: "verify" },
 			),
-		).rejects.toMatchObject({ code: "UNSUPPORTED" });
+		).resolves.toMatchObject({ ok: true, phase: "complete" });
 		expect(client.health().coreEpoch).toBeUndefined();
 		expect(client.health().databaseReady).toBe(false);
 	});

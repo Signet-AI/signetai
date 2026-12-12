@@ -77,10 +77,31 @@ pub fn value(value: ValueRef<'_>) -> Result<Value> {
     })
 }
 
+struct MaintenanceScope {
+    started: std::time::Instant,
+    budget: signet_core::maintenance_contract::MaintenanceBudget,
+    work: std::sync::atomic::AtomicU64,
+}
+
+impl MaintenanceScope {
+    fn check(&self) -> Result<()> {
+        if self.started.elapsed().as_millis() >= u128::from(self.budget.deadline_ms) {
+            return Err(Error::Deadline);
+        }
+        if self.work.load(std::sync::atomic::Ordering::Relaxed) > self.budget.max_work_units {
+            return Err(Error::LimitExceeded(
+                "Maintenance work budget exceeded".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub struct Sqlite {
     cursors: HashMap<u64, Cursor>,
     retained: HashMap<u64, Statement<'static>>,
     next_statement: u64,
+    budgets: Vec<std::sync::Arc<MaintenanceScope>>,
     pub(crate) db: Box<rusqlite::Connection>,
     _lock: Option<File>,
 }
@@ -212,6 +233,7 @@ impl Sqlite {
             cursors: HashMap::new(),
             retained: HashMap::new(),
             next_statement: 0,
+            budgets: Vec::new(),
             db: Box::new(db),
             _lock: lock,
         })
@@ -458,21 +480,9 @@ impl Connection for Sqlite {
         use signet_core::maintenance_contract::{
             IntegrityCheckMode, IntegrityCheckResponse, IntegrityPhase,
         };
-        budget.validate()?;
-        let started = std::time::Instant::now();
-        let deadline = std::time::Duration::from_millis(budget.deadline_ms);
-        let max_work = budget.max_work_units;
-        let mut work = 0u64;
-        self.db
-            .progress_handler(
-                100,
-                Some(move || {
-                    work = work.saturating_add(1);
-                    work > max_work || started.elapsed() >= deadline
-                }),
-            )
-            .map_err(sqlite_error)?;
-        let result = (|| {
+        budget.validate_check(mode)?;
+        self.begin_maintenance_budget(budget)?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let sql = match (mode, table) {
                 (IntegrityCheckMode::Quick, None) => "PRAGMA quick_check".to_owned(),
                 (IntegrityCheckMode::Full, None) => "PRAGMA integrity_check".to_owned(),
@@ -509,29 +519,85 @@ impl Connection for Sqlite {
                 messages.push(message.to_owned());
                 Ok(true)
             })?;
-            if started.elapsed() >= deadline {
-                return Err(Error::Deadline);
-            }
             Ok(IntegrityCheckResponse {
                 ok: messages.len() == 1 && messages[0] == "ok",
                 checked: messages.len() as u64,
                 messages,
                 phase: IntegrityPhase::Complete,
+                schema_version: self
+                    .query("PRAGMA schema_version", Params::None)?
+                    .first("schema_version")
+                    .and_then(Value::as_i64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| Error::Invalid("Invalid schema cookie".into()))?,
             })
-        })();
+        }));
+        let cleanup = self.end_maintenance_budget();
+        match result {
+            Ok(result) => { cleanup?; result },
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    fn begin_maintenance_budget(
+        &mut self,
+        budget: &signet_core::maintenance_contract::MaintenanceBudget,
+    ) -> Result<()> {
+        budget.validate_check(&signet_core::maintenance_contract::IntegrityCheckMode::Full)?;
+        let scope = std::sync::Arc::new(MaintenanceScope {
+            started: std::time::Instant::now(),
+            budget: budget.clone(),
+            work: std::sync::atomic::AtomicU64::new(0),
+        });
+        let mut scopes = self.budgets.clone();
+        scopes.push(scope.clone());
         self.db
-            .progress_handler(0, None::<fn() -> bool>)
+            .progress_handler(
+                100,
+                Some(move || {
+                    let mut interrupted = false;
+                    for scope in &scopes {
+                        scope
+                            .work
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        interrupted |= scope.check().is_err();
+                    }
+                    interrupted
+                }),
+            )
             .map_err(sqlite_error)?;
-        result.map_err(|error| match error {
-            Error::Sqlite { code, .. } if code & 255 == rusqlite::ffi::SQLITE_INTERRUPT => {
-                if started.elapsed() >= deadline {
-                    Error::Deadline
-                } else {
-                    Error::LimitExceeded("Integrity check work budget exceeded".into())
-                }
-            }
-            error => error,
-        })
+        self.budgets.push(scope);
+        Ok(())
+    }
+
+    fn end_maintenance_budget(&mut self) -> Result<()> {
+        let scope = self
+            .budgets
+            .pop()
+            .ok_or_else(|| Error::Invalid("No maintenance budget to restore".into()))?;
+        if self.budgets.is_empty() {
+            self.db
+                .progress_handler(0, None::<fn() -> bool>)
+                .map_err(sqlite_error)?;
+        } else {
+            let scopes = self.budgets.clone();
+            self.db
+                .progress_handler(
+                    100,
+                    Some(move || {
+                        let mut interrupted = false;
+                        for scope in &scopes {
+                            scope
+                                .work
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            interrupted |= scope.check().is_err();
+                        }
+                        interrupted
+                    }),
+                )
+                .map_err(sqlite_error)?;
+        }
+        scope.check()
     }
 
     fn is_autocommit(&self) -> bool {

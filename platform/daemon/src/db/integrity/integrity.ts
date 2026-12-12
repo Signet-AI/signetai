@@ -671,8 +671,6 @@ export async function repairTelemetryIndexes(
 			latestStatus = statusWith("healthy", quick, telemetry, [], "complete", 0, null, owner);
 			return latestStatus;
 		}
-		if (options.expectedSchemaVersion === undefined)
-			throw new Error("Telemetry repair requires an expected schema version from the maintenance owner");
 		const repair = await runOwnerJob<IntegrityTelemetryRepairResponse>(
 			owner,
 			maintenanceOwnerRequest({
@@ -684,7 +682,7 @@ export async function repairTelemetryIndexes(
 					actor: options.actor ?? "daemon.integrity",
 					reason: options.reason ?? "Targeted telemetry integrity check failed",
 					expectedCheck: detected,
-					expectedSchemaVersion: options.expectedSchemaVersion,
+					expectedSchemaVersion: options.expectedSchemaVersion ?? detected.schemaVersion,
 				},
 			}),
 			"integrity.telemetryRepair",

@@ -59,7 +59,9 @@ import { classifyEntityQuality } from "../../ontology/graph/entity-quality";
 import { logger } from "../../runtime/logging/logger";
 import { reconcileOntologyContradictionsInTx } from "../../ontology/contradictions/state";
 import type { EmbeddingConfig, PipelineV2Config } from "../../config/memory-config";
-import { recoverStaleLeases } from "../../workers/stale-leases";
+import { randomUUID } from "node:crypto";
+import { coreOperation } from "./core-operation";
+import { INTEGRITY_PRINCIPAL } from "../integrity/incremental";
 import { isSystemPressureHigh } from "../../telemetry/pressure/system-pressure";
 import { insertHistoryEvent } from "../../memory/transactions";
 import { runVectorRepair, type VectorRepairOptions, type VectorRepairResult } from "../../embeddings/vectors/repair";
@@ -289,6 +291,7 @@ export async function releaseStaleLeases(
 	cfg: PipelineV2Config,
 	ctx: RepairContext,
 	limiter: RateLimiter,
+	ownerMaintenance?: DbOwnerMaintenance | null,
 ): Promise<RepairResult> {
 	const action = "releaseStaleLeases";
 	const gate = checkRepairGate(cfg, ctx, limiter, action, cfg.repair.requeueCooldownMs, cfg.repair.requeueHourlyBudget);
@@ -304,23 +307,59 @@ export async function releaseStaleLeases(
 
 	const cutoff = new Date(Date.now() - cfg.worker.leaseTimeoutMs).toISOString();
 
-	const result = await withRepairWriteTx(
-		accessor,
-		(db) => {
-			const now = new Date().toISOString();
-			const recovered = recoverStaleLeases(db, { cutoff, now });
-			const msg =
-				recovered.dead > 0
-					? `released ${recovered.pending} stale lease(s) back to pending and dead-lettered ${recovered.dead} exhausted job(s)`
-					: `released ${recovered.pending} stale lease(s) back to pending`;
-			writeRepairAudit(db, action, ctx, recovered.total, msg);
-			return {
-				msg,
-				recovered,
-			};
-		},
-		"db:repair.release-leases.write",
-	);
+	if (ownerMaintenance === undefined) {
+		const result = await withRegisteredDbOwnerMaintenance((maintenance) =>
+			releaseStaleLeases(accessor, cfg, ctx, limiter, maintenance),
+		);
+		if (result !== undefined) return result;
+		throw new Error("DB owner unavailable for stale lease repair");
+	}
+	if (ownerMaintenance === null) throw new Error("DB owner unavailable for stale lease repair");
+	const epoch = ownerMaintenance.owner.health().coreEpoch;
+	if (epoch === undefined || epoch <= 0) throw new Error("Lease repair requires an admitted owner epoch");
+	const now = new Date().toISOString();
+	let cursor: string | undefined;
+	let pending = 0;
+	let dead = 0;
+	const deadline = Date.now() + 30_000;
+	do {
+		const page = await coreOperation(
+			ownerMaintenance.owner,
+			{
+				op: "recovery.startupStep",
+				payload: {
+					requestId: randomUUID(),
+					now,
+					principal: INTEGRITY_PRINCIPAL,
+					recoveryEpoch: epoch,
+					phase: "lease_repair",
+					limit: 1000,
+					cutoff,
+					cursor,
+					leaseAudit: {
+						actor: ctx.actor,
+						actorType: ctx.actorType,
+						reason: ctx.reason,
+						repairRequestId: ctx.requestId,
+					},
+				},
+			},
+			{ deadlineMs: Math.max(1, deadline - Date.now()) },
+		);
+		pending += page.pending ?? 0;
+		dead += page.dead ?? 0;
+		cursor = page.cursor ?? undefined;
+		if (page.complete) break;
+		if (cursor === undefined) throw new Error("Lease repair returned incomplete without a continuation");
+		if (Date.now() >= deadline) throw new Error("Lease repair deadline exceeded after committed progress");
+	} while (cursor !== undefined);
+	const result = {
+		recovered: { pending, dead, total: pending + dead },
+		msg:
+			dead > 0
+				? `released ${pending} stale lease(s) back to pending and dead-lettered ${dead} exhausted job(s)`
+				: `released ${pending} stale lease(s) back to pending`,
+	};
 
 	limiter.record(action);
 	logger.info("pipeline", "repair: released stale leases", {

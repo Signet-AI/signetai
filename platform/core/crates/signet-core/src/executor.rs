@@ -17,8 +17,41 @@ impl Tx<'_> {
         table: Option<&str>,
         budget: &crate::maintenance_contract::MaintenanceBudget,
     ) -> Result<crate::maintenance_contract::IntegrityCheckResponse> {
-        budget.validate()?;
+        budget.validate_check(mode)?;
         self.conn.integrity_check(mode, table, budget)
+    }
+
+    pub fn with_maintenance_budget<R>(
+        &mut self,
+        budget: &crate::maintenance_contract::MaintenanceBudget,
+        f: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
+        self.conn.begin_maintenance_budget(budget)?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        let cleanup = self.conn.end_maintenance_budget();
+        match result {
+            Ok(result) => {
+                cleanup?;
+                result
+            }
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    pub fn database_metrics(&mut self) -> Result<(u64, u64)> {
+        let mut metric = |name: &str| -> Result<u64> {
+            self.conn
+                .query(&format!("PRAGMA {name}"), Params::None)?
+                .first(name)
+                .and_then(Value::as_i64)
+                .and_then(|v| u64::try_from(v).ok())
+                .ok_or_else(|| Error::Invalid("Invalid database metric".into()))
+        };
+        let pages = metric("page_count")?;
+        let bytes = pages
+            .checked_mul(metric("page_size")?)
+            .ok_or_else(|| Error::Invalid("Database metric overflow".into()))?;
+        Ok((pages, bytes))
     }
 
     pub fn schema_version(&mut self) -> Result<i64> {

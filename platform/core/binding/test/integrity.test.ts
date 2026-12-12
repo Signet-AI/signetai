@@ -104,7 +104,13 @@ describe("Rust integrity operation owner", () => {
 		db.exec(
 			"CREATE TABLE aaa_integrity_scan(payload TEXT); INSERT INTO aaa_integrity_scan(rowid,payload) VALUES(-7,'a'),(9007199254740993,'b'),(9007199254740995,'c')",
 		);
-		const payload = { checkpointKey: "scan.test", scope, limits: { ...budget, maxRows: 2 } };
+		const payload = {
+			checkpointKey: "scan.test",
+			scope,
+			largeTableRows: 2,
+			scanChunkRows: 2,
+			limits: { ...budget, maxRows: 2 },
+		};
 		const first = mutation<IntegrityStepResponse>(handle, "integrity.step", "slice-1", payload);
 		expect(first.hasMore).toBe(true);
 		expect(first.scannedRows).toBe(2);
@@ -164,7 +170,13 @@ describe("Rust integrity operation owner", () => {
 		db.exec(
 			"CREATE TABLE aaa_shadowed(rowid TEXT,payload TEXT); CREATE TABLE aab_unaddressable(rowid TEXT,_rowid_ TEXT,oid TEXT); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO aaa_shadowed SELECT 'r','payload' FROM n; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO aab_unaddressable SELECT 'a','b','c' FROM n",
 		);
-		const payload = { checkpointKey: "aliases.test", scope, limits: { ...budget, maxRows: 20 } };
+		const payload = {
+			checkpointKey: "aliases.test",
+			scope,
+			largeTableRows: 20,
+			scanChunkRows: 20,
+			limits: { ...budget, maxRows: 20 },
+		};
 		for (let i = 0; i < 3; i++) mutation(handle, "integrity.step", `alias-${i}`, payload);
 		expect(
 			handle.call<IntegrityCheckpointGetResponse>("integrity.checkpointGet", {
@@ -183,6 +195,8 @@ describe("Rust integrity operation owner", () => {
 			mutation(handle, "integrity.step", "byte-denied", {
 				checkpointKey: "bytes.test",
 				scope,
+				largeTableRows: 1,
+				scanChunkRows: 1,
 				limits: { ...budget, maxRows: 1, maxBytes: 1 },
 			}),
 		).toThrow("byte budget");

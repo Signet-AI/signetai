@@ -28,6 +28,8 @@ export const integrityBudget = (deadlineMs: number, maxRows = MAINTENANCE_CAPS.m
 	deadlineMs: Math.min(MAINTENANCE_CAPS.maxDeadlineMs, deadlineMs),
 });
 
+export const fullIntegrityBudget = (deadlineMs: number) => ({ ...integrityBudget(1), deadlineMs });
+
 export type IncrementalIntegrityPhase = "running" | "complete" | "cancelled" | "timed_out" | "unavailable" | "degraded";
 export function nextIncrementalIntegrityRetryDelay(phase: IncrementalIntegrityPhase, previousDelayMs: number): number {
 	if (phase === "running") return 1_000;
@@ -105,10 +107,8 @@ export async function runIncrementalDatabaseIntegrityCheck(
 	const slices = Math.min(bounded(options.tablesPerRun, 8, 64), bounded(options.maxWorkUnits, 8, 64));
 	const ownerDeadlineMs = bounded(options.ownerDeadlineMs, 1_000, 5_000);
 	const runBudgetMs = bounded(options.runBudgetMs, 5_000, 60_000);
-	const maxRows = Math.min(
-		bounded(options.scanChunkRows, 20_000, 100_000),
-		bounded(options.largeTableRows, 100_000, 100_000),
-	);
+	const scanChunkRows = bounded(options.scanChunkRows, 20_000, 100_000);
+	const largeTableRows = bounded(options.largeTableRows, 100_000, 1_000_000);
 	const started = Date.now();
 	let queueMs = 0;
 	let executionMs = 0;
@@ -177,7 +177,9 @@ export async function runIncrementalDatabaseIntegrityCheck(
 						principal: INTEGRITY_PRINCIPAL,
 						checkpointKey: key,
 						scope: { kind: "workspaceBackup", principal: INTEGRITY_PRINCIPAL },
-						limits: integrityBudget(jobOptions().deadlineMs ?? ownerDeadlineMs, maxRows),
+						limits: integrityBudget(jobOptions().deadlineMs ?? ownerDeadlineMs),
+						largeTableRows,
+						scanChunkRows,
 					},
 				}),
 				"integrity.step",
@@ -185,21 +187,21 @@ export async function runIncrementalDatabaseIntegrityCheck(
 				jobOptions(),
 			);
 			const before = cp;
-			cp = await getCheckpoint(options.owner, key, jobOptions());
-			if (cp === undefined) throw new Error("Committed integrity checkpoint is missing");
+			cp = result.checkpoint;
 			remaining = result.remaining;
 			const object = objectFromCursor(cp.objectCursor || cp.cursor);
 			if (object !== null && (before?.objectCursor || before?.cursor) !== (cp.objectCursor || cp.cursor))
 				await options.onObjectScan?.(object);
-			if (cp.failedTables > (before?.failedTables ?? 0))
-				errors.push(`${object?.name ?? "database"}: integrity check failed`);
+			for (const message of result.messages) errors.push(`${object?.name ?? "database"}: ${message}`);
+			if (result.phase === "timed_out" || result.phase === "cancelled" || result.phase === "unavailable")
+				phase = result.phase;
 			if (result.status === "complete") phase = "complete";
 			else if (result.status !== "running") {
 				phase = "degraded";
 				reason = result.status;
 			}
 			await emit();
-			if (!result.hasMore || phase === "degraded") break;
+			if (!result.hasMore || phase !== "running") break;
 		}
 		if (phase === "running") reason = "maintenance object budget exhausted at an object checkpoint";
 	} catch (error) {

@@ -216,6 +216,7 @@ export async function flushCliTelemetry(
 	try {
 		const now = new Date();
 		const claimed = await telemetryCall(agentsDir, "telemetry.cliClaim", {
+			installCandidateId: randomUUID(),
 			requestId: randomUUID(),
 			now: now.toISOString(),
 			principal: telemetryPrincipal,

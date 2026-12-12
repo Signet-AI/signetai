@@ -45,18 +45,6 @@
 			"step": "2.9"
 		},
 		{
-			"path": "platform/daemon/src/db/integrity/integrity.ts",
-			"line": 625,
-			"call": "accessor.withWriteTxAsync",
-			"step": "2.10"
-		},
-		{
-			"path": "platform/daemon/src/db/integrity/startup-recovery.ts",
-			"line": 72,
-			"call": "accessor.withWriteTxAsync",
-			"step": "2.10"
-		},
-		{
 			"path": "platform/daemon/src/db/maintenance/repair-actions.ts",
 			"line": 213,
 			"call": "accessor.withWriteTxAsync",

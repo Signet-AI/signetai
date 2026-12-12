@@ -395,6 +395,7 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			maxPending: 5000,
 		}),
 		"telemetry.cliClaim": () => ({
+			installCandidateId: "replay-install",
 			principal: { kind: "workspaceMaintenance", operatorId: "replay", local: true },
 			token: "replay-claim",
 			staleBefore: "2026-12-08T00:00:00.000Z",

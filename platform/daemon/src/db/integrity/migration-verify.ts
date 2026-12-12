@@ -12,7 +12,7 @@ import {
 } from "./incremental";
 import { runOwnerJob } from "../maintenance/maintenance";
 import { maintenanceOwnerRequest } from "../maintenance/core-operation";
-import { INTEGRITY_PRINCIPAL, integrityBudget } from "./incremental";
+import { INTEGRITY_PRINCIPAL, fullIntegrityBudget } from "./incremental";
 import type { IntegrityCheckResponse } from "@signet/core-binding";
 
 export const MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS = 300_000;
@@ -115,7 +115,7 @@ export async function runMigrationIntegrityVerify(options: MigrationVerifyOption
 			options.owner,
 			maintenanceOwnerRequest({
 				op: "integrity.check",
-				payload: { principal: INTEGRITY_PRINCIPAL, mode: "full", budget: integrityBudget(attemptDeadlineMs) },
+				payload: { principal: INTEGRITY_PRINCIPAL, mode: "full", budget: fullIntegrityBudget(attemptDeadlineMs) },
 			}),
 			"integrity.migration-verify.global",
 			"maintenance",

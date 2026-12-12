@@ -1,8 +1,7 @@
 import "../../../../../tests/support/connector-safety.js";
 import { migrate, openConnection } from "@signet/core-binding";
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,96 +16,25 @@ import {
 	updateDatabaseIntegrityStatus,
 } from "./integrity";
 import { createDbOwnerClient } from "../owner/client";
-import type { DbAccessor, ReadDb, WriteDb } from "../owner/accessor";
+import type { DbAccessor } from "../owner/accessor";
 
-function fakeAccessor(options: {
-	readonly quickMessage?: string;
-	readonly telemetryMessage?: string;
-	readonly repairAfterFirstTelemetryCheck?: boolean;
-}): {
-	readonly accessor: DbAccessor;
-	readonly reindexed: string[];
-} {
-	let repaired = false;
-	let telemetryChecks = 0;
-	const reindexed: string[] = [];
-	const readDb: ReadDb = {
-		prepare(sql: string) {
-			return {
-				run(): { readonly changes: number } {
-					return { changes: 0 };
-				},
-				get(): undefined {
-					return undefined;
-				},
-				all<Row = unknown>(): Row[] {
-					if (sql === "PRAGMA quick_check") return [{ quick_check: options.quickMessage ?? "ok" }] as Row[];
-					if (sql === "PRAGMA integrity_check(telemetry_events)") {
-						telemetryChecks += 1;
-						const externallyRepaired = options.repairAfterFirstTelemetryCheck === true && telemetryChecks > 1;
-						return [
-							{ integrity_check: repaired || externallyRepaired ? "ok" : (options.telemetryMessage ?? "ok") },
-						] as Row[];
-					}
-					if (
-						sql ===
-						"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'telemetry_events' AND sql IS NOT NULL ORDER BY name"
-					) {
-						return [
-							{ name: "idx_telemetry_events_event" },
-							{ name: "idx_telemetry_events_queue" },
-							{ name: "idx_telemetry_events_timestamp" },
-							{ name: "idx_telemetry_events_unsent" },
-						] as Row[];
-					}
-					throw new Error(`unexpected query: ${sql}`);
-				},
-			};
-		},
+function fakeAccessor(_options: object = {}): { readonly accessor: DbAccessor } {
+	const denied = (): never => {
+		throw new Error("Accessor fallback must not run");
 	};
-	const writeDb: WriteDb = {
-		exec(sql: string): void {
-			repaired = true;
-			reindexed.push(sql);
-		},
-		prepare(_sql: string) {
-			return {
-				run(): { readonly changes: number } {
-					return { changes: 0 };
-				},
-				get(): undefined {
-					return undefined;
-				},
-				all<Row = unknown>(): Row[] {
-					return [] as Row[];
-				},
-			};
-		},
-	};
-	const accessor: DbAccessor = {
-		withReadDb<T>(fn: (db: ReadDb) => T): T {
-			return fn(readDb);
-		},
-		withReadDbAsync<T>(fn: (db: ReadDb) => Promise<T>): Promise<T> {
-			return fn(readDb);
-		},
-		withWriteTx<T>(fn: (db: WriteDb) => T): T {
-			return fn(writeDb);
-		},
-		withWriteTxAsync<T>(fn: (db: WriteDb) => T): Promise<T> {
-			return Promise.resolve(fn(writeDb));
-		},
-		checkpointWal(): void {},
-		incrementalVacuum(): number {
-			return 0;
-		},
-		close(): void {},
-	};
-	return { accessor, reindexed };
+	return { accessor: { withReadDbAsync: denied, withWriteTxAsync: denied, withWriteDbAsync: denied, close: denied } };
+}
+
+async function ownerStatement(owner: ReturnType<typeof createDbOwnerClient>, sql: string): Promise<unknown> {
+	return owner.submit(
+		{ kind: "query", statement: { sql, result: "all", readonly: /^SELECT/.test(sql) } },
+		{ lane: /^SELECT/.test(sql) ? "read" : "write", operation: "test.integrity", deadlineMs: 5000 },
+	).result;
 }
 
 async function withCorruptTelemetry(
 	run: (owner: ReturnType<typeof createDbOwnerClient>, path: string) => Promise<void>,
+	corruptTable = false,
 ): Promise<void> {
 	const directory = mkdtempSync(join(tmpdir(), "owner-telemetry-repair-"));
 	const path = join(directory, "signet.db");
@@ -114,10 +42,30 @@ async function withCorruptTelemetry(
 	db.exec(
 		"INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) VALUES('fixture','event','timestamp','{}','fixed'); CREATE INDEX fixture_telemetry_mismatch ON telemetry_events(event); PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE INDEX fixture_telemetry_mismatch ON telemetry_events(timestamp)' WHERE name='fixture_telemetry_mismatch'; PRAGMA writable_schema=OFF",
 	);
+	let rootpage = 0;
+	if (corruptTable) {
+		db.exec("CREATE TABLE unrelated_broken(value TEXT); INSERT INTO unrelated_broken VALUES('evidence')");
+		rootpage =
+			db.query("SELECT rootpage FROM sqlite_schema WHERE name='unrelated_broken'").get<{ rootpage: number }>()
+				?.rootpage ?? 0;
+	}
 	db.close();
 	const owner = createDbOwnerClient({ dbPath: path });
 	try {
 		await owner.initialize(directory);
+		if (corruptTable) {
+			await ownerStatement(owner, "PRAGMA wal_checkpoint(TRUNCATE)");
+			await ownerStatement(owner, "PRAGMA shrink_memory");
+			const bytes = readFileSync(path);
+			const pageSize = bytes.readUInt16BE(16);
+			if (rootpage <= 0) throw new Error("Missing corrupt fixture page");
+			const fd = openSync(path, "r+");
+			try {
+				writeSync(fd, Buffer.from([255]), 0, 1, (rootpage - 1) * pageSize);
+			} finally {
+				closeSync(fd);
+			}
+		}
 		await run(owner, path);
 	} finally {
 		await owner.close();
@@ -173,21 +121,19 @@ describe("telemetry database integrity recovery (#1360)", () => {
 	});
 
 	it("rebuilds disposable telemetry indexes after quick_check misses the mismatch", async () => {
-		const { accessor, reindexed } = fakeAccessor({
-			telemetryMessage: "row 111120 missing from index idx_telemetry_events_event",
+		await withCorruptTelemetry(async (owner) => {
+			const detected = await ownerStatement(owner, "PRAGMA quick_check");
+			expect(detected).toEqual([{ quick_check: "ok" }]);
+			const indexes = await ownerStatement(
+				owner,
+				"SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='telemetry_events' AND sql IS NOT NULL ORDER BY name",
+			);
+			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner });
+			expect(result.state).toBe("repaired");
+			expect(result.quickCheck.ok).toBe(true);
+			expect(result.telemetryCheck.ok).toBe(true);
+			expect(result.rebuiltIndexes.map((name) => ({ name }))).toEqual(indexes);
 		});
-
-		const result = await repairTelemetryIndexes(accessor);
-
-		expect(result.state).toBe("repaired");
-		expect(result.quickCheck.ok).toBe(true);
-		expect(result.telemetryCheck.ok).toBe(true);
-		expect(reindexed).toEqual([
-			'REINDEX "idx_telemetry_events_event"',
-			'REINDEX "idx_telemetry_events_queue"',
-			'REINDEX "idx_telemetry_events_timestamp"',
-			'REINDEX "idx_telemetry_events_unsent"',
-		]);
 	});
 
 	it("repairs through the owner and verifies committed indexes", async () => {
@@ -195,19 +141,19 @@ describe("telemetry database integrity recovery (#1360)", () => {
 			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
 				owner,
 				repairTimeoutMs: 5000,
-				ownerAudit: () => [
-					{
-						sql: "INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) VALUES('audit','audit','fixed','{}','fixed')",
-						result: "run",
-					},
-				],
+				actor: "test-owner",
+				reason: "repair index mismatch",
 			});
 			expect(result.state).toBe("repaired");
 			expect(result.rebuiltIndexes).toContain("fixture_telemetry_mismatch");
 			const rows = await owner.submit(
 				{
 					kind: "query",
-					statement: { sql: "SELECT count(*) n FROM telemetry_events WHERE id='audit'", result: "get", readonly: true },
+					statement: {
+						sql: "SELECT count(*) n FROM audit_events WHERE action='database.telemetry_indexes.repair' AND actor_user_id='test-owner'",
+						result: "get",
+						readonly: true,
+					},
 				},
 				{ lane: "read", operation: "test.audit", deadlineMs: 5000 },
 			).result;
@@ -244,86 +190,84 @@ describe("telemetry database integrity recovery (#1360)", () => {
 	});
 
 	it("audits the repair inside the write transaction", async () => {
-		const { accessor } = fakeAccessor({ telemetryMessage: "index mismatch" });
-		let auditedIndexes: readonly string[] = [];
-		let detectionMessages: readonly string[] = [];
-
-		const result = await repairTelemetryIndexes(accessor, (_db, indexes, messages) => {
-			auditedIndexes = indexes;
-			detectionMessages = messages;
+		await withCorruptTelemetry(async (owner) => {
+			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+				owner,
+				actor: "audit-test",
+				reason: "test index mismatch",
+			});
+			expect(result.state).toBe("repaired");
+			const rows = await owner.submit<readonly { readonly detail_json: string }[]>(
+				{
+					kind: "query",
+					statement: {
+						sql: "SELECT detail_json FROM audit_events WHERE actor_user_id='audit-test'",
+						result: "all",
+						readonly: true,
+					},
+				},
+				{ lane: "read", operation: "test.audit", deadlineMs: 5000 },
+			).result;
+			expect(rows).toHaveLength(1);
+			const audit = JSON.parse(rows[0]?.detail_json ?? "null");
+			expect(audit.indexes).toEqual(result.rebuiltIndexes);
+			expect(audit.detectionMessages).toContain("row 1 missing from index fixture_telemetry_mismatch");
+			expect(audit.reason).toBe("test index mismatch");
 		});
-
-		expect(result.state).toBe("repaired");
-		expect(auditedIndexes).toEqual([
-			"idx_telemetry_events_event",
-			"idx_telemetry_events_queue",
-			"idx_telemetry_events_timestamp",
-			"idx_telemetry_events_unsent",
-		]);
-		expect(detectionMessages).toEqual(["index mismatch"]);
 	});
 
 	it("fails closed when the repair audit cannot be written", async () => {
-		const { accessor } = fakeAccessor({ telemetryMessage: "index mismatch" });
-
-		const result = await repairTelemetryIndexes(accessor, () => {
-			throw new Error("memory_history unavailable");
+		await withCorruptTelemetry(async (owner) => {
+			await ownerStatement(
+				owner,
+				"CREATE TRIGGER fail_integrity_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT,'memory_history unavailable'); END",
+			);
+			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner });
+			expect(result.state).toBe("corrupt");
+			expect(result.rebuiltIndexes).toEqual([]);
+			expect(result.telemetryCheck.messages).toContain("memory_history unavailable");
 		});
-
-		expect(result.state).toBe("corrupt");
-		expect(result.rebuiltIndexes).toEqual([]);
-		expect(result.telemetryCheck.messages).toContain("memory_history unavailable");
 	});
 
 	it("rolls back owner repair when its audit fails", async () => {
 		await withCorruptTelemetry(async (owner) => {
-			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+			await ownerStatement(
 				owner,
-				ownerAudit: () => [{ sql: "INSERT INTO missing_repair_audit VALUES(1)", result: "run" }],
-			});
+				"CREATE TRIGGER fail_integrity_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT,'missing_repair_audit'); END",
+			);
+			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner });
 			expect(result.state).toBe("corrupt");
 			expect(result.rebuiltIndexes).toEqual([]);
 			expect(result.telemetryCheck.messages.join(" ")).toContain("missing_repair_audit");
+			expect(await ownerStatement(owner, "PRAGMA integrity_check(telemetry_events)")).toEqual([
+				{ integrity_check: "row 1 missing from index fixture_telemetry_mismatch" },
+			]);
 		});
 	});
 
 	it("does not commit audit for a failed owner repair", async () => {
 		await withCorruptTelemetry(async (owner) => {
-			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+			await ownerStatement(owner, "CREATE TABLE rollback_repair_audit(value TEXT)");
+			await ownerStatement(
 				owner,
-				ownerAudit: () => [
-					{ sql: "CREATE TABLE rollback_repair_audit(value TEXT)", result: "run" },
-					{ sql: "INSERT INTO nonexistent_repair_target VALUES(1)", result: "run" },
-				],
-			});
+				"CREATE TRIGGER fail_integrity_audit BEFORE INSERT ON audit_events BEGIN INSERT INTO rollback_repair_audit VALUES('attempt'); SELECT RAISE(ABORT,'nonexistent_repair_target'); END",
+			);
+			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner });
 			expect(result.state).toBe("corrupt");
 			expect(result.telemetryCheck.messages.join(" ")).toContain("nonexistent_repair_target");
-			const audit = await owner.submit(
-				{
-					kind: "query",
-					statement: {
-						sql: "SELECT name FROM sqlite_schema WHERE name='rollback_repair_audit'",
-						result: "all",
-						readonly: true,
-					},
-				},
-				{ lane: "read", operation: "test.rollback", deadlineMs: 5000 },
-			).result;
-			expect(audit).toEqual([]);
+			expect(await ownerStatement(owner, "SELECT * FROM rollback_repair_audit")).toEqual([]);
+			expect(await ownerStatement(owner, "SELECT * FROM audit_events")).toEqual([]);
 		});
 	});
 
 	it("does not rewrite an unrelated database when quick_check fails", async () => {
-		const { accessor, reindexed } = fakeAccessor({
-			quickMessage: "database disk image is malformed",
-			telemetryMessage: "row 111120 missing from index idx_telemetry_events_event",
-		});
-
-		const result = await repairTelemetryIndexes(accessor);
-
-		expect(result.state).toBe("corrupt");
-		expect(result.quickCheck.ok).toBe(false);
-		expect(reindexed).toEqual([]);
+		await withCorruptTelemetry(async (owner) => {
+			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner });
+			expect(result.state).toBe("corrupt");
+			expect(result.quickCheck.ok).toBe(false);
+			expect(result.rebuiltIndexes).toEqual([]);
+			expect(await ownerStatement(owner, "SELECT * FROM audit_events")).toEqual([]);
+		}, true);
 	});
 });
 
@@ -350,7 +294,7 @@ describe("deferred database integrity recovery (#1513)", () => {
 	it("uses the bounded worker for a healthy SQLite database", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "integrity-healthy-"));
 		const dbPath = join(dir, "memory.db");
-		const database = new Database(dbPath);
+		const database = openConnection(dbPath, { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		database.exec("CREATE TABLE check_me (value TEXT)");
 		database.close();
 
@@ -365,7 +309,7 @@ describe("deferred database integrity recovery (#1513)", () => {
 		const dir = mkdtempSync(join(tmpdir(), "integrity-owner-deferred-"));
 		const dbPath = join(dir, "memory.db");
 		migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
-		const database = new Database(dbPath);
+		const database = openConnection(dbPath, { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		database.exec("CREATE TABLE check_me (value TEXT)");
 		database.close();
 		const owner = createDbOwnerClient({ dbPath });
@@ -410,7 +354,7 @@ describe("deferred database integrity recovery (#1513)", () => {
 			[
 				'import { writeFileSync } from "node:fs";',
 				`writeFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ bunInspect: process.env.BUN_INSPECT, bunOptions: process.env.BUN_OPTIONS, handoff: process.env.SIGNET_INSPECTOR_HANDOFF, public: process.env.SIGNET_INSPECTOR_PUBLIC, proxyPublic: process.env.SIGNET_INSPECTOR_PROXY_PUBLIC, proxyTarget: process.env.SIGNET_INSPECTOR_PROXY_TARGET }));`,
-				'process.stdout.write(JSON.stringify({ type: "result", result: { quickCheck: { ok: true, messages: [] } } }) + "\\n");',
+				'process.stdout.write(JSON.stringify({ type: "result", result: { quickCheck: { ok: true, messages: [] }, telemetryCheck: { ok: true, messages: [] } } }) + "\\n");',
 			].join("\n"),
 		);
 		const keys = [
@@ -458,7 +402,7 @@ describe("deferred database integrity recovery (#1513)", () => {
 		const dir = mkdtempSync(join(tmpdir(), "integrity-large-"));
 		const dbPath = join(dir, "memory.db");
 		const workerPath = join(dir, "blocking-worker.mjs");
-		const database = new Database(dbPath);
+		const database = openConnection(dbPath, { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		database.exec("CREATE TABLE large_fixture (value TEXT)");
 		database.exec(
 			"WITH RECURSIVE numbers(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM numbers WHERE value < 250000) INSERT INTO large_fixture SELECT printf('fixture-%06d', value) FROM numbers",

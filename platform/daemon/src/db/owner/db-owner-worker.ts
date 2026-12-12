@@ -1412,7 +1412,11 @@ export function runDbOwnerWorker(): void {
 			if (Date.now() >= context.deadlineAt)
 				throw Object.assign(new Error("Core operation deadline exceeded"), { code: "DB_OWNER_DEADLINE" });
 			const { op, payload } = job.request.command;
-			if ("requestId" in payload && (job.lane === "read" || job.lane === "verify"))
+			if (
+				"requestId" in payload &&
+				(job.lane === "read" ||
+					(job.lane === "verify" && (job.request.kind !== "integrity" || coreConnection.epoch <= 0)))
+			)
 				throw new Error("Mutating core operation requires a writable owner lane");
 			const result = maintenanceCall(coreHandle, op, payload);
 			if ("requestId" in payload) context.committed = true;
