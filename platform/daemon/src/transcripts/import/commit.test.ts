@@ -38,6 +38,29 @@ const record = (agent_id: string, content = "  exact\n\ntext  ") =>
 	});
 
 describe("transcript import invariants", () => {
+	test("pending upload journal cleanup does not inflate the source purge count", () => {
+		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		try {
+			const commit = buildCompletedTranscriptCommit(record("agent-a"), {
+				author: { userId: null, credential: "local" },
+				agentId: "agent-a",
+				sourceId: "source-a",
+				sourceRecordId: "record-a",
+			});
+			commitCompletedTranscriptBatchInTx(db, [commit]);
+			db.prepare(
+				"INSERT INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES ('agent-a',?,0,'hook-upload','detached-upload')",
+			).run(commit.canonicalKey);
+			const first = db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
+			expect(first).toBe(1);
+			expect(db.prepare("SELECT session_key FROM session_transcripts").all()).toEqual([]);
+			expect(db.prepare("SELECT state FROM transcript_import_conversations").get()).toEqual({ state: "committed" });
+			expect(db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))()).toBe(1);
+			expect(db.prepare("SELECT state FROM transcript_import_conversations").get()).toEqual({ state: "removed" });
+		} finally {
+			db.close();
+		}
+	});
 	test("source disconnect purges only uploads of the source-owned deleted sessions", () => {
 		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		try {
@@ -81,9 +104,23 @@ describe("transcript import invariants", () => {
 				db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id = 'removed'").get(),
 			).toEqual({ count: 24 });
 			for (let i = 0; i < 20; i++) {
-				const changed = db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
-				if (changed === 0) break;
+				db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
+				if (
+					!db
+						.prepare(
+							"SELECT 1 FROM transcript_import_conversations WHERE owner_source_id='source-a' AND state!='removed'",
+						)
+						.get()
+				)
+					break;
 			}
+			expect(
+				db
+					.prepare(
+						"SELECT state FROM transcript_import_conversations WHERE owner_source_id='source-a' AND state!='removed'",
+					)
+					.all(),
+			).toEqual([]);
 			expect(db.prepare("SELECT session_key FROM session_transcripts ORDER BY session_key").all()).toEqual([
 				{ session_key: "replaced" },
 				{ session_key: "session:x" },

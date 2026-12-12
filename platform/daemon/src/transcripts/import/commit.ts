@@ -655,10 +655,7 @@ export function purgeTranscriptImportSourceInTx(db: WriteDb, agentId: string | u
 			}
 			const purged = purgeHookUploadSessionBatchInTx(db, conversation.agent_id, conversation.canonical_key);
 			changed += purged.removed;
-			if (purged.pending) {
-				changed++;
-				continue;
-			}
+			if (purged.pending) continue;
 			changed += Number(
 				db
 					.prepare(
