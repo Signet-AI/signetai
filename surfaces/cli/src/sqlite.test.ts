@@ -254,14 +254,17 @@ test("locked hosts route typed reads to the matching live owner and never fall b
 	const owner = open(path, { networkFilesystem: false, now });
 	const originalUrl = process.env.SIGNET_DAEMON_URL;
 	let calls = 0;
+	let probes = 0;
 	let unavailable = false;
 	let wrongWorkspace = false;
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		async fetch(request) {
-			if (new URL(request.url).pathname === "/health")
+			if (new URL(request.url).pathname === "/health") {
+				probes++;
 				return Response.json({ agentsDir: wrongWorkspace ? join(root, "other") : root, epoch: owner.epoch });
+			}
 			if (unavailable) return new Response("owner unavailable", { status: 503 });
 			const body: unknown = await request.json();
 			if (
@@ -280,6 +283,10 @@ test("locked hosts route typed reads to the matching live owner and never fall b
 	try {
 		const { openOfflineCoreHost, offlineCoreOptions } = await import("./lib/offline-core.js");
 		const options = offlineCoreOptions(root, "read");
+		const missing = join(root, "missing-workspace");
+		mkdirSync(missing);
+		await expect(openOfflineCoreHost(offlineCoreOptions(missing, "read"))).rejects.toThrow();
+		expect(probes).toBe(0);
 		const host = await openOfflineCoreHost(options);
 		try {
 			expect(host.mode).toBe("online");

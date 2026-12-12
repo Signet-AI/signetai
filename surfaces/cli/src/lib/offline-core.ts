@@ -53,9 +53,10 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 		throw new Error("Offline hosts require an explicit local workspace-maintenance principal");
 	const workspace = realpathSync(resolve(options.workspace));
 	const readonly = options.access === "read" || options.access === "repairRead";
+	const database = resolveWorkspaceLayout(workspace).database;
 	let handle: ReturnType<typeof open>;
 	try {
-		handle = open(resolveWorkspaceLayout(workspace).database, {
+		handle = open(database, {
 			now: options.now,
 			networkFilesystem: options.networkFilesystem,
 			readonly,
@@ -68,6 +69,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 	} catch (error) {
 		if (
 			options.online === "refuse" ||
+			!existsSync(database) ||
 			!(error instanceof Error) ||
 			!("code" in error) ||
 			error.code !== "WORKSPACE_LOCK"
