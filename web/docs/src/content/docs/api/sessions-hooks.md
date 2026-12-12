@@ -43,6 +43,8 @@ otherwise, a transcript path in `hybrid` or `team` mode gets `403` with reason
 `host_operation_local_only` before the hook runs. Send the transcript inline
 in `transcript`, or stage it with `transcriptUpload` for `session-end`.
 Local-mode connectors can continue sending transcript paths unchanged.
+In `local` mode, every caller that can reach the daemon port is trusted,
+including callers connecting through SSH port forwards (`ssh -L`).
 
 ### POST /api/hooks/session-start
 
