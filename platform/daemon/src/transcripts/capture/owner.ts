@@ -509,23 +509,23 @@ export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnque
 export function purgeHookUploadSessionBatchInTx(db: WriteDb, agentId: string, sessionKey: string): number {
 	const rows = prepareTypedStatement<{ file_id: string }>(
 		db,
-		`DELETE FROM hook_transcript_chunks WHERE (agent_id,file_id,generation,byte_offset) IN (SELECT c.agent_id,c.file_id,c.generation,c.byte_offset FROM hook_transcript_chunks c JOIN hook_transcript_uploads f ON f.agent_id = c.agent_id AND f.id = c.file_id WHERE f.agent_id = ? AND f.session_key IN (?,?) LIMIT 16) RETURNING file_id`,
-	).all(agentId, sessionKey, `session:${sessionKey}`);
+		`DELETE FROM hook_transcript_chunks WHERE (agent_id,file_id,generation,byte_offset) IN (SELECT c.agent_id,c.file_id,c.generation,c.byte_offset FROM hook_transcript_chunks c JOIN hook_transcript_uploads f ON f.agent_id = c.agent_id AND f.id = c.file_id WHERE f.agent_id = ? AND f.session_key = ? LIMIT 16) RETURNING file_id`,
+	).all(agentId, sessionKey);
 	if (rows.length) return rows.length;
 	const removed =
 		prepareTypedStatement<{ upload_id: string }>(
 			db,
-			"DELETE FROM hook_transcript_heads WHERE agent_id = ? AND session_key IN (?,?) RETURNING upload_id",
-		).all(agentId, sessionKey, `session:${sessionKey}`).length +
+			"DELETE FROM hook_transcript_heads WHERE agent_id = ? AND session_key = ? RETURNING upload_id",
+		).all(agentId, sessionKey).length +
 		prepareTypedStatement<{ id: string }>(
 			db,
-			`DELETE FROM hook_transcript_uploads WHERE id IN (SELECT id FROM hook_transcript_uploads WHERE agent_id = ? AND session_key IN (?,?) LIMIT 16) RETURNING id`,
-		).all(agentId, sessionKey, `session:${sessionKey}`).length;
+			`DELETE FROM hook_transcript_uploads WHERE id IN (SELECT id FROM hook_transcript_uploads WHERE agent_id = ? AND session_key = ? LIMIT 16) RETURNING id`,
+		).all(agentId, sessionKey).length;
 	if (removed) return removed;
 	return prepareTypedStatement<{ id: string }>(
 		db,
-		`DELETE FROM hook_transcript_receipts WHERE id IN (SELECT id FROM hook_transcript_receipts WHERE agent_id = ? AND session_key IN (?,?) LIMIT 16) RETURNING id`,
-	).all(agentId, sessionKey, `session:${sessionKey}`).length;
+		`DELETE FROM hook_transcript_receipts WHERE id IN (SELECT id FROM hook_transcript_receipts WHERE agent_id = ? AND session_key = ? LIMIT 16) RETURNING id`,
+	).all(agentId, sessionKey).length;
 }
 
 export interface LiveIndexTarget {

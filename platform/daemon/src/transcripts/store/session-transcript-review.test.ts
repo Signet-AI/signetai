@@ -280,28 +280,44 @@ test("completing deletion invalidates only DB-registered pending temps for the s
 	expect(readFileSync(path, "utf8")).toBe("");
 });
 
-test("deletion removes the hook upload head of the session", async () => {
-	const key = "uploaded-session";
+test("deletion preserves independently live prefixed upload keys and other agents", async () => {
+	const key = "x";
 	const sha = "a".repeat(64);
 	await getDbAccessor().withWriteTxAsync((db) => {
-		for (const [id, sessionKey] of [
-			["upload-plain", key],
-			["upload-prefixed", `session:${key}`],
-			["upload-other", "other-session"],
+		for (const [id, agent, sessionKey] of [
+			["upload-plain", "review", key],
+			["upload-prefixed", "review", `session:${key}`],
+			["upload-other-agent", "other", key],
 		]) {
 			db.prepare(
-				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,storage_state) VALUES (?,'review','alice','connector_key','key-a','claude-code',?,?,0,0,'consumed')",
-			).run(id, sessionKey, sha);
+				"INSERT INTO session_transcripts (agent_id,session_key,content,harness,created_at) VALUES (?,?, 'User: evidence','claude-code','2020-01-01')",
+			).run(agent, sessionKey);
 			db.prepare(
-				"INSERT INTO hook_transcript_heads (agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,closed) VALUES ('review',?,'alice','claude-code',?,0,?,1)",
-			).run(sessionKey, id, sha);
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,storage_state) VALUES (?,?,'alice','connector_key','key-a','claude-code',?,?,1,1,'consumed')",
+			).run(id, agent, sessionKey, sha);
+			db.prepare(
+				"INSERT INTO hook_transcript_heads (agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,closed) VALUES (?,?,'alice','claude-code',?,1,?,1)",
+			).run(agent, sessionKey, id, sha);
+			db.prepare(
+				"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,0,0,?,?)",
+			).run(agent, id, sha, Buffer.from("x"));
+			db.prepare(
+				"INSERT INTO hook_transcript_receipts (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,size_bytes,result_json) VALUES (?,?,'alice','connector_key','key-a','claude-code',?,?,1,'{}')",
+			).run(id, agent, sessionKey, sha);
 		}
 	});
-	await deleted(key);
-	const heads = await getDbAccessor().withReadDbAsync((db) =>
-		db.prepare("SELECT session_key FROM hook_transcript_heads WHERE agent_id = 'review' ORDER BY session_key").all(),
-	);
-	expect(heads).toEqual([{ session_key: "other-session" }]);
+	await deleted(key, true);
+	await getDbAccessor().withReadDbAsync((db) => {
+		for (const table of ["hook_transcript_heads", "hook_transcript_uploads", "hook_transcript_receipts"])
+			expect(db.prepare(`SELECT agent_id,session_key FROM ${table} ORDER BY agent_id`).all()).toEqual([
+				{ agent_id: "other", session_key: key },
+				{ agent_id: "review", session_key: `session:${key}` },
+			]);
+		expect(db.prepare("SELECT file_id FROM hook_transcript_chunks ORDER BY file_id").all()).toEqual([
+			{ file_id: "upload-other-agent" },
+			{ file_id: "upload-prefixed" },
+		]);
+	});
 });
 
 test("an intent at or behind the owner high-water logs the hashed key and both sequences", () => {
