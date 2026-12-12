@@ -59,7 +59,7 @@ No feature can enable these over the network:
 - Running commands with secrets: `POST /api/secrets/exec`, `POST /api/secrets/:name/exec`, and `GET /api/secrets/exec/:jobId`.
 - `POST /api/troubleshoot/exec`.
 - Imports that name a path on the server. Upload the file bytes instead (see [Import evidence](#import-evidence)).
-- Hook requests that carry `transcriptPath` or `transcript_path`. Send the transcript content instead.
+- Hook requests that carry `transcriptPath` or `transcript_path`. These require `local` auth mode; neither `team` nor `hybrid` accepts them, even over the private local socket. Send the transcript content instead.
 - Indexing an arbitrary project path with `POST /api/graphiq/index`, and the native file and directory pickers.
 
 ## Check instance health

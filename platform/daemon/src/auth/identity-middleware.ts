@@ -48,6 +48,7 @@ import { PERMISSIONS } from "./types";
 
 declare module "hono" {
 	interface ContextVariableMap {
+		authMode: AuthConfig["mode"] | undefined;
 		principal: Principal;
 		organization: OrganizationRow | null;
 		requestedOrganizationAgent: string | undefined;
@@ -110,6 +111,7 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 	}
 
 	const resolveIdentity: MiddlewareHandler = async (c, next) => {
+		c.set("authMode", config.mode);
 		c.set("organization", null);
 		resolveRequestNetwork(c, config);
 		if (c.req.method === "GET" && ["/health", "/health/live"].includes(c.req.path)) return next();

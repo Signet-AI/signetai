@@ -41,12 +41,13 @@ test("every route registration declares a reviewed effect", async () => {
 	expect((await loadRouteInventory()).length).toBeGreaterThan(0);
 });
 
-test("host group guard admits local principals outside organizations and refuses every organization principal", async () => {
+test("host input requires local mode independently of principal kind", async () => {
 	for (const organization of [false, true]) {
 		for (const kind of ["local", "user", "legacy"] as const) {
 			const app = new Hono();
 			app.use("*", async (c, next) => {
 				if (organization) c.set("organization", organizationFixture);
+				c.set("authMode", organization ? "team" : "local");
 				c.set("principal", { ...localPrincipal(), kind });
 				c.set("parsedJsonBody", { transcriptPath: "/isolated/host-transcript.jsonl" });
 				c.set("jsonBodyParsed", true);
@@ -61,7 +62,7 @@ test("host group guard admits local principals outside organizations and refuses
 					if (!method || !pattern) throw new Error("Invalid effect declaration");
 					const path = pattern.replace(/\$\{[^}]+\}/g, "probe").replace(/:[^/]+/g, "probe");
 					const response = await app.request(path, { method });
-					const refused = organization || (effect !== "host" && kind !== "local");
+					const refused = organization;
 					expect({ route, status: response.status }).toEqual({
 						route,
 						status: refused ? 403 : 200,
@@ -71,7 +72,7 @@ test("host group guard admits local principals outside organizations and refuses
 							error:
 								effect === "host"
 									? "Run this operation with the CLI on the instance host"
-									: "Send transcript bytes inline; for session-end, use the A21 transcriptUpload flow",
+									: "Transcript paths require local auth mode. Send transcript bytes inline or use the session-end upload flow.",
 							reason: "host_operation_local_only",
 						});
 				}
@@ -80,13 +81,14 @@ test("host group guard admits local principals outside organizations and refuses
 	}
 });
 
-test.each([true, false])(
-	"the real private transport admits every reviewed host registration at the shared guard (organization: %p)",
-	async (organization) => {
+test.each(["local", "hybrid", "team"] as const)(
+	"the private transport cannot bypass the transcript path mode check (%s)",
+	async (mode) => {
 		const root = await mkdtemp(join(tmpdir(), ""));
 		const app = new Hono();
 		app.use("*", async (c, next) => {
-			if (organization) c.set("organization", organizationFixture);
+			if (mode === "team") c.set("organization", organizationFixture);
+			c.set("authMode", mode);
 			c.set("principal", { ...localPrincipal(), kind: "user" });
 			c.set("parsedJsonBody", { transcriptPath: "/isolated/transcript" });
 			c.set("jsonBodyParsed", true);
@@ -103,7 +105,7 @@ test.each([true, false])(
 					const response = await socketFetch(endpoint.path, `http://localhost${path}`, { method: route.method });
 					expect({ route: `${route.method} ${path}`, status: response.status }).toEqual({
 						route: `${route.method} ${path}`,
-						status: 200,
+						status: route.effect.startsWith("host-input") && mode !== "local" ? 403 : 200,
 					});
 					await response.arrayBuffer();
 				}
@@ -200,57 +202,57 @@ const transcriptRoutes = Object.values(effects).flatMap((routes) =>
 	}),
 );
 
-test("transcript paths reach hook routes only from tokenless local callers", async () => {
-	const secret = generateSecret();
-	const token = createToken(secret, { sub: "fixture", scope: {}, role: "admin" }, 60);
-	const cases = [
-		{ mode: "local", peer: "127.0.0.1", headers: {}, status: 200 },
-		{ mode: "local", peer: "127.0.0.1", headers: { authorization: `Bearer ${token}` }, status: 403 },
-		{ mode: "local", peer: "127.0.0.1", headers: { "x-forwarded-for": "198.51.100.1" }, status: 200 },
-		{ mode: "hybrid", peer: "127.0.0.1", headers: {}, status: 200 },
-		{ mode: "hybrid", peer: "::1", headers: {}, status: 200 },
-		{ mode: "hybrid", peer: "127.0.0.1", headers: { authorization: `Bearer ${token}` }, status: 403 },
-		{ mode: "hybrid", peer: "127.0.0.1", headers: { authorization: "Bearer expired-or-forged" }, status: 403 },
-		{
-			mode: "hybrid",
-			peer: "127.0.0.1",
-			headers: { authorization: `Bearer ${token}`, "x-forwarded-for": "198.51.100.1" },
-			status: 403,
-		},
-		{ mode: "hybrid", peer: "127.0.0.1", headers: { "x-forwarded-for": "198.51.100.1" }, status: 401 },
-		{ mode: "hybrid", peer: "198.51.100.1", headers: { authorization: `Bearer ${token}` }, status: 403 },
-		{ mode: "hybrid", peer: "198.51.100.1", headers: {}, status: 401 },
-	] as const;
-	for (const item of cases) {
-		const app = new Hono();
-		app.use("*", createIdentityMiddleware(parseAuthConfig({ mode: item.mode }, "/unused"), secret));
-		app.use("*", hostRouteGuard);
-		app.post("*", (c) => c.json({ reached: true }));
-		for (const path of transcriptRoutes) {
-			for (const [key, value] of [
-				["transcriptPath", "/isolated/host-transcript.jsonl"],
-				["transcript_path", "/isolated/host-transcript.jsonl"],
-				["transcriptPath", ["/isolated/host-transcript.jsonl"]],
-				["transcriptPath", ""],
-				["transcript_path", null],
-			] as const) {
-				const response = await app.fetch(
-					new Request(`http://daemon.invalid${path}`, {
-						method: "POST",
-						headers: { "content-type": "application/json", ...item.headers },
-						body: JSON.stringify({ sessionId: "fixture", [key]: value }),
-					}),
-					{ incoming: { socket: { remoteAddress: item.peer } } },
-				);
-				const expected = (value === "" || value === null) && item.status === 403 ? 200 : item.status;
-				expect(response.status, JSON.stringify({ ...item, path, key, value })).toBe(expected);
-				if (expected === 403)
-					expect(await response.json()).toEqual({
-						error: "Send transcript bytes inline; for session-end, use the A21 transcriptUpload flow",
-						reason: "host_operation_local_only",
-					});
-				else await response.arrayBuffer();
-			}
+const secret = generateSecret();
+const token = createToken(secret, { sub: "fixture", scope: {}, role: "admin" }, 60);
+const cases = [
+	{ mode: "local", peer: "127.0.0.1", headers: {}, status: 200 },
+	{ mode: "local", peer: "127.0.0.1", headers: { authorization: `Bearer ${token}` }, status: 200 },
+	{ mode: "local", peer: "127.0.0.1", headers: { "x-forwarded-for": "198.51.100.1" }, status: 200 },
+	{ mode: "hybrid", peer: "127.0.0.1", headers: {}, status: 403 },
+	{ mode: "hybrid", peer: "::1", headers: {}, status: 403 },
+	{ mode: "hybrid", peer: "::1", headers: { authorization: `Bearer ${token}` }, status: 403 },
+	{ mode: "hybrid", peer: "127.0.0.1", headers: { authorization: `Bearer ${token}` }, status: 403 },
+	{ mode: "hybrid", peer: "127.0.0.1", headers: { authorization: "Bearer expired-or-forged" }, status: 403 },
+	{
+		mode: "hybrid",
+		peer: "127.0.0.1",
+		headers: { authorization: `Bearer ${token}`, "x-forwarded-for": "198.51.100.1" },
+		status: 403,
+	},
+	{ mode: "hybrid", peer: "127.0.0.1", headers: { "x-forwarded-for": "198.51.100.1" }, status: 401 },
+	{ mode: "hybrid", peer: "198.51.100.1", headers: { authorization: `Bearer ${token}` }, status: 403 },
+	{ mode: "hybrid", peer: "198.51.100.1", headers: {}, status: 401 },
+] as const;
+test.each(cases)("transcript path admission follows auth mode (%j)", async (item) => {
+	const app = new Hono();
+	app.use("*", createIdentityMiddleware(parseAuthConfig({ mode: item.mode }, "/unused"), secret));
+	app.use("*", hostRouteGuard);
+	app.post("*", (c) => c.json({ reached: true }));
+	for (const path of transcriptRoutes) {
+		for (const [key, value] of [
+			["transcriptPath", "/isolated/host-transcript.jsonl"],
+			["transcript_path", "/isolated/host-transcript.jsonl"],
+			["transcriptPath", ["/isolated/host-transcript.jsonl"]],
+			["transcriptPath", ""],
+			["transcript_path", null],
+		] as const) {
+			const response = await app.fetch(
+				new Request(`http://daemon.invalid${path}`, {
+					method: "POST",
+					headers: { "content-type": "application/json", ...item.headers },
+					body: JSON.stringify({ sessionId: "fixture", [key]: value }),
+				}),
+				{ incoming: { socket: { remoteAddress: item.peer } } },
+			);
+			const expected = (value === "" || value === null) && item.status === 403 ? 200 : item.status;
+			expect(response.status, JSON.stringify({ ...item, path, key, value })).toBe(expected);
+			if (expected === 403)
+				expect(await response.json()).toEqual({
+					error:
+						"Transcript paths require local auth mode. Send transcript bytes inline or use the session-end upload flow.",
+					reason: "host_operation_local_only",
+				});
+			if (expected !== 403) await response.arrayBuffer();
 		}
 	}
 });

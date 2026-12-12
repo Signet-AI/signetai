@@ -99,16 +99,11 @@ export const hostRouteGuard: MiddlewareHandler = async (c, next) => {
 				const value = Reflect.get(body, key);
 				return value !== undefined && value !== null && value !== "";
 			});
-		const localCaller =
-			localTransportIdentity() !== undefined ||
-			(!c.get("organization") &&
-				c.get("principal")?.kind === "local" &&
-				!c.get("auth")?.claims &&
-				c.req.header("authorization") === undefined);
-		if (hostInput && !localCaller)
+		if (hostInput && c.get("authMode") !== "local")
 			return c.json(
 				{
-					error: "Send transcript bytes inline; for session-end, use the A21 transcriptUpload flow",
+					error:
+						"Transcript paths require local auth mode. Send transcript bytes inline or use the session-end upload flow.",
 					reason: "host_operation_local_only",
 				},
 				403,

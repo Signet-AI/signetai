@@ -53,6 +53,21 @@ afterEach(async () => {
 });
 
 describe("organization credential boundary", () => {
+	test("team hooks reject transcript paths after authenticating the owner", async () => {
+		const { hostRouteGuard } = await import("../http/server/host-route-guard");
+		app.use("*", hostRouteGuard);
+		app.post("/api/hooks/pre-compaction", (c) => c.json({ reached: true }));
+		const body = { agentId: `personal-${userId.slice(4)}`, transcript: "inline evidence" };
+		for (const key of ["transcriptPath", "transcript_path", "inline"] as const) {
+			const response = await app.request("/api/hooks/pre-compaction", {
+				method: "POST",
+				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+				body: JSON.stringify({ ...body, ...(key === "inline" ? {} : { [key]: "/isolated/transcript" }) }),
+			});
+			expect(response.status).toBe(key === "inline" ? 200 : 403);
+			if (key !== "inline") expect(await response.json()).toMatchObject({ reason: "host_operation_local_only" });
+		}
+	});
 	test("A16 hook uploads deny classified sessions before staging", async () => {
 		const { registerHookUploadRoutes, hookUploadErrorResponse } = await import("../http/routes/hook-upload-routes");
 		const { createHookUpload } = await import("../transcripts/capture/hook-uploads");
