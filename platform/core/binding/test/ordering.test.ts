@@ -341,6 +341,15 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			deadlines: { softDeadlineAt: 61000, hardDeadlineAt: 62000 },
 		}),
 		"queue.begin_drain": () => ({ now: 1003 }),
+		"index.admissionRepairStep": () => ({
+			scope: {
+				kind: "workspaceBackup",
+				principal: { kind: "workspaceMaintenance", operatorId: "ordering-vector", local: true },
+			},
+			projection: "vec_embeddings",
+			store: "embeddings",
+			budget: { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
+		}),
 		"compartments.prepare_fts_admission_writer": () => ({}),
 		"compartments.repair_fts_admission_step_in_tx": () => ({ base: "memories_fts" }),
 	};
