@@ -1058,6 +1058,16 @@ function registerSessionEnd(app: Hono): void {
 
 			try {
 				const result = await handleSessionEnd({ ...body, author: c.get("author") }, workspaceRoots(), upload);
+				if (transcriptPath && sessionKey && !result.queued)
+					await recordSkillsFromTranscript({
+						transcriptPath,
+						harness: body.harness,
+						agentId,
+						origin: "scan",
+						expectedSessionId: sessionKey,
+						signal: c.req.raw.signal,
+						deadlineMs: 30_000,
+					});
 				if (upload?.boundary === "turn") return c.json(result);
 				const wakeSince = requestStartedAt - SESSION_END_WAKE_GRACE_MS;
 				const woken = (): boolean =>
@@ -1071,19 +1081,6 @@ function registerSessionEnd(app: Hono): void {
 						markSessionEnded(sessionKey, runtimePath, agentId);
 						removeAgentPresence(sessionKey, agentId);
 					}
-				}
-				if (transcriptPath) {
-					setImmediate(
-						() =>
-							void recordSkillsFromTranscript({
-								transcriptPath,
-								harness: body.harness,
-								agentId,
-								agentsDir: workspaceRoots(),
-								origin: "scan",
-								expectedSessionId: sessionKey,
-							}),
-					);
 				}
 				return c.json(result);
 			} catch (e) {
@@ -1169,7 +1166,7 @@ function registerSkillInvocation(app: Hono): void {
 				return c.json({ error: "latencyMs must be a non-negative integer" }, 400);
 			}
 
-			const recorded = recordSkillInvocation({
+			const recorded = await recordSkillInvocation({
 				skillName,
 				agentId: scopedAgent.agentId,
 				source: "agent",
@@ -1545,19 +1542,16 @@ function registerPreCompaction(app: Hono): void {
 				workspaceRoots(),
 				upload,
 			);
-			if (transcriptPath) {
-				setImmediate(
-					() =>
-						void recordSkillsFromTranscript({
-							transcriptPath,
-							harness: body.harness,
-							agentId,
-							agentsDir: workspaceRoots(),
-							origin: "scan",
-							expectedSessionId: body.sessionKey,
-						}),
-				);
-			}
+			if (transcriptPath && body.sessionKey)
+				await recordSkillsFromTranscript({
+					transcriptPath,
+					harness: body.harness,
+					agentId,
+					origin: "scan",
+					expectedSessionId: body.sessionKey,
+					signal: c.req.raw.signal,
+					deadlineMs: 30_000,
+				});
 			return c.json(result);
 		} catch (e) {
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);

@@ -1084,8 +1084,10 @@ Soft deletion uses the forget rate limit; hard purge uses the admin rate limit.
 
 Counts are cumulative for this deletion generation. Omitted categories are zero.
 Other categories include `artifacts`, `summaries`, `captureJobs`, `sourceEdges`,
-`embeddings`, and `uploadedBytes`. `filePathsCleaned` counts recorded targets
+`embeddings`, `skillInvocations`, and `uploadedBytes`. `filePathsCleaned` counts recorded targets
 that have been cleaned or are already absent, not files removed in full.
+
+Scan-derived skill invocations for this agent and session are deleted with the transcript. Their usage counts and last-used timestamps are reconciled. Independently reported invocations and other sessions' or agents' rows remain. A scan started before deletion cannot restore its rows, even after the session reopens.
 
 A memory is deleted only when all its evidence sources belong to this session.
 For memories with other sources, only the removed session's source edges are

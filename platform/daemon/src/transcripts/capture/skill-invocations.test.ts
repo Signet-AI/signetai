@@ -7,6 +7,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { closeDbAccessor } from "../../db/owner/accessor";
+import { dbOwnerCaptureTransition, getDbOwner } from "../../db/owner/runtime";
 import { type CaptureJobRef, recordSkillInvocation } from "./skill-invocations";
 
 function seedAgent(db: Database, agentId: string): void {
@@ -31,6 +32,35 @@ function seedSkill(db: Database, input: { id: string; name: string; agentId: str
 }
 
 describe("recordSkillInvocation", () => {
+	it("keeps timers responsive while an invocation waits for a writer lock", async () => {
+		seedAgent(db, "locked-agent");
+		db.exec("BEGIN IMMEDIATE");
+		let ticked = false;
+		const timer = setTimeout(() => {
+			ticked = true;
+			db.exec("ROLLBACK");
+		}, 50);
+		let error: unknown;
+		try {
+			await recordSkillInvocation({
+				skillName: "web-search",
+				agentId: "locked-agent",
+				source: "agent",
+				latencyMs: 0,
+				success: true,
+			});
+		} catch (err) {
+			error = err;
+		} finally {
+			clearTimeout(timer);
+			if (!ticked) db.exec("ROLLBACK");
+		}
+		expect(ticked).toBe(true);
+		expect(error).toBeUndefined();
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations WHERE agent_id = 'locked-agent'").get()).toEqual({
+			n: 1,
+		});
+	});
 	let db: Database;
 	let path: string;
 
@@ -51,7 +81,7 @@ describe("recordSkillInvocation", () => {
 		rmSync(path, { force: true });
 	});
 
-	it("does not inflate use_count on a deduped re-insert (idempotent harness re-scan)", () => {
+	it("does not inflate use_count on a deduped re-insert (idempotent harness re-scan)", async () => {
 		seedSkill(db, { id: "skill-ws", name: "web-search", agentId: "agent-scan" });
 
 		const base = {
@@ -64,8 +94,8 @@ describe("recordSkillInvocation", () => {
 			sessionId: "sess-abc",
 			toolUseId: "tool-use-1",
 		};
-		recordSkillInvocation(base);
-		recordSkillInvocation(base);
+		await recordSkillInvocation(base);
+		await recordSkillInvocation(base);
 
 		const invCount = (
 			db
@@ -80,7 +110,7 @@ describe("recordSkillInvocation", () => {
 			| { use_count: number }
 			| undefined;
 		expect(meta?.use_count).toBe(1);
-		recordSkillInvocation({ ...base, toolUseId: "tool-use-2" });
+		await recordSkillInvocation({ ...base, toolUseId: "tool-use-2" });
 
 		const metaAfter = db.prepare("SELECT use_count FROM skill_meta WHERE agent_id = ?").get("agent-scan") as
 			| { use_count: number }
@@ -88,7 +118,7 @@ describe("recordSkillInvocation", () => {
 		expect(metaAfter?.use_count).toBe(2);
 	});
 
-	it("deduplicates harness invocations per agent", () => {
+	it("deduplicates harness invocations per agent", async () => {
 		const base = {
 			skillName: "web-search",
 			source: "agent" as const,
@@ -101,8 +131,8 @@ describe("recordSkillInvocation", () => {
 
 		seedAgent(db, "agent-one");
 		seedAgent(db, "agent-two");
-		recordSkillInvocation({ ...base, agentId: "agent-one" });
-		recordSkillInvocation({ ...base, agentId: "agent-two" });
+		await recordSkillInvocation({ ...base, agentId: "agent-one" });
+		await recordSkillInvocation({ ...base, agentId: "agent-two" });
 
 		const invCount = (
 			db
@@ -111,7 +141,7 @@ describe("recordSkillInvocation", () => {
 		).cnt;
 		expect(invCount).toBe(2);
 	});
-	it("keeps the latest last_used_at when an older invocation arrives later", () => {
+	it("keeps the latest last_used_at when an older invocation arrives later", async () => {
 		seedSkill(db, { id: "skill-ws", name: "web-search", agentId: "agent-scan" });
 		const base = {
 			skillName: "web-search",
@@ -122,8 +152,18 @@ describe("recordSkillInvocation", () => {
 			harness: "claude-code",
 		};
 
-		recordSkillInvocation({ ...base, sessionId: "sess-b", toolUseId: "tool-b", createdAt: "2026-01-01T10:05:00Z" });
-		recordSkillInvocation({ ...base, sessionId: "sess-a", toolUseId: "tool-a", createdAt: "2026-01-01T09:10:00.000Z" });
+		await recordSkillInvocation({
+			...base,
+			sessionId: "sess-b",
+			toolUseId: "tool-b",
+			createdAt: "2026-01-01T10:05:00Z",
+		});
+		await recordSkillInvocation({
+			...base,
+			sessionId: "sess-a",
+			toolUseId: "tool-a",
+			createdAt: "2026-01-01T09:10:00.000Z",
+		});
 
 		expect(db.prepare("SELECT use_count, last_used_at FROM skill_meta WHERE agent_id = ?").get("agent-scan")).toEqual({
 			use_count: 2,
@@ -131,11 +171,11 @@ describe("recordSkillInvocation", () => {
 		});
 	});
 
-	it("records nothing for an agent removed before the write", () => {
+	it("records nothing for an agent removed before the write", async () => {
 		seedSkill(db, { id: "skill-ws", name: "web-search", agentId: "agent-gone" });
 		db.prepare("DELETE FROM agents WHERE id = ?").run("agent-gone");
 
-		recordSkillInvocation({
+		await recordSkillInvocation({
 			skillName: "web-search",
 			agentId: "agent-gone",
 			source: "agent",
@@ -155,15 +195,15 @@ describe("recordSkillInvocation", () => {
 			use_count: 0,
 		});
 	});
-	it("keeps a scan writing across a newer upload but stops it once its capture job is recreated", () => {
+	it("keeps a scan across updates but rejects same-millisecond job recreation", async () => {
 		seedSkill(db, { id: "skill-ws", name: "web-search", agentId: "agent-reborn" });
 		const insertJob = db.prepare(
-			`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at)
-			 VALUES ('tcj_same', 'agent-reborn', 'claude-code', 'sess-reborn', 'sess-reborn', '', 'session:sess-reborn', 'sha', ?1, 'not_requested', 'processing', 1, 5, ?1, ?1)`,
+			`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at, lifecycle_token)
+			 VALUES ('tcj_same', 'agent-reborn', 'claude-code', 'sess-reborn', 'sess-reborn', '', 'session:sess-reborn', 'sha', ?1, 'not_requested', 'processing', 1, 5, ?1, ?1, ?2)`,
 		);
-		const oldJob = { id: "tcj_same", createdAt: "2026-04-10T10:00:00.000Z" };
-		const newJob = { id: "tcj_same", createdAt: "2026-04-10T10:00:05.000Z" };
-		const record = (toolUseId: string, captureJob: CaptureJobRef) =>
+		const oldJob = { id: "tcj_same", createdAt: "2026-04-10T10:00:00.000Z", lifecycleToken: crypto.randomUUID() };
+		const newJob = { id: "tcj_same", createdAt: oldJob.createdAt, lifecycleToken: crypto.randomUUID() };
+		const record = (toolUseId: string, captureJob: CaptureJobRef): Promise<boolean> =>
 			recordSkillInvocation({
 				skillName: "web-search",
 				agentId: "agent-reborn",
@@ -176,18 +216,51 @@ describe("recordSkillInvocation", () => {
 				captureJob,
 			});
 
-		insertJob.run(oldJob.createdAt);
-		expect(record("tool-first", oldJob)).toBe(true);
+		insertJob.run(oldJob.createdAt, oldJob.lifecycleToken);
+		expect(await record("tool-first", oldJob)).toBe(true);
 
 		db.prepare(
 			"UPDATE transcript_capture_jobs SET status = 'pending', ended_at = NULL, updated_at = '2026-04-10T10:00:02.000Z' WHERE id = 'tcj_same'",
 		).run();
-		expect(record("tool-after-newer-upload", oldJob)).toBe(true);
+		expect(await record("tool-after-newer-upload", oldJob)).toBe(true);
 
 		db.prepare("DELETE FROM transcript_capture_jobs WHERE id = 'tcj_same'").run();
-		insertJob.run(newJob.createdAt);
-		expect(record("tool-stale", oldJob)).toBe(false);
-		expect(record("tool-new", newJob)).toBe(true);
+		insertJob.run(newJob.createdAt, newJob.lifecycleToken);
+		expect(await record("tool-stale", oldJob)).toBe(false);
+		expect(await record("tool-new", newJob)).toBe(true);
+		const complete = async (lifecycleToken: string): Promise<void> => {
+			await dbOwnerCaptureTransition(
+				await getDbOwner(),
+				{
+					action: "complete",
+					at: "2026-04-10T10:00:10.000Z",
+					job: {
+						id: oldJob.id,
+						agentId: "agent-reborn",
+						sourceSha256: "sha",
+						sourceSizeBytes: null,
+						sourceMtimeMs: null,
+						lifecycleToken,
+					},
+					result: {
+						auditPath: null,
+						sourceFormat: "claude-code",
+						sourceSha256: "sha",
+						sourceSizeBytes: null,
+						sourceMtimeMs: null,
+					},
+				},
+				{ operation: "test.capture.complete" },
+			);
+		};
+		await complete(oldJob.lifecycleToken);
+		expect(db.prepare("SELECT status FROM transcript_capture_jobs WHERE id = 'tcj_same'").get()).toEqual({
+			status: "processing",
+		});
+		await complete(newJob.lifecycleToken);
+		expect(db.prepare("SELECT status FROM transcript_capture_jobs WHERE id = 'tcj_same'").get()).toEqual({
+			status: "completed",
+		});
 
 		expect(
 			db
