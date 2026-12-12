@@ -1041,8 +1041,10 @@ modes. Only their links to removed evidence are detached; they are reported in
 `retainedPinned` and are not queued for re-evaluation by this operation.
 
 The upload head and remaining upload bindings are removed in the transaction
-that deletes the session transcript row. Upload keys match exactly within the
-agent: `x` and `session:x` are different sessions. Chunk bytes are purged in
+that deletes the session transcript row. Session keys match exactly within the
+agent: `x` and `session:x` are different sessions. Deleting one preserves the
+other's capture jobs, artifacts, summaries, memories, cold evidence, and canonical
+transcript records. Chunk bytes are purged in
 bounded batches; interrupted cleanup resumes after a daemon restart. Disconnecting
 a transcript source applies the same cleanup only to session rows still owned
 by that source, preserving sessions transferred to another source.

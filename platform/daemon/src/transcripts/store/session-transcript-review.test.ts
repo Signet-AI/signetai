@@ -2,7 +2,7 @@ import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { resolveWorkspaceLayout, runMigrations } from "@signet/core";
 import { Database } from "bun:sqlite";
@@ -278,6 +278,104 @@ test("completing deletion invalidates only DB-registered pending temps for the s
 		await deleteSessionTranscript({ agentId: "review", sessionKey: "temp-b", hard: false, changedBy: "test" }),
 	).toMatchObject({ status: "complete" });
 	expect(readFileSync(path, "utf8")).toBe("");
+});
+
+test("deleting a raw key preserves all evidence of an independently live prefixed key", async () => {
+	const keys = ["x", "session:x"];
+	const at = "2020-01-01T00:00:00.000Z";
+	for (const key of keys) {
+		await upsertSessionTranscriptAsync(key, "User: evidence", "codex", null, "review", at);
+		expect(
+			await commitCompactionSummary(getDbAccessor(), {
+				author: { userId: null, credential: "system" },
+				agentId: "review",
+				sessionKey: key,
+				harness: "codex",
+				project: WriteProject.fromSource(null),
+				summary: `Summary ${key}`,
+				summaryId: `summary-${key}`,
+				now: at,
+			}),
+		).toBe(true);
+	}
+	await getDbAccessor().withWriteTxAsync((db) => {
+		for (const key of keys) {
+			db.prepare(
+				"INSERT INTO transcript_capture_jobs (id,agent_id,harness,session_key,session_id,source_identity,transcript,captured_at,created_at,updated_at) VALUES (?,'review','codex',?,?,?,'User: evidence',?,?,?)",
+			).run(`job-${key}`, key, key, `session:${key}`, at, at, at);
+			db.prepare(
+				"INSERT INTO memory_artifacts (agent_id,source_path,source_sha256,source_kind,session_id,session_key,session_token,captured_at,updated_at,content) VALUES ('review',?,'sha','transcript',?,?,?, ?,?,'User: evidence')",
+			).run(`artifact-${key}`, key, key, key, at, at);
+			db.prepare(
+				"INSERT INTO memory_artifacts (agent_id,source_path,source_sha256,source_kind,session_id,session_token,captured_at,updated_at,content) VALUES ('review',?,'sha','transcript',?,?,?,?,'User: legacy evidence')",
+			).run(`legacy-${key}`, key, key, at, at);
+			db.prepare(
+				"INSERT INTO derived_memory_sources (agent_id,derived_memory_id,source_kind,source_id,created_at) VALUES ('review',?,'transcript',?,'2020-01-01')",
+			).run(`summary-${key}`, key);
+			db.prepare(
+				"INSERT INTO memories_cold (archive_id,memory_id,content,source_id,cold_source_id,agent_id,original_created_at,archived_at) VALUES (?,?,'User: evidence',?,?,'review',?,?)",
+			).run(`cold-${key}`, `memory-${key}`, key, key, at, at);
+		}
+	});
+	const path = canonicalTranscriptPath(root, "codex");
+	mkdirSync(dirname(path), { recursive: true });
+	const lines = keys.map(
+		(key) =>
+			JSON.stringify({
+				agent_id: "review",
+				session_key: key,
+				session_id: key,
+				role: "user",
+				content: `Evidence ${key}`,
+			}) + "\n",
+	);
+	writeFileSync(path, lines.join(""));
+	const queries = {
+		transcript: "SELECT * FROM session_transcripts WHERE agent_id='review' AND session_key='session:x'",
+		jobs: "SELECT * FROM transcript_capture_jobs WHERE agent_id='review' AND session_key='session:x'",
+		artifacts:
+			"SELECT * FROM memory_artifacts WHERE agent_id='review' AND COALESCE(session_key,session_id)='session:x' ORDER BY source_path",
+		summaries: "SELECT * FROM session_summaries WHERE agent_id='review' AND session_key='session:x'",
+		cold: "SELECT * FROM memories_cold WHERE agent_id='review' AND source_id='session:x'",
+		memories: "SELECT * FROM memories WHERE agent_id='review' AND source_id='session:x'",
+		edges: "SELECT * FROM derived_memory_sources WHERE agent_id='review' AND derived_memory_id='summary-session:x'",
+	};
+	const before = await getDbAccessor().withReadDbAsync((db) =>
+		Object.fromEntries(Object.entries(queries).map(([name, sql]) => [name, db.prepare(sql).all()])),
+	);
+	for (const rows of Object.values(before)) expect(rows.length).toBeGreaterThan(0);
+	let result = await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: "x",
+		hard: false,
+		changedBy: "test",
+		live: { harness: "codex", project: null },
+	});
+	for (let i = 0; result.status === "pending" && i < 20; i++)
+		result = await deleteSessionTranscript({ agentId: "review", sessionKey: "x", hard: false, changedBy: "test" });
+	expect(result.status).toBe("complete");
+	const after = await getDbAccessor().withReadDbAsync((db) =>
+		Object.fromEntries(Object.entries(queries).map(([name, sql]) => [name, db.prepare(sql).all()])),
+	);
+	expect(after).toEqual(before);
+	expect(readFileSync(path, "utf8")).toBe(lines[1]);
+	await getDbAccessor().withReadDbAsync((db) => {
+		expect(
+			db
+				.prepare(
+					"SELECT id FROM session_transcript_deleted_sources WHERE agent_id='review' AND session_key='x' AND kind='transcript'",
+				)
+				.all(),
+		).toEqual([{ id: "x" }]);
+		for (const table of ["transcript_capture_jobs", "memory_artifacts", "session_summaries"])
+			expect(db.prepare(`SELECT session_key FROM ${table} WHERE agent_id='review' AND session_key='x'`).all()).toEqual(
+				[],
+			);
+		expect(db.prepare("SELECT archive_id FROM memories_cold WHERE agent_id='review' AND source_id='x'").all()).toEqual(
+			[],
+		);
+		expect(db.prepare("SELECT id FROM memories WHERE id='summary-x' AND is_deleted=0").all()).toEqual([]);
+	});
 });
 
 test("deletion preserves independently live prefixed upload keys and other agents", async () => {

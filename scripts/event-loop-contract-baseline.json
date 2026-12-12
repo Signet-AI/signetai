@@ -4598,7 +4598,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1169,
+      "line": 1157,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => tableExistsInDatabase(db, name), \"db:transcript.table.exists\");",
       "category": "hot-path",
@@ -4606,7 +4606,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1178,
+      "line": 1166,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4614,28 +4614,28 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1220,
+      "line": 1208,
       "api": "existsSync",
       "source": "if (!existsSync(memoryDir)) return 0;",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1226,
+      "line": 1214,
       "api": "readdirSync",
       "source": "const files = readdirSync(memoryDir).filter((name) => name.endsWith(\"--transcript.md\"));",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1230,
+      "line": 1218,
       "api": "readFileSync",
       "source": "const parsed = parseArtifactFrontmatter(readFileSync(path, \"utf8\"));",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1326,
+      "line": 1314,
       "api": "withReadDb",
       "source": "const rows = getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4643,35 +4643,35 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1430,
+      "line": 1418,
       "api": "readFileSync",
       "source": "const parsed = JSON.parse(readFileSync(path, \"utf8\")) as { readonly agent_id?: unknown };",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1492,
+      "line": 1480,
       "api": "existsSync",
       "source": "if (existsSync(markerPath) && markerMatches(markerPath, agentId)) return null;",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1503,
+      "line": 1491,
       "api": "mkdirSync",
       "source": "mkdirSync(dirname(markerPath), { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1504,
+      "line": 1492,
       "api": "writeFileSync",
       "source": "writeFileSync(",
       "category": "hot-path"
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1521,
+      "line": 1509,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4679,7 +4679,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1544,
+      "line": 1532,
       "api": "withWriteTx",
       "source": "return (accessor ?? getDbAccessor()).withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -4687,7 +4687,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1738,
+      "line": 1726,
       "api": "withWriteTx",
       "source": "return (accessor ?? getDbAccessor()).withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -4695,7 +4695,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1770,
+      "line": 1758,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4703,7 +4703,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1869,
+      "line": 1857,
       "api": "withReadDbAsync",
       "source": "return await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -4711,7 +4711,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1982,
+      "line": 1970,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4719,7 +4719,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 2015,
+      "line": 2003,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",

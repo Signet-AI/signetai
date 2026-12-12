@@ -614,10 +614,9 @@ export function deleteSessionTranscriptInTx(
 		db.prepare(
 			"UPDATE session_transcript_deletions SET lifecycle_intent_seq = ? WHERE agent_id = ? AND session_key = ?",
 		).run(Math.max(previous?.lifecycle_intent_seq ?? 0, Date.now() * 1024) + 1, input.agentId, input.sessionKey);
-		for (const sourceKey of [input.sessionKey, `session:${input.sessionKey}`])
-			db.prepare(
-				"INSERT OR IGNORE INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES (?,?,?,'transcript',?)",
-			).run(...scope, sourceKey);
+		db.prepare(
+			"INSERT OR IGNORE INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES (?,?,?,'transcript',?)",
+		).run(...scope, input.sessionKey);
 	}
 	if (input.hard && previous?.hard === 0)
 		db.prepare(
@@ -640,17 +639,8 @@ export function deleteSessionTranscriptInTx(
 		]) {
 			const sources = prepareTypedStatement<{ id: string }>(
 				db,
-				`SELECT ${column} AS id FROM ${table} t WHERE t.agent_id = ? AND ${kind === "artifact" ? "COALESCE(NULLIF(t.session_key, ''),t.session_id)" : "t.session_key"} IN (?, ?) ${kind === "artifact" ? "AND t.source_kind IN ('transcript','summary','compaction','manifest')" : ""} AND NOT EXISTS (SELECT 1 FROM session_transcript_deleted_sources d WHERE d.agent_id = t.agent_id AND d.session_key = ? AND d.generation = ? AND d.kind = ? AND d.id = t.${column})${evidenceRead("t").sql} LIMIT ?`,
-			).all(
-				input.agentId,
-				input.sessionKey,
-				`session:${input.sessionKey}`,
-				input.sessionKey,
-				generation,
-				kind,
-				...evidenceRead("t").args,
-				budget,
-			);
+				`SELECT ${column} AS id FROM ${table} t WHERE t.agent_id = ? AND ${kind === "artifact" ? "COALESCE(NULLIF(t.session_key, ''),t.session_id)" : "t.session_key"} = ? ${kind === "artifact" ? "AND t.source_kind IN ('transcript','summary','compaction','manifest')" : ""} AND NOT EXISTS (SELECT 1 FROM session_transcript_deleted_sources d WHERE d.agent_id = t.agent_id AND d.session_key = ? AND d.generation = ? AND d.kind = ? AND d.id = t.${column})${evidenceRead("t").sql} LIMIT ?`,
+			).all(input.agentId, input.sessionKey, input.sessionKey, generation, kind, ...evidenceRead("t").args, budget);
 			for (const source of sources) {
 				db.prepare(
 					"INSERT OR IGNORE INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES (?,?,?,?,?)",
@@ -683,7 +673,7 @@ export function deleteSessionTranscriptInTx(
 			WHERE d.agent_id = ? AND d.session_key = ? AND d.generation = ? AND d.outcome = 'deleted'${memoryRead.sql}
 			UNION ALL
 			SELECT m.id,m.pinned,m.source_id,m.source_type,m.type FROM memories m
-			WHERE m.agent_id = ? AND m.source_id IN (?, ?) AND (m.type = 'session_summary' OR m.source_type IN ('transcript','session','session_summary','checkpoint'))
+			WHERE m.agent_id = ? AND m.source_id = ? AND (m.type = 'session_summary' OR m.source_type IN ('transcript','session','session_summary','checkpoint'))
 			AND NOT EXISTS (SELECT 1 FROM session_transcript_deleted_sources d WHERE d.agent_id = m.agent_id AND d.session_key = ? AND d.generation = ? AND d.kind = 'memory' AND d.id = m.id)${memoryRead.sql}
 			UNION ALL
 			SELECT m.id,m.pinned,m.source_id,m.source_type,m.type FROM session_transcript_deleted_sources d JOIN memories m ON m.agent_id = d.agent_id AND m.id = d.id
@@ -694,7 +684,6 @@ export function deleteSessionTranscriptInTx(
 			...memoryRead.args,
 			input.agentId,
 			input.sessionKey,
-			`session:${input.sessionKey}`,
 			input.sessionKey,
 			generation,
 			...memoryRead.args,
@@ -802,8 +791,7 @@ export function deleteSessionTranscriptInTx(
 	}
 	if (Date.now() >= deadlineAt - 100) budget = 0;
 	if (phase === "cleanup" && budget > 0) {
-		for (const key of [input.sessionKey, `session:${input.sessionKey}`])
-			purgeColdEvidenceInTx(db, key, input.agentId, input.readScope);
+		purgeColdEvidenceInTx(db, input.sessionKey, input.agentId, input.readScope);
 		const detached = detachHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
 		const purged = purgeHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
 		if (detached.removed + purged.removed > 0) add("hookUploadRows", detached.removed + purged.removed);
@@ -817,8 +805,8 @@ export function deleteSessionTranscriptInTx(
 	if (phase === "cleanup" && budget > 0) {
 		const jobs = prepareTypedStatement<{ audit_path: string | null }>(
 			db,
-			"DELETE FROM transcript_capture_jobs WHERE id IN (SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IN (?, ?) LIMIT ?) RETURNING audit_path",
-		).all(input.agentId, input.sessionKey, `session:${input.sessionKey}`, budget);
+			"DELETE FROM transcript_capture_jobs WHERE id IN (SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND session_key = ? LIMIT ?) RETURNING audit_path",
+		).all(input.agentId, input.sessionKey, budget);
 		for (const job of jobs)
 			if (job.audit_path)
 				db.prepare(
@@ -833,8 +821,8 @@ export function deleteSessionTranscriptInTx(
 			if (budget === 0) break;
 			const items = prepareTypedStatement<{ id: string }>(
 				db,
-				`SELECT ${column} AS id FROM ${table} t WHERE agent_id = ? AND ${table === "memory_artifacts" ? "COALESCE(NULLIF(session_key, ''),session_id)" : "session_key"} IN (?, ?) ${table === "memory_artifacts" ? "AND source_kind IN ('transcript','summary','compaction','manifest')" : ""}${evidenceRead("t").sql} LIMIT ?`,
-			).all(input.agentId, input.sessionKey, `session:${input.sessionKey}`, ...evidenceRead("t").args, budget);
+				`SELECT ${column} AS id FROM ${table} t WHERE agent_id = ? AND ${table === "memory_artifacts" ? "COALESCE(NULLIF(session_key, ''),session_id)" : "session_key"} = ? ${table === "memory_artifacts" ? "AND source_kind IN ('transcript','summary','compaction','manifest')" : ""}${evidenceRead("t").sql} LIMIT ?`,
+			).all(input.agentId, input.sessionKey, ...evidenceRead("t").args, budget);
 			for (const item of items) {
 				if (table === "session_summaries") {
 					db.prepare("DELETE FROM session_summary_children WHERE parent_id = ? OR child_id = ?").run(item.id, item.id);
