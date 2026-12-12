@@ -119,6 +119,12 @@ fn dimensions(tx: &mut Tx<'_>, store: &str) -> Result<Option<u32>> {
     if !exists(tx, store)? {
         return Ok(None);
     }
+    let columns = tx.table_columns(store)?;
+    if !(0..columns.len())
+        .any(|index| columns.value(index, "name").and_then(Value::as_str) == Some("dimensions"))
+    {
+        return Ok(None);
+    }
     let rows = query(tx, &format!("SELECT dimensions FROM {store} LIMIT 1"), &[])?;
     if rows.is_empty() {
         return Ok(None);
@@ -153,6 +159,18 @@ pub fn inspect(
     request: &OfflineVectorInspectRequest,
 ) -> Result<OfflineVectorInspectResponse> {
     workspace(&request.scope)?;
+    tx.with_maintenance_budget(
+        &MaintenanceBudget {
+            max_rows: MAX_BUDGET_ROWS,
+            max_bytes: MAX_PAGE_BYTES,
+            max_work_units: MAX_WORK_UNITS,
+            deadline_ms: 1000,
+        },
+        inspect_state,
+    )
+}
+
+fn inspect_state(tx: &mut Tx<'_>) -> Result<OfflineVectorInspectResponse> {
     let (projection, store) = active(tx)?;
     let base = projection_name(&projection);
     let store_table = store_name(&store);
@@ -359,6 +377,13 @@ pub fn admission_repair_step(
 ) -> Result<IndexAdmissionRepairStepResponse> {
     workspace(&request.scope)?;
     request.budget.validate()?;
+    tx.with_maintenance_budget(&request.budget, |tx| repair_step(tx, request))
+}
+
+fn repair_step(
+    tx: &mut Tx<'_>,
+    request: &IndexAdmissionRepairStepRequest,
+) -> Result<IndexAdmissionRepairStepResponse> {
     let base = projection_name(&request.projection);
     let store = store_name(&request.store);
     if !exists(tx, "vector_shard_repairs")? || !exists(tx, store)? {
@@ -486,10 +511,12 @@ pub fn admission_repair_step(
             .value(index, "id")
             .and_then(Value::as_str)
             .ok_or_else(|| Error::Invalid("Invalid vector cursor".into()))?;
+        let admission =
+            compartments::vector_admission_rows_sql(store, "_budget_embedding.id", Some(base))?;
         let size = query(
             tx,
             &format!(
-                "SELECT coalesce(length(vector),?)+length(CAST(id AS BLOB)) bytes FROM {store} WHERE id=?"
+                "SELECT coalesce(length(_budget_embedding.vector),?)+length(CAST(_budget_embedding.id AS BLOB))+coalesce((SELECT length(CAST(json_array(r.agent_id,r.visibility,r.project,r.compartment_id,r.embedding_compartment_id,json(r.in_flight_jobs),r.recall_kind) AS BLOB)) FROM ({admission}) r),0) bytes FROM {store} _budget_embedding WHERE _budget_embedding.id=?"
             ),
             &[(i64::from(dims) * 4).into(), id.into()],
         )?;

@@ -8,6 +8,7 @@ import type {
 	MaintenancePrincipal,
 	MaintenanceScope,
 	OfflineCoreHost,
+	OfflineCoreHostOptions,
 	OfflineVectorInspectResponse,
 } from "@signet/core-binding";
 import chalk from "chalk";
@@ -27,6 +28,19 @@ const principal: MaintenancePrincipal = {
 	local: true,
 };
 const scope: MaintenanceScope = { kind: "workspaceBackup", principal };
+
+async function openVectorHost(options: OfflineCoreHostOptions): Promise<OfflineCoreHost> {
+	try {
+		return await openOfflineCoreHost(options);
+	} catch (error) {
+		if (
+			error instanceof Error &&
+			(("code" in error && error.code === "WORKSPACE_LOCK") || error.message.startsWith("WORKSPACE_LOCK:"))
+		)
+			throw new Error("The workspace lock is owned or unavailable; vector migration refused", { cause: error });
+		throw error;
+	}
+}
 
 async function migrateOffline(host: OfflineCoreHost): Promise<void> {
 	await host.initialize(new Date().toISOString());
@@ -93,7 +107,7 @@ export function registerVectorCommands(program: Command, deps: VectorDeps): void
 					now: new Date().toISOString(),
 					networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(layout.database) }).networkFilesystem,
 				};
-				const preview = await openOfflineCoreHost({
+				const preview = await openVectorHost({
 					...options,
 					access: "read",
 					online: opts.dryRun ? "prefer" : "refuse",
@@ -115,7 +129,7 @@ export function registerVectorCommands(program: Command, deps: VectorDeps): void
 					!(await confirm({ message: "Rebuild vector partitions in this offline workspace?", default: false }))
 				)
 					return;
-				const host = await openOfflineCoreHost({
+				const host = await openVectorHost({
 					...options,
 					access: "write",
 					online: "refuse",
