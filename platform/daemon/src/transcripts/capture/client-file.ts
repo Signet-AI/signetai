@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { type FileHandle, lstat, open, readlink, realpath } from "node:fs/promises";
-import { dirname, extname, isAbsolute, posix, win32 } from "node:path";
+import { extname, isAbsolute, posix, win32 } from "node:path";
 import { attempt, attemptAsync } from "@signet/core";
 import { isWorkspacePath } from "../../workspace/private-paths";
 
@@ -13,7 +13,6 @@ export type ClientTranscriptRefusal =
 	| "not_regular_file"
 	| "too_large"
 	| "not_transcript"
-	| "foreign_link"
 	| "missing";
 
 export class ClientTranscriptRefusedError extends Error {
@@ -84,6 +83,10 @@ const NOT_REGULAR_FILE_CODES: ReadonlySet<unknown> = new Set([
 	"ENAMETOOLONG",
 	"ENXIO",
 	"EOPNOTSUPP",
+	"EACCES",
+	"EPERM",
+	"EINVAL",
+	"ERR_INVALID_ARG_VALUE",
 ]);
 
 function isJsonObjectLine(line: string): boolean {
@@ -97,13 +100,6 @@ function acceptsFirstLine(first: FirstLine | undefined, complete: boolean): bool
 	return first.line.trimStart().startsWith("{");
 }
 
-function isForeignTranscriptLink(
-	file: { readonly nlink: number; readonly uid: number },
-	linkDirectory: { readonly uid: number },
-): boolean {
-	return file.nlink > 1 && file.uid !== linkDirectory.uid;
-}
-
 export function isNetworkTranscriptPath(path: string, platform: NodeJS.Platform): boolean {
 	if (platform === "win32") return /^[\\/]{2}/.test(path);
 	if (platform !== "darwin") return false;
@@ -111,15 +107,11 @@ export function isNetworkTranscriptPath(path: string, platform: NodeJS.Platform)
 	return normalized === "/net" || normalized.startsWith("/net/");
 }
 
-export function transcriptFileErrorRefusal(
-	error: unknown,
-	platform: NodeJS.Platform = process.platform,
-): ClientTranscriptRefusal | undefined {
+export function transcriptFileErrorRefusal(error: unknown): ClientTranscriptRefusal | undefined {
 	const code = errorCode(error);
 	if (code === "ENOENT") return "missing";
 	if (code === "ELOOP") return "symlink";
 	if (NOT_REGULAR_FILE_CODES.has(code)) return "not_regular_file";
-	if (code === "EPERM" && platform === "win32") return "not_regular_file";
 	return undefined;
 }
 
@@ -218,10 +210,6 @@ async function withCheckedFile<T>(
 		if (!stats.isFile()) throw new ClientTranscriptRefusedError("not_regular_file");
 		const moved = await openedLocationRefusal(handle, realPath, stats, options.agentsDir);
 		if (moved) throw new ClientTranscriptRefusedError(moved);
-		if (stats.nlink > 1) {
-			const linkDirectory = await mapFileErrors(() => lstat(dirname(realPath)));
-			if (isForeignTranscriptLink(stats, linkDirectory)) throw new ClientTranscriptRefusedError("foreign_link");
-		}
 		if (options.maxBytes !== undefined && stats.size > options.maxBytes) {
 			throw new ClientTranscriptRefusedError("too_large");
 		}

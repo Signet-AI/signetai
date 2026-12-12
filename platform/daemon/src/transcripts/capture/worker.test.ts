@@ -1,7 +1,9 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
+	type Stats,
 	appendFileSync,
+	chmodSync,
 	existsSync,
 	linkSync,
 	mkdirSync,
@@ -48,8 +50,14 @@ import {
 } from "./worker";
 import { transitionTranscriptCaptureInTx } from "./owner";
 
-interface HandleReadFile {
-	readFile(this: FileHandle): Promise<Buffer>;
+interface ReadResult {
+	readonly bytesRead: number;
+	readonly buffer: Buffer;
+}
+
+interface HandleReads {
+	stat(this: FileHandle): Promise<Stats>;
+	read(this: FileHandle, buffer: Buffer, offset: number, length: number, position: number): Promise<ReadResult>;
 }
 
 let dir = "";
@@ -992,18 +1000,19 @@ describe("transcript capture worker", () => {
 		if (!id) throw new Error("expected growing source capture job");
 
 		const probe = await open(sourcePath, "r");
-		const proto: HandleReadFile = Object.getPrototypeOf(probe);
+		const proto: HandleReads = Object.getPrototypeOf(probe);
 		await probe.close();
-		const original = proto.readFile;
-		const readFile = spyOn(proto, "readFile").mockImplementation(async function (this: FileHandle) {
-			const bytes = await original.call(this);
-			appendFileSync(sourcePath, `${jsonlTranscript([["assistant", "late"]])}\n`, "utf8");
-			return bytes;
+		const original = proto.stat;
+		let stats = 0;
+		const stat = spyOn(proto, "stat").mockImplementation(async function (this: FileHandle) {
+			stats++;
+			if (stats === 2) appendFileSync(sourcePath, `${jsonlTranscript([["assistant", "late"]])}\n`, "utf8");
+			return original.call(this);
 		});
 		try {
 			await runTranscriptCaptureOnce(getDbAccessor(), dir);
 		} finally {
-			readFile.mockRestore();
+			stat.mockRestore();
 		}
 		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toMatchObject({
 			status: "failed",
@@ -1030,16 +1039,23 @@ describe("transcript capture worker", () => {
 		if (!id) throw new Error("expected short source capture job");
 
 		const probe = await open(sourcePath, "r");
-		const proto: HandleReadFile = Object.getPrototypeOf(probe);
+		const proto: HandleReads = Object.getPrototypeOf(probe);
 		await probe.close();
-		const original = proto.readFile;
-		const readFile = spyOn(proto, "readFile").mockImplementation(async function (this: FileHandle) {
-			return (await original.call(this)).subarray(0, firstLine.length + 1);
+		const original = proto.read;
+		const read = spyOn(proto, "read").mockImplementation(async function (
+			this: FileHandle,
+			buffer: Buffer,
+			offset: number,
+			length: number,
+			position: number,
+		) {
+			if (position > firstLine.length) return { bytesRead: 0, buffer };
+			return original.call(this, buffer, offset, Math.min(length, firstLine.length + 1 - position), position);
 		});
 		try {
 			await runTranscriptCaptureOnce(getDbAccessor(), dir);
 		} finally {
-			readFile.mockRestore();
+			read.mockRestore();
 		}
 		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toMatchObject({
 			status: "failed",
@@ -2037,7 +2053,7 @@ describe("transcript capture worker", () => {
 
 	it("stops promptly during a large source capture and returns the attempt to pending unconsumed", async () => {
 		const sourcePath = join(sources, "large-source.jsonl");
-		writeFileSync(sourcePath, `${SESSION_META_LINE}${"{x}\n".repeat(16 * 1024 * 1024)}User: tail\n`);
+		writeFileSync(sourcePath, `${SESSION_META_LINE}${"{x}\n".repeat(12 * 1024 * 1024)}User: tail\n`);
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			agentId: "agent-a",
 			harness: "codex",
@@ -3288,10 +3304,14 @@ describe("transcript capture worker", () => {
 		writeFileSync(textPath, `${jsonlTranscript([["user", "text content"]])}\n`, "utf8");
 		const workspacePath = join(dir, "refused-later.jsonl");
 		writeFileSync(workspacePath, `${jsonlTranscript([["user", "workspace content"]])}\n`, "utf8");
+		const deniedPath = join(sources, "denied-later.jsonl");
+		writeFileSync(deniedPath, `${jsonlTranscript([["user", "denied content"]])}\n`, "utf8");
+		chmodSync(deniedPath, 0o000);
 
 		for (const [refusedPath, code] of [
 			[textPath, "unsupported_format"],
 			[workspacePath, "workspace_path"],
+			[deniedPath, "not_regular_file"],
 		] as const) {
 			const jsonlPath = join(sources, `${code}.jsonl`);
 			writeFileSync(jsonlPath, `${jsonlTranscript([["user", `${code} content`]])}\n`, "utf8");

@@ -390,8 +390,10 @@ than `clear`, such as `session_shutdown`.
 non-empty line starts in the first 1 MiB and is a JSON object, outside the
 Signet workspace and any directory Signet uses for its own data. The daemon
 resolves symlinks first, so the resolved file must pass the same checks.
-The daemon also scans the file for skill invocations; that scan skips files
-larger than 50 MiB.
+Files with several hard links are accepted. Files larger than 50 MiB are
+refused, and a path the daemon cannot resolve or open, such as one with a NUL
+byte or one it lacks permission to read, is refused rather than retried.
+The daemon also scans the file for skill invocations.
 
 The daemon checks `transcriptPath` when it accepts the request. If the check
 fails and the request has a `sessionKey`, the daemon captures the stored
