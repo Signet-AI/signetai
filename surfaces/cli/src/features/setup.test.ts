@@ -20,7 +20,6 @@ import { readSetupCorePluginEnabled } from "./setup-plugins.js";
 import { runDashboardSetupBootstrap } from "./setup-fresh.js";
 import type { SetupDeps } from "./setup-types.js";
 import { setupWizard } from "./setup.js";
-import Database from "../sqlite.js";
 
 const NO_HARNESSES = {
 	claudeCode: false,
@@ -484,7 +483,7 @@ memory:
 			skipGit: true,
 			allowUnprotectedWorkspace: true,
 		});
-		const recovered = Database(dbPath);
+		const recovered = openConnection(dbPath, { networkFilesystem: false, now: new Date().toISOString(), ...{} });
 		try {
 			expect(recovered.prepare("SELECT MAX(version) version FROM schema_migrations").get()).toEqual({
 				version: LATEST_SCHEMA_VERSION,

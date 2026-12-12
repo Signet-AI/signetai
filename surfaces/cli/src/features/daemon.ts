@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { confirm } from "@inquirer/prompts";
 import { resolveDaemonRuntime, resolveWorkspaceLayout } from "@signet/core";
-import { detectSchema, ensureUnifiedSchema, runMigrations } from "@signet/core-binding";
+import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
 import chalk from "chalk";
 import ora from "ora";
 import type { LogOptions, PathOptions, RestartOptions, StartOptions } from "../commands/shared.js";
@@ -12,7 +12,7 @@ import type { DaemonFetchResult } from "../lib/daemon.js";
 import { inspectDaemonJsBundle } from "../lib/runtime.js";
 import { daemonAccessLines } from "../lib/network.js";
 import { openUrlWithFallback } from "../lib/open-url.js";
-import { createCoreDatabase as Database } from "../sqlite.js";
+
 import { readPipelinePauseState, releaseOllamaModels, setPipelinePaused } from "./pipeline-pause.js";
 
 interface DaemonStatus {
@@ -165,71 +165,32 @@ export async function migrateSchema(options: PathOptions, deps: Deps): Promise<v
 	}
 
 	const spinner = ora("Checking database schema...").start();
-	let db: ReturnType<typeof Database> | null = null;
-
+	let host: Awaited<ReturnType<typeof openOfflineCoreHost>> | undefined;
 	try {
-		db = Database(dbPath, { readonly: true });
-		const info = detectSchema(db);
-		db.close();
-		db = null;
-
-		if (info.type === "core") {
+		const options = offlineCoreOptions(basePath, "read");
+		host = await openOfflineCoreHost(options);
+		const info = await host.call("offline.inspect", {
+			scope: { kind: "workspaceBackup", principal: options.principal },
+			includeMemoryCount: true,
+		});
+		if (info.current) {
 			spinner.succeed("Database already on unified schema");
 			return;
 		}
-
-		if (info.type === "unknown" && !info.hasMemories) {
-			spinner.succeed("Database is empty or has no memories");
+		if (host.mode === "online") {
+			spinner.warn("Database schema is not current; online migration is inspect-only");
+			console.log(chalk.yellow("  Stop the daemon explicitly before running offline schema migration."));
 			return;
 		}
-
-		spinner.text = `Migrating from ${info.type} schema...`;
-		spinner.info();
-
-		const running = await deps.isDaemonRunning();
-		if (running) {
-			console.log(chalk.dim("  Stopping daemon for migration..."));
-			const stopped = await deps.stopDaemon(basePath);
-			if (!stopped) {
-				spinner.fail("Migration aborted");
-				console.log(chalk.red("  Could not stop the daemon cleanly before migration."));
-				return;
-			}
-			await deps.sleep(1000);
-		}
-
-		db = Database(dbPath);
-		const result = ensureUnifiedSchema(db);
-		printMigrationErrors(result.errors);
-
-		if (result.migrated) {
-			console.log(
-				chalk.green(`  ✓ Migrated ${result.memoriesMigrated} memories from ${result.fromSchema} to ${result.toSchema}`),
-			);
-		} else {
-			console.log(chalk.dim("  No migration needed"));
-		}
-
-		runMigrations(db);
-		db.close();
-		db = null;
-
-		if (running) {
-			console.log(chalk.dim("  Restarting daemon..."));
-			const restarted = await deps.startDaemon(basePath);
-			if (!restarted) {
-				console.log(chalk.yellow("  Migration finished, but the daemon did not restart cleanly."));
-				return;
-			}
-		}
-
-		console.log();
-		console.log(chalk.green("  Migration complete!"));
+		await host.close();
+		host = await openOfflineCoreHost(offlineCoreOptions(basePath, "write", "refuse"));
+		const result = await host.initialize(new Date().toISOString());
+		spinner.succeed(`Migration complete (${result.fromVersion} → ${result.toVersion})`);
 	} catch (err) {
 		spinner.fail("Migration failed");
 		console.log(chalk.red(`  ${readErr(err)}`));
 	} finally {
-		db?.close();
+		await host?.close();
 	}
 }
 
@@ -632,12 +593,6 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 	} catch (err) {
 		spinner.fail(paused ? "Failed to pause extraction pipeline" : "Failed to resume extraction pipeline");
 		console.log(chalk.red(`  ${readErr(err)}`));
-	}
-}
-
-function printMigrationErrors(errors: readonly string[]): void {
-	for (const err of errors) {
-		console.log(chalk.red(`  Error: ${err}`));
 	}
 }
 

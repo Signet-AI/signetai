@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { persistWorkspaceLayout } from "@signet/core";
-import Database from "../sqlite.js";
+import { openConnection } from "@signet/core-binding";
 import {
 	getExtractionStatusNotice,
 	getStatusReport,
@@ -114,7 +114,11 @@ describe("status report openclaw backup risk", () => {
 		try {
 			mkdirSync(join(workspace, "data"), { recursive: true });
 			persistWorkspaceLayout(workspace, { version: 2 });
-			const db = Database(join(workspace, "data", "signet.db"));
+			const db = openConnection(join(workspace, "data", "signet.db"), {
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+				...{},
+			});
 			try {
 				db.exec("INSERT INTO memories (id,content,created_at,updated_at) VALUES ('m1','fixture','2026','2026')");
 			} finally {
@@ -1538,6 +1542,28 @@ describe("dead-job backlog surfacing (#1048)", () => {
 		}
 	});
 
+	it("doctor reports corrupt storage instead of healthy empty memory", async () => {
+		const root = mkdtempSync(join(tmpdir(), "doctor-corrupt-"));
+		try {
+			const workspace = createDoctorWorkspace(root);
+			const getDaemonStatus = async () => ({
+				...(await deadBacklogDeps(workspace).getDaemonStatus()),
+				health: { score: 0.99, status: "healthy" },
+				queue: {
+					memory: { ...queueFixture.memory, dead: 0, lastError: null },
+					summary: { ...queueFixture.summary, dead: 0, lastError: null },
+				},
+			});
+			expect((await captureDoctorJson(getDaemonStatus, workspace)).ok).toBe(true);
+			writeFileSync(join(workspace, "memory", "memories.db"), "not a database");
+			const output = await captureDoctorJson(getDaemonStatus, workspace);
+			expect(output.ok).toBe(false);
+			expect(output.findings.some((finding) => finding.code === "database_inspection_unavailable")).toBe(true);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("doctor stays ok for a running daemon with clean queues", async () => {
 		const root = mkdtempSync(join(tmpdir(), "doctor-clean-"));
 		try {
@@ -1577,7 +1603,12 @@ function createDoctorWorkspace(root: string): string {
 	writeFileSync(join(workspace, "MEMORY.md"), "memory\n");
 	writeFileSync(join(workspace, "AGENTS.md"), "# agents\n");
 	mkdirSync(join(workspace, "memory"), { recursive: true });
-	writeFileSync(join(workspace, "memory", "memories.db"), "sqlite");
+	const db = openConnection(join(workspace, "memory", "memories.db"), {
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+		...{},
+	});
+	db.close();
 	return workspace;
 }
 

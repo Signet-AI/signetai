@@ -121,6 +121,18 @@ test("typed inspect is fresh, scoped, and does not migrate or bump the owner", a
 			includeMemoryCount: true,
 		});
 		expect(scoped.memoryCount).toBe(1);
+		db.exec("UPDATE memories SET project='project-a',source_id='session:session-a' WHERE id='a'");
+		for (const [project, sessionKey, expected] of [
+			["project-a", "session-a", 1],
+			["project-b", "session-a", 0],
+			["project-a", "session-b", 0],
+		] as const) {
+			const filtered = owner.call<import("@signet/core-binding").OfflineInspectResponse>("offline.inspect", {
+				scope: { kind: "agent", agentId: "agent-a", project, sessionKey, visibility: "global", principal },
+				includeMemoryCount: true,
+			});
+			expect(filtered.memoryCount).toBe(expected);
+		}
 		expect(() =>
 			owner.call("offline.inspect", {
 				scope: {
@@ -178,6 +190,7 @@ test("native snapshots include committed WAL and reject overwrite, traversal, au
 			budget,
 		});
 		expect(receipt.complete).toBe(true);
+		expect(receipt.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
 		expect(receipt.snapshotPath).toBe(destination);
 		const snapshot = open(destination, { networkFilesystem: false, readonly: true, now });
 		try {

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { persistWorkspaceLayout } from "@signet/core";
-import Database from "../sqlite.js";
+import { openConnection } from "@signet/core-binding";
 import type { SetupDeps } from "./setup-types.js";
 
 const realInquirerPrompts = { ...(await import("@inquirer/prompts")) };
@@ -39,7 +39,7 @@ describe("setup recovery", () => {
 			const dbPath =
 				layoutVersion === 1 ? join(basePath, "memory", "memories.db") : join(basePath, "data", "signet.db");
 			mkdirSync(join(dbPath, ".."), { recursive: true });
-			const db = Database(dbPath);
+			const db = openConnection(dbPath, { networkFilesystem: false, now: new Date().toISOString(), ...{} });
 			db.exec("CREATE TABLE recovery_marker (value TEXT NOT NULL)");
 			db.prepare("INSERT INTO recovery_marker VALUES (?)").run("preserve-me");
 			db.close();
@@ -106,7 +106,11 @@ describe("setup recovery", () => {
 			expect(readFileSync(join(basePath, "agent.yaml"), "utf8")).toContain(
 				layoutVersion === 1 ? "database: memory/memories.db" : "database: data/signet.db",
 			);
-			const verifyDb = Database(dbPath, { readonly: true });
+			const verifyDb = openConnection(dbPath, {
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+				...{ readonly: true },
+			});
 			expect(verifyDb.prepare("SELECT value FROM recovery_marker").get()).toEqual({ value: "preserve-me" });
 			verifyDb.close();
 			expect(startDaemon).toHaveBeenCalledWith(basePath);

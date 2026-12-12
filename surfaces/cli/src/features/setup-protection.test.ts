@@ -1,12 +1,12 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { persistWorkspaceLayout } from "@signet/core";
 import { createWorkspaceSnapshot, getSnapshotProtection, saveSnapshotProtection } from "../lib/workspace-protection.js";
-import Database from "../sqlite.js";
+import { openConnection } from "@signet/core-binding";
 import { enforceSetupProtection, refreshSnapshotProtection } from "./setup-protection.js";
 
 const originalEnv = {
@@ -43,7 +43,11 @@ function setupRepo(): {
 	writeFileSync(join(workspace, "USER.md"), "user\n");
 	writeFileSync(join(workspace, "MEMORY.md"), "memory\n");
 	mkdirSync(join(workspace, "memory"), { recursive: true });
-	const db = Database(join(workspace, "memory", "memories.db"));
+	const db = openConnection(join(workspace, "memory", "memories.db"), {
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+		...{},
+	});
 	try {
 		db.exec("CREATE TABLE IF NOT EXISTS marker (id INTEGER PRIMARY KEY, value TEXT)");
 		db.exec("INSERT INTO marker (value) VALUES ('ready')");
@@ -69,6 +73,19 @@ function setupRepo(): {
 }
 
 describe("setup protection soft gate", () => {
+	it("removes failed snapshot artifacts before any protection receipt", async () => {
+		const { root, workspace } = setupRepo();
+		const backups = join(root, "backups");
+		try {
+			writeFileSync(join(workspace, "memory", "memories.db"), "not a database");
+			await expect(createWorkspaceSnapshot(workspace, backups)).rejects.toThrow();
+			expect(readdirSync(backups)).toEqual([]);
+			expect(getSnapshotProtection(workspace)).toBeNull();
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("fails non-interactive setup when workspace is linked and unprotected", async () => {
 		const { root, workspace } = setupRepo();
 		try {
@@ -98,7 +115,11 @@ describe("setup protection soft gate", () => {
 			expect(result.snapshotPath).not.toBeNull();
 			if (result.snapshotPath) {
 				expect(existsSync(result.snapshotPath)).toBe(true);
-				const snapDb = Database(join(result.snapshotPath, "memory", "memories.db"), { readonly: true });
+				const snapDb = openConnection(join(result.snapshotPath, "memory", "memories.db"), {
+					networkFilesystem: false,
+					now: new Date().toISOString(),
+					...{ readonly: true },
+				});
 				try {
 					const row = snapDb.prepare("SELECT COUNT(*) as count FROM marker").get();
 					expect(row?.count).toBe(1);
@@ -112,13 +133,17 @@ describe("setup protection soft gate", () => {
 		}
 	});
 
-	it("creates and recognizes a v2 snapshot at the resolved database path", () => {
+	it("creates and recognizes a v2 snapshot at the resolved database path", async () => {
 		const { root, workspace } = setupRepo();
 		try {
 			persistWorkspaceLayout(workspace, { version: 2 });
 			rmSync(join(workspace, "memory"), { recursive: true, force: true });
 			mkdirSync(join(workspace, "data"), { recursive: true });
-			const db = Database(join(workspace, "data", "signet.db"));
+			const db = openConnection(join(workspace, "data", "signet.db"), {
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+				...{},
+			});
 			try {
 				db.exec("CREATE TABLE marker (id INTEGER PRIMARY KEY, value TEXT)");
 				db.exec("INSERT INTO marker (value) VALUES ('v2')");
@@ -126,10 +151,14 @@ describe("setup protection soft gate", () => {
 				db.close();
 			}
 
-			const snapshot = createWorkspaceSnapshot(workspace, join(root, "backups"));
+			const snapshot = await createWorkspaceSnapshot(workspace, join(root, "backups"));
 			saveSnapshotProtection(workspace, snapshot.path);
 			expect(getSnapshotProtection(workspace)).toBe(snapshot.path);
-			const snapDb = Database(join(snapshot.path, "data", "signet.db"), { readonly: true });
+			const snapDb = openConnection(join(snapshot.path, "data", "signet.db"), {
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+				...{ readonly: true },
+			});
 			try {
 				expect(snapDb.prepare("SELECT value FROM marker").get()?.value).toBe("v2");
 			} finally {
@@ -155,14 +184,18 @@ describe("setup protection soft gate", () => {
 				throw new Error("expected snapshot path");
 			}
 
-			const db = Database(join(workspace, "memory", "memories.db"));
+			const db = openConnection(join(workspace, "memory", "memories.db"), {
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+				...{},
+			});
 			try {
 				db.exec("INSERT INTO marker (value) VALUES ('after')");
 			} finally {
 				db.close();
 			}
 
-			const refreshed = refreshSnapshotProtection(workspace, result);
+			const refreshed = await refreshSnapshotProtection(workspace, result);
 			expect(refreshed.state).toBe("snapshot");
 			expect(refreshed.snapshotPath).not.toBeNull();
 			expect(refreshed.snapshotPath).not.toBe(result.snapshotPath);
@@ -170,7 +203,11 @@ describe("setup protection soft gate", () => {
 				throw new Error("expected refreshed snapshot path");
 			}
 
-			const snapDb = Database(join(refreshed.snapshotPath, "memory", "memories.db"), { readonly: true });
+			const snapDb = openConnection(join(refreshed.snapshotPath, "memory", "memories.db"), {
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+				...{ readonly: true },
+			});
 			try {
 				const row = snapDb.prepare("SELECT COUNT(*) as count FROM marker").get();
 				expect(row?.count).toBe(2);
@@ -240,15 +277,15 @@ describe("setup protection soft gate", () => {
 		}
 	});
 
-	it("keeps two snapshots taken in the same millisecond", () => {
+	it("keeps two snapshots taken in the same millisecond", async () => {
 		const root = mkdtempSync(join(tmpdir(), "setup-protection-"));
 		const workspace = join(root, "agents");
 		try {
 			mkdirSync(workspace, { recursive: true });
 			writeFileSync(join(workspace, "AGENTS.md"), "agents");
 			setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
-			const first = createWorkspaceSnapshot(workspace, join(root, "backups"));
-			const second = createWorkspaceSnapshot(workspace, join(root, "backups"));
+			const first = await createWorkspaceSnapshot(workspace, join(root, "backups"));
+			const second = await createWorkspaceSnapshot(workspace, join(root, "backups"));
 			expect(second.path).not.toBe(first.path);
 			expect(readFileSync(join(second.path, "AGENTS.md"), "utf8")).toBe("agents");
 		} finally {
@@ -257,12 +294,12 @@ describe("setup protection soft gate", () => {
 		}
 	});
 
-	it("rejects snapshot roots inside the workspace tree", () => {
+	it("rejects snapshot roots inside the workspace tree", async () => {
 		const root = mkdtempSync(join(tmpdir(), "setup-protection-"));
 		const workspace = join(root, "agents");
 		try {
 			mkdirSync(workspace, { recursive: true });
-			expect(() => createWorkspaceSnapshot(workspace, join(workspace, "backups"))).toThrow(
+			await expect(createWorkspaceSnapshot(workspace, join(workspace, "backups"))).rejects.toThrow(
 				"Backup root must be outside workspace",
 			);
 		} finally {
@@ -270,7 +307,7 @@ describe("setup protection soft gate", () => {
 		}
 	});
 
-	it("stores snapshot protection marker under .daemon and clears legacy marker", () => {
+	it("stores snapshot protection marker under .daemon and clears legacy marker", async () => {
 		const root = mkdtempSync(join(tmpdir(), "setup-protection-"));
 		const workspace = join(root, "agents");
 		try {
@@ -292,7 +329,7 @@ describe("setup protection soft gate", () => {
 		}
 	});
 
-	it("falls back to an external backup root when workspace contains ~/.signet/backups", () => {
+	it("falls back to an external backup root when workspace contains ~/.signet/backups", async () => {
 		const root = mkdtempSync(join(tmpdir(), "setup-protection-"));
 		const home = join(root, "home");
 		const workspace = join(home, ".signet");
@@ -300,7 +337,7 @@ describe("setup protection soft gate", () => {
 			mkdirSync(workspace, { recursive: true });
 			process.env.HOME = home;
 
-			const snap = createWorkspaceSnapshot(workspace);
+			const snap = await createWorkspaceSnapshot(workspace);
 			expect(existsSync(snap.path)).toBe(true);
 			expect(snap.path.startsWith(`${workspace}${sep}`)).toBe(false);
 			expect(snap.root.startsWith(`${workspace}${sep}`)).toBe(false);

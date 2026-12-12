@@ -1,5 +1,6 @@
 import { resolveSqliteJournalConfig, resolveWorkspaceLayout } from "@signet/core";
 import {
+	LATEST_SCHEMA_VERSION,
 	coreOperationMutates,
 	maintenanceCall,
 	open,
@@ -11,6 +12,8 @@ import {
 	type OpenOfflineCoreHost,
 } from "@signet/core-binding";
 import { dirname, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { createDaemonClient } from "./daemon.js";
 
 export function offlineCoreOptions(
@@ -36,12 +39,18 @@ function checkPrincipal<K extends MaintenanceOperation>(
 ): void {
 	const principal =
 		"principal" in payload ? payload.principal : "scope" in payload ? payload.scope.principal : undefined;
-	if (JSON.stringify(principal) !== JSON.stringify(options.principal))
+	if (!isDeepStrictEqual(principal, options.principal))
 		throw new Error("Core operation principal differs from admitted host");
 }
 
 export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
-	const workspace = resolve(options.workspace);
+	if (
+		options.principal.kind !== "workspaceMaintenance" ||
+		options.principal.local !== true ||
+		!options.principal.operatorId.trim()
+	)
+		throw new Error("Offline hosts require an explicit local workspace-maintenance principal");
+	const workspace = realpathSync(resolve(options.workspace));
 	const readonly = options.access === "read" || options.access === "repairRead";
 	let handle: ReturnType<typeof open>;
 	try {
@@ -67,7 +76,12 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 		const health = await client.fetchDaemonResult<{ readonly agentsDir?: string; readonly epoch?: number }>("/health", {
 			timeout: 2000,
 		});
-		if (!health.ok || typeof health.data.agentsDir !== "string" || resolve(health.data.agentsDir) !== workspace)
+		if (
+			!health.ok ||
+			typeof health.data.agentsDir !== "string" ||
+			!existsSync(health.data.agentsDir) ||
+			realpathSync(resolve(health.data.agentsDir)) !== workspace
+		)
 			throw new Error("Workspace owner unavailable or belongs to another workspace");
 		let closed = false;
 		return {
@@ -107,12 +121,15 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 		async initialize(now) {
 			if (closed || options.access !== "write")
 				throw new Error("Schema initialization requires an open offline write host");
-			if (core.epoch === 0) {
-				const db = core.connection();
-				const result = db.transaction(() => db.legacySchema("ensure", now))();
+			const db = core.connection();
+			if (core.epoch !== 0) return db.migrate({ now });
+			const migrated = db.transaction(() => {
+				const result = db.legacySchema<import("@signet/core-binding").MigrationResult>("ensure", now);
 				if (result.errors.length > 0) throw new Error(result.errors.join("; "));
-			}
-			return core.connection().migrate({ now });
+				return db.migrate({ now, targetVersion: LATEST_SCHEMA_VERSION });
+			})();
+			db.migrate({ now });
+			return migrated;
 		},
 		async call<K extends MaintenanceOperation>(
 			op: K,

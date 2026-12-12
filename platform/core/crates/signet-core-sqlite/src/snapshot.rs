@@ -119,19 +119,36 @@ pub fn snapshot(
             false,
             false,
         )?;
+        let mut verification_budget = request.budget.clone();
+        verification_budget.deadline_ms = request
+            .budget
+            .deadline_ms
+            .saturating_sub(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        if verification_budget.deadline_ms == 0 {
+            return Err(Error::Deadline);
+        }
         let checked = signet_core::Connection::integrity_check(
             &mut verify,
             &signet_core::maintenance_contract::IntegrityCheckMode::Quick,
             None,
-            &request.budget,
+            &verification_budget,
         )?;
         if !checked.ok {
             return Err(Error::Invalid("Snapshot verification failed".into()));
         }
-        let schema_version = verify
-            .db
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .map_err(sqlite_error)?;
+        let has_migrations: bool = verify.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_migrations')", [], |r| r.get(0)).map_err(sqlite_error)?;
+        let schema_version = if has_migrations {
+            verify
+                .db
+                .query_row(
+                    "SELECT COALESCE(MAX(version),0) FROM schema_migrations",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(sqlite_error)?
+        } else {
+            0
+        };
         if std::fs::metadata(&destination)
             .map_err(|e| Error::Invalid(e.to_string()))?
             .len()

@@ -10,13 +10,12 @@ import {
 	loadIdentityMode,
 	resolveWorkspaceLayout,
 } from "@signet/core";
-import { detectSchema } from "@signet/core-binding";
+import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
 import { join } from "node:path";
 import chalk from "chalk";
 import { daemonAccessLines } from "../lib/network.js";
 import type { DaemonLastExit, DaemonResourceUsage } from "../lib/runtime.js";
 import { getGitRemoteState, getSnapshotProtection, hasOpenClawWorkspaceLink } from "../lib/workspace-protection.js";
-import { createCoreDatabase as Database } from "../sqlite.js";
 
 import { getDaemonBaseUrl } from "./repair-queue.js";
 
@@ -155,6 +154,7 @@ interface DaemonStatus {
 }
 
 interface DbReport {
+	readonly inspectionError?: string;
 	readonly exists: boolean;
 	readonly schema: SchemaType | null;
 	readonly needsMigration: boolean | null;
@@ -212,17 +212,6 @@ interface StatusDeps {
 	readonly fetchProtection?: (port: number) => Promise<unknown | null>;
 }
 
-function readCount(db: ReturnType<typeof Database>, sql: string, deps: StatusDeps): number | null {
-	try {
-		const raw = db.prepare(sql).get();
-		return typeof raw === "object" && raw !== null && "count" in raw
-			? deps.parseIntegerValue((raw as Record<string, unknown>).count)
-			: null;
-	} catch {
-		return null;
-	}
-}
-
 export async function getStatusReport(basePath: string, deps: StatusDeps): Promise<StatusReport> {
 	const existing = deps.detectExistingSetup(basePath);
 	const installed = existing.agentsDir;
@@ -274,29 +263,32 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 		return report;
 	}
 
-	let db: ReturnType<typeof Database> | null = null;
+	let host: Awaited<ReturnType<typeof openOfflineCoreHost>> | undefined;
 	try {
-		db = Database(resolveWorkspaceLayout(basePath).database, {
-			readonly: true,
+		const options = offlineCoreOptions(basePath, "read");
+		host = await openOfflineCoreHost(options);
+		const info = await host.call("offline.inspect", {
+			scope: { kind: "workspaceBackup", principal: options.principal },
+			includeMemoryCount: true,
 		});
-		const schema = detectSchema(db);
-		const memoryCount = readCount(db, "SELECT COUNT(*) as count FROM memories", deps);
+		const schema: SchemaType =
+			info.schemaKind === "unified"
+				? "core"
+				: info.schemaKind === "cli_v1"
+					? "cli-v1"
+					: info.schemaKind === "empty"
+						? "unknown"
+						: info.schemaKind;
 		return {
 			...report,
-			db: {
-				...report.db,
-				exists: true,
-				schema: report.db.schema ?? schema.type,
-				needsMigration: report.db.needsMigration ?? (schema.type !== "core" && schema.type !== "unknown"),
-				memoryCount: report.db.memoryCount ?? memoryCount,
-			},
+			db: { ...report.db, schema, needsMigration: !info.current, memoryCount: info.memoryCount ?? null },
 		};
-	} catch {
-		return report;
+	} catch (error) {
+		const inspectionError = error instanceof Error ? error.message : String(error);
+		console.warn(`Database inspection unavailable: ${inspectionError}`);
+		return { ...report, db: { ...report.db, inspectionError } };
 	} finally {
-		if (db) {
-			db.close();
-		}
+		await host?.close();
 	}
 }
 
@@ -1080,6 +1072,12 @@ function getDoctorStatus(report: StatusReport, findings: readonly DoctorFinding[
 
 function getDoctorFindings(report: StatusReport, installations: SignetInstallationReport): DoctorFinding[] {
 	const findings: DoctorFinding[] = [];
+	if (report.db.inspectionError)
+		findings.push({
+			level: "error",
+			code: "database_inspection_unavailable",
+			message: `Database inspection unavailable: ${report.db.inspectionError}`,
+		});
 	addConcurrentInstallationFindings(installations, findings);
 
 	if (!report.installed) {
