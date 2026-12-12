@@ -1,6 +1,6 @@
 import { after, afterEach, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { closeSync, copyFileSync, mkdtempSync, openSync, rmSync, symlinkSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -342,6 +342,41 @@ describe("frozen maintenance contract", () => {
 			assert.equal(reader.epoch, 0);
 			reader.close();
 		}
+	});
+
+	test("a physically corrupt result ledger cannot acquire a repair epoch", () => {
+		const path = workspace();
+		const writer = open(path, { networkFilesystem: false, now });
+		const epoch = writer.epoch;
+		const root = writer
+			.connection()
+			.prepare("SELECT rootpage FROM sqlite_schema WHERE name='core_request_results'")
+			.get<{ readonly rootpage: number }>()?.rootpage;
+		const pageSize = writer.connection().prepare("PRAGMA page_size").get<{ readonly page_size: number }>()?.page_size;
+		writer.close();
+		if (root === undefined || pageSize === undefined) throw new Error("Repair fixture page metadata is missing");
+		assert.ok(root > 0 && pageSize > 0);
+		const file = openSync(path, "r+");
+		try {
+			assert.equal(writeSync(file, new Uint8Array([0]), 0, 1, (root - 1) * pageSize), 1);
+		} finally {
+			closeSync(file);
+		}
+		assert.throws(
+			() => open(path, { networkFilesystem: false, now, repair: true, repairWrite: true }),
+			/corrupt|malformed/i,
+		);
+		const reader = host(path, {
+			networkFilesystem: false,
+			now,
+			readonly: true,
+			repair: true,
+			requireWorkspaceLock: true,
+		});
+		assert.equal(
+			reader.connection().prepare("SELECT epoch FROM core_owner WHERE id=1").get<{ readonly epoch: number }>()?.epoch,
+			epoch,
+		);
 	});
 
 	test("typed native checks resolve catalog tables, interrupt bounded work and clear progress state", () => {
