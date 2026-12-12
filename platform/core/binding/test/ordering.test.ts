@@ -341,6 +341,20 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			deadlines: { softDeadlineAt: 61000, hardDeadlineAt: 62000 },
 		}),
 		"queue.begin_drain": () => ({ now: 1003 }),
+		"telemetry.cliEnqueue": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "replay", local: true },
+			installCandidateId: "replay-install",
+			event: { id: "replay-cli", event: "command.invoked", timestamp: seedTime, properties: { command: "status" } },
+			maxPending: 5000,
+		}),
+		"telemetry.cliClaim": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "replay", local: true },
+			token: "replay-claim", staleBefore: "2026-12-08T00:00:00.000Z", limit: 500,
+		}),
+		"telemetry.cliFinish": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "replay", local: true },
+			token: "replay-claim", outcome: "sent",
+		}),
 		"compartments.prepare_fts_admission_writer": () => ({}),
 		"compartments.repair_fts_admission_step_in_tx": () => ({ base: "memories_fts" }),
 	};

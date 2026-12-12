@@ -1,22 +1,205 @@
-use crate::{Error, Result, executor::Tx, maintenance_contract::*};
+use crate::{Error, Params, Result, Value, executor::Tx, maintenance_contract::*};
+
+const COMMAND_EVENT: &str = "command.invoked";
+const MAX_EVENT_BYTES: usize = 64 * 1024;
+
+fn identifier(value: &str) -> Result<()> {
+    if value.trim().is_empty() || value.len() > 256 {
+        return Err(Error::Invalid("Invalid CLI telemetry identifier".into()));
+    }
+    Ok(())
+}
+
+fn event_valid(event: &CliTelemetryEvent) -> Result<()> {
+    identifier(&event.id)?;
+    if event.event != COMMAND_EVENT
+        || chrono::DateTime::parse_from_rfc3339(&event.timestamp).is_err()
+        || event
+            .properties
+            .values()
+            .any(|value| matches!(value, CliTelemetryValue::Number(number) if !number.is_finite()))
+        || serde_json::to_vec(event)
+            .map_err(|error| Error::Invalid(error.to_string()))?
+            .len()
+            > MAX_EVENT_BYTES
+    {
+        return Err(Error::Invalid("Invalid CLI telemetry event".into()));
+    }
+    Ok(())
+}
+
+fn install_id(tx: &mut Tx<'_>) -> Result<String> {
+    tx.query(
+        "SELECT id FROM telemetry_install ORDER BY created_at ASC LIMIT 1",
+        Params::None,
+    )?
+    .first("id")
+    .and_then(Value::as_str)
+    .filter(|id| !id.is_empty())
+    .map(str::to_owned)
+    .ok_or_else(|| Error::Invalid("CLI telemetry requires an established install id".into()))
+}
 
 pub fn enqueue(
-    _tx: &mut Tx<'_>,
-    _request: &TelemetryCliEnqueueRequest,
+    tx: &mut Tx<'_>,
+    request: &TelemetryCliEnqueueRequest,
 ) -> Result<TelemetryCliEnqueueResponse> {
-    Err(Error::Unsupported("telemetry.cliEnqueue".into()))
+    request.principal.require_workspace()?;
+    identifier(&request.install_candidate_id)?;
+    event_valid(&request.event)?;
+    if request.max_pending == 0 || request.max_pending > MAX_TELEMETRY_PENDING {
+        return Err(Error::Invalid("CLI telemetry pending cap exceeded".into()));
+    }
+    let existing = tx.query(
+        "SELECT id FROM telemetry_install ORDER BY created_at ASC LIMIT 1",
+        Params::None,
+    )?;
+    if existing.is_empty() {
+        tx.execute(
+            "INSERT INTO telemetry_install (id, created_at) VALUES (?, ?)",
+            Params::Positional(&[
+                Value::from(request.install_candidate_id.clone()),
+                Value::from(request.now.clone()),
+            ]),
+        )?;
+    }
+    let install_id = install_id(tx)?;
+    let properties = serde_json::to_string(&request.event.properties)
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+    let queued = tx
+        .execute(
+            "INSERT OR IGNORE INTO telemetry_events
+         (id, event, timestamp, properties, sent_to_posthog, created_at, source)
+         VALUES (?, ?, ?, ?, 0, ?, 'cli')",
+            Params::Positional(&[
+                Value::from(request.event.id.clone()),
+                Value::from(request.event.event.clone()),
+                Value::from(request.event.timestamp.clone()),
+                Value::from(properties),
+                Value::from(request.now.clone()),
+            ]),
+        )?
+        .changes
+        > 0;
+    let pruned = tx
+        .execute(
+            "DELETE FROM telemetry_events
+         WHERE source = 'cli' AND sent_to_posthog = 0 AND claim_token IS NULL
+           AND id NOT IN (
+               SELECT id FROM telemetry_events
+               WHERE source = 'cli' AND sent_to_posthog = 0 AND claim_token IS NULL
+               ORDER BY timestamp DESC, id DESC LIMIT ?
+           )",
+            Params::Positional(&[Value::from(i64::from(request.max_pending))]),
+        )?
+        .changes;
+    Ok(TelemetryCliEnqueueResponse {
+        install_id,
+        queued,
+        pruned,
+    })
 }
 
 pub fn claim(
-    _tx: &mut Tx<'_>,
-    _request: &TelemetryCliClaimRequest,
+    tx: &mut Tx<'_>,
+    request: &TelemetryCliClaimRequest,
 ) -> Result<TelemetryCliClaimResponse> {
-    Err(Error::Unsupported("telemetry.cliClaim".into()))
+    request.principal.require_workspace()?;
+    identifier(&request.token)?;
+    let stale = chrono::DateTime::parse_from_rfc3339(&request.stale_before)
+        .map_err(|_| Error::Invalid("Invalid CLI telemetry claim cutoff".into()))?;
+    let now = chrono::DateTime::parse_from_rfc3339(&request.now)
+        .map_err(|_| Error::Invalid("Invalid CLI telemetry claim time".into()))?;
+    if request.limit == 0 || request.limit > MAX_TELEMETRY_CLAIM || stale > now {
+        return Err(Error::Invalid("Invalid CLI telemetry claim bounds".into()));
+    }
+    let install_id = install_id(tx)?;
+    if !tx
+        .query(
+            "SELECT id FROM telemetry_events WHERE claim_token = ? LIMIT 1",
+            Params::Positional(&[Value::from(request.token.clone())]),
+        )?
+        .is_empty()
+    {
+        return Err(Error::Invalid(
+            "CLI telemetry claim token is already active".into(),
+        ));
+    }
+    tx.execute(
+        "UPDATE telemetry_events SET claim_token = ?, claimed_at = ?
+         WHERE id IN (
+             SELECT id FROM telemetry_events
+             WHERE event = ? AND source = 'cli' AND sent_to_posthog = 0
+               AND (claim_token IS NULL OR claimed_at < ?)
+             ORDER BY timestamp ASC, id ASC LIMIT ?
+         )",
+        Params::Positional(&[
+            Value::from(request.token.clone()),
+            Value::from(request.now.clone()),
+            Value::from(COMMAND_EVENT),
+            Value::from(request.stale_before.clone()),
+            Value::from(i64::from(request.limit)),
+        ]),
+    )?;
+    let rows = tx.query(
+        "SELECT id, event, timestamp, properties FROM telemetry_events
+         WHERE claim_token = ? AND source = 'cli' AND event = ? AND sent_to_posthog = 0
+         ORDER BY timestamp ASC, id ASC",
+        Params::Positional(&[
+            Value::from(request.token.clone()),
+            Value::from(COMMAND_EVENT),
+        ]),
+    )?;
+    let mut events = Vec::with_capacity(rows.len());
+    for index in 0..rows.len() {
+        let text = |name| {
+            rows.value(index, name)
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::Invalid("Invalid stored CLI telemetry event".into()))
+        };
+        let event = CliTelemetryEvent {
+            id: text("id")?.to_owned(),
+            event: text("event")?.to_owned(),
+            timestamp: text("timestamp")?.to_owned(),
+            properties: serde_json::from_str(text("properties")?)
+                .map_err(|error| Error::Invalid(error.to_string()))?,
+        };
+        event_valid(&event)?;
+        events.push(event);
+    }
+    Ok(TelemetryCliClaimResponse {
+        install_id,
+        token: request.token.clone(),
+        events,
+    })
 }
 
 pub fn finish(
-    _tx: &mut Tx<'_>,
-    _request: &TelemetryCliFinishRequest,
+    tx: &mut Tx<'_>,
+    request: &TelemetryCliFinishRequest,
 ) -> Result<TelemetryCliFinishResponse> {
-    Err(Error::Unsupported("telemetry.cliFinish".into()))
+    request.principal.require_workspace()?;
+    identifier(&request.token)?;
+    let sql = match request.outcome {
+        CliTelemetryOutcome::Sent => {
+            "UPDATE telemetry_events
+            SET sent_to_posthog = 1, claim_token = NULL, claimed_at = NULL
+            WHERE claim_token = ? AND source = 'cli' AND event = ? AND sent_to_posthog = 0"
+        }
+        CliTelemetryOutcome::Release => {
+            "UPDATE telemetry_events
+            SET claim_token = NULL, claimed_at = NULL
+            WHERE claim_token = ? AND source = 'cli' AND event = ? AND sent_to_posthog = 0"
+        }
+    };
+    let affected = tx
+        .execute(
+            sql,
+            Params::Positional(&[
+                Value::from(request.token.clone()),
+                Value::from(COMMAND_EVENT),
+            ]),
+        )?
+        .changes;
+    Ok(TelemetryCliFinishResponse { affected })
 }
