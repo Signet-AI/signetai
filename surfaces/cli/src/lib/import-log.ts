@@ -4,6 +4,12 @@ import { join } from "node:path";
 import { chunkContent } from "@signet/core";
 import type { ImportLogRunner, MaintenancePrincipal, OfflineCoreHost } from "@signet/core-binding";
 
+export interface ImportResult {
+	readonly imported: number;
+	readonly skipped: number;
+	readonly errors: readonly string[];
+}
+
 export const runImportLog: ImportLogRunner = async (host, input) => {
 	let imported = 0;
 	let skipped = 0;
@@ -37,8 +43,9 @@ export async function importMemoryLogs(
 	basePath: string,
 	host: OfflineCoreHost,
 	identity: { readonly agentId: string; readonly authorUserId: string; readonly principal: MaintenancePrincipal },
-): Promise<{ imported: number; skipped: number; errors: string[] }> {
-	const result = { imported: 0, skipped: 0, errors: [] as string[] };
+): Promise<ImportResult> {
+	const errors: string[] = [];
+	const result = { imported: 0, skipped: 0, errors };
 	const memoryDir = join(basePath, "memory");
 	if (!existsSync(memoryDir)) {
 		result.errors.push(`Memory directory not found: ${memoryDir}`);

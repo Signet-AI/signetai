@@ -131,6 +131,12 @@ describe("offline portable transactions", () => {
 	});
 	test("a history failure rolls back memory, compartment writes and receipt", () => {
 		const handle = owner();
+		const compartments = handle.connection().query("SELECT count(*) n FROM compartments").get();
+		handle
+			.connection()
+			.exec(
+				"INSERT INTO classifications(id,name) VALUES('log-label','Log'); INSERT INTO classification_assignments VALUES('agent','alice','alice','log-label','author','fixed')",
+			);
 		handle
 			.connection()
 			.exec(
@@ -138,8 +144,45 @@ describe("offline portable transactions", () => {
 			);
 		expect(() => maintenanceCall(handle, "offline.importLogChunk", chunk("failed"))).toThrow("history failed");
 		expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 0 });
+		expect(handle.connection().query("SELECT count(*) n FROM compartments").get()).toEqual(compartments);
 		expect(
 			handle.connection().query("SELECT count(*) n FROM core_request_results WHERE request_id='failed'").get(),
+		).toEqual({ n: 0 });
+	});
+	test("session-scoped bundle imports inherit the canonical session classification", () => {
+		const handle = owner();
+		handle
+			.connection()
+			.exec(
+				"INSERT INTO classifications(id,name) VALUES('session-label','Session'); INSERT INTO classification_assignments VALUES('session','session-key','alice','session-label','author','fixed')",
+			);
+		expect(
+			maintenanceCall(handle, "offline.importBundle", {
+				requestId: "session",
+				now,
+				principal,
+				bundle: {
+					memories: [
+						{
+							id: "session-memory",
+							content: "session secret",
+							agent_id: "alice",
+							visibility: "private",
+							type: null,
+							source_id: "session-key",
+							session_key: "session-key",
+						},
+					],
+					entities: [],
+					relations: [],
+				},
+			}),
+		).toMatchObject({ memoriesImported: 1 });
+		expect(handle.connection().query("SELECT compartment_id FROM memories WHERE id='session-memory'").get()).toEqual({
+			compartment_id: expect.any(Number),
+		});
+		expect(
+			handle.connection().query("SELECT count(*) n FROM memories_fts WHERE memories_fts MATCH 'secret'").get(),
 		).toEqual({ n: 0 });
 	});
 	test("bundle denial is atomic for cross-agent relations", () => {

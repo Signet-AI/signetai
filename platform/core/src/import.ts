@@ -9,11 +9,6 @@ export interface HierarchicalChunk {
 	level: "section" | "paragraph";
 	chunkIndex: number;
 }
-export interface ImportResult {
-	imported: number;
-	skipped: number;
-	errors: string[];
-}
 export interface ChunkOptions {
 	maxTokens: number;
 }
