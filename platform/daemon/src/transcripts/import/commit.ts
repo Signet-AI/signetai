@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { getDbOwner } from "../../db/owner/runtime";
 import { dbOwnerQuery, ownerStatement } from "../../db/owner/runtime";
 import { z } from "zod";
+import { detachHookUploadSessionBatchInTx, purgeHookUploadSessionBatchInTx } from "../capture/owner";
 
 import { auditAuthoredWriteInTx, type WriteAuthor } from "../../auth/audit-owner";
 import { prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
@@ -641,11 +642,21 @@ export function purgeTranscriptImportSourceInTx(db: WriteDb, agentId: string | u
 				replacement.id,
 			);
 		} else {
-			changed += Number(
-				db
-					.prepare("DELETE FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
-					.run(conversation.agent_id, conversation.canonical_key).changes > 0,
-			);
+			const owned = db
+				.prepare("SELECT 1 FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND source_id = ?")
+				.get(conversation.agent_id, conversation.canonical_key, sourceId);
+			if (owned) {
+				if (!detachHookUploadSessionBatchInTx(db, conversation.agent_id, conversation.canonical_key)) {
+					changed++;
+					continue;
+				}
+				changed += db
+					.prepare("DELETE FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND source_id = ?")
+					.run(conversation.agent_id, conversation.canonical_key, sourceId).changes;
+			}
+			const purged = purgeHookUploadSessionBatchInTx(db, conversation.agent_id, conversation.canonical_key);
+			changed += purged;
+			if (purged > 0) continue;
 			changed += Number(
 				db
 					.prepare(

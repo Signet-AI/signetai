@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { openConnection } from "@signet/core-binding";
 import {
 	buildCompletedTranscriptCommit,
 	canonicalTranscriptLine,
@@ -8,6 +9,16 @@ import {
 	serializeCompletedTranscriptMessages,
 } from "./commit";
 import { signetExportV1Adapter } from "./adapter";
+
+function uploadTables(db: Database): void {
+	db.exec(`
+		CREATE TABLE hook_transcript_uploads (id TEXT PRIMARY KEY,agent_id TEXT,session_key TEXT);
+		CREATE TABLE hook_transcript_heads (agent_id TEXT,session_key TEXT);
+		CREATE TABLE hook_transcript_receipts (id TEXT PRIMARY KEY,agent_id TEXT,session_key TEXT);
+		CREATE TABLE hook_transcript_chunks (agent_id TEXT,file_id TEXT,generation INTEGER,byte_offset INTEGER);
+		CREATE TABLE session_transcript_deleted_sources (agent_id TEXT,session_key TEXT,generation INTEGER,kind TEXT,id TEXT,PRIMARY KEY(agent_id,session_key,generation,kind,id));
+	`);
+}
 
 const record = (agent_id: string, content = "  exact\n\ntext  ") =>
 	signetExportV1Adapter.parse({
@@ -27,6 +38,76 @@ const record = (agent_id: string, content = "  exact\n\ntext  ") =>
 	});
 
 describe("transcript import invariants", () => {
+	test("source disconnect purges only uploads of the source-owned deleted sessions", () => {
+		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		try {
+			const sha = "a".repeat(64);
+			for (const [id, agentId, sessionKey, owner, actual] of [
+				["removed", "agent-a", "x", "source-a", "source-a"],
+				["prefixed", "agent-a", "session:x", "source-b", "source-b"],
+				["foreign", "agent-b", "x", "source-b", "source-b"],
+				["replaced", "agent-a", "replaced", "source-a", "source-b"],
+			]) {
+				const commit = buildCompletedTranscriptCommit(record(agentId), {
+					author: { userId: null, credential: "local" },
+					agentId,
+					sourceId: owner,
+					sourceRecordId: id,
+				});
+				commitCompletedTranscriptBatchInTx(db, [{ ...commit, canonicalKey: sessionKey, externalIdentity: id }]);
+				db.prepare("UPDATE session_transcripts SET source_id = ? WHERE agent_id = ? AND session_key = ?").run(
+					actual,
+					agentId,
+					sessionKey,
+				);
+				db.prepare(
+					"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,storage_state) VALUES (?,?,'alice','connector_key','key-a','claude-code',?,?,40,40,'consumed')",
+				).run(id, agentId, sessionKey, sha);
+				db.prepare(
+					"INSERT INTO hook_transcript_heads (agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,closed) VALUES (?,?,'alice','claude-code',?,40,?,1)",
+				).run(agentId, sessionKey, id, sha);
+				for (let i = 0; i < 40; i++)
+					db.prepare(
+						"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,0,?,?,?)",
+					).run(agentId, id, i, sha, Buffer.from("x"));
+				db.prepare(
+					"INSERT INTO hook_transcript_receipts (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,size_bytes,result_json) VALUES (?,?,'alice','connector_key','key-a','claude-code',?,?,40,'{}')",
+				).run(id, agentId, sessionKey, sha);
+			}
+			expect(db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))()).toBeGreaterThan(0);
+			expect(db.prepare("SELECT upload_id FROM hook_transcript_heads WHERE upload_id = 'removed'").all()).toEqual([]);
+			expect(db.prepare("SELECT session_key FROM hook_transcript_uploads WHERE id = 'removed'").all()).toEqual([]);
+			expect(
+				db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id = 'removed'").get(),
+			).toEqual({ count: 24 });
+			for (let i = 0; i < 20; i++) {
+				const changed = db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
+				if (changed === 0) break;
+			}
+			expect(db.prepare("SELECT session_key FROM session_transcripts ORDER BY session_key").all()).toEqual([
+				{ session_key: "replaced" },
+				{ session_key: "session:x" },
+				{ session_key: "x" },
+			]);
+			for (const [table, column] of [
+				["hook_transcript_heads", "upload_id"],
+				["hook_transcript_uploads", "id"],
+				["hook_transcript_receipts", "id"],
+			])
+				expect(db.prepare(`SELECT ${column} AS id FROM ${table} ORDER BY id`).all()).toEqual([
+					{ id: "foreign" },
+					{ id: "prefixed" },
+					{ id: "replaced" },
+				]);
+			expect(db.prepare("SELECT DISTINCT file_id FROM hook_transcript_chunks ORDER BY file_id").all()).toEqual([
+				{ file_id: "foreign" },
+				{ file_id: "prefixed" },
+				{ file_id: "replaced" },
+			]);
+		} finally {
+			db.close();
+		}
+	});
 	test("lossless roles and whitespace are retained without role-prefixed text", () => {
 		const commit = buildCompletedTranscriptCommit(record("agent-a"), {
 			agentId: "agent-a",
@@ -59,6 +140,7 @@ describe("transcript import invariants", () => {
 	});
 	test("source purge refuses active leases before deleting source rows", () => {
 		const db = new Database(":memory:");
+		uploadTables(db);
 		try {
 			db.exec(`
 				CREATE TABLE source_import_jobs (
@@ -111,6 +193,7 @@ describe("transcript import invariants", () => {
 	});
 	test("omitted agent scope purges every transcript-import owner", () => {
 		const db = new Database(":memory:");
+		uploadTables(db);
 		try {
 			db.exec(`
 				CREATE TABLE source_import_jobs (
@@ -129,7 +212,7 @@ describe("transcript import invariants", () => {
 					source_id TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL
 				);
 				CREATE TABLE session_transcripts (
-					session_key TEXT NOT NULL, agent_id TEXT NOT NULL,
+					session_key TEXT NOT NULL, agent_id TEXT NOT NULL, source_id TEXT NOT NULL,
 					PRIMARY KEY (agent_id, session_key)
 				);
 				CREATE TABLE transcript_import_conversations (
@@ -149,10 +232,9 @@ describe("transcript import invariants", () => {
 				db.prepare(
 					"INSERT INTO source_import_records (id, job_id, file_id, agent_id, external_identity, source_id, status, updated_at) VALUES (?, ?, ?, ?, ?, 'shared-source', 'imported', '2026-01-01T00:00:00Z')",
 				).run(`purge-record-${suffix}`, `purge-job-${suffix}`, `purge-file-${suffix}`, agentId, `identity-${suffix}`);
-				db.prepare("INSERT INTO session_transcripts (session_key, agent_id) VALUES (?, ?)").run(
-					`session-${suffix}`,
-					agentId,
-				);
+				db.prepare(
+					"INSERT INTO session_transcripts (session_key, agent_id, source_id) VALUES (?, ?, 'shared-source')",
+				).run(`session-${suffix}`, agentId);
 				db.prepare(
 					"INSERT INTO transcript_import_conversations (agent_id, external_identity, canonical_key, owner_source_id, state) VALUES (?, ?, ?, 'shared-source', 'committed')",
 				).run(agentId, `identity-${suffix}`, `session-${suffix}`);
@@ -182,6 +264,7 @@ describe("transcript import invariants", () => {
 	});
 	test("purge transfers duplicate ownership and permits lossless reimport", () => {
 		const db = new Database(":memory:");
+		uploadTables(db);
 		try {
 			db.exec(`
 				CREATE TABLE source_import_jobs (
