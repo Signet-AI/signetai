@@ -30,6 +30,16 @@ import {
 
 const CLAUDE_LINE = '{"type":"user","sessionId":"s1","message":{"role":"user","content":"hi"}}';
 
+interface HandleRead {
+	read(
+		this: FileHandle,
+		buffer: Buffer,
+		offset: number,
+		length: number,
+		position: number,
+	): Promise<{ bytesRead: number; buffer: Buffer }>;
+}
+
 interface HandleReadFile {
 	readFile(this: FileHandle): Promise<Buffer>;
 }
@@ -497,6 +507,53 @@ describe("transcriptFileErrorRefusal", () => {
 		expect(transcriptFileErrorRefusal(fileError("ENOENT"))).toBe("missing");
 		expect(transcriptFileErrorRefusal(fileError("ELOOP"))).toBe("symlink");
 		expect(transcriptFileErrorRefusal(fileError("EIO"))).toBeUndefined();
+	});
+});
+
+describe("hard-linked transcript owner", () => {
+	it("reads a linked file in a directory owned by someone else", async () => {
+		const target = file("owned.jsonl", `${CLAUDE_LINE}\n`);
+		const parent = join(dir, "shared");
+		mkdirSync(parent);
+		const link = join(parent, "linked.jsonl");
+		linkSync(target, link);
+		const original = fsPromises.lstat;
+		const spy = spyOn(fsPromises, "lstat").mockImplementation(async (path: PathLike) => {
+			const stats = await original(path);
+			if (path === parent) stats.uid += 1;
+			return stats;
+		});
+		try {
+			expect((await readClientTranscriptFile(link, { agentsDir: [agentsDir] })).content).toBe(`${CLAUDE_LINE}\n`);
+			expect((await statClientTranscriptFile(link, { agentsDir: [agentsDir] })).links).toBe(2);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+});
+
+describe("short reads of the first line", () => {
+	it("accepts a valid transcript when each read returns a few bytes", async () => {
+		const path = file("trickle.jsonl", `${CLAUDE_LINE}\n${CLAUDE_LINE}\n`);
+		const probe = await open(path, "r");
+		const proto: HandleRead = Object.getPrototypeOf(probe);
+		await probe.close();
+		const original = proto.read;
+		const read = spyOn(proto, "read").mockImplementation(async function (
+			this: FileHandle,
+			buffer: Buffer,
+			offset: number,
+			length: number,
+			position: number,
+		) {
+			return original.call(this, buffer, offset, Math.min(length, 7), position);
+		});
+		try {
+			expect((await statClientTranscriptFile(path, { agentsDir: [agentsDir] })).realPath).toBe(path);
+			expect((await readClientTranscriptFile(path, { agentsDir: [agentsDir] })).realPath).toBe(path);
+		} finally {
+			read.mockRestore();
+		}
 	});
 });
 
