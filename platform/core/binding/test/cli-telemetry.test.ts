@@ -1,5 +1,6 @@
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import {
 	type CoreHandle,
 	type CliTelemetryEvent,
 	type MaintenancePrincipal,
+	type MaintenanceCommand,
 	type TelemetryCliEnqueueRequest,
 	type TelemetryCliClaimRequest,
 } from "@signet/core-binding";
@@ -214,11 +216,104 @@ test("invalid principals, event shapes and caps leave domain storage unchanged",
 	assert.equal(claim("good").events.length, 1);
 });
 
+test("each telemetry mutation requires matching request ids, replays once, and fences an old owner", () => {
+	const commands = [
+		{
+			op: "telemetry.cliEnqueue",
+			payload: {
+				requestId: "matrix-enqueue",
+				now,
+				principal,
+				installCandidateId: "matrix-install",
+				event: event("matrix-event"),
+				maxPending: 5000,
+			},
+		},
+		{
+			op: "telemetry.cliClaim",
+			payload: {
+				requestId: "matrix-claim",
+				now,
+				principal,
+				token: "matrix-token",
+				staleBefore: "2026-12-12T11:50:00Z",
+				limit: 1,
+			},
+		},
+		{
+			op: "telemetry.cliFinish",
+			payload: { requestId: "matrix-finish", now, principal, token: "matrix-token", outcome: "sent" },
+		},
+	] satisfies readonly MaintenanceCommand[];
+	for (const command of commands) {
+		const before = handle.connection().query("SELECT total_changes() AS n").get();
+		const withoutId = Object.fromEntries(Object.entries(command.payload).filter(([key]) => key !== "requestId"));
+		assert.throws(() => handle.call(command.op, withoutId, command.payload.requestId), { code: "INVALID_REQUEST" });
+		assert.throws(() => handle.call(command.op, command.payload), { code: "INVALID_REQUEST" });
+		assert.throws(() => handle.call(command.op, command.payload, "different-id"), { code: "INVALID_REQUEST" });
+		assert.deepEqual(handle.connection().query("SELECT total_changes() AS n").get(), before);
+		const first = maintenanceCall(handle, command.op, command.payload);
+		const after = handle.connection().query("SELECT total_changes() AS n").get();
+		assert.deepEqual(maintenanceCall(handle, command.op, command.payload), first);
+		assert.deepEqual(handle.connection().query("SELECT total_changes() AS n").get(), after);
+		assert.throws(
+			() =>
+				maintenanceCall(handle, command.op, { ...command.payload, principal: { ...principal, operatorId: "changed" } }),
+			{ code: "REQUEST_ID_CONFLICT" },
+		);
+	}
+	assert.equal(rows()[0]?.sent_to_posthog, 1);
+	const old = handle;
+	handle = open(path, { networkFilesystem: false, now, lock: "external" });
+	try {
+		for (const command of commands)
+			assert.throws(() => maintenanceCall(old, command.op, command.payload), { code: "STALE_EPOCH" });
+	} finally {
+		old.close();
+	}
+});
+
 test("a failed stored-event decode rolls the whole claim back", () => {
 	enqueue("a");
 	handle.connection().exec("UPDATE telemetry_events SET properties='[1,2]' WHERE id='a'");
 	assert.throws(() => claim("bad"));
 	assert.equal(rows()[0]?.claim_token, null);
+});
+
+test("a crashed Node claimant releases its native lock and only stale claims can be reclaimed", () => {
+	enqueue("crash");
+	handle.close();
+	const binding = new URL("../dist/index.js", import.meta.url).href;
+	const child = spawnSync(
+		"node",
+		[
+			"--input-type=module",
+			"-e",
+			`
+		import { open, maintenanceCall } from ${JSON.stringify(binding)};
+		const handle = open(${JSON.stringify(path)}, { networkFilesystem: false, now: ${JSON.stringify(now)} });
+		maintenanceCall(handle, "telemetry.cliClaim", {
+			requestId: "crashed-claim", now: ${JSON.stringify(now)}, principal: ${JSON.stringify(principal)},
+			token: "crashed-token", staleBefore: "2026-12-12T11:50:00.000Z", limit: 1,
+		});
+		process.exit(17);
+	`,
+		],
+		{ encoding: "utf8", timeout: 10000 },
+	);
+	handle = open(path, { networkFilesystem: false, now });
+	assert.equal(child.status, 17, child.stderr);
+	assert.equal(rows()[0]?.claim_token, "crashed-token");
+	assert.deepEqual(claim("too-early").events, []);
+	assert.deepEqual(
+		claim("recovered", {
+			now: "2026-12-12T12:11:00.000Z",
+			staleBefore: "2026-12-12T12:01:00.000Z",
+		}).events,
+		[event("crash")],
+	);
+	assert.deepEqual(finish("crashed-token", "sent"), { affected: 0 });
+	assert.deepEqual(finish("recovered", "sent"), { affected: 1 });
 });
 
 test("enqueue and pruning roll back together on storage failure", () => {

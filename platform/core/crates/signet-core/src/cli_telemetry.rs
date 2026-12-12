@@ -116,7 +116,9 @@ pub fn claim(
     let install_id = install_id(tx)?;
     if !tx
         .query(
-            "SELECT id FROM telemetry_events WHERE claim_token = ? LIMIT 1",
+            "SELECT id FROM telemetry_events
+             WHERE source = 'cli' AND sent_to_posthog = 0 AND event = 'command.invoked'
+               AND claim_token = ? LIMIT 1",
             Params::Positional(&[Value::from(request.token.clone())]),
         )?
         .is_empty()
