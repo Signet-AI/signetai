@@ -1,4 +1,10 @@
-import { openConnection, type Connection as Database } from "@signet/core-binding";
+import {
+	open,
+	openConnection,
+	maintenanceCall,
+	type CoreHandle,
+	type Connection as Database,
+} from "@signet/core-binding";
 import type { SQLQueryBindings } from "bun:sqlite";
 import { expect, test, spyOn, beforeAll, afterAll } from "bun:test";
 import { createHash } from "node:crypto";
@@ -14,7 +20,6 @@ import {
 	beginVectorAdmissionRepairInTx,
 	stepVectorAdmissionRepairInTx,
 	publishVectorAdmissionRepairInTx,
-	repairVectorAdmissionStepInTx,
 	repairFtsAdmissionStepInTx,
 	withFtsAdmissionWrites,
 } from "../../src/compartment-shards";
@@ -25,6 +30,22 @@ import { vectorSearchWithMetadata, keywordSearch } from "../../src/search";
 
 const fixtureDirectory = mkdtempSync(join(tmpdir(), "native-vector-fixtures-"));
 let fixtureSequence = 0;
+const handles = new WeakMap<Database, CoreHandle>();
+function repair(db: Database) {
+	const handle = handles.get(db);
+	if (!handle) throw new Error("fixture core handle missing");
+	return maintenanceCall(handle, "index.admissionRepairStep", {
+		requestId: crypto.randomUUID(),
+		now: new Date().toISOString(),
+		scope: {
+			kind: "workspaceBackup",
+			principal: { kind: "workspaceMaintenance", operatorId: "vector-authority-test", local: true },
+		},
+		projection: "vec_embeddings",
+		store: "embeddings",
+		budget: { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
+	});
+}
 afterAll(() => rmSync(fixtureDirectory, { recursive: true, force: true }));
 let fixtureImage: Uint8Array | undefined;
 beforeAll(() => {
@@ -37,18 +58,21 @@ function fixture(path = ":memory:"): Database {
 	if (!fixtureImage) throw new Error("fixture schema was not initialized");
 	const target = path === ":memory:" ? join(fixtureDirectory, `fixture-${fixtureSequence++}.db`) : path;
 	writeFileSync(target, fixtureImage);
-	const db = openConnection(target, {
+	const handle = open(target, {
 		networkFilesystem: false,
 		repair: true,
+		repairWrite: true,
 		lock: "file",
 		now: new Date().toISOString(),
 	});
+	const db = handle.connection();
+	handles.set(db, handle);
 	const extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
 	db.prepare("SELECT vec_version()").get();
 	if (path !== ":memory:") db.exec("PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL");
 	else db.exec("PRAGMA journal_mode=MEMORY;PRAGMA synchronous=OFF");
-	repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
+	repair(db);
 	return db;
 }
 function migratedFixture(path: string): Database {
@@ -758,7 +782,7 @@ test.each(["copying", "verify", "dirty"] as const)(
 		const now = spyOn(performance, "now");
 		try {
 			for (let i = 0; i < 12; i++) add(db, `turn-${i}`, "default", i / 100);
-			while (repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase !== "ready") {}
+			while (repair(db).phase !== "ready") {}
 			const before = recall(db);
 			db.prepare(
 				"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('turn-job','classify-preparing','pending',?,'2020')",
@@ -830,7 +854,7 @@ test("starting vector preparation leaves discovery to bounded owner slices", () 
 	const db = fixture();
 	try {
 		for (let i = 0; i < 12; i++) add(db, `discovery-${i}`, "default", i / 100);
-		while (repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase !== "ready") {}
+		while (repair(db).phase !== "ready") {}
 		db.prepare(
 			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('discover','classify-preparing','pending',?,'2020')",
 		).run(JSON.stringify({ id: "cls_hidden_a", target: { kind: "agent", id: "default", agentId: "default" } }));
@@ -849,7 +873,7 @@ test("vector preparation pages use an ordered range instead of a cohort sort", (
 	const db = fixture();
 	try {
 		for (let i = 0; i < 12; i++) add(db, `ordered-${i}`, "default", i / 100);
-		while (repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase !== "ready") {}
+		while (repair(db).phase !== "ready") {}
 		db.prepare(
 			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('ordered','classify-preparing','pending',?,'2020')",
 		).run(JSON.stringify({ id: "cls_hidden_a", target: { kind: "agent", id: "default", agentId: "default" } }));
