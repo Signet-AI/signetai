@@ -77,6 +77,7 @@ export function detectSchemaType(columns: readonly string[]): import("./schema.t
 	return decode(native.detectSchemaType(columns));
 }
 export const LATEST_SCHEMA_VERSION = native.latestSchemaVersion();
+export const MAINTENANCE_CAPS: import("./generated/index.ts").MaintenanceCaps = pure("maintenance.caps", {});
 export const MIGRATIONS: readonly Migration[] = decode(native.migrationCatalog());
 export function runMigrations(connection: Connection, progress?: (event: MigrationProgress) => void): void {
 	connection.migrate({ now: new Date().toISOString() }, progress);

@@ -271,6 +271,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
             .map_err(|e| Error::Invalid(e.to_string()))?;
         let result = match envelope.op.as_str() {
             "schema.integrity_check" => {
+                if envelope.request_id.is_some() { return Err(Error::Invalid("Read operation must not carry request id".into())); }
                 let request: signet_core::maintenance_contract::IntegrityCheckRequest =
                     serde_json::from_value(payload).map_err(|e| Error::Invalid(e.to_string()))?;
                 request.principal.require_workspace()?;

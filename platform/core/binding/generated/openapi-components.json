@@ -551,9 +551,9 @@
       "enum": [
         "running",
         "complete",
-        "degraded_fts_unverifiable",
-        "degraded_integrity_unverified",
-        "failed_integrity_unverified"
+        "degraded:fts-unverifiable",
+        "degraded:integrity-unverified",
+        "failed:integrity-unverified"
       ],
       "title": "IntegrityCheckpointStatus",
       "type": "string"
@@ -862,6 +862,87 @@
       "title": "MaintenanceBudget",
       "type": "object"
     },
+    "MaintenanceCaps": {
+      "additionalProperties": false,
+      "properties": {
+        "exportSnapshotTtlMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxBundleRecords": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxDeadlineMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxEnvelopeBytes": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxExportSnapshotsPerPrincipal": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxExportTempBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxLogChunkBytes": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxPageBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxPageRows": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxTelemetryClaim": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxTelemetryPending": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxWorkUnits": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "maxEnvelopeBytes",
+        "maxBundleRecords",
+        "maxPageRows",
+        "maxPageBytes",
+        "maxWorkUnits",
+        "maxDeadlineMs",
+        "maxLogChunkBytes",
+        "maxTelemetryPending",
+        "maxTelemetryClaim",
+        "exportSnapshotTtlMs",
+        "maxExportSnapshotsPerPrincipal",
+        "maxExportTempBytes"
+      ],
+      "title": "MaintenanceCaps",
+      "type": "object"
+    },
     "MaintenanceError": {
       "additionalProperties": false,
       "properties": {
@@ -881,18 +962,18 @@
     },
     "MaintenanceErrorCode": {
       "enum": [
-        "unsupported",
-        "invalid_request",
-        "unauthorized",
-        "limit_exceeded",
-        "cancelled",
-        "deadline",
-        "unavailable",
-        "restart_required",
-        "snapshot_expired",
-        "schema_conflict",
-        "stale_epoch",
-        "request_id_conflict"
+        "UNSUPPORTED",
+        "INVALID_REQUEST",
+        "UNAUTHORIZED",
+        "LIMIT_EXCEEDED",
+        "CANCELLED",
+        "DEADLINE",
+        "UNAVAILABLE",
+        "RESTART_REQUIRED",
+        "SNAPSHOT_EXPIRED",
+        "SCHEMA_CONFLICT",
+        "STALE_EPOCH",
+        "REQUEST_ID_CONFLICT"
       ],
       "title": "MaintenanceErrorCode",
       "type": "string"

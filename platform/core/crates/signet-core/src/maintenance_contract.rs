@@ -38,8 +38,10 @@ pub enum MaintenanceScope {
     Agent {
         agent_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typegen", ts(optional = nullable))]
         project: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typegen", ts(optional = nullable))]
         session_key: Option<String>,
         visibility: MaintenanceVisibility,
         principal: MaintenancePrincipal,
@@ -188,34 +190,53 @@ pub struct PortableMemory {
     pub agent_id: String,
     pub visibility: MaintenanceVisibility,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub scope: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub project: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub session_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub author_user_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub compartment_id: Option<i64>,
     pub r#type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub confidence: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub source_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub source_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub tags: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub importance: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub pinned: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub who: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub updated_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub embedding: Option<Vec<f32>>,
 }
 
@@ -229,9 +250,16 @@ pub struct PortableEntity {
     pub entity_type: String,
     pub agent_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub mentions: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub updated_at: Option<String>,
 }
 
@@ -244,11 +272,19 @@ pub struct PortableRelation {
     pub target_entity_id: String,
     pub relation_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub strength: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub mentions: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub confidence: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub metadata: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub created_at: Option<String>,
 }
 
@@ -302,6 +338,7 @@ pub struct IntegrityCheckpoint {
     pub scanned_tables: u64,
     pub object_cursor: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub object_rowid: Option<String>,
     pub pages_checked: u64,
     pub bytes_checked: u64,
@@ -326,6 +363,7 @@ pub struct OfflineInspectResponse {
     pub user_version: u32,
     pub latest_version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub memory_count: Option<u64>,
     pub current: bool,
 }
@@ -344,6 +382,7 @@ pub struct OfflineVectorInspectResponse {
     pub partitioned: bool,
     pub count: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub dimensions: Option<u32>,
     pub projection: MaintenanceProjection,
     pub unresolved: u64,
@@ -356,6 +395,7 @@ pub struct OfflineImportBundleRequest {
     pub request_id: String,
     pub now: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub target_agent_id: Option<String>,
     pub principal: MaintenancePrincipal,
     pub bundle: PortableBundle,
@@ -402,6 +442,8 @@ pub struct OfflineImportLogChunkResponse {
 pub struct OfflineExportPageRequest {
     pub scope: MaintenanceScope,
     pub snapshot_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub cursor: Option<String>,
     pub max_rows: u32,
     pub max_bytes: u64,
@@ -415,6 +457,7 @@ pub struct OfflineExportPageResponse {
     pub snapshot_id: String,
     pub rows: Vec<PortableExportRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub next_cursor: Option<String>,
     pub complete: bool,
 }
@@ -462,6 +505,7 @@ pub struct IndexAdmissionRepairStepRequest {
     pub store: MaintenanceVectorStore,
     pub budget: MaintenanceBudget,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub expected_generation: Option<u64>,
 }
 
@@ -470,6 +514,8 @@ pub struct IndexAdmissionRepairStepRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IndexAdmissionRepairStepResponse {
     pub phase: VectorRepairPhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub cursor: Option<String>,
     pub generation: u64,
     pub processed: u64,
@@ -484,6 +530,7 @@ pub struct IntegrityCheckRequest {
     pub principal: MaintenancePrincipal,
     pub mode: IntegrityCheckMode,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub table: Option<String>,
     pub budget: MaintenanceBudget,
 }
@@ -509,6 +556,7 @@ pub struct IntegrityStepRequest {
     pub scope: MaintenanceScope,
     pub limits: MaintenanceBudget,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub expected_schema_version: Option<u32>,
 }
 
@@ -540,6 +588,7 @@ pub struct IntegrityCheckpointGetRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IntegrityCheckpointGetResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub checkpoint: Option<IntegrityCheckpoint>,
 }
 
@@ -611,9 +660,12 @@ pub struct RecoveryStartupStepRequest {
     pub principal: MaintenancePrincipal,
     pub recovery_epoch: u64,
     pub phase: RecoveryPhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub cursor: Option<String>,
     pub limit: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub cutoff: Option<String>,
 }
 
@@ -622,6 +674,8 @@ pub struct RecoveryStartupStepRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecoveryStartupStepResponse {
     pub phase: RecoveryPhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub cursor: Option<String>,
     pub affected: u64,
     pub complete: bool,
@@ -706,6 +760,41 @@ pub struct StorageSnapshotResponse {
     pub complete: bool,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MaintenanceCaps {
+    pub max_envelope_bytes: usize,
+    pub max_bundle_records: usize,
+    pub max_page_rows: u32,
+    pub max_page_bytes: u64,
+    pub max_work_units: u64,
+    pub max_deadline_ms: u64,
+    pub max_log_chunk_bytes: usize,
+    pub max_telemetry_pending: u32,
+    pub max_telemetry_claim: u32,
+    pub export_snapshot_ttl_ms: u64,
+    pub max_export_snapshots_per_principal: usize,
+    pub max_export_temp_bytes: u64,
+}
+
+pub fn caps() -> MaintenanceCaps {
+    MaintenanceCaps {
+        max_envelope_bytes: MAX_MAINTENANCE_ENVELOPE_BYTES,
+        max_bundle_records: MAX_BUNDLE_RECORDS,
+        max_page_rows: MAX_PAGE_ROWS,
+        max_page_bytes: MAX_PAGE_BYTES,
+        max_work_units: MAX_WORK_UNITS,
+        max_deadline_ms: MAX_DEADLINE_MS,
+        max_log_chunk_bytes: MAX_LOG_CHUNK_BYTES,
+        max_telemetry_pending: MAX_TELEMETRY_PENDING,
+        max_telemetry_claim: MAX_TELEMETRY_CLAIM,
+        export_snapshot_ttl_ms: EXPORT_SNAPSHOT_TTL_MS,
+        max_export_snapshots_per_principal: MAX_EXPORT_SNAPSHOTS_PER_PRINCIPAL,
+        max_export_temp_bytes: MAX_EXPORT_TEMP_BYTES,
+    }
+}
+
 impl MaintenanceBudget {
     pub fn validate(&self) -> crate::Result<()> {
         if self.max_rows == 0
@@ -775,3 +864,4 @@ pub fn export_close(
 ) -> crate::Result<OfflineExportCloseResponse> {
     Err(crate::Error::Unsupported("offline.exportClose".into()))
 }
+

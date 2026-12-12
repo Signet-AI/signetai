@@ -420,6 +420,11 @@ async function executeInlineOwnerRequest(
 		case "source_evidence_eligibility":
 		case "dreaming_evidence_coverage":
 		case "sleep":
+		case "offline":
+		case "integrity":
+		case "startup_recovery":
+		case "cli_telemetry":
+		case "storage_snapshot":
 			throw new Error(`Unsupported inline owner request: ${request.kind}`);
 		default:
 			return unreachableInlineRequest(request);
