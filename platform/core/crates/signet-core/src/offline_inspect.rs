@@ -1,8 +1,96 @@
-use crate::{Error, Result, executor::Tx, maintenance_contract::*};
+use crate::{Error, Params, Result, Value, executor::Tx, maintenance_contract::*};
 
-pub fn inspect(
-    _tx: &mut Tx<'_>,
-    _request: &OfflineInspectRequest,
-) -> Result<OfflineInspectResponse> {
-    Err(Error::Unsupported("offline.inspect".into()))
+pub fn inspect(tx: &mut Tx<'_>, request: &OfflineInspectRequest) -> Result<OfflineInspectResponse> {
+    request.scope.validate()?;
+    match &request.scope {
+        MaintenanceScope::WorkspaceBackup { principal }
+        | MaintenanceScope::Agent { principal, .. } => principal.require_workspace()?,
+    }
+    let catalog = tx.query(
+        "SELECT name FROM sqlite_schema WHERE type='table'",
+        Params::None,
+    )?;
+    let has = |name: &str| {
+        catalog
+            .rows
+            .iter()
+            .any(|row| row.first().and_then(Value::as_str) == Some(name))
+    };
+    let schema_kind = if has("memories") {
+        let columns = tx.table_columns("memories")?;
+        let names = columns
+            .rows
+            .iter()
+            .filter_map(|row| row.get(1).and_then(Value::as_str).map(str::to_owned))
+            .collect::<Vec<_>>();
+        match crate::migrations::legacy::detect_schema_type(&names) {
+            crate::migrations::legacy::SchemaType::Core => MaintenanceSchemaKind::Unified,
+            crate::migrations::legacy::SchemaType::Python => MaintenanceSchemaKind::Python,
+            crate::migrations::legacy::SchemaType::CliV1 => MaintenanceSchemaKind::CliV1,
+            crate::migrations::legacy::SchemaType::Unknown => MaintenanceSchemaKind::Unknown,
+        }
+    } else if catalog.is_empty() {
+        MaintenanceSchemaKind::Empty
+    } else {
+        MaintenanceSchemaKind::Unknown
+    };
+    let version = if has("schema_migrations") {
+        tx.query(
+            "SELECT COALESCE(MAX(version),0) AS version FROM schema_migrations",
+            Params::None,
+        )?
+        .first("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Error::Invalid("Invalid migration version".into()))?
+    } else {
+        0
+    };
+    let latest_version = crate::migrations::runner::latest_version();
+    let memory_count = if request.include_memory_count && has("memories") {
+        let rows = match &request.scope {
+            MaintenanceScope::WorkspaceBackup { .. } => {
+                tx.query("SELECT COUNT(*) AS count FROM memories", Params::None)?
+            }
+            MaintenanceScope::Agent {
+                agent_id,
+                project,
+                session_key,
+                visibility,
+                ..
+            } => {
+                if !matches!(schema_kind, MaintenanceSchemaKind::Unified) {
+                    return Err(Error::Invalid(
+                        "Agent-scoped inspection requires unified schema".into(),
+                    ));
+                }
+                let visibility = match visibility {
+                    MaintenanceVisibility::Global => "global",
+                    MaintenanceVisibility::Private => "private",
+                    MaintenanceVisibility::Archived => "archived",
+                };
+                tx.query("SELECT COUNT(*) AS count FROM memories WHERE agent_id=?1 AND (?2 IS NULL OR project=?2) AND (?3 IS NULL OR source_id IN (?3,'session:'||?3)) AND visibility=?4", Params::Positional(&[Value::from(agent_id.as_str()), project.as_deref().map(Value::from).unwrap_or(Value::Null), session_key.as_deref().map(Value::from).unwrap_or(Value::Null), Value::from(visibility)]))?
+            }
+        };
+        Some(
+            u64::try_from(
+                rows.first("count")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| Error::Invalid("Missing memory count".into()))?,
+            )
+            .map_err(|_| Error::Invalid("Invalid memory count".into()))?,
+        )
+    } else if request.include_memory_count {
+        Some(0)
+    } else {
+        None
+    };
+    Ok(OfflineInspectResponse {
+        current: matches!(schema_kind, MaintenanceSchemaKind::Unified)
+            && version == i64::from(latest_version),
+        schema_kind,
+        user_version: u32::try_from(tx.user_version()?)
+            .map_err(|_| Error::Invalid("Invalid user version".into()))?,
+        latest_version,
+        memory_count,
+    })
 }
