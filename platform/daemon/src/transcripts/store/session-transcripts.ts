@@ -1,6 +1,6 @@
 import { compartmentForWrite } from "@signet/core-binding";
 import { readScopeSql } from "../../recall/scope/read-scope";
-import { purgeHookUploadSessionBatchInTx } from "../capture/owner";
+import { detachHookUploadSessionBatchInTx, purgeHookUploadSessionBatchInTx } from "../capture/owner";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -804,8 +804,9 @@ export function deleteSessionTranscriptInTx(
 	if (phase === "cleanup" && budget > 0) {
 		for (const key of [input.sessionKey, `session:${input.sessionKey}`])
 			purgeColdEvidenceInTx(db, key, input.agentId, input.readScope);
+		const detached = detachHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
 		const hookRows = purgeHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
-		if (hookRows > 0) {
+		if (!detached || hookRows > 0) {
 			add("hookUploadRows", hookRows);
 			budget = 0;
 		}
@@ -935,7 +936,8 @@ export async function deleteSessionTranscriptOwned(
 			});
 			await new Promise<void>((resolve) => setImmediate(resolve));
 		}
-		await transact(() => {
+		const detached = await transact(() => {
+			if (!detachHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey)) return false;
 			db.prepare("DELETE FROM session_transcripts WHERE agent_id = ? AND session_key = ?").run(
 				input.agentId,
 				input.sessionKey,
@@ -943,8 +945,10 @@ export async function deleteSessionTranscriptOwned(
 			db.prepare(
 				"UPDATE session_transcript_deletions SET phase = 'evidence' WHERE agent_id = ? AND session_key = ?",
 			).run(input.agentId, input.sessionKey);
-			deleteSessionTranscriptInTx(db, input, basePath, deadlineAt);
+			return true;
 		});
+		if (!detached) return admitted;
+		await transact(() => deleteSessionTranscriptInTx(db, input, basePath, deadlineAt));
 	}
 	for (let batch = 0; batch < 4; batch++) {
 		const row = transcriptDeletion(db, input.agentId, input.sessionKey);

@@ -320,6 +320,54 @@ test("deletion preserves independently live prefixed upload keys and other agent
 	});
 });
 
+test("upload bindings disappear atomically before interrupted chunk cleanup resumes", async () => {
+	const path = join(root, "interrupted.db");
+	const input = { basePath: root, agentId: "review", sessionKey: "interrupted", hard: false, changedBy: "test" };
+	let db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+	const sha = "a".repeat(64);
+	try {
+		db.prepare(
+			"INSERT INTO session_transcripts (agent_id,session_key,content,harness,created_at) VALUES ('review','interrupted','User: private','codex','2020-01-01')",
+		).run();
+		db.prepare(
+			"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,storage_state) VALUES ('interrupted-upload','review','alice','connector_key','key-a','codex','interrupted',?,40,40,'consumed')",
+		).run(sha);
+		db.prepare(
+			"INSERT INTO hook_transcript_heads (agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,closed) VALUES ('review','interrupted','alice','codex','interrupted-upload',40,?,1)",
+		).run(sha);
+		for (let i = 0; i < 40; i++)
+			db.prepare(
+				"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES ('review','interrupted-upload',0,?,?,?)",
+			).run(i, sha, Buffer.from("x"));
+		await expect(
+			deleteSessionTranscriptOwned(
+				db,
+				input,
+				root,
+				(op) => {
+					const result = db.transaction(op)();
+					if (!db.prepare("SELECT 1 FROM session_transcripts WHERE session_key = 'interrupted'").get())
+						throw new Error("interrupted after commit");
+					return result;
+				},
+				Date.now() + 5000,
+			),
+		).rejects.toThrow("interrupted after commit");
+		expect(db.prepare("SELECT session_key FROM hook_transcript_heads").all()).toEqual([]);
+		expect(db.prepare("SELECT session_key FROM hook_transcript_uploads").all()).toEqual([]);
+		expect(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get()).toEqual({ count: 40 });
+		db.close();
+		db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+		let result = await deleteSessionTranscriptOwned(db, input, root, (op) => db.transaction(op)(), Date.now() + 5000);
+		for (let i = 0; result.status === "pending" && i < 20; i++)
+			result = await deleteSessionTranscriptOwned(db, input, root, (op) => db.transaction(op)(), Date.now() + 5000);
+		expect(result.status).toBe("complete");
+		expect(db.prepare("SELECT file_id FROM hook_transcript_chunks").all()).toEqual([]);
+	} finally {
+		db.close();
+	}
+});
+
 test("an intent at or behind the owner high-water logs the hashed key and both sequences", () => {
 	const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 	const warn = spyOn(logger, "warn").mockImplementation(() => {});
