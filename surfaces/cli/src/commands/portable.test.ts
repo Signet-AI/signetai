@@ -1,11 +1,29 @@
 import "../../../../tests/support/connector-safety.js";
-import { afterEach, describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { open, openConnection, maintenanceCall, type OpenOfflineCoreHost } from "@signet/core-binding";
+import { resolveWorkspaceLayout } from "@signet/core";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { registerPortableCommands } from "./portable";
+
+const fixtureHost: OpenOfflineCoreHost = async (options) => {
+	const handle = open(resolveWorkspaceLayout(options.workspace).database, {
+		networkFilesystem: false,
+		now: options.now,
+		deferMigrations: true,
+	});
+	return {
+		mode: "offline",
+		get epoch() {
+			return handle.epoch;
+		},
+		call: async (op, payload) => maintenanceCall(handle, op, payload),
+		initialize: async (now) => handle.connection().migrate({ now }),
+		close: async () => handle.close(),
+	};
+};
 
 async function runImport(
 	workspace: string,
@@ -14,7 +32,11 @@ async function runImport(
 	owned = false,
 ): Promise<void> {
 	const program = new Command();
-	registerPortableCommands(program, { AGENTS_DIR: workspace, daemonOwnsWorkspace: async () => owned });
+	registerPortableCommands(program, {
+		AGENTS_DIR: workspace,
+		daemonOwnsWorkspace: async () => owned,
+		openOfflineCoreHost: fixtureHost,
+	});
 	await program.parseAsync(["node", "signet", "import", bundle, "--json", ...args]);
 }
 
@@ -77,6 +99,11 @@ describe("signet import <bundle>", () => {
 
 	test("rejects a bundle without agent identity before writing anything", async () => {
 		const root = mkdtempSync(join(tmpdir(), "signet-portable-import-identity-"));
+		let output = "";
+		const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+			output += String(chunk);
+			return true;
+		});
 		try {
 			const workspace = join(root, "workspace");
 			const bundle = join(root, "bundle.json");
@@ -91,14 +118,20 @@ describe("signet import <bundle>", () => {
 			await runImport(workspace, bundle);
 
 			expect(process.exitCode).toBe(1);
+			expect(output).toContain("database schema upgrade committed");
 			expect(existsSync(join(workspace, "AGENTS.md"))).toBe(false);
-			const db = new Database(join(workspace, "data", "signet.db"), { readonly: true });
+			const db = openConnection(join(workspace, "data", "signet.db"), {
+				readonly: true,
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+			});
 			try {
 				expect(db.prepare("SELECT COUNT(*) AS n FROM memories").get()).toEqual({ n: 0 });
 			} finally {
 				db.close();
 			}
 		} finally {
+			stderr.mockRestore();
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
@@ -125,7 +158,11 @@ describe("signet import <bundle>", () => {
 			await runImport(workspace, bundle);
 
 			expect(process.exitCode).not.toBe(1);
-			const db = new Database(join(workspace, "data", "signet.db"), { readonly: true });
+			const db = openConnection(join(workspace, "data", "signet.db"), {
+				readonly: true,
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+			});
 			try {
 				expect(db.prepare("SELECT agent_id, scope, visibility FROM memories WHERE id = 'm1'").get()).toEqual({
 					agent_id: "alice",
@@ -150,7 +187,11 @@ describe("signet import <bundle>", () => {
 
 			await runImport(workspace, bundle, ["--agent", "bob"]);
 
-			const db = new Database(join(workspace, "data", "signet.db"), { readonly: true });
+			const db = openConnection(join(workspace, "data", "signet.db"), {
+				readonly: true,
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+			});
 			try {
 				expect(db.prepare("SELECT agent_id, scope, visibility FROM memories WHERE id = 'm1'").get()).toEqual({
 					agent_id: "bob",
@@ -165,6 +206,128 @@ describe("signet import <bundle>", () => {
 		}
 	});
 
+	test("reports file-write failure as partial after the database commit", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-portable-partial-"));
+		let output = "";
+		const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+			output += String(chunk);
+			return true;
+		});
+		try {
+			const workspace = join(root, "workspace");
+			mkdirSync(join(workspace, "AGENTS.md"), { recursive: true });
+			const bundle = join(root, "bundle.json");
+			writeFileSync(
+				bundle,
+				JSON.stringify({
+					"identity/AGENTS.md": "cannot replace a directory",
+					"memories.jsonl": JSON.stringify({
+						id: "durable",
+						content: "committed evidence",
+						agent_id: "alice",
+						visibility: "private",
+					}),
+				}),
+			);
+			await runImport(workspace, bundle);
+			expect(process.exitCode).toBe(1);
+			expect(output).toContain("Import partial: database committed");
+			const db = openConnection(join(workspace, "data", "signet.db"), {
+				readonly: true,
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+			});
+			try {
+				expect(db.query("SELECT content FROM memories WHERE id='durable'").get()).toEqual({
+					content: "committed evidence",
+				});
+			} finally {
+				db.close();
+			}
+		} finally {
+			stderr.mockRestore();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+	test("bundle paths cannot overwrite the database or escape through a symlink", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-portable-paths-"));
+		try {
+			const workspace = join(root, "workspace");
+			const outside = join(root, "outside");
+			mkdirSync(workspace);
+			mkdirSync(outside);
+			symlinkSync(outside, join(workspace, "skills"), "dir");
+			const bundle = join(root, "bundle.json");
+			writeFileSync(
+				bundle,
+				JSON.stringify({
+					"identity/data/signet.db": "not a database",
+					"identity/../../escaped.md": "escape",
+					"skills/escape.md": "symlink escape",
+				}),
+			);
+			await runImport(workspace, bundle);
+			expect(existsSync(join(root, "escaped.md"))).toBe(false);
+			expect(existsSync(join(outside, "escape.md"))).toBe(false);
+			const db = openConnection(join(workspace, "data", "signet.db"), {
+				readonly: true,
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+			});
+			try {
+				expect(db.query("SELECT count(*) n FROM memories").get()).toEqual({ n: 0 });
+			} finally {
+				db.close();
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+	test("rejects over-limit raw input before opening a database", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-portable-large-"));
+		try {
+			const workspace = join(root, "workspace");
+			const bundle = join(root, "bundle.json");
+			writeFileSync(bundle, " ".repeat(16 * 1024 * 1024 + 1));
+			await runImport(workspace, bundle);
+			expect(process.exitCode).toBe(1);
+			expect(existsSync(join(workspace, "data", "signet.db"))).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+	test("the core lock defeats a false preflight ownership check", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-portable-race-"));
+		try {
+			const workspace = join(root, "workspace");
+			mkdirSync(join(workspace, "memory"), { recursive: true });
+			const holder = open(join(workspace, "memory", "memories.db"), {
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+			});
+			try {
+				const bundle = join(root, "bundle.json");
+				writeFileSync(
+					bundle,
+					JSON.stringify({
+						"memories.jsonl": JSON.stringify({
+							id: "race",
+							content: "must not commit",
+							agent_id: "alice",
+							visibility: "private",
+						}),
+					}),
+				);
+				await runImport(workspace, bundle);
+				expect(process.exitCode).toBe(1);
+				expect(holder.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 0 });
+			} finally {
+				holder.close();
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 	test("rejects the retired overwrite conflict strategy", async () => {
 		const root = mkdtempSync(join(tmpdir(), "signet-portable-import-conflict-"));
 		try {
@@ -172,7 +335,11 @@ describe("signet import <bundle>", () => {
 			const bundle = join(root, "bundle.json");
 			writeFileSync(bundle, JSON.stringify({}));
 			const program = new Command().exitOverride();
-			registerPortableCommands(program, { AGENTS_DIR: workspace, daemonOwnsWorkspace: async () => false });
+			registerPortableCommands(program, {
+				AGENTS_DIR: workspace,
+				daemonOwnsWorkspace: async () => false,
+				openOfflineCoreHost: fixtureHost,
+			});
 			program.configureOutput({ writeErr: () => {} });
 
 			await expect(

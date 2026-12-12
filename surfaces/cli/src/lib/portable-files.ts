@@ -1,0 +1,256 @@
+import { existsSync, readFileSync, readdirSync, statSync, realpathSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import components from "../../../../platform/core/binding/generated/openapi-components.json";
+import type {
+	MaintenanceClient,
+	MaintenancePrincipal,
+	MaintenanceScope,
+	PortableMemory,
+	PortableEntity,
+	PortableRelation,
+	PortableBundle,
+	OfflineImportBundleResponse,
+} from "@signet/core-binding";
+
+export const portablePrincipal: MaintenancePrincipal = {
+	kind: "workspaceMaintenance",
+	operatorId: "signet-cli",
+	local: true,
+};
+export interface ExportOptions {
+	readonly includeEmbeddings?: boolean;
+	readonly includeSkills?: boolean;
+}
+
+export interface ExportManifest {
+	readonly version: string;
+	readonly exportedAt: string;
+	readonly stats: {
+		readonly memories: number;
+		readonly entities: number;
+		readonly relations: number;
+		readonly skills: number;
+	};
+}
+
+export interface ExportData {
+	readonly manifest: ExportManifest;
+	readonly agentYaml: string | null;
+	readonly identityFiles: ReadonlyArray<{ name: string; content: string }>;
+	readonly memories: ReadonlyArray<PortableMemory>;
+	readonly entities: ReadonlyArray<PortableEntity>;
+	readonly relations: ReadonlyArray<PortableRelation>;
+	readonly skills: ReadonlyArray<{
+		name: string;
+		files: ReadonlyArray<{ path: string; content: string }>;
+	}>;
+}
+
+export interface ImportOptions {
+	readonly agentId?: string;
+}
+
+export interface ImportInput {
+	readonly memories?: string;
+	readonly entities?: string;
+	readonly relations?: string;
+}
+
+export type ExportImportResult = OfflineImportBundleResponse;
+
+const IDENTITY_FILE_NAMES = [
+	"AGENTS.md",
+	"SOUL.md",
+	"IDENTITY.md",
+	"USER.md",
+	"MEMORY.md",
+	"HEARTBEAT.md",
+	"TOOLS.md",
+] as const;
+
+export function isPortableIdentityFile(name: string): boolean {
+	return IDENTITY_FILE_NAMES.some((allowed) => allowed === name);
+}
+
+export async function collectExportData(
+	agentsDir: string,
+	client: MaintenanceClient,
+	options: ExportOptions = {},
+): Promise<ExportData> {
+	let agentYaml: string | null = null;
+	const yamlPath = join(agentsDir, "agent.yaml");
+	if (existsSync(yamlPath)) {
+		agentYaml = readFileSync(yamlPath, "utf-8");
+	}
+	const identityFiles: Array<{ name: string; content: string }> = [];
+	for (const name of IDENTITY_FILE_NAMES) {
+		const path = join(agentsDir, name);
+		if (existsSync(path)) {
+			identityFiles.push({ name, content: readFileSync(path, "utf-8") });
+		}
+	}
+	const memories: PortableMemory[] = [];
+	const entities: PortableEntity[] = [];
+	const relations: PortableRelation[] = [];
+	const scope: MaintenanceScope = { kind: "workspaceBackup", principal: portablePrincipal };
+	const snapshot = await client.call("offline.exportOpen", {
+		scope,
+		budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
+	});
+	try {
+		let cursor: string | undefined;
+		for (;;) {
+			const page = await client.call("offline.exportPage", {
+				scope,
+				snapshotId: snapshot.snapshotId,
+				cursor,
+				maxRows: 1000,
+				maxBytes: 1048576,
+				includeEmbeddings: options.includeEmbeddings === true,
+			});
+			for (const row of page.rows) {
+				if (row.kind === "memory") memories.push(row.row);
+				else if (row.kind === "entity") entities.push(row.row);
+				else relations.push(row.row);
+			}
+			if (page.complete) break;
+			if (!page.nextCursor || page.nextCursor === cursor) throw new Error("Export snapshot made no progress");
+			cursor = page.nextCursor;
+		}
+	} finally {
+		await client.call("offline.exportClose", { scope, snapshotId: snapshot.snapshotId });
+	}
+	const skills: Array<{
+		name: string;
+		files: Array<{ path: string; content: string }>;
+	}> = [];
+	if (options.includeSkills !== false) {
+		const skillsDir = join(agentsDir, "skills");
+		if (existsSync(skillsDir)) {
+			for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+				if (!entry.isDirectory()) continue;
+				const skillFiles: Array<{ path: string; content: string }> = [];
+				collectSkillFiles(join(skillsDir, entry.name), "", skillFiles);
+				skills.push({ name: entry.name, files: skillFiles });
+			}
+		}
+	}
+
+	return {
+		manifest: {
+			version: "1.0",
+			exportedAt: new Date().toISOString(),
+			stats: {
+				memories: memories.length,
+				entities: entities.length,
+				relations: relations.length,
+				skills: skills.length,
+			},
+		},
+		agentYaml,
+		identityFiles,
+		memories,
+		entities,
+		relations,
+		skills,
+	};
+}
+
+function collectSkillFiles(dir: string, prefix: string, out: Array<{ path: string; content: string }>): void {
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		if (entry.isSymbolicLink()) throw new Error("Skill export contains a symbolic link");
+		const fullPath = join(dir, entry.name);
+		const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+		if (entry.isDirectory()) collectSkillFiles(fullPath, relPath, out);
+		else if (entry.isFile() && statSync(fullPath).size <= 1_000_000)
+			out.push({ path: relPath, content: readFileSync(fullPath, "utf-8") });
+	}
+}
+export function serializeExportData(data: ExportData): ReadonlyMap<string, string> {
+	const files = new Map<string, string>();
+
+	files.set("manifest.json", JSON.stringify(data.manifest, null, 2));
+
+	if (data.agentYaml) {
+		files.set("agent.yaml", data.agentYaml);
+	}
+
+	for (const f of data.identityFiles) {
+		files.set(`identity/${f.name}`, f.content);
+	}
+
+	files.set("memories.jsonl", data.memories.map((m) => JSON.stringify(m)).join("\n"));
+
+	files.set("entities.jsonl", data.entities.map((e) => JSON.stringify(e)).join("\n"));
+
+	files.set("relations.jsonl", data.relations.map((r) => JSON.stringify(r)).join("\n"));
+
+	for (const skill of data.skills) {
+		for (const f of skill.files) {
+			files.set(`skills/${skill.name}/${f.path}`, f.content);
+		}
+	}
+
+	return files;
+}
+
+const bundleSchema = z.fromJSONSchema({
+	$ref: "#/$defs/PortableBundle",
+	$defs: JSON.parse(JSON.stringify(components.schemas).replaceAll("#/components/schemas/", "#/$defs/")),
+});
+const portableBundle = z.custom<PortableBundle>(
+	(value) => bundleSchema.safeParse(value).success,
+	"Invalid portable record or unsupported visibility",
+);
+
+function parseLines(file: string, jsonl: string | undefined): unknown[] {
+	return (jsonl ?? "").split("\n").flatMap((raw, index) => {
+		if (!raw.trim()) return [];
+		let row: unknown;
+		try {
+			row = JSON.parse(raw);
+		} catch {
+			throw new Error(`${file} line ${index + 1} is not valid JSON`);
+		}
+		if (typeof row !== "object" || row === null || Array.isArray(row))
+			throw new Error(`${file} line ${index + 1} is not a JSON object`);
+		return [row];
+	});
+}
+
+export async function importBundle(
+	client: MaintenanceClient,
+	input: ImportInput,
+	options: ImportOptions = {},
+): Promise<ExportImportResult> {
+	const bundle = portableBundle.parse({
+		memories: parseLines("memories.jsonl", input.memories),
+		entities: parseLines("entities.jsonl", input.entities),
+		relations: parseLines("relations.jsonl", input.relations),
+	});
+	return client.call("offline.importBundle", {
+		requestId: randomUUID(),
+		now: new Date().toISOString(),
+		principal: portablePrincipal,
+		targetAgentId: options.agentId,
+		bundle,
+	});
+}
+
+export function resolveImportPath(root: string, rel: string): string | null {
+	if (rel.includes("\\") || rel.split("/").some((part) => part === ".." || part === "." || part.length === 0))
+		return null;
+	const base = realpathSync(root);
+	const path = resolve(base, rel);
+	if (!path.startsWith(`${base}${sep}`)) return null;
+	let parent = path;
+	while (!existsSync(parent)) {
+		const next = resolve(parent, "..");
+		if (next === parent) return null;
+		parent = next;
+	}
+	const actual = realpathSync(parent);
+	return actual === base || actual.startsWith(`${base}${sep}`) ? path : null;
+}
