@@ -109,6 +109,35 @@ test("pending cap prunes only oldest unclaimed unsent CLI rows", () => {
 	assert.equal(claim("other").events[0]?.id, "c");
 });
 
+test("RFC3339 offsets preserve chronological pruning and claim expiry", () => {
+	enqueue("later", {
+		now: "2026-12-12T07:00:00-05:00",
+		event: { ...event("later"), timestamp: "2026-12-12T07:01:00-05:00" },
+	});
+	assert.equal(
+		enqueue("earlier", { maxPending: 1, event: { ...event("earlier"), timestamp: "2026-12-12T14:00:00+02:00" } })
+			.pruned,
+		1,
+	);
+	assert.deepEqual(
+		rows().map((row) => row.id),
+		["later"],
+	);
+	assert.deepEqual(handle.connection().query("SELECT created_at FROM telemetry_install").get(), { created_at: now });
+	assert.deepEqual(claim("offset", { now: "2026-12-12T07:02:00-05:00" }).events, [
+		{ ...event("later"), timestamp: "2026-12-12T12:01:00.000Z" },
+	]);
+	assert.deepEqual(
+		claim("offset-replacement", {
+			now: "2026-12-12T12:12:00.001Z",
+			staleBefore: "2026-12-12T07:02:00.001-05:00",
+		}).events.map((row) => row.id),
+		["later"],
+	);
+	assert.deepEqual(finish("offset", "sent"), { affected: 0 });
+	assert.deepEqual(finish("offset-replacement", "sent"), { affected: 1 });
+});
+
 test("competing tokens exclude active claims, expire strictly before the cutoff, and fence old finishes", () => {
 	enqueue("a");
 	enqueue("b");

@@ -10,6 +10,15 @@ fn identifier(value: &str) -> Result<()> {
     Ok(())
 }
 
+fn utc_time(value: &str) -> Result<String> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map(|time| {
+            time.to_utc()
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        })
+        .map_err(|_| Error::Invalid("Invalid CLI telemetry timestamp".into()))
+}
+
 fn event_valid(event: &CliTelemetryEvent) -> Result<()> {
     identifier(&event.id)?;
     if event.event != COMMAND_EVENT
@@ -46,7 +55,10 @@ pub fn enqueue(
 ) -> Result<TelemetryCliEnqueueResponse> {
     request.principal.require_workspace()?;
     identifier(&request.install_candidate_id)?;
-    event_valid(&request.event)?;
+    let mut event = request.event.clone();
+    event.timestamp = utc_time(&event.timestamp)?;
+    event_valid(&event)?;
+
     if request.max_pending == 0 || request.max_pending > MAX_TELEMETRY_PENDING {
         return Err(Error::Invalid("CLI telemetry pending cap exceeded".into()));
     }
@@ -59,12 +71,12 @@ pub fn enqueue(
             "INSERT INTO telemetry_install (id, created_at) VALUES (?, ?)",
             Params::Positional(&[
                 Value::from(request.install_candidate_id.clone()),
-                Value::from(request.now.clone()),
+                Value::from(utc_time(&request.now)?),
             ]),
         )?;
     }
     let install_id = install_id(tx)?;
-    let properties = serde_json::to_string(&request.event.properties)
+    let properties = serde_json::to_string(&event.properties)
         .map_err(|error| Error::Invalid(error.to_string()))?;
     let queued = tx
         .execute(
@@ -72,11 +84,11 @@ pub fn enqueue(
          (id, event, timestamp, properties, sent_to_posthog, created_at, source)
          VALUES (?, ?, ?, ?, 0, ?, 'cli')",
             Params::Positional(&[
-                Value::from(request.event.id.clone()),
-                Value::from(request.event.event.clone()),
-                Value::from(request.event.timestamp.clone()),
+                Value::from(event.id),
+                Value::from(event.event),
+                Value::from(event.timestamp),
                 Value::from(properties),
-                Value::from(request.now.clone()),
+                Value::from(utc_time(&request.now)?),
             ]),
         )?
         .changes
@@ -137,9 +149,9 @@ pub fn claim(
          )",
         Params::Positional(&[
             Value::from(request.token.clone()),
-            Value::from(request.now.clone()),
+            Value::from(utc_time(&request.now)?),
             Value::from(COMMAND_EVENT),
-            Value::from(request.stale_before.clone()),
+            Value::from(utc_time(&request.stale_before)?),
             Value::from(i64::from(request.limit)),
         ]),
     )?;
