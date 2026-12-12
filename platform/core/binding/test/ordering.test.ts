@@ -382,6 +382,12 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 				}),
 			};
 		},
+		"recovery.startupStep": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "replay-fixture", local: true },
+			recoveryEpoch: handle.epoch,
+			phase: "jobs",
+			limit: 1000,
+		}),
 		"compartments.prepare_fts_admission_writer": () => ({}),
 		"compartments.repair_fts_admission_step_in_tx": () => ({ base: "memories_fts" }),
 	};

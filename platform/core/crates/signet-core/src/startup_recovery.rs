@@ -1,8 +1,220 @@
-use crate::{Error, Result, executor::Tx, maintenance_contract::*};
+use crate::{Error, Params, Result, Value, executor::Tx, maintenance_contract::*};
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cursor {
+    phase: String,
+    epoch: u64,
+    now: String,
+    cutoff: Option<String>,
+    after: String,
+}
+
+fn phase_name(phase: &RecoveryPhase) -> &'static str {
+    match phase {
+        RecoveryPhase::Jobs => "jobs",
+        RecoveryPhase::Documents => "documents",
+        RecoveryPhase::DeadJobs => "dead_jobs",
+        RecoveryPhase::StagingDuplicates => "staging_duplicates",
+        RecoveryPhase::DreamingPasses => "dreaming_passes",
+        RecoveryPhase::AcpDeliveries => "acp_deliveries",
+    }
+}
+
+fn table_exists(tx: &mut Tx<'_>, table: &str) -> Result<bool> {
+    Ok(!tx
+        .query(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?",
+            Params::Positional(&[Value::from(table)]),
+        )?
+        .is_empty())
+}
+
+fn recover_lease(
+    tx: &mut Tx<'_>,
+    request: &RecoveryStartupStepRequest,
+    id: &str,
+    job_type: &str,
+) -> Result<u64> {
+    let rows = tx.query(
+        "UPDATE memory_jobs SET
+         status=CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'pending' END,
+         leased_at=NULL, lease_token=NULL,
+         failed_at=CASE WHEN attempts>=max_attempts THEN ? ELSE failed_at END,
+         error=CASE WHEN attempts>=max_attempts THEN COALESCE(error,'lease expired before completion') ELSE error END,
+         updated_at=?
+         WHERE id=? AND job_type=? AND status='leased'
+         AND (attempts>=max_attempts OR attempts<max_attempts)
+         AND (? IS NULL OR leased_at<?)
+         RETURNING status,document_id",
+        Params::Positional(&[
+            Value::from(request.now.as_str()), Value::from(request.now.as_str()),
+            Value::from(id), Value::from(job_type),
+            Value::from(request.cutoff.as_deref()), Value::from(request.cutoff.as_deref()),
+        ]),
+    )?;
+    if job_type == "document_ingest"
+        && rows.first("status").and_then(Value::as_str) == Some("dead")
+        && let Some(document) = rows.first("document_id").and_then(Value::as_str)
+    {
+        tx.execute(
+            "UPDATE documents SET status='failed',
+             error=COALESCE(error,'Document ingest lease expired before completion'),updated_at=?
+             WHERE id=? AND status!='deleted'",
+            Params::Positional(&[Value::from(request.now.as_str()), Value::from(document)]),
+        )?;
+    }
+    Ok(rows.len() as u64)
+}
+
+fn apply_row(tx: &mut Tx<'_>, request: &RecoveryStartupStepRequest, id: &str) -> Result<u64> {
+    let now = Value::from(request.now.as_str());
+    let cutoff = Value::from(request.cutoff.as_deref());
+    let identity = Value::from(id);
+    let changes = match request.phase {
+        RecoveryPhase::Jobs => return recover_lease(tx, request, id, "prospective_index"),
+        RecoveryPhase::Documents => return recover_lease(tx, request, id, "document_ingest"),
+        RecoveryPhase::DeadJobs => tx.execute(
+            "DELETE FROM memory_jobs WHERE id=? AND status='dead' AND created_at<?",
+            Params::Positional(&[identity,cutoff]),
+        )?,
+        RecoveryPhase::StagingDuplicates => tx.execute(
+            "DELETE FROM embeddings_staging WHERE id=? AND EXISTS (
+             SELECT 1 FROM embeddings e WHERE e.content_hash=embeddings_staging.content_hash
+             AND e.source_type=embeddings_staging.source_type AND e.source_id=embeddings_staging.source_id
+             AND e.agent_id IS embeddings_staging.agent_id AND e.compartment_id IS embeddings_staging.compartment_id)",
+            Params::Positional(&[identity]),
+        )?,
+        RecoveryPhase::DreamingPasses => tx.execute(
+            "UPDATE dreaming_passes SET status='failed',completed_at=?,
+             error='Orphaned by daemon restart (startup recovery)'
+             WHERE id=? AND status='running' AND started_at IS NOT NULL
+             AND julianday(started_at)<julianday(?)",
+            Params::Positional(&[now,identity,cutoff]),
+        )?,
+        RecoveryPhase::AcpDeliveries => tx.execute(
+            "UPDATE cross_agent_messages SET delivery_state='indeterminate',delivery_status='queued',
+             delivery_error=CASE WHEN delivery_state='in_flight'
+             THEN 'ACP relay interrupted; remote outcome is unknown' ELSE 'ACP relay was queued but never started' END,
+             delivery_lease_token=NULL,delivery_lease_expires_at=NULL,delivery_updated_at=?
+             WHERE id=? AND delivery_path='acp' AND (
+             (delivery_state='in_flight' AND delivery_lease_expires_at<=?)
+             OR (delivery_state='pending' AND delivery_updated_at<=?))",
+            Params::Positional(&[now.clone(),identity,now,cutoff]),
+        )?,
+    };
+    Ok(changes.changes)
+}
 
 pub fn startup_step(
-    _tx: &mut Tx<'_>,
-    _request: &RecoveryStartupStepRequest,
+    tx: &mut Tx<'_>,
+    request: &RecoveryStartupStepRequest,
 ) -> Result<RecoveryStartupStepResponse> {
-    Err(Error::Unsupported("recovery.startupStep".into()))
+    request.principal.require_workspace()?;
+    if request.limit == 0 || request.limit > MAX_PAGE_ROWS {
+        return Err(Error::Invalid("Recovery page exceeds row cap".into()));
+    }
+    let now = chrono::DateTime::parse_from_rfc3339(&request.now)
+        .map_err(|_| Error::Invalid("Recovery requires RFC3339 now".into()))?;
+    if let Some(cutoff) = &request.cutoff {
+        let cutoff = chrono::DateTime::parse_from_rfc3339(cutoff)
+            .map_err(|_| Error::Invalid("Recovery requires RFC3339 cutoff".into()))?;
+        if cutoff > now {
+            return Err(Error::Invalid("Recovery cutoff is after now".into()));
+        }
+    } else if matches!(
+        request.phase,
+        RecoveryPhase::DeadJobs | RecoveryPhase::DreamingPasses | RecoveryPhase::AcpDeliveries
+    ) {
+        return Err(Error::Invalid("Recovery phase requires a cutoff".into()));
+    }
+    let after = if let Some(cursor) = &request.cursor {
+        if cursor.len() > 8192 {
+            return Err(Error::Invalid("Invalid recovery cursor".into()));
+        }
+        let cursor: Cursor = serde_json::from_str(cursor)
+            .map_err(|_| Error::Invalid("Invalid recovery cursor".into()))?;
+        if cursor.phase != phase_name(&request.phase)
+            || cursor.epoch != request.recovery_epoch
+            || cursor.now != request.now
+            || cursor.cutoff != request.cutoff
+        {
+            return Err(Error::Invalid(
+                "Recovery cursor does not match phase, epoch or cutoff".into(),
+            ));
+        }
+        Some(cursor.after)
+    } else {
+        None
+    };
+    let table = match request.phase {
+        RecoveryPhase::Jobs | RecoveryPhase::Documents | RecoveryPhase::DeadJobs => "memory_jobs",
+        RecoveryPhase::StagingDuplicates => "embeddings_staging",
+        RecoveryPhase::DreamingPasses => "dreaming_passes",
+        RecoveryPhase::AcpDeliveries => "cross_agent_messages",
+    };
+    let mut response = RecoveryStartupStepResponse {
+        phase: request.phase.clone(),
+        cursor: None,
+        affected: 0,
+        complete: true,
+    };
+    if matches!(
+        request.phase,
+        RecoveryPhase::StagingDuplicates | RecoveryPhase::DreamingPasses
+    ) && !table_exists(tx, table)?
+    {
+        return Ok(response);
+    }
+    if matches!(request.phase, RecoveryPhase::StagingDuplicates)
+        && table_exists(tx, "embedding_index_state")?
+        && tx
+            .query(
+                "SELECT state FROM embedding_index_state WHERE id=1",
+                Params::None,
+            )?
+            .first("state")
+            .and_then(Value::as_str)
+            == Some("building")
+    {
+        response.complete = false;
+        return Ok(response);
+    }
+    let limit = Value::from(i64::from(request.limit) + 1);
+    let rows = match after.as_deref() {
+        Some(after) => tx.query(
+            &format!("SELECT id FROM {table} WHERE id>? ORDER BY id LIMIT ?"),
+            Params::Positional(&[Value::from(after), limit]),
+        )?,
+        None => tx.query(
+            &format!("SELECT id FROM {table} ORDER BY id LIMIT ?"),
+            Params::Positional(&[limit]),
+        )?,
+    };
+    let count = rows.len().min(request.limit as usize);
+    for index in 0..count {
+        let id = rows
+            .value(index, "id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Invalid("Recovery row requires a text identity".into()))?;
+        response.affected += apply_row(tx, request, id)?;
+    }
+    response.complete = rows.len() <= request.limit as usize;
+    if !response.complete {
+        let after = rows
+            .value(count - 1, "id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Invalid("Recovery row requires a text identity".into()))?;
+        response.cursor = Some(
+            serde_json::to_string(&Cursor {
+                phase: phase_name(&request.phase).into(),
+                epoch: request.recovery_epoch,
+                now: request.now.clone(),
+                cutoff: request.cutoff.clone(),
+                after: after.into(),
+            })
+            .map_err(|e| Error::Invalid(e.to_string()))?,
+        );
+    }
+    Ok(response)
 }

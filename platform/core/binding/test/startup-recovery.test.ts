@@ -1,0 +1,258 @@
+import { after, afterEach, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	open,
+	maintenanceCall,
+	type CoreHandle,
+	type RecoveryPhase,
+	type RecoveryStartupStepRequest,
+} from "@signet/core-binding";
+
+const now = "2026-12-12T12:00:00.000Z";
+const principal = { kind: "workspaceMaintenance", operatorId: "startup-recovery", local: true } as const;
+const root = mkdtempSync(join(tmpdir(), "startup-recovery-binding-"));
+const template = join(root, "template.db");
+const handles: CoreHandle[] = [];
+let sequence = 0;
+before(() => open(template, { networkFilesystem: false, now }).close());
+afterEach(() => {
+	for (const handle of handles.splice(0).reverse()) handle.close();
+});
+after(() => rmSync(root, { recursive: true, force: true }));
+function host(): CoreHandle {
+	const path = join(root, `case-${sequence++}.db`);
+	copyFileSync(template, path);
+	const handle = open(path, { networkFilesystem: false, now });
+	handles.push(handle);
+	return handle;
+}
+function step(handle: CoreHandle, phase: RecoveryPhase, input: Partial<RecoveryStartupStepRequest> = {}) {
+	return maintenanceCall(handle, "recovery.startupStep", {
+		requestId: `recovery-${sequence++}`,
+		now,
+		principal,
+		recoveryEpoch: handle.epoch,
+		phase,
+		limit: 2,
+		...input,
+	});
+}
+function job(handle: CoreHandle, id: string, type: string, attempts = 1, createdAt = now): void {
+	handle
+		.connection()
+		.prepare(
+			`INSERT INTO memory_jobs(id,job_type,status,attempts,max_attempts,leased_at,lease_token,created_at,updated_at)
+		 VALUES(?,?,'leased',?,3,?,'lease-token',?,?)`,
+		)
+		.run(id, type, attempts, createdAt, createdAt, createdAt);
+}
+
+test("startup job pages recover leases atomically, replay once and preserve identity", () => {
+	const handle = host();
+	const db = handle.connection();
+	job(handle, "a", "prospective_index", 3);
+	job(handle, "b", "prospective_index");
+	job(handle, "c", "prospective_index");
+	job(handle, "d", "document_ingest");
+	const input = { requestId: "first-job-page" };
+	const first = step(handle, "jobs", input);
+	assert.equal(first.affected, 2);
+	assert.equal(first.complete, false);
+	assert.ok(first.cursor);
+	assert.deepEqual(step(handle, "jobs", input), first);
+	assert.throws(() =>
+		handle.call(
+			"recovery.startupStep",
+			{ now, principal, recoveryEpoch: handle.epoch, phase: "jobs", limit: 2 },
+			input.requestId,
+		),
+	);
+	assert.throws(
+		() => step(handle, "jobs", { ...input, principal: { ...principal, operatorId: "different-operator" } }),
+		{ code: "REQUEST_ID_CONFLICT" },
+	);
+	assert.throws(() => step(handle, "documents", { cursor: first.cursor }));
+	assert.throws(() => step(handle, "jobs", { cursor: first.cursor, cutoff: now }));
+	assert.throws(() => step(handle, "jobs", { ...input, limit: 1 }), { code: "REQUEST_ID_CONFLICT" });
+	const second = step(handle, "jobs", { cursor: first.cursor });
+	assert.equal(second.affected, 1);
+	assert.equal(second.complete, true);
+	assert.deepEqual(db.prepare("SELECT id,status,leased_at,lease_token FROM memory_jobs ORDER BY id").all(), [
+		{ id: "a", status: "dead", leased_at: null, lease_token: null },
+		{ id: "b", status: "pending", leased_at: null, lease_token: null },
+		{ id: "c", status: "pending", leased_at: null, lease_token: null },
+		{ id: "d", status: "leased", leased_at: now, lease_token: "lease-token" },
+	]);
+	assert.equal(step(handle, "jobs").affected, 0);
+	assert.throws(() => step(handle, "jobs", { recoveryEpoch: handle.epoch + 1 }), { code: "STALE_EPOCH" });
+	assert.throws(() => step(handle, "jobs", { principal: { kind: "agent", agentId: "a", userId: "user" } }));
+	assert.throws(() => step(handle, "jobs", { principal: { ...principal, local: false } }));
+	assert.throws(() => step(handle, "jobs", { limit: 1001 }));
+	assert.throws(() => step(handle, "jobs", { cursor: "not-a-recovery-cursor" }));
+});
+
+test("bounded scans advance past ineligible rows without claiming completion", () => {
+	const handle = host();
+	for (const id of ["a", "b", "c", "d"]) job(handle, id, "document_ingest");
+	job(handle, "e", "prospective_index");
+	let result = step(handle, "jobs");
+	assert.equal(result.affected, 0);
+	assert.equal(result.complete, false);
+	assert.ok(result.cursor);
+	result = step(handle, "jobs", { cursor: result.cursor });
+	assert.equal(result.affected, 0);
+	assert.equal(result.complete, false);
+	assert.ok(result.cursor);
+	result = step(handle, "jobs", { cursor: result.cursor });
+	assert.equal(result.affected, 1);
+	assert.equal(result.complete, true);
+});
+
+test("stale lease cutoff is strict, optional, and dead document recovery is atomic", () => {
+	const handle = host();
+	const db = handle.connection();
+	const cutoff = "2026-12-12T11:50:00.000Z";
+	job(handle, "a", "prospective_index", 3, "2026-12-12T11:49:00.000Z");
+	job(handle, "b", "prospective_index", 1, cutoff);
+	job(handle, "c", "prospective_index", 1, "2026-12-12T11:51:00.000Z");
+	assert.equal(step(handle, "jobs", { cutoff, limit: 1000 }).affected, 1);
+	assert.deepEqual(db.prepare("SELECT id,status FROM memory_jobs ORDER BY id").all(), [
+		{ id: "a", status: "dead" },
+		{ id: "b", status: "leased" },
+		{ id: "c", status: "leased" },
+	]);
+	db.prepare(
+		"INSERT INTO documents(id,source_type,status,created_at,updated_at) VALUES('doc','test','extracting',?,?)",
+	).run(now, now);
+	job(handle, "d", "document_ingest", 3);
+	db.prepare("UPDATE memory_jobs SET document_id='doc' WHERE id='d'").run();
+	db.exec(
+		"CREATE TRIGGER fail_document_recovery BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT,'document recovery fault'); END",
+	);
+	assert.throws(
+		() => step(handle, "documents", { requestId: "document-page", limit: 1000 }),
+		/document recovery fault/,
+	);
+	assert.deepEqual(db.prepare("SELECT status,lease_token FROM memory_jobs WHERE id='d'").get(), {
+		status: "leased",
+		lease_token: "lease-token",
+	});
+	db.exec("DROP TRIGGER fail_document_recovery");
+	assert.equal(step(handle, "documents", { requestId: "document-page", limit: 1000 }).affected, 1);
+	assert.deepEqual(db.prepare("SELECT status,error FROM documents WHERE id='doc'").get(), {
+		status: "failed",
+		error: "Document ingest lease expired before completion",
+	});
+});
+
+test("dead job retention uses the supplied strict seven-day boundary", () => {
+	const handle = host();
+	const db = handle.connection();
+	const cutoff = "2026-12-05T12:00:00.000Z";
+	for (const [id, created] of [
+		["a", "2026-12-05T11:59:59.999Z"],
+		["b", cutoff],
+		["c", now],
+	]) {
+		job(handle, id, "extract", 3, created);
+	}
+	db.exec("UPDATE memory_jobs SET status='dead'");
+	assert.equal(step(handle, "dead_jobs", { cutoff, limit: 1000 }).affected, 1);
+	assert.deepEqual(db.prepare("SELECT id FROM memory_jobs ORDER BY id").all(), [{ id: "b" }, { id: "c" }]);
+	assert.throws(() => step(handle, "dead_jobs"), /cutoff/);
+	assert.throws(() => step(handle, "dead_jobs", { cutoff: "invalid" }), /cutoff/);
+});
+
+test("staging dedup preserves source, agent, compartment, hash and migration state", () => {
+	const handle = host();
+	const db = handle.connection();
+	db.exec(
+		"INSERT INTO classifications(id,name,created_at,updated_at) VALUES('test','Test','fixed','fixed'); INSERT INTO compartments(id,key,created_at) VALUES(1,'test','fixed'); INSERT INTO compartment_members VALUES(1,'test')",
+	);
+	const insert = (
+		table: "embeddings" | "embeddings_staging",
+		id: string,
+		sourceType: string,
+		sourceId: string,
+		hash: string,
+		agent: string | null,
+		compartment: number | null,
+	) => {
+		db.prepare(
+			`INSERT INTO ${table}(id,source_type,source_id,content_hash,vector,dimensions,chunk_text,created_at,agent_id,compartment_id) VALUES(?,?,?,?,x'00',1,'chunk',?,?,?)`,
+		).run(id, sourceType, sourceId, hash, now, agent, compartment);
+	};
+	insert("embeddings", "base", "memory", "source-a", "hash-a", "agent-a", null);
+	insert("embeddings_staging", "a", "memory", "source-a", "hash-a", "agent-a", null);
+	insert("embeddings_staging", "b", "document", "source-a", "hash-a", "agent-a", null);
+	insert("embeddings_staging", "c", "memory", "source-b", "hash-a", "agent-a", null);
+	insert("embeddings_staging", "d", "memory", "source-a", "hash-b", "agent-a", null);
+	insert("embeddings_staging", "e", "memory", "source-a", "hash-a", "agent-b", null);
+	insert("embeddings_staging", "f", "memory", "source-a", "hash-a", "agent-a", 1);
+	insert("embeddings_staging", "g", "memory", "source-a", "hash-a", null, null);
+	insert("embeddings", "null-base", "memory", "null-source", "null-hash", null, null);
+	insert("embeddings_staging", "h", "memory", "null-source", "null-hash", null, null);
+	db.prepare(
+		"INSERT INTO embedding_index_state(id,active_profile_json,state,created_at,updated_at) VALUES(1,'{}','building',?,?)",
+	).run(now, now);
+	assert.equal(step(handle, "staging_duplicates", { limit: 1000 }).affected, 0);
+	assert.equal(db.prepare("SELECT count(*) n FROM embeddings_staging").get()?.n, 8);
+	db.exec("UPDATE embedding_index_state SET state='ready' WHERE id=1");
+	assert.equal(step(handle, "staging_duplicates", { limit: 1000 }).affected, 2);
+	assert.deepEqual(
+		db.prepare("SELECT id FROM embeddings_staging ORDER BY id").all(),
+		["b", "c", "d", "e", "f", "g"].map((id) => ({ id })),
+	);
+});
+
+test("Dreaming and ACP pages preserve cutoff boundaries and unknown remote outcomes", () => {
+	const handle = host();
+	const db = handle.connection();
+	const cutoff = "2026-12-12T12:00:00.000Z";
+	db.prepare(
+		"INSERT INTO dreaming_passes(id,agent_id,status,started_at) VALUES('a','agent-a','running','2026-12-12 11:59:59'),('b','agent-b','running','2026-12-12 12:00:00'),('c','agent-b','completed','2026-12-12 11:59:59')",
+	).run();
+	assert.equal(step(handle, "dreaming_passes", { cutoff, limit: 1000 }).affected, 1);
+	assert.deepEqual(db.prepare("SELECT id,agent_id,status FROM dreaming_passes ORDER BY id").all(), [
+		{ id: "a", agent_id: "agent-a", status: "failed" },
+		{ id: "b", agent_id: "agent-b", status: "running" },
+		{ id: "c", agent_id: "agent-b", status: "completed" },
+	]);
+	for (const [id, state, expires, updated] of [
+		["a", "in_flight", now, now],
+		["b", "pending", null, "2026-12-12T11:59:30.000Z"],
+		["c", "pending", null, "2026-12-12T11:59:30.001Z"],
+		["d", "in_flight", "2026-12-12T12:00:00.001Z", now],
+		["e", "in_flight", null, now],
+	]) {
+		db.prepare(
+			`INSERT INTO cross_agent_messages(id,from_agent_id,to_agent_id,message_type,content,delivery_path,delivery_status,created_at,expires_at,delivery_state,delivery_lease_expires_at,delivery_updated_at,delivery_lease_token) VALUES(?,'agent-a','agent-b','info','message','acp','queued',?, ?,?,?,?,'token')`,
+		).run(id, now, "2027-01-01T00:00:00.000Z", state, expires, updated);
+	}
+	assert.equal(step(handle, "acp_deliveries", { cutoff: "2026-12-12T11:59:30.000Z", limit: 1000 }).affected, 2);
+	assert.deepEqual(
+		db
+			.prepare(
+				"SELECT id,delivery_state,delivery_lease_token,delivery_error FROM cross_agent_messages ORDER BY id LIMIT 2",
+			)
+			.all(),
+		[
+			{
+				id: "a",
+				delivery_state: "indeterminate",
+				delivery_lease_token: null,
+				delivery_error: "ACP relay interrupted; remote outcome is unknown",
+			},
+			{
+				id: "b",
+				delivery_state: "indeterminate",
+				delivery_lease_token: null,
+				delivery_error: "ACP relay was queued but never started",
+			},
+		],
+	);
+	assert.equal(step(handle, "acp_deliveries", { cutoff: "2026-12-12T11:59:30.000Z", limit: 1000 }).affected, 0);
+});
