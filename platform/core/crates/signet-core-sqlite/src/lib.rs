@@ -1,8 +1,8 @@
 pub mod dispatch;
 pub mod helpers;
 pub mod instance;
-pub mod snapshot;
 pub mod policy;
+pub mod snapshot;
 pub mod storage;
 
 pub use storage::Sqlite;

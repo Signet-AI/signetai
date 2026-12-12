@@ -102,26 +102,86 @@ pub struct Operation {
 }
 
 pub const OPERATIONS: &[Operation] = &[
-    Operation { name: "offline.inspect", mutating: false },
-    Operation { name: "offline.vectorInspect", mutating: false },
-    Operation { name: "offline.importBundle", mutating: true },
-    Operation { name: "offline.importLogChunk", mutating: true },
-    Operation { name: "offline.exportPage", mutating: false },
-    Operation { name: "offline.exportOpen", mutating: false },
-    Operation { name: "offline.exportClose", mutating: false },
-    Operation { name: "index.admissionRepairStep", mutating: true },
-    Operation { name: "integrity.check", mutating: false },
-    Operation { name: "integrity.step", mutating: true },
-    Operation { name: "integrity.checkpointGet", mutating: false },
-    Operation { name: "integrity.checkpointAttempt", mutating: true },
-    Operation { name: "integrity.checkpointTerminal", mutating: true },
-    Operation { name: "integrity.telemetryRepair", mutating: true },
-    Operation { name: "recovery.startupStep", mutating: true },
-    Operation { name: "telemetry.cliEnqueue", mutating: true },
-    Operation { name: "telemetry.cliClaim", mutating: true },
-    Operation { name: "telemetry.cliFinish", mutating: true },
-    Operation { name: "storage.snapshot", mutating: false },
-
+    Operation {
+        name: "offline.inspect",
+        mutating: false,
+    },
+    Operation {
+        name: "offline.vectorInspect",
+        mutating: false,
+    },
+    Operation {
+        name: "offline.importBundle",
+        mutating: true,
+    },
+    Operation {
+        name: "offline.importLogChunk",
+        mutating: true,
+    },
+    Operation {
+        name: "offline.exportPage",
+        mutating: false,
+    },
+    Operation {
+        name: "offline.exportOpen",
+        mutating: false,
+    },
+    Operation {
+        name: "offline.exportClose",
+        mutating: false,
+    },
+    Operation {
+        name: "index.admissionRepairStep",
+        mutating: true,
+    },
+    Operation {
+        name: "integrity.check",
+        mutating: false,
+    },
+    Operation {
+        name: "integrity.step",
+        mutating: true,
+    },
+    Operation {
+        name: "integrity.checkpointGet",
+        mutating: false,
+    },
+    Operation {
+        name: "integrity.checkpointAttempt",
+        mutating: true,
+    },
+    Operation {
+        name: "integrity.checkpointTerminal",
+        mutating: true,
+    },
+    Operation {
+        name: "integrity.telemetryRepair",
+        mutating: true,
+    },
+    Operation {
+        name: "recovery.startupStep",
+        mutating: true,
+    },
+    Operation {
+        name: "telemetry.cliEnqueue",
+        mutating: true,
+    },
+    Operation {
+        name: "telemetry.cliClaim",
+        mutating: true,
+    },
+    Operation {
+        name: "telemetry.cliFinish",
+        mutating: true,
+    },
+    Operation {
+        name: "storage.snapshot",
+        mutating: false,
+    },
+    Operation {
+        name: "schema.integrity_check",
+        mutating: false,
+    },
     Operation {
         name: "status",
         mutating: false,
@@ -210,6 +270,12 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
         let payload = rmpv::ext::from_value::<serde_json::Value>(envelope.payload)
             .map_err(|e| Error::Invalid(e.to_string()))?;
         let result = match envelope.op.as_str() {
+            "schema.integrity_check" => {
+                let request: signet_core::maintenance_contract::IntegrityCheckRequest =
+                    serde_json::from_value(payload).map_err(|e| Error::Invalid(e.to_string()))?;
+                request.principal.require_workspace()?;
+                instance.native_integrity_check(&request)
+            }
             "status" => {
                 serde_json::to_value(instance.status()?).map_err(|e| Error::Invalid(e.to_string()))
             }
@@ -244,7 +310,29 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                     .and_then(serde_json::Value::as_str)
                     .ok_or_else(|| Error::Invalid("Projection required".into()))?,
             ),
-            op if matches!(op, "offline.inspect" | "offline.vectorInspect" | "offline.importBundle" | "offline.importLogChunk" | "offline.exportPage" | "offline.exportOpen" | "offline.exportClose" | "index.admissionRepairStep" | "integrity.check" | "integrity.step" | "integrity.checkpointGet" | "integrity.checkpointAttempt" | "integrity.checkpointTerminal" | "integrity.telemetryRepair" | "recovery.startupStep" | "telemetry.cliEnqueue" | "telemetry.cliClaim" | "telemetry.cliFinish" | "storage.snapshot") => {
+            op if matches!(
+                op,
+                "offline.inspect"
+                    | "offline.vectorInspect"
+                    | "offline.importBundle"
+                    | "offline.importLogChunk"
+                    | "offline.exportPage"
+                    | "offline.exportOpen"
+                    | "offline.exportClose"
+                    | "index.admissionRepairStep"
+                    | "integrity.check"
+                    | "integrity.step"
+                    | "integrity.checkpointGet"
+                    | "integrity.checkpointAttempt"
+                    | "integrity.checkpointTerminal"
+                    | "integrity.telemetryRepair"
+                    | "recovery.startupStep"
+                    | "telemetry.cliEnqueue"
+                    | "telemetry.cliClaim"
+                    | "telemetry.cliFinish"
+                    | "storage.snapshot"
+            ) =>
+            {
                 let fingerprint = request_fingerprint(op, &payload)?;
                 instance.maintenance_call(op, payload, envelope.request_id.as_deref(), &fingerprint)
             }

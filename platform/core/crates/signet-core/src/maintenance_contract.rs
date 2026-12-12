@@ -14,7 +14,11 @@ pub const MAX_EXPORT_TEMP_BYTES: u64 = 1024 * 1024 * 1024;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum MaintenanceVisibility { Global, Private, Archived }
+pub enum MaintenanceVisibility {
+    Global,
+    Private,
+    Archived,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
@@ -31,8 +35,18 @@ pub enum MaintenancePrincipal {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum MaintenanceScope {
     #[serde(rename_all = "camelCase")]
-    Agent { agent_id: String, project: Option<String>, session_key: Option<String>, visibility: MaintenanceVisibility, principal: MaintenancePrincipal },
-    WorkspaceBackup { principal: MaintenancePrincipal },
+    Agent {
+        agent_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_key: Option<String>,
+        visibility: MaintenanceVisibility,
+        principal: MaintenancePrincipal,
+    },
+    WorkspaceBackup {
+        principal: MaintenancePrincipal,
+    },
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -47,8 +61,21 @@ pub struct MaintenanceBudget {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum MaintenanceErrorCode { Unsupported, InvalidRequest, Unauthorized, LimitExceeded, Cancelled, Deadline, Unavailable, RestartRequired, SnapshotExpired, SchemaConflict, StaleEpoch, RequestIdConflict }
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MaintenanceErrorCode {
+    Unsupported,
+    InvalidRequest,
+    Unauthorized,
+    LimitExceeded,
+    Cancelled,
+    Deadline,
+    Unavailable,
+    RestartRequired,
+    SnapshotExpired,
+    SchemaConflict,
+    StaleEpoch,
+    RequestIdConflict,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
@@ -61,47 +88,96 @@ pub struct MaintenanceError {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum IntegrityCheckMode { Quick, Full, Table }
+pub enum IntegrityCheckMode {
+    Quick,
+    Full,
+    Table,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum IntegrityPhase { Running, Complete, Cancelled, TimedOut, Unavailable, Degraded }
+pub enum IntegrityPhase {
+    Running,
+    Complete,
+    Cancelled,
+    TimedOut,
+    Unavailable,
+    Degraded,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum IntegrityCheckpointStatus { Running, Complete, DegradedFtsUnverifiable, DegradedIntegrityUnverified, FailedIntegrityUnverified }
+pub enum IntegrityCheckpointStatus {
+    Running,
+    Complete,
+    #[serde(rename = "degraded:fts-unverifiable")]
+    DegradedFtsUnverifiable,
+    #[serde(rename = "degraded:integrity-unverified")]
+    DegradedIntegrityUnverified,
+    #[serde(rename = "failed:integrity-unverified")]
+    FailedIntegrityUnverified,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum RecoveryPhase { Jobs, Documents, DeadJobs, StagingDuplicates, DreamingPasses, AcpDeliveries }
+pub enum RecoveryPhase {
+    Jobs,
+    Documents,
+    DeadJobs,
+    StagingDuplicates,
+    DreamingPasses,
+    AcpDeliveries,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum CliTelemetryOutcome { Sent, Release }
+pub enum CliTelemetryOutcome {
+    Sent,
+    Release,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum MaintenanceSchemaKind { Empty, Unified, Python, CliV1, Unknown }
+pub enum MaintenanceSchemaKind {
+    Empty,
+    Unified,
+    Python,
+    CliV1,
+    Unknown,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum VectorRepairPhase { Pending, Repairing, Ready, Degraded }
+pub enum VectorRepairPhase {
+    Pending,
+    Repairing,
+    Ready,
+    Degraded,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum MaintenanceVectorStore { SqliteVec, Zvec }
+pub enum MaintenanceVectorStore {
+    SqliteVec,
+    Zvec,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum MaintenanceProjection { Embeddings, MemoryHints, DocumentEmbeddings, SummaryEmbeddings }
+pub enum MaintenanceProjection {
+    Embeddings,
+    MemoryHints,
+    DocumentEmbeddings,
+    SummaryEmbeddings,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
@@ -111,22 +187,35 @@ pub struct PortableMemory {
     pub content: String,
     pub agent_id: String,
     pub visibility: MaintenanceVisibility,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub session_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub author_user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub compartment_id: Option<i64>,
     pub r#type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     pub confidence: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub importance: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub who: Option<String>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub embedding: Option<Vec<f32>>,
 }
 
@@ -139,6 +228,7 @@ pub struct PortableEntity {
     pub canonical_name: String,
     pub entity_type: String,
     pub agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub mentions: Option<i64>,
     pub created_at: Option<String>,
@@ -153,9 +243,11 @@ pub struct PortableRelation {
     pub source_entity_id: String,
     pub target_entity_id: String,
     pub relation_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<f64>,
     pub mentions: Option<i64>,
     pub confidence: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<String>,
     pub created_at: Option<String>,
 }
@@ -172,12 +264,21 @@ pub struct PortableBundle {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(tag = "kind", content = "row", rename_all = "camelCase")]
-pub enum PortableExportRow { Memory(PortableMemory), Entity(PortableEntity), Relation(PortableRelation) }
+pub enum PortableExportRow {
+    Memory(Box<PortableMemory>),
+    Entity(PortableEntity),
+    Relation(PortableRelation),
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(untagged)]
-pub enum CliTelemetryValue { Text(String), Number(f64), Boolean(bool), Null(()) }
+pub enum CliTelemetryValue {
+    Text(String),
+    Number(f64),
+    Boolean(bool),
+    Null(()),
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
@@ -200,6 +301,7 @@ pub struct IntegrityCheckpoint {
     pub failed_tables: u64,
     pub scanned_tables: u64,
     pub object_cursor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub object_rowid: Option<String>,
     pub pages_checked: u64,
     pub bytes_checked: u64,
@@ -223,6 +325,7 @@ pub struct OfflineInspectResponse {
     pub schema_kind: MaintenanceSchemaKind,
     pub user_version: u32,
     pub latest_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_count: Option<u64>,
     pub current: bool,
 }
@@ -240,6 +343,7 @@ pub struct OfflineVectorInspectRequest {
 pub struct OfflineVectorInspectResponse {
     pub partitioned: bool,
     pub count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dimensions: Option<u32>,
     pub projection: MaintenanceProjection,
     pub unresolved: u64,
@@ -251,6 +355,7 @@ pub struct OfflineVectorInspectResponse {
 pub struct OfflineImportBundleRequest {
     pub request_id: String,
     pub now: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target_agent_id: Option<String>,
     pub principal: MaintenancePrincipal,
     pub bundle: PortableBundle,
@@ -309,6 +414,7 @@ pub struct OfflineExportPageRequest {
 pub struct OfflineExportPageResponse {
     pub snapshot_id: String,
     pub rows: Vec<PortableExportRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub complete: bool,
 }
@@ -355,6 +461,7 @@ pub struct IndexAdmissionRepairStepRequest {
     pub projection: MaintenanceProjection,
     pub store: MaintenanceVectorStore,
     pub budget: MaintenanceBudget,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_generation: Option<u64>,
 }
 
@@ -376,6 +483,7 @@ pub struct IndexAdmissionRepairStepResponse {
 pub struct IntegrityCheckRequest {
     pub principal: MaintenancePrincipal,
     pub mode: IntegrityCheckMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<String>,
     pub budget: MaintenanceBudget,
 }
@@ -400,6 +508,7 @@ pub struct IntegrityStepRequest {
     pub checkpoint_key: String,
     pub scope: MaintenanceScope,
     pub limits: MaintenanceBudget,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_schema_version: Option<u32>,
 }
 
@@ -430,6 +539,7 @@ pub struct IntegrityCheckpointGetRequest {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IntegrityCheckpointGetResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<IntegrityCheckpoint>,
 }
 
@@ -503,6 +613,7 @@ pub struct RecoveryStartupStepRequest {
     pub phase: RecoveryPhase,
     pub cursor: Option<String>,
     pub limit: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cutoff: Option<String>,
 }
 
@@ -597,8 +708,18 @@ pub struct StorageSnapshotResponse {
 
 impl MaintenanceBudget {
     pub fn validate(&self) -> crate::Result<()> {
-        if self.max_rows == 0 || self.max_rows > MAX_PAGE_ROWS || self.max_bytes == 0 || self.max_bytes > MAX_PAGE_BYTES || self.max_work_units == 0 || self.max_work_units > MAX_WORK_UNITS || self.deadline_ms == 0 || self.deadline_ms > MAX_DEADLINE_MS {
-            return Err(crate::Error::Invalid("Maintenance budget exceeds native caps".into()));
+        if self.max_rows == 0
+            || self.max_rows > MAX_PAGE_ROWS
+            || self.max_bytes == 0
+            || self.max_bytes > MAX_PAGE_BYTES
+            || self.max_work_units == 0
+            || self.max_work_units > MAX_WORK_UNITS
+            || self.deadline_ms == 0
+            || self.deadline_ms > MAX_DEADLINE_MS
+        {
+            return Err(crate::Error::Invalid(
+                "Maintenance budget exceeds native caps".into(),
+            ));
         }
         Ok(())
     }
@@ -607,8 +728,13 @@ impl MaintenanceBudget {
 impl MaintenancePrincipal {
     pub fn require_workspace(&self) -> crate::Result<()> {
         match self {
-            Self::WorkspaceMaintenance { operator_id, local: true } if !operator_id.trim().is_empty() => Ok(()),
-            _ => Err(crate::Error::Invalid("Local workspace-maintenance principal required".into())),
+            Self::WorkspaceMaintenance {
+                operator_id,
+                local: true,
+            } if !operator_id.trim().is_empty() => Ok(()),
+            _ => Err(crate::Error::Invalid(
+                "Local workspace-maintenance principal required".into(),
+            )),
         }
     }
 }
@@ -617,21 +743,35 @@ impl MaintenanceScope {
     pub fn validate(&self) -> crate::Result<()> {
         match self {
             Self::WorkspaceBackup { principal } => principal.require_workspace(),
-            Self::Agent { agent_id, principal, .. } if !agent_id.trim().is_empty() => match principal {
-                MaintenancePrincipal::Agent { agent_id: caller, user_id } if caller == agent_id && !user_id.trim().is_empty() => Ok(()),
+            Self::Agent {
+                agent_id,
+                principal,
+                ..
+            } if !agent_id.trim().is_empty() => match principal {
+                MaintenancePrincipal::Agent {
+                    agent_id: caller,
+                    user_id,
+                } if caller == agent_id && !user_id.trim().is_empty() => Ok(()),
                 MaintenancePrincipal::WorkspaceMaintenance { .. } => principal.require_workspace(),
-                _ => Err(crate::Error::Invalid("Maintenance scope does not match principal".into())),
+                _ => Err(crate::Error::Invalid(
+                    "Maintenance scope does not match principal".into(),
+                )),
             },
-            _ => Err(crate::Error::Invalid("Explicit maintenance agent required".into())),
+            _ => Err(crate::Error::Invalid(
+                "Explicit maintenance agent required".into(),
+            )),
         }
     }
 }
 
-pub fn export_open(_request: &OfflineExportOpenRequest) -> crate::Result<OfflineExportOpenResponse> {
+pub fn export_open(
+    _request: &OfflineExportOpenRequest,
+) -> crate::Result<OfflineExportOpenResponse> {
     Err(crate::Error::Unsupported("offline.exportOpen".into()))
 }
 
-pub fn export_close(_request: &OfflineExportCloseRequest) -> crate::Result<OfflineExportCloseResponse> {
+pub fn export_close(
+    _request: &OfflineExportCloseRequest,
+) -> crate::Result<OfflineExportCloseResponse> {
     Err(crate::Error::Unsupported("offline.exportClose".into()))
 }
-

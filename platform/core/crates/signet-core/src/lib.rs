@@ -14,12 +14,12 @@ pub mod storage;
 
 pub use error::{Error, Result};
 pub use storage::{Changes, Connection, Params, Rows, Value};
+pub mod cli_telemetry;
+pub mod integrity_ops;
 pub mod maintenance_contract;
 pub mod offline_inspect;
 pub mod offline_portable;
-pub mod offline_vector;
-pub mod integrity_ops;
-pub mod startup_recovery;
-pub mod cli_telemetry;
 pub mod offline_store;
+pub mod offline_vector;
 pub mod shard_ops;
+pub mod startup_recovery;

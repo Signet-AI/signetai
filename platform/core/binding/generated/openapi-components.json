@@ -51,6 +51,60 @@
       "title": "Cancellation",
       "type": "string"
     },
+    "CliTelemetryEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "properties": {
+          "additionalProperties": {
+            "$ref": "#/components/schemas/CliTelemetryValue"
+          },
+          "type": "object"
+        },
+        "timestamp": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "event",
+        "timestamp",
+        "properties"
+      ],
+      "title": "CliTelemetryEvent",
+      "type": "object"
+    },
+    "CliTelemetryOutcome": {
+      "enum": [
+        "sent",
+        "release"
+      ],
+      "title": "CliTelemetryOutcome",
+      "type": "string"
+    },
+    "CliTelemetryValue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "CliTelemetryValue"
+    },
     "Completion": {
       "additionalProperties": false,
       "properties": {
@@ -190,6 +244,539 @@
       ],
       "title": "Effect"
     },
+    "IndexAdmissionRepairStepRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "budget": {
+          "$ref": "#/components/schemas/MaintenanceBudget"
+        },
+        "expectedGeneration": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "now": {
+          "type": "string"
+        },
+        "projection": {
+          "$ref": "#/components/schemas/MaintenanceProjection"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/MaintenanceScope"
+        },
+        "store": {
+          "$ref": "#/components/schemas/MaintenanceVectorStore"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "scope",
+        "projection",
+        "store",
+        "budget"
+      ],
+      "title": "IndexAdmissionRepairStepRequest",
+      "type": "object"
+    },
+    "IndexAdmissionRepairStepResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phase": {
+          "$ref": "#/components/schemas/VectorRepairPhase"
+        },
+        "processed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unresolved": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "phase",
+        "generation",
+        "processed",
+        "unresolved",
+        "complete"
+      ],
+      "title": "IndexAdmissionRepairStepResponse",
+      "type": "object"
+    },
+    "IntegrityCheckMode": {
+      "enum": [
+        "quick",
+        "full",
+        "table"
+      ],
+      "title": "IntegrityCheckMode",
+      "type": "string"
+    },
+    "IntegrityCheckRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "budget": {
+          "$ref": "#/components/schemas/MaintenanceBudget"
+        },
+        "mode": {
+          "$ref": "#/components/schemas/IntegrityCheckMode"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "table": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "principal",
+        "mode",
+        "budget"
+      ],
+      "title": "IntegrityCheckRequest",
+      "type": "object"
+    },
+    "IntegrityCheckResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "checked": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "messages": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "phase": {
+          "$ref": "#/components/schemas/IntegrityPhase"
+        }
+      },
+      "required": [
+        "ok",
+        "messages",
+        "checked",
+        "phase"
+      ],
+      "title": "IntegrityCheckResponse",
+      "type": "object"
+    },
+    "IntegrityCheckpoint": {
+      "additionalProperties": false,
+      "properties": {
+        "attemptCount": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytesChecked": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "checkedTables": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "checkpointKey": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "failedTables": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "objectCursor": {
+          "type": "string"
+        },
+        "objectRowid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pagesChecked": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scannedTables": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "schemaVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skippedTables": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        }
+      },
+      "required": [
+        "checkpointKey",
+        "cursor",
+        "checkedTables",
+        "skippedTables",
+        "failedTables",
+        "scannedTables",
+        "objectCursor",
+        "pagesChecked",
+        "bytesChecked",
+        "attemptCount",
+        "schemaVersion",
+        "status"
+      ],
+      "title": "IntegrityCheckpoint",
+      "type": "object"
+    },
+    "IntegrityCheckpointAttemptRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpointKey": {
+          "type": "string"
+        },
+        "expectedStatus": {
+          "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "checkpointKey",
+        "expectedStatus"
+      ],
+      "title": "IntegrityCheckpointAttemptRequest",
+      "type": "object"
+    },
+    "IntegrityCheckpointAttemptResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "$ref": "#/components/schemas/IntegrityCheckpoint"
+        }
+      },
+      "required": [
+        "checkpoint"
+      ],
+      "title": "IntegrityCheckpointAttemptResponse",
+      "type": "object"
+    },
+    "IntegrityCheckpointGetRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpointKey": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        }
+      },
+      "required": [
+        "principal",
+        "checkpointKey"
+      ],
+      "title": "IntegrityCheckpointGetRequest",
+      "type": "object"
+    },
+    "IntegrityCheckpointGetResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/IntegrityCheckpoint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "IntegrityCheckpointGetResponse",
+      "type": "object"
+    },
+    "IntegrityCheckpointStatus": {
+      "enum": [
+        "running",
+        "complete",
+        "degraded_fts_unverifiable",
+        "degraded_integrity_unverified",
+        "failed_integrity_unverified"
+      ],
+      "title": "IntegrityCheckpointStatus",
+      "type": "string"
+    },
+    "IntegrityCheckpointTerminalRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpointKey": {
+          "type": "string"
+        },
+        "expectedStatus": {
+          "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "checkpointKey",
+        "expectedStatus",
+        "status"
+      ],
+      "title": "IntegrityCheckpointTerminalRequest",
+      "type": "object"
+    },
+    "IntegrityCheckpointTerminalResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "$ref": "#/components/schemas/IntegrityCheckpoint"
+        }
+      },
+      "required": [
+        "checkpoint"
+      ],
+      "title": "IntegrityCheckpointTerminalResponse",
+      "type": "object"
+    },
+    "IntegrityPhase": {
+      "enum": [
+        "running",
+        "complete",
+        "cancelled",
+        "timed_out",
+        "unavailable",
+        "degraded"
+      ],
+      "title": "IntegrityPhase",
+      "type": "string"
+    },
+    "IntegrityStepRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpointKey": {
+          "type": "string"
+        },
+        "expectedSchemaVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limits": {
+          "$ref": "#/components/schemas/MaintenanceBudget"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/MaintenanceScope"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "checkpointKey",
+        "scope",
+        "limits"
+      ],
+      "title": "IntegrityStepRequest",
+      "type": "object"
+    },
+    "IntegrityStepResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "checkedTables": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "failedTables": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "remaining": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scannedBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scannedRows": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "schemaVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        }
+      },
+      "required": [
+        "status",
+        "cursor",
+        "checkedTables",
+        "failedTables",
+        "scannedRows",
+        "scannedBytes",
+        "remaining",
+        "hasMore",
+        "schemaVersion"
+      ],
+      "title": "IntegrityStepResponse",
+      "type": "object"
+    },
+    "IntegrityTelemetryRepairRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "expectedCheck": {
+          "$ref": "#/components/schemas/IntegrityCheckResponse"
+        },
+        "expectedSchemaVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "actor",
+        "reason",
+        "expectedCheck",
+        "expectedSchemaVersion"
+      ],
+      "title": "IntegrityTelemetryRepairRequest",
+      "type": "object"
+    },
+    "IntegrityTelemetryRepairResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "auditId": {
+          "type": "string"
+        },
+        "reindexed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "repairCommitted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reindexed",
+        "auditId",
+        "repairCommitted"
+      ],
+      "title": "IntegrityTelemetryRepairResponse",
+      "type": "object"
+    },
     "Job": {
       "additionalProperties": false,
       "properties": {
@@ -240,6 +827,218 @@
         "verify"
       ],
       "title": "Lane",
+      "type": "string"
+    },
+    "MaintenanceBudget": {
+      "additionalProperties": false,
+      "properties": {
+        "deadlineMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxRows": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxWorkUnits": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "maxRows",
+        "maxBytes",
+        "maxWorkUnits",
+        "deadlineMs"
+      ],
+      "title": "MaintenanceBudget",
+      "type": "object"
+    },
+    "MaintenanceError": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/components/schemas/MaintenanceErrorCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "MaintenanceError",
+      "type": "object"
+    },
+    "MaintenanceErrorCode": {
+      "enum": [
+        "unsupported",
+        "invalid_request",
+        "unauthorized",
+        "limit_exceeded",
+        "cancelled",
+        "deadline",
+        "unavailable",
+        "restart_required",
+        "snapshot_expired",
+        "schema_conflict",
+        "stale_epoch",
+        "request_id_conflict"
+      ],
+      "title": "MaintenanceErrorCode",
+      "type": "string"
+    },
+    "MaintenancePrincipal": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "workspaceMaintenance",
+              "type": "string"
+            },
+            "local": {
+              "type": "boolean"
+            },
+            "operatorId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "operatorId",
+            "local"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            },
+            "userId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "agentId",
+            "userId"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "MaintenancePrincipal"
+    },
+    "MaintenanceProjection": {
+      "enum": [
+        "embeddings",
+        "memory_hints",
+        "document_embeddings",
+        "summary_embeddings"
+      ],
+      "title": "MaintenanceProjection",
+      "type": "string"
+    },
+    "MaintenanceSchemaKind": {
+      "enum": [
+        "empty",
+        "unified",
+        "python",
+        "cli_v1",
+        "unknown"
+      ],
+      "title": "MaintenanceSchemaKind",
+      "type": "string"
+    },
+    "MaintenanceScope": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            },
+            "principal": {
+              "$ref": "#/components/schemas/MaintenancePrincipal"
+            },
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sessionKey": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "visibility": {
+              "$ref": "#/components/schemas/MaintenanceVisibility"
+            }
+          },
+          "required": [
+            "kind",
+            "agentId",
+            "visibility",
+            "principal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "workspaceBackup",
+              "type": "string"
+            },
+            "principal": {
+              "$ref": "#/components/schemas/MaintenancePrincipal"
+            }
+          },
+          "required": [
+            "kind",
+            "principal"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "MaintenanceScope"
+    },
+    "MaintenanceVectorStore": {
+      "enum": [
+        "sqlite_vec",
+        "zvec"
+      ],
+      "title": "MaintenanceVectorStore",
+      "type": "string"
+    },
+    "MaintenanceVisibility": {
+      "enum": [
+        "global",
+        "private",
+        "archived"
+      ],
+      "title": "MaintenanceVisibility",
       "type": "string"
     },
     "MemoriesFtsIntegrity": {
@@ -361,6 +1160,335 @@
       "title": "MigrationResult",
       "type": "object"
     },
+    "OfflineExportCloseRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "$ref": "#/components/schemas/MaintenanceScope"
+        },
+        "snapshotId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "snapshotId"
+      ],
+      "title": "OfflineExportCloseRequest",
+      "type": "object"
+    },
+    "OfflineExportCloseResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "closed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "closed"
+      ],
+      "title": "OfflineExportCloseResponse",
+      "type": "object"
+    },
+    "OfflineExportOpenRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "budget": {
+          "$ref": "#/components/schemas/MaintenanceBudget"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/MaintenanceScope"
+        }
+      },
+      "required": [
+        "scope",
+        "budget"
+      ],
+      "title": "OfflineExportOpenRequest",
+      "type": "object"
+    },
+    "OfflineExportOpenResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "expiresAt": {
+          "type": "string"
+        },
+        "schemaVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "schemaVersion",
+        "expiresAt"
+      ],
+      "title": "OfflineExportOpenResponse",
+      "type": "object"
+    },
+    "OfflineExportPageRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "includeEmbeddings": {
+          "type": "boolean"
+        },
+        "maxBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxRows": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/MaintenanceScope"
+        },
+        "snapshotId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "snapshotId",
+        "maxRows",
+        "maxBytes",
+        "includeEmbeddings"
+      ],
+      "title": "OfflineExportPageRequest",
+      "type": "object"
+    },
+    "OfflineExportPageResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/components/schemas/PortableExportRow"
+          },
+          "type": "array"
+        },
+        "snapshotId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "rows",
+        "complete"
+      ],
+      "title": "OfflineExportPageResponse",
+      "type": "object"
+    },
+    "OfflineImportBundleRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "bundle": {
+          "$ref": "#/components/schemas/PortableBundle"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "targetAgentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "bundle"
+      ],
+      "title": "OfflineImportBundleRequest",
+      "type": "object"
+    },
+    "OfflineImportBundleResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "entitiesImported": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memoriesImported": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memoriesSkipped": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "relationsImported": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "memoriesImported",
+        "memoriesSkipped",
+        "entitiesImported",
+        "relationsImported"
+      ],
+      "title": "OfflineImportBundleResponse",
+      "type": "object"
+    },
+    "OfflineImportLogChunkRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "authorUserId": {
+          "type": "string"
+        },
+        "chunkOrdinal": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "date": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "sourceHash": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "agentId",
+        "authorUserId",
+        "file",
+        "date",
+        "text",
+        "sourceHash",
+        "chunkOrdinal",
+        "principal"
+      ],
+      "title": "OfflineImportLogChunkRequest",
+      "type": "object"
+    },
+    "OfflineImportLogChunkResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "imported": {
+          "type": "boolean"
+        },
+        "memoryId": {
+          "type": "string"
+        },
+        "skipped": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "imported",
+        "skipped",
+        "memoryId"
+      ],
+      "title": "OfflineImportLogChunkResponse",
+      "type": "object"
+    },
+    "OfflineInspectRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "includeMemoryCount": {
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/MaintenanceScope"
+        }
+      },
+      "required": [
+        "scope",
+        "includeMemoryCount"
+      ],
+      "title": "OfflineInspectRequest",
+      "type": "object"
+    },
+    "OfflineInspectResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "current": {
+          "type": "boolean"
+        },
+        "latestVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memoryCount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "schemaKind": {
+          "$ref": "#/components/schemas/MaintenanceSchemaKind"
+        },
+        "userVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schemaKind",
+        "userVersion",
+        "latestVersion",
+        "current"
+      ],
+      "title": "OfflineInspectResponse",
+      "type": "object"
+    },
     "OfflineStoreRequest": {
       "additionalProperties": false,
       "properties": {
@@ -384,6 +1512,56 @@
       "title": "OfflineStoreRequest",
       "type": "object"
     },
+    "OfflineVectorInspectRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "$ref": "#/components/schemas/MaintenanceScope"
+        }
+      },
+      "required": [
+        "scope"
+      ],
+      "title": "OfflineVectorInspectRequest",
+      "type": "object"
+    },
+    "OfflineVectorInspectResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dimensions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "partitioned": {
+          "type": "boolean"
+        },
+        "projection": {
+          "$ref": "#/components/schemas/MaintenanceProjection"
+        },
+        "unresolved": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "partitioned",
+        "count",
+        "projection",
+        "unresolved"
+      ],
+      "title": "OfflineVectorInspectResponse",
+      "type": "object"
+    },
     "Outcome": {
       "enum": [
         "completed",
@@ -394,6 +1572,336 @@
       ],
       "title": "Outcome",
       "type": "string"
+    },
+    "PortableBundle": {
+      "additionalProperties": false,
+      "properties": {
+        "entities": {
+          "items": {
+            "$ref": "#/components/schemas/PortableEntity"
+          },
+          "type": "array"
+        },
+        "memories": {
+          "items": {
+            "$ref": "#/components/schemas/PortableMemory"
+          },
+          "type": "array"
+        },
+        "relations": {
+          "items": {
+            "$ref": "#/components/schemas/PortableRelation"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "memories",
+        "entities",
+        "relations"
+      ],
+      "title": "PortableBundle",
+      "type": "object"
+    },
+    "PortableEntity": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "canonical_name": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entity_type": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "mentions": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "canonical_name",
+        "entity_type",
+        "agent_id"
+      ],
+      "title": "PortableEntity",
+      "type": "object"
+    },
+    "PortableExportRow": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "memory",
+              "type": "string"
+            },
+            "row": {
+              "$ref": "#/components/schemas/PortableMemory"
+            }
+          },
+          "required": [
+            "kind",
+            "row"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "entity",
+              "type": "string"
+            },
+            "row": {
+              "$ref": "#/components/schemas/PortableEntity"
+            }
+          },
+          "required": [
+            "kind",
+            "row"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "relation",
+              "type": "string"
+            },
+            "row": {
+              "$ref": "#/components/schemas/PortableRelation"
+            }
+          },
+          "required": [
+            "kind",
+            "row"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "PortableExportRow"
+    },
+    "PortableMemory": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "author_user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compartment_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "confidence": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "content": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "embedding": {
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "importance": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pinned": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visibility": {
+          "$ref": "#/components/schemas/MaintenanceVisibility"
+        },
+        "who": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "content",
+        "agent_id",
+        "visibility"
+      ],
+      "title": "PortableMemory",
+      "type": "object"
+    },
+    "PortableRelation": {
+      "additionalProperties": false,
+      "properties": {
+        "confidence": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "created_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "mentions": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "metadata": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relation_type": {
+          "type": "string"
+        },
+        "source_entity_id": {
+          "type": "string"
+        },
+        "strength": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "target_entity_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source_entity_id",
+        "target_entity_id",
+        "relation_type"
+      ],
+      "title": "PortableRelation",
+      "type": "object"
     },
     "QueueRequest": {
       "oneOf": [
@@ -725,6 +2233,96 @@
       ],
       "title": "QueueResponse"
     },
+    "RecoveryPhase": {
+      "enum": [
+        "jobs",
+        "documents",
+        "dead_jobs",
+        "staging_duplicates",
+        "dreaming_passes",
+        "acp_deliveries"
+      ],
+      "title": "RecoveryPhase",
+      "type": "string"
+    },
+    "RecoveryStartupStepRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cutoff": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "now": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/components/schemas/RecoveryPhase"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "recoveryEpoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "recoveryEpoch",
+        "phase",
+        "limit"
+      ],
+      "title": "RecoveryStartupStepRequest",
+      "type": "object"
+    },
+    "RecoveryStartupStepResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "affected": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/components/schemas/RecoveryPhase"
+        }
+      },
+      "required": [
+        "phase",
+        "affected",
+        "complete"
+      ],
+      "title": "RecoveryStartupStepResponse",
+      "type": "object"
+    },
     "Rejection": {
       "enum": [
         "queue_full",
@@ -863,6 +2461,225 @@
       ],
       "title": "Step",
       "type": "object"
+    },
+    "StorageSnapshotRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "budget": {
+          "$ref": "#/components/schemas/MaintenanceBudget"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        }
+      },
+      "required": [
+        "principal",
+        "destination",
+        "now",
+        "budget"
+      ],
+      "title": "StorageSnapshotRequest",
+      "type": "object"
+    },
+    "StorageSnapshotResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "schemaVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotPath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "snapshotPath",
+        "schemaVersion",
+        "complete"
+      ],
+      "title": "StorageSnapshotResponse",
+      "type": "object"
+    },
+    "TelemetryCliClaimRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "staleBefore": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "token",
+        "staleBefore",
+        "limit"
+      ],
+      "title": "TelemetryCliClaimRequest",
+      "type": "object"
+    },
+    "TelemetryCliClaimResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "events": {
+          "items": {
+            "$ref": "#/components/schemas/CliTelemetryEvent"
+          },
+          "type": "array"
+        },
+        "installId": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installId",
+        "token",
+        "events"
+      ],
+      "title": "TelemetryCliClaimResponse",
+      "type": "object"
+    },
+    "TelemetryCliEnqueueRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "$ref": "#/components/schemas/CliTelemetryEvent"
+        },
+        "installCandidateId": {
+          "type": "string"
+        },
+        "maxPending": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "installCandidateId",
+        "event",
+        "maxPending"
+      ],
+      "title": "TelemetryCliEnqueueRequest",
+      "type": "object"
+    },
+    "TelemetryCliEnqueueResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "installId": {
+          "type": "string"
+        },
+        "pruned": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queued": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "installId",
+        "queued",
+        "pruned"
+      ],
+      "title": "TelemetryCliEnqueueResponse",
+      "type": "object"
+    },
+    "TelemetryCliFinishRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "now": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/components/schemas/CliTelemetryOutcome"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "token",
+        "outcome"
+      ],
+      "title": "TelemetryCliFinishRequest",
+      "type": "object"
+    },
+    "TelemetryCliFinishResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "affected": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "affected"
+      ],
+      "title": "TelemetryCliFinishResponse",
+      "type": "object"
+    },
+    "VectorRepairPhase": {
+      "enum": [
+        "pending",
+        "repairing",
+        "ready",
+        "degraded"
+      ],
+      "title": "VectorRepairPhase",
+      "type": "string"
     },
     "WorkloadClass": {
       "enum": [

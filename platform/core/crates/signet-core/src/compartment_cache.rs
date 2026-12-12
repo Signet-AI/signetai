@@ -205,6 +205,15 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
         self.connection.query_each(sql, params, visit)
     }
 
+    fn integrity_check(
+        &mut self,
+        mode: &crate::maintenance_contract::IntegrityCheckMode,
+        table: Option<&str>,
+        budget: &crate::maintenance_contract::MaintenanceBudget,
+    ) -> Result<crate::maintenance_contract::IntegrityCheckResponse> {
+        self.connection.integrity_check(mode, table, budget)
+    }
+
     fn is_autocommit(&self) -> bool {
         self.connection.is_autocommit()
     }

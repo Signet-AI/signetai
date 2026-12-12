@@ -88,7 +88,13 @@ pub struct Sqlite {
 unsafe impl Send for Sqlite {}
 
 impl Sqlite {
-    pub fn open(path: &str, readonly: bool, external_lock: bool, create: bool, require_workspace_lock: bool) -> Result<Self> {
+    pub fn open(
+        path: &str,
+        readonly: bool,
+        external_lock: bool,
+        create: bool,
+        require_workspace_lock: bool,
+    ) -> Result<Self> {
         static VEC: OnceLock<i32> = OnceLock::new();
         let rc = *VEC.get_or_init(|| unsafe {
             rusqlite::ffi::sqlite3_auto_extension(Some(std::mem::transmute::<
@@ -441,6 +447,82 @@ impl Connection for Sqlite {
             }
         }
         Ok(())
+    }
+
+    fn integrity_check(
+        &mut self,
+        mode: &signet_core::maintenance_contract::IntegrityCheckMode,
+        table: Option<&str>,
+        budget: &signet_core::maintenance_contract::MaintenanceBudget,
+    ) -> Result<signet_core::maintenance_contract::IntegrityCheckResponse> {
+        use signet_core::maintenance_contract::{
+            IntegrityCheckMode, IntegrityCheckResponse, IntegrityPhase,
+        };
+        budget.validate()?;
+        let sql = match (mode, table) {
+            (IntegrityCheckMode::Quick, None) => "PRAGMA quick_check".to_owned(),
+            (IntegrityCheckMode::Full, None) => "PRAGMA integrity_check".to_owned(),
+            (IntegrityCheckMode::Table, Some(table)) => {
+                let rows = self.query(
+                    "SELECT name FROM sqlite_schema WHERE type='table' AND name=?",
+                    Params::Positional(&[Value::from(table)]),
+                )?;
+                let name = rows
+                    .first("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::Invalid("Table is not in the core catalog".into()))?;
+                format!("PRAGMA integrity_check('{}')", name.replace('\'', "''"))
+            }
+            _ => {
+                return Err(Error::Invalid(
+                    "Table is required only for a table check".into(),
+                ));
+            }
+        };
+        let started = std::time::Instant::now();
+        let deadline = std::time::Duration::from_millis(budget.deadline_ms);
+        let max_work = budget.max_work_units;
+        let mut work = 0u64;
+        self.db
+            .progress_handler(
+                100,
+                Some(move || {
+                    work = work.saturating_add(1);
+                    work > max_work || started.elapsed() >= deadline
+                }),
+            )
+            .map_err(sqlite_error)?;
+        let result = (|| {
+            let mut messages = Vec::new();
+            let mut bytes = 0u64;
+            self.query_each(&sql, Params::None, &mut |_, row| {
+                let message = row
+                    .first()
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::Invalid("Invalid integrity check result".into()))?;
+                bytes = bytes.saturating_add(message.len() as u64);
+                if messages.len() >= budget.max_rows as usize || bytes > budget.max_bytes {
+                    return Err(Error::Invalid(
+                        "Integrity result exceeds native budget".into(),
+                    ));
+                }
+                messages.push(message.to_owned());
+                Ok(true)
+            })?;
+            if started.elapsed() >= deadline {
+                return Err(Error::Invalid("Integrity check deadline exceeded".into()));
+            }
+            Ok(IntegrityCheckResponse {
+                ok: messages.len() == 1 && messages[0] == "ok",
+                checked: messages.len() as u64,
+                messages,
+                phase: IntegrityPhase::Complete,
+            })
+        })();
+        self.db
+            .progress_handler(0, None::<fn() -> bool>)
+            .map_err(sqlite_error)?;
+        result
     }
 
     fn is_autocommit(&self) -> bool {

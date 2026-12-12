@@ -11,6 +11,47 @@ pub struct Tx<'c> {
 }
 
 impl Tx<'_> {
+    pub fn integrity_check(
+        &mut self,
+        mode: &crate::maintenance_contract::IntegrityCheckMode,
+        table: Option<&str>,
+        budget: &crate::maintenance_contract::MaintenanceBudget,
+    ) -> Result<crate::maintenance_contract::IntegrityCheckResponse> {
+        budget.validate()?;
+        self.conn.integrity_check(mode, table, budget)
+    }
+
+    pub fn schema_version(&mut self) -> Result<i64> {
+        self.conn
+            .query("PRAGMA schema_version", Params::None)?
+            .first("schema_version")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Error::Invalid("Missing schema version".into()))
+    }
+
+    pub fn user_version(&mut self) -> Result<i64> {
+        self.conn
+            .query("PRAGMA user_version", Params::None)?
+            .first("user_version")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Error::Invalid("Missing user version".into()))
+    }
+
+    pub fn table_columns(&mut self, table: &str) -> Result<Rows> {
+        let rows = self.conn.query(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name=?",
+            Params::Positional(&[Value::from(table)]),
+        )?;
+        let name = rows
+            .first("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Invalid("Table is not in the core catalog".into()))?;
+        self.conn.query(
+            &format!("PRAGMA table_info(\"{}\")", name.replace('"', "\"\"")),
+            Params::None,
+        )
+    }
+
     pub fn offline_store(
         &mut self,
         op: &str,
