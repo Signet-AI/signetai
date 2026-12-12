@@ -423,7 +423,7 @@ pub fn export_snapshot_page(
             0 => format!(
                 "SELECT m.id,m.content,m.type,m.category,m.confidence,m.source_type,m.source_id,m.tags,m.importance,m.pinned,m.who,m.project,m.agent_id,m.scope,m.author_user_id,m.visibility,m.compartment_id,m.created_at,m.updated_at{} FROM memories m WHERE m.is_deleted=0 AND m.id>?1{memory_filter} ORDER BY m.id LIMIT 1",
                 if request.include_embeddings {
-                    ", (SELECT e.vector FROM embeddings e WHERE e.source_type='memory' AND e.source_id=m.id AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id LIMIT 1) embedding"
+                    ", (SELECT e.vector FROM embeddings e WHERE e.source_type='memory' AND e.source_id=m.id AND e.content_hash=m.content_hash AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id LIMIT 1) embedding"
                 } else {
                     ""
                 }
