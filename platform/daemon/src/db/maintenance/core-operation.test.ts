@@ -113,7 +113,7 @@ describe("typed maintenance owner transport", () => {
 				{ deadlineMs: 10000, lane: "verify" },
 			),
 		).rejects.toMatchObject({ code: "UNSUPPORTED" });
-		expect(client.health().coreEpoch).toBe(0);
+		expect(client.health().coreEpoch).toBeUndefined();
 		expect(client.health().databaseReady).toBe(false);
 	});
 
