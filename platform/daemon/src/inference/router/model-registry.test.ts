@@ -46,8 +46,8 @@ describe("static model registry", () => {
 		const byProvider = getModelsByProvider();
 		expect(byProvider.codex.map((model) => model.id)).toContain("gpt-6.2-sol");
 		expect(byProvider.codex.map((model) => model.id)).not.toContain("gpt-5.4-mini");
-		expect(byProvider.anthropic.map((model) => model.id)).toContain("claude-sonnet-5-5");
-		expect(byProvider.openrouter.map((model) => model.id)).toContain("anthropic/claude-sonnet-5.5");
+		expect(byProvider.anthropic.map((model) => model.id)).toContain("claude-sonnet-5-6");
+		expect(byProvider.openrouter.map((model) => model.id)).toContain("anthropic/claude-sonnet-5.6");
 		expect(byProvider.acpx.map((model) => model.id)).toContain("gpt-5.4-mini");
 	});
 
