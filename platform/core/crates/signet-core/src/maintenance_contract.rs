@@ -1,0 +1,637 @@
+pub const MAX_MAINTENANCE_ENVELOPE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_BUNDLE_RECORDS: usize = 10_000;
+pub const MAX_PAGE_ROWS: u32 = 1_000;
+pub const MAX_PAGE_BYTES: u64 = 1024 * 1024;
+pub const MAX_WORK_UNITS: u64 = 100_000;
+pub const MAX_DEADLINE_MS: u64 = 30_000;
+pub const MAX_LOG_CHUNK_BYTES: usize = 64 * 1024;
+pub const MAX_TELEMETRY_PENDING: u32 = 5_000;
+pub const MAX_TELEMETRY_CLAIM: u32 = 500;
+pub const EXPORT_SNAPSHOT_TTL_MS: u64 = 300_000;
+pub const MAX_EXPORT_SNAPSHOTS_PER_PRINCIPAL: usize = 1;
+pub const MAX_EXPORT_TEMP_BYTES: u64 = 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MaintenanceVisibility { Global, Private, Archived }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum MaintenancePrincipal {
+    #[serde(rename_all = "camelCase")]
+    WorkspaceMaintenance { operator_id: String, local: bool },
+    #[serde(rename_all = "camelCase")]
+    Agent { agent_id: String, user_id: String },
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum MaintenanceScope {
+    #[serde(rename_all = "camelCase")]
+    Agent { agent_id: String, project: Option<String>, session_key: Option<String>, visibility: MaintenanceVisibility, principal: MaintenancePrincipal },
+    WorkspaceBackup { principal: MaintenancePrincipal },
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MaintenanceBudget {
+    pub max_rows: u32,
+    pub max_bytes: u64,
+    pub max_work_units: u64,
+    pub deadline_ms: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MaintenanceErrorCode { Unsupported, InvalidRequest, Unauthorized, LimitExceeded, Cancelled, Deadline, Unavailable, RestartRequired, SnapshotExpired, SchemaConflict, StaleEpoch, RequestIdConflict }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MaintenanceError {
+    pub code: MaintenanceErrorCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrityCheckMode { Quick, Full, Table }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrityPhase { Running, Complete, Cancelled, TimedOut, Unavailable, Degraded }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrityCheckpointStatus { Running, Complete, DegradedFtsUnverifiable, DegradedIntegrityUnverified, FailedIntegrityUnverified }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryPhase { Jobs, Documents, DeadJobs, StagingDuplicates, DreamingPasses, AcpDeliveries }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum CliTelemetryOutcome { Sent, Release }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MaintenanceSchemaKind { Empty, Unified, Python, CliV1, Unknown }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum VectorRepairPhase { Pending, Repairing, Ready, Degraded }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MaintenanceVectorStore { SqliteVec, Zvec }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MaintenanceProjection { Embeddings, MemoryHints, DocumentEmbeddings, SummaryEmbeddings }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PortableMemory {
+    pub id: String,
+    pub content: String,
+    pub agent_id: String,
+    pub visibility: MaintenanceVisibility,
+    pub scope: Option<String>,
+    pub project: Option<String>,
+    pub session_key: Option<String>,
+    pub author_user_id: Option<String>,
+    pub compartment_id: Option<i64>,
+    pub r#type: Option<String>,
+    pub category: Option<String>,
+    pub confidence: Option<f64>,
+    pub source_type: Option<String>,
+    pub source_id: Option<String>,
+    pub tags: Option<String>,
+    pub importance: Option<f64>,
+    pub pinned: Option<i64>,
+    pub who: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub embedding: Option<Vec<f32>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PortableEntity {
+    pub id: String,
+    pub name: String,
+    pub canonical_name: String,
+    pub entity_type: String,
+    pub agent_id: String,
+    pub description: Option<String>,
+    pub mentions: Option<i64>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PortableRelation {
+    pub id: String,
+    pub source_entity_id: String,
+    pub target_entity_id: String,
+    pub relation_type: String,
+    pub strength: Option<f64>,
+    pub mentions: Option<i64>,
+    pub confidence: Option<f64>,
+    pub metadata: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PortableBundle {
+    pub memories: Vec<PortableMemory>,
+    pub entities: Vec<PortableEntity>,
+    pub relations: Vec<PortableRelation>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(tag = "kind", content = "row", rename_all = "camelCase")]
+pub enum PortableExportRow { Memory(PortableMemory), Entity(PortableEntity), Relation(PortableRelation) }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(untagged)]
+pub enum CliTelemetryValue { Text(String), Number(f64), Boolean(bool), Null(()) }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CliTelemetryEvent {
+    pub id: String,
+    pub event: String,
+    pub timestamp: String,
+    pub properties: std::collections::BTreeMap<String, CliTelemetryValue>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityCheckpoint {
+    pub checkpoint_key: String,
+    pub cursor: String,
+    pub checked_tables: u64,
+    pub skipped_tables: u64,
+    pub failed_tables: u64,
+    pub scanned_tables: u64,
+    pub object_cursor: String,
+    pub object_rowid: Option<String>,
+    pub pages_checked: u64,
+    pub bytes_checked: u64,
+    pub attempt_count: u32,
+    pub schema_version: u32,
+    pub status: IntegrityCheckpointStatus,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineInspectRequest {
+    pub scope: MaintenanceScope,
+    pub include_memory_count: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineInspectResponse {
+    pub schema_kind: MaintenanceSchemaKind,
+    pub user_version: u32,
+    pub latest_version: u32,
+    pub memory_count: Option<u64>,
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineVectorInspectRequest {
+    pub scope: MaintenanceScope,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineVectorInspectResponse {
+    pub partitioned: bool,
+    pub count: u64,
+    pub dimensions: Option<u32>,
+    pub projection: MaintenanceProjection,
+    pub unresolved: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineImportBundleRequest {
+    pub request_id: String,
+    pub now: String,
+    pub target_agent_id: Option<String>,
+    pub principal: MaintenancePrincipal,
+    pub bundle: PortableBundle,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineImportBundleResponse {
+    pub memories_imported: u64,
+    pub memories_skipped: u64,
+    pub entities_imported: u64,
+    pub relations_imported: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineImportLogChunkRequest {
+    pub request_id: String,
+    pub now: String,
+    pub agent_id: String,
+    pub author_user_id: String,
+    pub file: String,
+    pub date: String,
+    pub text: String,
+    pub source_hash: String,
+    pub chunk_ordinal: u32,
+    pub principal: MaintenancePrincipal,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineImportLogChunkResponse {
+    pub imported: bool,
+    pub skipped: bool,
+    pub memory_id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineExportPageRequest {
+    pub scope: MaintenanceScope,
+    pub snapshot_id: String,
+    pub cursor: Option<String>,
+    pub max_rows: u32,
+    pub max_bytes: u64,
+    pub include_embeddings: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineExportPageResponse {
+    pub snapshot_id: String,
+    pub rows: Vec<PortableExportRow>,
+    pub next_cursor: Option<String>,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineExportOpenRequest {
+    pub scope: MaintenanceScope,
+    pub budget: MaintenanceBudget,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineExportOpenResponse {
+    pub snapshot_id: String,
+    pub schema_version: u32,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineExportCloseRequest {
+    pub scope: MaintenanceScope,
+    pub snapshot_id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineExportCloseResponse {
+    pub closed: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IndexAdmissionRepairStepRequest {
+    pub request_id: String,
+    pub now: String,
+    pub scope: MaintenanceScope,
+    pub projection: MaintenanceProjection,
+    pub store: MaintenanceVectorStore,
+    pub budget: MaintenanceBudget,
+    pub expected_generation: Option<u64>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IndexAdmissionRepairStepResponse {
+    pub phase: VectorRepairPhase,
+    pub cursor: Option<String>,
+    pub generation: u64,
+    pub processed: u64,
+    pub unresolved: u64,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityCheckRequest {
+    pub principal: MaintenancePrincipal,
+    pub mode: IntegrityCheckMode,
+    pub table: Option<String>,
+    pub budget: MaintenanceBudget,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityCheckResponse {
+    pub ok: bool,
+    pub messages: Vec<String>,
+    pub checked: u64,
+    pub phase: IntegrityPhase,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityStepRequest {
+    pub request_id: String,
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    pub checkpoint_key: String,
+    pub scope: MaintenanceScope,
+    pub limits: MaintenanceBudget,
+    pub expected_schema_version: Option<u32>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityStepResponse {
+    pub status: IntegrityCheckpointStatus,
+    pub cursor: String,
+    pub checked_tables: u64,
+    pub failed_tables: u64,
+    pub scanned_rows: u64,
+    pub scanned_bytes: u64,
+    pub remaining: u64,
+    pub has_more: bool,
+    pub schema_version: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityCheckpointGetRequest {
+    pub principal: MaintenancePrincipal,
+    pub checkpoint_key: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityCheckpointGetResponse {
+    pub checkpoint: Option<IntegrityCheckpoint>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityCheckpointAttemptRequest {
+    pub request_id: String,
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    pub checkpoint_key: String,
+    pub expected_status: IntegrityCheckpointStatus,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityCheckpointAttemptResponse {
+    pub checkpoint: IntegrityCheckpoint,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityCheckpointTerminalRequest {
+    pub request_id: String,
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    pub checkpoint_key: String,
+    pub expected_status: IntegrityCheckpointStatus,
+    pub status: IntegrityCheckpointStatus,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityCheckpointTerminalResponse {
+    pub checkpoint: IntegrityCheckpoint,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityTelemetryRepairRequest {
+    pub request_id: String,
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    pub actor: String,
+    pub reason: String,
+    pub expected_check: IntegrityCheckResponse,
+    pub expected_schema_version: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityTelemetryRepairResponse {
+    pub reindexed: Vec<String>,
+    pub audit_id: String,
+    pub repair_committed: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoveryStartupStepRequest {
+    pub request_id: String,
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    pub recovery_epoch: u64,
+    pub phase: RecoveryPhase,
+    pub cursor: Option<String>,
+    pub limit: u32,
+    pub cutoff: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoveryStartupStepResponse {
+    pub phase: RecoveryPhase,
+    pub cursor: Option<String>,
+    pub affected: u64,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TelemetryCliEnqueueRequest {
+    pub request_id: String,
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    pub install_candidate_id: String,
+    pub event: CliTelemetryEvent,
+    pub max_pending: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TelemetryCliEnqueueResponse {
+    pub install_id: String,
+    pub queued: bool,
+    pub pruned: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TelemetryCliClaimRequest {
+    pub request_id: String,
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    pub token: String,
+    pub stale_before: String,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TelemetryCliClaimResponse {
+    pub install_id: String,
+    pub token: String,
+    pub events: Vec<CliTelemetryEvent>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TelemetryCliFinishRequest {
+    pub request_id: String,
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    pub token: String,
+    pub outcome: CliTelemetryOutcome,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TelemetryCliFinishResponse {
+    pub affected: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageSnapshotRequest {
+    pub principal: MaintenancePrincipal,
+    pub destination: String,
+    pub now: String,
+    pub budget: MaintenanceBudget,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageSnapshotResponse {
+    pub snapshot_path: String,
+    pub schema_version: u32,
+    pub complete: bool,
+}
+
+impl MaintenanceBudget {
+    pub fn validate(&self) -> crate::Result<()> {
+        if self.max_rows == 0 || self.max_rows > MAX_PAGE_ROWS || self.max_bytes == 0 || self.max_bytes > MAX_PAGE_BYTES || self.max_work_units == 0 || self.max_work_units > MAX_WORK_UNITS || self.deadline_ms == 0 || self.deadline_ms > MAX_DEADLINE_MS {
+            return Err(crate::Error::Invalid("Maintenance budget exceeds native caps".into()));
+        }
+        Ok(())
+    }
+}
+
+impl MaintenancePrincipal {
+    pub fn require_workspace(&self) -> crate::Result<()> {
+        match self {
+            Self::WorkspaceMaintenance { operator_id, local: true } if !operator_id.trim().is_empty() => Ok(()),
+            _ => Err(crate::Error::Invalid("Local workspace-maintenance principal required".into())),
+        }
+    }
+}
+
+impl MaintenanceScope {
+    pub fn validate(&self) -> crate::Result<()> {
+        match self {
+            Self::WorkspaceBackup { principal } => principal.require_workspace(),
+            Self::Agent { agent_id, principal, .. } if !agent_id.trim().is_empty() => match principal {
+                MaintenancePrincipal::Agent { agent_id: caller, user_id } if caller == agent_id && !user_id.trim().is_empty() => Ok(()),
+                MaintenancePrincipal::WorkspaceMaintenance { .. } => principal.require_workspace(),
+                _ => Err(crate::Error::Invalid("Maintenance scope does not match principal".into())),
+            },
+            _ => Err(crate::Error::Invalid("Explicit maintenance agent required".into())),
+        }
+    }
+}
+
+pub fn export_open(_request: &OfflineExportOpenRequest) -> crate::Result<OfflineExportOpenResponse> {
+    Err(crate::Error::Unsupported("offline.exportOpen".into()))
+}
+
+pub fn export_close(_request: &OfflineExportCloseRequest) -> crate::Result<OfflineExportCloseResponse> {
+    Err(crate::Error::Unsupported("offline.exportClose".into()))
+}
+

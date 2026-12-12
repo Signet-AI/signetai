@@ -29,6 +29,8 @@ pub enum Error {
     ClassifiedDestination,
     #[error("targetVersion is supported only by migrate")]
     TargetVersion,
+    #[error("unsupported core operation: {0}")]
+    Unsupported(String),
     #[error("{0}")]
     Invalid(String),
 }

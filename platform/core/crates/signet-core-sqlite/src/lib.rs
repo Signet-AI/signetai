@@ -1,6 +1,7 @@
 pub mod dispatch;
 pub mod helpers;
 pub mod instance;
+pub mod snapshot;
 pub mod policy;
 pub mod storage;
 

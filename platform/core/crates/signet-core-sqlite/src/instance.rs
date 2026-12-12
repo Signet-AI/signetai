@@ -12,6 +12,10 @@ pub struct OpenOptions {
     #[serde(default)]
     pub repair: bool,
     #[serde(default)]
+    pub repair_write: bool,
+    #[serde(default)]
+    pub require_workspace_lock: bool,
+    #[serde(default)]
     pub defer_migrations: bool,
     pub target_version: Option<u32>,
     pub now: String,
@@ -77,6 +81,8 @@ impl Instance {
         let epoch = if let Some(epoch) = options.join_epoch {
             signet_core::ordering::check_epoch(&mut conn, epoch)?;
             epoch
+        } else if options.repair_write {
+            signet_core::ordering::acquire_repair_epoch(&mut conn, "native-repair", &now)?
         } else if options.readonly
             || options.defer_migrations
             || (options.repair && options.lock != Some(Lock::External))
@@ -95,6 +101,193 @@ impl Instance {
             readonly: options.readonly,
             repair: options.repair,
         })
+    }
+
+    pub fn maintenance_call(&mut self, op: &str, payload: serde_json::Value, envelope_id: Option<&str>, fingerprint: &str) -> Result<serde_json::Value> {
+        use signet_core::maintenance_contract::*;
+        let result = match op {
+            "offline.inspect" => {
+                let request: OfflineInspectRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if envelope_id.is_some() {
+                    return Err(signet_core::Error::Invalid("Read/resource operation must not carry a request id".into()));
+                }
+                request.scope.validate()?;
+                serde_json::to_value(signet_core::executor::run_read(&mut self.conn, |tx| signet_core::offline_inspect::inspect(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "offline.vectorInspect" => {
+                let request: OfflineVectorInspectRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if envelope_id.is_some() {
+                    return Err(signet_core::Error::Invalid("Read/resource operation must not carry a request id".into()));
+                }
+                request.scope.validate()?;
+                serde_json::to_value(signet_core::executor::run_read(&mut self.conn, |tx| signet_core::offline_vector::inspect(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "offline.importBundle" => {
+                let request: OfflineImportBundleRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty() || envelope_id != Some(request.request_id.as_str()) {
+                    return Err(signet_core::Error::Invalid("Request id disagrees with payload".into()));
+                }
+                request.principal.require_workspace()?;
+                time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.bundle.memories.len().saturating_add(request.bundle.entities.len()).saturating_add(request.bundle.relations.len()) > MAX_BUNDLE_RECORDS {
+                    return Err(signet_core::Error::Invalid("Bundle exceeds record cap".into()));
+                }
+                serde_json::to_value(signet_core::executor::run_write(&mut self.conn, self.epoch, Some(&request.request_id), op, fingerprint, &request.now, |tx| signet_core::offline_portable::import_bundle(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "offline.importLogChunk" => {
+                let request: OfflineImportLogChunkRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty() || envelope_id != Some(request.request_id.as_str()) {
+                    return Err(signet_core::Error::Invalid("Request id disagrees with payload".into()));
+                }
+                request.principal.require_workspace()?;
+                time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.text.len() > MAX_LOG_CHUNK_BYTES { return Err(signet_core::Error::Invalid("Log chunk exceeds byte cap".into())); }
+                serde_json::to_value(signet_core::executor::run_write(&mut self.conn, self.epoch, Some(&request.request_id), op, fingerprint, &request.now, |tx| signet_core::offline_portable::import_log_chunk(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "offline.exportPage" => {
+                let request: OfflineExportPageRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if envelope_id.is_some() {
+                    return Err(signet_core::Error::Invalid("Read/resource operation must not carry a request id".into()));
+                }
+                request.scope.validate()?;
+                if request.max_rows == 0 || request.max_rows > MAX_PAGE_ROWS || request.max_bytes == 0 || request.max_bytes > MAX_PAGE_BYTES { return Err(signet_core::Error::Invalid("Export page exceeds native caps".into())); }
+                serde_json::to_value(signet_core::executor::run_read(&mut self.conn, |tx| signet_core::offline_portable::export_page(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "offline.exportOpen" => {
+                let request: OfflineExportOpenRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if envelope_id.is_some() {
+                    return Err(signet_core::Error::Invalid("Read/resource operation must not carry a request id".into()));
+                }
+                request.scope.validate()?;
+                request.budget.validate()?;
+                serde_json::to_value(signet_core::maintenance_contract::export_open(&request)?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "offline.exportClose" => {
+                let request: OfflineExportCloseRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if envelope_id.is_some() {
+                    return Err(signet_core::Error::Invalid("Read/resource operation must not carry a request id".into()));
+                }
+                request.scope.validate()?;
+                serde_json::to_value(signet_core::maintenance_contract::export_close(&request)?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "index.admissionRepairStep" => {
+                let request: IndexAdmissionRepairStepRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty() || envelope_id != Some(request.request_id.as_str()) {
+                    return Err(signet_core::Error::Invalid("Request id disagrees with payload".into()));
+                }
+                request.scope.validate()?;
+                request.budget.validate()?;
+                time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                serde_json::to_value(signet_core::executor::run_write(&mut self.conn, self.epoch, Some(&request.request_id), op, fingerprint, &request.now, |tx| signet_core::offline_vector::admission_repair_step(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "integrity.check" => {
+                let request: IntegrityCheckRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if envelope_id.is_some() {
+                    return Err(signet_core::Error::Invalid("Read/resource operation must not carry a request id".into()));
+                }
+                request.principal.require_workspace()?;
+                request.budget.validate()?;
+                serde_json::to_value(signet_core::executor::run_read(&mut self.conn, |tx| signet_core::integrity_ops::check(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "integrity.step" => {
+                let request: IntegrityStepRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty() || envelope_id != Some(request.request_id.as_str()) {
+                    return Err(signet_core::Error::Invalid("Request id disagrees with payload".into()));
+                }
+                request.scope.validate()?;
+                request.principal.require_workspace()?;
+                request.limits.validate()?;
+                time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                serde_json::to_value(signet_core::executor::run_write(&mut self.conn, self.epoch, Some(&request.request_id), op, fingerprint, &request.now, |tx| signet_core::integrity_ops::step(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "integrity.checkpointGet" => {
+                let request: IntegrityCheckpointGetRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if envelope_id.is_some() {
+                    return Err(signet_core::Error::Invalid("Read/resource operation must not carry a request id".into()));
+                }
+                request.principal.require_workspace()?;
+                serde_json::to_value(signet_core::executor::run_read(&mut self.conn, |tx| signet_core::integrity_ops::checkpoint_get(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "integrity.checkpointAttempt" => {
+                let request: IntegrityCheckpointAttemptRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty() || envelope_id != Some(request.request_id.as_str()) {
+                    return Err(signet_core::Error::Invalid("Request id disagrees with payload".into()));
+                }
+                request.principal.require_workspace()?;
+                time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                serde_json::to_value(signet_core::executor::run_write(&mut self.conn, self.epoch, Some(&request.request_id), op, fingerprint, &request.now, |tx| signet_core::integrity_ops::checkpoint_attempt(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "integrity.checkpointTerminal" => {
+                let request: IntegrityCheckpointTerminalRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty() || envelope_id != Some(request.request_id.as_str()) {
+                    return Err(signet_core::Error::Invalid("Request id disagrees with payload".into()));
+                }
+                request.principal.require_workspace()?;
+                time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                serde_json::to_value(signet_core::executor::run_write(&mut self.conn, self.epoch, Some(&request.request_id), op, fingerprint, &request.now, |tx| signet_core::integrity_ops::checkpoint_terminal(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "integrity.telemetryRepair" => {
+                let request: IntegrityTelemetryRepairRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty() || envelope_id != Some(request.request_id.as_str()) {
+                    return Err(signet_core::Error::Invalid("Request id disagrees with payload".into()));
+                }
+                request.principal.require_workspace()?;
+                time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                serde_json::to_value(signet_core::executor::run_write(&mut self.conn, self.epoch, Some(&request.request_id), op, fingerprint, &request.now, |tx| signet_core::integrity_ops::telemetry_repair(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "recovery.startupStep" => {
+                let request: RecoveryStartupStepRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty() || envelope_id != Some(request.request_id.as_str()) {
+                    return Err(signet_core::Error::Invalid("Request id disagrees with payload".into()));
+                }
+                request.principal.require_workspace()?;
+                time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.recovery_epoch != self.epoch || self.epoch == 0 { return Err(signet_core::Error::StaleEpoch { expected: request.recovery_epoch, actual: Some(self.epoch) }); }
+                if request.limit == 0 || request.limit > MAX_PAGE_ROWS { return Err(signet_core::Error::Invalid("Recovery page exceeds row cap".into())); }
+                serde_json::to_value(signet_core::executor::run_write(&mut self.conn, self.epoch, Some(&request.request_id), op, fingerprint, &request.now, |tx| signet_core::startup_recovery::startup_step(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "telemetry.cliEnqueue" => {
+                let request: TelemetryCliEnqueueRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty() || envelope_id != Some(request.request_id.as_str()) {
+                    return Err(signet_core::Error::Invalid("Request id disagrees with payload".into()));
+                }
+                request.principal.require_workspace()?;
+                time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.max_pending == 0 || request.max_pending > MAX_TELEMETRY_PENDING { return Err(signet_core::Error::Invalid("Telemetry pending exceeds row cap".into())); }
+                serde_json::to_value(signet_core::executor::run_write(&mut self.conn, self.epoch, Some(&request.request_id), op, fingerprint, &request.now, |tx| signet_core::cli_telemetry::enqueue(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "telemetry.cliClaim" => {
+                let request: TelemetryCliClaimRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty() || envelope_id != Some(request.request_id.as_str()) {
+                    return Err(signet_core::Error::Invalid("Request id disagrees with payload".into()));
+                }
+                request.principal.require_workspace()?;
+                time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.limit == 0 || request.limit > MAX_TELEMETRY_CLAIM { return Err(signet_core::Error::Invalid("Telemetry claim exceeds row cap".into())); }
+                serde_json::to_value(signet_core::executor::run_write(&mut self.conn, self.epoch, Some(&request.request_id), op, fingerprint, &request.now, |tx| signet_core::cli_telemetry::claim(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "telemetry.cliFinish" => {
+                let request: TelemetryCliFinishRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty() || envelope_id != Some(request.request_id.as_str()) {
+                    return Err(signet_core::Error::Invalid("Request id disagrees with payload".into()));
+                }
+                request.principal.require_workspace()?;
+                time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                serde_json::to_value(signet_core::executor::run_write(&mut self.conn, self.epoch, Some(&request.request_id), op, fingerprint, &request.now, |tx| signet_core::cli_telemetry::finish(tx, &request))?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "storage.snapshot" => {
+                let request: StorageSnapshotRequest = serde_json::from_value(payload).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if envelope_id.is_some() {
+                    return Err(signet_core::Error::Invalid("Read/resource operation must not carry a request id".into()));
+                }
+                request.principal.require_workspace()?;
+                request.budget.validate()?;
+                time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339).map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                serde_json::to_value(crate::snapshot::snapshot(self, &request)?).map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            _ => Err(signet_core::Error::Invalid("Unknown maintenance operation".into())),
+        };
+        result
     }
 
     pub fn queue_call(
@@ -521,11 +714,18 @@ fn prepare(
             "Epoch join requires an external-lock writable open without repair or migration".into(),
         ));
     }
+    if options.require_workspace_lock && options.lock == Some(Lock::External) {
+        return Err(signet_core::Error::Invalid("requireWorkspaceLock cannot use an external lock".into()));
+    }
+    if options.repair_write && (!options.repair || options.readonly || options.defer_migrations || options.lock == Some(Lock::External)) {
+        return Err(signet_core::Error::Invalid("repairWrite requires a file-locked writable repair open".into()));
+    }
     let mut conn = Sqlite::open(
         path,
         options.readonly,
         options.lock == Some(Lock::External),
-        options.create.unwrap_or(true),
+        options.create.unwrap_or(!options.repair),
+        options.require_workspace_lock,
     )?;
     if let Some(epoch) = options.join_epoch {
         signet_core::ordering::check_epoch(&mut conn, epoch)?;

@@ -42,6 +42,7 @@ impl From<Error> for WireError {
             Error::TargetVersion => "TARGET_VERSION_UNSUPPORTED",
             Error::ClassifiedDestination => "classified_destination",
             Error::Invalid(_) => "INVALID_REQUEST",
+            Error::Unsupported(_) => "UNSUPPORTED",
         }
         .to_owned();
         let message = match error {
@@ -101,6 +102,26 @@ pub struct Operation {
 }
 
 pub const OPERATIONS: &[Operation] = &[
+    Operation { name: "offline.inspect", mutating: false },
+    Operation { name: "offline.vectorInspect", mutating: false },
+    Operation { name: "offline.importBundle", mutating: true },
+    Operation { name: "offline.importLogChunk", mutating: true },
+    Operation { name: "offline.exportPage", mutating: false },
+    Operation { name: "offline.exportOpen", mutating: false },
+    Operation { name: "offline.exportClose", mutating: false },
+    Operation { name: "index.admissionRepairStep", mutating: true },
+    Operation { name: "integrity.check", mutating: false },
+    Operation { name: "integrity.step", mutating: true },
+    Operation { name: "integrity.checkpointGet", mutating: false },
+    Operation { name: "integrity.checkpointAttempt", mutating: true },
+    Operation { name: "integrity.checkpointTerminal", mutating: true },
+    Operation { name: "integrity.telemetryRepair", mutating: true },
+    Operation { name: "recovery.startupStep", mutating: true },
+    Operation { name: "telemetry.cliEnqueue", mutating: true },
+    Operation { name: "telemetry.cliClaim", mutating: true },
+    Operation { name: "telemetry.cliFinish", mutating: true },
+    Operation { name: "storage.snapshot", mutating: false },
+
     Operation {
         name: "status",
         mutating: false,
@@ -223,6 +244,10 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                     .and_then(serde_json::Value::as_str)
                     .ok_or_else(|| Error::Invalid("Projection required".into()))?,
             ),
+            op if matches!(op, "offline.inspect" | "offline.vectorInspect" | "offline.importBundle" | "offline.importLogChunk" | "offline.exportPage" | "offline.exportOpen" | "offline.exportClose" | "index.admissionRepairStep" | "integrity.check" | "integrity.step" | "integrity.checkpointGet" | "integrity.checkpointAttempt" | "integrity.checkpointTerminal" | "integrity.telemetryRepair" | "recovery.startupStep" | "telemetry.cliEnqueue" | "telemetry.cliClaim" | "telemetry.cliFinish" | "storage.snapshot") => {
+                let fingerprint = request_fingerprint(op, &payload)?;
+                instance.maintenance_call(op, payload, envelope.request_id.as_deref(), &fingerprint)
+            }
             op if op.starts_with("offline_store.") => {
                 let fingerprint = request_fingerprint(op, &payload)?;
                 let request: signet_core::offline_store::OfflineStoreRequest =

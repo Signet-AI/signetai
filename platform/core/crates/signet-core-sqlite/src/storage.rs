@@ -88,7 +88,7 @@ pub struct Sqlite {
 unsafe impl Send for Sqlite {}
 
 impl Sqlite {
-    pub fn open(path: &str, readonly: bool, external_lock: bool, create: bool) -> Result<Self> {
+    pub fn open(path: &str, readonly: bool, external_lock: bool, create: bool, require_workspace_lock: bool) -> Result<Self> {
         static VEC: OnceLock<i32> = OnceLock::new();
         let rc = *VEC.get_or_init(|| unsafe {
             rusqlite::ffi::sqlite3_auto_extension(Some(std::mem::transmute::<
@@ -166,7 +166,7 @@ impl Sqlite {
             &resolved
         };
         #[cfg(unix)]
-        if !readonly && !external_lock {
+        if (!readonly || require_workspace_lock) && !external_lock {
             use std::os::unix::fs::MetadataExt;
             if std::fs::metadata(path).is_ok_and(|metadata| metadata.nlink() > 1) {
                 return Err(Error::WorkspaceLock(
@@ -174,7 +174,7 @@ impl Sqlite {
                 ));
             }
         }
-        let lock = if readonly || external_lock || path == ":memory:" {
+        let lock = if (readonly && !require_workspace_lock) || external_lock || path == ":memory:" {
             None
         } else {
             let mut lock_path = Path::new(path).as_os_str().to_os_string();

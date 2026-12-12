@@ -37,6 +37,8 @@ export interface OpenOptions {
 	readonly networkFilesystem: boolean;
 	readonly readonly?: boolean;
 	readonly repair?: boolean;
+	readonly repairWrite?: boolean;
+	readonly requireWorkspaceLock?: boolean;
 	readonly deferMigrations?: boolean;
 	readonly targetVersion?: number;
 	readonly now: string;
