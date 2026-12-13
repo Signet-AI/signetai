@@ -722,7 +722,7 @@ After a session key's transcript was deleted and the key reused, summaries
 must be dated after the deletion and at or after the new generation opened;
 old or undated summaries for such a key are not saved and the response is
 `{ "success": true, "bypassed": true }`, even when the session is not
-bypassed (BUGREF-a-sessions-1).
+bypassed ([#2436](https://github.com/Signet-AI/signetai/issues/2436)).
 
 A successful call also clears the session-start dedupe entry for the project
 it resolves to.
@@ -1065,7 +1065,7 @@ returns that session with the first 1,000 characters as `excerpt`; otherwise
 the query words are matched against the transcript keyword index.
 `currentSessionKey`, which the `session_search` MCP tool sends for sub-agent
 parent lineage, is ignored: it neither selects the parent session nor
-excludes the current one (BUGREF-a-sessions-2).
+excludes the current one ([#2437](https://github.com/Signet-AI/signetai/issues/2437)).
 
 ```json
 {
