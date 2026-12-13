@@ -62,7 +62,7 @@ describe("recoverStaleLeases", () => {
 		expect(maintenanceCall(handle, "recovery.startupStep", payload)).toEqual(first);
 		const audit = db
 			.query(
-				"SELECT memory_id,event,changed_by,reason,actor_type,request_id,agent_id,compartment_id,metadata FROM memory_history WHERE id='repair:generic-repair'",
+				"SELECT memory_id,event,changed_by,reason,actor_type,request_id,agent_id,compartment_id,metadata FROM memory_history WHERE id='repair:generic-repair:generic-repair'",
 			)
 			.get<{
 				memory_id: string;
@@ -89,6 +89,8 @@ describe("recoverStaleLeases", () => {
 			repairAction: "releaseStaleLeases",
 			affected: 1,
 			message: "released 1 stale lease(s) back to pending",
+			runId: "generic-repair",
+			runningTotal: 1,
 		});
 	});
 
