@@ -132,6 +132,13 @@ impl Tx<'_> {
         crate::compartments::compartment_for_write(self.conn, scope, now)
     }
 
+    pub(crate) fn sync_portable_embedding(
+        &mut self,
+        input: &crate::compartments::EmbeddingProjection<'_>,
+    ) -> Result<u64> {
+        crate::compartments::sync_embedding_compartment(self.conn, input)
+    }
+
     pub(crate) fn prepare_vector_writer(&mut self, base: &str, store: &str) -> Result<bool> {
         crate::compartments::prepare_vector_admission_writer(self.conn, base, store, true)
     }

@@ -198,6 +198,9 @@ pub enum MaintenanceProjection {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PortableMemory {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub content_hash: Option<String>,
     pub id: String,
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -318,10 +321,21 @@ pub struct PortableRelation {
     pub created_at: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PortableEmbeddingProfile {
+    pub model: String,
+    pub dimensions: u32,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PortableBundle {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub embedding_profile: Option<PortableEmbeddingProfile>,
     pub memories: Vec<PortableMemory>,
     pub entities: Vec<PortableEntity>,
     pub relations: Vec<PortableRelation>,
@@ -483,6 +497,8 @@ pub struct OfflineImportAbortResponse {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OfflineImportBundleResponse {
+    pub embeddings_restored: u64,
+    pub embeddings_skipped: u64,
     pub memories_imported: u64,
     pub memories_skipped: u64,
     pub entities_imported: u64,
@@ -559,6 +575,9 @@ pub struct OfflineExportOpenRequest {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OfflineExportOpenResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub embedding_profile: Option<PortableEmbeddingProfile>,
     pub snapshot_id: String,
     pub audience_scoped: bool,
     pub schema_version: u32,

@@ -23,7 +23,7 @@ Exports identity files, `agent.yaml`, memories, entities, relations, and install
 |---|---|---|
 | `-o, --output <path>` | `signet-export-<date>` | Output directory, or file with `--json`. |
 | `--json` | off | Write one JSON file instead of a directory. |
-| `--include-embeddings` | off | Include stored embedding vectors. The current importer does not restore them; regenerate vectors after import. |
+| `--include-embeddings` | off | Include stored vectors for the active embedding model and dimensions, along with that profile in the manifest. Import restores them only when the target's active model and dimensions match. |
 
 Local export uses the running daemon when available, otherwise an offline read host, and fails if there is no database. Export files are created privately (`0600` on Unix), and an existing destination file is never overwritten. Individual portable records are limited to 16 MiB minus 64 KiB; a single record larger than the normal 1 MiB page budget is exported on its own. An oversized or malformed record produces an error identifying its table and row rather than a successful partial bundle. Unreadable skill files and directories are skipped with warnings.
 
@@ -56,6 +56,7 @@ Restores a bundle into the workspace database.
 - Records stream in bounded chunks inside one offline database transaction; there is no total record or bundle-byte cap. A failed chunk, cancelled import, expired five-minute import resource, or terminated process rolls back all imported records. Schema initialization or upgrades commit separately, before restoring records.
 - Individual records and metadata files are limited to 16 MiB minus 64 KiB. Identity and skill files are restored after the database commit; a file-write failure is reported as partial, not as a rolled-back database import.
 - Existing memories are never changed. A memory whose ID already exists is skipped.
+- Import reports restored and skipped embedding counts. Vectors with a missing or mismatched profile, wrong dimensions, or an existing memory ID are skipped; the memory content can still import. A new workspace without an active profile does not adopt the bundle's model. Regenerate skipped vectors using the target workspace's embedding configuration.
 
 ### `signet import` against an organization
 

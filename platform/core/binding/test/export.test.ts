@@ -32,7 +32,11 @@ afterEach(() => {
 });
 function open(): Database {
 	const root = mkdtempSync(join(tmpdir(), "portable-workspace-"));
-	const handle = openCore(join(root, "signet.db"), { now: "2026-12-12T00:00:00.000Z", networkFilesystem: false, requireWorkspaceLock: true });
+	const handle = openCore(join(root, "signet.db"), {
+		now: "2026-12-12T00:00:00.000Z",
+		networkFilesystem: false,
+		requireWorkspaceLock: true,
+	});
 	fixtures.push({ root, handle });
 	const db = handle.connection();
 	owners.set(db, handle);
@@ -115,7 +119,14 @@ describe("portable bundle identity", () => {
 			relations: files.get("relations.jsonl"),
 		});
 
-		expect(result).toEqual({ memoriesImported: 2, memoriesSkipped: 0, entitiesImported: 1, relationsImported: 0 });
+		expect(result).toEqual({
+			embeddingsRestored: 0,
+			embeddingsSkipped: 0,
+			memoriesImported: 2,
+			memoriesSkipped: 0,
+			entitiesImported: 1,
+			relationsImported: 0,
+		});
 		expect(target.prepare("SELECT id, agent_id, scope, visibility FROM memories ORDER BY id").all()).toEqual([
 			{ id: "m1", agent_id: "alice", scope: "project-x", visibility: "private" },
 			{ id: "m2", agent_id: "default", scope: null, visibility: "global" },

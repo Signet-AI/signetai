@@ -1383,6 +1383,16 @@
         "audienceScoped": {
           "type": "boolean"
         },
+        "embeddingProfile": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/PortableEmbeddingProfile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "expiresAt": {
           "type": "string"
         },
@@ -1512,6 +1522,16 @@
     "OfflineImportBundleResponse": {
       "additionalProperties": false,
       "properties": {
+        "embeddingsRestored": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "embeddingsSkipped": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "entitiesImported": {
           "format": "uint64",
           "minimum": 0,
@@ -1534,6 +1554,8 @@
         }
       },
       "required": [
+        "embeddingsRestored",
+        "embeddingsSkipped",
         "memoriesImported",
         "memoriesSkipped",
         "entitiesImported",
@@ -1863,6 +1885,16 @@
     "PortableBundle": {
       "additionalProperties": false,
       "properties": {
+        "embeddingProfile": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/PortableEmbeddingProfile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "entities": {
           "items": {
             "$ref": "#/components/schemas/PortableEntity"
@@ -1888,6 +1920,25 @@
         "relations"
       ],
       "title": "PortableBundle",
+      "type": "object"
+    },
+    "PortableEmbeddingProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "dimensions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "dimensions"
+      ],
+      "title": "PortableEmbeddingProfile",
       "type": "object"
     },
     "PortableEntity": {
@@ -2047,6 +2098,12 @@
         },
         "content": {
           "type": "string"
+        },
+        "content_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "created_at": {
           "type": [

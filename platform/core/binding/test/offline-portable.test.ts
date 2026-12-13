@@ -110,6 +110,8 @@ describe("offline portable transactions", () => {
 		).toThrow("cap");
 		expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 0 });
 		expect(restoreBundle(handle, { requestId: "boundary", now, principal, bundle })).toEqual({
+			embeddingsRestored: 0,
+			embeddingsSkipped: 0,
 			memoriesImported: 1,
 			memoriesSkipped: 999,
 			entitiesImported: 0,

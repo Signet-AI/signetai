@@ -14,6 +14,7 @@ import type {
 	PortableRelation,
 	PortableBundle,
 	PortableExportRow,
+	PortableEmbeddingProfile,
 	OfflineImportBundleResponse,
 } from "@signet/core-binding";
 
@@ -31,6 +32,7 @@ export interface ExportManifest {
 	readonly version: string;
 	readonly exportedAt: string;
 	readonly audienceScoped: boolean;
+	readonly embeddingProfile?: PortableEmbeddingProfile | null;
 	readonly stats: {
 		readonly memories: number;
 		readonly entities: number;
@@ -54,6 +56,21 @@ export interface ExportData {
 
 export interface ImportOptions {
 	readonly agentId?: string;
+	readonly embeddingProfile?: PortableEmbeddingProfile | null;
+}
+
+export function embeddingProfileFromManifest(text: string | undefined): PortableEmbeddingProfile | undefined {
+	if (text === undefined) return undefined;
+	const value: unknown = JSON.parse(text);
+	return (
+		z
+			.object({
+				embeddingProfile: z
+					.object({ model: z.string().min(1).max(4096), dimensions: z.number().int().min(1).max(65536) })
+					.nullish(),
+			})
+			.parse(value).embeddingProfile ?? undefined
+	);
 }
 
 export interface ImportInput {
@@ -155,6 +172,7 @@ export async function collectExportData(
 			version: "1.0",
 			exportedAt: new Date().toISOString(),
 			audienceScoped: snapshot.audienceScoped,
+			embeddingProfile: options.includeEmbeddings ? snapshot.embeddingProfile : undefined,
 			stats: {
 				memories: counts.memory,
 				entities: counts.entity,
@@ -282,7 +300,13 @@ export async function importBundle(
 			let bytes = 0;
 			const flush = async () => {
 				if (records.length === 0) return;
-				const bundle = portableBundle.parse({ memories: [], entities: [], relations: [], [kind]: records });
+				const bundle = portableBundle.parse({
+					embeddingProfile: options.embeddingProfile,
+					memories: [],
+					entities: [],
+					relations: [],
+					[kind]: records,
+				});
 				await client.call("offline.importChunk", {
 					requestId: randomUUID(),
 					now: new Date().toISOString(),

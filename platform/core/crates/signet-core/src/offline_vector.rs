@@ -74,7 +74,7 @@ fn profile(encoded: Option<&Value>) -> Result<serde_json::Value> {
     Ok(value)
 }
 
-fn active(tx: &mut Tx<'_>) -> Result<(MaintenanceProjection, MaintenanceVectorStore)> {
+pub(crate) fn active(tx: &mut Tx<'_>) -> Result<(MaintenanceProjection, MaintenanceVectorStore)> {
     let default = (
         MaintenanceProjection::Embeddings,
         MaintenanceVectorStore::Embeddings,

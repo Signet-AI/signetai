@@ -222,6 +222,12 @@ impl Exports {
                 .and_then(|v| u32::try_from(v).ok())
                 .ok_or_else(|| Error::Invalid("Export schema version unavailable".into()))
         })?;
+        let embedding_profile = signet_core::executor::run_read(&mut conn, |tx| {
+            tx.with_maintenance_budget(
+                &request.budget,
+                signet_core::offline_portable::embedding_profile,
+            )
+        })?;
         let nonce = random()?;
         let token = format!(
             "{}:{}:{}:{nonce}",
@@ -241,6 +247,7 @@ impl Exports {
             },
         );
         Ok(OfflineExportOpenResponse {
+            embedding_profile,
             audience_scoped: matches!(
                 &request.scope,
                 MaintenanceScope::WorkspaceBackup {

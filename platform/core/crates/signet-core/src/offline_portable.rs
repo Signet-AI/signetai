@@ -109,6 +109,8 @@ pub fn import_chunk(
         agent(target, entity.agent_id.as_deref(), &label)?;
     }
     let mut result = OfflineImportBundleResponse {
+        embeddings_restored: 0,
+        embeddings_skipped: 0,
         memories_imported: 0,
         memories_skipped: 0,
         entities_imported: 0,
@@ -125,6 +127,7 @@ pub fn import_chunk(
             .is_empty()
         {
             result.memories_skipped += 1;
+            result.embeddings_skipped += u64::from(memory.embedding.is_some());
             continue;
         }
         let compartment = tx.portable_compartment(
@@ -161,8 +164,21 @@ pub fn import_chunk(
             memory.updated_at.as_deref().unwrap_or(&request.now).into(),
             memory.author_user_id.as_deref().into(),
             compartment.into(),
+            memory.content_hash.as_deref().into(),
         ];
-        tx.execute("INSERT INTO memories(id,content,type,category,confidence,source_type,source_id,tags,importance,pinned,who,project,agent_id,scope,visibility,created_at,updated_at,author_user_id,compartment_id,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'signet-import')", Params::Positional(&values))?;
+        tx.execute("INSERT INTO memories(id,content,type,category,confidence,source_type,source_id,tags,importance,pinned,who,project,agent_id,scope,visibility,created_at,updated_at,author_user_id,compartment_id,content_hash,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'signet-import')", Params::Positional(&values))?;
+        if memory.embedding.is_some() {
+            if restore_embedding(
+                tx,
+                memory,
+                request.bundle.embedding_profile.as_ref(),
+                &request.now,
+            )? {
+                result.embeddings_restored += 1;
+            } else {
+                result.embeddings_skipped += 1;
+            }
+        }
         result.memories_imported += 1;
     }
     for entity in &request.bundle.entities {
@@ -238,6 +254,108 @@ pub fn import_chunk(
     }
     tx.repair_fts_writer("memories_fts")?;
     Ok(result)
+}
+
+pub fn embedding_profile(tx: &mut Tx<'_>) -> Result<Option<PortableEmbeddingProfile>> {
+    if tx
+        .query(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='embedding_index_state'",
+            Params::None,
+        )?
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    let rows = tx.query(
+        "SELECT active_profile_json FROM embedding_index_state WHERE id=1",
+        Params::None,
+    )?;
+    let Some(value) = rows.first("active_profile_json").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let profile: serde_json::Value = serde_json::from_str(value)
+        .map_err(|e| Error::Invalid(format!("Invalid active embedding profile: {e}")))?;
+    let model = profile
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .filter(|v| !v.trim().is_empty() && v.len() <= 4096);
+    let dimensions = profile
+        .get("dimensions")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|v| *v > 0 && *v <= 65536);
+    match (model, dimensions) {
+        (Some(model), Some(dimensions)) => Ok(Some(PortableEmbeddingProfile {
+            model: model.to_owned(),
+            dimensions,
+        })),
+        _ => Err(Error::Invalid(
+            "Invalid active embedding model or dimensions".into(),
+        )),
+    }
+}
+
+fn restore_embedding(
+    tx: &mut Tx<'_>,
+    memory: &PortableMemory,
+    source: Option<&PortableEmbeddingProfile>,
+    now: &str,
+) -> Result<bool> {
+    let Some(vector) = &memory.embedding else {
+        return Ok(false);
+    };
+    let target = embedding_profile(tx)?;
+    let Some(profile) = source.filter(|profile| {
+        Some(*profile) == target.as_ref() && profile.dimensions as usize == vector.len()
+    }) else {
+        return Ok(false);
+    };
+    if vector.iter().any(|value| !value.is_finite()) {
+        return Err(Error::Invalid(format!(
+            "Invalid embedding for memory {}",
+            memory.id
+        )));
+    }
+    let (projection, store) = crate::offline_vector::active(tx)?;
+    let projection = match projection {
+        MaintenanceProjection::Embeddings => "vec_embeddings",
+        MaintenanceProjection::EmbeddingsStaging => "vec_embeddings_staging",
+    };
+    let store = match store {
+        MaintenanceVectorStore::Embeddings => "embeddings",
+        MaintenanceVectorStore::EmbeddingsStaging => "embeddings_staging",
+    };
+    let bytes: Vec<u8> = vector
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let hash = memory
+        .content_hash
+        .clone()
+        .unwrap_or_else(|| format!("{:x}", Sha256::digest(memory.content.as_bytes())));
+    let identity =
+        serde_json::to_vec(&(&memory.id, &hash)).map_err(|e| Error::Invalid(e.to_string()))?;
+    let id = format!("portable:{:x}", Sha256::digest(identity));
+    tx.prepare_vector_writer(projection, store)?;
+    tx.execute(
+        "UPDATE memories SET content_hash=?,embedding_model=? WHERE id=?",
+        Params::Positional(&[
+            hash.as_str().into(),
+            profile.model.as_str().into(),
+            memory.id.as_str().into(),
+        ]),
+    )?;
+    tx.execute(&format!("INSERT INTO {store}(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id) SELECT ?,?,?,?,'memory',id,content,?,agent_id,compartment_id FROM memories WHERE id=?"), Params::Positional(&[id.as_str().into(), hash.into(), Value::Blob(bytes), i64::from(profile.dimensions).into(), now.into(), memory.id.as_str().into()]))?;
+    tx.sync_portable_embedding(&crate::compartments::EmbeddingProjection {
+        store,
+        id: &id,
+        projection: Some(projection),
+        vector: None,
+        skip_stale_dimensions: false,
+        now,
+        principal_user_id: None,
+    })?;
+    Ok(true)
 }
 
 pub fn import_log_chunk(
@@ -432,14 +550,40 @@ pub fn export_snapshot_page(
                 )
             }
         };
+        if phase == 0 && request.include_embeddings {
+            let profile = embedding_profile(tx)?;
+            args.resize(6, Value::Null);
+            args.push(
+                profile
+                    .as_ref()
+                    .map(|profile| profile.model.as_str())
+                    .into(),
+            );
+            args.push(
+                profile
+                    .as_ref()
+                    .map(|profile| i64::from(profile.dimensions))
+                    .into(),
+            );
+        }
         let page_limit = request.max_rows as usize - rows.len() + 1;
+        let embedding_store = if phase == 0 && request.include_embeddings {
+            match crate::offline_vector::active(tx)?.1 {
+                MaintenanceVectorStore::Embeddings => "embeddings",
+                MaintenanceVectorStore::EmbeddingsStaging => "embeddings_staging",
+            }
+        } else {
+            "embeddings"
+        };
         let sql = match phase {
             0 => format!(
                 "SELECT m.id,m.content,m.type,m.category,m.confidence,m.source_type,m.source_id,m.tags,m.importance,m.pinned,m.who,m.project,m.agent_id,m.scope,m.author_user_id,m.visibility,m.compartment_id,m.created_at,m.updated_at{} FROM memories m INDEXED BY sqlite_autoindex_memories_1 WHERE m.is_deleted=0 AND m.id>?1{memory_filter} ORDER BY m.id LIMIT {page_limit}",
                 if request.include_embeddings {
-                    ", (SELECT e.vector FROM embeddings e WHERE e.source_type='memory' AND e.source_id=m.id AND e.content_hash=m.content_hash AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id LIMIT 1) embedding"
+                    format!(
+                        ",m.content_hash, (SELECT e.vector FROM {embedding_store} e WHERE e.source_type='memory' AND e.source_id=m.id AND e.content_hash=m.content_hash AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id AND (?7 IS NULL OR (m.embedding_model=?7 AND e.dimensions=?8)) ORDER BY e.id LIMIT 1) embedding"
+                    )
                 } else {
-                    ""
+                    String::new()
                 }
             ),
             1 => format!(

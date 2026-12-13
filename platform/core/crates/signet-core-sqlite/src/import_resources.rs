@@ -119,6 +119,8 @@ impl Imports {
                     target: request.target_agent_id,
                     created: Instant::now(),
                     totals: OfflineImportBundleResponse {
+                        embeddings_restored: 0,
+                        embeddings_skipped: 0,
                         memories_imported: 0,
                         memories_skipped: 0,
                         entities_imported: 0,
@@ -147,6 +149,8 @@ impl Imports {
                             .with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
                                 signet_core::offline_portable::import_chunk(tx, &request)
                             })?;
+                        resource.totals.embeddings_restored += result.embeddings_restored;
+                        resource.totals.embeddings_skipped += result.embeddings_skipped;
                         resource.totals.memories_imported += result.memories_imported;
                         resource.totals.memories_skipped += result.memories_skipped;
                         resource.totals.entities_imported += result.entities_imported;

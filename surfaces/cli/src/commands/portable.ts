@@ -11,7 +11,13 @@ import {
 	resolveSqliteJournalConfig,
 } from "@signet/core";
 import type { OfflineCoreHost, OpenOfflineCoreHost } from "@signet/core-binding";
-import { importBundle, portablePrincipal, isPortableIdentityFile, resolveImportPath } from "../lib/portable-files.js";
+import {
+	importBundle,
+	embeddingProfileFromManifest,
+	portablePrincipal,
+	isPortableIdentityFile,
+	resolveImportPath,
+} from "../lib/portable-files.js";
 import chalk from "chalk";
 import { Command } from "commander";
 import ora from "ora";
@@ -128,7 +134,10 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 				host = await openHost(deps, "write", "refuse");
 				const migration = await host.initialize(new Date().toISOString());
 				upgraded = migration.applied.length > 0;
-				result = await importBundle(host, source.input, { agentId: options.agent });
+				result = await importBundle(host, source.input, {
+					agentId: options.agent,
+					embeddingProfile: embeddingProfileFromManifest(fileMap.get("manifest.json")),
+				});
 			} catch (error) {
 				spinner.fail(
 					upgraded
@@ -181,6 +190,13 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 				}
 				console.log(chalk.dim(`  ${result.entitiesImported} entities imported`));
 				console.log(chalk.dim(`  ${result.relationsImported} relations imported`));
+				console.log(chalk.dim(`  ${result.embeddingsRestored} embeddings restored`));
+				if (result.embeddingsSkipped > 0)
+					console.log(
+						chalk.dim(
+							`  ${result.embeddingsSkipped} embeddings skipped (profile mismatch, unavailable profile, or existing memory)`,
+						),
+					);
 				console.log(chalk.dim(`  ${identityCount} identity files written`));
 				if (skillCount > 0) {
 					console.log(chalk.dim(`  ${skillCount} skill files written`));

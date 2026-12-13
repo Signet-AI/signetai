@@ -80,6 +80,33 @@ test("portable exports create private files even with a permissive umask", async
 });
 
 describe("signet import <bundle>", () => {
+	test("prints skipped vectors when the workspace has no matching active profile", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-portable-skipped-"));
+		const log = spyOn(console, "log").mockImplementation(() => {});
+		try {
+			const workspace = join(root, "workspace");
+			const bundle = join(root, "bundle.json");
+			writeFileSync(
+				bundle,
+				JSON.stringify({
+					"manifest.json": JSON.stringify({ embeddingProfile: { model: "fixture", dimensions: 3 } }),
+					"memories.jsonl": JSON.stringify({
+						id: "vector",
+						content: "evidence",
+						agent_id: "alice",
+						visibility: "private",
+						embedding: [0.25, 0.5, 0.75],
+					}),
+				}),
+			);
+			await runImport(workspace, bundle);
+			expect(process.exitCode).not.toBe(1);
+			expect(log.mock.calls.flat().join("\n")).toContain("1 embeddings skipped");
+		} finally {
+			log.mockRestore();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 	test("creates a v2 workspace when importing into a workspace without a database", async () => {
 		const root = mkdtempSync(join(tmpdir(), "signet-portable-import-"));
 		try {
