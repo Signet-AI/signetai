@@ -653,7 +653,7 @@ for one agent. Vector rows without a canonical embedding are kept.
   `complete`.
 - A `running` result is returned with HTTP `500`, because the route reads the
   status from `details.status`, which vector repair results do not set
-  (BUGREF-e-ops-5). Check the body `status` field, not the HTTP status, to
+  ([#2444](https://github.com/Signet-AI/signetai/issues/2444)). Check the body `status` field, not the HTTP status, to
   decide whether to repeat.
 - `remaining` is a presence marker (`0` none, `1` some), not a count;
   `remainingStatus` is `none` or `some`.
@@ -841,14 +841,14 @@ array of at most 500 non-empty strings; otherwise `400`.
 
 **Response**: `{ "forgotten": {} }`. The handler does not wait for the delete
 to finish, so `forgotten` is an empty object instead of the number of
-memories deleted (BUGREF-e-ops-2).
+memories deleted ([#1781](https://github.com/Signet-AI/signetai/issues/1781)).
 
 ### GET /api/repair/integrity-check
 
 Run SQLite `quick_check` and `integrity_check`.
 
 The handler does not wait for the check to finish, so the response body is
-`{}` (BUGREF-e-ops-1). The result type, once returned, is
+`{}` ([#1782](https://github.com/Signet-AI/signetai/issues/1782)). The result type, once returned, is
 `{ ok, messages, quickCheck, fullCheck }`.
 
 ### POST /api/repair/rebuild-indexes
@@ -874,7 +874,7 @@ agent-scoped. Returns `400` when `memory.pipelineV2.hints.enabled` is not
 `true`.
 
 **Request body** (optional): `batchSize` (default 50, maximum 200). A negative
-`batchSize` is not rejected and removes the limit (BUGREF-e-ops-4).
+`batchSize` is not rejected and removes the limit ([#1788](https://github.com/Signet-AI/signetai/issues/1788)).
 
 **Response**: `{ action: "backfill-hints", enqueued, remaining, message }`.
 Call again while `remaining` is above zero.

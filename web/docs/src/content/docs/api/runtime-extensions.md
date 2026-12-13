@@ -731,7 +731,7 @@ environment.
 
 Secrets are resolved from the local store only. Bitwarden (`bw://`) and
 1Password (`op://`) references, and secrets that exist only in Bitwarden, make
-the job fail. (BUGREF-f-runtime-1)
+the job fail ([#2445](https://github.com/Signet-AI/signetai/issues/2445)).
 
 ```json
 {

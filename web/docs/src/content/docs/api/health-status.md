@@ -302,7 +302,7 @@ caller is a signed-in user, `transcripts.capture` with `scope: "own"` and the
 `quarantined`, `stuckSessions`, `waiting`, and `dropped` counts for captures
 that user authored. The capture counts have the same 100 ms deadline; when it
 is exceeded the request fails instead of omitting the block
-(BUGREF-e-ops-3). Use `GET /health` for `binding` and
+([#2443](https://github.com/Signet-AI/signetai/issues/2443)). Use `GET /health` for `binding` and
 `GET /api/inference/status` for inference status.
 
 ### GET /api/status/workspace
