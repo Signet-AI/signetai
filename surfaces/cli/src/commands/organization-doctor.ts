@@ -70,7 +70,7 @@ export async function organizationDoctor(
 			findings.push({ reason: "scan_incomplete", message: "Local harness inspection reached its deadline." });
 			break;
 		}
-		const result = await inspectConnectorFiles(connectorFor(harness).getConfigPaths());
+		const result = await inspectConnectorFiles((await connectorFor(harness)).getConfigPaths());
 		if (result.inlineKeyFiles.length || result.scanIncomplete) {
 			inlineKeys.push({
 				harness,

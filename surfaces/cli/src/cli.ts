@@ -15,16 +15,9 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveSignetCliCommand } from "@signet/connector-base";
-import { ClaudeCodeConnector } from "@signet/connector-claude-code";
-import { CodexConnector } from "@signet/connector-codex";
-import { ForgeConnector } from "@signet/connector-forge";
-import { GeminiConnector } from "@signet/connector-gemini";
-import { HermesAgentConnector } from "@signet/connector-hermes-agent";
-import { KimiConnector } from "@signet/connector-kimi";
-import { MuseCodeConnector } from "@signet/connector-muse-code";
+
 import { OhMyPiConnector } from "@signet/connector-oh-my-pi";
 import { OpenClawConnector } from "@signet/connector-openclaw";
-import { OpenCodeConnector } from "@signet/connector-opencode";
 import { PiConnector } from "@signet/connector-pi";
 import {
 	expandHome,
@@ -176,18 +169,18 @@ async function configureHarnessHooks(
 ) {
 	switch (harness) {
 		case "claude-code": {
-			const connector = new ClaudeCodeConnector();
+			const connector = new (await import("@signet/connector-claude-code")).ClaudeCodeConnector();
 			await connector.install(basePath);
 			break;
 		}
 		case "codex": {
-			const connector = new CodexConnector();
+			const connector = new (await import("@signet/connector-codex")).CodexConnector();
 			const result = await connector.install(basePath);
 			for (const warning of result.warnings ?? []) console.warn(chalk.yellow(`  ${warning}`));
 			break;
 		}
 		case "kimi": {
-			const connector = new KimiConnector();
+			const connector = new (await import("@signet/connector-kimi")).KimiConnector();
 			const result = await connector.install(basePath);
 			if (!result.success) {
 				console.warn(chalk.yellow(`  Warning: Kimi integration setup failed: ${result.message}`));
@@ -198,7 +191,7 @@ async function configureHarnessHooks(
 			break;
 		}
 		case "muse-code": {
-			const connector = new MuseCodeConnector();
+			const connector = new (await import("@signet/connector-muse-code")).MuseCodeConnector();
 			const result = await connector.install(basePath);
 			if (!result.success) {
 				throw new Error(`Muse Code integration setup failed: ${result.message}`);
@@ -210,13 +203,13 @@ async function configureHarnessHooks(
 			break;
 		}
 		case "opencode": {
-			const connector = new OpenCodeConnector();
+			const connector = new (await import("@signet/connector-opencode")).OpenCodeConnector();
 			const result = await connector.install(basePath);
 			for (const warning of result.warnings ?? []) console.warn(chalk.yellow(`  ${warning}`));
 			break;
 		}
 		case "forge": {
-			const connector = new ForgeConnector();
+			const connector = new (await import("@signet/connector-forge")).ForgeConnector();
 			const result = await connector.install(basePath);
 			if (!result.success) {
 				throw new Error(`ForgeCode integration setup failed: ${result.message}`);
@@ -268,7 +261,7 @@ async function configureHarnessHooks(
 			break;
 		}
 		case "hermes-agent": {
-			const connector = new HermesAgentConnector();
+			const connector = new (await import("@signet/connector-hermes-agent")).HermesAgentConnector();
 			const result = await connector.install(basePath);
 			if (!result.success) {
 				console.warn(chalk.yellow(`  Warning: Hermes Agent integration setup failed: ${result.message}`));
@@ -295,7 +288,7 @@ async function configureHarnessHooks(
 			break;
 		}
 		case "gemini": {
-			const connector = new GeminiConnector();
+			const connector = new (await import("@signet/connector-gemini")).GeminiConnector();
 			const result = await connector.install(basePath);
 			if (!result.success) {
 				console.warn(chalk.yellow(`  Warning: Gemini CLI integration setup failed: ${result.message}`));

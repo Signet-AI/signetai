@@ -7,17 +7,7 @@ import { atomicPrivateWrite, configDirectory, identifier, withFileLock } from "@
 import { connectorRegistryKey } from "../lib/connector-registry.js";
 import { attemptAsync, expandHome } from "@signet/core";
 import type { Command } from "commander";
-import { HermesAgentConnector } from "@signet/connector-hermes-agent";
-import { ClaudeCodeConnector } from "@signet/connector-claude-code";
-import { CodexConnector } from "@signet/connector-codex";
-import { ForgeConnector } from "@signet/connector-forge";
-import { GeminiConnector } from "@signet/connector-gemini";
-import { KimiConnector } from "@signet/connector-kimi";
-import { MuseCodeConnector } from "@signet/connector-muse-code";
-import { OpenCodeConnector } from "@signet/connector-opencode";
-import { OpenClawConnector } from "@signet/connector-openclaw";
-import { OhMyPiConnector } from "@signet/connector-oh-my-pi";
-import { PiConnector } from "@signet/connector-pi";
+
 import {
 	connectorKeyFilePath,
 	ConnectorRegistry,
@@ -60,30 +50,32 @@ export const supportedHarnesses = [
 	"oh-my-pi",
 	"pi",
 ] as const;
-export function connectorFor(harness: string, profile?: string) {
+export async function connectorFor(harness: string, profile?: string) {
 	switch (harness) {
 		case "claude-code":
-			return new ClaudeCodeConnector();
+			return new (await import("@signet/connector-claude-code")).ClaudeCodeConnector();
 		case "codex":
-			return new CodexConnector();
+			return new (await import("@signet/connector-codex")).CodexConnector();
 		case "forge":
-			return new ForgeConnector();
+			return new (await import("@signet/connector-forge")).ForgeConnector();
 		case "gemini":
-			return new GeminiConnector();
+			return new (await import("@signet/connector-gemini")).GeminiConnector();
 		case "hermes-agent":
-			return new HermesAgentConnector(profile ? { profile } : undefined);
+			return new (await import("@signet/connector-hermes-agent")).HermesAgentConnector(
+				profile ? { profile } : undefined,
+			);
 		case "kimi":
-			return new KimiConnector();
+			return new (await import("@signet/connector-kimi")).KimiConnector();
 		case "muse-code":
-			return new MuseCodeConnector();
+			return new (await import("@signet/connector-muse-code")).MuseCodeConnector();
 		case "opencode":
-			return new OpenCodeConnector();
+			return new (await import("@signet/connector-opencode")).OpenCodeConnector();
 		case "openclaw":
-			return new OpenClawConnector();
+			return new (await import("@signet/connector-openclaw")).OpenClawConnector();
 		case "oh-my-pi":
-			return new OhMyPiConnector();
+			return new (await import("@signet/connector-oh-my-pi")).OhMyPiConnector();
 		case "pi":
-			return new PiConnector();
+			return new (await import("@signet/connector-pi")).PiConnector();
 		default:
 			throw new Error(`Unsupported harness: ${harness}`);
 	}
@@ -152,7 +144,7 @@ export async function installConnector(
 	deps: ConnectorDeps,
 ): Promise<void> {
 	const harness = canonicalHarness(raw);
-	const installer = connectorFor(harness, options.profile);
+	const installer = await connectorFor(harness, options.profile);
 	const target = await resolveTarget({ ...deps, flagUrl: options.url ?? deps.flagUrl });
 	const transport = new NodeTransport(target, { env: deps.env });
 	const identity = await transport.get<Identity>("/api/auth/whoami");
@@ -222,7 +214,8 @@ export async function installConnector(
 		let result: Awaited<ReturnType<typeof installer.install>>;
 		try {
 			result =
-				installer instanceof HermesAgentConnector
+				harness === "hermes-agent" &&
+				installer instanceof (await import("@signet/connector-hermes-agent")).HermesAgentConnector
 					? await installer.install(path, { agentId, memoryPolicy: options.memory, policyGroup: options.group })
 					: await installer.install(path);
 		} finally {
@@ -311,7 +304,7 @@ export async function installConnector(
 async function disconnect(raw: string, options: ConnectorInstallOptions, deps: ConnectorDeps): Promise<void> {
 	const harness = canonicalHarness(raw);
 	const registry = new ConnectorRegistry(deps);
-	const installer = connectorFor(harness, options.profile);
+	const installer = await connectorFor(harness, options.profile);
 	const registryKey = connectorRegistryKey(
 		harness,
 		harness === "hermes-agent" ? dirname(installer.getConfigPath()) : undefined,
@@ -406,7 +399,7 @@ export function registerConnectorCommands(program: Command, baseDeps: ConnectorD
 					if (!flagKey || /[\r\n]/.test(flagKey)) throw new Error("Invalid key input");
 				}
 				const name = canonicalHarness(harness);
-				const installer = connectorFor(name, options.profile);
+				const installer = await connectorFor(name, options.profile);
 				const registryKey = connectorRegistryKey(
 					name,
 					name === "hermes-agent" ? dirname(installer.getConfigPath()) : undefined,
@@ -441,7 +434,7 @@ export function registerConnectorCommands(program: Command, baseDeps: ConnectorD
 	addOptions(connector.command("rotate <harness>")).action(
 		action(async (harness, opts, ctx) => {
 			const name = canonicalHarness(harness);
-			const installer = connectorFor(name, opts.profile);
+			const installer = await connectorFor(name, opts.profile);
 			const registryKey = connectorRegistryKey(
 				name,
 				name === "hermes-agent" ? dirname(installer.getConfigPath()) : undefined,
@@ -521,7 +514,7 @@ export function registerConnectorCommands(program: Command, baseDeps: ConnectorD
 				const results = [];
 				const inline = [];
 				for (const harness of supportedHarnesses) {
-					const files = await inspectConnectorFiles(connectorFor(harness).getConfigPaths());
+					const files = await inspectConnectorFiles((await connectorFor(harness)).getConfigPaths());
 					if (files.inlineKeyFiles.length || files.scanIncomplete) inline.push({ harness, ...files });
 				}
 				for (const [harness, entry] of Object.entries(await new ConnectorRegistry(deps).read())) {
