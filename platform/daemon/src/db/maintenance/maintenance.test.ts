@@ -32,9 +32,8 @@ import { getDbOwner } from "../owner/runtime";
 async function createInitializedMaintenance(
 	options: Parameters<typeof createDbOwnerMaintenance>[0],
 ): Promise<DbOwnerMaintenance> {
-	if (options.owner) return createDbOwnerMaintenance(options);
-	const owner = createDbOwnerClient({ dbPath: options.dbPath });
-	await owner.initialize();
+	const owner = options.owner ?? createDbOwnerClient({ dbPath: options.dbPath });
+	if (options.owner === undefined) await owner.initialize();
 	const maintenance = createDbOwnerMaintenance({ ...options, owner });
 	return {
 		...maintenance,
@@ -506,6 +505,15 @@ describe("DB owner FTS maintenance", () => {
 			processed: 7,
 		});
 		expect(countFts(database.path)).toBe(7);
+		const replacementPid = owner.health().pid;
+		expect(replacementPid).not.toBeNull();
+		try {
+			await maintenance.close();
+			expect(owner.health().state).toBe("closed");
+			if (replacementPid !== null) expect(() => process.kill(replacementPid, 0)).toThrow();
+		} finally {
+			await owner.close();
+		}
 	});
 
 	test("rebuilds tokenizer state through the owner before chunking", async () => {
