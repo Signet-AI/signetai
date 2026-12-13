@@ -1635,6 +1635,40 @@ describe("session control permissions in team mode", () => {
 		}
 	}
 
+	const uploadOperations: readonly (readonly [
+		string,
+		"handleSessionEnd" | "handleCheckpointExtract" | "handlePreCompaction",
+	])[] = [
+		["session-end", "handleSessionEnd"],
+		["session-checkpoint-extract", "handleCheckpointExtract"],
+		["pre-compaction", "handlePreCompaction"],
+	];
+	for (const [hook, operation] of uploadOperations) {
+		it(`${hook} distinguishes invalid upload input from an internal TypeError`, async () => {
+			const hooks = await import("../hooks/hooks");
+			const failure = spyOn(hooks, operation).mockRejectedValue(new TypeError("private internal failure"));
+			try {
+				const app = teamApp();
+				const body = { harness: "openclaw", agentId: "agent-a", sessionKey: `internal-${hook}` };
+				const invalid = await app.request(`http://localhost/api/hooks/${hook}`, {
+					method: "POST",
+					headers: bearer("agent"),
+					body: JSON.stringify({ ...body, transcriptUpload: "invalid" }),
+				});
+				expect(invalid.status).toBe(400);
+				const internal = await app.request(`http://localhost/api/hooks/${hook}`, {
+					method: "POST",
+					headers: bearer("agent"),
+					body: JSON.stringify(body),
+				});
+				expect(internal.status).toBe(500);
+				expect(await internal.json()).toEqual({ error: "Hook execution failed" });
+			} finally {
+				failure.mockRestore();
+			}
+		});
+	}
+
 	it("still reads the session list with a read-only credential", async () => {
 		const list = await teamApp().request("http://localhost/api/sessions?agent_id=agent-a", {
 			headers: bearer("readonly"),

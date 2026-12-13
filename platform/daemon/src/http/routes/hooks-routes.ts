@@ -1106,7 +1106,7 @@ function registerSessionEnd(app: Hono): void {
 				});
 			}
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
-			if (e instanceof RangeError || e instanceof TypeError) return c.json({ error: e.message }, 400);
+			if (e instanceof RangeError || e instanceof HookUploadBadRequest) return c.json({ error: e.message }, 400);
 			logger.error("hooks", "Session end hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -1191,6 +1191,8 @@ function registerSkillInvocation(app: Hono): void {
 		}
 	});
 }
+class HookUploadBadRequest extends Error {}
+
 async function resolveHookTranscriptUpload(
 	c: Context,
 	body: { readonly harness: string; readonly transcriptUpload?: unknown },
@@ -1206,7 +1208,7 @@ async function resolveHookTranscriptUpload(
 		typeof ref.uploadId !== "string" ||
 		["transcript", "transcriptPath", "transcript_path"].some((key) => Reflect.get(body, key) !== undefined)
 	)
-		throw new TypeError("Provide transcriptUpload instead of transcript or transcriptPath");
+		throw new HookUploadBadRequest("Provide transcriptUpload instead of transcript or transcriptPath");
 	const upload = await getHookUploadForSessionEnd(c.get("principal"), ref.uploadId);
 	if (upload.agent_id !== agentId || upload.harness !== body.harness || upload.session_key !== sessionKey)
 		throw new HookUploadMissing();
@@ -1265,7 +1267,7 @@ function registerCheckpointExtract(app: Hono): void {
 			return c.json(result);
 		} catch (e) {
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
-			if (e instanceof TypeError) return c.json({ error: e.message }, 400);
+			if (e instanceof HookUploadBadRequest) return c.json({ error: e.message }, 400);
 			logger.error("hooks", "Checkpoint extract hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -1558,7 +1560,7 @@ function registerPreCompaction(app: Hono): void {
 			return c.json(result);
 		} catch (e) {
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
-			if (e instanceof TypeError) return c.json({ error: e.message }, 400);
+			if (e instanceof HookUploadBadRequest) return c.json({ error: e.message }, 400);
 			logger.error("hooks", "Pre-compaction hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}

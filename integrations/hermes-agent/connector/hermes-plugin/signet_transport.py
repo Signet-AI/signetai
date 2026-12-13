@@ -73,7 +73,7 @@ class _SnapshotState:
         _atomic_write(self.file,_json_dump({"version":1,"scope":self.scope,"offset":offset,"sha256":sha256,"checksum":_snapshot_digest([self.scope,offset,sha256])}))
 
 
-def _capture_remote_session_end(body,state,checkpoint,request,end,cancel,*,snapshot_directory=None,origin=None,on_prepared=None):
+def _capture_remote_session_end(body,state,checkpoint,request,end,cancel,*,snapshot_directory=None,origin=None,on_prepared=None,boundary=None):
     if not isinstance(body,dict): return body
     session=body.get("sessionKey",body.get("sessionId"))
     if request is not None and (not isinstance(session,str) or not isinstance(body.get("harness"),str)):
@@ -124,7 +124,7 @@ def _capture_remote_session_end(body,state,checkpoint,request,end,cancel,*,snaps
             if state["fingerprint"] != identity or state["totalBytes"]+state.get("baseOffset",0) != size:
                 raise ValueError("Transcript changed since upload admission")
         snapshot=_SnapshotState(snapshot_directory,origin,body)
-        boundary=body.get("boundary","turn" if body.get("reason")=="turn_snapshot" else "final")
+        boundary=body.get("boundary","turn" if body.get("reason")=="turn_snapshot" else "final") if boundary is None else boundary
         if boundary not in ("turn","final"): raise ValueError("Invalid transcript boundary")
         def hash_state(previous=None):
             base_offset=previous.get("baseOffset",0) if previous is not None else min(snapshot.acknowledged["offset"] if snapshot.acknowledged else 0,size)
@@ -1815,12 +1815,15 @@ class NodeTransport(SignetTransport):
             raise ValueError("Target origin does not match URL")
         self.target = dataclasses.replace(target, url=_url(target.url), origin=_url(target.origin))
         self.outbox = DurableOutbox(target.origin, env=env, harness=target.harness)
-        self.delivery_paths = {"/api/hooks/session-end", *delivery_paths}
+        self.delivery_paths = {"/api/hooks/session-end", "/api/hooks/session-checkpoint-extract", *delivery_paths}
         for path in self.delivery_paths:
             _delivery_path(path)
 
     def _send_entry(self, entry, deadline, **options):
-        if entry["path"] != "/api/hooks/session-end" or not self._remote_hook(entry["path"],entry["body"],deadline=deadline,**options):
+        is_checkpoint = entry["path"] == "/api/hooks/session-checkpoint-extract"
+        transcript = entry["body"].get("transcript") if isinstance(entry["body"], dict) else None
+        staged_checkpoint = is_checkpoint and (entry.get("upload") is not None or isinstance(transcript, str) and len(transcript.encode("utf-8")) > 4 * 1024 * 1024)
+        if not staged_checkpoint and (entry["path"] != "/api/hooks/session-end" or not self._remote_hook(entry["path"],entry["body"],deadline=deadline,**options)):
             try:
                 return self._send(entry["method"],entry["path"],entry["body"],captured_headers=entry["headers"],deadline=deadline,**options)
             except SignetApiError as error:
@@ -1834,7 +1837,7 @@ class NodeTransport(SignetTransport):
         for recovering in (False,True):
             try:
                 accept=[]
-                body=_capture_remote_session_end(entry["body"],upload,checkpoint,lambda method,path,**step:self._send(method,path,captured_headers=entry["headers"],deadline=deadline,cancel=options.get("cancel"),timeout=options.get("timeout"),**step),end,options.get("cancel"),snapshot_directory=self.outbox.directory/".transcript-snapshots",origin=self.target.origin,on_prepared=accept.append)
+                body=_capture_remote_session_end(entry["body"],upload,checkpoint,lambda method,path,**step:self._send(method,path,captured_headers=entry["headers"],deadline=deadline,cancel=options.get("cancel"),timeout=options.get("timeout"),**step),end,options.get("cancel"),snapshot_directory=None if is_checkpoint else self.outbox.directory/".transcript-snapshots",origin=self.target.origin,on_prepared=accept.append,boundary="turn" if is_checkpoint else None)
                 value=self._send(entry["method"],entry["path"],body,captured_headers=entry["headers"],deadline=deadline,**options)
                 if accept: accept[0](value)
                 return value

@@ -86,6 +86,38 @@ export interface HookRecallResponse {
 	readonly internal?: boolean;
 }
 
+export interface CheckpointExtractRequest {
+	readonly harness: string;
+	readonly sessionKey: string;
+	readonly agentId?: string;
+	readonly project?: string;
+	readonly transcript?: string;
+	readonly transcriptPath?: string;
+	readonly transcriptUpload?: { readonly uploadId: string };
+	readonly runtimePath?: string;
+}
+
+export interface CheckpointExtractResponse {
+	readonly queued?: boolean;
+	readonly jobId?: string;
+	readonly skipped?: boolean;
+	readonly transcriptCaptureJobId?: string;
+}
+
+export interface PreCompactionRequest {
+	readonly sessionKey: string;
+	readonly context?: string;
+	readonly harness?: string;
+	readonly agentId?: string;
+	readonly project?: string;
+	readonly sessionContext?: string;
+	readonly messageCount?: number;
+	readonly transcript?: string;
+	readonly transcriptPath?: string;
+	readonly transcriptUpload?: { readonly uploadId: string };
+	readonly runtimePath?: string;
+}
+
 export interface PreCompactionResponse {
 	readonly transcriptCaptureJobId?: string;
 	readonly instructions: string;

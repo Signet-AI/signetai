@@ -29,6 +29,103 @@ class UploadResumeConformanceTests(unittest.TestCase):
                 print(result.stdout.strip())
 
 class TransportTests(unittest.TestCase):
+    def test_checkpoint_utf8_inline_limit_and_staged_turn_upload(self):
+        import client
+        import hashlib
+        harness = "hermes-agent"
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_HEAD(self):
+                self.send_response(200)
+                self.end_headers()
+            def reply(self, code, body):
+                payload = json.dumps(body).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                if length > 10 * 1024 * 1024 or self.server.reject:
+                    self.reply(503 if self.server.reject else 413, {"error": "body limit"})
+                    return
+                data = json.loads(body)
+                if self.path == "/api/hooks/session-end/uploads":
+                    self.server.declared = data
+                    self.server.chunks = bytearray()
+                    self.reply(200, {"uploadId": self.server.upload_id, "receivedBytes": 0, "chunkBytes": 1024 * 1024})
+                    return
+                self.server.hook = (self.path, data)
+                self.reply(200, {"skipped": True, "transcriptCaptureJobId": "capture"})
+            def do_PATCH(self):
+                length = int(self.headers["Content-Length"])
+                body = self.rfile.read(length)
+                if self.path != "/api/hooks/session-end/uploads/" + self.server.upload_id:
+                    self.reply(404, {})
+                    return
+                if int(self.headers["upload-offset"]) != len(self.server.chunks):
+                    self.reply(409, {})
+                    return
+                if hashlib.sha256(body).hexdigest() != self.headers["upload-checksum"]:
+                    self.reply(422, {})
+                    return
+                self.server.chunks.extend(body)
+                self.reply(200, {"receivedBytes": len(self.server.chunks)})
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.upload_id = str(uuid.uuid4())
+        server.reject = False
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as home:
+                signet = client.SignetClient(agent_id="agent-a", env={"HOME": home, "SIGNET_DAEMON_URL": f"http://127.0.0.1:{server.server_port}", "SIGNET_API_KEY": "checkpoint-fixture"})
+                signet._transport.retries = 0
+                cap = 4 * 1024 * 1024
+                for text in ("small", "x" * cap, "x" * (cap + 1), "é" * (cap // 2), "é" * (cap // 2) + "x", "é" * (6 * 1024 * 1024)):
+                    size = len(text.encode("utf-8"))
+                    with self.subTest(bytes=size, multibyte=text.startswith("é")):
+                        server.declared = None
+                        server.hook = None
+                        result = signet.checkpoint_extract("conversation", text, project="project-a")
+                        self.assertIsNotNone(result)
+                        self.assertEqual(server.hook[0], "/api/hooks/session-checkpoint-extract")
+                        body = server.hook[1]
+                        self.assertEqual(body["sessionKey"], "conversation")
+                        self.assertEqual(body["harness"], harness)
+                        self.assertEqual(body["agentId"], "agent-a")
+                        self.assertEqual(body["project"], "project-a")
+                        if size <= cap:
+                            self.assertEqual(body["transcript"], text)
+                            self.assertNotIn("transcriptUpload", body)
+                            self.assertIsNone(server.declared)
+                            continue
+                        self.assertFalse("transcript" in body, "oversized transcript remained inline")
+                        self.assertEqual(body["transcriptUpload"], {"uploadId": server.upload_id})
+                        self.assertEqual(server.declared["boundary"], "turn")
+                        self.assertEqual(server.declared["totalBytes"], size)
+                        self.assertEqual(server.declared["sessionKey"], "conversation")
+                        self.assertEqual(server.declared["agentId"], "agent-a")
+                        self.assertEqual(server.declared["harness"], harness)
+                        self.assertEqual(len(server.chunks), size)
+                        self.assertEqual(hashlib.sha256(server.chunks).hexdigest(), hashlib.sha256(text.encode("utf-8")).hexdigest())
+                server.reject = True
+                with self.assertLogs(client.logger, level="WARNING") as logs:
+                    self.assertIsNone(signet.checkpoint_extract("failed", "é" * (cap // 2) + "x"))
+                diagnostic = "\n".join(logs.output)
+                self.assertIn("/api/hooks/session-checkpoint-extract", diagnostic)
+                self.assertIn("session=failed", diagnostic)
+                self.assertIn("agent=agent-a", diagnostic)
+                self.assertIn(str(cap + 1), diagnostic)
+                self.assertEqual(signet._transport.outbox.status()["pending"], 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+
     def test_clamped_retry_is_final_despite_early_late_or_backward_clock_wake(self):
         for wake, expected in ((0.399, 2), (0.4, 2), (0.401, 1)):
             with self.subTest(wake=wake):
