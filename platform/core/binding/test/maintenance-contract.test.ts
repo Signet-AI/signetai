@@ -67,7 +67,10 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
 			op: "offline.exportPage",
 			payload: { scope, snapshotId: "snapshot-token", maxRows: 1000, maxBytes: 1048576, includeEmbeddings: false },
 		},
-		{ op: "offline.exportOpen", payload: { scope, now, freeBytes: 10_000_000_000, budget: { ...budget, maxBytes: 1073741824 } } },
+		{
+			op: "offline.exportOpen",
+			payload: { scope, now, freeBytes: 10_000_000_000, budget: { ...budget, maxBytes: 1073741824 } },
+		},
 		{ op: "offline.exportClose", payload: { scope, snapshotId: "snapshot-token" } },
 		{
 			op: "index.admissionRepairStep",
@@ -121,7 +124,10 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
 			},
 		},
 		{ op: "telemetry.cliFinish", payload: { ...mutation, principal, token: "claim-a", outcome: "release" } },
-		{ op: "storage.snapshot", payload: { principal, destination: join(root, "snapshot.db"), now, budget: { ...budget, maxBytes: 1073741824 } } },
+		{
+			op: "storage.snapshot",
+			payload: { principal, destination: join(root, "snapshot.db"), now, budget: { ...budget, maxBytes: 1073741824 } },
+		},
 	];
 }
 
@@ -143,7 +149,9 @@ describe("frozen maintenance contract", () => {
 				command.op.startsWith("integrity.") ||
 				command.op.startsWith("recovery.") ||
 				command.op.startsWith("telemetry.") ||
-                command.op.startsWith("offline.") || command.op.startsWith("index.") || command.op === "storage.snapshot"
+				command.op.startsWith("offline.") ||
+				command.op.startsWith("index.") ||
+				command.op === "storage.snapshot"
 			) {
 				const result = handle.call(command.op, payload, mutating ? requestId : undefined);
 				assert.ok(result !== undefined, command.op);
@@ -216,7 +224,8 @@ describe("frozen maintenance contract", () => {
 		assert.throws(
 			() =>
 				maintenanceCall(handle, "offline.exportOpen", {
-					now, freeBytes: 10_000_000_000,
+					now,
+					freeBytes: 10_000_000_000,
 					scope,
 					budget: { ...budget, maxRows: MAINTENANCE_CAPS.maxBudgetRows + 1 },
 				}),

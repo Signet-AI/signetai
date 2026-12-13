@@ -25,7 +25,10 @@ function importBundle(
 
 const fixtures: Array<{ readonly root: string; readonly handle: CoreHandle }> = [];
 afterEach(() => {
-	for (const fixture of fixtures.splice(0)) { fixture.handle.close(); rmSync(fixture.root, { recursive: true, force: true }); }
+	for (const fixture of fixtures.splice(0)) {
+		fixture.handle.close();
+		rmSync(fixture.root, { recursive: true, force: true });
+	}
 });
 function open(): Database {
 	const root = mkdtempSync(join(tmpdir(), "portable-workspace-"));
