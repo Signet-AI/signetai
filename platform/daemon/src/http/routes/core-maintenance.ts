@@ -186,6 +186,10 @@ export function registerCoreMaintenanceRoutes(
 			const code =
 				error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "UNAVAILABLE";
 			const message = error instanceof Error ? error.message : "Maintenance owner unavailable";
+			if (code === "LIMIT_EXCEEDED" && message === "Export resource concurrency limit reached") {
+				c.header("Retry-After", "1");
+				return c.json({ error: { code, message }, retryable: true }, 429);
+			}
 			return c.json({ error: { code, message } }, code === "INVALID_REQUEST" || code === "LIMIT_EXCEEDED" ? 400 : 503);
 		} finally {
 			if (allocation && !retained) await rm(allocation.path, { force: true });

@@ -121,6 +121,20 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 	expect(inspected.status).toBe(200);
 	expect(existsSync(stale)).toBe(false);
 	expect(await inspected.json()).toMatchObject({ current: true, memoryCount: 0 });
+	const exportBudget = { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 };
+	const resources: string[] = [];
+	for (let i = 0; i < 4; i++) {
+		const opened = await request("offline.exportOpen", { scope, budget: exportBudget, clientNonce: `caller-${i}` });
+		expect(opened.status).toBe(200);
+		const body: { snapshotId: string } = await opened.json();
+		resources.push(body.snapshotId);
+	}
+	const busy = await request("offline.exportOpen", { scope, budget: exportBudget, clientNonce: "caller-4" });
+	expect(busy.status).toBe(429);
+	expect(busy.headers.get("Retry-After")).toBe("1");
+	for (const [i, snapshotId] of resources.entries()) {
+		expect((await request("offline.exportClose", { scope, snapshotId, clientNonce: `caller-${i}` })).status).toBe(200);
+	}
 	const snapshot = await request("storage.snapshot", {
 		now: new Date().toISOString(),
 		budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },

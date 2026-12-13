@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
 import { resolveSqliteJournalConfig, resolveWorkspaceLayout } from "@signet/core";
 import {
@@ -100,6 +101,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 	)
 		throw new Error("Offline hosts require an explicit local workspace-maintenance principal");
 	const workspace = realpathSync(resolve(options.workspace));
+	const clientNonce = randomUUID();
 	const readonly = options.access === "read" || options.access === "repairRead";
 	const layout = resolveWorkspaceLayout(workspace);
 	const database = layout.database;
@@ -159,6 +161,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				checkPrincipal(options, payload);
 				if (readonly && coreOperationMutates(op)) throw new Error("Read-only core host cannot mutate");
 				const request: Record<string, unknown> = { ...payload };
+				if (["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op)) request.clientNonce = clientNonce;
 				if (op === "storage.snapshot") Reflect.deleteProperty(request, "destination");
 				const result = await client
 					.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
@@ -229,7 +232,11 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				if (core.epoch === 0) throw new Error("Write host requires explicit schema initialization");
 			}
 			const disk = op === "offline.exportOpen" ? statfsSync(dirname(database)) : undefined;
-			const admittedPayload = disk ? { ...payload, freeBytes: disk.bavail * disk.bsize } : payload;
+			const admittedPayload = {
+				...payload,
+				...(disk ? { freeBytes: disk.bavail * disk.bsize } : {}),
+				...(["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op) ? { clientNonce } : {}),
+			};
 			return maintenanceCall(core, op, admittedPayload);
 		},
 		async close() {

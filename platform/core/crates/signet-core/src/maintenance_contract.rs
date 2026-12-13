@@ -469,6 +469,9 @@ pub struct OfflineImportLogChunkResponse {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OfflineExportPageRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub client_nonce: Option<String>,
     pub scope: MaintenanceScope,
     pub snapshot_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -495,6 +498,9 @@ pub struct OfflineExportPageResponse {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OfflineExportOpenRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub client_nonce: Option<String>,
     pub now: String,
     pub free_bytes: u64,
     pub scope: MaintenanceScope,
@@ -514,6 +520,9 @@ pub struct OfflineExportOpenResponse {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OfflineExportCloseRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub client_nonce: Option<String>,
     pub scope: MaintenanceScope,
     pub snapshot_id: String,
 }

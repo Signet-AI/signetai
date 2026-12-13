@@ -38,6 +38,26 @@ function page(core: CoreHandle, snapshotId: string, requestedScope = scope) {
 	});
 }
 
+test("independent client invocations share a bounded principal export quota", () => {
+	const { core } = fixture();
+	const tokens: string[] = [];
+	for (let i = 0; i < 4; i++) {
+		const result = core.call<{ snapshotId: string }>("offline.exportOpen", {
+			scope, budget, now, freeBytes: 10_000_000_000, clientNonce: `invocation-${i}`,
+		});
+		tokens.push(result.snapshotId);
+	}
+	assert.throws(() => core.call("offline.exportOpen", {
+		scope, budget, now, freeBytes: 10_000_000_000, clientNonce: "invocation-4",
+	}), { code: "LIMIT_EXCEEDED" });
+	assert.throws(() => core.call("offline.exportPage", {
+		scope, snapshotId: tokens[0], clientNonce: "invocation-1", maxRows: 1, maxBytes: 1048576, includeEmbeddings: false,
+	}), { code: "INVALID_REQUEST" });
+	for (const [i, snapshotId] of tokens.entries()) {
+		core.call("offline.exportClose", { scope, snapshotId, clientNonce: `invocation-${i}` });
+	}
+});
+
 test("immutable export pages bind scope, admit one principal and close idempotently", () => {
 	const { core, scratch } = fixture();
 	core

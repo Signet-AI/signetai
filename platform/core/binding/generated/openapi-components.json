@@ -1305,6 +1305,12 @@
     "OfflineExportCloseRequest": {
       "additionalProperties": false,
       "properties": {
+        "clientNonce": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "scope": {
           "$ref": "#/components/schemas/MaintenanceScope"
         },
@@ -1337,6 +1343,12 @@
       "properties": {
         "budget": {
           "$ref": "#/components/schemas/MaintenanceBudget"
+        },
+        "clientNonce": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "freeBytes": {
           "format": "uint64",
@@ -1385,6 +1397,12 @@
     "OfflineExportPageRequest": {
       "additionalProperties": false,
       "properties": {
+        "clientNonce": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cursor": {
           "type": [
             "string",

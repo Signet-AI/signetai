@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 struct Resource {
     scope: String,
     principal: String,
+    client_nonce: Option<String>,
     created: Instant,
     path: PathBuf,
     bytes: u64,
@@ -62,7 +63,10 @@ pub struct Exports {
     sweeper: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
 }
 
-fn identity(scope: &MaintenanceScope) -> Result<(String, String)> {
+fn identity(scope: &MaintenanceScope, client_nonce: Option<&str>) -> Result<(String, String)> {
+    if client_nonce.is_some_and(|nonce| nonce.is_empty() || nonce.len() > 128) {
+        return Err(Error::Invalid("Invalid export client nonce".into()));
+    }
     scope.validate()?;
     let principal = match scope {
         MaintenanceScope::WorkspaceBackup { principal }
@@ -72,7 +76,7 @@ fn identity(scope: &MaintenanceScope) -> Result<(String, String)> {
         principal.require_workspace()?;
     }
     Ok((
-        serde_json::to_string(scope).map_err(|e| Error::Invalid(e.to_string()))?,
+        serde_json::to_string(&(scope, client_nonce)).map_err(|e| Error::Invalid(e.to_string()))?,
         serde_json::to_string(principal).map_err(|e| Error::Invalid(e.to_string()))?,
     ))
 }
@@ -217,7 +221,7 @@ impl Exports {
             ));
         }
         let created = Instant::now();
-        let (scope, principal) = identity(&request.scope)?;
+        let (scope, principal) = identity(&request.scope, request.client_nonce.as_deref())?;
         request.budget.validate()?;
         let now = time::OffsetDateTime::parse(
             &request.now,
@@ -227,15 +231,19 @@ impl Exports {
         self.start_sweeper()?;
         let mut registry = self.registry()?;
         registry.expire()?;
+        let principal_resources: Vec<_> = registry
+            .resources
+            .values()
+            .filter(|r| r.principal == principal)
+            .collect();
         if registry.resources.len() >= 64
-            || registry
-                .resources
-                .values()
-                .any(|r| r.principal == principal)
+            || principal_resources.len() >= 4
+            || principal_resources
+                .iter()
+                .any(|r| r.client_nonce == request.client_nonce)
         {
             return Err(Error::LimitExceeded(
-                "An export resource is still admitted for this principal or the resource limit was reached"
-                    .into(),
+                "Export resource concurrency limit reached".into(),
             ));
         }
         let metric = source.query(
@@ -306,6 +314,7 @@ impl Exports {
             Resource {
                 scope,
                 principal,
+                client_nonce: request.client_nonce.clone(),
                 created,
                 path,
                 bytes,
@@ -326,7 +335,7 @@ impl Exports {
         &mut self,
         request: &OfflineExportPageRequest,
     ) -> Result<OfflineExportPageResponse> {
-        let (scope, _) = identity(&request.scope)?;
+        let (scope, _) = identity(&request.scope, request.client_nonce.as_deref())?;
         self.validate_token(&scope, &request.snapshot_id)?;
         let mut registry = self.registry()?;
         if registry
@@ -375,7 +384,7 @@ impl Exports {
         &mut self,
         request: &OfflineExportCloseRequest,
     ) -> Result<OfflineExportCloseResponse> {
-        let (scope, _) = identity(&request.scope)?;
+        let (scope, _) = identity(&request.scope, request.client_nonce.as_deref())?;
         self.validate_token(&scope, &request.snapshot_id)?;
         self.registry()?.remove(&request.snapshot_id)?;
         Ok(OfflineExportCloseResponse { closed: true })
