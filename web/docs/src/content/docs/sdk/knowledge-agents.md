@@ -34,7 +34,7 @@ const attributes = await client.getAspectAttributes("entity-id", "aspect-id", {
 
 `listKnowledgeEntities` and `getPinnedEntities` return `{ items, limit, offset }`.
 
-Some options are sent under names the daemon does not read, so they have no effect (BUGREF-R1-4):
+Some options are sent under names the daemon does not read, so they have no effect ([#2458](https://github.com/Signet-AI/signetai/issues/2458)):
 
 - `listKnowledgeEntities` sends `query`; the daemon reads the search text only from `q`.
 - `pinEntity` sends `agentId`; the pin route reads only `agent_id`, so the daemon resolves the agent as if none was requested. `unpinEntity` sends `agent_id` and is not affected.

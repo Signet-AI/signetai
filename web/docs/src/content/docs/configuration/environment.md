@@ -41,7 +41,7 @@ Exceptions:
 |---|---|---|---|
 | `SIGNET_PORT` | `3850` | Daemon listen port. Clients use it to build the local daemon URL | daemon, CLI, connectors, plugins |
 | `SIGNET_HOST` | `127.0.0.1` | Host that clients use for the local daemon URL. A hostname or IP address, not a URL | daemon, CLI, connectors, plugins |
-| `SIGNET_BIND` | from `network.mode` | Daemon listen address. `localhost` mode binds `127.0.0.1`. In team mode, `tailscale` mode binds loopback plus tailnet addresses, and an explicit address is used as given. Outside team mode a non-loopback bind is refused and the daemon listens on `127.0.0.1`. `GET /health` reports the result in `binding` | daemon, `signet daemon start` |
+| `SIGNET_BIND` | from `network.mode` | Daemon listen address. `localhost` mode binds `127.0.0.1`. In team mode, an explicit address is used as given. Outside team mode a non-loopback bind is refused and the daemon listens on `127.0.0.1`. `GET /health` reports the result in `binding` | daemon, `signet daemon start` |
 | `SIGNET_DAEMON_URL` | unset | Daemon origin for clients, such as `https://signet.example.com` | CLI, connectors, plugins |
 | `SIGNET_AGENT_ID` | `default` | Agent that requests act for when they do not name one | daemon, CLI hooks, connectors, plugins |
 | `SIGNET_TRUSTED_DAEMON_ORIGINS` | unset | Comma-separated remote daemon origins that the Hermes Agent plugin may send its API key to | Hermes Agent |

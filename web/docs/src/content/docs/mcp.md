@@ -900,12 +900,12 @@ accepted, not when it finishes; poll `signet_org_job` for the result.
 
 | Tool | Parameters | Purpose | Who can call |
 |------|------------|---------|--------------|
-| `signet_org_settings` | `action: "get"`, or `action: "set"` with any of `name` (1–128 chars), `passwordLogin`, `requireSso` (booleans), `sessionTtlSeconds`, `connectorKeyTtlSeconds` (60–31536000), `auditRetentionDays` (1–3650) | Read or change the name, sign-in policy, session lifetimes, and audit retention | Admin, for both read and change (BUGREF-R2-2) |
+| `signet_org_settings` | `action: "get"`, or `action: "set"` with any of `name` (1–128 chars), `passwordLogin`, `requireSso` (booleans), `sessionTtlSeconds`, `connectorKeyTtlSeconds` (60–31536000), `auditRetentionDays` (1–3650) | Read or change the name, sign-in policy, session lifetimes, and audit retention | Admin, for both read and change ([#2461](https://github.com/Signet-AI/signetai/issues/2461)) |
 | `signet_org_sso_set` | `issuer` (URL), `clientId` (1–128 chars), `clientSecretRef` (Secrets reference, 1–128 chars); all required | Set up SSO | Unrestricted admin session |
 | `signet_org_email_status` | none | Whether email is set up, and how many messages are queued or failed. The SMTP password is never returned | Admin |
 | `signet_org_invite_link` | `inviteId` (required) | A fresh one-use link for a pending invitation. The previously copied link stops working; an emailed link keeps working | Admin |
 | `signet_org_invite_resend` | `inviteId` (required) | Email a fresh link and return another copyable one. Earlier links stop working. Needs configured email and a public URL. Returns when queued | Admin |
-| `signet_org_user_lookup` | `q` (required, at least 2 characters, max 128); `limit` (1–50, default 20); `cursor` | Search names and emails (BUGREF-R2-1) | Admin, or compliance with `classify`; no agent or project restriction |
+| `signet_org_user_lookup` | `q` (required, at least 2 characters, max 128); `limit` (1–50, default 20); `cursor` | Search names and emails ([#2461](https://github.com/Signet-AI/signetai/issues/2461)) | Admin, or compliance with `classify`; no agent or project restriction |
 | `signet_org_access` | `userId`, `agentId`, or both (at least one) | Explain what a person can reach, who can use an agent, or why one person can or cannot use one agent | Admin or compliance, with `audit` |
 | `signet_org_audit` | `actor`, `action` (max 128 chars); `since` (ISO datetime); `cursor`; `limit` (1–1000) | A page of audit events | `audit` |
 | `signet_org_job` | `jobId` (required) | A tracked job's status and progress | Job creator, or admin (see [job exceptions](/api/organization/#keys-audit-and-jobs)) |
