@@ -276,7 +276,7 @@ The extraction workload is retired. It reports `status: "disabled"`,
 | Field | Meaning |
 |---|---|
 | `quarantined` | Captures quarantined after an interrupted run: two recorded daemon crashes during processing, or an interrupted run after the attempt budget was spent. They are not retried until requeued with [`POST /api/diagnostics/queue/repair`](#post-apidiagnosticsqueuerepair) (`tables: ["capture"]`). |
-| `stuckSessions` | Sessions with 32 or more live-turn capture jobs that are not dropped and not pending, processing, or deferred. |
+| `stuckSessions` | Sessions with 32 or more live-turn capture jobs that are not dropped and can no longer run: not processing, not deferred, and not pending or failed with retries left. |
 | `waiting` | Captures admitted more than two minutes ago that can still complete. |
 | `dropped` | Turns that were not captured. |
 

@@ -559,7 +559,7 @@ The agent comes from `agentId` or `agent_id`, the `x-signet-agent-id` header, an
 
 ## GET /memory/similar
 
-Returns memories whose embeddings are closest to an existing memory. The agent is resolved as for `GET /memory/search` (without `all`). Deleted memories, superseded memories, and saved aggregate-recall answers are excluded, both as the anchor and as results. Fewer than `k` results can come back. When a candidate found by the vector search is dropped by the final row check and fewer than `k` remain, the response includes `"truncated": true`.
+Returns memories whose embeddings are closest to an existing memory. The agent is resolved as for `GET /memory/search` (without `all`). Deleted memories and saved aggregate-recall answers are excluded, both as the anchor and as results. Fewer than `k` results can come back. When a candidate found by the vector search is dropped by the final row check and fewer than `k` remain, the response includes `"truncated": true`.
 
 <EndpointSpec
 	rows={{
