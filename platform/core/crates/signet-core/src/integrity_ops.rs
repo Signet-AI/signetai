@@ -267,7 +267,37 @@ pub fn telemetry_repair(
     })
 }
 
-pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<IntegrityStepResponse> {
+pub struct StepScan {
+    expected: Rows,
+    response: IntegrityStepResponse,
+    repair: Option<IntegrityTelemetryRepairRequest>,
+    read_error: Option<(i32, String)>,
+}
+
+impl StepScan {
+    pub fn read_result(&self) -> Result<()> {
+        match &self.read_error {
+            Some((code, message)) => Err(Error::Sqlite {
+                code: *code,
+                message: message.clone(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    pub fn witnessed_error(&self, error: &Error) -> bool {
+        matches!((&self.read_error, error), (Some((expected_code, expected_message)), Error::Sqlite { code, message }) if expected_code == code && expected_message == message)
+    }
+}
+
+fn checkpoint_row(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Rows> {
+    tx.query(
+        "SELECT * FROM db_integrity_checkpoints WHERE checkpoint_key=?",
+        Params::Positional(&[checkpoint_key.into()]),
+    )
+}
+
+pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Option<StepScan>> {
     request.principal.require_workspace()?;
     request.scope.validate()?;
     match (&request.scope, &request.principal) {
@@ -300,6 +330,20 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
     {
         return Err(Error::Invalid("Invalid integrity row controls".into()));
     }
+    let timestamp = chrono::DateTime::parse_from_rfc3339(&request.now)
+        .map_err(|e| Error::Invalid(e.to_string()))?
+        .with_timezone(&chrono::Utc);
+    let cutoff = (timestamp - chrono::Duration::hours(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    if !tx
+        .query(
+            "SELECT request_id FROM core_request_results WHERE request_id=? AND committed_at>?",
+            Params::Positional(&[request.request_id.as_str().into(), cutoff.as_str().into()]),
+        )?
+        .is_empty()
+    {
+        return Ok(None);
+    }
     let schema_version: u32 = tx
         .schema_version()?
         .try_into()
@@ -310,30 +354,28 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
     {
         return Err(Error::Invalid("Integrity schema conflict".into()));
     }
-    let mut cp = ensure(tx, &request.checkpoint_key, &request.now)
-        .map_err(|error| stage(error, "checkpoint admission"))?;
-    let stored = tx.query(
-        "SELECT schema_version FROM db_integrity_checkpoints WHERE checkpoint_key=?",
-        Params::Positional(&[request.checkpoint_key.as_str().into()]),
-    )?;
-    if stored.first("schema_version").and_then(Value::as_i64) != Some(i64::from(schema_version))
+    key(&request.checkpoint_key)?;
+    let expected = checkpoint_row(tx, &request.checkpoint_key)?;
+    let initial = || IntegrityCheckpoint {
+        checkpoint_key: request.checkpoint_key.clone(),
+        cursor: String::new(),
+        checked_tables: 0,
+        failed_tables: 0,
+        skipped_tables: 0,
+        scanned_tables: 0,
+        object_cursor: String::new(),
+        object_rowid: None,
+        pages_checked: 0,
+        bytes_checked: 0,
+        attempt_count: 0,
+        schema_version: i64::from(schema_version),
+        status: IntegrityCheckpointStatus::Running,
+    };
+    let mut cp = read(tx, &request.checkpoint_key)?.unwrap_or_else(initial);
+    if cp.schema_version != i64::from(schema_version)
         || matches!(cp.status, IntegrityCheckpointStatus::Complete)
     {
-        cp = IntegrityCheckpoint {
-            checkpoint_key: request.checkpoint_key.clone(),
-            cursor: String::new(),
-            checked_tables: 0,
-            failed_tables: 0,
-            skipped_tables: 0,
-            scanned_tables: 0,
-            object_cursor: String::new(),
-            object_rowid: None,
-            pages_checked: 0,
-            bytes_checked: 0,
-            attempt_count: 0,
-            schema_version: i64::from(schema_version),
-            status: IntegrityCheckpointStatus::Running,
-        };
+        cp = initial();
     }
     if !matches!(cp.status, IntegrityCheckpointStatus::Running) {
         return Err(Error::Invalid(
@@ -347,6 +389,8 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
     if rows.is_empty() && cp.cursor.as_str() < TELEMETRY_CURSOR {
         rows = tx.query("SELECT name, type, sql, ? AS cursor FROM sqlite_schema WHERE type='table' AND name='telemetry_events'", Params::Positional(&[TELEMETRY_CURSOR.into()]))?;
     }
+    let mut repair = None;
+    let mut read_error = None;
     let mut phase = IntegrityPhase::Running;
     let mut messages = Vec::new();
     let mut scanned_rows = 0;
@@ -471,9 +515,10 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
                                 }
                             }
                             Err(Error::Sqlite { code, message }) => {
-                                if !matches!(code, 11 | 26) {
+                                if !matches!(code & 255, 11 | 26) {
                                     return Err(Error::Sqlite { code, message });
                                 }
+                                read_error = Some((code, message.clone()));
                                 messages.push(message);
                                 failed = true;
                             }
@@ -503,21 +548,15 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
                         .cloned(),
                 );
                 if failed && name == "telemetry_events" {
-                    telemetry_repair(
-                        tx,
-                        &IntegrityTelemetryRepairRequest {
-                            request_id: request.request_id.clone(),
-                            now: request.now.clone(),
-                            principal: request.principal.clone(),
-                            actor: "integrity.sweep".into(),
-                            reason: "Targeted telemetry integrity check failed".into(),
-                            expected_check: result,
-                            expected_schema_version: schema_version,
-                        },
-                    )?;
-                    failed = !tx
-                        .integrity_check(&IntegrityCheckMode::Table, Some(&name), &request.limits)?
-                        .ok;
+                    repair = Some(IntegrityTelemetryRepairRequest {
+                        request_id: request.request_id.clone(),
+                        now: request.now.clone(),
+                        principal: request.principal.clone(),
+                        actor: "integrity.sweep".into(),
+                        reason: "Targeted telemetry integrity check failed".into(),
+                        expected_check: result,
+                        expected_schema_version: schema_version,
+                    });
                 }
             }
             Ok(())
@@ -525,6 +564,7 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
         if let Err(error) = checked {
             match error {
                 Error::Sqlite { code, message } if matches!(code & 255, 11 | 26) => {
+                    read_error = Some((code, message.clone()));
                     messages.push(message);
                     failed = true;
                     finished = true;
@@ -552,8 +592,7 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
         .map_err(|error| stage(error, "page metrics"))?;
     cp.pages_checked = pages;
     cp.bytes_checked = bytes;
-    persist(tx, &cp, &request.now).map_err(|error| stage(error, "checkpoint commit"))?;
-    Ok(IntegrityStepResponse {
+    let response = IntegrityStepResponse {
         checkpoint: cp.clone(),
         messages,
         phase: if remaining == 0 {
@@ -570,5 +609,43 @@ pub fn step(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Integrity
         remaining,
         has_more: remaining > 0,
         schema_version,
-    })
+    };
+    Ok(Some(StepScan {
+        expected,
+        response,
+        repair,
+        read_error,
+    }))
+}
+
+pub fn step_commit(
+    tx: &mut Tx<'_>,
+    request: &IntegrityStepRequest,
+    scan: Option<StepScan>,
+) -> Result<IntegrityStepResponse> {
+    let conflict = || Error::Conflict("Integrity checkpoint conflict".into());
+    let mut scan = scan.ok_or_else(conflict)?;
+    if checkpoint_row(tx, &request.checkpoint_key)? != scan.expected
+        || tx.schema_version()? != i64::from(scan.response.schema_version)
+    {
+        return Err(conflict());
+    }
+    if let Some(repair) = scan.repair {
+        telemetry_repair(tx, &repair)?;
+        if tx
+            .integrity_check(
+                &IntegrityCheckMode::Table,
+                Some("telemetry_events"),
+                &request.limits,
+            )?
+            .ok
+        {
+            scan.response.checkpoint.failed_tables -= 1;
+            scan.response.failed_tables -= 1;
+        }
+    }
+    ensure(tx, &request.checkpoint_key, &request.now)?;
+    persist(tx, &scan.response.checkpoint, &request.now)
+        .map_err(|error| stage(error, "checkpoint commit"))?;
+    Ok(scan.response)
 }

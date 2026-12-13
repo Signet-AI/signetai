@@ -8,7 +8,7 @@ import type {
 	IntegrityStepResponse,
 } from "@signet/core-binding";
 import { MAINTENANCE_CAPS } from "@signet/core-binding";
-import { DbOwnerDeadlineError, type DbOwnerClient } from "../owner/client";
+import { DbOwnerDeadlineError, DbOwnerError, type DbOwnerClient } from "../owner/client";
 import { runOwnerJob, type DbOwnerMaintenanceOptions } from "../maintenance/maintenance";
 import { maintenanceOwnerRequest } from "../maintenance/core-operation";
 import { updateDatabaseIntegrityStatus, type DatabaseIntegrityProgress } from "./integrity";
@@ -185,7 +185,14 @@ export async function runIncrementalDatabaseIntegrityCheck(
 				"integrity.step",
 				"maintenance",
 				jobOptions(),
-			);
+			).catch((error: unknown) => {
+				if (error instanceof DbOwnerError && error.code === "CONFLICT") return undefined;
+				throw error;
+			});
+			if (result === undefined) {
+				cp = await getCheckpoint(options.owner, key, jobOptions());
+				continue;
+			}
 			const before = cp;
 			cp = result.checkpoint;
 			remaining = result.remaining;

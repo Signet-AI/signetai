@@ -40,6 +40,8 @@ pub enum Error {
     #[error("unsupported core operation: {0}")]
     Unsupported(String),
     #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
     Invalid(String),
 }
 
