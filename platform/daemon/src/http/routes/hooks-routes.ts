@@ -1542,6 +1542,7 @@ function registerPreCompaction(app: Hono): void {
 			const result = await handlePreCompaction(
 				{ ...body, author: c.get("author") },
 				await resolveHookReadScope(c, agentId, { useDefaultReadAgent: true }),
+				workspaceRoots(),
 				upload,
 			);
 			if (transcriptPath) {

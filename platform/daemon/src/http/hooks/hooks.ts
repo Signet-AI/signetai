@@ -1357,6 +1357,7 @@ interface HookTranscriptCapture {
 async function captureHookEvidence(
 	hook: string,
 	req: PreCompactionRequest | CheckpointExtractRequest,
+	workspaces: readonly string[],
 	upload: HookUploadEndState | undefined,
 ): Promise<HookTranscriptCapture> {
 	if (!upload) return {};
@@ -1373,6 +1374,7 @@ async function captureHookEvidence(
 							cwd: req.project,
 							author: req.author,
 						},
+						workspaces,
 						upload,
 					);
 		if (!result?.queued || !result.transcriptCaptureJobId)
@@ -1393,11 +1395,12 @@ async function captureHookEvidence(
 export async function handlePreCompaction(
 	req: PreCompactionRequest,
 	readScope: ReadScope,
+	workspaces: readonly string[],
 	upload?: HookUploadEndState,
 ): Promise<PreCompactionResponse> {
 	const scope = requireReadScope(readScope);
 	requireWriteAuthor(req.author);
-	const capture = await captureHookEvidence("pre-compaction", req, upload);
+	const capture = await captureHookEvidence("pre-compaction", req, workspaces, upload);
 	const config = loadHooksConfig().preCompaction || {};
 
 	logger.info("hooks", "Pre-compaction hook", {
@@ -2472,7 +2475,7 @@ export async function handleCheckpointExtract(
 	requireWriteAuthor(req.author);
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey: req.sessionKey });
 	await ensureAgentRegistered(agentId);
-	const capture = await captureHookEvidence("session-checkpoint-extract", req, upload);
+	const capture = await captureHookEvidence("session-checkpoint-extract", req, workspaces, upload);
 	const memoryCfg = loadMemoryConfig(getAgentsDir());
 	if (!memoryCfg.pipelineV2.enabled && !memoryCfg.pipelineV2.shadowMode) {
 		logger.info("hooks", "Checkpoint extract skipped — pipeline disabled");
