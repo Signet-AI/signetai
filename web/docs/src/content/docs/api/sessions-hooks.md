@@ -374,12 +374,21 @@ without capturing the supplied transcript or ending the session.
 `clear` resets the session's startup dedupe, recall epoch, and continuity state
 and returns `{ "memoriesSaved": 0 }`; it also does not capture or end the session.
 Neither case creates capture jobs, transcript rows, indexes, or audit artifacts.
-With a local `transcriptPath` and session key, these calls only refresh skill
-usage in the background after the hook response. The scan uses bounded
-DB-owner batches, a 30-second deadline, and the session deletion fence.
+With a local `transcriptPath`, these calls only refresh skill usage in the
+background after the hook response. When no session key is supplied, invocation
+provenance uses each record's session identity from the transcript, as on the
+existing scan path; the resolved agent never changes. The scan uses bounded
+DB-owner batches, a 30-second deadline, and the session deletion fence. Scans
+coalesce by agent and session: at most one runs, with one pending refresh for
+requests received while it runs. Daemon shutdown aborts running work and drops
+pending refreshes.
 Failures log a warning with the agent, session, and reason, without retrying;
 later hooks and the final capture job rescan idempotently. Queued final captures
-keep their durable job retries. The final capture behavior below applies to the
+keep their durable job retries. A capturing boundary still ends the session
+and removes presence if ordinary enqueue failure returns `queued: false`; that
+response reports failed capture admission, not a non-ending boundary. A bypassed
+session-end performs the existing lifecycle end check, end marking, and presence
+removal without capturing. The final capture behavior below applies to the
 other recognized reasons.
 `lastAssistantMessage` is an optional string (other types return `400`). The
 daemon appends it at a capturing session boundary only when the request has neither
@@ -705,6 +714,15 @@ consumers and will mirror `results` and `results.length` during the
 transition period. `message` is the canonical formatted recall brief used by
 thin harness hooks so connectors do not reimplement ranking or presentation
 rules.
+
+### POST /api/hooks/skill-invocation
+
+Report a resolved skill invocation with `harness`, `skillName` (or `skill`),
+and optional session identity, `toolUseId`, timing, and outcome fields. A
+successful write or an already recorded invocation returns `200` with
+`{ "recorded": true }`; deduplication does not change that acknowledgment.
+A real database failure returns `500`, so callers can retry. `origin: "scan"`
+is reserved for transcript-derived rows and returns `400` for this route.
 
 ### POST /api/hooks/pre-compaction
 

@@ -3254,6 +3254,59 @@ describe("transcript capture worker", () => {
 		).toEqual({ n: 20 });
 	});
 
+	it("scans skill usage in a noise session without indexing its transcript", async () => {
+		const sessionKey = "test-noise-skill";
+		const path = join(dir, "noise.jsonl");
+		const at = new Date().toISOString();
+		writeFileSync(
+			path,
+			[
+				JSON.stringify({ type: "user", sessionId: sessionKey, message: { role: "user", content: "Search please." } }),
+				JSON.stringify({
+					type: "assistant",
+					sessionId: sessionKey,
+					message: {
+						role: "assistant",
+						content: [{ type: "tool_use", name: "Skill", id: "noise-tool", input: { skill: "web-search" } }],
+					},
+				}),
+				JSON.stringify({
+					type: "user",
+					sessionId: sessionKey,
+					message: { role: "user", content: [{ type: "tool_result", tool_use_id: "noise-tool", is_error: false }] },
+				}),
+			].join("\n"),
+		);
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "default",
+			harness: "claude-code",
+			sessionKey,
+			sessionId: sessionKey,
+			project: null,
+			transcript: "",
+			transcriptPath: path,
+			basePath: dir,
+			capturedAt: at,
+			endedAt: at,
+		});
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT status FROM transcript_capture_jobs WHERE id = ?").get(id),
+			),
+		).toEqual({ status: "completed" });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT session_id FROM skill_invocations WHERE tool_use_id = 'noise-tool'").all(),
+			),
+		).toEqual([{ session_id: sessionKey }]);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT source_path FROM memory_artifacts WHERE session_key = ?").all(sessionKey),
+			),
+		).toEqual([]);
+	});
+
 	it("completes a job when deletion is admitted between canonical commit and skill scan", async () => {
 		const key = "deleted-before-skill-scan";
 		const path = join(dir, `${key}.jsonl`);

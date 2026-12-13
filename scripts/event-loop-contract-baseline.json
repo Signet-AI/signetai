@@ -1827,14 +1827,14 @@
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1610,
+      "line": 1620,
       "api": "existsSync",
       "source": "if (!existsSync(getCurrentMemoryDbPath())) {",
       "category": "hot-path"
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1617,
+      "line": 1627,
       "api": "withReadDb",
       "source": "getDbAccessor().withReadDb(",
       "category": "hot-path",
@@ -4354,7 +4354,7 @@
     },
     {
       "path": "transcripts/capture/worker.ts",
-      "line": 1071,
+      "line": 1073,
       "api": "withReadDbAsync",
       "source": "return await dbAccessor.withReadDbAsync(",
       "category": "hot-path",
@@ -4362,7 +4362,7 @@
     },
     {
       "path": "transcripts/capture/worker.ts",
-      "line": 1194,
+      "line": 1196,
       "api": "withReadDbAsync",
       "source": "return await dbAccessor.withReadDbAsync(",
       "category": "hot-path",

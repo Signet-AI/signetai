@@ -17,26 +17,46 @@ interface SkillScanTarget {
 	readonly agentId: string;
 	readonly agentsDir: readonly string[];
 	readonly origin?: string;
-	readonly expectedSessionId: string;
+	readonly expectedSessionId?: string;
 	readonly captureJob?: CaptureJobRef;
 	readonly signal?: AbortSignal;
 	readonly deadlineMs?: number;
 }
 
-export function scheduleTranscriptSkillScan(
-	args: Pick<SkillScanTarget, "harness" | "agentId" | "expectedSessionId"> & { readonly transcriptPath: string },
-): void {
+type BackgroundScan = Pick<SkillScanTarget, "harness" | "agentId" | "expectedSessionId" | "signal"> & {
+	readonly transcriptPath: string;
+};
+const backgroundScans = new Map<string, { args: BackgroundScan; pending: boolean }>();
+
+export function scheduleTranscriptSkillScan(args: BackgroundScan): void {
+	if (args.signal?.aborted) return;
+	const key = JSON.stringify([args.agentId, args.expectedSessionId]);
+	const running = backgroundScans.get(key);
+	if (running) {
+		running.args = args;
+		running.pending = true;
+		return;
+	}
+	const state = { args, pending: true };
+	backgroundScans.set(key, state);
 	setImmediate(() => {
 		void attemptAsync(async () => {
 			try {
-				await recordSkillsFromTranscript({ ...args, deadlineMs: 30_000 });
-			} catch (error) {
-				logger.warn("skills", "Background transcript skill scan failed", {
-					agentId: args.agentId,
-					sessionKey: args.expectedSessionId,
-					reason: error instanceof Error ? error.message : String(error),
-				});
-				throw error;
+				while (state.pending && !state.args.signal?.aborted) {
+					state.pending = false;
+					const target = state.args;
+					try {
+						await recordSkillsFromTranscript({ ...target, deadlineMs: 30_000 });
+					} catch (error) {
+						logger.warn("skills", "Background transcript skill scan failed", {
+							agentId: target.agentId,
+							sessionKey: target.expectedSessionId,
+							reason: error instanceof Error ? error.message : String(error),
+						});
+					}
+				}
+			} finally {
+				backgroundScans.delete(key);
 			}
 		});
 	});
@@ -70,6 +90,7 @@ async function recordScan(
 	path: string,
 	run: (signal: AbortSignal) => Promise<TranscriptSkillScan>,
 ): Promise<void> {
+	const startedAt = new Date().toISOString();
 	const deadline = performance.now() + (args.deadlineMs ?? 30_000);
 	const timeout = new AbortController();
 	const timer = setTimeout(
@@ -79,12 +100,21 @@ async function recordScan(
 	const signal = args.signal ? AbortSignal.any([args.signal, timeout.signal]) : timeout.signal;
 	try {
 		signal.throwIfAborted();
-		if (!args.expectedSessionId.trim()) throw new Error("Transcript skill scan requires a session");
-		const scanGeneration = await admitSkillScan(args.agentId, args.expectedSessionId, {
-			signal,
-			deadlineMs: deadline - performance.now(),
-		});
-		if (scanGeneration < 0) {
+		const generations = new Map<string, number>();
+		const generation = async (sessionId: string): Promise<number> => {
+			const known = generations.get(sessionId);
+			if (known !== undefined) return known;
+			const admitted = await admitSkillScan(
+				args.agentId,
+				sessionId,
+				{ signal, deadlineMs: deadline - performance.now() },
+				startedAt,
+			);
+			generations.set(sessionId, admitted);
+			return admitted;
+		};
+		const scanGeneration = args.expectedSessionId ? await generation(args.expectedSessionId) : undefined;
+		if (scanGeneration !== undefined && scanGeneration < 0) {
 			logger.warn("skills", "Transcript skill scan skipped", {
 				agentId: args.agentId,
 				sessionKey: args.expectedSessionId,
@@ -116,6 +146,9 @@ async function recordScan(
 		};
 		for (const rec of scan.records) {
 			if (args.expectedSessionId && rec.sessionId !== args.expectedSessionId) continue;
+			const sessionId = rec.sessionId || args.expectedSessionId;
+			const currentGeneration = sessionId ? await generation(sessionId) : undefined;
+			if (currentGeneration !== undefined && currentGeneration < 0) continue;
 			batch.push({
 				skillName: rec.skillName,
 				agentId: args.agentId,
@@ -123,14 +156,14 @@ async function recordScan(
 				latencyMs: rec.latencyMs,
 				success: rec.success,
 				harness: args.harness,
-				sessionId: rec.sessionId || args.expectedSessionId,
+				sessionId,
 				toolUseId: rec.toolUseId,
 				cwd: rec.cwd,
 				args: rec.args,
 				origin: args.origin ?? "scan",
 				createdAt: rec.createdAtMs > 0 ? new Date(rec.createdAtMs).toISOString() : undefined,
 				captureJob: args.captureJob,
-				scanGeneration,
+				scanGeneration: currentGeneration,
 			});
 			if (batch.length === SKILL_INVOCATION_BATCH_SIZE) await flush();
 		}

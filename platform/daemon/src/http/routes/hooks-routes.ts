@@ -155,10 +155,12 @@ import { openBoundedSse } from "../server/sse-stream.js";
 import { validateTemporalTimeOptions } from "../../recall/temporal/recall";
 import { getTranscriptCaptureJobStatus } from "../../transcripts/capture/worker";
 import { scheduleTranscriptSkillScan } from "../../transcripts/capture/skill-transcript-scan";
+import { normalizeSessionBoundaryReason } from "../../sessions/end-state";
 import { isRetryableWritePressure, transcriptCapturePressureReason } from "../../db/maintenance/write-pressure";
 import { autoConnectGraphiq } from "./graphiq-routes.js";
 import {
 	AGENTS_DIR,
+	bindAbort,
 	authConfig,
 	authCrossAgentMessageLimiter,
 	authRecallLlmLimiter,
@@ -1049,17 +1051,24 @@ function registerSessionEnd(app: Hono): void {
 
 			if (sessionKey)
 				await checkTranscriptLifecycle({ agentId, sessionKey: normalizeSessionKey(sessionKey), action: "status" });
-			if (sessionKey && isSessionBypassed(sessionKey, agentId)) return c.json({ memoriesSaved: 0, bypassed: true });
+			if (sessionKey && isSessionBypassed(sessionKey, agentId)) {
+				await checkTranscriptLifecycle({ agentId, sessionKey: normalizeSessionKey(sessionKey), action: "end" });
+				markSessionEnded(sessionKey, runtimePath, agentId);
+				removeAgentPresence(sessionKey, agentId);
+				return c.json({ memoriesSaved: 0, bypassed: true });
+			}
 
 			try {
 				const result = await handleSessionEnd({ ...body, author: c.get("author") }, workspaceRoots(), upload);
-				if (!result.queued) {
-					if (transcriptPath && sessionKey)
+				const boundary = normalizeSessionBoundaryReason(body.reason);
+				if (!upload && (boundary === null || boundary === "clear")) {
+					if (transcriptPath)
 						scheduleTranscriptSkillScan({
 							transcriptPath,
 							harness: body.harness,
 							agentId,
 							expectedSessionId: sessionKey,
+							signal: bindAbort.signal,
 						});
 					return c.json(result);
 				}
@@ -1164,7 +1173,7 @@ function registerSkillInvocation(app: Hono): void {
 			if (parseOptionalString(body.origin) === "scan")
 				return c.json({ error: "origin scan is reserved for transcript scans" }, 400);
 
-			const recorded = await recordSkillInvocation({
+			await recordSkillInvocation({
 				skillName,
 				agentId: scopedAgent.agentId,
 				source: "agent",
@@ -1179,7 +1188,7 @@ function registerSkillInvocation(app: Hono): void {
 				args: parseOptionalString(body.args),
 				createdAt: createdAt.value,
 			});
-			return c.json({ recorded });
+			return c.json({ recorded: true });
 		} catch (e) {
 			logger.error("hooks", "Skill invocation hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
@@ -1540,12 +1549,13 @@ function registerPreCompaction(app: Hono): void {
 				workspaceRoots(),
 				upload,
 			);
-			if (!upload && transcriptPath && body.sessionKey)
+			if (!upload && transcriptPath)
 				scheduleTranscriptSkillScan({
 					transcriptPath,
 					harness: body.harness,
 					agentId,
 					expectedSessionId: body.sessionKey,
+					signal: bindAbort.signal,
 				});
 			return c.json(result);
 		} catch (e) {

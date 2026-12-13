@@ -985,7 +985,12 @@ export interface CaptureGeneration {
 	readonly sourceMtimeMs: number | null;
 }
 export type CaptureTransitionInput =
-	| { readonly action: "skill-scan-generation"; readonly agentId: string; readonly sessionId: string }
+	| {
+			readonly action: "skill-scan-generation";
+			readonly agentId: string;
+			readonly sessionId: string;
+			readonly startedAt?: string;
+	  }
 	| { readonly action: "record-skills"; readonly records: readonly SkillInvocationRecord[] }
 	| { readonly action: "recover"; readonly at: string }
 	| { readonly action: "cleanup"; readonly at: string }
@@ -1318,7 +1323,18 @@ export function transitionTranscriptCaptureInTx(
 	db: WriteDb,
 	input: CaptureTransitionInput,
 ): number | LiveTurnPlan | LiveTurnRecordOutcome {
-	if (input.action === "skill-scan-generation") return skillScanGeneration(db, input.agentId, input.sessionId);
+	if (input.action === "skill-scan-generation") {
+		if (
+			input.startedAt !== undefined &&
+			!admitSessionTranscriptInDb(db, {
+				agentId: input.agentId,
+				sessionKey: input.sessionId,
+				capturedAt: input.startedAt,
+			})
+		)
+			return -1;
+		return skillScanGeneration(db, input.agentId, input.sessionId);
+	}
 	if (input.action === "record-skills") return recordSkillsInTx(db, input.records);
 	if (input.action === "recover") {
 		recoverInterruptedCaptures(db, input.at);
