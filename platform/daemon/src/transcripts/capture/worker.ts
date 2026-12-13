@@ -187,10 +187,6 @@ function sha256(value: string | Uint8Array): string {
 	return createHash("sha256").update(value).digest("hex");
 }
 
-function basePathFor(input?: string): string {
-	return input ?? process.env.SIGNET_PATH ?? process.cwd();
-}
-
 function sourceLockPath(basePath: string, agentId: string, sourceIdentity: string): string {
 	const token = sha256(`${agentId}\0${sourceIdentity}`).slice(0, 32);
 	return join(resolveWorkspaceLayout(basePath).runtime, "locks", `transcript-capture-${token}`);

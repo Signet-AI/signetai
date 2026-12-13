@@ -1,3 +1,4 @@
+import { attemptAsync } from "@signet/core";
 import type { TranscriptSkillScan } from "../content/compute";
 import { computeContent } from "../content/client";
 import { CLIENT_TRANSCRIPT_MAX_BYTES, ClientTranscriptRefusedError } from "./client-file";
@@ -10,12 +11,9 @@ import {
 	SKILL_INVOCATION_BATCH_SIZE,
 } from "./skill-invocations";
 
-export const MAX_TRANSCRIPT_SCAN_BYTES = 50 * 1024 * 1024;
-
 interface SkillScanTarget {
 	readonly harness: string;
 	readonly agentId: string;
-	readonly agentsDir: readonly string[];
 	readonly origin?: string;
 	readonly expectedSessionId?: string;
 	readonly captureJob?: CaptureJobRef;
@@ -23,9 +21,13 @@ interface SkillScanTarget {
 	readonly deadlineMs?: number;
 }
 
-type BackgroundScan = Pick<SkillScanTarget, "harness" | "agentId" | "expectedSessionId" | "signal"> & {
+interface TranscriptFileTarget {
 	readonly transcriptPath: string;
-};
+	readonly agentsDir: readonly string[];
+}
+
+type BackgroundScan = Pick<SkillScanTarget, "harness" | "agentId" | "expectedSessionId" | "signal"> &
+	TranscriptFileTarget;
 const backgroundScans = new Map<string, { args: BackgroundScan; pending: boolean }>();
 
 export function scheduleTranscriptSkillScan(args: BackgroundScan): void {
@@ -65,24 +67,37 @@ export function scheduleTranscriptSkillScan(args: BackgroundScan): void {
 	});
 }
 
-export async function recordSkillsFromTranscript(
-	args: SkillScanTarget & { readonly transcriptPath: string },
-): Promise<void> {
+export async function recordSkillsFromTranscript(args: SkillScanTarget & TranscriptFileTarget): Promise<void> {
 	if (args.transcriptPath.trim().length === 0) return;
-	await recordScan(args, args.transcriptPath, async (signal) => {
-		const expectedBytes = (await attemptAsync(() => stat(args.transcriptPath)))?.size ?? null;
-		return computeContent(
-			{ op: "skills", path: args.transcriptPath, maxBytes: MAX_TRANSCRIPT_SCAN_BYTES, expectedBytes },
-			signal,
+	try {
+		await recordScan(args, args.transcriptPath, (signal) =>
+			computeContent(
+				{
+					op: "skills",
+					path: args.transcriptPath,
+					agentsDir: args.agentsDir,
+					maxBytes: CLIENT_TRANSCRIPT_MAX_BYTES,
+					expectedBytes: null,
+				},
+				signal,
+			),
 		);
-	});
+	} catch (err) {
+		if (!(err instanceof ClientTranscriptRefusedError)) throw err;
+		if (err.code === "too_large")
+			logger.warn("skills", "Transcript scan skipped for oversized file", {
+				path: args.transcriptPath,
+				maxSize: CLIENT_TRANSCRIPT_MAX_BYTES,
+			});
+		else logger.debug("skills", "Transcript scan skipped", { path: args.transcriptPath, code: err.code });
+	}
 }
 
 export async function recordSkillsFromContent(
 	args: SkillScanTarget & { readonly raw: string; readonly size: number; readonly source: string },
 ): Promise<void> {
 	await recordScan(args, args.source, async (signal) =>
-		args.size > MAX_TRANSCRIPT_SCAN_BYTES
+		args.size > CLIENT_TRANSCRIPT_MAX_BYTES
 			? { status: "skipped", reason: "oversized", size: args.size }
 			: computeContent({ op: "skills-content", raw: args.raw }, signal),
 	);

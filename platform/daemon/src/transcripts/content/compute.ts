@@ -24,6 +24,7 @@ export interface TranscriptSourceRead extends NormalizedTranscript {
 }
 
 export type TranscriptSkillScan =
+	| { readonly status: "skipped"; readonly reason: "oversized"; readonly size: number }
 	| { readonly status: "unreadable"; readonly error: string }
 	| { readonly status: "parsed"; readonly records: ParsedSkillInvocation[]; readonly skipped: number };
 
@@ -49,7 +50,13 @@ export type ContentComputeRequest =
 			readonly project: string | null;
 			readonly harness: string;
 	  }
-	| { readonly op: "skills"; readonly path: string; readonly maxBytes: number; readonly expectedBytes: number | null }
+	| {
+			readonly op: "skills";
+			readonly path: string;
+			readonly agentsDir: readonly string[];
+			readonly maxBytes: number;
+			readonly expectedBytes: number | null;
+	  }
 	| { readonly op: "skills-content"; readonly raw: string }
 	| { readonly op: "json"; readonly value: unknown };
 

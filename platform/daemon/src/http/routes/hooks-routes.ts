@@ -1067,6 +1067,7 @@ function registerSessionEnd(app: Hono): void {
 						transcriptPath,
 						harness: body.harness,
 						agentId,
+						agentsDir: workspaceRoots(),
 						expectedSessionId: sessionKey,
 						signal: bindAbort.signal,
 					});
@@ -1551,6 +1552,7 @@ function registerPreCompaction(app: Hono): void {
 					transcriptPath,
 					harness: body.harness,
 					agentId,
+					agentsDir: workspaceRoots(),
 					expectedSessionId: body.sessionKey,
 					signal: bindAbort.signal,
 				});

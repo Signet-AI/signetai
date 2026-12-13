@@ -95,7 +95,7 @@ export async function runContentOperation(
 			};
 		}
 		case "skills":
-			return scanTranscriptSkills(request.path, request.maxBytes);
+			return scanTranscriptSkills(request.path, request.agentsDir, request.maxBytes);
 		case "skills-content":
 			return parseSkills(request.raw);
 		case "json":
