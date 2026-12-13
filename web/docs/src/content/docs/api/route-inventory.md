@@ -15,7 +15,7 @@ The allowlist is `offline.inspect`, `offline.vectorInspect`, `storage.snapshot`,
 
 Snapshot requests omit `destination`. The daemon allocates a new file below the workspace's `backups/core` directory and returns `snapshotPath` only after native verification. Arbitrary server paths are rejected.
 
-Export opens return a scope-bound snapshot token with a five-minute lifetime. Only one snapshot per principal can be open. Pages read the immutable artifact, not the changing live database. Close is idempotent until owner restart. Expired snapshots return `SNAPSHOT_EXPIRED`; tokens from another owner lifetime return `RESTART_REQUIRED`, so start a new export. Native export scratch is removed on close, expiration observation, or the next exclusive owner startup. Budget and temporary-space admission failures are reported rather than returning a partial export as complete.
+Export opens return a scope-bound snapshot token with a five-minute lifetime. Only one snapshot per principal can be open. Pages read the immutable artifact, not the changing live database. Close is idempotent until owner restart. Expired snapshots return `SNAPSHOT_EXPIRED`; tokens from another owner lifetime return `RESTART_REQUIRED`, so start a new export. Native export scratch is removed on close, expiration observation, or the next exclusive owner startup. Budget and temporary-space admission failures are reported rather than returning a partial export as complete. A failed close keeps its admission until cleanup succeeds; correct the filesystem error and retry the same close.
 
 ## Additional Route Inventory
 

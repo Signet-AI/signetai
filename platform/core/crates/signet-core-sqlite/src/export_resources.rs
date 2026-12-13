@@ -11,14 +11,13 @@ struct Resource {
     created: Instant,
     path: PathBuf,
     bytes: u64,
-    conn: Sqlite,
+    conn: Option<Sqlite>,
 }
 
 impl Resource {
-    fn remove(self) -> Result<()> {
-        let path = self.path.clone();
-        drop(self);
-        snapshot::remove_artifact(&path)
+    fn remove(&mut self) -> Result<()> {
+        drop(self.conn.take());
+        snapshot::remove_artifact(&self.path)
     }
 }
 
@@ -116,6 +115,14 @@ impl Exports {
         Ok(())
     }
 
+    fn remove(&mut self, token: &str) -> Result<()> {
+        if let Some(resource) = self.resources.get_mut(token) {
+            resource.remove()?;
+        }
+        drop(self.resources.remove(token));
+        Ok(())
+    }
+
     fn expire(&mut self) -> Result<()> {
         let tokens: Vec<_> = self
             .resources
@@ -124,9 +131,7 @@ impl Exports {
             .map(|(id, _)| id.clone())
             .collect();
         for token in tokens {
-            if let Some(resource) = self.resources.remove(&token) {
-                resource.remove()?;
-            }
+            self.remove(&token)?;
         }
         Ok(())
     }
@@ -152,7 +157,7 @@ impl Exports {
         self.expire()?;
         if self.resources.len() >= 64 || self.resources.values().any(|r| r.principal == principal) {
             return Err(Error::LimitExceeded(
-                "An export is already open for this principal or the resource limit was reached"
+                "An export resource is still admitted for this principal or the resource limit was reached"
                     .into(),
             ));
         }
@@ -217,7 +222,7 @@ impl Exports {
                 created,
                 path,
                 bytes,
-                conn,
+                conn: Some(conn),
             },
         );
         Ok(OfflineExportOpenResponse {
@@ -240,9 +245,7 @@ impl Exports {
             .get(&request.snapshot_id)
             .is_some_and(|r| r.created.elapsed() >= Duration::from_secs(300))
         {
-            if let Some(resource) = self.resources.remove(&request.snapshot_id) {
-                resource.remove()?;
-            }
+            self.remove(&request.snapshot_id)?;
             return Err(Error::SnapshotExpired);
         }
         let resource = self
@@ -252,11 +255,14 @@ impl Exports {
         if scope != resource.scope {
             return Err(Error::Invalid("Export scope changed".into()));
         }
-        signet_core::executor::run_read(&mut resource.conn, |tx| {
-            tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
-                signet_core::offline_portable::export_snapshot_page(tx, request)
-            })
-        })
+        signet_core::executor::run_read(
+            resource.conn.as_mut().ok_or(Error::SnapshotExpired)?,
+            |tx| {
+                tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                    signet_core::offline_portable::export_snapshot_page(tx, request)
+                })
+            },
+        )
     }
 
     pub fn close(
@@ -265,16 +271,14 @@ impl Exports {
     ) -> Result<OfflineExportCloseResponse> {
         let (scope, _) = identity(&request.scope)?;
         self.validate_token(&scope, &request.snapshot_id)?;
-        if let Some(resource) = self.resources.remove(&request.snapshot_id) {
-            resource.remove()?;
-        }
+        self.remove(&request.snapshot_id)?;
         Ok(OfflineExportCloseResponse { closed: true })
     }
 }
 
 impl Drop for Exports {
     fn drop(&mut self) {
-        for (_, resource) in self.resources.drain() {
+        for (_, mut resource) in self.resources.drain() {
             let _ = resource.remove();
         }
     }

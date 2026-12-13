@@ -1,6 +1,6 @@
 import { after, afterEach, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { maintenanceCall, open, type CoreHandle, type MaintenanceScope } from "../index.ts";
@@ -164,6 +164,26 @@ test("agent export resources select only admitted evidence and reject changed pr
 	);
 	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: opened.snapshotId });
 });
+
+if (process.platform !== "win32" && process.getuid?.() !== 0)
+	test("failed export cleanup remains admitted until a successful close retry", () => {
+		const { core, scratch } = fixture();
+		const opened = begin(core);
+		chmodSync(scratch, 0o500);
+		try {
+			assert.throws(() => maintenanceCall(core, "offline.exportClose", { scope, snapshotId: opened.snapshotId }));
+			assert.throws(() => maintenanceCall(core, "offline.exportClose", { scope, snapshotId: opened.snapshotId }));
+			assert.throws(() => begin(core), { code: "LIMIT_EXCEEDED" });
+			assert.throws(() => page(core, opened.snapshotId), { code: "SNAPSHOT_EXPIRED" });
+			assert.equal(readdirSync(scratch).length, 1);
+		} finally {
+			chmodSync(scratch, 0o700);
+		}
+		assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: opened.snapshotId }), {
+			closed: true,
+		});
+		assert.equal(readdirSync(scratch).length, 0);
+	});
 
 test("export lifetime expires after five real monotonic minutes and removes the artifact", {
 	timeout: 315000,
