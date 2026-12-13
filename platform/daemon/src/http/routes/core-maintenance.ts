@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, realpath, rm, statfs } from "node:fs/promises";
+import { chmod, mkdir, readdir, realpath, rm, statfs } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -60,6 +60,7 @@ async function snapshotRoot(workspace: string): Promise<string> {
 	const canonical = await realpath(root);
 	if (canonical !== resolve(root) || !canonical.startsWith(`${workspaceRoot}${sep}`))
 		throw new Error("Backup root escapes the admitted workspace");
+	await chmod(canonical, 0o700);
 	return canonical;
 }
 

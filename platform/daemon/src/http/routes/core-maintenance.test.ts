@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createWorkspaceSnapshot } from "../../../../../surfaces/cli/src/lib/workspace-protection";
@@ -128,6 +128,10 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 	expect(snapshot.status).toBe(200);
 	const snapshotBody: { snapshotPath: string } = await snapshot.json();
 	const allocatedPath = snapshotBody.snapshotPath;
+	if (process.platform !== "win32") {
+		expect(statSync(allocatedPath).mode & 0o777).toBe(0o600);
+		expect(statSync(allocations).mode & 0o777).toBe(0o700);
+	}
 	for (const headers of [{ "x-agent": "1" }, { "x-operator": "another-operator" }]) {
 		const release = await app.request(`/api/maintenance/core/snapshots/${basename(allocatedPath, ".db")}`, {
 			method: "DELETE",

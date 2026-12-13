@@ -213,6 +213,12 @@ impl Exports {
                 .map_err(|e| Error::Invalid(e.to_string()))?;
         }
         Self::validate_root(&self.root)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| Error::Invalid(e.to_string()))?;
+        }
         let nonce = random(source)?;
         let path = self.root.join(format!("export-{nonce}.db"));
         let receipt = snapshot::snapshot(

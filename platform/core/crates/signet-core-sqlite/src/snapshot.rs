@@ -51,9 +51,14 @@ pub fn snapshot(
     if u64::from(page_count).saturating_mul(u64::from(page_size)) > request.budget.max_bytes {
         return Err(Error::LimitExceeded("Snapshot exceeds byte budget".into()));
     }
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
         .open(&destination)
         .map_err(|e| Error::Invalid(e.to_string()))?;
     drop(file);

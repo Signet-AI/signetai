@@ -1,6 +1,6 @@
 import { after, afterEach, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { maintenanceCall, open, type CoreHandle, type MaintenanceScope } from "../index.ts";
@@ -114,6 +114,19 @@ test("restart invalidates resources and startup cleanup touches only export arti
 	assert.throws(() => maintenanceCall(replacement, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), {
 		code: "RESTART_REQUIRED",
 	});
+});
+
+test("export artifacts and existing scratch directories are private", () => {
+	const { core, scratch } = fixture();
+	let resource = begin(core);
+	if (process.platform !== "win32") {
+		assert.equal(statSync(join(scratch, readdirSync(scratch)[0] ?? "missing")).mode & 0o777, 0o600);
+		maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
+		chmodSync(scratch, 0o755);
+		resource = begin(core);
+		assert.equal(statSync(scratch).mode & 0o777, 0o700);
+	}
+	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
 });
 
 test("invalid export scratch does not prevent workspace open", () => {
