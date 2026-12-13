@@ -609,7 +609,7 @@ curl -s 'http://localhost:3850/memory/similar?id=6f1c2a9e-0d4b-4e7a-9a51-3c8f2b7
 }
 ```
 
-The anchor is never in its own results. `completeness` and `searchedWindow` report how much of the vector index was scanned, as in `meta.vectorCompleteness`. When the vector index cannot be searched, the route may scan recent stored vectors instead (`completeness` `complete` or `recent-window`); otherwise it returns `200` with `results: []` and `completeness: "unavailable"`.
+The anchor is never in its own results. `completeness` and `searchedWindow` report how much of the agent's stored vectors the search covered, as in `meta.vectorCompleteness`. When the vector index cannot be searched, the route may scan recent stored vectors instead (`completeness` `complete` or `recent-window`); otherwise it returns `200` with `results: []` and `completeness: "unavailable"`.
 
 | Status | `error` | When |
 |---|---|---|
