@@ -69,6 +69,10 @@ describe("typed maintenance owner transport", () => {
 		expect(second.rows.map((r) => r.row.id)).toEqual(["b"]);
 		expect(second.rows[0]?.row).toMatchObject({ content: "original" });
 		expect(second.complete).toBe(true);
+		await query("CREATE TABLE export_wal_growth(data BLOB)");
+		await query("INSERT INTO export_wal_growth VALUES(zeroblob(5*1024*1024))");
+		await query("UPDATE memories SET content='after checkpoint pressure' WHERE id='b'");
+		expect(client.health().databaseReady).toBe(true);
 		const epoch = client.health().coreEpoch;
 		if (epoch === undefined) throw new Error("Missing owner epoch");
 		const observer = open(join(directory ?? "", "memory.db"), {
@@ -80,7 +84,9 @@ describe("typed maintenance owner transport", () => {
 		});
 		try {
 			observer.connection().exec("PRAGMA busy_timeout=0");
-			expect(observer.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 1 });
+			const held = observer.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get<{ busy: number; log: number }>();
+			expect(held).toMatchObject({ busy: 1 });
+			expect(held?.log).toBeGreaterThan(1000);
 			await coreOperation(
 				client,
 				{ op: "offline.exportClose", payload: { scope, snapshotId: resource.snapshotId } },
