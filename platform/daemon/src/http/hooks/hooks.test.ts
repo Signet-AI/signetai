@@ -86,7 +86,12 @@ async function handleUserPromptSubmit(
 ) {
 	const accessor = attempt(getDbAccessor);
 	if (req.author && accessor && !captureWorkers.has(accessor)) {
-		captureWorkers.set(accessor, await startTranscriptCaptureWorker(accessor, process.env.SIGNET_PATH ?? TEST_DIR));
+		captureWorkers.set(
+			accessor,
+			await startTranscriptCaptureWorker(accessor, process.env.SIGNET_PATH ?? TEST_DIR, () => [
+				process.env.SIGNET_PATH ?? TEST_DIR,
+			]),
+		);
 	}
 	const agentId = (overrides?.resolveAgentId ?? resolveAgentId)(req);
 	const policy = await (overrides?.getAgentScope ?? getAgentScope)(agentId);
@@ -1001,12 +1006,15 @@ describe("handleSessionStart", () => {
 		expect(first.memories.length).toBe(1);
 		expect(first.inject).toContain("Large startup memory");
 
-		await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "codex",
-			sessionKey,
-			reason: "shutdown",
-		});
+		await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "codex",
+				sessionKey,
+				reason: "shutdown",
+			},
+			[TEST_DIR],
+		);
 		const resumed = await handleSessionStart({
 			author: { userId: null, credential: "local" },
 			harness: "codex",
@@ -1023,12 +1031,15 @@ describe("handleSessionStart", () => {
 		const sessionKey = "codex-clear-redo-session";
 
 		await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "codex", sessionKey });
-		await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "codex",
-			sessionKey,
-			reason: "clear",
-		});
+		await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "codex",
+				sessionKey,
+				reason: "clear",
+			},
+			[TEST_DIR],
+		);
 		const restarted = await handleSessionStart({
 			author: { userId: null, credential: "local" },
 			harness: "codex",
@@ -1642,18 +1653,24 @@ memory:
 			{ content: "Agent A release note", importance: 0.9, agent_id: "agent-a", visibility: "global" },
 			{ content: "Agent B dreaming note", importance: 0.9, agent_id: "agent-b", visibility: "global" },
 		]);
-		await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			agentId: "agent-a",
-			reason: "clear",
-		});
-		await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			agentId: "agent-b",
-			reason: "clear",
-		});
+		await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				agentId: "agent-a",
+				reason: "clear",
+			},
+			[TEST_DIR],
+		);
+		await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				agentId: "agent-b",
+				reason: "clear",
+			},
+			[TEST_DIR],
+		);
 
 		const db = openTestDb();
 		const policies = db
@@ -1943,14 +1960,17 @@ describe("direct transcript regressions", () => {
 			jsonlTranscript(Array.from({ length: 10_000 }, () => ["user", "this source must not be read by Stop"] as const)),
 		);
 
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "codex",
-			transcriptPath,
-			sessionKey: "ordinary-stop-session",
-			sessionId: "ordinary-stop-session",
-			cwd: "/home/user/signetai",
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "codex",
+				transcriptPath,
+				sessionKey: "ordinary-stop-session",
+				sessionId: "ordinary-stop-session",
+				cwd: "/home/user/signetai",
+			},
+			[TEST_DIR],
+		);
 		expect(result.queued).toBe(false);
 		const db = openTestDb();
 		try {
@@ -1964,22 +1984,28 @@ describe("direct transcript regressions", () => {
 	test.serial("records the final assistant reply when a harness has no transcript source", async () => {
 		await createMemoryDb([]);
 
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "muse-code",
-			sessionKey: "muse-stop-session",
-			sessionId: "muse-stop-session",
-			cwd: "/home/user/signetai",
-			lastAssistantMessage: "The probe color is ultramarine.",
-		});
-		await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "muse-code",
-			sessionKey: "muse-stop-session",
-			sessionId: "muse-stop-session",
-			cwd: "/home/user/signetai",
-			lastAssistantMessage: "The probe color is ultramarine.",
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "muse-code",
+				sessionKey: "muse-stop-session",
+				sessionId: "muse-stop-session",
+				cwd: "/home/user/signetai",
+				lastAssistantMessage: "The probe color is ultramarine.",
+			},
+			[TEST_DIR],
+		);
+		await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "muse-code",
+				sessionKey: "muse-stop-session",
+				sessionId: "muse-stop-session",
+				cwd: "/home/user/signetai",
+				lastAssistantMessage: "The probe color is ultramarine.",
+			},
+			[TEST_DIR],
+		);
 		expect(result.queued).toBe(false);
 
 		const db = openTestDb();
@@ -2006,15 +2032,18 @@ describe("direct transcript regressions", () => {
 			])}\n`,
 		);
 
-		await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "codex",
-			transcriptPath,
-			sessionKey: "codex-stop-session",
-			sessionId: "codex-stop-session",
-			cwd: "/home/user/signetai",
-			lastAssistantMessage: "from the hook payload",
-		});
+		await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "codex",
+				transcriptPath,
+				sessionKey: "codex-stop-session",
+				sessionId: "codex-stop-session",
+				cwd: "/home/user/signetai",
+				lastAssistantMessage: "from the hook payload",
+			},
+			[TEST_DIR],
+		);
 
 		const db = openTestDb();
 		try {
@@ -2348,15 +2377,18 @@ describe("direct transcript regressions", () => {
 		])}\n`;
 		writeFileSync(transcriptPath, longTranscript);
 
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			transcriptPath,
-			sessionKey: "sess-long-retention",
-			sessionId: "sess-long-retention",
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				transcriptPath,
+				sessionKey: "sess-long-retention",
+				sessionId: "sess-long-retention",
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 		expect(result.queued).toBe(true);
 		await flushSessionEndDeferredWork();
 
@@ -2409,24 +2441,30 @@ describe("direct transcript regressions", () => {
 			),
 		);
 
-		await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "claude-code",
-			transcriptPath: transcriptAPath,
-			sessionKey: "claude-resumed-session",
-			sessionId: "reused-claude-uuid",
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
-		await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "claude-code",
-			transcriptPath: transcriptBPath,
-			sessionKey: "claude-resumed-session",
-			sessionId: "reused-claude-uuid",
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
+		await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "claude-code",
+				transcriptPath: transcriptAPath,
+				sessionKey: "claude-resumed-session",
+				sessionId: "reused-claude-uuid",
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
+		await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "claude-code",
+				transcriptPath: transcriptBPath,
+				sessionKey: "claude-resumed-session",
+				sessionId: "reused-claude-uuid",
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 		await flushSessionEndDeferredWork();
 
 		const db = openTestDb();
@@ -2480,22 +2518,28 @@ describe("direct transcript regressions", () => {
 			),
 		);
 
-		const first = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			transcriptPath: transcriptAPath,
-			sessionKey: "agent:main:main",
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
-		const second = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			transcriptPath: transcriptBPath,
-			sessionKey: "agent:main:main",
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
+		const first = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				transcriptPath: transcriptAPath,
+				sessionKey: "agent:main:main",
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
+		const second = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				transcriptPath: transcriptBPath,
+				sessionKey: "agent:main:main",
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 		expect(first.queued).toBe(true);
 		expect(second.queued).toBe(true);
 		await flushSessionEndDeferredWork();
@@ -2665,11 +2709,14 @@ describe("handleUserPromptSubmit", () => {
 
 describe("handleSessionEnd", () => {
 	test.serial("skips on reason=clear", async () => {
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			reason: "clear",
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				reason: "clear",
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.memoriesSaved).toBe(0);
 	});
@@ -2678,27 +2725,35 @@ describe("handleSessionEnd", () => {
 		const transcriptPath = join(SOURCES_DIR, "transcript.jsonl");
 		writeFileSync(transcriptPath, jsonlTranscript([["user", "Hello world"]]));
 
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			transcriptPath,
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				transcriptPath,
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.memoriesSaved).toBe(0);
 	});
 
 	test.serial("skips on missing transcript path", async () => {
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			transcriptPath: "/nonexistent/path.jsonl",
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				transcriptPath: "/nonexistent/path.jsonl",
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.memoriesSaved).toBe(0);
 	});
 
 	test.serial("handles no transcriptPath gracefully", async () => {
-		const result = await handleSessionEnd({ author: { userId: null, credential: "local" }, harness: "test" });
+		const result = await handleSessionEnd({ author: { userId: null, credential: "local" }, harness: "test" }, [
+			TEST_DIR,
+		]);
 
 		expect(result.memoriesSaved).toBe(0);
 	});
@@ -2710,11 +2765,14 @@ describe("handleSessionEnd", () => {
 			writeFileSync(transcriptPath, jsonlTranscript([["user", "x".repeat(1000)]]));
 
 			await createMemoryDb([]);
-			const result = await handleSessionEnd({
-				author: { userId: null, credential: "local" },
-				harness: "test",
-				transcriptPath,
-			});
+			const result = await handleSessionEnd(
+				{
+					author: { userId: null, credential: "local" },
+					harness: "test",
+					transcriptPath,
+				},
+				[TEST_DIR],
+			);
 			expect(result.memoriesSaved).toBe(0);
 		},
 		{ timeout: 60000 },
@@ -2736,15 +2794,18 @@ describe("handleSessionEnd", () => {
 			),
 		);
 
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			transcriptPath,
-			sessionKey: "sess-ledger",
-			sessionId: "sess-ledger",
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				transcriptPath,
+				sessionKey: "sess-ledger",
+				sessionId: "sess-ledger",
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.queued).toBe(true);
 		await flushSessionEndDeferredWork();
@@ -2781,15 +2842,18 @@ describe("handleSessionEnd", () => {
 			"User: inspect the release boundary and preserve the original transcript.\nAssistant: the direct Dreaming path is ready.\n".repeat(
 				8,
 			);
-		await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			sessionKey: "hash-session",
-			sessionId: "hash-session",
-			transcript: firstTranscript,
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
+		await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				sessionKey: "hash-session",
+				sessionId: "hash-session",
+				transcript: firstTranscript,
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 		await flushSessionEndDeferredWork();
 		const firstDb = openTestDb();
 		const first = firstDb
@@ -2801,15 +2865,18 @@ describe("handleSessionEnd", () => {
 		expect(first.completed_at).toBeTruthy();
 		expect(first.content_hash).toEqual(expect.any(String));
 
-		await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			sessionKey: "hash-session",
-			sessionId: "hash-session",
-			transcript: firstTranscript,
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
+		await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				sessionKey: "hash-session",
+				sessionId: "hash-session",
+				transcript: firstTranscript,
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 		await flushSessionEndDeferredWork();
 		const secondDb = openTestDb();
 		const second = secondDb
@@ -2827,15 +2894,18 @@ describe("handleSessionEnd", () => {
 		expect(sameContentJobs.count).toBe(1);
 
 		const changedTranscript = `${firstTranscript}User: does the completion marker move?\nAssistant: the completion marker must move only for changed content.\n`;
-		await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			sessionKey: "hash-session",
-			sessionId: "hash-session",
-			transcript: changedTranscript,
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
+		await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				sessionKey: "hash-session",
+				sessionId: "hash-session",
+				transcript: changedTranscript,
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 		await flushSessionEndDeferredWork();
 		const changedDb = openTestDb();
 		const changed = changedDb
@@ -2856,17 +2926,20 @@ describe("handleSessionEnd", () => {
 				8,
 			);
 
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "memorybench",
-			transcript,
-			sessionKey: "memorybench:case-1:session-1",
-			sessionId: "memorybench:case-1:session-1",
-			agentId: "memorybench",
-			cwd: "memorybench",
-			capturedAt,
-			reason: "session_shutdown",
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "memorybench",
+				transcript,
+				sessionKey: "memorybench:case-1:session-1",
+				sessionId: "memorybench:case-1:session-1",
+				agentId: "memorybench",
+				cwd: "memorybench",
+				capturedAt,
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.transcriptCaptureJobId).toBeString();
 		await flushSessionEndDeferredWork();
@@ -2910,15 +2983,18 @@ describe("handleSessionEnd", () => {
 		);
 		const canonicalPath = join(TEST_DIR, "memory", "test", "transcripts", "transcript.jsonl");
 
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			transcriptPath,
-			sessionKey: "sess-deferred-canonical",
-			sessionId: "sess-deferred-canonical",
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				transcriptPath,
+				sessionKey: "sess-deferred-canonical",
+				sessionId: "sess-deferred-canonical",
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.queued).toBe(true);
 		expect(existsSync(canonicalPath)).toBe(false);
@@ -3000,15 +3076,18 @@ memory:
 			db.close();
 		}
 
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			transcriptPath,
-			sessionKey: "sess-pipeline-disabled",
-			sessionId: "sess-pipeline-disabled",
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				transcriptPath,
+				sessionKey: "sess-pipeline-disabled",
+				sessionId: "sess-pipeline-disabled",
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.queued).toBe(true);
 		await flushSessionEndDeferredWork();
@@ -3053,15 +3132,18 @@ memory:
 			db.close();
 		}
 
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			transcriptPath: "/nonexistent/path.jsonl",
-			sessionKey: "sess-live-fallback",
-			sessionId: "sess-live-fallback",
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				transcriptPath: "/nonexistent/path.jsonl",
+				sessionKey: "sess-live-fallback",
+				sessionId: "sess-live-fallback",
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.queued).toBe(true);
 		await flushSessionEndDeferredWork();
@@ -3100,15 +3182,18 @@ memory:
 			`${jsonlTranscript(Array.from({ length: 8 }, () => ["user", "private workspace file content"] as const))}\n`,
 		);
 
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "test",
-			transcriptPath,
-			sessionKey: "sess-workspace-path",
-			sessionId: "sess-workspace-path",
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "test",
+				transcriptPath,
+				sessionKey: "sess-workspace-path",
+				sessionId: "sess-workspace-path",
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.queued).toBe(true);
 		await flushSessionEndDeferredWork();
@@ -3147,15 +3232,18 @@ memory:
 			writeFileSync(transcriptPath, jsonlTranscript([["user", "x".repeat(1000)]]));
 			chmodSync(closed, 0o000);
 			try {
-				const result = await handleSessionEnd({
-					author: { userId: null, credential: "local" },
-					harness: "test",
-					transcriptPath,
-					sessionKey: "sess-unresolved-path",
-					sessionId: "sess-unresolved-path",
-					cwd: "/home/user/signetai",
-					reason: "session_shutdown",
-				});
+				const result = await handleSessionEnd(
+					{
+						author: { userId: null, credential: "local" },
+						harness: "test",
+						transcriptPath,
+						sessionKey: "sess-unresolved-path",
+						sessionId: "sess-unresolved-path",
+						cwd: "/home/user/signetai",
+						reason: "session_shutdown",
+					},
+					[TEST_DIR],
+				);
 
 				expect(result.queued).toBe(true);
 				const verify = openTestDb();
@@ -3259,15 +3347,18 @@ memory:
 				.repeat(20),
 		);
 
-		const result = await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "codex",
-			transcriptPath,
-			sessionKey: "sess-audit",
-			sessionId: "sess-audit",
-			cwd: "/home/user/signetai",
-			reason: "session_shutdown",
-		});
+		const result = await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "codex",
+				transcriptPath,
+				sessionKey: "sess-audit",
+				sessionId: "sess-audit",
+				cwd: "/home/user/signetai",
+				reason: "session_shutdown",
+			},
+			[TEST_DIR],
+		);
 
 		expect(result.queued).toBe(true);
 		await flushSessionEndDeferredWork();
@@ -3427,22 +3518,31 @@ memory:
 		const collector = createTelemetryCollector(getDbAccessor(), TEST_TELEMETRY_CONFIG, "0.0.0-test");
 		setActiveTelemetry(collector);
 		try {
-			await handleSessionEnd({
-				author: { userId: null, credential: "local" },
-				harness: "test",
-				sessionKey: "sess-turn-a",
-			});
-			await handleSessionEnd({
-				author: { userId: null, credential: "local" },
-				harness: "test",
-				sessionKey: "sess-turn-a",
-			});
-			await handleSessionEnd({
-				author: { userId: null, credential: "local" },
-				harness: "test",
-				sessionKey: "sess-turn-b",
-				reason: "session.idle",
-			});
+			await handleSessionEnd(
+				{
+					author: { userId: null, credential: "local" },
+					harness: "test",
+					sessionKey: "sess-turn-a",
+				},
+				[TEST_DIR],
+			);
+			await handleSessionEnd(
+				{
+					author: { userId: null, credential: "local" },
+					harness: "test",
+					sessionKey: "sess-turn-a",
+				},
+				[TEST_DIR],
+			);
+			await handleSessionEnd(
+				{
+					author: { userId: null, credential: "local" },
+					harness: "test",
+					sessionKey: "sess-turn-b",
+					reason: "session.idle",
+				},
+				[TEST_DIR],
+			);
 			await collector.flush();
 
 			const turns = (await collector.query()).filter((e) => e.event === "session.turn");
@@ -3473,19 +3573,25 @@ memory:
 			];
 			const inputs = [" SESSION.DELETED ", ...reasons.slice(1)];
 			for (const [index, reason] of inputs.entries()) {
-				await handleSessionEnd({
+				await handleSessionEnd(
+					{
+						author: { userId: null, credential: "local" },
+						harness: "test",
+						sessionKey: `sess-boundary-${index}`,
+						reason,
+					},
+					[TEST_DIR],
+				);
+			}
+			await handleSessionEnd(
+				{
 					author: { userId: null, credential: "local" },
 					harness: "test",
-					sessionKey: `sess-boundary-${index}`,
-					reason,
-				});
-			}
-			await handleSessionEnd({
-				author: { userId: null, credential: "local" },
-				harness: "test",
-				sessionKey: "sess-boundary-0",
-				reason: "session.deleted",
-			});
+					sessionKey: "sess-boundary-0",
+					reason: "session.deleted",
+				},
+				[TEST_DIR],
+			);
 			await collector.flush();
 
 			const ends = (await collector.query()).filter((e) => e.event === "session.end");
@@ -3505,18 +3611,24 @@ memory:
 		const collector = createTelemetryCollector(getDbAccessor(), TEST_TELEMETRY_CONFIG, "0.0.0-test");
 		setActiveTelemetry(collector);
 		try {
-			await handleSessionEnd({
-				author: { userId: null, credential: "local" },
-				harness: "test",
-				sessionKey: "sess-clear-a",
-				reason: "clear",
-			});
-			await handleSessionEnd({
-				author: { userId: null, credential: "local" },
-				harness: "test",
-				sessionKey: "sess-clear-a",
-				reason: "clear",
-			});
+			await handleSessionEnd(
+				{
+					author: { userId: null, credential: "local" },
+					harness: "test",
+					sessionKey: "sess-clear-a",
+					reason: "clear",
+				},
+				[TEST_DIR],
+			);
+			await handleSessionEnd(
+				{
+					author: { userId: null, credential: "local" },
+					harness: "test",
+					sessionKey: "sess-clear-a",
+					reason: "clear",
+				},
+				[TEST_DIR],
+			);
 			await collector.flush();
 
 			const ends = (await collector.query()).filter((e) => e.event === "session.end");
@@ -3533,12 +3645,15 @@ memory:
 			expect(starts).toHaveLength(1);
 			expect(typeof starts[0]?.properties.sessionHash).toBe("string");
 
-			await handleSessionEnd({
-				author: { userId: null, credential: "local" },
-				harness: "test",
-				sessionKey: "sess-clear-a",
-				reason: "clear",
-			});
+			await handleSessionEnd(
+				{
+					author: { userId: null, credential: "local" },
+					harness: "test",
+					sessionKey: "sess-clear-a",
+					reason: "clear",
+				},
+				[TEST_DIR],
+			);
 			await collector.flush();
 			expect((await collector.query()).filter((e) => e.event === "session.end")).toHaveLength(2);
 		} finally {
@@ -3724,15 +3839,18 @@ describe("handleSynthesisRequest", () => {
 				),
 			);
 
-			await handleSessionEnd({
-				author: { userId: null, credential: "local" },
-				harness: "test",
-				transcriptPath,
-				sessionKey: "sess-pr390",
-				sessionId: "sess-pr390",
-				cwd: "/home/user/signetai",
-				reason: "session_shutdown",
-			});
+			await handleSessionEnd(
+				{
+					author: { userId: null, credential: "local" },
+					harness: "test",
+					transcriptPath,
+					sessionKey: "sess-pr390",
+					sessionId: "sess-pr390",
+					cwd: "/home/user/signetai",
+					reason: "session_shutdown",
+				},
+				[TEST_DIR],
+			);
 			await flushSessionEndDeferredWork();
 
 			await reindexMemoryArtifacts("default");
@@ -4315,7 +4433,7 @@ describe("handleSessionStart multi-agent identity", () => {
 				);
 			});
 
-			const result = await hooks.sweepStaleSessions({ staleOlderThanMs: 24 * 60 * 60 * 1000 });
+			const result = await hooks.sweepStaleSessions({ staleOlderThanMs: 24 * 60 * 60 * 1000, workspaces: [TEST_DIR] });
 			expect(result).toEqual({ closed: 1, skipped: 0, totalMatching: 1 });
 			const rows = getSyncDbAccessor().withReadDb(
 				(db) =>
@@ -4351,6 +4469,7 @@ describe("handleSessionStart multi-agent identity", () => {
 					const result = await hooks.sweepStaleSessions({
 						staleOlderThanMs: 24 * 60 * 60 * 1000,
 						limit: 50,
+						workspaces: [TEST_DIR],
 					});
 					await collector.flush();
 
@@ -4370,7 +4489,7 @@ describe("handleSessionStart multi-agent identity", () => {
 		);
 
 		test.serial("does not fire when there is nothing stale", async () => {
-			const result = await hooks.sweepStaleSessions({ staleOlderThanMs: 24 * 60 * 60 * 1000 });
+			const result = await hooks.sweepStaleSessions({ staleOlderThanMs: 24 * 60 * 60 * 1000, workspaces: [TEST_DIR] });
 			expect(result.closed).toBe(0);
 			expect(result.skipped).toBe(0);
 			expect(result.totalMatching).toBe(0);

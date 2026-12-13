@@ -540,6 +540,7 @@ describe("MemoryBench Dreaming gate", () => {
 				expect(
 					await enqueueTranscriptCaptureJob(getDbAccessor(), {
 						basePath: dir,
+						workspaceRoots: [dir],
 						agentId,
 						harness: "memorybench",
 						sessionKey: session.id,

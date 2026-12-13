@@ -264,6 +264,7 @@ describe("transcript recovery worker", () => {
 		const sessionId = await deriveSessionEndFallbackId("same-session", path, transcript);
 		const hookJob = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "claude-code",
 			sessionKey: "same-session",
@@ -277,6 +278,7 @@ describe("transcript recovery worker", () => {
 		});
 		const retryJob = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "claude-code",
 			sessionKey: "same-session",

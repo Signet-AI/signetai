@@ -447,6 +447,7 @@ export function createTranscriptRecoveryStore(
 					transcript: "",
 					transcriptPath: candidate.path,
 					basePath,
+					workspaceRoots: [basePath],
 					capturedAt: metadata.capturedAt,
 					endedAt: metadata.capturedAt,
 				},

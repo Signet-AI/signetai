@@ -640,13 +640,16 @@ for await (const _ of Bun.stdin.stream()) {
 
 		expect(await submit(prompt, "session-cleared")).toMatchObject({ engine: "entity-recall", memoryCount: 1 });
 		expect(await submit(prompt, "session-cleared")).toMatchObject({ engine: "deduped", memoryCount: 0 });
-		await handleSessionEnd({
-			author: { userId: null, credential: "local" },
-			harness: "codex",
-			sessionKey: "session-cleared",
-			cwd: "/repo",
-			reason: "clear",
-		});
+		await handleSessionEnd(
+			{
+				author: { userId: null, credential: "local" },
+				harness: "codex",
+				sessionKey: "session-cleared",
+				cwd: "/repo",
+				reason: "clear",
+			},
+			[agentsDir],
+		);
 
 		expect(await submit(prompt, "session-cleared")).toMatchObject({ engine: "entity-recall", memoryCount: 1 });
 	});
