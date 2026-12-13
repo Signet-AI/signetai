@@ -93,6 +93,20 @@ test("enqueue chooses the earliest persisted install id and deduplicates event i
 	assert.deepEqual(claim("batch").events, [event("one")]);
 });
 
+test("malformed stored events are quarantined without blocking later claims", () => {
+	const db = handle.connection();
+	for (const [id, timestamp, properties] of [
+		["bad-time", "0000-invalid", "{}"],
+		["bad-json", "2020-01-01T00:00:00Z", "{"],
+		["bad-size", "2021-01-01T00:00:00Z", JSON.stringify({ text: "x".repeat(65536) })],
+	]) db.query("INSERT INTO telemetry_events(id,event,timestamp,properties,source,created_at) VALUES(?,'command.invoked',?,?,'cli',?)").run(id, timestamp, properties, now);
+	enqueue("valid");
+	assert.deepEqual(claim("first").events, [event("valid")]);
+	assert.equal(db.query("SELECT count(*) AS n FROM telemetry_events WHERE source='cli-invalid' AND claim_token IS NULL AND sent_to_posthog=0").get<{ n: number }>()?.n, 3);
+	finish("first", "sent");
+	assert.deepEqual(claim("second").events, []);
+});
+
 test("an empty claim establishes an install and replays without adding events", () => {
 	assert.deepEqual(claim("empty"), { installId: "claim-install", token: "empty", events: [] });
 	assert.deepEqual(claim("empty"), { installId: "claim-install", token: "empty", events: [] });
@@ -313,11 +327,13 @@ test("each telemetry mutation requires matching request ids, replays once, and f
 	}
 });
 
-test("a failed stored-event decode rolls the whole claim back", () => {
+test("a failed stored-event quarantine rolls the whole claim back", () => {
 	enqueue("a");
-	handle.connection().exec("UPDATE telemetry_events SET properties='[1,2]' WHERE id='a'");
-	assert.throws(() => claim("bad"));
+	handle.connection().exec("UPDATE telemetry_events SET properties='[1,2]' WHERE id='a'; CREATE TRIGGER deny_invalid_telemetry BEFORE UPDATE OF source ON telemetry_events BEGIN SELECT RAISE(ABORT,'quarantine unavailable'); END");
+	assert.throws(() => claim("bad"), /quarantine unavailable/);
 	assert.equal(rows()[0]?.claim_token, null);
+	assert.equal(rows()[0]?.source, "cli");
+	assert.equal(handle.connection().query("SELECT count(*) AS n FROM core_request_results WHERE request_id='claim-bad'").get<{ n: number }>()?.n, 0);
 });
 
 test("a crashed Node claimant releases its native lock and only stale claims can be reclaimed", () => {
