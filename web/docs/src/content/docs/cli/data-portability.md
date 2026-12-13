@@ -53,7 +53,8 @@ Restores a bundle into the workspace database.
 
 - Import writes the database directly, so it refuses to run while the daemon owns the workspace. Run `signet daemon stop`, import, then start the daemon.
 - A database that belongs to a claimed organization refuses offline import with `org_policy`.
-- The whole bundle is checked first. If any row is malformed or lacks an agent, nothing is written.
+- Records stream in bounded chunks inside one offline database transaction; there is no total record or bundle-byte cap. A failed chunk, cancelled import, expired five-minute import resource, or terminated process rolls back all imported records. Schema initialization or upgrades commit separately, before restoring records.
+- Individual records and metadata files are limited to 16 MiB minus 64 KiB. Identity and skill files are restored after the database commit; a file-write failure is reported as partial, not as a rolled-back database import.
 - Existing memories are never changed. A memory whose ID already exists is skipped.
 
 ### `signet import` against an organization

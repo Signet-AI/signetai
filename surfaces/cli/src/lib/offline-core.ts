@@ -212,6 +212,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 	}
 	const core = handle;
 	let closed = false;
+	let importTimer: ReturnType<typeof setTimeout> | undefined;
 	const host: OfflineCoreHost = {
 		mode: "offline",
 		get epoch() {
@@ -236,7 +237,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 		): Promise<MaintenanceResponses[K]> {
 			if (closed) throw new Error("Core host is closed");
 			checkPrincipal(options, payload);
-			if (coreOperationMutates(op)) {
+			if (coreOperationMutates(op) || op === "offline.importOpen") {
 				if (readonly) throw new Error("Read-only core host cannot mutate");
 				if (core.epoch === 0) throw new Error("Write host requires explicit schema initialization");
 			}
@@ -246,9 +247,24 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				...(disk ? { freeBytes: disk.bavail * disk.bsize } : {}),
 				...(["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op) ? { clientNonce } : {}),
 			};
-			return maintenanceCall(core, op, admittedPayload);
+			try {
+				const result = maintenanceCall(core, op, admittedPayload);
+				if (op === "offline.importOpen") {
+					importTimer = setTimeout(() => {
+						void host
+							.close()
+							.catch((error: unknown) => console.warn(`Expired import cleanup failed: ${String(error)}`));
+					}, 300000);
+					importTimer.unref();
+				} else if (op === "offline.importCommit" || op === "offline.importAbort") clearTimeout(importTimer);
+				return result;
+			} catch (error) {
+				clearTimeout(importTimer);
+				throw error;
+			}
 		},
 		async close() {
+			clearTimeout(importTimer);
 			if (!closed) {
 				closed = true;
 				try {

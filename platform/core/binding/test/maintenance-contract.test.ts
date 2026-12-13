@@ -56,10 +56,7 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
 	return [
 		{ op: "offline.inspect", payload: { scope, includeMemoryCount: true } },
 		{ op: "offline.vectorInspect", payload: { scope } },
-		{
-			op: "offline.importBundle",
-			payload: { ...mutation, principal, bundle: { memories: [], entities: [], relations: [] } },
-		},
+		{ op: "offline.importAbort", payload: { principal, importId: "absent-import" } },
 		{
 			op: "offline.importLogChunk",
 			payload: {
@@ -283,12 +280,14 @@ describe("frozen maintenance contract", () => {
 				}),
 			/budget exceeds/,
 		);
+		const importId = maintenanceCall(handle, "offline.importOpen", { now, principal }).importId;
 		assert.throws(
 			() =>
 				handle.call(
-					"offline.importBundle",
+					"offline.importChunk",
 					{
 						...mutation,
+						importId,
 						principal,
 						bundle: {
 							memories: [],

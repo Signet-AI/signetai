@@ -224,7 +224,10 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 		}
 	}
 	expect((await request("offline.inspect", { scope, includeMemoryCount: true }, true)).status).toBe(403);
-	expect((await request("offline.importBundle", {})).status).toBe(403);
+	expect((await request("offline.importOpen", {})).status).toBe(403);
+	expect((await request("offline.importChunk", {})).status).toBe(403);
+	expect((await request("offline.importCommit", {})).status).toBe(403);
+	expect((await request("offline.importAbort", {})).status).toBe(403);
 	expect((await request("storage.snapshot", { destination: "/arbitrary/server.db" })).status).toBe(400);
 	const inspected = await request("offline.inspect", { scope, includeMemoryCount: true });
 	expect(inspected.status).toBe(200);

@@ -1,3 +1,4 @@
+import { restoreBundle } from "./portable-import-fixture.ts";
 import { after, afterEach, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -136,7 +137,7 @@ test("immutable export pages bind scope, admit one principal and close idempoten
 	const target = fixture().core;
 	assert.throws(
 		() =>
-			maintenanceCall(target, "offline.importBundle", {
+			restoreBundle(target, {
 				requestId: "classified-restore",
 				now,
 				principal,
@@ -461,7 +462,7 @@ test("ten thousand memories export within independent page work budgets", () => 
 	assert.equal(existsSync(scratch), false);
 });
 
-test("export record limit includes memories, entities and relations and admits exactly ten thousand", () => {
+test("export totals have no cap across memories, entities and relations", () => {
 	const { core, scratch } = fixture();
 	core
 		.connection()
@@ -500,7 +501,7 @@ test("export record limit includes memories, entities and relations and admits e
 		);
 	resource = begin(core);
 	try {
-		assert.throws(() => read(resource.snapshotId), { code: "LIMIT_EXCEEDED" });
+		assert.equal(read(resource.snapshotId), 10001);
 	} finally {
 		maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
 	}

@@ -12,6 +12,8 @@ const readOperations = new Set([
 	"OfflineExportPageRequest",
 	"OfflineExportOpenRequest",
 	"OfflineExportCloseRequest",
+	"OfflineImportOpenRequest",
+	"OfflineImportAbortRequest",
 	"IntegrityCheckRequest",
 	"IntegrityCheckpointGetRequest",
 	"StorageSnapshotRequest",

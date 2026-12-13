@@ -1,8 +1,9 @@
 import { importOrganizationEvidence, type OrganizationImportOptions } from "./organization-import.js";
 import { cliTarget } from "../lib/organization-target.js";
 import { exportOrganizationData } from "./organization-export.js";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { openPortableInput, writePortableExport, type PortableInputFiles } from "../lib/portable-streams.js";
+import { dirname } from "node:path";
 import {
 	createFreshWorkspaceV2,
 	hasExistingWorkspaceState,
@@ -10,14 +11,7 @@ import {
 	resolveSqliteJournalConfig,
 } from "@signet/core";
 import type { OfflineCoreHost, OpenOfflineCoreHost } from "@signet/core-binding";
-import {
-	collectExportData,
-	importBundle,
-	portablePrincipal,
-	isPortableIdentityFile,
-	resolveImportPath,
-	serializeExportData,
-} from "../lib/portable-files.js";
+import { importBundle, portablePrincipal, isPortableIdentityFile, resolveImportPath } from "../lib/portable-files.js";
 import chalk from "chalk";
 import { Command } from "commander";
 import ora from "ora";
@@ -59,34 +53,17 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 			try {
 				host = await openHost(deps, "read", "prefer");
 
-				const data = await collectExportData(agentsDir, host, {
+				const today = new Date().toISOString().slice(0, 10);
+				const output = options.output || `signet-export-${today}${options.json ? ".json" : ""}`;
+				const manifest = await writePortableExport(agentsDir, host, output, options.json === true, {
 					includeEmbeddings: options.includeEmbeddings,
 					includeSkills: true,
 				});
-
-				const fileMap = serializeExportData(data);
-				const today = new Date().toISOString().slice(0, 10);
-				const defaultName = `signet-export-${today}`;
-
-				if (options.json) {
-					const outPath = options.output || `${defaultName}.json`;
-					writeFileSync(outPath, JSON.stringify(Object.fromEntries(fileMap), null, 2), { mode: 0o600, flag: "wx" });
-					spinner.succeed(`Exported to ${chalk.cyan(outPath)}`);
-				} else {
-					const outDir = options.output || defaultName;
-					mkdirSync(outDir, { recursive: true });
-					for (const [path, content] of fileMap) {
-						const fullPath = join(outDir, path);
-						mkdirSync(dirname(fullPath), { recursive: true });
-						writeFileSync(fullPath, content, { mode: 0o600, flag: "wx" });
-					}
-					spinner.succeed(`Exported to ${chalk.cyan(`${outDir}/`)}`);
-				}
-
-				console.log(chalk.dim(`  ${data.manifest.stats.memories} memories`));
-				console.log(chalk.dim(`  ${data.manifest.stats.entities} entities`));
-				console.log(chalk.dim(`  ${data.manifest.stats.relations} relations`));
-				console.log(chalk.dim(`  ${data.manifest.stats.skills} skills`));
+				spinner.succeed(`Exported to ${chalk.cyan(output)}`);
+				console.log(chalk.dim(`  ${manifest.stats.memories} memories`));
+				console.log(chalk.dim(`  ${manifest.stats.entities} entities`));
+				console.log(chalk.dim(`  ${manifest.stats.relations} relations`));
+				console.log(chalk.dim(`  ${manifest.stats.skills} skills`));
 				console.log();
 			} finally {
 				if (host) {
@@ -130,10 +107,13 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 			const dbPath = layout.database;
 
 			const spinner = ora("Importing agent data...").start();
-			let fileMap: Map<string, string>;
+			let fileMap: ReadonlyMap<string, string>;
+			let source: PortableInputFiles | undefined;
 			try {
-				fileMap = options.json || importPath.endsWith(".json") ? loadJsonMap(importPath) : loadDirMap(importPath);
+				source = await openPortableInput(importPath, options.json === true || importPath.endsWith(".json"));
+				fileMap = source.metadata();
 			} catch (error) {
+				source?.close();
 				spinner.fail("Import input rejected; no database was opened");
 				console.error(chalk.red(`  ${error instanceof Error ? error.message : String(error)}`));
 				process.exitCode = 1;
@@ -148,15 +128,7 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 				host = await openHost(deps, "write", "refuse");
 				const migration = await host.initialize(new Date().toISOString());
 				upgraded = migration.applied.length > 0;
-				result = await importBundle(
-					host,
-					{
-						memories: fileMap.get("memories.jsonl"),
-						entities: fileMap.get("entities.jsonl"),
-						relations: fileMap.get("relations.jsonl"),
-					},
-					{ agentId: options.agent },
-				);
+				result = await importBundle(host, source.input, { agentId: options.agent });
 			} catch (error) {
 				spinner.fail(
 					upgraded
@@ -167,6 +139,7 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 				process.exitCode = 1;
 				return;
 			} finally {
+				source.close();
 				if (host) {
 					await host.close();
 				}
@@ -221,8 +194,6 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 		});
 }
 
-const MAX_INPUT_BYTES = 16 * 1024 * 1024;
-
 async function openHost(
 	deps: PortableDeps,
 	access: "read" | "write",
@@ -238,49 +209,4 @@ async function openHost(
 			directory: dirname(resolveWorkspaceLayout(deps.AGENTS_DIR).database),
 		}).networkFilesystem,
 	});
-}
-
-function loadJsonMap(path: string): Map<string, string> {
-	if (statSync(path).size > MAX_INPUT_BYTES) throw new Error("Bundle input exceeds 16 MiB");
-	const raw = readFileSync(path, "utf-8");
-	if (Buffer.byteLength(raw) > MAX_INPUT_BYTES) throw new Error("Bundle input exceeds 16 MiB");
-	const obj: unknown = JSON.parse(raw);
-	if (typeof obj !== "object" || obj === null || Array.isArray(obj)) throw new Error("Bundle must be a file map");
-	const files = new Map<string, string>();
-	for (const [key, value] of Object.entries(obj)) {
-		if (typeof value !== "string") throw new Error("Bundle files must contain text");
-		files.set(key, value);
-	}
-	return files;
-}
-
-function loadDirMap(dir: string): Map<string, string> {
-	const out = new Map<string, string>();
-	const budget = { bytes: 0 };
-	loadDirRecursive(dir, "", out, budget, 0);
-	return out;
-}
-
-function loadDirRecursive(
-	dir: string,
-	prefix: string,
-	out: Map<string, string>,
-	budget: { bytes: number },
-	depth: number,
-): void {
-	if (depth > 64) throw new Error("Bundle directory nesting exceeds limit");
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		if (entry.isSymbolicLink()) throw new Error("Bundle contains a symbolic link");
-		const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-		const fullPath = join(dir, entry.name);
-		if (entry.isDirectory()) {
-			loadDirRecursive(fullPath, relPath, out, budget, depth + 1);
-			continue;
-		}
-		budget.bytes += statSync(fullPath).size;
-		if (budget.bytes > MAX_INPUT_BYTES || out.size >= 10000) throw new Error("Bundle input exceeds native limits");
-		const content = readFileSync(fullPath, "utf-8");
-		if (Buffer.byteLength(content) > MAX_INPUT_BYTES) throw new Error("Bundle input exceeds native limits");
-		out.set(relPath, content);
-	}
 }

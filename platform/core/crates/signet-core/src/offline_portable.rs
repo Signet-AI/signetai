@@ -21,7 +21,7 @@ fn record_size(record: &impl serde::Serialize, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn restore_admission(tx: &mut Tx<'_>, principal: &MaintenancePrincipal) -> Result<()> {
+pub fn restore_admission(tx: &mut Tx<'_>, principal: &MaintenancePrincipal) -> Result<()> {
     principal.require_workspace()?;
     if !tx
         .query(
@@ -71,9 +71,9 @@ fn memory_visibility<'a>(
         })
 }
 
-pub fn import_bundle(
+pub fn import_chunk(
     tx: &mut Tx<'_>,
-    request: &OfflineImportBundleRequest,
+    request: &OfflineImportChunkRequest,
 ) -> Result<OfflineImportBundleResponse> {
     restore_admission(tx, &request.principal)?;
     if request
@@ -82,7 +82,7 @@ pub fn import_bundle(
         .len()
         .saturating_add(request.bundle.entities.len())
         .saturating_add(request.bundle.relations.len())
-        > MAX_BUNDLE_RECORDS
+        > MAX_IMPORT_CHUNK_ROWS
     {
         return Err(Error::LimitExceeded("Bundle exceeds record cap".into()));
     }

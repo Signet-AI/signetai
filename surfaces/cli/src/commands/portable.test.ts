@@ -317,12 +317,12 @@ describe("signet import <bundle>", () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
-	test("rejects over-limit raw input before opening a database", async () => {
+	test("rejects oversized metadata before opening a database", async () => {
 		const root = mkdtempSync(join(tmpdir(), "signet-portable-large-"));
 		try {
 			const workspace = join(root, "workspace");
 			const bundle = join(root, "bundle.json");
-			writeFileSync(bundle, " ".repeat(16 * 1024 * 1024 + 1));
+			writeFileSync(bundle, JSON.stringify({ "agent.yaml": "x".repeat(16 * 1024 * 1024 + 1) }));
 			await runImport(workspace, bundle);
 			expect(process.exitCode).toBe(1);
 			expect(existsSync(join(workspace, "data", "signet.db"))).toBe(false);

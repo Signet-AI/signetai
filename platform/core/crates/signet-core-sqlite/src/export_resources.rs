@@ -295,11 +295,6 @@ impl Exports {
             )
         })?;
         let total = previous.saturating_add(page.rows.len());
-        if total > MAX_BUNDLE_RECORDS {
-            return Err(Error::LimitExceeded(
-                "Export bundle exceeds record cap".into(),
-            ));
-        }
         if let Some(cursor) = &page.next_cursor {
             resource.progress.insert(Some(cursor.clone()), total);
         }

@@ -1,6 +1,6 @@
 pub const MAX_MAINTENANCE_ENVELOPE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PORTABLE_RECORD_BYTES: u64 = 16 * 1024 * 1024 - 65536;
-pub const MAX_BUNDLE_RECORDS: usize = 10_000;
+pub const MAX_IMPORT_CHUNK_ROWS: usize = 1000;
 pub const MAX_PAGE_ROWS: u32 = 1_000;
 pub const MAX_EXPORT_PAGE_ROWS: u32 = 10_000;
 pub const MAX_BUDGET_ROWS: u32 = 100_000;
@@ -425,14 +425,58 @@ pub struct OfflineVectorInspectResponse {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OfflineImportBundleRequest {
+pub struct OfflineImportChunkRequest {
     pub request_id: String,
     pub now: String,
+    pub import_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub target_agent_id: Option<String>,
     pub principal: MaintenancePrincipal,
     pub bundle: PortableBundle,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineImportOpenRequest {
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub target_agent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineImportOpenResponse {
+    pub import_id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineImportCommitRequest {
+    pub request_id: String,
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    pub import_id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineImportAbortRequest {
+    pub principal: MaintenancePrincipal,
+    pub import_id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineImportAbortResponse {
+    pub aborted: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -853,7 +897,7 @@ pub struct StorageSnapshotResponse {
 pub struct MaintenanceCaps {
     pub max_envelope_bytes: usize,
     pub max_portable_record_bytes: u64,
-    pub max_bundle_records: usize,
+    pub max_import_chunk_rows: usize,
     pub max_page_rows: u32,
     pub max_export_page_rows: u32,
     pub max_budget_rows: u32,
@@ -872,7 +916,7 @@ pub fn caps() -> MaintenanceCaps {
     MaintenanceCaps {
         max_envelope_bytes: MAX_MAINTENANCE_ENVELOPE_BYTES,
         max_portable_record_bytes: MAX_PORTABLE_RECORD_BYTES,
-        max_bundle_records: MAX_BUNDLE_RECORDS,
+        max_import_chunk_rows: MAX_IMPORT_CHUNK_ROWS,
         max_page_rows: MAX_PAGE_ROWS,
         max_export_page_rows: MAX_EXPORT_PAGE_ROWS,
         max_budget_rows: MAX_BUDGET_ROWS,

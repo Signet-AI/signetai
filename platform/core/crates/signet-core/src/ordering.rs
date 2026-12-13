@@ -6,7 +6,7 @@ pub fn acquire_epoch(conn: &mut dyn Connection, owner: &str, now: &str) -> Resul
             "owner and acquisition time are required".into(),
         ));
     }
-    crate::executor::transaction(conn, "BEGIN IMMEDIATE", |conn| {
+    crate::executor::transaction(conn, crate::executor::TransactionMode::Write, |conn| {
         let rows = conn.query(
             "INSERT INTO core_owner(id, epoch, owner, acquired_at) VALUES(1, 1, ?, ?)
              ON CONFLICT(id) DO UPDATE SET epoch = epoch + 1, owner = excluded.owner,
@@ -27,7 +27,7 @@ pub fn acquire_repair_epoch(conn: &mut dyn Connection, owner: &str, now: &str) -
             "repair owner and RFC3339 time are required".into(),
         ));
     }
-    crate::executor::transaction(conn, "BEGIN IMMEDIATE", |conn| {
+    crate::executor::transaction(conn, crate::executor::TransactionMode::Write, |conn| {
         let budget = crate::maintenance_contract::MaintenanceBudget {
             max_rows: 1000,
             max_bytes: 1024 * 1024,

@@ -116,8 +116,20 @@ pub const OPERATIONS: &[Operation] = &[
         mutating: false,
     },
     Operation {
-        name: "offline.importBundle",
+        name: "offline.importOpen",
+        mutating: false,
+    },
+    Operation {
+        name: "offline.importChunk",
         mutating: true,
+    },
+    Operation {
+        name: "offline.importCommit",
+        mutating: true,
+    },
+    Operation {
+        name: "offline.importAbort",
+        mutating: false,
     },
     Operation {
         name: "offline.importLogChunk",
@@ -268,6 +280,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
         }
         let envelope: Envelope =
             rmp_serde::from_slice(request).map_err(|e| Error::Invalid(e.to_string()))?;
+        instance.admit_import_call(&envelope.op)?;
         if !OPERATIONS.iter().any(|op| op.name == envelope.op)
             && !signet_core::shard_ops::MUTATING.contains(&envelope.op.as_str())
             && envelope.op != "compartments.vector_admission_state"
@@ -343,7 +356,10 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                 op,
                 "offline.inspect"
                     | "offline.vectorInspect"
-                    | "offline.importBundle"
+                    | "offline.importOpen"
+                    | "offline.importChunk"
+                    | "offline.importCommit"
+                    | "offline.importAbort"
                     | "offline.importLogChunk"
                     | "offline.exportOpen"
                     | "offline.exportClose"
@@ -410,6 +426,16 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
         };
         crate::helpers::value(result?).map(CallOutput::Value)
     })();
+    let result = match result {
+        Err(cause) => match instance.abort_import() {
+            Ok(()) => Err(cause),
+            Err(rollback) => Err(Error::Rollback {
+                cause: Box::new(cause),
+                rollback: Box::new(rollback),
+            }),
+        },
+        success => success,
+    };
     encode(result)
 }
 pub fn pure(request: &[u8]) -> Vec<u8> {

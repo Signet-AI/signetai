@@ -382,7 +382,10 @@ export type DbOwnerMaintenanceRequest =
 					readonly op:
 						| "offline.inspect"
 						| "offline.vectorInspect"
-						| "offline.importBundle"
+						| "offline.importOpen"
+						| "offline.importChunk"
+						| "offline.importCommit"
+						| "offline.importAbort"
 						| "offline.importLogChunk"
 						| "offline.exportPage"
 						| "offline.exportOpen"

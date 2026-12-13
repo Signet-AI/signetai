@@ -193,21 +193,45 @@ impl Drop for Transaction<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum TransactionMode {
+    Read,
+    Write,
+    ImportOpen,
+    ImportChunk,
+    ImportCommit,
+    ImportAbort,
+}
+
 pub(crate) fn transaction<R>(
     conn: &mut dyn Connection,
-    begin: &str,
+    mode: TransactionMode,
     f: impl FnOnce(&mut dyn Connection) -> Result<R>,
 ) -> Result<R> {
-    if !conn.is_autocommit() {
-        return Err(Error::Invalid("nested core transaction".into()));
+    let continuation = matches!(
+        mode,
+        TransactionMode::ImportChunk | TransactionMode::ImportCommit | TransactionMode::ImportAbort
+    );
+    if conn.is_autocommit() == continuation {
+        return Err(Error::Invalid("invalid core transaction state".into()));
     }
-    conn.execute_batch(begin)?;
+    if !continuation {
+        conn.execute_batch(if mode == TransactionMode::Read {
+            "BEGIN"
+        } else {
+            "BEGIN IMMEDIATE"
+        })?;
+    }
     let mut tx = Transaction {
         conn,
         finished: false,
     };
     let result = f(tx.conn).and_then(|value| {
-        tx.conn.execute_batch("COMMIT")?;
+        match mode {
+            TransactionMode::ImportOpen | TransactionMode::ImportChunk => {}
+            TransactionMode::ImportAbort => tx.conn.execute_batch("ROLLBACK")?,
+            _ => tx.conn.execute_batch("COMMIT")?,
+        }
         Ok(value)
     });
     match result {
@@ -254,7 +278,14 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
     let now = timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let cutoff = (timestamp - chrono::Duration::hours(1))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    transaction(conn, "BEGIN IMMEDIATE", |conn| {
+    let mode = match op {
+        "offline.importOpen" => TransactionMode::ImportOpen,
+        "offline.importChunk" => TransactionMode::ImportChunk,
+        "offline.importCommit" if !conn.is_autocommit() => TransactionMode::ImportCommit,
+        "offline.importAbort" => TransactionMode::ImportAbort,
+        _ => TransactionMode::Write,
+    };
+    transaction(conn, mode, |conn| {
         crate::ordering::check_epoch(conn, epoch)?;
         conn.execute(
             "DELETE FROM core_request_results WHERE request_id IN (SELECT request_id FROM core_request_results WHERE committed_at <= ? ORDER BY committed_at LIMIT 256)",
@@ -341,7 +372,9 @@ pub fn run_read<R>(
     };
     conn.execute_batch("PRAGMA query_only = ON")?;
     let mut policy = ReadPolicy { conn, restore };
-    let result = transaction(policy.conn, "BEGIN", |conn| f(&mut Tx { conn }));
+    let result = transaction(policy.conn, TransactionMode::Read, |conn| {
+        f(&mut Tx { conn })
+    });
     if policy.restore {
         policy.conn.execute_batch("PRAGMA query_only = OFF")?;
         policy.restore = false;

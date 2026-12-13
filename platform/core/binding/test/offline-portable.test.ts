@@ -1,3 +1,4 @@
+import { restoreBundle } from "./portable-import-fixture.ts";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -86,22 +87,24 @@ describe("offline portable transactions", () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
-	test("native record and chunk caps admit the boundary and reject oversize atomically", () => {
+	test("native chunk row caps admit the boundary and reject oversize atomically", () => {
 		const handle = owner();
 		const memory = { id: "bounded", content: "bounded", agent_id: "alice", visibility: "private" as const, type: null };
-		const bundle = { memories: Array.from({ length: 10000 }, () => memory), entities: [], relations: [] };
+		const bundle = { memories: Array.from({ length: 1000 }, () => memory), entities: [], relations: [] };
+		const opened = maintenanceCall(handle, "offline.importOpen", { now, principal });
 		expect(() =>
-			maintenanceCall(handle, "offline.importBundle", {
+			maintenanceCall(handle, "offline.importChunk", {
 				requestId: "oversize",
+				importId: opened.importId,
 				now,
 				principal,
 				bundle: { ...bundle, memories: [...bundle.memories, memory] },
 			}),
 		).toThrow("cap");
 		expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 0 });
-		expect(maintenanceCall(handle, "offline.importBundle", { requestId: "boundary", now, principal, bundle })).toEqual({
+		expect(restoreBundle(handle, { requestId: "boundary", now, principal, bundle })).toEqual({
 			memoriesImported: 1,
-			memoriesSkipped: 9999,
+			memoriesSkipped: 999,
 			entitiesImported: 0,
 			relationsImported: 0,
 		});
@@ -125,7 +128,7 @@ describe("offline portable transactions", () => {
 			true,
 		);
 		expect(() =>
-			maintenanceCall(handle, "offline.importBundle", {
+			restoreBundle(handle, {
 				requestId: "unauthorized",
 				now,
 				principal: { kind: "agent", agentId: "alice", userId: "author" },
@@ -176,7 +179,7 @@ describe("offline portable transactions", () => {
 				"INSERT INTO classifications(id,name) VALUES('cls_session','Session'); INSERT INTO classification_assignments VALUES('session','session-key','alice','cls_session','author','fixed')",
 			);
 		expect(
-			maintenanceCall(handle, "offline.importBundle", {
+			restoreBundle(handle, {
 				requestId: "session",
 				now,
 				principal,
@@ -207,7 +210,7 @@ describe("offline portable transactions", () => {
 	test("bundle denial is atomic for cross-agent relations", () => {
 		const handle = owner();
 		expect(() =>
-			maintenanceCall(handle, "offline.importBundle", {
+			restoreBundle(handle, {
 				requestId: "mixed",
 				now,
 				principal,

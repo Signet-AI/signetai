@@ -931,11 +931,6 @@
           "minimum": 0,
           "type": "integer"
         },
-        "maxBundleRecords": {
-          "format": "uint",
-          "minimum": 0,
-          "type": "integer"
-        },
         "maxDeadlineMs": {
           "format": "uint64",
           "minimum": 0,
@@ -952,6 +947,11 @@
           "type": "integer"
         },
         "maxExportSnapshotsPerPrincipal": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxImportChunkRows": {
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -995,7 +995,7 @@
       "required": [
         "maxEnvelopeBytes",
         "maxPortableRecordBytes",
-        "maxBundleRecords",
+        "maxImportChunkRows",
         "maxPageRows",
         "maxExportPageRows",
         "maxBudgetRows",
@@ -1479,35 +1479,34 @@
       "title": "OfflineExportPageResponse",
       "type": "object"
     },
-    "OfflineImportBundleRequest": {
+    "OfflineImportAbortRequest": {
       "additionalProperties": false,
       "properties": {
-        "bundle": {
-          "$ref": "#/components/schemas/PortableBundle"
-        },
-        "now": {
+        "importId": {
           "type": "string"
         },
         "principal": {
           "$ref": "#/components/schemas/MaintenancePrincipal"
-        },
-        "requestId": {
-          "type": "string"
-        },
-        "targetAgentId": {
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "required": [
-        "requestId",
-        "now",
         "principal",
-        "bundle"
+        "importId"
       ],
-      "title": "OfflineImportBundleRequest",
+      "title": "OfflineImportAbortRequest",
+      "type": "object"
+    },
+    "OfflineImportAbortResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "aborted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "aborted"
+      ],
+      "title": "OfflineImportAbortResponse",
       "type": "object"
     },
     "OfflineImportBundleResponse": {
@@ -1541,6 +1540,66 @@
         "relationsImported"
       ],
       "title": "OfflineImportBundleResponse",
+      "type": "object"
+    },
+    "OfflineImportChunkRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "bundle": {
+          "$ref": "#/components/schemas/PortableBundle"
+        },
+        "importId": {
+          "type": "string"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "targetAgentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "importId",
+        "principal",
+        "bundle"
+      ],
+      "title": "OfflineImportChunkRequest",
+      "type": "object"
+    },
+    "OfflineImportCommitRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "importId": {
+          "type": "string"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "importId"
+      ],
+      "title": "OfflineImportCommitRequest",
       "type": "object"
     },
     "OfflineImportLogChunkRequest": {
@@ -1615,6 +1674,42 @@
         "memoryId"
       ],
       "title": "OfflineImportLogChunkResponse",
+      "type": "object"
+    },
+    "OfflineImportOpenRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "targetAgentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "now",
+        "principal"
+      ],
+      "title": "OfflineImportOpenRequest",
+      "type": "object"
+    },
+    "OfflineImportOpenResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "importId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "importId"
+      ],
+      "title": "OfflineImportOpenResponse",
       "type": "object"
     },
     "OfflineInspectRequest": {

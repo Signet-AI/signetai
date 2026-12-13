@@ -6,7 +6,10 @@ export function maintenanceOwnerRequest(command: MaintenanceCommand): DbOwnerMai
 	switch (command.op) {
 		case "offline.inspect":
 		case "offline.vectorInspect":
-		case "offline.importBundle":
+		case "offline.importOpen":
+		case "offline.importChunk":
+		case "offline.importCommit":
+		case "offline.importAbort":
 		case "offline.importLogChunk":
 		case "offline.exportPage":
 		case "offline.exportOpen":

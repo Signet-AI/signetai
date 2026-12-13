@@ -49,6 +49,9 @@ enum StatementStart {
     Snapshot,
 }
 
+#[path = "import_resources.rs"]
+mod imports;
+
 pub struct Instance {
     conn: signet_core::compartment_cache::CompartmentConnection<Sqlite>,
     pub epoch: u64,
@@ -59,6 +62,7 @@ pub struct Instance {
     readonly: bool,
     repair: bool,
     exports: crate::export_resources::Exports,
+    imports: imports::Imports,
 }
 
 pub fn latest_version() -> u32 {
@@ -94,6 +98,9 @@ impl Instance {
         };
         let exports = crate::export_resources::Exports::new(path, options.require_workspace_lock)?;
         Ok(Self {
+            imports: imports::Imports::new(
+                options.lock != Some(Lock::External) && !options.readonly,
+            ),
             exports,
             conn: signet_core::compartment_cache::CompartmentConnection::new(conn),
             epoch,
@@ -104,6 +111,14 @@ impl Instance {
             readonly: options.readonly,
             repair: options.repair,
         })
+    }
+
+    pub fn admit_import_call(&mut self, op: &str) -> Result<()> {
+        self.imports.admit(&mut self.conn, op)
+    }
+
+    pub fn abort_import(&mut self) -> Result<()> {
+        self.imports.abort(&mut self.conn)
     }
 
     pub fn native_integrity_check(
@@ -175,49 +190,17 @@ impl Instance {
                 })?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
-            "offline.importBundle" => {
-                let request: OfflineImportBundleRequest = serde_json::from_value(payload)
-                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
-                if request.request_id.trim().is_empty()
-                    || envelope_id != Some(request.request_id.as_str())
-                {
-                    return Err(signet_core::Error::Invalid(
-                        "Request id disagrees with payload".into(),
-                    ));
-                }
-                request.principal.require_workspace()?;
-                time::OffsetDateTime::parse(
-                    &request.now,
-                    &time::format_description::well_known::Rfc3339,
-                )
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
-                if request
-                    .bundle
-                    .memories
-                    .len()
-                    .saturating_add(request.bundle.entities.len())
-                    .saturating_add(request.bundle.relations.len())
-                    > MAX_BUNDLE_RECORDS
-                {
-                    return Err(signet_core::Error::LimitExceeded(
-                        "Bundle exceeds record cap".into(),
-                    ));
-                }
-                serde_json::to_value(signet_core::executor::run_write(
-                    &mut self.conn,
-                    self.epoch,
-                    Some(&request.request_id),
-                    op,
-                    fingerprint,
-                    &request.now,
-                    |tx| {
-                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
-                            signet_core::offline_portable::import_bundle(tx, &request)
-                        })
-                    },
-                )?)
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
-            }
+            "offline.importOpen"
+            | "offline.importChunk"
+            | "offline.importCommit"
+            | "offline.importAbort" => self.imports.call(
+                &mut self.conn,
+                self.epoch,
+                op,
+                payload,
+                envelope_id,
+                fingerprint,
+            ),
             "offline.importLogChunk" => {
                 let request: OfflineImportLogChunkRequest = serde_json::from_value(payload)
                     .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;

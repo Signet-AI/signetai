@@ -1,4 +1,5 @@
 import { after, afterEach, before, describe, test } from "node:test";
+import { verifyImportReplay } from "./import-replay-fixture.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -406,14 +407,8 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			token: "replay-claim",
 			outcome: "sent",
 		}),
-		"offline.importBundle": () => ({
-			principal: { kind: "workspaceMaintenance", operatorId: "ordering", local: true },
-			bundle: {
-				memories: [{ id: "portable-replay", content: "portable replay", agent_id: "fixture", visibility: "private" }],
-				entities: [],
-				relations: [],
-			},
-		}),
+		"offline.importChunk": () => ({}),
+		"offline.importCommit": () => ({}),
 		"offline.importLogChunk": () => ({
 			principal: { kind: "workspaceMaintenance", operatorId: "ordering", local: true },
 			agentId: "fixture",
@@ -445,6 +440,10 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 		const fixture = fixtures[operation.name];
 		assert.equal(typeof fixture, "function", `A replay fixture is required for ${operation.name}`);
 		if (fixture === undefined) throw new Error(operation.name);
+		if (operation.name === "offline.importChunk" || operation.name === "offline.importCommit") {
+			verifyImportReplay(operation.name, index);
+			continue;
+		}
 		const requestId = `enumerated-${index}`;
 		const payload = operation.name.startsWith("queue.")
 			? { op: operation.name, requestId, ...fixture() }

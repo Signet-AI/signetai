@@ -13,6 +13,7 @@ import type {
 	PortableEntity,
 	PortableRelation,
 	PortableBundle,
+	PortableExportRow,
 	OfflineImportBundleResponse,
 } from "@signet/core-binding";
 
@@ -56,9 +57,9 @@ export interface ImportOptions {
 }
 
 export interface ImportInput {
-	readonly memories?: string;
-	readonly entities?: string;
-	readonly relations?: string;
+	readonly memories?: string | AsyncIterable<string>;
+	readonly entities?: string | AsyncIterable<string>;
+	readonly relations?: string | AsyncIterable<string>;
 }
 
 export type ExportImportResult = OfflineImportBundleResponse;
@@ -81,6 +82,7 @@ export async function collectExportData(
 	agentsDir: string,
 	client: MaintenanceClient,
 	options: ExportOptions = {},
+	writePage?: (rows: readonly PortableExportRow[]) => void,
 ): Promise<ExportData> {
 	let agentYaml: string | null = null;
 	const yamlPath = join(agentsDir, "agent.yaml");
@@ -97,6 +99,7 @@ export async function collectExportData(
 	const memories: PortableMemory[] = [];
 	const entities: PortableEntity[] = [];
 	const relations: PortableRelation[] = [];
+	const counts = { memory: 0, entity: 0, relation: 0 };
 	const scope: MaintenanceScope = { kind: "workspaceBackup", principal: portablePrincipal };
 	const snapshot = await client.call("offline.exportOpen", {
 		now: new Date().toISOString(),
@@ -115,10 +118,13 @@ export async function collectExportData(
 				includeEmbeddings: options.includeEmbeddings === true,
 			});
 			for (const row of page.rows) {
+				counts[row.kind]++;
+				if (writePage) continue;
 				if (row.kind === "memory") memories.push(row.row);
 				else if (row.kind === "entity") entities.push(row.row);
 				else relations.push(row.row);
 			}
+			writePage?.(page.rows);
 			if (page.complete) break;
 			if (!page.nextCursor || page.nextCursor === cursor) throw new Error("Export snapshot made no progress");
 			cursor = page.nextCursor;
@@ -150,9 +156,9 @@ export async function collectExportData(
 			exportedAt: new Date().toISOString(),
 			audienceScoped: snapshot.audienceScoped,
 			stats: {
-				memories: memories.length,
-				entities: entities.length,
-				relations: relations.length,
+				memories: counts.memory,
+				entities: counts.entity,
+				relations: counts.relation,
 				skills: skills.length,
 			},
 		},
@@ -228,19 +234,35 @@ const portableBundle = z.custom<PortableBundle>(
 	"Invalid portable record or unsupported visibility",
 );
 
-function parseLines(file: string, jsonl: string | undefined): unknown[] {
-	return (jsonl ?? "").split("\n").flatMap((raw, index) => {
-		if (!raw.trim()) return [];
+async function* parseLines(file: string, input: string | AsyncIterable<string> | undefined): AsyncGenerator<unknown> {
+	async function* textLines(text: string) {
+		let start = 0;
+		for (;;) {
+			const end = text.indexOf("\n", start);
+			if (end < 0) {
+				yield text.slice(start);
+				break;
+			}
+			yield text.slice(start, end);
+			start = end + 1;
+		}
+	}
+	let line = 0;
+	for await (const raw of typeof input === "string" ? textLines(input) : (input ?? [])) {
+		line++;
+		if (!raw.trim()) continue;
+		if (Buffer.byteLength(raw) > MAINTENANCE_CAPS.maxPortableRecordBytes)
+			throw new Error(`${file} line ${line} exceeds portable record byte limit`);
 		let row: unknown;
 		try {
 			row = JSON.parse(raw);
 		} catch {
-			throw new Error(`${file} line ${index + 1} is not valid JSON`);
+			throw new Error(`${file} line ${line} is not valid JSON`);
 		}
 		if (typeof row !== "object" || row === null || Array.isArray(row))
-			throw new Error(`${file} line ${index + 1} is not a JSON object`);
-		return [row];
-	});
+			throw new Error(`${file} line ${line} is not a JSON object`);
+		yield row;
+	}
 }
 
 export async function importBundle(
@@ -248,18 +270,51 @@ export async function importBundle(
 	input: ImportInput,
 	options: ImportOptions = {},
 ): Promise<ExportImportResult> {
-	const bundle = portableBundle.parse({
-		memories: parseLines("memories.jsonl", input.memories),
-		entities: parseLines("entities.jsonl", input.entities),
-		relations: parseLines("relations.jsonl", input.relations),
-	});
-	return client.call("offline.importBundle", {
-		requestId: randomUUID(),
+	const opened = await client.call("offline.importOpen", {
 		now: new Date().toISOString(),
 		principal: portablePrincipal,
 		targetAgentId: options.agentId,
-		bundle,
 	});
+	let committed = false;
+	try {
+		for (const kind of ["memories", "entities", "relations"] as const) {
+			let records: unknown[] = [];
+			let bytes = 0;
+			const flush = async () => {
+				if (records.length === 0) return;
+				const bundle = portableBundle.parse({ memories: [], entities: [], relations: [], [kind]: records });
+				await client.call("offline.importChunk", {
+					requestId: randomUUID(),
+					now: new Date().toISOString(),
+					principal: portablePrincipal,
+					importId: opened.importId,
+					targetAgentId: options.agentId,
+					bundle,
+				});
+				records = [];
+				bytes = 0;
+			};
+			for await (const row of parseLines(`${kind}.jsonl`, input[kind])) {
+				const size = Buffer.byteLength(JSON.stringify(row));
+				if (records.length >= MAINTENANCE_CAPS.maxImportChunkRows || (records.length > 0 && bytes + size > 1048576))
+					await flush();
+				records.push(row);
+				bytes += size;
+			}
+			await flush();
+		}
+		const result = await client.call("offline.importCommit", {
+			requestId: randomUUID(),
+			now: new Date().toISOString(),
+			principal: portablePrincipal,
+			importId: opened.importId,
+		});
+		committed = true;
+		return result;
+	} finally {
+		if (!committed)
+			await client.call("offline.importAbort", { principal: portablePrincipal, importId: opened.importId });
+	}
 }
 
 export function resolveImportPath(root: string, rel: string): string | null {

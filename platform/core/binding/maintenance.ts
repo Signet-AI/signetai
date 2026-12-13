@@ -4,7 +4,10 @@ import type * as Wire from "./generated/index.ts";
 export interface MaintenanceRequests {
 	readonly "offline.inspect": Wire.OfflineInspectRequest;
 	readonly "offline.vectorInspect": Wire.OfflineVectorInspectRequest;
-	readonly "offline.importBundle": Wire.OfflineImportBundleRequest;
+	readonly "offline.importOpen": Wire.OfflineImportOpenRequest;
+	readonly "offline.importChunk": Wire.OfflineImportChunkRequest;
+	readonly "offline.importCommit": Wire.OfflineImportCommitRequest;
+	readonly "offline.importAbort": Wire.OfflineImportAbortRequest;
 	readonly "offline.importLogChunk": Wire.OfflineImportLogChunkRequest;
 	readonly "offline.exportPage": Wire.OfflineExportPageRequest;
 	readonly "offline.exportOpen": Wire.OfflineExportOpenRequest;
@@ -26,7 +29,10 @@ export interface MaintenanceRequests {
 export interface MaintenanceResponses {
 	readonly "offline.inspect": Wire.OfflineInspectResponse;
 	readonly "offline.vectorInspect": Wire.OfflineVectorInspectResponse;
-	readonly "offline.importBundle": Wire.OfflineImportBundleResponse;
+	readonly "offline.importOpen": Wire.OfflineImportOpenResponse;
+	readonly "offline.importChunk": Wire.OfflineImportBundleResponse;
+	readonly "offline.importCommit": Wire.OfflineImportBundleResponse;
+	readonly "offline.importAbort": Wire.OfflineImportAbortResponse;
 	readonly "offline.importLogChunk": Wire.OfflineImportLogChunkResponse;
 	readonly "offline.exportPage": Wire.OfflineExportPageResponse;
 	readonly "offline.exportOpen": Wire.OfflineExportOpenResponse;
