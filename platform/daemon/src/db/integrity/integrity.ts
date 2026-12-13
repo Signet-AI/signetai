@@ -2,7 +2,6 @@ import { spawnHidden as spawn, type ChildProcess } from "@signet/core";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DbAccessor } from "../owner/accessor";
 import type { IntegrityCheckResponse, IntegrityTelemetryRepairResponse } from "@signet/core-binding";
 import { randomUUID } from "node:crypto";
 import { INTEGRITY_PRINCIPAL, integrityBudget } from "./incremental";
@@ -505,12 +504,11 @@ function checkStatus(result: IntegrityCheckResponse): IntegrityCheckStatus {
 }
 
 export function runDeferredIntegrityCheck(
-	accessor: DbAccessor,
 	dbPath: string,
 	options: Partial<DeferredIntegrityCheckOptions> = {},
 ): Promise<DatabaseIntegrityStatus> {
 	if (deferredIntegrityRun !== null) return deferredIntegrityRun;
-	const run = runDeferredIntegrityCheckInternal(accessor, dbPath, options);
+	const run = runDeferredIntegrityCheckInternal(dbPath, options);
 	deferredIntegrityRun = run;
 	const clear = (): void => {
 		if (deferredIntegrityRun === run) deferredIntegrityRun = null;
@@ -520,7 +518,6 @@ export function runDeferredIntegrityCheck(
 }
 
 async function runOwnerDeferredIntegrityCheck(
-	accessor: DbAccessor,
 	options: Partial<DeferredIntegrityCheckOptions>,
 ): Promise<DatabaseIntegrityStatus> {
 	const owner = options.owner;
@@ -543,9 +540,7 @@ async function runOwnerDeferredIntegrityCheck(
 		});
 	}, 1_000);
 	try {
-		const result = await runOwnerTypedIntegrityCheck(owner, "quick", ownerTimeoutMs);
-		const status = await repairTelemetryIndexes(accessor, undefined, {
-			quickCheck: checkStatus(result),
+		const status = await repairTelemetryIndexes({
 			repairTimeoutMs: ownerTimeoutMs,
 			owner,
 		});
@@ -583,11 +578,10 @@ async function runOwnerDeferredIntegrityCheck(
 }
 
 async function runDeferredIntegrityCheckInternal(
-	accessor: DbAccessor,
 	dbPath: string,
 	options: Partial<DeferredIntegrityCheckOptions>,
 ): Promise<DatabaseIntegrityStatus> {
-	if (options.owner !== undefined) return await runOwnerDeferredIntegrityCheck(accessor, options);
+	if (options.owner !== undefined) return await runOwnerDeferredIntegrityCheck(options);
 	const timeoutMs = options.timeoutMs ?? DEFAULT_INTEGRITY_TIMEOUT_MS;
 	const startedAt = Date.now();
 	latestStatus = statusWith("unknown", UNKNOWN_CHECK, UNKNOWN_CHECK, [], "running", 0);
@@ -628,18 +622,13 @@ async function runDeferredIntegrityCheckInternal(
 	}
 }
 export interface IntegrityRepairOptions {
-	readonly quickCheck?: IntegrityCheckStatus;
 	readonly repairTimeoutMs?: number;
 	readonly owner?: DbOwnerClient;
 	readonly actor?: string;
 	readonly reason?: string;
 	readonly expectedSchemaVersion?: number;
 }
-export async function repairTelemetryIndexes(
-	_accessor: DbAccessor,
-	_retiredAudit?: undefined,
-	options?: IntegrityRepairOptions,
-): Promise<DatabaseIntegrityStatus> {
+export async function repairTelemetryIndexes(options?: IntegrityRepairOptions): Promise<DatabaseIntegrityStatus> {
 	if (options && ("dbPath" in options || "repairWorkerPath" in options || "repairRuntimePath" in options))
 		throw new TypeError("Repair children are retired; use the DB owner");
 	const owner = options?.owner;
@@ -656,7 +645,7 @@ export async function repairTelemetryIndexes(
 		return latestStatus;
 	}
 	const deadlineMs = options.repairTimeoutMs ?? DEFAULT_INTEGRITY_TIMEOUT_MS;
-	let quick = options.quickCheck ?? UNKNOWN_CHECK;
+	let quick: IntegrityCheckStatus = UNKNOWN_CHECK;
 	let telemetry: IntegrityCheckStatus = UNKNOWN_CHECK;
 	let rebuiltIndexes: readonly string[] = [];
 	try {
