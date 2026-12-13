@@ -3,7 +3,7 @@ import {
 	acquireSingleInstanceLock,
 	releaseSingleInstanceLock,
 } from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
-import { resolveSqliteJournalConfig, resolveWorkspaceLayout } from "@signet/core";
+import { attemptAsync, resolveSqliteJournalConfig, resolveWorkspaceLayout } from "@signet/core";
 import {
 	LATEST_SCHEMA_VERSION,
 	coreOperationMutates,
@@ -250,10 +250,12 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 			try {
 				const result = maintenanceCall(core, op, admittedPayload);
 				if (op === "offline.importOpen") {
-					importTimer = setTimeout(() => {
-						void host
-							.close()
-							.catch((error: unknown) => console.warn(`Expired import cleanup failed: ${String(error)}`));
+					importTimer = setTimeout(async () => {
+						const acknowledged = await attemptAsync(async () => {
+							await host.close();
+							return true;
+						});
+						if (acknowledged !== true) console.warn("Expired import cleanup was not acknowledged");
 					}, 300000);
 					importTimer.unref();
 				} else if (op === "offline.importCommit" || op === "offline.importAbort") clearTimeout(importTimer);
