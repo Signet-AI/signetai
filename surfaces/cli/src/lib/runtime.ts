@@ -978,6 +978,7 @@ async function getDaemonInstances(client?: ReturnType<typeof createDaemonClient>
 						openclaw: summarizeOpenClawHealth(openclawReport),
 					};
 				}
+				metadataError = "invalid-json";
 			} catch (error) {
 				metadataError = error instanceof Error ? error.message : String(error);
 			}
