@@ -357,8 +357,9 @@ daemon's own sweep of abandoned sessions).
 
 - `clear` resets the session's startup dedupe, recall epoch, and continuity
   state, captures nothing, and returns `{ "memoriesSaved": 0 }`.
-- Any other recognized reason queues capture. If the capture cannot be
-  queued, the response is still `200`, with `queued: false`; check `queued`.
+- Any other recognized reason queues capture. Retryable write pressure
+  returns `503`. Without `transcriptUpload`, other enqueue failures still
+  return `200` with `queued: false`; check `queued`.
 - A missing or unrecognized reason (for example OpenCode's `session.idle`)
   captures nothing and returns `{ "memoriesSaved": 0, "queued": false }`.
 - A request with `transcriptUpload` is treated as `session_shutdown`, or as a
