@@ -3,15 +3,20 @@ title: "Memory API"
 description: "Create, retrieve, revise, recall, and embed memories."
 ---
 
-The memory API covers the complete memory lifecycle, from raw-first writes through recall and embedding inspection.
+HTTP routes for memories, from writes through recall and embedding inspection.
+For what memory is and how Signet uses it, see [Memory](/memory/).
 
 ## In this section
 
 - [Write lifecycle](/api/memory/write-lifecycle/)
-  Create, read, modify, recover, and forget memories.
+  Remember, read, list, modify, recover, forget, and curate memories; activity
+  timeline, review queue, and job status.
 - [Recall and search](/api/memory/recall-search/)
-  Run hybrid recall, direct search, and similarity queries.
+  Hybrid recall, query-string search, dashboard keyword search, similarity
+  search, and recall feedback.
 - [Embeddings](/api/memory/embeddings/)
-  Inspect embedding records, worker health, and projections.
+  Embedding export, provider and index status, health, and projections.
 
-For authentication and envelope conventions, start with the [HTTP API overview](/api/).
+Document ingestion (`/api/documents`) is in
+[Documents and sources](/api/documents-sources/). For authentication and
+envelope conventions, start with the [HTTP API overview](/api/).
