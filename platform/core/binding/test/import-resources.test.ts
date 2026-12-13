@@ -37,11 +37,18 @@ function apply(handle: CoreHandle, importId: string, requestId: string, id: stri
 }
 test("chunks stay atomic through final failure and commit has a durable replay receipt", () => {
 	const handle = owner();
+	handle
+		.connection()
+		.exec(
+			"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('existing','keep','alice','fixed','fixed')",
+		);
 	const first = start(handle);
 	const result = apply(handle, first, "chunk-a", "a");
 	expect(apply(handle, first, "chunk-a", "a")).toEqual(result);
 	expect(() => apply(handle, first, "chunk-b", "b", " ")).toThrow("content");
-	expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 0 });
+	expect(handle.connection().query("SELECT id,content FROM memories").all()).toEqual([
+		{ id: "existing", content: "keep" },
+	]);
 	expect(
 		handle.connection().query("SELECT count(*) n FROM core_request_results WHERE request_id='chunk-a'").get(),
 	).toEqual({ n: 0 });
@@ -51,7 +58,16 @@ test("chunks stay atomic through final failure and commit has a durable replay r
 	const receipt = handle.call("offline.importCommit", commit, "commit-c");
 	expect(receipt).toMatchObject({ memoriesImported: 1, memoriesSkipped: 0 });
 	expect(handle.call("offline.importCommit", commit, "commit-c")).toEqual(receipt);
-	expect(handle.connection().query("SELECT id FROM memories").all()).toEqual([{ id: "c" }]);
+	expect(handle.connection().query("SELECT id FROM memories ORDER BY id").all()).toEqual([
+		{ id: "c" },
+		{ id: "existing" },
+	]);
+	const fixture = fixtures.find((item) => item.handle === handle);
+	if (fixture === undefined) throw new Error("Missing import fixture");
+	handle.close();
+	const reopened = open(join(fixture.root, "signet.db"), { now, networkFilesystem: false, requireWorkspaceLock: true });
+	fixture.handle = reopened;
+	expect(reopened.call("offline.importCommit", commit, "commit-c")).toEqual(receipt);
 });
 
 test("abort and conflicting chunk replay discard the complete import", () => {

@@ -162,7 +162,7 @@ pub fn import_chunk(
             memory.author_user_id.as_deref().into(),
             compartment.into(),
         ];
-        tx.execute("INSERT INTO memories(id,content,type,category,confidence,source_type,source_id,tags,importance,pinned,who,project,agent_id,scope,visibility,created_at,updated_at,author_user_id,compartment_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", Params::Positional(&values))?;
+        tx.execute("INSERT INTO memories(id,content,type,category,confidence,source_type,source_id,tags,importance,pinned,who,project,agent_id,scope,visibility,created_at,updated_at,author_user_id,compartment_id,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'signet-import')", Params::Positional(&values))?;
         result.memories_imported += 1;
     }
     for entity in &request.bundle.entities {
