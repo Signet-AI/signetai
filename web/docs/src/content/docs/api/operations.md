@@ -217,8 +217,9 @@ Install failures also return HTTP `200`, with `success: false`,
 [Health and status API](/api/health-status/#get-apidiagnosticsqueue).
 
 Routes that accept an agent read it from the `agentId` or `agent_id` query
-parameter or the `x-signet-agent-id` header, defaulting to the daemon agent.
-They return `403` when the credential cannot act for that agent.
+parameter or the `x-signet-agent-id` header, defaulting to the credential's
+scoped agent, then the daemon agent. They return `403` when the credential
+cannot act for that agent.
 
 ### GET /api/diagnostics
 
@@ -487,7 +488,9 @@ Check the memory full-text index against the memories table and detect
 tokenizer drift.
 
 **Request body** (optional): `{ "repair": true }` rebuilds or recreates the
-index when it is inconsistent.
+index when it is inconsistent. When the index state is missing, the response
+reports success without rebuilding and its `message` asks you to restart the
+daemon.
 
 Returns `RepairResult`; `429` whenever `success` is `false`.
 
@@ -509,12 +512,15 @@ Not gated.
     "historyPurged": 1,
     "completedJobsPurged": 1,
     "deadJobsPurged": 0,
+    "completedTranscriptCaptureJobsPurged": 0,
+    "deadTranscriptCaptureJobsPurged": 0,
     "sessionRecallEventsPurged": 0
   }
 }
 ```
 
-`affected` is the sum of the `details` counts. Returns
+`affected` is the sum of the `details` counts except the two transcript
+capture counts (BUGREF-F0-3). Returns
 `503 { "error": "retention worker unavailable" }` when the worker is not
 running.
 
@@ -548,7 +554,7 @@ batches.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `agentId` | string | daemon agent | Also accepted as `agent_id`, query parameter, or `x-signet-agent-id`. |
+| `agentId` | string | credential's agent, else daemon agent | Also accepted as `agent_id`, query parameter, or `x-signet-agent-id`. |
 | `batchSize` | positive integer | `20` | Values above 20 are reduced to 20. A non-integer or non-positive value returns `400`. |
 | `dryRun` | boolean | `false` | Report the batch size and unembedded total without calling the provider. |
 | `fullSweep` | boolean | `false` | Track progress in a durable operation that a later request resumes. |
@@ -558,7 +564,10 @@ batches.
 
 With `fullSweep: true` the response `details` include the `operationId`,
 `status`, and `remaining`. Repeat the request with that `operationId` to
-process the next batch; a `running` result returns `200`.
+process the next batch; a `running` result returns `200`. When another
+embedding repair holds the lease, no batch runs: the response has
+`success: false`, `details.status: "running"`, and no `remaining`. Wait, then
+retry.
 
 ```json
 {
@@ -579,7 +588,7 @@ from the configured embedding target, for one agent.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `agentId` | string | daemon agent | Also `agent_id`, query parameter, or header. |
+| `agentId` | string | credential's agent, else daemon agent | Also `agent_id`, query parameter, or header. |
 | `batchSize` | number | `50` | Maximum 500. |
 | `dryRun` | boolean | `false` | Report the selection without embedding. |
 | `all` | boolean | `false` | Select memories even when their metadata matches the target. |
@@ -706,7 +715,7 @@ content, for one agent. Does not create entities and is not gated.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `agentId` | string | daemon agent | Also `agent_id`, query parameter, or header. |
+| `agentId` | string | credential's agent, else daemon agent | Also `agent_id`, query parameter, or header. |
 | `batchSize` | number | `500` | Maximum 500. |
 | `dryRun` | boolean | `false` | Match without writing. |
 
@@ -729,7 +738,9 @@ content, for one agent. Does not create entities and is not gated.
 
 `remaining` is the current number of unlinked memories. `projectedRemaining`
 (dry run only) is the number that would remain after applying the batch. Call
-again while `remaining` is above zero.
+again while `remaining` is above zero, but stop when a call links nothing:
+each call selects the first unlinked memories again, so a batch with no
+matching entity repeats and later memories are never reached (BUGREF-F0-2).
 
 ### POST /api/repair/prune-generic-entities
 
@@ -739,7 +750,7 @@ Delete non-concrete, unpinned entities for one agent. Dry run is the default.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `agentId` | string | daemon agent | Also `agent_id`, query parameter, or header. |
+| `agentId` | string | credential's agent, else daemon agent | Also `agent_id`, query parameter, or header. |
 | `dryRun` | boolean | `true` | |
 | `candidateLimit` | number | `100` | Matching entities per request; 1–500. `batchSize` is accepted as a fallback. |
 | `inspectionLimit` | number | `max(1000, candidateLimit × 10)` | Inspected entities per request; 1–5000. |
@@ -874,6 +885,8 @@ agent-scoped. Returns `400` when `memory.pipelineV2.hints.enabled` is not
 
 **Request body** (optional): `batchSize` (default 50, maximum 200). A negative
 `batchSize` is not rejected and removes the limit ([#1788](https://github.com/Signet-AI/signetai/issues/1788)).
+`batchSize: 0` enqueues nothing and reports `remaining: 0` even when memories
+still lack hints (BUGREF-F0-1); send a positive value.
 
 **Response**: `{ action: "backfill-hints", enqueued, remaining, message }`.
 Call again while `remaining` is above zero.

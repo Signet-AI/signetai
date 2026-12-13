@@ -16,8 +16,8 @@ return `{ "status": "unavailable", "reason": "scoped_embedding_diagnostics" }`.
 ### GET /api/embeddings
 
 Page through memory embeddings, newest memory first. The agent is resolved as
-for [`GET /api/memories`](/api/memory/write-lifecycle/#get-apimemories),
-without `all`. Deleted memories are excluded.
+for [`GET /api/memories`](/api/memory/write-lifecycle/#get-apimemories);
+`all` is accepted only in organization mode. Deleted memories are excluded.
 
 **Query parameters**
 
@@ -140,8 +140,8 @@ embedding view. Requires `admin` permission, which
 | `agentId` | string | resolved agent | Agent whose read scope applies |
 | `q` | string | — | Text filter |
 | `who`, `harness` | CSV | — | Author filter; the two lists are merged |
-| `types` (or `type`) | CSV | — | Memory types |
-| `sourceTypes` (or `source_type`, `sourceType`) | CSV | — | Source types |
+| `types` | CSV | — | Memory types. `type` takes one type and is used only without `types` |
+| `sourceTypes` (or `source_type`) | CSV | — | Source types. `sourceType` takes one source type and is used only without either list |
 | `tags` | CSV | — | Tags |
 | `pinned` | boolean | — | `true`/`1` or `false`/`0` |
 | `since`, `until` | ISO 8601 | — | Creation time bounds |
