@@ -3,6 +3,7 @@ import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import components from "../../../../platform/core/binding/generated/openapi-components.json";
+import { attempt } from "@signet/core";
 import { MAINTENANCE_CAPS } from "@signet/core-binding";
 import type {
 	MaintenanceClient,
@@ -165,12 +166,9 @@ export async function collectExportData(
 }
 
 function skillEntries(dir: string) {
-	try {
-		return readdirSync(dir, { withFileTypes: true });
-	} catch (error) {
-		console.warn(`Skipping unreadable skill directory ${dir}: ${String(error)}`);
-		return [];
-	}
+	const entries = attempt(() => readdirSync(dir, { withFileTypes: true }));
+	if (entries === undefined) console.warn(`Skipping unreadable skill directory ${dir}`);
+	return entries ?? [];
 }
 
 function collectSkillFiles(dir: string, prefix: string, out: Array<{ path: string; content: string }>): void {
@@ -183,15 +181,13 @@ function collectSkillFiles(dir: string, prefix: string, out: Array<{ path: strin
 		const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
 		if (entry.isDirectory()) collectSkillFiles(fullPath, relPath, out);
 		else if (entry.isFile()) {
-			try {
-				if (statSync(fullPath).size <= 1_000_000)
-					out.push({
-						path: relPath,
-						content: new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(fullPath)),
-					});
-			} catch (error) {
-				console.warn(`Skipping unreadable skill file ${fullPath}: ${String(error)}`);
-			}
+			const content = attempt(() =>
+				statSync(fullPath).size <= 1_000_000
+					? new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(fullPath))
+					: null,
+			);
+			if (content === undefined) console.warn(`Skipping unreadable skill file ${fullPath}`);
+			else if (content !== null) out.push({ path: relPath, content });
 		}
 	}
 }
