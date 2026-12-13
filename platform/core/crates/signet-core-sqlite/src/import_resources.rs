@@ -133,10 +133,6 @@ impl Imports {
                 let request: OfflineImportChunkRequest = decode(payload)?;
                 let id = request_id(&request.request_id, envelope)?;
                 let identity = principal(&request.principal)?;
-                let resource = self.resource(&request.import_id, &identity)?;
-                if resource.target != request.target_agent_id {
-                    return Err(Error::Invalid("Import target agent changed".into()));
-                }
                 let result = executor::run_write(
                     conn,
                     epoch,
@@ -145,6 +141,10 @@ impl Imports {
                     fingerprint,
                     &request.now,
                     |tx| {
+                        let resource = self.resource(&request.import_id, &identity)?;
+                        if resource.target != request.target_agent_id {
+                            return Err(Error::Invalid("Import target agent changed".into()));
+                        }
                         let result = tx
                             .with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
                                 signet_core::offline_portable::import_chunk(tx, &request)

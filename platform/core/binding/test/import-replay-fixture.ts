@@ -68,4 +68,11 @@ function verify(handle: CoreHandle, operation: string, index: number) {
 	assert.throws(() => handle.call("queue.expire", { op: "queue.expire", requestId, now: 2000 }, requestId), {
 		code: "REQUEST_ID_CONFLICT",
 	});
+	const staleImport = maintenanceCall(handle, "offline.importOpen", { now, principal });
+	db.exec("UPDATE core_owner SET epoch=epoch+1 WHERE id=1");
+	assert.throws(() => handle.call(operation, { ...payload, requestId: `${requestId}:stale`, importId: staleImport.importId }, `${requestId}:stale`), { code: "STALE_EPOCH" });
+	const current = handle.epoch;
+	db.query("UPDATE core_owner SET epoch=? WHERE id=1").run(current + 1);
+	assert.throws(() => maintenanceCall(handle, "offline.importOpen", { now, principal }), { code: "STALE_EPOCH" });
+	assert.throws(() => handle.call(operation, payload, requestId), { code: "STALE_EPOCH" });
 }

@@ -285,7 +285,7 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mode = match op {
         "offline.importOpen" => TransactionMode::ImportOpen,
-        "offline.importChunk" => TransactionMode::ImportChunk,
+        "offline.importChunk" if !conn.is_autocommit() => TransactionMode::ImportChunk,
         "offline.importCommit" if !conn.is_autocommit() => TransactionMode::ImportCommit,
         _ => TransactionMode::Write,
     };
