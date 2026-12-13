@@ -102,43 +102,71 @@ describe("GET /api/logs/stream", () => {
 });
 
 describe("POST /api/config pause guard", () => {
-	test("allows saving inactive AGENT.yaml when agent.yaml is active on a case-sensitive filesystem", async () => {
+	test("allows saving inactive AGENT.yaml on case-sensitive fs while guarding active aliases", () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-config-guard-"));
-		const prevAgentsDir = process.env.SIGNET_PATH;
 		try {
 			mkdirSync(join(dir, "memory"), { recursive: true });
 			writeFileSync(join(dir, "agent.yaml"), "memory:\n  pipelineV2:\n    paused: false\n");
 			writeFileSync(join(dir, "AGENT.yaml"), "memory:\n  pipelineV2:\n    paused: false\n");
-			// Skip assertion on case-insensitive filesystems where agent.yaml and AGENT.yaml alias the same inode.
-			const { statSync } = await import("node:fs");
-			if (statSync(join(dir, "agent.yaml")).ino === statSync(join(dir, "AGENT.yaml")).ino) return;
 
-			process.env.SIGNET_PATH = dir;
-			const app = new Hono();
-			registerMiscRoutes(app);
+			const script = `
+				import { readFileSync, statSync } from "node:fs";
+				import { join } from "node:path";
+				import { Hono } from "hono";
+				import { registerMiscRoutes } from ${JSON.stringify(join(import.meta.dir, "misc-routes"))};
 
-			const inactiveRes = await app.request("/api/config", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					file: "AGENT.yaml",
-					content: "memory:\n  pipelineV2:\n    paused: true\n",
-				}),
+				const dir = process.env.SIGNET_PATH;
+				const sa = statSync(join(dir, "agent.yaml"), { bigint: true });
+				const sb = statSync(join(dir, "AGENT.yaml"), { bigint: true });
+				const sameFile = sa.dev === sb.dev && sa.ino === sb.ino;
+
+				const app = new Hono();
+				registerMiscRoutes(app);
+
+				const postConfig = (file, paused) =>
+					app.request("/api/config", {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({
+							file,
+							content: "memory:\\n  pipelineV2:\\n    paused: " + paused + "\\n",
+						}),
+					});
+
+				const inactiveRes = await postConfig("AGENT.yaml", true);
+				if (sameFile) {
+					if (inactiveRes.status !== 409) {
+						throw new Error("Expected 409 for case-insensitive alias AGENT.yaml, got " + inactiveRes.status);
+					}
+					if (!readFileSync(join(dir, "agent.yaml"), "utf-8").includes("paused: false")) {
+						throw new Error("Expected agent.yaml to remain paused: false");
+					}
+				} else {
+					if (inactiveRes.status !== 200) {
+						throw new Error("Expected 200 for inactive AGENT.yaml, got " + inactiveRes.status);
+					}
+					if (!readFileSync(join(dir, "AGENT.yaml"), "utf-8").includes("paused: true")) {
+						throw new Error("Expected AGENT.yaml to be updated to paused: true");
+					}
+					if (!readFileSync(join(dir, "agent.yaml"), "utf-8").includes("paused: false")) {
+						throw new Error("Expected active agent.yaml to remain paused: false");
+					}
+					const activeRes = await postConfig("agent.yaml", true);
+					if (activeRes.status !== 409) {
+						throw new Error("Expected 409 for active agent.yaml, got " + activeRes.status);
+					}
+				}
+			`;
+
+			const platformDir = join(import.meta.dir, "..", "..", "..");
+			const res = Bun.spawnSync([process.execPath, "-e", script], {
+				cwd: platformDir,
+				env: { ...process.env, SIGNET_PATH: dir },
+				stderr: "pipe",
+				stdout: "pipe",
 			});
-			expect(inactiveRes.status).toBe(200);
-
-			const activeRes = await app.request("/api/config", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					file: "agent.yaml",
-					content: "memory:\n  pipelineV2:\n    paused: true\n",
-				}),
-			});
-			expect(activeRes.status).toBe(409);
+			expect(res.exitCode, res.stderr.toString()).toBe(0);
 		} finally {
-			if (prevAgentsDir === undefined) delete process.env.SIGNET_PATH;
-			else process.env.SIGNET_PATH = prevAgentsDir;
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
