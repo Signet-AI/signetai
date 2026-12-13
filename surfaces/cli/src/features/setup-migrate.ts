@@ -1,10 +1,9 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { confirm } from "@inquirer/prompts";
 import {
 	type IdentityMode,
-	type ImportResult,
 	type SkillsResult,
 	createFreshWorkspaceV2,
 	disableGraphiqState,
@@ -15,8 +14,7 @@ import {
 	unifySkills,
 } from "@signet/core";
 import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
-import type { ImportLogRunner } from "@signet/core-binding";
-import { createHash } from "node:crypto";
+import type { ImportResult } from "../lib/import-log.js";
 import { readNetworkMode } from "@signet/core";
 import chalk from "chalk";
 import ora from "ora";
@@ -448,41 +446,12 @@ export async function runExistingSetupWizard(
 			if (detection.hasMemoryDir && detection.memoryLogCount > 0) {
 				spinner.text = `Importing ${detection.memoryLogCount} memory logs...`;
 				try {
-					const { runImportLog } = await import("../lib/import-log.js");
-					const run: ImportLogRunner = runImportLog;
-					importResult = { imported: 0, skipped: 0, errors: [] };
-					for (const file of readdirSync(join(basePath, "memory")).filter(
-						(name) => name.endsWith(".md") && !name.startsWith("TEMPLATE"),
-					)) {
-						const date = /^(\d{4}-\d{2}-\d{2})\.md$/.exec(file)?.[1];
-						if (!date) {
-							importResult.skipped++;
-							importResult.errors.push(`Invalid filename format (expected YYYY-MM-DD.md): ${file}`);
-							continue;
-						}
-						try {
-							const text = readFileSync(join(basePath, "memory", file), "utf-8");
-							if (!text.trim()) {
-								importResult.skipped++;
-								continue;
-							}
-							const result = await run(host, {
-								agentId: "default",
-								authorUserId: null,
-								file,
-								date,
-								text,
-								sourceHash: createHash("sha256").update(text).digest("hex"),
-								principal: hostOptions.principal,
-							});
-							importResult.imported += result.imported;
-							importResult.skipped += result.skipped;
-							importResult.errors.push(...result.errors);
-						} catch (error) {
-							importResult.skipped++;
-							importResult.errors.push(`Failed to read file ${file}: ${readErr(error)}`);
-						}
-					}
+					const { importMemoryLogs } = await import("../lib/import-log.js");
+					importResult = await importMemoryLogs(basePath, host, {
+						agentId: "default",
+						authorUserId: null,
+						principal: hostOptions.principal,
+					});
 				} catch (error) {
 					console.warn(`\n  ⚠ Schema initialization committed; memory import warning: ${readErr(error)}`);
 				}
