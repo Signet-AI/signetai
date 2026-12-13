@@ -115,9 +115,11 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 			const spinner = ora("Importing agent data...").start();
 			let fileMap: ReadonlyMap<string, string>;
 			let source: PortableInputFiles | undefined;
+			let embeddingProfile: ReturnType<typeof embeddingProfileFromManifest>;
 			try {
 				source = await openPortableInput(importPath, options.json === true || importPath.endsWith(".json"));
 				fileMap = source.metadata();
+				embeddingProfile = embeddingProfileFromManifest(fileMap.get("manifest.json"));
 			} catch (error) {
 				source?.close();
 				spinner.fail("Import input rejected; no database was opened");
@@ -136,7 +138,7 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 				upgraded = migration.applied.length > 0;
 				result = await importBundle(host, source.input, {
 					agentId: options.agent,
-					embeddingProfile: embeddingProfileFromManifest(fileMap.get("manifest.json")),
+					embeddingProfile,
 				});
 			} catch (error) {
 				spinner.fail(

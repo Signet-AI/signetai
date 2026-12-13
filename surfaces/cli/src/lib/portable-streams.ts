@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import {
+	existsSync,
+	linkSync,
+	renameSync,
 	closeSync,
 	createReadStream,
 	mkdirSync,
-	mkdtempSync,
 	openSync,
 	readdirSync,
 	readFileSync,
@@ -11,7 +14,6 @@ import {
 	writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { tmpdir } from "node:os";
 import { MAINTENANCE_CAPS, type MaintenanceClient, type PortableExportRow } from "@signet/core-binding";
 import { collectExportData, serializeExportData, type ExportOptions, type ImportInput } from "./portable-files.js";
 
@@ -26,6 +28,9 @@ export async function writePortableExport(
 ) {
 	const files = new Map<string, number>();
 	const created: string[] = [];
+	const temporary = json ? `${output}.${randomUUID()}.partial` : join(output, `.manifest-${randomUUID()}.partial`);
+	if (existsSync(output)) throw new Error(`Export destination already exists: ${output}; choose another --output path`);
+	if (!json) mkdirSync(output, { mode: 0o700, recursive: false });
 	const counts = { memory: 0, entity: 0, relation: 0 };
 	let fd: number | undefined;
 	let phase = 0;
@@ -38,7 +43,7 @@ export async function writePortableExport(
 	};
 	try {
 		if (json) {
-			fd = openFile(output);
+			fd = openFile(temporary);
 			writeSync(fd, '{"memories.jsonl":"');
 		} else {
 			for (const name of recordFiles) files.set(name, openFile(join(output, name)));
@@ -71,7 +76,7 @@ export async function writePortableExport(
 			writeSync(fd, '"');
 		}
 		for (const [name, content] of serializeExportData(data)) {
-			if (recordFiles.some((file) => file === name)) continue;
+			if (recordFiles.some((file) => file === name) || name === "manifest.json") continue;
 			if (fd !== undefined) writeSync(fd, `,${JSON.stringify(name)}:${JSON.stringify(content)}`);
 			else {
 				const target = openFile(join(output, name));
@@ -82,13 +87,32 @@ export async function writePortableExport(
 				}
 			}
 		}
-		if (fd !== undefined) writeSync(fd, "}\n");
+		if (fd !== undefined) {
+			writeSync(fd, `,"manifest.json":${JSON.stringify(JSON.stringify(data.manifest))}}\n`);
+			closeSync(fd);
+			fd = undefined;
+			linkSync(temporary, output);
+			rmSync(temporary);
+		} else {
+			for (const target of files.values()) closeSync(target);
+			files.clear();
+			const marker = openFile(temporary);
+			try {
+				writeSync(marker, JSON.stringify(data.manifest, null, 2));
+			} finally {
+				closeSync(marker);
+			}
+			renameSync(temporary, join(output, "manifest.json"));
+		}
 		success = true;
 		return data.manifest;
 	} finally {
 		if (fd !== undefined) closeSync(fd);
 		for (const target of files.values()) closeSync(target);
-		if (!success) for (const path of created) rmSync(path, { force: true });
+		if (!success) {
+			for (const path of created) rmSync(path, { force: true });
+			if (!json) rmSync(output, { recursive: true, force: true });
+		}
 	}
 }
 
@@ -103,24 +127,28 @@ async function* textChunks(path: string): AsyncGenerator<string> {
 }
 
 export async function* portableLines(path: string): AsyncGenerator<string> {
-	let pending = "";
-	for await (const chunk of textChunks(path)) {
-		pending += chunk;
+	yield* splitLines(textChunks(path));
+}
+
+async function* splitLines(chunks: AsyncIterable<string>): AsyncGenerator<string> {
+	let parts: string[] = [];
+	let bytes = 0;
+	for await (const chunk of chunks) {
 		let start = 0;
 		for (;;) {
-			const end = pending.indexOf("\n", start);
+			const end = chunk.indexOf("\n", start);
+			const part = chunk.slice(start, end < 0 ? undefined : end);
+			bytes += Buffer.byteLength(part);
+			if (bytes > MAINTENANCE_CAPS.maxPortableRecordBytes) throw new Error("Portable record exceeds byte limit");
+			parts.push(part);
 			if (end < 0) break;
-			const line = pending.slice(start, end);
-			if (Buffer.byteLength(line) > MAINTENANCE_CAPS.maxPortableRecordBytes)
-				throw new Error("Portable record exceeds byte limit");
-			yield line;
+			yield parts.join("");
+			parts = [];
+			bytes = 0;
 			start = end + 1;
 		}
-		pending = pending.slice(start);
-		if (Buffer.byteLength(pending) > MAINTENANCE_CAPS.maxPortableRecordBytes)
-			throw new Error("Portable record exceeds byte limit");
 	}
-	if (pending) yield pending;
+	if (bytes > 0) yield parts.join("");
 }
 
 type StringEvent = { readonly kind: "key" | "text" | "end"; readonly value: string };
@@ -173,6 +201,17 @@ async function* fileMapEvents(path: string): AsyncGenerator<StringEvent> {
 	if (string !== undefined || state !== "done") throw new Error("Incomplete JSON bundle file map");
 }
 
+async function* fileMapLines(path: string, name: string): AsyncGenerator<string> {
+	async function* selected() {
+		let current = "";
+		for await (const event of fileMapEvents(path)) {
+			if (event.kind === "key") current = event.value;
+			else if (event.kind === "text" && current === name) yield event.value;
+		}
+	}
+	yield* splitLines(selected());
+}
+
 export interface PortableInputFiles {
 	readonly input: ImportInput;
 	metadata(): ReadonlyMap<string, string>;
@@ -181,39 +220,32 @@ export interface PortableInputFiles {
 
 export async function openPortableInput(path: string, json: boolean): Promise<PortableInputFiles> {
 	const files = new Map<string, string>();
-	let scratch: string | undefined;
-	const cleanup = () => {
-		if (scratch) rmSync(scratch, { recursive: true, force: true });
-	};
+	const metadataText = new Map<string, string>();
+	let totalMetadata = 0;
+	const metadataLimit = 32 * 1024 * 1024;
+	const cleanup = () => {};
 	try {
 		if (json) {
-			scratch = mkdtempSync(join(tmpdir(), "signet-bundle-"));
-			let fd: number | undefined;
 			let name = "";
 			let bytes = 0;
-			try {
-				for await (const event of fileMapEvents(path)) {
-					if (event.kind === "key") {
-						name = event.value;
-						if (files.has(name) || files.size >= 10000)
-							throw new Error("Duplicate bundle file or file count exceeds limit");
-						const target = join(scratch, String(files.size));
-						files.set(name, target);
-						bytes = 0;
-						fd = openSync(target, "wx", 0o600);
-					} else if (event.kind === "text") {
-						bytes += Buffer.byteLength(event.value);
-						if (!recordFiles.some((file) => file === name) && bytes > MAINTENANCE_CAPS.maxPortableRecordBytes)
-							throw new Error("Bundle metadata file exceeds byte limit");
-						if (fd === undefined) throw new Error("Bundle file is not open");
-						writeSync(fd, event.value);
-					} else if (fd !== undefined) {
-						closeSync(fd);
-						fd = undefined;
-					}
+			let parts: string[] = [];
+			for await (const event of fileMapEvents(path)) {
+				if (event.kind === "key") {
+					name = event.value;
+					if (files.has(name) || files.size >= 10000) throw new Error("Duplicate bundle file or file count exceeds limit");
+					files.set(name, "");
+					bytes = 0;
+					parts = [];
+				} else if (!recordFiles.some((file) => file === name)) {
+					if (event.kind === "text") {
+						const size = Buffer.byteLength(event.value);
+						bytes += size;
+						totalMetadata += size;
+						if (bytes > MAINTENANCE_CAPS.maxPortableRecordBytes) throw new Error("Bundle metadata file exceeds byte limit");
+						if (totalMetadata > metadataLimit) throw new Error("Bundle total metadata exceeds 32 MiB limit");
+						parts.push(event.value);
+					} else metadataText.set(name, parts.join(""));
 				}
-			} finally {
-				if (fd !== undefined) closeSync(fd);
 			}
 		} else {
 			const visit = (dir: string, prefix: string, depth: number) => {
@@ -231,20 +263,25 @@ export async function openPortableInput(path: string, json: boolean): Promise<Po
 			};
 			visit(path, "", 0);
 		}
+		if (!files.has("manifest.json")) throw new Error("Incomplete portable bundle: missing manifest.json completion marker");
 		const input: ImportInput = Object.fromEntries(
 			recordFiles.map((name) => [
 				name.replace(".jsonl", ""),
-				files.has(name) ? portableLines(files.get(name) ?? "") : undefined,
+				files.has(name) ? (json ? fileMapLines(path, name) : portableLines(files.get(name) ?? "")) : undefined,
 			]),
 		);
 		return {
 			input,
 			metadata() {
+				if (json) return metadataText;
 				const metadata = new Map<string, string>();
+				let total = 0;
 				for (const [name, target] of files) {
 					if (recordFiles.some((file) => file === name)) continue;
 					if (statSync(target).size > MAINTENANCE_CAPS.maxPortableRecordBytes)
 						throw new Error("Bundle metadata exceeds byte limit");
+					total += statSync(target).size;
+					if (total > metadataLimit) throw new Error("Bundle total metadata exceeds 32 MiB limit");
 					const fd = openSync(target, "r");
 					try {
 						const text = readFileSync(fd, "utf8");

@@ -1,0 +1,88 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { maintenanceCall, open, type MaintenanceClient } from "@signet/core-binding";
+import { importBundle } from "./portable-files";
+import { openPortableInput, writePortableExport } from "./portable-streams";
+
+test("incomplete directory exports are refused before importing records", async () => {
+	const root = mkdtempSync(join(tmpdir(), "portable-incomplete-"));
+	try {
+		writeFileSync(join(root, "memories.jsonl"), '{"id":"partial","content":"partial"}');
+		await expect(openPortableInput(root, false)).rejects.toThrow("manifest.json");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("single-file exports publish only after the last page completes", async () => {
+	const root = mkdtempSync(join(tmpdir(), "portable-publish-"));
+	const handle = open(join(root, "signet.db"), { networkFilesystem: false, now: new Date().toISOString() });
+	const output = join(root, "bundle.json");
+	try {
+		const client: MaintenanceClient = {
+			async call(op, payload) {
+				if (op === "offline.exportPage") expect(existsSync(output)).toBe(false);
+				return maintenanceCall(handle, op, payload);
+			},
+		};
+		await writePortableExport(root, client, output, true, {});
+		expect(existsSync(output)).toBe(true);
+		const source = await openPortableInput(output, true);
+		expect(source.metadata().has("manifest.json")).toBe(true);
+		source.close();
+	} finally {
+		handle.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("import cleanup reports both failures without hiding the primary error", async () => {
+	const root = mkdtempSync(join(tmpdir(), "portable-abort-"));
+	const handle = open(join(root, "signet.db"), { networkFilesystem: false, now: new Date().toISOString(), requireWorkspaceLock: true });
+	try {
+		const client: MaintenanceClient = {
+			async call(op, payload) {
+				if (op === "offline.importChunk") throw new Error("primary chunk failure");
+				if (op === "offline.importAbort") throw new Error("cleanup failure");
+				return maintenanceCall(handle, op, payload);
+			},
+		};
+		await expect(importBundle(client, { memories: '{"id":"a","content":"evidence","agent_id":"a"}' })).rejects.toThrow("primary chunk failure; import abort failed: cleanup failure");
+	} finally {
+		handle.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("native import diagnostics name the original file line after earlier chunks", async () => {
+	const root = mkdtempSync(join(tmpdir(), "portable-lines-"));
+	const handle = open(join(root, "signet.db"), { networkFilesystem: false, now: new Date().toISOString(), requireWorkspaceLock: true });
+	try {
+		const client: MaintenanceClient = { call: async (op, payload) => maintenanceCall(handle, op, payload) };
+		const records = Array.from({ length: 1000 }, (_, index) => JSON.stringify({ id: `r-${index}`, content: "evidence", agent_id: "a", visibility: "private" }));
+		records.push("", JSON.stringify({ id: "bad", content: " ", agent_id: "a", visibility: "private" }));
+		await expect(importBundle(client, { memories: records.join("\n") })).rejects.toThrow("memories.jsonl line 1002");
+	} finally {
+		handle.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("metadata has a total byte bound independent of file count", async () => {
+	const root = mkdtempSync(join(tmpdir(), "portable-metadata-"));
+	try {
+		mkdirSync(join(root, "identity"));
+		writeFileSync(join(root, "manifest.json"), '{"version":"1.0"}');
+		for (let i = 0; i < 5; i++) writeFileSync(join(root, "identity", `${i}.md`), "x".repeat(8 * 1024 * 1024));
+		const source = await openPortableInput(root, false);
+		try {
+			expect(() => source.metadata()).toThrow("total metadata");
+		} finally {
+			source.close();
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

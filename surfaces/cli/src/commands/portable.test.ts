@@ -80,6 +80,19 @@ test("portable exports create private files even with a permissive umask", async
 });
 
 describe("signet import <bundle>", () => {
+	test("validates the completion manifest before schema initialization", async () => {
+		const root = mkdtempSync(join(tmpdir(), "portable-invalid-manifest-"));
+		try {
+			const workspace = join(root, "workspace");
+			const bundle = join(root, "bundle.json");
+			writeFileSync(bundle, JSON.stringify({ "manifest.json": "{" }));
+			await runImport(workspace, bundle);
+			expect(process.exitCode).toBe(1);
+			expect(existsSync(join(workspace, "data", "signet.db"))).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 	test("prints skipped vectors when the workspace has no matching active profile", async () => {
 		const root = mkdtempSync(join(tmpdir(), "signet-portable-skipped-"));
 		const log = spyOn(console, "log").mockImplementation(() => {});
@@ -112,7 +125,7 @@ describe("signet import <bundle>", () => {
 		try {
 			const workspace = join(root, "workspace");
 			const bundle = join(root, "bundle.json");
-			writeFileSync(bundle, JSON.stringify({ "identity/AGENTS.md": "# Imported\n" }));
+			writeFileSync(bundle, JSON.stringify({ "manifest.json": '{"version":"1.0"}', "identity/AGENTS.md": "# Imported\n" }));
 
 			await runImport(workspace, bundle);
 
@@ -132,7 +145,7 @@ describe("signet import <bundle>", () => {
 			const bundle = join(root, "bundle.json");
 			mkdirSync(join(workspace, "memory"), { recursive: true });
 			writeFileSync(join(workspace, "memory", "memories.db"), "");
-			writeFileSync(bundle, JSON.stringify({ "identity/AGENTS.md": "# Imported\n" }));
+			writeFileSync(bundle, JSON.stringify({ "manifest.json": '{"version":"1.0"}', "identity/AGENTS.md": "# Imported\n" }));
 
 			await runImport(workspace, bundle);
 
@@ -148,7 +161,7 @@ describe("signet import <bundle>", () => {
 		try {
 			const workspace = join(root, "workspace");
 			const bundle = join(root, "bundle.json");
-			writeFileSync(bundle, JSON.stringify({ "identity/AGENTS.md": "# Imported\n" }));
+			writeFileSync(bundle, JSON.stringify({ "manifest.json": '{"version":"1.0"}', "identity/AGENTS.md": "# Imported\n" }));
 
 			await runImport(workspace, bundle, [], true);
 
@@ -172,6 +185,7 @@ describe("signet import <bundle>", () => {
 			writeFileSync(
 				bundle,
 				JSON.stringify({
+					"manifest.json": '{"version":"1.0"}',
 					"identity/AGENTS.md": "# Imported\n",
 					"memories.jsonl": JSON.stringify({ id: "m1", content: "legacy row" }),
 				}),
@@ -206,6 +220,7 @@ describe("signet import <bundle>", () => {
 			writeFileSync(
 				bundle,
 				JSON.stringify({
+					"manifest.json": '{"version":"1.0"}',
 					"memories.jsonl": JSON.stringify({
 						id: "m1",
 						content: "alice note",
@@ -245,7 +260,7 @@ describe("signet import <bundle>", () => {
 		try {
 			const workspace = join(root, "workspace");
 			const bundle = join(root, "bundle.json");
-			writeFileSync(bundle, JSON.stringify({ "memories.jsonl": JSON.stringify({ id: "m1", content: "legacy row" }) }));
+			writeFileSync(bundle, JSON.stringify({ "manifest.json": '{"version":"1.0"}', "memories.jsonl": JSON.stringify({ id: "m1", content: "legacy row" }) }));
 
 			await runImport(workspace, bundle, ["--agent", "bob"]);
 
@@ -282,6 +297,7 @@ describe("signet import <bundle>", () => {
 			writeFileSync(
 				bundle,
 				JSON.stringify({
+					"manifest.json": '{"version":"1.0"}',
 					"identity/AGENTS.md": "cannot replace a directory",
 					"memories.jsonl": JSON.stringify({
 						id: "durable",
@@ -323,6 +339,7 @@ describe("signet import <bundle>", () => {
 			writeFileSync(
 				bundle,
 				JSON.stringify({
+					"manifest.json": '{"version":"1.0"}',
 					"identity/data/signet.db": "not a database",
 					"identity/../../escaped.md": "escape",
 					"skills/escape.md": "symlink escape",
@@ -372,6 +389,7 @@ describe("signet import <bundle>", () => {
 				writeFileSync(
 					bundle,
 					JSON.stringify({
+						"manifest.json": '{"version":"1.0"}',
 						"memories.jsonl": JSON.stringify({
 							id: "race",
 							content: "must not commit",
