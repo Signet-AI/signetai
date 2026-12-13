@@ -1,12 +1,15 @@
+import {
+	fixtureVectorStep,
+	openVectorFixtureConnection,
+} from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { compartmentForWrite } from "../../../../core/src/compartment-shards";
-import { openConnection } from "@signet/core-binding";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compartmentFor, repairVectorAdmissionStepInTx } from "@signet/core";
+import { compartmentFor } from "@signet/core";
 import { executeClassification } from "../../memory/classifications/owner";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import type { RecallResponse } from "../../recall/search/memory-search";
@@ -351,18 +354,14 @@ describe("memory search telemetry", () => {
 			expect(stored().compartment).toBeNull();
 			const path = join(dir, "memory", "memories.db");
 			await closeDbAccessor();
-			const db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+			const db = openVectorFixtureConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
 			try {
 				db.prepare("SELECT vec_version()").get();
 				for (const [projection, store] of [
 					["vec_embeddings", "embeddings"],
 					["vec_embeddings_staging", "embeddings_staging"],
 				] as const)
-					for (
-						let step = 0;
-						step < 100 && repairVectorAdmissionStepInTx(db, projection, store).phase !== "ready";
-						step++
-					);
+					for (let step = 0; step < 100 && fixtureVectorStep(db, projection, store).phase !== "ready"; step++);
 				const actor = {
 					userId: "carol",
 					groupIds: [],

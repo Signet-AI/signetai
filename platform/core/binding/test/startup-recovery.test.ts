@@ -94,21 +94,50 @@ test("startup job pages recover leases atomically, replay once and preserve iden
 	assert.throws(() => step(handle, "jobs", { cursor: "not-a-recovery-cursor" }));
 });
 
-test("bounded scans advance past ineligible rows without claiming completion", () => {
+test("startup predicates recover candidates beyond sixty thousand unrelated rows", () => {
 	const handle = host();
-	for (const id of ["a", "b", "c", "d"]) job(handle, id, "document_ingest");
-	job(handle, "e", "prospective_index");
-	let result = step(handle, "jobs");
-	assert.equal(result.affected, 0);
-	assert.equal(result.complete, false);
-	assert.ok(result.cursor);
-	result = step(handle, "jobs", { cursor: result.cursor });
-	assert.equal(result.affected, 0);
-	assert.equal(result.complete, false);
-	assert.ok(result.cursor);
-	result = step(handle, "jobs", { cursor: result.cursor });
-	assert.equal(result.affected, 1);
-	assert.equal(result.complete, true);
+	const db = handle.connection();
+	db.exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<60000)
+		INSERT INTO memory_jobs(id,job_type,status,created_at,updated_at)
+		SELECT printf('a%06d',x),'extract','completed','2026-12-01T00:00:00.000Z','fixed' FROM n`);
+	job(handle, "z-job", "prospective_index", 1, "2026-12-01T00:00:00.000Z");
+	job(handle, "z-document", "document_ingest", 1, "2026-12-01T00:00:00.000Z");
+	job(handle, "z-dead", "extract", 3, "2026-12-01T00:00:00.000Z");
+	db.exec("UPDATE memory_jobs SET status='dead' WHERE id='z-dead'");
+	const observed: Record<string, number> = {};
+	for (const phase of ["jobs", "documents", "dead_jobs"] as const) {
+		const result = step(handle, phase, { cutoff: now, limit: 500 });
+		observed[phase] = result.affected;
+	}
+	db.exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<60000)
+		INSERT INTO cross_agent_messages(id,from_agent_id,to_agent_id,message_type,content,delivery_path,delivery_status,created_at,expires_at,delivery_state,delivery_updated_at)
+		SELECT printf('a%06d',x),'a','b','info','message','acp','queued','fixed','2027-01-01','delivered','fixed' FROM n`);
+	db.exec(`INSERT INTO cross_agent_messages(id,from_agent_id,to_agent_id,message_type,content,delivery_path,delivery_status,created_at,expires_at,delivery_state,delivery_updated_at)
+		VALUES('z-acp','a','b','info','message','acp','queued','fixed','2027-01-01','pending','2026-12-01T00:00:00.000Z')`);
+	observed.acp_deliveries = step(handle, "acp_deliveries", { cutoff: now, limit: 500 }).affected;
+	db.exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<60000)
+		INSERT INTO dreaming_passes(id,agent_id,status,started_at)
+		SELECT printf('a%06d',x),'default','completed','2026-12-01' FROM n`);
+	db.exec(
+		"INSERT INTO dreaming_passes(id,agent_id,status,started_at) VALUES('z-pass','default','running','2026-12-01')",
+	);
+	observed.dreaming_passes = step(handle, "dreaming_passes", { cutoff: now, limit: 500 }).affected;
+	db.exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<200001)
+		INSERT INTO embeddings_staging(id,source_type,source_id,content_hash,vector,dimensions,chunk_text,created_at)
+		SELECT printf('a%06d',x),'memory',printf('source%d',x),printf('hash%d',x),x'00',1,'chunk','fixed' FROM n`);
+	for (const table of ["embeddings", "embeddings_staging"]) {
+		db.exec(`INSERT INTO ${table}(id,source_type,source_id,content_hash,vector,dimensions,chunk_text,created_at)
+			VALUES('z-duplicate','memory','duplicate','duplicate',x'00',1,'chunk','fixed')`);
+	}
+	observed.staging_duplicates = step(handle, "staging_duplicates", { limit: 500 }).affected;
+	assert.deepEqual(observed, {
+		jobs: 1,
+		documents: 1,
+		dead_jobs: 1,
+		acp_deliveries: 1,
+		dreaming_passes: 1,
+		staging_duplicates: 1,
+	});
 });
 
 test("stale lease cutoff is strict, optional, and dead document recovery is atomic", () => {
@@ -216,6 +245,10 @@ test("Dreaming and ACP pages preserve cutoff boundaries and unknown remote outco
 		"INSERT INTO dreaming_passes(id,agent_id,status,started_at) VALUES('a','agent-a','running','2026-12-12 11:59:59'),('b','agent-b','running','2026-12-12 12:00:00'),('c','agent-b','completed','2026-12-12 11:59:59')",
 	).run();
 	assert.equal(step(handle, "dreaming_passes", { cutoff, limit: 1000 }).affected, 1);
+	assert.equal(
+		db.prepare("SELECT completed_at FROM dreaming_passes WHERE id='a'").get()?.completed_at,
+		"2026-12-12 12:00:00",
+	);
 	assert.deepEqual(db.prepare("SELECT id,agent_id,status FROM dreaming_passes ORDER BY id").all(), [
 		{ id: "a", agent_id: "agent-a", status: "failed" },
 		{ id: "b", agent_id: "agent-b", status: "running" },
@@ -255,4 +288,55 @@ test("Dreaming and ACP pages preserve cutoff boundaries and unknown remote outco
 		],
 	);
 	assert.equal(step(handle, "acp_deliveries", { cutoff: "2026-12-12T11:59:30.000Z", limit: 1000 }).affected, 0);
+});
+test("lease repair emits one aggregate audit only with the final committed page", () => {
+	const handle = host();
+	const db = handle.connection();
+	const leaseAudit = {
+		actor: "operator",
+		actorType: "operator",
+		reason: "stale leases",
+		repairRequestId: "repair-run",
+	};
+	const input = { cutoff: now, leaseAudit };
+	assert.equal(step(handle, "lease_repair", input).affected, 0);
+	assert.equal(db.prepare("SELECT count(*) n FROM memory_history").get()?.n, 0);
+	for (const [id, attempts] of [
+		["a", 1],
+		["b", 3],
+		["c", 1],
+	] as const)
+		job(handle, id, "extract", attempts, "2026-12-01T00:00:00.000Z");
+	const first = step(handle, "lease_repair", input);
+	assert.equal(first.affected, 2);
+	assert.equal(first.complete, false);
+	assert.equal(db.prepare("SELECT count(*) n FROM memory_history").get()?.n, 0);
+	assert.ok(first.cursor);
+	assert.throws(() =>
+		step(handle, "lease_repair", { ...input, cursor: first.cursor, leaseAudit: { ...leaseAudit, actor: "other" } }),
+	);
+	const tampered = first.cursor.replace('"pending":1', '"pending":900');
+	assert.notEqual(tampered, first.cursor);
+	assert.throws(() => step(handle, "lease_repair", { ...input, cursor: tampered }));
+	db.exec(
+		"CREATE TRIGGER reject_lease_audit BEFORE INSERT ON memory_history BEGIN SELECT RAISE(ABORT,'audit fault'); END",
+	);
+	const finalInput = { ...input, cursor: first.cursor, requestId: "lease-final" };
+	assert.throws(() => step(handle, "lease_repair", finalInput), /audit fault/);
+	assert.equal(db.prepare("SELECT status FROM memory_jobs WHERE id='c'").get()?.status, "leased");
+	db.exec("DROP TRIGGER reject_lease_audit");
+	const final = step(handle, "lease_repair", finalInput);
+	assert.equal(final.complete, true);
+	assert.equal(final.affected, 1);
+	assert.deepEqual(step(handle, "lease_repair", finalInput), final);
+	const audits = db.prepare("SELECT changed_by,reason,request_id,metadata FROM memory_history").all();
+	assert.equal(audits.length, 1);
+	assert.equal(audits[0]?.changed_by, "operator");
+	assert.equal(audits[0]?.reason, "stale leases");
+	assert.equal(audits[0]?.request_id, "repair-run");
+	assert.deepEqual(JSON.parse(String(audits[0]?.metadata)), {
+		repairAction: "releaseStaleLeases",
+		affected: 3,
+		message: "released 2 stale lease(s) back to pending and dead-lettered 1 exhausted job(s)",
+	});
 });

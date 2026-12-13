@@ -153,6 +153,26 @@ describe("runStartupRecovery", () => {
 		await expect(coreOperation(owner, command, { deadlineMs: 10000 })).rejects.toMatchObject({ code: "STALE_EPOCH" });
 	}, 30000);
 
+	it("recovers a lease beyond sixty thousand completed jobs on the first start", async () => {
+		const now = new Date().toISOString();
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<60000)
+				INSERT INTO memory_jobs(id,job_type,status,created_at,updated_at)
+				SELECT printf('a%06d',x),'extract','completed','fixed','fixed' FROM n`);
+			db.prepare(
+				"INSERT INTO memory_jobs(id,job_type,status,attempts,max_attempts,leased_at,created_at,updated_at) VALUES('z-lease','prospective_index','leased',1,3,?,?,?)",
+			).run(now, now, now);
+		});
+		const report = await runStartupRecoveryAsync(getDbAccessor());
+		expect(report.prospectiveLeasesRecovered).toBe(1);
+		expect(report.recoveryPhase).toBe("complete");
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT status FROM memory_jobs WHERE id='z-lease'").get(),
+			),
+		).toEqual({ status: "pending" });
+	}, 30000);
+
 	it("refuses owner failure instead of running accessor recovery", async () => {
 		const old = new Date(Date.now() - 10 * 86_400_000).toISOString();
 		getDbAccessor().withWriteTx((db) => insertJob(db, "never-fallback", "dead", old));

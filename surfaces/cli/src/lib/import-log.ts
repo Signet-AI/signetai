@@ -42,7 +42,11 @@ export const runImportLog: ImportLogRunner = async (host, input) => {
 export async function importMemoryLogs(
 	basePath: string,
 	host: OfflineCoreHost,
-	identity: { readonly agentId: string; readonly authorUserId: string; readonly principal: MaintenancePrincipal },
+	identity: {
+		readonly agentId: string;
+		readonly authorUserId: string | null;
+		readonly principal: MaintenancePrincipal;
+	},
 ): Promise<ImportResult> {
 	const errors: string[] = [];
 	const result = { imported: 0, skipped: 0, errors };

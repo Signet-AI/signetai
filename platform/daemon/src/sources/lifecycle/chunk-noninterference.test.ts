@@ -1,7 +1,8 @@
+import { ownerVectorStep } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { expect, test } from "bun:test";
-import { compartmentFor, repairVectorAdmissionStepInTx } from "@signet/core";
+import { compartmentFor } from "@signet/core";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,11 +57,11 @@ async function withSourceFixture<Result>(
 				);
 				projection.run(id, vector);
 			}
-			for (let step = 0; step < 1000; step++) {
-				if (repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase === "ready") break;
-				if (step === 999) throw new Error("repair did not finish");
-			}
 		});
+		for (let step = 0; step < 1000; step++) {
+			if ((await ownerVectorStep()).phase === "ready") break;
+			if (step === 999) throw new Error("repair did not finish");
+		}
 		await repairFtsAdmissionThroughOwner(await getDbOwner());
 		const scope = await resolveReadScope(
 			{ reach: { kind: "own", agentId: "alice-agent" }, projects: null },

@@ -66,6 +66,19 @@ function finish(handle: CoreHandle) {
 	throw new Error("repair did not finish");
 }
 
+test("repair leaves an absent active or staging projection unavailable", () => {
+	const { handle, db } = fixture();
+	seed(handle);
+	for (const projection of ["vec_embeddings", "vec_embeddings_staging"] as const) {
+		db.exec(`DROP TABLE IF EXISTS ${projection}`);
+		const result = maintenanceCall(handle, "index.admissionRepairStep", { ...request(), projection });
+		assert.equal(result.phase, "unavailable");
+		assert.equal(result.complete, false);
+		assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name=?").get(projection), null);
+	}
+	assert.equal(db.prepare("SELECT count(*) n FROM embeddings").get()?.n, 3);
+});
+
 test("vector inspection and bounded replayable repair preserve equal-hash payloads", () => {
 	const { handle, db } = fixture();
 	seed(handle);

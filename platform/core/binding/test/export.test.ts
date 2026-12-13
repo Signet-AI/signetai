@@ -1,8 +1,8 @@
 import { open as openCore, maintenanceCall, type CoreHandle, type MaintenanceClient } from "../index.ts";
 
 import type { Connection as Database } from "../index.ts";
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { afterEach, describe, expect, test, spyOn } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -179,4 +179,25 @@ describe("portable bundle identity", () => {
 			importBundle(db, { memories: JSON.stringify({ id: "m1", content: "x", agent_id: "a", visibility: "public" }) }),
 		).rejects.toThrow("unsupported visibility");
 	});
+});
+test("skill export skips symlinks with warnings and preserves regular files", async () => {
+	const db = open();
+	const dir = mkdtempSync(join(tmpdir(), "skill-links-"));
+	const warn = spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		const skill = join(dir, "skills", "safe");
+		mkdirSync(skill, { recursive: true });
+		writeFileSync(join(skill, "SKILL.md"), "# Safe skill");
+		writeFileSync(join(dir, "outside.md"), "must not export");
+		symlinkSync(join(dir, "outside.md"), join(skill, "linked-file.md"));
+		symlinkSync(skill, join(skill, "linked-directory"), "dir");
+		const data = await collectExportData(dir, client(db));
+		expect(data.skills).toEqual([{ name: "safe", files: [{ path: "SKILL.md", content: "# Safe skill" }] }]);
+		expect(warn.mock.calls).toHaveLength(2);
+		expect(warn.mock.calls.flat().join(" ")).toContain("linked-file.md");
+		expect(warn.mock.calls.flat().join(" ")).toContain("linked-directory");
+	} finally {
+		warn.mockRestore();
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

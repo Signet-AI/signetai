@@ -447,7 +447,7 @@ pub struct OfflineImportLogChunkRequest {
     pub request_id: String,
     pub now: String,
     pub agent_id: String,
-    pub author_user_id: String,
+    pub author_user_id: Option<String>,
     pub file: String,
     pub date: String,
     pub text: String,

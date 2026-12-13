@@ -8,6 +8,12 @@ test("199 creates the checkpoint schema and declares every adopted column", () =
 	const db = createMigrationDb();
 	try {
 		up(db);
+		expect(
+			db
+				.prepare("PRAGMA index_info(idx_recovery_embeddings_duplicate)")
+				.all<{ name: string }>()
+				.map((column) => column.name),
+		).toEqual(["content_hash", "source_type", "source_id", "agent_id", "compartment_id"]);
 		const columns = db
 			.prepare("PRAGMA table_info(db_integrity_checkpoints)")
 			.all<{ name: string }>()

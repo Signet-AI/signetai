@@ -30,7 +30,7 @@ const artifacts = addedVersions.flatMap((version) => {
 	return [...migration.tables, ...migration.indexes];
 });
 inspector.close();
-const owned = new Set(artifacts);
+const owned = new Set([...artifacts, "idx_recovery_embeddings_duplicate"]);
 const addedVersionValues = new Set<string>(addedVersions.map(String));
 export function referenceCatalog(actual: Catalog): Catalog {
 	const data =

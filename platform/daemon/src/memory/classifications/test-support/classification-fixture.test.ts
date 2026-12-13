@@ -1,21 +1,17 @@
-import { open, type CoreHandle, type Connection } from "@signet/core-binding";
-const handles = new WeakMap<Connection, CoreHandle>();
-export function classificationFixtureCore(db: Connection): CoreHandle {
-	const handle = handles.get(db);
-	if (!handle) throw new Error("Missing classification core fixture");
-	return handle;
-}
-import { repairVectorAdmissionStepInTx } from "@signet/core";
+import {
+	fixtureCore as classificationFixtureCore,
+	fixtureVectorStep,
+	openVectorFixtureConnection,
+} from "../../../embeddings/vectors/test-support/vector-fixture.test";
+export { classificationFixtureCore };
 
 export function classificationFixture(path = ":memory:") {
-	const handle = open(path, {
+	const db = openVectorFixtureConnection(path, {
 		networkFilesystem: false,
 		repair: true,
 		lock: "file",
 		now: new Date().toISOString(),
 	});
-	const db = handle.connection();
-	handles.set(db, handle);
 	if (path !== ":memory:") db.exec("PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL");
 	db.migrate({ now: new Date().toISOString(), targetVersion: 176 });
 	db.exec(
@@ -36,7 +32,7 @@ export function currentClassificationFixture(db = classificationFixture()) {
 	] as const) {
 		let phase = "pending";
 		for (let turn = 0; turn < 10 && phase !== "ready" && phase !== "unavailable"; turn++)
-			phase = db.transaction(() => repairVectorAdmissionStepInTx(db, base, store))().phase;
+			phase = fixtureVectorStep(db, base, store).phase;
 		if (phase !== "ready" && phase !== "unavailable")
 			throw new Error("classification fixture vector projection not ready");
 	}

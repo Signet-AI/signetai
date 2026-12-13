@@ -133,6 +133,8 @@ export async function collectExportData(
 		const skillsDir = join(agentsDir, "skills");
 		if (existsSync(skillsDir)) {
 			for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+				if (entry.isSymbolicLink())
+					console.warn(`Skipping symbolic link during skill export: ${join(skillsDir, entry.name)}`);
 				if (!entry.isDirectory()) continue;
 				const skillFiles: Array<{ path: string; content: string }> = [];
 				collectSkillFiles(join(skillsDir, entry.name), "", skillFiles);
@@ -163,7 +165,10 @@ export async function collectExportData(
 
 function collectSkillFiles(dir: string, prefix: string, out: Array<{ path: string; content: string }>): void {
 	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		if (entry.isSymbolicLink()) throw new Error("Skill export contains a symbolic link");
+		if (entry.isSymbolicLink()) {
+			console.warn(`Skipping symbolic link during skill export: ${join(dir, entry.name)}`);
+			continue;
+		}
 		const fullPath = join(dir, entry.name);
 		const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
 		if (entry.isDirectory()) collectSkillFiles(fullPath, relPath, out);

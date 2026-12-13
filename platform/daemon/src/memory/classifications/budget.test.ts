@@ -1,5 +1,6 @@
+import { fixtureVectorStep } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { expect, test, spyOn } from "bun:test";
-import { repairVectorAdmissionStepInTx, syncEmbeddingCompartment } from "@signet/core";
+import { syncEmbeddingCompartment } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -45,7 +46,7 @@ test("one classification preparation turn shares a single elapsed budget across 
 	db.exec(
 		"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 	);
-	repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
+	fixtureVectorStep(db, "vec_embeddings", "embeddings");
 	for (let i = 0; i < 12; i++) {
 		const id = `prepare-${i}`;
 		db.prepare(
@@ -53,7 +54,7 @@ test("one classification preparation turn shares a single elapsed budget across 
 		).run(id, id, new Float32Array([1, 0, 0]));
 		syncEmbeddingCompartment(db, "embeddings", id);
 	}
-	while (repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase !== "ready") {}
+	while (fixtureVectorStep(db, "vec_embeddings", "embeddings").phase !== "ready") {}
 	db.exec("INSERT INTO classifications(id,name) VALUES('cls_turn','Turn')");
 	const value = executeClassification(db, {
 		op: "enqueue",

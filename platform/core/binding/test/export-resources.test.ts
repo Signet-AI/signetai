@@ -197,3 +197,48 @@ test("export lifetime expires after five real monotonic minutes and removes the 
 		closed: true,
 	});
 });
+test("export record limit includes memories, entities and relations and admits exactly ten thousand", () => {
+	const { core, scratch } = fixture();
+	core
+		.connection()
+		.exec(`INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('m','evidence','default','now','now');
+		WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<9998)
+		INSERT INTO entities(id,name,entity_type,agent_id,created_at,updated_at)
+		SELECT printf('entity-%05d',x),printf('Entity %d',x),'concept','default','now','now' FROM n;
+		INSERT INTO relations(id,source_entity_id,target_entity_id,relation_type,created_at) VALUES('r','entity-00001','entity-00002','knows','now')`);
+	const read = (snapshotId: string) => {
+		let cursor: string | undefined;
+		let total = 0;
+		for (;;) {
+			const input: import("../index.ts").OfflineExportPageRequest = {
+				scope,
+				snapshotId,
+				cursor,
+				maxRows: 1000,
+				maxBytes: 1048576,
+				includeEmbeddings: false,
+			};
+			const result = maintenanceCall(core, "offline.exportPage", input);
+			assert.deepEqual(maintenanceCall(core, "offline.exportPage", input), result);
+			total += result.rows.length;
+			if (result.complete) return total;
+			assert.ok(result.nextCursor);
+			cursor = result.nextCursor ?? undefined;
+		}
+	};
+	let resource = begin(core);
+	assert.equal(read(resource.snapshotId), 10000);
+	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
+	core
+		.connection()
+		.exec(
+			"INSERT INTO entities(id,name,entity_type,agent_id,created_at,updated_at) VALUES('c','C','concept','default','now','now')",
+		);
+	resource = begin(core);
+	try {
+		assert.throws(() => read(resource.snapshotId), { code: "LIMIT_EXCEEDED" });
+	} finally {
+		maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
+	}
+	assert.equal(readdirSync(scratch).length, 0);
+});
