@@ -11,7 +11,7 @@ import {
 	type OfflineCoreHostOptions,
 	type OpenOfflineCoreHost,
 } from "@signet/core-binding";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { existsSync, realpathSync, statfsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createDaemonClient } from "./daemon.js";
@@ -138,6 +138,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 		)
 			throw new Error("Workspace owner unavailable or belongs to another workspace");
 		let closed = false;
+		const snapshots = new Set<string>();
 		return {
 			mode: "online",
 			epoch: health.data.epoch ?? 0,
@@ -171,9 +172,19 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 							code: "UNAVAILABLE",
 						}),
 					);
+                if (op === "storage.snapshot" && typeof result.data === "object" && result.data !== null) {
+                    const path: unknown = Reflect.get(result.data, "snapshotPath");
+                    if (typeof path === "string") snapshots.add(basename(path, ".db"));
+                }
 				return result.data;
 			},
 			async close() {
+                if (closed) return;
+                for (const id of snapshots) {
+                    const result = await client.fetchDaemonResult(`/api/maintenance/core/snapshots/${encodeURIComponent(id)}`, { method: "DELETE", timeout: 5000 });
+                    if (!result.ok) throw new Error("Workspace snapshot release was not acknowledged");
+                    snapshots.delete(id);
+                }
 				closed = true;
 			},
 		};

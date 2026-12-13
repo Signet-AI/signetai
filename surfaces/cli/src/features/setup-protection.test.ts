@@ -303,6 +303,21 @@ describe("setup protection soft gate", () => {
 		}
 	});
 
+	it("excludes daemon snapshot allocations while retaining ordinary backups", async () => {
+		const root = mkdtempSync(join(tmpdir(), "setup-protection-"));
+		const workspace = join(root, "agents");
+		try {
+			mkdirSync(join(workspace, "backups", "core"), { recursive: true });
+			writeFileSync(join(workspace, "backups", "core", "allocated.db"), "allocation");
+			writeFileSync(join(workspace, "backups", "keep.txt"), "backup");
+			const snapshot = await createWorkspaceSnapshot(workspace, join(root, "snapshots"));
+			expect(existsSync(join(snapshot.path, "backups", "core"))).toBe(false);
+			expect(readFileSync(join(snapshot.path, "backups", "keep.txt"), "utf8")).toBe("backup");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps two snapshots taken in the same millisecond", async () => {
 		const root = mkdtempSync(join(tmpdir(), "setup-protection-"));
 		const workspace = join(root, "agents");
