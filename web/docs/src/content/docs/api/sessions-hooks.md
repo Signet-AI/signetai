@@ -403,10 +403,10 @@ transcript for the session. Session-end capture sets no overall file size
 limit. The skill-invocation scan skips files larger than 50 MiB.
 
 The daemon checks `transcriptPath` when it accepts the request. If the file is
-missing or permanently refused and the request has a `sessionKey`, the daemon
-captures the stored transcript for that session instead, if one exists.
-Without a `sessionKey`, nothing is captured and the response has
-`queued: false`.
+missing or permanently refused and the request has a `sessionKey` or
+`sessionId`, the daemon captures the stored transcript for that session
+instead, if one exists. Without either, nothing is captured and the response
+has `queued: false`.
 
 The capture worker reads the file later. If the file is refused at that point,
 the capture stops and does not fall back to the stored transcript. If the file
