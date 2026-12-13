@@ -121,7 +121,7 @@ test.each(["read", "repairRead"] as const)("%s hosts recreate only the canonical
 	}
 });
 
-test("read-only workspace lock failures remain structured instead of probing an unavailable owner", async () => {
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("read-only workspace lock failures remain structured instead of probing an unavailable owner", async () => {
 	const root = mkdtempSync(join(tmpdir(), "signet-readonly-lock-"));
 	const memory = join(root, "memory");
 	mkdirSync(memory);

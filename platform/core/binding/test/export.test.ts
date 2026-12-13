@@ -191,7 +191,7 @@ describe("portable bundle identity", () => {
 		).rejects.toThrow("unsupported visibility");
 	});
 });
-test("skill export skips symlinks with warnings and preserves regular files", async () => {
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("skill export skips symlinks with warnings and preserves regular files", async () => {
 	const db = open();
 	const dir = mkdtempSync(join(tmpdir(), "skill-links-"));
 	const warn = spyOn(console, "warn").mockImplementation(() => {});
