@@ -57,9 +57,10 @@ outside its list returns `403 project_not_permitted`.
 { "id": "uuid", "status": "queued", "jobId": "memory-job-uuid" }
 ```
 
-When the request has a URL and a document with the same URL, agent, and
-project exists and is not `failed` or `deleted`, the route returns `200` with
-the existing document and its current status:
+When a `url` or `file` request has a URL that matches an existing document in
+the same agent, project, and classification that is not `failed` or
+`deleted`, the route can return `200` with the existing document and its
+current status:
 
 ```json
 { "id": "existing-uuid", "status": "chunking", "deduplicated": true }
@@ -166,7 +167,6 @@ without turning it into saved memories. Source kinds are `obsidian`,
 
 | Route | Permission |
 |-------|------------|
-| `GET /api/sources`, `GET /api/sources/:sourceId/health` | No route permission; the caller's read scope applies. |
 | `POST /api/sources/obsidian`, `pick-files`, `pick-directory` | `admin` |
 | `POST /api/sources/discord` | `connectors`; also `admin` when `syncMode` is `desktop-cache` or `desktopCachePath` is set. |
 | `POST /api/sources/github`, `notion`, `web` | `connectors` |
@@ -222,8 +222,8 @@ config. Indexing runs after the response; fetch and sync failures surface in
 the source's `indexJob`, not in this response.
 
 The `source` object has `id`, `kind`, `name`, `root`, `enabled`, `mode`,
-`createdAt`, `updatedAt`, `lastIndexedAt`, `excludeGlobs`, `providerSettings`
-(with internal identity fields removed), and, when recorded, `agentId` and
+`createdAt`, `updatedAt`, `lastIndexedAt`, `excludeGlobs`, `providerSettings`,
+and, when recorded, `agentId` and
 `authorUserId`. Outside organization mode it also has `generation`.
 
 ### GET /api/sources
@@ -494,9 +494,8 @@ indexed by the index job after the response.
 | `url` | string | yes | Public `http` or `https` URL, at most 2048 characters, without credentials. |
 | `name` | string | no | Defaults to the URL's hostname. |
 
-The URL fragment is dropped. A URL that points at a private, loopback,
-link-local, or reserved address, or at a host such as `localhost` or one ending
-in `.local`, `.internal`, `.test`, or `.invalid`, returns `400 Web page URL
+The URL fragment is dropped. Some hosts, such as `localhost` or names ending
+in `.local`, `.internal`, `.test`, or `.invalid`, return `400 Web page URL
 must be a public http(s) URL`. The source ID is `web:<hash>` of the normalized
 URL.
 
@@ -633,7 +632,9 @@ can partly succeed. Requires `documents` and an authenticated author.
 | `classificationId` | Optional, 1 to 200 characters. |
 
 **Headers**: `Idempotency-Key` (optional): 1 to 256 characters of
-`A-Z a-z 0-9 . _ : -`. Replaying a key with different content returns `409`.
+`A-Z a-z 0-9 . _ : -`. The key applies per file name (and, for non-local
+callers, per agent, user, classification, and duplicate mode). Replaying it
+for the same file with different content returns `409`.
 
 **Formats**
 
@@ -712,12 +713,13 @@ is:
   admin principal not bound to an agent.
 - At most 4 file transfers (routes under `/files/`) run at once; more return
   `429` with `code: "transcript_import_busy"`.
-- Errors return `{ "error": "...", "code": "..." }`:
+- Errors raised while processing a request return `{ "error": "...", "code":
+  "..." }`; validation, scope, and not-found responses can carry only `error`:
 
 | Status | When |
 |--------|------|
-| `409` | Conflicts and state errors (`code: "transcript_import_conflict"` unless a database error code applies): offset conflict, stale generation, upload incomplete, job not staging. |
-| `413` | Invalid upload size or chunk (bad length, offset, alignment, or checksum), or a body over its limit. |
+| `409` | Conflicts and state errors (`code: "transcript_import_conflict"` unless a database error code applies): offset conflict (including a misaligned offset), stale generation, upload incomplete, job not staging. |
+| `413` | Invalid upload size or chunk (bad length or checksum), or a body over its limit. |
 | `503` | Database owner unavailable. Includes `retryable: true` and `Retry-After: 1`. |
 | `507` | Disk full (`code: "SQLITE_FULL"`). The acknowledged upload prefix stays resumable. |
 
@@ -734,7 +736,7 @@ least one message must be nonempty. Blank lines are skipped.
 |-------|-------|
 | Files per job | 25 |
 | File size | 64 GiB |
-| Upload request | 1 MiB |
+| `PATCH` chunk request | 1 MiB |
 | Record | 16 MiB |
 | Message content | 4 MiB |
 | Messages per record | 50,000 |

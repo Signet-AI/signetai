@@ -92,11 +92,14 @@ one caller.
 
 A request that does not get a slot returns `503` with a `Retry-After` header
 of 1 to 30 seconds, based on the queue length and recent request time. The hook
-and capture routes return:
+and capture routes return `reason: "admission"` with a route-specific `error`,
+for example:
 
 ```json
 { "error": "Too many concurrent memory captures (max 8); retry shortly", "reason": "admission" }
 ```
+
+`user-prompt-submit` names prompt submissions and `stop` names stop hooks.
 
 `/mcp` returns a JSON-RPC error with `reason: "admission"`; see
 [`ALL /mcp`](/api/telemetry-logs/#all-mcp). The capture or hook did not run.
@@ -121,12 +124,14 @@ write that was already sent before a `503` may or may not have completed.
 If another daemon takes over database ownership of the workspace, this
 daemon's database owner is retired:
 
-- Writes fail with `503` and `code: "STALE_EPOCH"`. Hook session-start, stop,
+- Writes fail. Hook session-start, stop,
   and session-end, memory capture, `GET /api/memory/search`, and
   `POST /api/memory/recall` return
   `{ "error": "another owner took over this workspace", "code": "STALE_EPOCH" }`
-  (the search and recall routes add `results: []`). Other routes return the
-  general database-owner body with `retryable: false`.
+  (the search and recall routes add `results: []`). Errors that reach the
+  shared error handler return the general database-owner body with
+  `retryable: false`. Some routes handle owner errors themselves and return
+  their own status, such as `500`.
 - `GET /health` reports `dbOwner.state: "retired"` and
   `dbOwner.staleEpoch: true`. This is not reported as a database integrity
   failure.

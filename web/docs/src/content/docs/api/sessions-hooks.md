@@ -29,22 +29,20 @@ rejected (`409` on session start) or skipped with `skipped: true`,
 | `stop`, `skill-invocation`, `GET transcript-capture/:jobId`, `session-end/uploads` routes | `remember` |
 | `notifications` | `recall` |
 | `remember` | Forwarded to `POST /api/memory/remember`, which applies its own checks |
-| `recall` | None; `remember` when it saves an aggregate |
-| `synthesis`, `synthesis/config`, `synthesis/complete`, `/api/synthesis/*` | None |
+| `recall` | `remember` when it saves an aggregate |
 
 **Author.** `POST`, `PUT`, `PATCH`, and `DELETE` requests under `/api/hooks/`
 and `/api/cross-agent/` that resolve no write author return `401` with
 `reason: "missing_credential"`.
 
-**Agent and session scope.** `agentId` selects the Signet agent; a scoped
-credential cannot act for another agent (`403`). When auth scope is enforced
-(team or hybrid mode, or a scoped token), a hook that names a `sessionKey`
-also checks that the session belongs to the resolved agent and that its
-project, and any `project` in the request, fits the credential's project
-scope. A failed check returns `403` without changing the session.
+**Agent and session scope.** `agentId` selects the Signet agent. A failed
+agent, session, or project scope check returns `403`.
 
-**Internal calls.** A request with `x-signet-no-hooks: 1` returns an empty
-no-op response for the route and does no work.
+**Internal calls.** `session-start`, `user-prompt-submit`, `notifications`,
+`stop`, `session-end`, `skill-invocation`, `session-checkpoint-extract`,
+`remember`, `recall`, and `POST /api/cross-agent/wake` return an empty no-op
+response when the request has `x-signet-no-hooks: 1`. Other hook routes ignore
+the header.
 
 **Stale database owner.** `session-start`, `stop`, and `session-end` return
 `503` with `{ "error": "another owner took over this workspace", "code":
@@ -384,8 +382,8 @@ session (the claim is still released); `skipped: true` with
 
 A turn-boundary upload records the snapshot and keeps the session open. Any
 other capture ends the session: presence is removed and later `stop` calls
-return `sessionEnded`. A session that was woken by a direct message in the two
-seconds before the request, or while it ran, is not marked ended.
+return `sessionEnded`. A session that a direct message woke around the time of
+the request is not marked ended.
 
 **Errors**
 
@@ -491,13 +489,12 @@ upload capacity (retry later and keep the evidence).
 
 **Limits.** A principal can hold at most eight open uploads; the daemon holds
 at most 256. Each open upload reserves its declared size plus 4 KiB per 64 KiB
-chunk, and a principal's undelivered uploads together can reserve at most one
-256 MiB snapshot plus that overhead.
+chunk, and a principal's uploads that are still uploading or purging can
+together reserve at most one 256 MiB snapshot plus that overhead.
 
 ### PATCH /api/hooks/session-end/uploads/:id
 
-Appends raw bytes (not JSON) to an upload. Requires the principal and
-credential that created it.
+Appends raw bytes (not JSON) to an upload.
 
 | Header | Value |
 |---|---|
@@ -522,10 +519,9 @@ busy` when the principal has four PATCHes in flight or the daemon sixteen;
 ### GET /api/hooks/session-end/uploads/:id
 
 Returns `200 { "uploadId": "<id>", "receivedBytes": 2097152, "chunkBytes":
-1048576 }`. Requires the upload's original principal and credential. Read the
-offset after a lost connection or client restart instead of assuming a lost
-acknowledgement means a lost write. Missing, expired, and other-principal
-uploads return the same `404`.
+1048576 }`. Read the offset after a lost connection or client restart instead
+of assuming a lost acknowledgement means a lost write. Unknown or expired
+uploads return `404`.
 
 When every byte is uploaded, call
 [`POST /api/hooks/session-end`](#post-apihookssession-end) with the same
@@ -541,8 +537,7 @@ delivered upload's replay receipt is kept for seven days.
 ### DELETE /api/hooks/session-end/uploads/:id
 
 Aborts an unconsumed upload, removes its staged bytes, and releases its
-reservation. Requires the upload's original principal and credential. Returns
-`{ "aborted": true }`. Missing and other-principal IDs return the same `404`.
+reservation. Returns `{ "aborted": true }`. Unknown IDs return `404`.
 A delivered upload belongs to its capture job and cannot be aborted.
 
 ### POST /api/hooks/skill-invocation
@@ -954,10 +949,6 @@ zero. Other categories include `artifacts`, `summaries`, `captureJobs`,
   only their links to the removed evidence are removed (`retainedPinned`).
 - `bypassed: true` means the session is live and stays bypassed until it ends,
   including across daemon restarts. Disabling that bypass returns `409`.
-- Later captures, retries, imports, and replays cannot restore the deleted
-  generation. Records dated at or before the deletion are dropped from later
-  snapshots; a replay whose leading records match the deleted prefix has those
-  records removed. Do not relabel historical records with a new timestamp.
 - A later session start with the same key opens a new generation for new
   records.
 - Harness source files and user backups are not touched. Hard purge does not
@@ -1126,7 +1117,7 @@ Requires `recall` permission.
 ### POST /api/sessions/summaries/expand
 
 Expands a temporal node by `id`: its lineage, linked memories, and transcript
-context. Requires `recall` permission.
+context.
 
 ```json
 { "id": "node-id", "includeTranscript": true, "transcriptCharLimit": 2000 }
@@ -1270,13 +1261,8 @@ Lists active sessions the caller may read, with their `context` and
 
 **Response:** `{ "sessions": [<presence>], "count": 1 }`.
 
-**Visibility.** The caller's read policy is applied before `limit`: `shared`
-sees every agent, `group` sees its own agent and agents in the same policy
-group, and `isolated` (or an unknown agent) sees only its own sessions. Other
-sessions of the caller's own agent are listed when `session_key` names the
-caller's session. `scope=all` lists every agent and is limited to local mode or
-an admin token (`403` otherwise). The same policy filters
-`GET /api/cross-agent/stream` and the peer list injected at session start.
+`scope=all` lists every agent and is limited to local mode or an admin token
+(`403` otherwise).
 
 ### DELETE /api/cross-agent/presence/:sessionKey
 
@@ -1311,19 +1297,12 @@ values return `400`), and `scope=all` (local mode or an admin token only).
 }
 ```
 
-Only user and assistant turns from the transcript Signet already captured are
-returned: at most `max_messages` messages, about 4,000 characters in total,
-read from the last 32 KiB of the transcript, with credentials redacted.
-Reasoning, tool output, and system turns are dropped. `truncated` is `true`
-when older or longer content was left out. `transcript` is `unavailable` when
-nothing has been captured yet. This is a best-effort preview, not a complete
-hidden-content filter.
-
-**Access.** The caller can inspect sessions of its own agent; otherwise its
-read policy applies as for presence listing. A denied session, a missing
-session, and a `target_agent_id` that does not own the key all return the same
-`404`. When auth scope is enforced, a request without `target_agent_id`
-matches only the caller's own agent's sessions.
+`recentMessages` holds user and assistant turns from the transcript Signet
+already captured: at most `max_messages` messages, about 4,000 characters in
+total, read from the last 32 KiB of the transcript. `truncated` is `true` when
+older or longer content was left out. `transcript` is `unavailable` when
+nothing has been captured yet. A session the route cannot resolve returns
+`404`.
 
 ### GET /api/cross-agent/stream
 
@@ -1547,13 +1526,9 @@ requests per minute per credential (`429` with `Retry-After`).
 `session_key`, or `x-signet-session-key`. A scoped token cannot act for
 another agent (`403`). When auth scope is enforced, topic, thread, and post
 creation require the session to be an active session of that agent. `scope=all`
-(body or query) makes the caller the operator, which sees every thread; it is
-limited to local mode or an admin token (`403`).
-
-**Visibility.** A thread is visible to agents allowed by the reader's policy
-toward the thread author: `shared` sees all threads, `group` sees threads by
-agents in its policy group, `isolated` sees only its own. Invisible threads
-return `404`.
+(body or query) makes the caller the operator; it is limited to local mode or
+an admin token (`403`). In organization mode, write requests with `scope=all`
+return `403`.
 
 **Limits.** Topic slugs are 1–48 characters of lowercase letters, digits, and
 hyphens, starting with a letter or digit. Tags are 1–32 such characters (a

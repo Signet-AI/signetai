@@ -76,7 +76,7 @@ signet recall "editor preferences" --limit 5 --session-key sess-1 --json
 ```ts
 import { SignetClient } from "@signetai/sdk";
 
-const signet = new SignetClient();
+const signet = new SignetClient({ daemonUrl: "http://localhost:3850" });
 const { results } = await signet.recall("editor preferences", {
 	limit: 5,
 	sessionKey: "sess-1",
@@ -181,7 +181,7 @@ const { results } = await signet.recall("editor preferences", {
 
   Text for the keyword lane only, when it should differ from `query`.
 
-- `agentId` string · default parsed from sessionKey, then $SIGNET_AGENT_ID
+- `agentId` string · default parsed from sessionKey, then the credential's scoped agent, then $SIGNET_AGENT_ID
 
   Agent whose read policy applies.
 
@@ -207,7 +207,7 @@ const { results } = await signet.recall("editor preferences", {
 
 - `saveAggregate` boolean · default true
 
-  Save the aggregate answer as a memory. Needs `remember` permission. The answer is saved into the same project a remember would use: a project-limited credential that names none saves into its single project, and one bound to several projects must name one.
+  Save the aggregate answer as a memory. Needs `remember` permission. The answer is saved into the same project a remember would use. In organization mode, a credential limited to one project may omit `project`, and one limited to several must name one. A non-admin token scoped to a project must send that `project` explicitly (`403` otherwise).
 
 - `recallSurface` string
 
@@ -227,7 +227,7 @@ The daemon reads camelCase fields. It also accepts `aggregate_budget` and `save_
 
 - `query` string
 
-  The query as received.
+  The query used by recall, with leading and trailing whitespace removed.
 
 - `method` hybrid or keyword
 
@@ -257,7 +257,7 @@ Each result has:
 
 - `content`
 
-  Text with detected credentials replaced by `[redacted credential]`. Stored memories are unchanged.
+  Result text. Stored memories are unchanged.
 
 - `content_length`, `truncated`
 
@@ -307,7 +307,7 @@ Each result has:
 
 - `vectorCompleteness`
 
-  `complete`, `recent-window`, or `unavailable`. Source-chunk vectors use the same read-admitted partitions as memory vectors. Internal source-vector query and work counters are not included in public recall responses.
+  `complete`, `recent-window`, or `unavailable`.
 
 - `partial`, `degradation`
 
@@ -337,7 +337,7 @@ Each result has:
 
 ### Errors
 
-Every error body has an `error` string. Recall failures also return `results: []`.
+Every error body has an `error` string. Failures while recall runs also return `results: []`; validation, permission, and rate-limit errors can carry only their error fields.
 
 | Status | `error` | When |
 |---|---|---|
@@ -399,7 +399,7 @@ Recall can return `200` with incomplete coverage. Treat the results as useful bu
 - `aggregate.stoppedReason` is `complete`, `no_evidence`, `router_unavailable`, or `synthesis_failed`.
 - With evidence but no synthesis, the evidence returns with `aggregate.partial: true`.
 - Saved answers are memories with `source_type: "aggregate-recall"`. Repeating the same request returns the same saved memory.
-- An answer is saved only when every evidence row is in the save project, or the save project is none. Otherwise the answer is returned with `aggregate.saved: false`, so a saved answer is never readable by credentials that cannot read its evidence.
+- An answer is saved only when every evidence row is in the save project, or the save project is none. Otherwise the answer is returned with `aggregate.saved: false`.
 - `aggregate.usage` reports tokens, cost, and duration per stage when the provider reports them, and `null` otherwise.
 
 #### Summary card
@@ -488,13 +488,13 @@ curl -s 'http://localhost:3850/api/memory/search?q=editor+preferences&limit=5'
 
 This route has no `scope`, so it returns only unscoped memories. It does not accept `time`, `aggregate`, `minScore`, or `keywordQuery`, and it has no `recallLlm` rate limit.
 
-Errors match the POST route, except that 400 is only `query is required`.
+Errors match the POST route, except that 400 is `query is required`, or `this route does not support an all-agents view` for `agentId=all` outside organization mode.
 
 ## GET /memory/search
 
 Legacy keyword search used by the dashboard. It queries FTS5 directly and does not use the recall pipeline. New clients should use [`POST /api/memory/recall`](#post-apimemoryrecall).
 
-Results follow the requesting agent's read policy, the same scope recall uses. The agent comes from `agentId` or `agent_id`, the `x-signet-agent-id` header, an `agent:<id>:` session key, or the credential's scoped agent. Without any of these it is the daemon's configured agent (`$SIGNET_AGENT_ID`, otherwise `default`). `agentId=all` searches every agent's memories and requires `admin` permission, which local mode grants; the dashboard uses it. Deleted and superseded memories are excluded, and `distinct=who` lists only the authors that agent can read.
+The agent comes from `agentId` or `agent_id`, the `x-signet-agent-id` header, an `agent:<id>:` session key, or the credential's scoped agent. Without any of these it is the daemon's configured agent (`$SIGNET_AGENT_ID`, otherwise `default`). `agentId=all` searches every agent's memories and requires `admin` permission, which local mode grants; the dashboard uses it. Deleted and superseded memories are excluded.
 
 <EndpointSpec rows={{ Permission: "`recall`" }} />
 
@@ -549,7 +549,6 @@ Results follow the requesting agent's read policy, the same scope recall uses. T
 - With filters only, `score` is `1.0` for pinned rows and decayed importance otherwise.
 - With `distinct=who`, the response is `{ "values": ["alice", "bob"] }`, or `{ "values": [] }` if the lookup fails.
 - Without `q` and without any filter, the response is `{ "results": [] }`.
-- `content` has detected credentials replaced by `[redacted credential]`.
 
 | Status | `error` | When |
 |---|---|---|
@@ -560,12 +559,11 @@ Results follow the requesting agent's read policy, the same scope recall uses. T
 
 ## GET /memory/similar
 
-Returns memories whose embeddings are closest to an existing memory. The anchor and the results follow the requesting agent's read policy, resolved as for `GET /memory/search` (without `all`). Deleted memories, memories superseded by one the caller can read, and saved aggregate-recall answers are excluded, both as the anchor and as results. Fewer than `k` results can come back. When a candidate found by the vector search is dropped by the final row check and fewer than `k` remain, the response includes `"truncated": true`.
+Returns memories whose embeddings are closest to an existing memory. The agent is resolved as for `GET /memory/search` (without `all`). Deleted memories, superseded memories, and saved aggregate-recall answers are excluded, both as the anchor and as results. Fewer than `k` results can come back. When a candidate found by the vector search is dropped by the final row check and fewer than `k` remain, the response includes `"truncated": true`.
 
 <EndpointSpec
 	rows={{
 		Permission: "`recall`",
-		Clients: "`SignetClient` generated `getMemorySimilar`",
 	}}
 />
 

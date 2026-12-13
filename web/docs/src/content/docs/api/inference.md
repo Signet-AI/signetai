@@ -27,13 +27,16 @@ remote feature. See [Remote features](/api/organization/#remote-features).
 
 ## Common behavior
 
-- Errors from native routes are `{ "error": "...", "details": object | null }`.
+- Errors from native routes have an `error` string and can include `details`.
   Gateway routes (`/v1/...`) use `{ "error": { "message", "details" } }`.
 - `503` means the inference router is not initialized.
 - A JSON body that is not an object returns `400`. A body over the route's
   limit returns `413`.
 - Running requests are limited per kind. When a limit is reached the route
-  returns `429` with `details: { kind, active, limits }`. Defaults:
+  returns `429`; native execute and stream responses include
+  `details: { kind, active, limits }`, gateway responses put it under
+  `error.details`, and `POST /api/assistant/chat` returns only `error`.
+  Defaults:
 
   | Kind | Default | Environment variable |
   |---|---|---|
@@ -88,7 +91,7 @@ Configured routing and current target state. Requires `diagnostics`.
 | `policies`, `taskClasses`, `agents` | Configured ids. |
 | `targetRefs` | Every `target/model` ref. |
 | `workloadBindings` | Policy or target bound to `default`, `interactive`, `memoryExtraction`, `aggregateRecall`, and `repair`. |
-| `accounts` | Per account: `kind`, `providerFamily`, optional `label`. No credentials. |
+| `accounts` | Per account: `kind`, `providerFamily`, optional `label`. |
 | `targets` | Per target: `kind`, `executor`, optional `account`, `privacy`, and `acpx`, plus `models`. |
 | `configIssues` | Broken cross-references: `{ severity, field, ref, message }`. |
 | `runtimeSnapshot` | `{ targets: { [targetRef]: { available, health, circuitOpen, accountState, ... } } }`. |
@@ -133,8 +136,7 @@ Provider and model registry. Requires `diagnostics`.
 ## OAuth
 
 OAuth routes sign in to providers that use OAuth instead of API keys. The
-daemon runs the login and stores the resulting credential encrypted. Clients
-never send or receive OAuth tokens.
+daemon runs the login and stores the resulting credential encrypted.
 
 ### GET /api/inference/oauth/providers
 
@@ -188,8 +190,7 @@ response, an empty value, or an option that was not offered.
 
 ### POST /api/inference/oauth/disconnect/:id
 
-Delete the provider's stored OAuth credential. Requires `admin`. Later
-requests treat the account as disconnected.
+Disconnect the provider's OAuth account. Requires `admin`.
 
 **Response:** `{ "success": true, "disconnected": boolean }`.
 
@@ -241,8 +242,7 @@ when telemetry is enabled; otherwise `enabled: false` with empty `events`.
 
 Each event also has `candidateCount`, `blockedCount`, `allowedCount`,
 `privacy`, `durationMs`, `inputTokens`, `outputTokens`, `success`, and
-`cancelled`; fields that do not apply are `null`. `agentId` is an anonymized
-id. Events contain no prompts, response text, or credentials.
+`cancelled`; fields that do not apply are `null`.
 
 ## Native routing and execution
 
@@ -422,8 +422,7 @@ Models available for chat. Requires `recall`.
 
 **Response:** `{ "models": [{ "targetRef", "model", "name", "provider", "account" }] }`.
 Only text models with tool use, on targets whose account credential resolves,
-are listed. ACPX targets are not listed. No credentials or secret references
-are returned.
+are listed. ACPX targets are not listed.
 
 **Errors:** `403` if the caller cannot use the agent. `503` if inference is
 unavailable or the model list fails.
