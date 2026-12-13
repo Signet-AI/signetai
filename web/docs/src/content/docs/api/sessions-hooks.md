@@ -746,9 +746,10 @@ call does not end the session. With `transcriptUpload`, it captures the uploaded
 turn-boundary snapshot; its capture job also refreshes skill usage, retrying
 transient scan failures even though the snapshot has no end timestamp. Without
 an upload, a local `transcriptPath` only refreshes skill usage in the background
-after the response, under the same bounds and deletion fence as non-ending
-session-end. Those background scan failures warn without retrying and do not
-delay or fail the hook response.
+after the response, under the same file rules, bounds, and deletion fence as
+non-ending session-end. A refused file is skipped without a retry and does not
+change the response. Other background scan failures warn without retrying and do
+not delay or fail the hook response.
 
 For remote file transcripts and inline-only transcripts, the Node SDK measures
 UTF-8 bytes. At most 4 MiB stays inline. Larger transcripts use the existing

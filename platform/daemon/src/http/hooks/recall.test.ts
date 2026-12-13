@@ -824,7 +824,7 @@ memory:
 		async (hook: string, reason: string | undefined) => {
 			const sessionKey = `usage-only-${hook}-${reason ?? "missing"}`;
 			const tool = `tool-${sessionKey}`;
-			const path = join(dir, `${sessionKey}.jsonl`);
+			const path = join(sources, `${sessionKey}.jsonl`);
 			writeFileSync(path, skillTranscript(sessionKey, tool, "web-search"));
 			upsertAgentPresence({ sessionKey, agentId: "default", harness: "opencode" });
 			const entered = Promise.withResolvers<void>();
@@ -884,7 +884,7 @@ memory:
 	it("warns once on background scan failure and rescans on the next hook", async () => {
 		const sessionKey = "background-scan-failure";
 		const tool = "tool-background-failure";
-		const path = join(dir, `${sessionKey}.jsonl`);
+		const path = join(sources, `${sessionKey}.jsonl`);
 		writeFileSync(path, skillTranscript(sessionKey, tool, "web-search"));
 		const accessor = getDbAccessor?.();
 		if (!accessor) throw new Error("Missing DB accessor");
@@ -962,7 +962,7 @@ memory:
 		"preserves main's queued session-end enqueue failure response for %s",
 		async (kind: string) => {
 			const sessionKey = `capture-enqueue-failure-${kind}`;
-			const path = join(dir, `${sessionKey}.jsonl`);
+			const path = join(sources, `${sessionKey}.jsonl`);
 			writeFileSync(path, skillTranscript(sessionKey, sessionKey, "web-search"));
 			upsertAgentPresence({ sessionKey, agentId: "default", harness: "claude-code" });
 			const fault = spyOn(capture, "enqueueTranscriptCaptureJob").mockRejectedValueOnce(
@@ -1047,7 +1047,7 @@ memory:
 
 	it.each(["session-end", "pre-compaction"])("%s scans skills without a request session key", async (hook: string) => {
 		const tool = `sessionless-${hook}`;
-		const path = join(dir, `${tool}.jsonl`);
+		const path = join(sources, `${tool}.jsonl`);
 		writeFileSync(path, skillTranscript("parsed-session", tool, "web-search"));
 		const response = await app.request(`/api/hooks/${hook}`, {
 			method: "POST",
@@ -1082,6 +1082,7 @@ memory:
 			expect(schedule.mock.calls).toContainEqual([
 				{
 					transcriptPath: "/missing",
+					agentsDir: expect.any(Array),
 					harness: "claude-code",
 					agentId: "default",
 					expectedSessionId: sessionKey,
@@ -1122,7 +1123,7 @@ memory:
 		const hook = "session-end";
 		const sessionKey = `scan-latency-${hook}`;
 		const tool = `tool-${hook}`;
-		const path = join(dir, `${sessionKey}.jsonl`);
+		const path = join(sources, `${sessionKey}.jsonl`);
 		writeFileSync(path, skillTranscript(sessionKey, tool, "web-search"));
 		upsertAgentPresence({ sessionKey, agentId: "default", harness: "claude-code" });
 		const release = Promise.withResolvers<void>();

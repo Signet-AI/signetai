@@ -7,11 +7,9 @@ import { mkdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor } from "../../db/owner/accessor";
-import {
-	MAX_TRANSCRIPT_SCAN_BYTES,
-	recordSkillsFromTranscript,
-	scheduleTranscriptSkillScan,
-} from "./skill-transcript-scan";
+import { logger } from "../../runtime/logging/logger.js";
+import { CLIENT_TRANSCRIPT_MAX_BYTES } from "./client-file";
+import { recordSkillsFromTranscript, scheduleTranscriptSkillScan } from "./skill-transcript-scan";
 import * as contentClient from "../content/client";
 import type { ContentComputeRequest, ContentComputeResult } from "../content/compute";
 const FIXTURE_JSONL = [
@@ -106,6 +104,7 @@ describe("recordSkillsFromTranscript", () => {
 		);
 		const args = {
 			transcriptPath: fixturePath,
+			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
 			expectedSessionId: "sess-scan-1",
@@ -152,7 +151,12 @@ describe("recordSkillsFromTranscript", () => {
 			return path;
 		});
 		const scan = (transcriptPath: string): void =>
-			scheduleTranscriptSkillScan({ transcriptPath, harness: "claude-code", agentId: "default" });
+			scheduleTranscriptSkillScan({
+				transcriptPath,
+				agentsDir: [agentsDir],
+				harness: "claude-code",
+				agentId: "default",
+			});
 		try {
 			scan(fixturePath);
 			await entered.promise;
@@ -191,6 +195,7 @@ describe("recordSkillsFromTranscript", () => {
 		);
 		const args = {
 			transcriptPath: fixturePath,
+			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
 			expectedSessionId: "sess-scan-1",
@@ -234,6 +239,7 @@ describe("recordSkillsFromTranscript", () => {
 		writeFileSync(fixturePath, FIXTURE_JSONL.replaceAll(/"timestamp":"[^"]+",/g, ""));
 		const scan = recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
+			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
 		});
@@ -290,6 +296,7 @@ describe("recordSkillsFromTranscript", () => {
 		const scan = (): Promise<void> =>
 			recordSkillsFromTranscript({
 				transcriptPath: fixturePath,
+				agentsDir: [agentsDir],
 				harness: "claude-code",
 				agentId: "default",
 				expectedSessionId: "sess-scan-1",
@@ -375,15 +382,26 @@ describe("recordSkillsFromTranscript", () => {
 		const oversizedPath = join(tmpdir(), `transcript-oversized-${crypto.randomUUID()}.jsonl`);
 		try {
 			writeFileSync(oversizedPath, "");
-			truncateSync(oversizedPath, MAX_TRANSCRIPT_SCAN_BYTES + 1);
-			await recordSkillsFromTranscript({
-				transcriptPath: oversizedPath,
-				captureJob: { id: "oversized-job", lifecycleToken: crypto.randomUUID() },
-				harness: "claude-code",
-				agentId: "default",
-				expectedSessionId: "sess-scan-1",
-				origin: "scan",
-			});
+			truncateSync(oversizedPath, CLIENT_TRANSCRIPT_MAX_BYTES + 1);
+			const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
+			try {
+				await recordSkillsFromTranscript({
+					transcriptPath: oversizedPath,
+					agentsDir: [agentsDir],
+					captureJob: { id: "oversized-job", lifecycleToken: crypto.randomUUID() },
+					harness: "claude-code",
+					agentId: "default",
+					expectedSessionId: "sess-scan-1",
+					origin: "scan",
+				});
+				expect(warn).toHaveBeenCalledWith(
+					"skills",
+					"Transcript scan skipped for oversized file",
+					expect.objectContaining({ path: oversizedPath, maxSize: CLIENT_TRANSCRIPT_MAX_BYTES }),
+				);
+			} finally {
+				warn.mockRestore();
+			}
 			const { n } = db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get() as { n: number };
 			expect(n).toBe(0);
 		} finally {
@@ -391,16 +409,18 @@ describe("recordSkillsFromTranscript", () => {
 		}
 	});
 
-	it("rejects an unreadable scan and writes skills when the file is restored", async () => {
+	it("skips a missing file and writes skills when the file is restored", async () => {
 		const scan = (): Promise<void> =>
 			recordSkillsFromTranscript({
 				transcriptPath: fixturePath,
+				agentsDir: [agentsDir],
 				harness: "claude-code",
 				agentId: "default",
 				expectedSessionId: "sess-scan-1",
 			});
 		rmSync(fixturePath);
-		await expect(scan()).rejects.toThrow("unreadable");
+		await expect(scan()).resolves.toBeUndefined();
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
 		writeFileSync(fixturePath, FIXTURE_JSONL);
 		await expect(scan()).resolves.toBeUndefined();
 		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
@@ -448,6 +468,7 @@ describe("recordSkillsFromTranscript", () => {
 		const scan = (): Promise<void> =>
 			recordSkillsFromTranscript({
 				transcriptPath: fixturePath,
+				agentsDir: [agentsDir],
 				harness: "claude-code",
 				agentId: "default",
 				expectedSessionId: "sess-scan-1",
@@ -464,6 +485,7 @@ describe("recordSkillsFromTranscript", () => {
 		await expect(
 			recordSkillsFromTranscript({
 				transcriptPath: fixturePath,
+				agentsDir: [agentsDir],
 				harness: "claude-code",
 				agentId: "default",
 				expectedSessionId: "sess-scan-1",
@@ -510,6 +532,41 @@ describe("recordSkillsFromTranscript", () => {
 			const { n } = db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get() as { n: number };
 			expect(n).toBe(0);
 		} finally {
+			rmSync(txtPath, { force: true });
+		}
+	});
+
+	it("ends a background scan of a refused file without a failure warning or retry", async () => {
+		const txtPath = join(tmpdir(), `transcript-fixture-${crypto.randomUUID()}.txt`);
+		writeFileSync(txtPath, FIXTURE_JSONL);
+		const compute = contentClient.computeContent;
+		let calls = 0;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op === "skills") calls++;
+				return compute(request, signal);
+			},
+		);
+		const warn = spyOn(logger, "warn");
+		try {
+			scheduleTranscriptSkillScan({
+				transcriptPath: txtPath,
+				agentsDir: [agentsDir],
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: "sess-scan-1",
+			});
+			for (let i = 0; i < 100 && calls === 0; i++) await Bun.sleep(10);
+			await Bun.sleep(200);
+			expect(calls).toBe(1);
+			expect(warn).not.toHaveBeenCalled();
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+		} finally {
+			warn.mockRestore();
+			gate.mockRestore();
 			rmSync(txtPath, { force: true });
 		}
 	});
