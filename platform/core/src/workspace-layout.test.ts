@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -195,6 +195,20 @@ describe("canonical workspace layout resolver", () => {
 			}
 		},
 	);
+
+	it.skipIf(process.platform === "win32")("leaves an existing runtime directory mode alone", () => {
+		const root = mkdtempSync(join(tmpdir(), "layout-runtime-existing-"));
+		try {
+			const runtime = join(root, "my-runtime");
+			mkdirSync(runtime, { mode: 0o755 });
+			chmodSync(runtime, 0o755);
+			const result = createFreshWorkspaceV2(root, { overrides: { runtime: "my-runtime" } });
+			expect(result.runtime).toBe(runtime);
+			expect(statSync(runtime).mode & 0o777).toBe(0o755);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 
 	it("does not delete a pre-existing manual inbox entry", () => {
 		const root = mkdtempSync(join(tmpdir(), "layout-existing-inbox-"));
