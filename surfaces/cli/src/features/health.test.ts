@@ -88,6 +88,10 @@ describe("protection availability", () => {
 	});
 	it.each([
 		"env",
+		"status-error",
+		"status-timeout",
+		"health-error",
+		"health-unreachable",
 		"not-ready",
 		"path",
 		"socket",
@@ -111,6 +115,13 @@ describe("protection availability", () => {
 			const handler = (request: Request) => {
 				const path = new URL(request.url).pathname;
 				requests.push(path);
+				if (path === "/health" && selection.startsWith("health-"))
+					return Response.json({ status: "starting", agentsDir: workspace }, { status: 500 });
+				if (path === "/health/live" && selection === "health-unreachable")
+					return Response.json({ error: "unreachable" }, { status: 500 });
+				if (path === "/api/status" && selection === "status-error")
+					return Response.json({ error: "busy" }, { status: 500 });
+				if (path === "/api/status" && selection === "status-timeout") return new Promise<Response>(() => {});
 				if (path === "/health/ready" && selection === "not-ready")
 					return Response.json({ status: "not_ready", reasons: ["worker paused"] }, { status: 503 });
 				if (path === "/api/status")
@@ -172,7 +183,21 @@ describe("protection availability", () => {
 					return;
 				}
 				const report = selection.startsWith("doctor") ? JSON.parse(output).report : JSON.parse(output);
-				if (
+				if (selection.startsWith("status-")) {
+					expect(report.daemon.running).toBe(true);
+					expect(report.daemon.probe.status).toBe("healthy");
+					expect(report.daemon.probe.detail).toContain("/api/status did not return full metadata");
+					expect(report.protectionStatus).toEqual({
+						state: "unavailable",
+						reason: "daemon workspace ownership unavailable",
+					});
+					expect(requests).not.toContain("/api/protection");
+				} else if (selection.startsWith("health-")) {
+					expect(report.daemon.running).toBe(false);
+					expect(report.daemon.probe.status).toBe(selection === "health-error" ? "starting" : "listener-unhealthy");
+					expect(report.daemon.probe.listenerPresent).toBe(true);
+					expect(requests).not.toContain("/api/protection");
+				} else if (
 					selection.endsWith("bad-config") ||
 					selection === "broken-socket" ||
 					(selection === "socket" && !usesSocket)

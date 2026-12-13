@@ -142,6 +142,7 @@ interface DaemonStatus {
 		readonly processPid: number | null;
 		readonly stalePid: number | null;
 		readonly readinessReasons?: readonly string[];
+		readonly metadataUnavailable?: boolean;
 		readonly lastExit?: DaemonLastExit | null;
 	};
 	readonly openclaw?: {
@@ -277,7 +278,9 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 	const workspaceStats = owned ? (daemon.workspaceStats ?? null) : null;
 	let protection: unknown;
 	if (daemon.running && !daemon.workspacePath) {
-		protectionStatus = { state: "not-applicable", reason: "daemon too old to report agentsDir" };
+		protectionStatus = daemon.probe?.metadataUnavailable
+			? { state: "unavailable", reason: "daemon workspace ownership unavailable" }
+			: { state: "not-applicable", reason: "daemon too old to report agentsDir" };
 	} else if (daemon.running && owned && client) {
 		try {
 			protection = deps.fetchProtection ? await deps.fetchProtection(client) : null;

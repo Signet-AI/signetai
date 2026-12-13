@@ -111,6 +111,7 @@ export interface DaemonHealthProbe {
 	readonly processPid: number | null;
 	readonly stalePid: number | null;
 	readonly readinessReasons?: readonly string[];
+	readonly metadataUnavailable?: boolean;
 	readonly lastExit?: DaemonLastExit | null;
 }
 
@@ -723,9 +724,23 @@ function pendingDaemonProbe(baseUrl: string, state: LiveDaemonHealthState): Daem
 	};
 }
 
-async function findPendingDaemon(): Promise<{ readonly url: string; readonly state: LiveDaemonHealthState } | null> {
+async function findPendingDaemon(
+	client?: ReturnType<typeof createDaemonClient>,
+): Promise<{ readonly url: string; readonly state: LiveDaemonHealthState } | null> {
+	const selectedFetch = client
+		? Object.assign(async (input: Parameters<typeof fetch>[0], options?: RequestInit) => {
+				const url = input instanceof Request ? input.url : String(input);
+				const result = await client.fetchDaemonRaw(new URL(url).pathname, { ...options, timeout: 1200 });
+				if (result.ok) return result.response;
+				if (result.status) return Response.json(result.body ?? {}, { status: result.status });
+				throw new Error(result.reason);
+			}, fetch)
+		: undefined;
 	const states = await Promise.all(
-		resolveDaemonProbeUrls().map(async (url) => ({ url, state: await probeDaemonHealth(url, { timeoutMs: 1200 }) })),
+		(client ? [client.url] : resolveDaemonProbeUrls()).map(async (url) => ({
+			url,
+			state: await probeDaemonHealth(url, { timeoutMs: 1200, fetch: selectedFetch }),
+		})),
 	);
 	for (const { url, state } of states) if (state.kind !== "down" && state.kind !== "ready") return { url, state };
 	return null;
@@ -791,9 +806,7 @@ async function getDaemonInstances(client?: ReturnType<typeof createDaemonClient>
 	let urls: string[];
 	if (client) {
 		const result = await client.fetchDaemonResult("/health", { timeout: 1200 });
-		if (result.ok) urls = [client.url];
-		else if (result.reason === "offline") urls = [];
-		else throw new Error(result.status === 401 || result.status === 403 ? "auth" : result.reason);
+		urls = result.ok ? [client.url] : [];
 	} else {
 		urls = await getReachableDaemonUrls();
 	}
@@ -804,6 +817,7 @@ async function getDaemonInstances(client?: ReturnType<typeof createDaemonClient>
 	};
 	return Promise.all(
 		urls.map(async (baseUrl): Promise<DaemonInstance> => {
+			let metadataError: string | null = null;
 			try {
 				const selectedResponse = client ? await client.fetchDaemonRaw("/api/status", { timeout: 1200 }) : null;
 				if (selectedResponse && !selectedResponse.ok)
@@ -971,7 +985,7 @@ async function getDaemonInstances(client?: ReturnType<typeof createDaemonClient>
 					};
 				}
 			} catch (error) {
-				if (client) throw error;
+				metadataError = error instanceof Error ? error.message : String(error);
 			}
 
 			return {
@@ -993,12 +1007,15 @@ async function getDaemonInstances(client?: ReturnType<typeof createDaemonClient>
 				dreaming: null,
 				workspaceStats: null,
 				workspaceLayoutUpgrade: null,
-				probe: reachableDaemonProbe(
-					baseUrl,
-					null,
-					await fetchDaemonReadiness(baseUrl),
-					"; /api/status did not return full metadata",
-				),
+				probe: {
+					...reachableDaemonProbe(
+						baseUrl,
+						null,
+						await fetchDaemonReadiness(baseUrl, client),
+						`; /api/status did not return full metadata${metadataError ? ` (${metadataError})` : ""}`,
+					),
+					metadataUnavailable: true,
+				},
 				openclaw: null,
 			};
 		}),
@@ -1452,21 +1469,12 @@ async function readDaemonStatus(
 		};
 	}
 
-	const pending = client ? null : await findPendingDaemon();
-	const probe: DaemonHealthProbe = client?.localWorkspace
-		? await buildUnreachableDaemonProbe(agentsDir, client.url)
+	const pending = await findPendingDaemon(client);
+	const probe: DaemonHealthProbe = pending
+		? pendingDaemonProbe(pending.url, pending.state)
 		: client
-			? {
-					status: "absent",
-					detail: "No daemon for this workspace",
-					url: client.url,
-					listenerPresent: false,
-					processPid: null,
-					stalePid: null,
-				}
-			: pending
-				? pendingDaemonProbe(pending.url, pending.state)
-				: await buildUnreachableDaemonProbe(agentsDir);
+			? await buildUnreachableDaemonProbe(agentsDir, client.url)
+			: await buildUnreachableDaemonProbe(agentsDir);
 	return {
 		running: false,
 		workspacePath: pending?.state.agentsDir ?? null,
