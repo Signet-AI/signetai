@@ -11,6 +11,7 @@ import { requirePermission } from "../../auth";
 import { unrestrictedAdministratorSession } from "../../auth/principal";
 import { isLoopbackRequest } from "../../auth/middleware";
 import { localTransportIdentity } from "../server/local-endpoint";
+import { jsonBody } from "../server/request-body";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { getDbOwner } from "../../db/owner/runtime";
 import { coreOperation } from "../../db/maintenance/core-operation";
@@ -127,78 +128,81 @@ export function registerCoreMaintenanceRoutes(
 			return c.json({ error: { code: "UNAVAILABLE", message: "Snapshot release failed" } }, 503);
 		}
 	});
-	app.use(
+	app.use("/api/maintenance/core", async (c, next) => requirePermission("admin", authConfig)(c, next));
+	app.post(
 		"/api/maintenance/core",
 		bodyLimit({
 			maxSize: 16 * 1024 * 1024,
 			onError: (c) => c.json({ error: { code: "LIMIT_EXCEEDED", message: "Maintenance request exceeds 16 MiB" } }, 413),
 		}),
+		async (c) => {
+			const authenticated = c.get("principal");
+			if (!authenticated || (authenticated.kind !== "local" && !unrestrictedAdministratorSession(authenticated)))
+				return c.json({ error: { code: "UNAUTHORIZED", message: "Local workspace administrator required" } }, 403);
+			const body = await attemptAsync(() => jsonBody(c)<unknown>());
+			if (!isRecord(body) || typeof body.op !== "string" || !isRecord(body.payload))
+				return c.json({ error: { code: "INVALID_REQUEST", message: "Expected {op,payload}" } }, 400);
+			if (!schemas.has(body.op))
+				return c.json({ error: { code: "UNAUTHORIZED", message: "Operation is not online-capable" } }, 403);
+			const principal: MaintenancePrincipal = {
+				kind: "workspaceMaintenance",
+				local: c.get("coreMaintenanceLocal"),
+				operatorId: `daemon:${authenticated.kind}:${authenticated.credential.id}`,
+			};
+			const payload: Record<string, unknown> = { ...body.payload, principal };
+			let allocation: { readonly id: string; readonly path: string } | undefined;
+			let retained = false;
+			try {
+				const initialized = await startup;
+				if (initialized.error !== undefined) throw initialized.error;
+				if (isRecord(body.payload.scope)) {
+					Reflect.deleteProperty(payload, "principal");
+					payload.scope = { ...body.payload.scope, principal };
+				}
+				if (body.op === "storage.snapshot") {
+					if ("destination" in body.payload)
+						return c.json(
+							{ error: { code: "INVALID_REQUEST", message: "Snapshot destinations are daemon allocated" } },
+							400,
+						);
+					if (allocations.size >= 64) throw new Error("Snapshot allocation limit reached");
+					const id = randomUUID();
+					allocation = { id, path: join(await snapshotRoot(workspace), `${id}.db`) };
+					payload.destination = allocation.path;
+					payload.now = new Date().toISOString();
+					const disk = await statfs(dirname(allocation.path));
+					payload.freeBytes = disk.bavail * disk.bsize;
+				}
+				if (body.op === "offline.exportOpen") {
+					const disk = await statfs(dirname(resolveWorkspaceLayout(workspace).database));
+					payload.freeBytes = disk.bavail * disk.bsize;
+					payload.now = new Date().toISOString();
+				}
+				const command = commandSchema.safeParse({ op: body.op, payload });
+				if (!command.success)
+					return c.json({ error: { code: "INVALID_REQUEST", message: "Invalid maintenance request" } }, 400);
+				const owner = await (deps?.owner ?? getDbOwner)();
+				const result = await coreOperation(owner, command.data, { deadlineMs: 30000, signal: c.req.raw.signal });
+				if (allocation) {
+					allocations.set(allocation.id, { path: allocation.path, operator: principal.operatorId });
+					retained = true;
+				}
+				return c.json(result);
+			} catch (error) {
+				const code =
+					error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "UNAVAILABLE";
+				const message = error instanceof Error ? error.message : "Maintenance owner unavailable";
+				if (code === "LIMIT_EXCEEDED" && message === "Export resource concurrency limit reached") {
+					c.header("Retry-After", "1");
+					return c.json({ error: { code, message }, retryable: true }, 429);
+				}
+				return c.json(
+					{ error: { code, message } },
+					code === "INVALID_REQUEST" || code === "LIMIT_EXCEEDED" ? 400 : 503,
+				);
+			} finally {
+				if (allocation && !retained) await rm(allocation.path, { force: true });
+			}
+		},
 	);
-	app.use("/api/maintenance/core", async (c, next) => requirePermission("admin", authConfig)(c, next));
-	app.post("/api/maintenance/core", async (c) => {
-		const authenticated = c.get("principal");
-		if (!authenticated || (authenticated.kind !== "local" && !unrestrictedAdministratorSession(authenticated)))
-			return c.json({ error: { code: "UNAUTHORIZED", message: "Local workspace administrator required" } }, 403);
-		const body = await attemptAsync(() => c.req.json<unknown>());
-		if (!isRecord(body) || typeof body.op !== "string" || !isRecord(body.payload))
-			return c.json({ error: { code: "INVALID_REQUEST", message: "Expected {op,payload}" } }, 400);
-		if (!schemas.has(body.op))
-			return c.json({ error: { code: "UNAUTHORIZED", message: "Operation is not online-capable" } }, 403);
-		const principal: MaintenancePrincipal = {
-			kind: "workspaceMaintenance",
-			local: c.get("coreMaintenanceLocal"),
-			operatorId: `daemon:${authenticated.kind}:${authenticated.credential.id}`,
-		};
-		const payload: Record<string, unknown> = { ...body.payload, principal };
-		let allocation: { readonly id: string; readonly path: string } | undefined;
-		let retained = false;
-		try {
-			const initialized = await startup;
-			if (initialized.error !== undefined) throw initialized.error;
-			if (isRecord(body.payload.scope)) {
-				Reflect.deleteProperty(payload, "principal");
-				payload.scope = { ...body.payload.scope, principal };
-			}
-			if (body.op === "storage.snapshot") {
-				if ("destination" in body.payload)
-					return c.json(
-						{ error: { code: "INVALID_REQUEST", message: "Snapshot destinations are daemon allocated" } },
-						400,
-					);
-				if (allocations.size >= 64) throw new Error("Snapshot allocation limit reached");
-				const id = randomUUID();
-				allocation = { id, path: join(await snapshotRoot(workspace), `${id}.db`) };
-				payload.destination = allocation.path;
-				payload.now = new Date().toISOString();
-				const disk = await statfs(dirname(allocation.path));
-				payload.freeBytes = disk.bavail * disk.bsize;
-			}
-			if (body.op === "offline.exportOpen") {
-				const disk = await statfs(dirname(resolveWorkspaceLayout(workspace).database));
-				payload.freeBytes = disk.bavail * disk.bsize;
-				payload.now = new Date().toISOString();
-			}
-			const command = commandSchema.safeParse({ op: body.op, payload });
-			if (!command.success)
-				return c.json({ error: { code: "INVALID_REQUEST", message: "Invalid maintenance request" } }, 400);
-			const owner = await (deps?.owner ?? getDbOwner)();
-			const result = await coreOperation(owner, command.data, { deadlineMs: 30000, signal: c.req.raw.signal });
-			if (allocation) {
-				allocations.set(allocation.id, { path: allocation.path, operator: principal.operatorId });
-				retained = true;
-			}
-			return c.json(result);
-		} catch (error) {
-			const code =
-				error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "UNAVAILABLE";
-			const message = error instanceof Error ? error.message : "Maintenance owner unavailable";
-			if (code === "LIMIT_EXCEEDED" && message === "Export resource concurrency limit reached") {
-				c.header("Retry-After", "1");
-				return c.json({ error: { code, message }, retryable: true }, 429);
-			}
-			return c.json({ error: { code, message } }, code === "INVALID_REQUEST" || code === "LIMIT_EXCEEDED" ? 400 : 503);
-		} finally {
-			if (allocation && !retained) await rm(allocation.path, { force: true });
-		}
-	});
 }
