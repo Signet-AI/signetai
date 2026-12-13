@@ -45,12 +45,13 @@ test("immutable export pages bind scope, admit one principal and close idempoten
 		.exec(
 			"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('before','before','default','now','now');INSERT INTO compartments(id,key) VALUES(901,'export-classified');INSERT INTO entities(id,name,entity_type,agent_id,compartment_id,created_at,updated_at) VALUES('classified-entity','Classified','concept','default',901,'now','now')",
 		);
+	assert.throws(() => page(core, "invented"), { code: "INVALID_REQUEST", message: "unknown export token" });
 	const resource = begin(core);
 	assert.equal(Date.parse(resource.expiresAt) - Date.parse(now), 300000);
 	assert.equal(readdirSync(scratch).length, 1);
 	assert.throws(() => begin(core), { code: "LIMIT_EXCEEDED" });
 	const changedScope: MaintenanceScope = { kind: "agent", agentId: "other", visibility: "private", principal };
-	assert.throws(() => page(core, resource.snapshotId, changedScope), { code: "RESTART_REQUIRED" });
+	assert.throws(() => page(core, resource.snapshotId, changedScope), { code: "INVALID_REQUEST", message: "unknown export token" });
 	core
 		.connection()
 		.exec(
@@ -150,7 +151,7 @@ test("agent export resources select only admitted evidence and reject changed pr
 		["a"],
 	);
 	assert.throws(() => page(core, opened.snapshotId, { ...scope, principal: { ...principal, userId: "other" } }), {
-		code: "RESTART_REQUIRED",
+		code: "INVALID_REQUEST",
 	});
 	assert.throws(
 		() =>

@@ -182,7 +182,7 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 					maxBytes: 1048576,
 					includeEmbeddings: false,
 				}),
-			).rejects.toMatchObject({ code: "RESTART_REQUIRED" });
+			).rejects.toMatchObject({ code: "INVALID_REQUEST" });
 			expect(
 				await host.call("offline.inspect", { scope: { kind: "workspaceBackup", principal }, includeMemoryCount: true }),
 			).toMatchObject({ current: true, memoryCount: 0 });

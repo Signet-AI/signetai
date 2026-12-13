@@ -25,6 +25,7 @@ impl Resource {
 pub struct Exports {
     root: PathBuf,
     secret: String,
+    generation: String,
     resources: HashMap<String, Resource>,
 }
 
@@ -90,6 +91,7 @@ impl Exports {
         Ok(Self {
             root,
             secret: random(conn)?,
+            generation: random(conn)?,
             resources: HashMap::new(),
         })
     }
@@ -110,8 +112,19 @@ impl Exports {
     }
 
     fn validate_token(&self, scope: &str, token: &str) -> Result<()> {
-        if token.len() != 129 || !token.starts_with(&format!("{}:", self.prefix(scope))) {
+        let parts: Vec<_> = token.split(':').collect();
+        if parts.len() != 3
+            || parts
+                .iter()
+                .any(|part| part.len() != 64 || !part.bytes().all(|v| v.is_ascii_hexdigit()))
+        {
+            return Err(Error::Invalid("unknown export token".into()));
+        }
+        if parts[0] != self.generation {
             return Err(Error::RestartRequired);
+        }
+        if parts[1] != self.prefix(&format!("{scope}:{}", parts[2])) {
+            return Err(Error::Invalid("unknown export token".into()));
         }
         Ok(())
     }
@@ -214,7 +227,11 @@ impl Exports {
                 return Err(error);
             }
         };
-        let token = format!("{}:{nonce}", self.prefix(&scope));
+        let token = format!(
+            "{}:{}:{nonce}",
+            self.generation,
+            self.prefix(&format!("{scope}:{nonce}"))
+        );
         self.resources.insert(
             token.clone(),
             Resource {
