@@ -34,31 +34,23 @@ and a `Retry-After` header. A missing permission returns `403` with
 | `401` | `{ error: "A write requires an explicit author", reason: "missing_credential" }` | A `POST`, `PATCH`, or `DELETE` under `/api/memory/`, `/api/memories/`, or `/api/hook/remember` carries no identifiable author. `POST /api/memory/recall` is exempt. |
 | `503` | `{ error: "Mutations are frozen (kill switch active)" }` | `memory.pipelineV2.mutationsFrozen` is on. Every write route on this page checks it. |
 | `503` | `{ error: "another owner took over this workspace", code: "STALE_EPOCH" }` | Another database owner took over the workspace. The daemon treats this as not retryable; where the body includes `retryable`, it is `false`. `POST /api/memory/remember` and its aliases return this explicitly; other routes can return it through the shared error handler. |
-| `503` | `{ error, code, retryable: true }`, `Retry-After: 1` | The database owner is temporarily unavailable. Retry after the interval. |
+| `503` | `{ error, code, retryable: true }`, `Retry-After: 1` | The database owner is temporarily unavailable. Retry after the interval. Routes with their own error handling can return `500` instead. |
 
 ### Agent resolution
 
-Routes resolve the agent from `agentId` (query or body), the
+Read routes resolve the agent from `agentId` (query), the
 `x-signet-agent-id` header, or an `agent:<id>:...` session key in
-`x-signet-session-key`. Without any of these they use the credential's scoped
-agent, then the daemon's configured agent (`$SIGNET_AGENT_ID`, otherwise
-`default`). A scoped credential that names a different agent gets `403`.
+`x-signet-session-key`. `POST /api/memory/remember` and its aliases use
+`agentId` in the body or the session key in `x-signet-session-key`. Without
+any of these they use the credential's scoped agent, then the daemon's
+configured agent (`$SIGNET_AGENT_ID`, otherwise `default`). A scoped
+credential that names a different agent gets `403`.
 
 Reads apply the resolved agent's read policy. `agentId=all` (every agent's
 memories) requires `admin` permission, which `local` mode grants. Outside
 organization mode, only `GET /api/memories`, `GET /api/memory/timeline`, and
 [`GET /memory/search`](/api/memory/recall-search/#get-memorysearch) accept
 `all`; other read routes return `400`.
-
-### Credential redaction
-
-Memory content is stored as written. These routes replace detected credentials
-(API keys and tokens, private keys, JWTs, bearer tokens, values of secret-named
-keys) with `[redacted credential]` in returned `content`: `GET /api/memories`,
-`GET /api/memories/most-used`, `GET /api/memories/curator-slices`, and the
-`content` of `GET /api/memory/:id/lineage`. Recall, search, similarity, and
-embedding routes also redact. `GET /api/memory/:id`, `GET /api/memory/:id/history`,
-and `GET /api/memory/review-queue` return stored content unchanged.
 
 ## Create
 
@@ -85,7 +77,7 @@ not counted against this limit.
 | `who` | string | Author label. Default `daemon`. |
 | `project` | string | Stored as given; never inferred. See [projects](#projects). |
 | `agentId` | string | Owning agent. See [Agent resolution](#agent-resolution). A first-seen agent is registered with the `isolated` read policy. |
-| `visibility` | string | `private` (owning agent only) or `global` (default). Any other value is stored as `global`. |
+| `visibility` | string | `private` or `global` (default). Any other value is stored as `global`. |
 | `scope` | string \| null | Exact memory scope, such as `world:alpha`. Recall without the same `scope` does not return it. |
 | `sourceType` | string | Default `manual`. |
 | `sourceId` | string | External source ID. Used for [deduplication](#deduplication) and as the session key for `transcript`. |
@@ -178,7 +170,7 @@ A match stores nothing new and returns `200` with the existing memory:
 - `embedded` is always `true` on a deduplicated response, whether or not the existing memory has a vector ([#2439](https://github.com/Signet-AI/signetai/issues/2439)).
 - `structured`, `structured_applied`, `entities_linked`, and `hints_written` are omitted. Hints, `structured`, `transcript`, and `supersedes` are not applied.
 - On a `sourceId` or content match, temporal fields in the request (`occurredAt`, `observedAt`, `sourceCreatedAt`, `validFrom`/`validUntil`) are added to the existing memory.
-- On an `idempotencyKey` match (a replay), nothing is changed. The response carries the stored `type`, `tags`, `pinned`, `importance`, and `content`. If any of those differ from the request, it adds `replayMismatch: true`; choose a new key if you meant a new memory. In organization mode a key matches only the same author's memories; if that author can no longer read the memory, the response is only `{ id, deduped: true }`.
+- On an `idempotencyKey` match (a replay), nothing is changed. The response carries the stored `type`, `tags`, `pinned`, `importance`, and `content`. If any of those differ from the request, it adds `replayMismatch: true`; choose a new key if you meant a new memory. The response can instead be only `{ id, deduped: true }`.
 
 #### Supersession
 
@@ -272,8 +264,7 @@ List live memories, newest first, with counts. For search, use
 
 Results and counts follow the resolved agent's read policy (see
 [Agent resolution](#agent-resolution)). Deleted memories are excluded, and so
-are memories superseded by one the caller can read. A project-scoped
-credential sees only its project.
+are memories superseded by one the caller can read.
 
 **Query parameters**
 
@@ -317,8 +308,7 @@ credential sees only its project.
 `stats.total` counts every memory that matches the scope and filters, not just
 the page. `critical` counts
 memories with importance of at least 0.9. In organization mode, rows with
-classifications include `classifications: [{ id, name }]`. `content` is
-[redacted](#credential-redaction).
+classifications include `classifications: [{ id, name }]`.
 
 Errors: `403` for an agent outside the credential's scope or `all` without
 `admin`; `413` `Result is too large; request a smaller limit`; `500`
@@ -327,9 +317,8 @@ zeroed `stats`.
 
 ### GET /api/memory/:id
 
-Get one live memory by ID. Requires `recall` permission. The memory must be
-inside the resolved agent's read scope; otherwise, or when it is deleted, the
-route returns `404` `{ error: "not found" }`. Content is returned as stored.
+Get one live memory by ID. Requires `recall` permission. A memory the route
+cannot resolve, or a deleted one, returns `404` `{ error: "not found" }`.
 
 **Response**
 
@@ -375,9 +364,8 @@ route returns `404` `{ error: "not found" }`. Content is returned as stored.
 
 ### GET /api/memory/:id/history
 
-Audit events for a memory, oldest first. Requires `recall` permission. Returns
-`404` when the memory is outside the resolved agent's read scope. Deleted
-memories keep their history.
+Audit events for a memory, oldest first. Returns `404` when the memory is not
+found. Deleted memories keep their history.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
@@ -410,11 +398,10 @@ memories keep their history.
 
 ### GET /api/memory/:id/lineage
 
-The supersession chain that contains a memory, oldest first. Requires `recall`
-permission. Starting from the requested memory, the route follows newer
-versions forward and older versions back, stopping at a deleted memory or one
-outside the read scope. Returns `404` when the requested memory itself is
-deleted or outside the scope.
+The supersession chain that contains a memory, oldest first. Starting from
+the requested memory, the route follows newer versions forward and older
+versions back, stopping at a deleted memory or one it cannot resolve. Returns
+`404` when the requested memory itself is deleted or not found.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
@@ -444,8 +431,7 @@ read policy; deleted memories and memories never accessed are excluded.
 | `agentId` | string | resolved agent | Agent whose read scope applies |
 
 Response: `{ "memories": [{ id, content, authorUserId, access_count, importance, type, tags, agent_id }] }`,
-ordered by `access_count`, then `importance`. `content` is
-[redacted](#credential-redaction). Errors: `413` result too large, `500`
+ordered by `access_count`, then `importance`. Errors: `413` result too large, `500`
 `Failed to load most-used memories`.
 
 ### GET /api/memory/timeline
@@ -484,8 +470,7 @@ Response: `{ "items": [{ id, memory_id, event, old_content, new_content, reason,
 
 ### GET /api/memory/jobs/:id
 
-Status of one pipeline job. When the request is scoped to an agent or project,
-a job tied to a memory or document outside that scope returns `404`.
+Status of one pipeline job. An unknown job returns `404`.
 
 **Response**
 
@@ -519,27 +504,20 @@ a job tied to a memory or document outside that scope returns `404`.
 
 ### Mutation scope
 
-Every route that changes an existing memory by ID (`recover`, `PATCH`,
-`DELETE`, `POST /api/memory/forget`, `POST /api/memory/modify`, and the
-curator `tombstone` and `supersede` routes) only touches memories the caller
-owns:
+Routes that change an existing memory by ID (`recover`, `PATCH`, `DELETE`,
+`POST /api/memory/forget`, `POST /api/memory/modify`, and the curator
+`tombstone` and `supersede` routes) resolve the target agent from
+`agentId`/`agent_id` (query), `x-signet-agent-id`, or an `agent:<id>:` session
+key. A scoped credential that names another agent gets `403`.
 
-- A non-admin credential scoped to an agent can change only that agent's
-  memories, and one scoped to a project only that project's memories.
-- A request that names an agent with `agentId`/`agent_id` (query),
-  `x-signet-agent-id`, or an `agent:<id>:` session key can change only that
-  agent's memories. A scoped credential that names another agent gets `403`.
-- In organization mode, changes are limited to the caller's own agent and to
-  memories whose classification audience the caller can read.
-
-A memory outside the scope returns `404` with
+A memory the route cannot resolve returns `404` with
 `{ id, status: "not_found", error: "Not found" }`. Batch routes leave it out of
-the candidates (`forget`) or report it as `not_found` (`modify`). In `local`
-mode a request that names no agent is not restricted.
+the candidates (`forget`) or report it as `not_found` (`modify`).
 
-Change routes record the actor. With a credential it is the token subject; in
-`local` mode it is the `x-signet-actor` header, then `changed_by` in the body,
-then `daemon`.
+Change routes record the actor. In organization mode it is
+`key:<credential ID>` or `user:<user ID>`. With a legacy token it is the token
+subject. Otherwise it is the `x-signet-actor` header, then `changed_by` in the
+body, then `daemon`.
 
 ### POST /api/memory/:id/recover
 
@@ -773,7 +751,7 @@ deleted memories are excluded.
 - `highUsed`: rated as used or with a relevance score above 0.5.
 
 Ratings come from [`POST /api/memory/feedback`](/api/memory/recall-search/#post-apimemoryfeedback).
-`content` is [redacted](#credential-redaction). Errors: `413` result too large,
+Errors: `413` result too large,
 `500` `Failed to load curator slices`.
 
 ### POST /api/memories/:id/tombstone

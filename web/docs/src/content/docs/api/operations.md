@@ -135,7 +135,6 @@ Update configuration and state.
   "minInterval": 300,
   "maxInterval": 604800,
   "pendingRestartVersion": null,
-  "lastAutoUpdateAt": null,
   "lastAutoUpdateError": null,
   "updateInProgress": false
 }
@@ -376,9 +375,7 @@ Read-only SQLite schema data for the dashboard database view.
 }
 ```
 
-For requests with a credential, counts and samples are limited to the
-caller's read scope. A table that cannot be scoped reports `rowCount: null`
-and cannot be sampled.
+A table that cannot be scoped reports `rowCount: null` and cannot be sampled.
 
 ### GET /api/diagnostics/database/tables/:table/sample
 
@@ -413,7 +410,8 @@ Administrative repair operations. Every `/api/repair/*` and
 mode they return `409` with `reason: "tracked_job_required"`; use an
 organization operator job instead.
 
-**Request headers** (optional, all repair routes)
+**Request headers** (optional; `POST /api/repair/dead-memories/forget` ignores
+them and records fixed audit metadata)
 
 | Header | Description |
 |---|---|
@@ -421,14 +419,15 @@ organization operator job instead.
 | `x-signet-actor-type` | `operator` (default), `agent`, or `daemon`. |
 | `x-signet-request-id` | Audit request ID. Default: a random UUID. |
 
-**Policy gate.** Actions that write a repair audit run through a gate:
+**Policy gate.** The actions in the cooldown table below run through a gate:
 
 - When `memory.pipelineV2.autonomous.frozen` is set, every gated action is
   refused.
 - With `x-signet-actor-type: agent`, the action is refused when
   `autonomous.enabled` is `false`, and otherwise limited by a per-action
-  cooldown and hourly budget. Operator and daemon requests skip the cooldown
-  and budget.
+  cooldown and hourly budget. Operator and daemon requests skip this cooldown
+  and budget. A live re-embed also takes the embedding-repair lease, whose
+  cooldown and `reembedHourlyBudget` apply to every actor.
 
 Unless noted, gated actions return `RepairResult`:
 `{ action, success, affected, message, preview?, totalMatching?, details? }`.
@@ -781,7 +780,7 @@ Delete entities of type `chunk_group`. Not agent-scoped.
 
 **Request body** (optional): `batchSize` (default 500), `dryRun` (default
 `false`). A dry run reports the total count in `affected`; a live run deletes
-at most `batchSize`.
+at most `batchSize`. A negative `batchSize` is accepted and removes the limit ([#1790](https://github.com/Signet-AI/signetai/issues/1790)).
 
 ### POST /api/repair/prune-singleton-entities
 
@@ -978,7 +977,7 @@ must not be bound to an agent or limited to projects.
 | `409` | `config_symlink` | The config file is a symbolic link; it is not changed. |
 | `413` | `config_too_large` | The config file is too large. |
 | `503` | `pipeline_unavailable`, `config_read_deadline` | The pipeline runtime is not initialized, or the config read timed out. |
-| `500` | `pipeline_transition_failed` | The restart failed. The previous file is restored. |
+| `500` | `pipeline_transition_failed` | The transition failed. The daemon tries to restore the previous file and runtime; the rollback can also fail. |
 
 Pause and resume are the only API routes that change
 `memory.pipelineV2.paused`; `POST /api/config` rejects a save that changes it.

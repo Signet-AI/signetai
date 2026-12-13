@@ -10,17 +10,14 @@ re-embedding and vector repair, see [Operations](/api/operations/#repair).
 
 [Back to HTTP API overview](/api/).
 
-In organization mode, `GET /api/embeddings/status` and
-`GET /api/embeddings/health` return only
-`{ "status": "unavailable", "reason": "scoped_embedding_diagnostics" }`.
+`GET /api/embeddings/status` and `GET /api/embeddings/health` can instead
+return `{ "status": "unavailable", "reason": "scoped_embedding_diagnostics" }`.
 
 ### GET /api/embeddings
 
-Page through the embeddings of memories in the resolved agent's read scope,
-newest memory first. The agent is resolved as for
-[`GET /api/memories`](/api/memory/write-lifecycle/#get-apimemories), without
-`all`. Deleted memories are excluded, and so are memories superseded by one the
-caller can read.
+Page through memory embeddings, newest memory first. The agent is resolved as
+for [`GET /api/memories`](/api/memory/write-lifecycle/#get-apimemories),
+without `all`. Deleted memories are excluded.
 
 **Query parameters**
 
@@ -59,7 +56,7 @@ caller can read.
 }
 ```
 
-- `content` and `text` are the same memory content, with detected credentials replaced by `[redacted credential]`.
+- `content` and `text` are the same memory content.
 - `tags` is an array. `who` defaults to `unknown`, `importance` to `0.5`, `sourceType` to `memory`, and `sourceId` to the memory ID.
 - `vector` is present only with `vectors=true`.
 - On a read failure the route still returns `200`, with `error` set and an empty page.
@@ -98,7 +95,7 @@ worker, and the embedding index state.
 
 | Field | Description |
 |---|---|
-| `available` | Whether the provider produced an embedding. When `false`, `error` describes why. `error` can also be set when a fallback provider is in use. |
+| `available` | Whether the provider availability check succeeded. Depending on the provider, this can be a model-discovery check rather than a test embedding. When `false`, `error` describes why. `error` can also be set when a fallback provider is in use. |
 | `dimensions` | Vector size reported by the provider, when available. |
 | `modelCached` | Native provider only: whether the model is already downloaded. |
 | `checkedAt` | When the provider was last probed. Provider results are cached for 30 seconds. |
@@ -129,8 +126,8 @@ A scored health report for embeddings.
 
 ### GET /api/embeddings/projection
 
-A 2D or 3D UMAP projection of memory embeddings in the resolved agent's read
-scope, for the dashboard's embedding view. Requires `admin` permission, which
+A 2D or 3D UMAP projection of memory embeddings, for the dashboard's
+embedding view. Requires `admin` permission, which
 `local` mode grants. `agentId=all` is not accepted.
 
 **Query parameters**
@@ -183,7 +180,6 @@ scope, for the dashboard's embedding view. Requires `admin` permission, which
 ```
 
 - 3D nodes also have `z`. `edges` are pairs of indexes into `nodes`.
-- Node `content` has detected credentials replaced by `[redacted credential]`.
 - Identical requests over unchanged data reuse the computed projection for 30 seconds.
 - On failure, including inputs too large to project, the route returns `500` with `{ "status": "error", "message": "..." }`.
 - `403` without `admin` permission; `400` for `agentId=all`.

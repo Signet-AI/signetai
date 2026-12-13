@@ -15,8 +15,7 @@ For what the telemetry collector records, consent, and configuration, see
 In an organization, these routes return `403` with `reason: "org_policy"`:
 every `/api/analytics/*` route except the two continuity routes, and every
 `/api/telemetry/*` route except `GET /api/telemetry/memory-search` and its
-export. The routes that stay available filter results by the caller's agent,
-project, and read scope. The `/api/logs` routes have their own rules; see
+export. The `/api/logs` routes have their own rules; see
 [Logs](#logs).
 
 ## Analytics
@@ -510,9 +509,8 @@ Recall QA ledger rows, newest first. Available in an organization.
 }
 ```
 
-`method` is `hybrid` or `keyword`. `session_key` can be `null`. Result
-snapshots do not include source or session pointers; use the result `id` to
-look up its source. `count` is the number of items in this page.
+`method` is `hybrid` or `keyword`. `session_key` can be `null`. Use the result
+`id` to look up its source. `count` is the number of items in this page.
 
 | Status | When |
 |---|---|
@@ -555,7 +553,7 @@ returned before the stream starts, with the statuses listed for
 | GET | `/api/logs/stream` | Live log entries as Server-Sent Events. |
 
 Outside an organization, both routes need a credential in `team` mode and for
-non-loopback requests in `hybrid` mode, and no specific permission.
+non-loopback requests in `hybrid` mode.
 
 ### GET /api/logs
 
@@ -614,9 +612,8 @@ Query parameters are checked strictly: `limit` 1-500 (default 100), `level`,
 `category` (lowercase letters and hyphens), and `since` (ISO timestamp with
 offset). Any other parameter or invalid value returns `400 invalid_log_query`.
 
-Returned entries contain only `timestamp`, `level`, `category`, `message` set
-to `[content omitted in organization mode]`, and `redacted: true`. Entries the
-caller cannot see are left out. `GET /api/logs` returns
+Entries have `timestamp`, `level`, `category`, `message`, and
+`redacted: true`. `GET /api/logs` returns
 `{ logs, count, redacted: true }` from entries the daemon has seen since it
 started.
 
